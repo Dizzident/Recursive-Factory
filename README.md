@@ -65,6 +65,7 @@ All endpoints require a logged-in session cookie.
 - `GET /api/github/connect` list imported organizations for current user
 - `GET /api/projects` list projects visible to the current user
 - `POST /api/projects` create project + provision parent repository metadata
+- `DELETE /api/projects/:projectId` delete project records, with optional GitHub repository teardown
 - `GET /api/projects/:projectId/repositories` fetch parent + module repositories
 - `POST /api/projects/:projectId/repositories/modules` create module repository and register it as parent submodule
 - `GET /api/projects/:projectId/repositories/parent-guides` read synchronized `AGENTS.md` + `CLAUDE.md` content

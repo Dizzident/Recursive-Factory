@@ -62,6 +62,8 @@ interface GithubAppCredentials {
   callbackUrl: string;
 }
 
+type DeleteRemoteRepositoryResult = { ok: true } | { ok: false; error: "github_api_failure"; errorDescription: string };
+
 function db() {
   return getDb();
 }
@@ -874,6 +876,10 @@ export function listUsers(): User[] {
   return listRecords<User>(TYPE_USER);
 }
 
+function getUserById(userId: string): User | undefined {
+  return getRecord<User>(TYPE_USER, userId);
+}
+
 export function listProjectsForUser(userId: string): Project[] {
   const memberships = listRecords<ProjectMember>(TYPE_PROJECT_MEMBER)
     .filter((membership) => membership.userId === userId)
@@ -1114,7 +1120,11 @@ export async function initializeProjectWithGithub(input: {
     githubRepoName: string;
     description: string;
   }) => Promise<{ ok: true; value: { id: string; githubUrl: string } } | { ok: false; error: "repository_exists" | "github_api_failure"; errorDescription: string }>;
-  deleteRemoteRepository?: (args: { accessToken: string; githubOrg: string; githubRepoName: string }) => Promise<void>;
+  deleteRemoteRepository?: (args: {
+    accessToken: string;
+    githubOrg: string;
+    githubRepoName: string;
+  }) => Promise<void | DeleteRemoteRepositoryResult>;
 }): Promise<
   | { ok: true; value: Project }
   | { ok: false; error: "github_not_connected" | "repository_exists" | "storage_failure" | "github_api_failure"; errorDescription: string }
@@ -1305,6 +1315,163 @@ export function createProject(input: {
     updatedAt: timestamp
   });
   return project;
+}
+
+export async function deleteProjectWithOptions(input: {
+  projectId: string;
+  actorUserId: string;
+  projectNameConfirmation: string;
+  deleteRepositories: boolean;
+  deleteRemoteRepository?: (args: {
+    accessToken: string;
+    githubOrg: string;
+    githubRepoName: string;
+  }) => Promise<DeleteRemoteRepositoryResult>;
+}): Promise<
+  | { ok: true; value: { projectId: string; deletedRepositories: "none" | "all" } }
+  | {
+      ok: false;
+      error:
+        | "project_not_found"
+        | "project_access_denied"
+        | "forbidden_role"
+        | "project_name_mismatch"
+        | "github_not_connected"
+        | "github_api_failure"
+        | "storage_failure";
+      errorDescription: string;
+    }
+> {
+  const project = getProjectById(input.projectId);
+  if (!project) {
+    return {
+      ok: false,
+      error: "project_not_found",
+      errorDescription: "Project not found."
+    };
+  }
+
+  if (!hasProjectAccess(input.actorUserId, input.projectId)) {
+    return {
+      ok: false,
+      error: "project_access_denied",
+      errorDescription: "Project access denied."
+    };
+  }
+
+  const actor = getUserById(input.actorUserId);
+  if (!actor || (actor.role !== "admin" && actor.role !== "power_user")) {
+    return {
+      ok: false,
+      error: "forbidden_role",
+      errorDescription: "Only admin and power users can delete projects."
+    };
+  }
+
+  if (input.projectNameConfirmation.trim() !== project.name) {
+    return {
+      ok: false,
+      error: "project_name_mismatch",
+      errorDescription: "Project name confirmation does not match."
+    };
+  }
+
+  const repositories = listRepositoriesForProject(input.projectId);
+
+  if (input.deleteRepositories) {
+    const authorization = getGithubAuthorization(input.actorUserId, project.githubOrg);
+    if (!authorization) {
+      return {
+        ok: false,
+        error: "github_not_connected",
+        errorDescription: "Connect GitHub authorization for this organization before deleting repositories."
+      };
+    }
+
+    for (const repository of repositories) {
+      const result = input.deleteRemoteRepository
+        ? await input.deleteRemoteRepository({
+            accessToken: authorization.accessToken,
+            githubOrg: repository.githubOrg,
+            githubRepoName: repository.githubRepoName
+          })
+        : await Promise.resolve().then(() => {
+            deleteGithubRepository(repository.githubOrg, repository.githubRepoName);
+            return { ok: true } as DeleteRemoteRepositoryResult;
+          });
+      if (!result.ok) {
+        return {
+          ok: false,
+          error: "github_api_failure",
+          errorDescription: result.errorDescription
+        };
+      }
+    }
+  }
+
+  try {
+    const deleteTransaction = db().transaction(() => {
+      const sessions = listSessionsForProject(input.projectId);
+      const sessionIds = new Set(sessions.map((session) => session.id));
+      const moduleRepositories = listServiceRepositories(input.projectId);
+      const moduleRepositoryIds = new Set(moduleRepositories.map((repository) => repository.id));
+      const parentRepository = getParentRepositoryByProjectId(input.projectId);
+
+      for (const task of listRecords<ImprovementTask>(TYPE_IMPROVEMENT_TASK)) {
+        if (sessionIds.has(task.sourceSessionId)) {
+          deleteRecord(TYPE_IMPROVEMENT_TASK, task.id);
+        }
+      }
+
+      for (const touchpoint of listRecords<SessionTouchpoint>(TYPE_SESSION_TOUCHPOINT)) {
+        if (sessionIds.has(touchpoint.sessionId) || moduleRepositoryIds.has(touchpoint.serviceRepositoryId)) {
+          deleteRecord(TYPE_SESSION_TOUCHPOINT, touchpoint.id);
+        }
+      }
+
+      for (const node of listRecords<DocumentationNode>(TYPE_DOCUMENTATION_NODE)) {
+        if (node.projectId === input.projectId) {
+          deleteRecord(TYPE_DOCUMENTATION_NODE, node.id);
+        }
+      }
+
+      for (const session of sessions) {
+        deleteRecord(TYPE_SESSION, session.id);
+      }
+
+      if (parentRepository) {
+        deleteRecord(TYPE_PARENT_REPOSITORY, parentRepository.id);
+      }
+      for (const repository of moduleRepositories) {
+        deleteRecord(TYPE_SERVICE_REPOSITORY, repository.id);
+      }
+      for (const member of listRecords<ProjectMember>(TYPE_PROJECT_MEMBER)) {
+        if (member.projectId === input.projectId) {
+          deleteRecord(TYPE_PROJECT_MEMBER, member.id);
+        }
+      }
+
+      deleteRecord(TYPE_PROJECT_SETTINGS, input.projectId);
+      deleteRepositoriesForProject(input.projectId);
+      deleteRecord(TYPE_PROJECT, input.projectId);
+    });
+
+    deleteTransaction();
+  } catch (error) {
+    return {
+      ok: false,
+      error: "storage_failure",
+      errorDescription: error instanceof Error ? error.message : "Project deletion failed due to storage error."
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      projectId: input.projectId,
+      deletedRepositories: input.deleteRepositories ? "all" : "none"
+    }
+  };
 }
 
 export function createModuleRepository(input: {

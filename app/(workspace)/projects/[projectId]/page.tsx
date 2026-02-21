@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
+import { ProjectDeleteDialog } from "@/components/project-delete-dialog";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
 import {
@@ -185,10 +186,19 @@ export default async function ProjectOverviewPage({
                   Save Settings
                 </button>
               </div>
+              <div className="border-t border-border pt-4">
+                <p className="text-xs uppercase tracking-wider text-danger">Danger Zone</p>
+                <p className="mt-1 text-xs text-muted">Delete this project and optionally remove all project repositories from GitHub.</p>
+                <Link href={`/projects/${projectId}?modal=deleteProjectModal`} className="mt-3 inline-flex border border-danger px-3 py-2 text-xs font-semibold uppercase tracking-wider text-danger hover:bg-danger hover:text-black">
+                  Delete Project
+                </Link>
+              </div>
             </div>
           </form>
         </div>
       ) : null}
+
+      {query.modal === "deleteProjectModal" ? <ProjectDeleteDialog projectId={projectId} projectName={project.name} /> : null}
     </section>
   );
 }

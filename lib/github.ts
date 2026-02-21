@@ -214,8 +214,8 @@ export async function deleteGithubRepositoryRemote(input: {
   accessToken: string;
   githubOrg: string;
   githubRepoName: string;
-}): Promise<void> {
-  await fetch(`https://api.github.com/repos/${encodeURIComponent(input.githubOrg)}/${encodeURIComponent(input.githubRepoName)}`, {
+}): Promise<{ ok: true } | { ok: false; error: "github_api_failure"; errorDescription: string }> {
+  const response = await fetch(`https://api.github.com/repos/${encodeURIComponent(input.githubOrg)}/${encodeURIComponent(input.githubRepoName)}`, {
     method: "DELETE",
     headers: {
       Accept: "application/vnd.github+json",
@@ -223,4 +223,24 @@ export async function deleteGithubRepositoryRemote(input: {
       "X-GitHub-Api-Version": "2022-11-28"
     }
   });
+
+  if (response.status === 204) {
+    return { ok: true };
+  }
+
+  let message = "GitHub repository deletion failed.";
+  try {
+    const payload = (await response.json()) as { message?: string };
+    if (payload.message) {
+      message = payload.message;
+    }
+  } catch {
+    // Ignore non-JSON payloads and keep default message.
+  }
+
+  return {
+    ok: false,
+    error: "github_api_failure",
+    errorDescription: message
+  };
 }

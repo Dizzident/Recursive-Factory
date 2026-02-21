@@ -127,6 +127,9 @@ export default async function ProjectsPage({
       {params.toast === "github_settings_saved" ? (
         <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">GitHub settings saved.</p>
       ) : null}
+      {params.toast === "project_deleted" ? (
+        <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Project deleted.</p>
+      ) : null}
       {params.error ? <p className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">{errorMessage(params.error)}</p> : null}
 
       <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
@@ -305,6 +308,9 @@ function errorMessage(error: string): string {
   }
   if (error === "github_settings_forbidden") {
     return "Only admin and power users can update GitHub settings.";
+  }
+  if (error === "project_delete_failed") {
+    return "Project deletion failed. Review the confirmation inputs and repository access, then try again.";
   }
   return "Fill out all fields, connect GitHub, and grant repository permissions.";
 }

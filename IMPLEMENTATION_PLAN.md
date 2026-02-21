@@ -139,3 +139,12 @@
 - [x] Add Projects page settings modal for GitHub credentials (`admin` + `power_user`)
 - [x] Add `GET/PUT /api/settings/github-app` endpoint for settings retrieval and updates
 - [x] Update GitHub OAuth/connect flows to read credentials from secure application storage
+
+### 11) Project Deletion Safety Flow
+- [x] Add two-step delete dialog with exact project-name confirmation in Project Settings
+- [x] Add optional `Delete repositories` toggle defaulted to off in delete flow
+- [x] Add confirmation-step consequence messaging based on repository deletion toggle
+- [x] Add `DELETE /api/projects/:projectId` endpoint with validation and error mapping
+- [x] Add transactional project deletion domain logic with role + membership checks
+- [x] Add optional remote repository teardown (parent + modules) with failure-safe abort behavior
+- [x] Add tests for local-only deletion, remote deletion, authorization, and failure rollback
