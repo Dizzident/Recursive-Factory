@@ -21,7 +21,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
         <div className="mx-auto flex h-16 w-full max-w-7xl items-center justify-between gap-4 px-6">
           <div className="flex items-center gap-8">
             <Link href="/dashboard" className="text-lg font-bold tracking-tight text-accent">
-              <span className="text-text">&gt;&gt;</span> RECURSIVE_FACTORY
+              RECURSIVE FACTORY
             </Link>
             <MainNav role={user.role} />
           </div>
