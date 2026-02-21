@@ -5,6 +5,7 @@ import { ProjectSubNav } from "@/components/project-sub-nav";
 import { SessionStatusBadge } from "@/components/status-badge";
 import { requireProjectAccess } from "@/lib/access-control";
 import { getAgentById, getProjectById, getSessionById, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
+import { buildSessionPlan, parsePlanSummary, sampleExecutionLogs } from "@/lib/session-sim";
 
 async function proposePlanAction(formData: FormData) {
   "use server";
@@ -18,12 +19,7 @@ async function proposePlanAction(formData: FormData) {
     redirect(`/projects/${projectId}/sessions/${sessionId}`);
   }
 
-  const plan = [
-    `1. Confirm requirements from refinement notes: ${refinement || "No additional input provided."}`,
-    "2. Inspect existing project code and identify integration points.",
-    "3. Implement feature changes with tests and safety checks.",
-    "4. Update documentation and summarize repository touchpoints."
-  ].join("\n");
+  const plan = buildSessionPlan({ prompt, refinement }).planText;
 
   setSessionPlan(sessionId, plan);
   redirect(`/projects/${projectId}/sessions/${sessionId}`);
@@ -45,18 +41,6 @@ async function setStatusAction(formData: FormData) {
   redirect(`/projects/${projectId}/sessions/${sessionId}`);
 }
 
-function sampleExecutionLogs(prompt: string): string[] {
-  return [
-    `[11:02:01] boot: session initialized`,
-    `[11:02:03] refine: requirements locked for prompt "${prompt}"`,
-    `[11:02:08] git: creating working branch codex/session-runner`,
-    `[11:02:14] codegen: applying implementation patch`,
-    `[11:02:22] tests: running targeted regression suite`,
-    `[11:02:27] docs: updating markdown node index`,
-    `[11:02:30] complete: awaiting final status transition`
-  ];
-}
-
 export default async function SessionRunnerPage({
   params
 }: {
@@ -73,6 +57,7 @@ export default async function SessionRunnerPage({
 
   const agent = getAgentById(session.agentId);
   const canViewFullLog = user.role === "power_user" || user.role === "admin";
+  const planSummary = parsePlanSummary(session.plan);
 
   return (
     <section className="space-y-6">
@@ -161,6 +146,20 @@ export default async function SessionRunnerPage({
         {session.status === "approved" && (
           <div className="space-y-4">
             <h2 className="text-lg font-semibold">Plan Approval</h2>
+            <div className="grid gap-3 md:grid-cols-3">
+              <div className="rounded-md bg-slate-50 p-3 text-sm">
+                <p className="text-xs uppercase text-muted">Create Repositories</p>
+                <p className="text-xl font-semibold">{planSummary.createRepos}</p>
+              </div>
+              <div className="rounded-md bg-slate-50 p-3 text-sm">
+                <p className="text-xs uppercase text-muted">Modify Files</p>
+                <p className="text-xl font-semibold">{planSummary.modifyFiles}</p>
+              </div>
+              <div className="rounded-md bg-slate-50 p-3 text-sm">
+                <p className="text-xs uppercase text-muted">Run Test Suites</p>
+                <p className="text-xl font-semibold">{planSummary.runTests}</p>
+              </div>
+            </div>
             <pre className="overflow-x-auto rounded-md bg-slate-900 p-4 text-sm text-slate-100">{session.plan}</pre>
             <div className="flex gap-3">
               <form action={setStatusAction}>

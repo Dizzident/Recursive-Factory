@@ -85,22 +85,46 @@ export default async function ProjectSessionsPage({
           </div>
         </form>
 
-        <ul className="space-y-2">
-          {sessions.map((session) => {
-            const agent = getAgentById(session.agentId);
-            return (
-              <li key={session.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-slate-50 px-3 py-3 text-sm">
-                <div>
-                  <Link href={`/projects/${projectId}/sessions/${session.id}`} className="font-semibold">
-                    {session.id}
-                  </Link>
-                  <p className="text-muted">{agent?.name ?? "Unknown Agent"} • {session.initialPrompt}</p>
-                </div>
-                <SessionStatusBadge status={session.status} />
-              </li>
-            );
-          })}
-        </ul>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[980px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 text-muted">
+                <th className="px-2 py-2 font-medium">Session ID</th>
+                <th className="px-2 py-2 font-medium">Agent</th>
+                <th className="px-2 py-2 font-medium">Type</th>
+                <th className="px-2 py-2 font-medium">Status</th>
+                <th className="px-2 py-2 font-medium">Start Time</th>
+                <th className="px-2 py-2 font-medium">End Time</th>
+                <th className="px-2 py-2 font-medium">Initial Prompt</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sessions.map((session) => {
+                const agent = getAgentById(session.agentId);
+                const endTime = session.status === "completed" || session.status === "failed" ? session.updatedAt : "In progress";
+                return (
+                  <tr key={session.id} className="border-b border-slate-100">
+                    <td className="px-2 py-3">
+                      <Link href={`/projects/${projectId}/sessions/${session.id}`} className="font-semibold">
+                        {session.id}
+                      </Link>
+                    </td>
+                    <td className="px-2 py-3">{agent?.name ?? "Unknown Agent"}</td>
+                    <td className="px-2 py-3">{session.type}</td>
+                    <td className="px-2 py-3">
+                      <SessionStatusBadge status={session.status} />
+                    </td>
+                    <td className="px-2 py-3">{new Date(session.createdAt).toLocaleString()}</td>
+                    <td className="px-2 py-3">{endTime === "In progress" ? endTime : new Date(endTime).toLocaleString()}</td>
+                    <td className="max-w-[320px] truncate px-2 py-3" title={session.initialPrompt}>
+                      {session.initialPrompt}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
   );
