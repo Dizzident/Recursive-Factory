@@ -3,13 +3,44 @@
 @tailwind utilities;
 
 :root {
-  color-scheme: light;
+  color-scheme: dark;
 }
 
 body {
   @apply bg-bg text-text antialiased;
+  font-family: "JetBrains Mono", "Courier New", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 a {
   @apply text-accent;
+}
+
+@layer components {
+  .rf-shell {
+    @apply min-h-screen bg-bg text-text;
+    background-image:
+      linear-gradient(rgba(236, 72, 153, 0.08) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(236, 72, 153, 0.08) 1px, transparent 1px);
+    background-size: 36px 36px;
+  }
+
+  .rf-panel {
+    @apply border border-accent bg-panel;
+  }
+
+  .rf-clip {
+    clip-path: polygon(0 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%);
+  }
+
+  .rf-button-primary {
+    @apply inline-flex items-center justify-center bg-accent px-4 py-2 text-xs font-bold uppercase tracking-wider text-black transition hover:opacity-90;
+  }
+
+  .rf-button-secondary {
+    @apply inline-flex items-center justify-center border border-accent px-4 py-2 text-xs font-bold uppercase tracking-wider text-text transition hover:bg-accent hover:text-black;
+  }
+
+  .rf-input {
+    @apply w-full border border-accent bg-black px-3 py-2 text-sm text-text placeholder:text-muted focus:border-pink-300 focus:outline-none;
+  }
 }

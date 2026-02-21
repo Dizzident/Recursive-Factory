@@ -2,16 +2,16 @@ import type { Session } from "@/lib/types";
 
 export function SessionStatusBadge({ status }: { status: Session["status"] }) {
   const styleMap: Record<Session["status"], string> = {
-    pending_input: "bg-amber-100 text-amber-700",
-    refining: "bg-sky-100 text-sky-700",
-    approved: "bg-indigo-100 text-indigo-700",
-    executing: "bg-emerald-100 text-emerald-700",
-    completed: "bg-teal-100 text-teal-700",
-    failed: "bg-red-100 text-red-700"
+    pending_input: "border border-warning bg-warning/20 text-warning",
+    refining: "border border-accentAlt bg-accentAlt/20 text-accentAlt",
+    approved: "border border-accent bg-accent/20 text-accent",
+    executing: "border border-success bg-success/20 text-success",
+    completed: "border border-success bg-success/20 text-success",
+    failed: "border border-danger bg-danger/20 text-danger"
   };
 
   return (
-    <span className={`rounded-full px-3 py-1 text-xs font-semibold uppercase ${styleMap[status]}`}>
+    <span className={`px-3 py-1 text-[10px] font-bold uppercase tracking-wider ${styleMap[status]}`}>
       {status.replace("_", " ")}
     </span>
   );

@@ -21,10 +21,15 @@ export function MainNav({ role }: { role: UserRole }) {
   const visible = items.filter((item) => !item.roles || item.roles.includes(role));
 
   return (
-    <nav className="flex flex-wrap items-center gap-5">
+    <nav className="hidden items-center gap-5 md:flex">
       {visible.map((item) => (
-        <Link key={item.href} href={item.href} className="text-sm font-medium text-slate-700 hover:text-accent">
-          {item.label}
+        <Link
+          key={item.href}
+          href={item.href}
+          className="group flex items-center gap-2 text-xs uppercase tracking-wider text-text transition hover:text-accent"
+        >
+          <span className="opacity-70 group-hover:opacity-100">{item.label}</span>
+          {item.roles ? <span className="text-[10px] text-pink-700">[ADMIN]</span> : null}
         </Link>
       ))}
     </nav>

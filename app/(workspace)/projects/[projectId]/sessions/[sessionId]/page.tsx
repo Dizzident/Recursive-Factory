@@ -61,18 +61,18 @@ export default async function SessionRunnerPage({
 
   return (
     <section className="space-y-6">
-      <div className="text-sm text-muted">
+      <div className="text-xs uppercase tracking-wider text-muted">
         <Link href="/dashboard">Dashboard</Link> / <Link href="/projects">Projects</Link> /{" "}
         <Link href={`/projects/${projectId}`}>{project.name}</Link> / Session {session.id}
       </div>
 
       <ProjectSubNav projectId={projectId} active="sessions" />
 
-      <header className="rounded-xl border border-slate-200 bg-panel p-5">
+      <header className="rf-panel p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-bold">{agent?.name ?? "Unknown Agent"}</h1>
-            <p className="text-sm text-muted">Session ID: {session.id}</p>
+            <h1 className="text-xl font-bold uppercase tracking-wider text-accentAlt">{agent?.name ?? "Unknown Agent"}</h1>
+            <p className="text-xs text-muted">Session ID: {session.id}</p>
           </div>
           <div className="flex items-center gap-3">
             <SessionStatusBadge status={session.status} />
@@ -81,7 +81,7 @@ export default async function SessionRunnerPage({
                 href={session.logFilePath}
                 target="_blank"
                 rel="noreferrer"
-                className="rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50"
+                className="border border-accentAlt px-3 py-1.5 text-xs uppercase tracking-wider text-accentAlt hover:bg-accentAlt hover:text-black"
               >
                 View Full Log
               </a>
@@ -91,8 +91,8 @@ export default async function SessionRunnerPage({
       </header>
 
       {session.status === "completed" ? (
-        <div className="rounded-xl border border-teal-200 bg-teal-50 p-4">
-          <p className="font-semibold text-teal-800">Session Completed</p>
+        <div className="border-l-4 border-success bg-panel p-4">
+          <p className="font-semibold uppercase tracking-wider text-success">Session Completed</p>
           <Link href={`/projects/${projectId}/docs`} className="text-sm font-medium text-accent">
             View Generated Documentation
           </Link>
@@ -100,22 +100,22 @@ export default async function SessionRunnerPage({
       ) : null}
 
       {session.status === "failed" ? (
-        <div className="rounded-xl border border-red-200 bg-red-50 p-4">
-          <p className="font-semibold text-red-800">Session Failed</p>
-          <p className="text-sm text-red-700">{session.plan.includes("Failure:") ? session.plan.split("Failure:")[1]?.trim() : "Execution error occurred."}</p>
+        <div className="border-l-4 border-danger bg-panel p-4">
+          <p className="font-semibold uppercase tracking-wider text-danger">Session Failed</p>
+          <p className="text-sm text-danger">{session.plan.includes("Failure:") ? session.plan.split("Failure:")[1]?.trim() : "Execution error occurred."}</p>
         </div>
       ) : null}
 
-      <div className="rounded-xl border border-slate-200 bg-panel p-6">
+      <div className="rf-panel p-6">
         {(session.status === "refining" || session.status === "pending_input") && (
           <div className="space-y-5">
             <div className="space-y-3 text-sm">
-              <div className="rounded-md bg-slate-100 p-3">
-                <p className="font-semibold">User</p>
+              <div className="border border-accentAlt bg-black p-3">
+                <p className="font-semibold uppercase text-accentAlt">User</p>
                 <p>{session.initialPrompt}</p>
               </div>
-              <div className="rounded-md bg-cyan-50 p-3">
-                <p className="font-semibold">Agent</p>
+              <div className="border border-accentAlt bg-panel p-3">
+                <p className="font-semibold uppercase text-success">Agent</p>
                 <p>
                   I will refine requirements first. Please confirm constraints, stack preferences, and whether repository creation is
                   required.
@@ -127,16 +127,16 @@ export default async function SessionRunnerPage({
               <input type="hidden" name="projectId" value={projectId} />
               <input type="hidden" name="sessionId" value={sessionId} />
               <input type="hidden" name="initialPrompt" value={session.initialPrompt} />
-              <label className="block text-sm font-medium">
+              <label className="block text-xs uppercase tracking-wider text-accentAlt">
                 Refinement Response
                 <textarea
                   name="refinement"
                   rows={4}
                   placeholder="Use Next.js, no new repos, maintain existing coding standards."
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+                  className="rf-input mt-2 border-accentAlt"
                 />
               </label>
-              <button type="submit" className="rounded-md bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+              <button type="submit" className="rf-button-primary bg-accentAlt text-black">
                 Propose Plan
               </button>
             </form>
@@ -147,26 +147,26 @@ export default async function SessionRunnerPage({
           <div className="space-y-4">
             <h2 className="text-lg font-semibold">Plan Approval</h2>
             <div className="grid gap-3 md:grid-cols-3">
-              <div className="rounded-md bg-slate-50 p-3 text-sm">
+              <div className="border border-accentAlt bg-black p-3 text-sm">
                 <p className="text-xs uppercase text-muted">Create Repositories</p>
                 <p className="text-xl font-semibold">{planSummary.createRepos}</p>
               </div>
-              <div className="rounded-md bg-slate-50 p-3 text-sm">
+              <div className="border border-accentAlt bg-black p-3 text-sm">
                 <p className="text-xs uppercase text-muted">Modify Files</p>
                 <p className="text-xl font-semibold">{planSummary.modifyFiles}</p>
               </div>
-              <div className="rounded-md bg-slate-50 p-3 text-sm">
+              <div className="border border-accentAlt bg-black p-3 text-sm">
                 <p className="text-xs uppercase text-muted">Run Test Suites</p>
                 <p className="text-xl font-semibold">{planSummary.runTests}</p>
               </div>
             </div>
-            <pre className="overflow-x-auto rounded-md bg-slate-900 p-4 text-sm text-slate-100">{session.plan}</pre>
+            <pre className="overflow-x-auto border border-accentAlt bg-black p-4 text-sm text-text">{session.plan}</pre>
             <div className="flex gap-3">
               <form action={setStatusAction}>
                 <input type="hidden" name="projectId" value={projectId} />
                 <input type="hidden" name="sessionId" value={sessionId} />
                 <input type="hidden" name="status" value="executing" />
-                <button type="submit" className="rounded-md bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+                <button type="submit" className="rf-button-primary bg-accentAlt">
                   Approve
                 </button>
               </form>
@@ -174,7 +174,7 @@ export default async function SessionRunnerPage({
                 <input type="hidden" name="projectId" value={projectId} />
                 <input type="hidden" name="sessionId" value={sessionId} />
                 <input type="hidden" name="status" value="refining" />
-                <button type="submit" className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium hover:bg-slate-50">
+                <button type="submit" className="rf-button-secondary border-accentAlt text-accentAlt hover:bg-accentAlt">
                   Reject
                 </button>
               </form>
@@ -185,7 +185,7 @@ export default async function SessionRunnerPage({
         {session.status === "executing" && (
           <div className="space-y-4">
             <h2 className="text-lg font-semibold">Execution Mode</h2>
-            <div className="h-64 overflow-y-auto rounded-md bg-slate-900 p-4 text-sm text-emerald-300">
+            <div className="h-64 overflow-y-auto border border-accentAlt bg-black p-4 text-sm text-success">
               {sampleExecutionLogs(session.initialPrompt).map((line) => (
                 <p key={line} className="font-mono">
                   {line}
@@ -197,7 +197,7 @@ export default async function SessionRunnerPage({
                 <input type="hidden" name="projectId" value={projectId} />
                 <input type="hidden" name="sessionId" value={sessionId} />
                 <input type="hidden" name="status" value="completed" />
-                <button type="submit" className="rounded-md bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+                <button type="submit" className="rf-button-primary bg-success">
                   Mark Completed
                 </button>
               </form>
@@ -209,9 +209,9 @@ export default async function SessionRunnerPage({
                   type="text"
                   name="errorSummary"
                   placeholder="Critical error summary"
-                  className="rounded-md border border-slate-300 px-3 py-2 text-sm"
+                  className="rf-input border-danger"
                 />
-                <button type="submit" className="rounded-md border border-red-300 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50">
+                <button type="submit" className="border border-danger px-4 py-2 text-xs font-bold uppercase tracking-wider text-danger hover:bg-danger hover:text-black">
                   Mark Failed
                 </button>
               </form>
@@ -223,7 +223,7 @@ export default async function SessionRunnerPage({
           <div className="space-y-4">
             <h2 className="text-lg font-semibold">Session Summary</h2>
             <p className="text-sm text-muted">Reflection hook output:</p>
-            <pre className="whitespace-pre-wrap rounded-md bg-slate-100 p-4 text-sm text-slate-700">
+            <pre className="whitespace-pre-wrap border border-neutral-900 bg-black p-4 text-sm text-muted">
               {session.reflectionData ?? "No reflection data captured."}
             </pre>
           </div>

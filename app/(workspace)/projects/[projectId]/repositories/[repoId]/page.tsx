@@ -25,41 +25,41 @@ export default async function ServiceRepositoryDetailPage({
 
   return (
     <section className="space-y-6">
-      <div className="text-sm text-muted">
+      <div className="text-xs uppercase tracking-wider text-muted">
         <Link href="/dashboard">Dashboard</Link> / <Link href="/projects">Projects</Link> /{" "}
         <Link href={`/projects/${projectId}`}>{project.name}</Link> / <Link href={`/projects/${projectId}/repositories`}>Repositories</Link> / {repository.name}
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-panel p-6">
+      <div className="rf-panel p-6">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h1 className="text-2xl font-bold">{repository.name}</h1>
+            <h1 className="text-2xl font-bold uppercase tracking-wider">{repository.name}</h1>
             <p className="text-sm text-muted">{repository.description}</p>
           </div>
           <div className="flex items-center gap-3">
             <span
-              className={`rounded-full px-3 py-1 text-xs font-semibold uppercase ${
-                repository.status === "active" ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"
+              className={`px-3 py-1 text-[10px] font-semibold uppercase tracking-wider ${
+                repository.status === "active" ? "bg-success text-black" : "bg-warning text-black"
               }`}
             >
               {repository.status}
             </span>
-            <a href={repository.githubUrl} target="_blank" rel="noreferrer" className="rounded-md border border-slate-300 px-3 py-1.5 text-sm">
+            <a href={repository.githubUrl} target="_blank" rel="noreferrer" className="rf-button-secondary">
               Open GitHub
             </a>
           </div>
         </div>
 
-        <div className="mt-5 flex gap-2 rounded-md border border-slate-200 p-2">
+        <div className="mt-5 flex gap-2 border border-accent p-2">
           <a
             href={`/projects/${projectId}/repositories/${repoId}?tab=overview`}
-            className={`rounded-md px-3 py-1.5 text-sm font-medium ${tab === "overview" ? "bg-accent text-white" : "hover:bg-slate-100"}`}
+            className={`px-3 py-1.5 text-xs uppercase tracking-wider ${tab === "overview" ? "bg-accent text-black" : "hover:bg-panelSoft"}`}
           >
             Overview
           </a>
           <a
             href={`/projects/${projectId}/repositories/${repoId}?tab=sessions`}
-            className={`rounded-md px-3 py-1.5 text-sm font-medium ${tab === "sessions" ? "bg-accent text-white" : "hover:bg-slate-100"}`}
+            className={`px-3 py-1.5 text-xs uppercase tracking-wider ${tab === "sessions" ? "bg-accent text-black" : "hover:bg-panelSoft"}`}
           >
             Sessions
           </a>
@@ -67,15 +67,15 @@ export default async function ServiceRepositoryDetailPage({
 
         {tab === "overview" ? (
           <div className="mt-5 grid gap-3 md:grid-cols-3">
-            <div className="rounded-md bg-slate-50 p-4">
+            <div className="border border-accent bg-black p-4">
               <p className="text-xs uppercase text-muted">File count</p>
               <p className="text-2xl font-semibold">{repository.fileCount}</p>
             </div>
-            <div className="rounded-md bg-slate-50 p-4">
+            <div className="border border-accent bg-black p-4">
               <p className="text-xs uppercase text-muted">Lines of code</p>
               <p className="text-2xl font-semibold">{repository.linesOfCode}</p>
             </div>
-            <div className="rounded-md bg-slate-50 p-4">
+            <div className="border border-accent bg-black p-4">
               <p className="text-xs uppercase text-muted">Last commit</p>
               <p className="text-sm font-medium">{repository.lastCommit}</p>
             </div>
@@ -88,7 +88,7 @@ export default async function ServiceRepositoryDetailPage({
               <p className="text-sm text-muted">No session touchpoints for this repository yet.</p>
             ) : (
               touchpoints.map((touchpoint) => (
-                <article key={touchpoint.id} className="rounded-md bg-slate-50 p-3 text-sm">
+                <article key={touchpoint.id} className="border border-neutral-900 bg-black p-3 text-sm">
                   <p className="font-medium">
                     <Link href={`/projects/${projectId}/sessions/${touchpoint.sessionId}`}>{touchpoint.sessionId}</Link>
                   </p>

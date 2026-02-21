@@ -36,20 +36,20 @@ export default async function ImprovementPipelinePage({
   return (
     <section className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold">Improvement Pipeline</h1>
+        <h1 className="text-2xl font-bold uppercase tracking-wider">Improvement Pipeline</h1>
         <p className="text-sm text-muted">Review and manage self-reflection improvements from completed sessions.</p>
       </div>
 
       {params.toast ? (
-        <p className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
+        <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">
           Improvement task updated.
         </p>
       ) : null}
       {params.error ? (
-        <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">Unable to apply task update.</p>
+        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Unable to apply task update.</p>
       ) : null}
 
-      <div className="flex flex-wrap gap-2 rounded-lg border border-slate-200 bg-panel p-2">
+      <div className="flex flex-wrap gap-2 border border-accent bg-panel p-2">
         {[
           { key: "all", label: "All" },
           { key: "queued", label: "Queued" },
@@ -59,8 +59,8 @@ export default async function ImprovementPipelinePage({
           <a
             key={item.key}
             href={`/improvement-pipeline?filter=${item.key}`}
-            className={`rounded-md px-3 py-1.5 text-sm font-medium ${
-              filter === item.key ? "bg-accent text-white" : "text-slate-700 hover:bg-slate-100"
+            className={`px-3 py-1.5 text-xs font-bold uppercase tracking-wider ${
+              filter === item.key ? "bg-accent text-black" : "text-text hover:bg-panelSoft"
             }`}
           >
             {item.label}
@@ -69,8 +69,8 @@ export default async function ImprovementPipelinePage({
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[1.2fr,1fr]">
-        <div className="rounded-xl border border-slate-200 bg-panel p-5">
-          <h2 className="mb-3 text-lg font-semibold">Improvement Tasks</h2>
+        <div className="rf-panel p-5">
+          <h2 className="mb-3 text-lg font-semibold uppercase tracking-wider text-accent">Improvement Tasks</h2>
           <ul className="space-y-2">
             {tasks.length === 0 ? (
               <li>
@@ -81,14 +81,14 @@ export default async function ImprovementPipelinePage({
                 <li key={task.id}>
                   <a
                     href={`/improvement-pipeline?filter=${filter}&taskId=${task.id}`}
-                    className={`block rounded-md border px-3 py-3 text-sm ${
-                      selectedTask?.id === task.id ? "border-accent bg-cyan-50" : "border-slate-200 bg-slate-50 hover:bg-slate-100"
+                    className={`block border px-3 py-3 text-sm ${
+                      selectedTask?.id === task.id ? "border-accent bg-black" : "border-neutral-900 bg-black hover:border-accent"
                     }`}
                   >
                     <p className="font-semibold">
                       {task.sourceSessionId} • {task.type === "scaffolding_update" ? "Scaffolding" : "Code"}
                     </p>
-                    <p className="mt-1 text-slate-700">{task.description}</p>
+                    <p className="mt-1 text-muted">{task.description}</p>
                     <p className="mt-1 text-xs uppercase text-muted">{task.status}</p>
                   </a>
                 </li>
@@ -97,19 +97,19 @@ export default async function ImprovementPipelinePage({
           </ul>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-panel p-5">
-          <h2 className="text-lg font-semibold">Task Detail</h2>
+        <div className="rf-panel p-5">
+          <h2 className="text-lg font-semibold uppercase tracking-wider text-accent">Task Detail</h2>
           {!selectedTask ? (
             <p className="mt-3 text-sm text-muted">Select a task to view full details.</p>
           ) : (
             <div className="mt-3 space-y-4 text-sm">
               <div>
                 <p className="font-medium">Reflection</p>
-                <p className="mt-1 whitespace-pre-wrap rounded-md bg-slate-100 p-3">{selectedTask.reflectionText}</p>
+                <p className="mt-1 whitespace-pre-wrap border border-neutral-900 bg-black p-3">{selectedTask.reflectionText}</p>
               </div>
               <div>
                 <p className="font-medium">Proposed Change</p>
-                <p className="mt-1 whitespace-pre-wrap rounded-md bg-slate-900 p-3 font-mono text-xs text-emerald-300">
+                <p className="mt-1 whitespace-pre-wrap border border-neutral-900 bg-black p-3 font-mono text-xs text-success">
                   {selectedTask.proposedChange}
                 </p>
               </div>
@@ -123,14 +123,14 @@ export default async function ImprovementPipelinePage({
                     <form action={updateTaskStatusAction}>
                       <input type="hidden" name="taskId" value={selectedTask.id} />
                       <input type="hidden" name="status" value="deployed" />
-                      <button type="submit" className="rounded-md bg-accent px-3 py-2 text-xs font-semibold text-white">
+                      <button type="submit" className="rf-button-primary">
                         Approve Manual Deployment
                       </button>
                     </form>
                     <form action={updateTaskStatusAction}>
                       <input type="hidden" name="taskId" value={selectedTask.id} />
                       <input type="hidden" name="status" value="rejected" />
-                      <button type="submit" className="rounded-md border border-red-300 px-3 py-2 text-xs font-semibold text-red-700">
+                      <button type="submit" className="border border-danger px-3 py-2 text-xs font-semibold uppercase tracking-wider text-danger hover:bg-danger hover:text-black">
                         Reject
                       </button>
                     </form>

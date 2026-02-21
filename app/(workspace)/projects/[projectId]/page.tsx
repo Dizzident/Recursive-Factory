@@ -22,59 +22,61 @@ export default async function ProjectOverviewPage({
 
   return (
     <section className="space-y-6">
-      <div className="text-sm text-muted">
+      <div className="text-xs uppercase tracking-wider text-muted">
         <Link href="/dashboard">Dashboard</Link> / <Link href="/projects">Projects</Link> / {project.name}
       </div>
 
       <ProjectSubNav projectId={projectId} active="overview" />
 
-      <div className="rounded-xl border border-slate-200 bg-panel p-6">
+      <div className="rf-panel p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-bold">{project.name}</h1>
-            <p className="text-muted">{project.description}</p>
+            <div className="mb-2 flex items-center gap-2">
+              <span className="bg-success px-2 py-1 text-[10px] font-bold uppercase text-black">Active</span>
+              <span className="text-xs text-muted">ID: {project.id}</span>
+            </div>
+            <h1 className="text-4xl font-bold uppercase tracking-wider">{project.name}</h1>
+            <p className="mt-2 max-w-2xl text-sm text-muted">{project.description}</p>
           </div>
-          <button className="rounded-md border border-slate-300 px-3 py-2 text-sm">Project Settings</button>
+          <button className="rf-button-secondary">Project Settings</button>
         </div>
 
-        <div className="mt-6 grid gap-4 md:grid-cols-3">
-          <div className="rounded-md bg-slate-50 p-4">
-            <p className="text-sm text-muted">Total Repositories</p>
+        <div className="mt-6 grid gap-4 md:grid-cols-4">
+          <div className="rf-panel p-4">
+            <p className="text-[10px] uppercase tracking-wider text-muted">Repositories</p>
             <p className="text-2xl font-semibold">3</p>
           </div>
-          <div className="rounded-md bg-slate-50 p-4">
-            <p className="text-sm text-muted">Total Sessions</p>
+          <div className="rf-panel p-4">
+            <p className="text-[10px] uppercase tracking-wider text-muted">Sessions</p>
             <p className="text-2xl font-semibold">{recentSessions.length}</p>
           </div>
-          <div className="rounded-md bg-slate-50 p-4">
-            <p className="text-sm text-muted">Active Agents</p>
-            <p className="text-2xl font-semibold">2</p>
+          <div className="rf-panel p-4">
+            <p className="text-[10px] uppercase tracking-wider text-muted">Agents</p>
+            <p className="text-2xl font-semibold text-accent">2</p>
+          </div>
+          <div className="rf-panel p-4">
+            <p className="text-[10px] uppercase tracking-wider text-muted">Uptime</p>
+            <p className="text-2xl font-semibold text-success">99.9%</p>
           </div>
         </div>
 
         <div className="mt-6 flex flex-wrap gap-3">
-          <Link
-            href={`/projects/${projectId}/sessions/new`}
-            className="rounded-md bg-accent px-4 py-2 font-medium text-white hover:opacity-90"
-          >
+          <Link href={`/projects/${projectId}/sessions/new`} className="rf-button-primary">
             Start New Session
           </Link>
-          <Link
-            href="/investigations"
-            className="rounded-md border border-slate-300 px-4 py-2 font-medium hover:bg-slate-50"
-          >
+          <Link href="/investigations" className="rf-button-secondary">
             Start Investigation
           </Link>
         </div>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <article className="rounded-xl border border-slate-200 bg-panel p-5">
-          <h2 className="text-lg font-semibold">Recent Sessions</h2>
+        <article className="rf-panel p-5">
+          <h2 className="text-lg uppercase tracking-wider text-accent">Recent Sessions</h2>
           <ul className="mt-3 space-y-2 text-sm">
             {recentSessions.length ? (
               recentSessions.map((session) => (
-                <li key={session.id} className="rounded-md bg-slate-50 px-3 py-2">
+                <li key={session.id} className="border border-neutral-900 bg-black px-3 py-2">
                   <Link href={`/projects/${projectId}/sessions/${session.id}`} className="font-medium">
                     {session.id}
                   </Link>{" "}
@@ -87,8 +89,8 @@ export default async function ProjectOverviewPage({
           </ul>
         </article>
 
-        <article className="rounded-xl border border-slate-200 bg-panel p-5">
-          <h2 className="text-lg font-semibold">Recent Documentation Updates</h2>
+        <article className="rf-panel p-5">
+          <h2 className="text-lg uppercase tracking-wider text-accent">Recent Documentation Updates</h2>
           <p className="mt-3 text-sm text-muted">Generated docs updates will appear here once sessions complete.</p>
         </article>
       </div>

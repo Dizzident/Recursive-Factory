@@ -46,21 +46,21 @@ export default async function SessionCreatorPage({
 
   return (
     <section className="space-y-6">
-      <div className="text-sm text-muted">
+      <div className="text-xs uppercase tracking-wider text-muted">
         <Link href="/dashboard">Dashboard</Link> / <Link href="/projects">Projects</Link> /{" "}
         <Link href={`/projects/${projectId}`}>{project.name}</Link> / New Session
       </div>
 
       <ProjectSubNav projectId={projectId} active="sessions" />
 
-      <div className="rounded-xl border border-slate-200 bg-panel p-6">
-        <h1 className="text-2xl font-bold">Start New Session</h1>
+      <div className="rf-panel p-6">
+        <h1 className="text-3xl font-bold uppercase tracking-wider">Initialize New Session</h1>
         <p className="mt-1 text-sm text-muted">
           Select an agent, provide the desired outcome, and launch refinement mode.
         </p>
 
         {query.error ? (
-          <p className="mt-4 rounded-md border border-warning/20 bg-warning/10 px-3 py-2 text-sm text-warning">
+          <p className="mt-4 border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">
             Select an agent and provide a prompt before starting the session.
           </p>
         ) : null}
@@ -69,9 +69,9 @@ export default async function SessionCreatorPage({
           <input type="hidden" name="projectId" value={projectId} />
           <input type="hidden" name="userId" value={user.id} />
 
-          <label className="block text-sm font-medium">
+          <label className="block text-xs uppercase tracking-wider text-accent">
             Agent Selection
-            <select name="agentId" required className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2">
+            <select name="agentId" required className="rf-input mt-2">
               <option value="">Select an agent</option>
               {agents.map((agent) => (
                 <option key={agent.id} value={agent.id}>
@@ -81,30 +81,27 @@ export default async function SessionCreatorPage({
             </select>
           </label>
 
-          <label className="block text-sm font-medium">
+          <label className="block text-xs uppercase tracking-wider text-accent">
             Initial Prompt
             <textarea
               name="prompt"
               required
               rows={7}
               placeholder="Add a user authentication service"
-              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+              className="rf-input mt-2"
             />
           </label>
 
-          <fieldset className="rounded-md border border-slate-200 p-4">
-            <legend className="px-1 text-sm font-medium">Context</legend>
+          <fieldset className="border border-accent p-4">
+            <legend className="px-1 text-xs uppercase tracking-wider text-accent">Context</legend>
             <p className="text-sm text-muted">Context linking to previous sessions and repositories will be expanded next.</p>
           </fieldset>
 
           <div className="flex gap-3">
-            <Link
-              href={`/projects/${projectId}`}
-              className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium hover:bg-slate-50"
-            >
+            <Link href={`/projects/${projectId}`} className="rf-button-secondary">
               Cancel
             </Link>
-            <button type="submit" className="rounded-md bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+            <button type="submit" className="rf-button-primary">
               Start Session
             </button>
           </div>

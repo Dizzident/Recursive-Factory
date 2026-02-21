@@ -16,47 +16,81 @@ export default async function DashboardPage({
   return (
     <section className="space-y-8">
       {params.error === "access_denied" ? (
-        <p className="rounded-md border border-danger/20 bg-danger/10 px-3 py-2 text-sm text-danger">
+        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
           Access denied for that route.
         </p>
       ) : null}
 
       <div>
-        <h1 className="text-3xl font-bold">Welcome back, {user.email}</h1>
-        <p className="text-muted">Monitor active projects, sessions, and investigations.</p>
+        <h1 className="text-3xl font-bold uppercase tracking-wider">WELCOME_BACK, COMMANDER.</h1>
+        <p className="text-sm text-muted">System diagnostics nominal. Active agents ready for deployment.</p>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-3">
-        <article className="rounded-xl border border-slate-200 bg-panel p-5">
-          <h2 className="text-sm font-medium text-muted">Active Projects</h2>
-          <p className="mt-2 text-3xl font-bold">{projects.length}</p>
+      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+        <article className="rf-panel rf-clip p-5">
+          <h2 className="text-xs uppercase tracking-wider text-muted">Active Projects</h2>
+          <p className="mt-2 text-3xl font-bold text-text">{String(projects.length).padStart(3, "0")}</p>
         </article>
-        <article className="rounded-xl border border-slate-200 bg-panel p-5 md:col-span-2">
-          <h2 className="text-sm font-medium text-muted">Running Sessions</h2>
-          <ul className="mt-3 space-y-2 text-sm">
+        <article className="rf-panel rf-clip p-5">
+          <h2 className="text-xs uppercase tracking-wider text-muted">Running Sessions</h2>
+          <p className="mt-2 text-3xl font-bold text-success">{String(running.length).padStart(3, "0")}</p>
+        </article>
+        <article className="rf-panel rf-clip p-5">
+          <h2 className="text-xs uppercase tracking-wider text-muted">Pending Approvals</h2>
+          <p className="mt-2 text-3xl font-bold text-warning">001</p>
+        </article>
+        <article className="rf-panel rf-clip p-5">
+          <h2 className="text-xs uppercase tracking-wider text-muted">Operator</h2>
+          <p className="mt-2 truncate text-base font-semibold text-accent">{user.email}</p>
+        </article>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <div className="rf-panel rf-clip p-6 lg:col-span-2">
+          <div className="mb-5 flex items-center justify-between">
+            <h2 className="text-lg uppercase tracking-wider text-accent">Active Sessions</h2>
+            <Link href="/projects" className="text-xs uppercase tracking-wider text-muted hover:text-accent">
+              View All
+            </Link>
+          </div>
+          <ul className="space-y-2 text-sm">
             {running.length ? (
               running.map((session) => (
-                <li key={session.sessionId} className="flex items-center justify-between rounded-md bg-slate-50 px-3 py-2">
-                  <Link href={`/projects/${session.projectId}`}>{session.projectName}</Link>
-                  <span>{session.agentName}</span>
-                  <span className="font-medium uppercase text-accent">{session.status}</span>
+                <li key={session.sessionId} className="flex items-center justify-between border-b border-neutral-900 px-2 py-3">
+                  <div>
+                    <p className="font-semibold text-text">
+                      <Link href={`/projects/${session.projectId}`}>{session.projectName}</Link>
+                    </p>
+                    <p className="text-xs text-muted">{session.agentName}</p>
+                  </div>
+                  <span className="text-xs uppercase text-success">{session.status}</span>
                 </li>
               ))
             ) : (
               <li className="text-muted">No active sessions.</li>
             )}
           </ul>
-        </article>
+        </div>
+        <div className="rf-panel rf-clip p-6">
+          <h2 className="mb-4 text-lg uppercase tracking-wider text-accent">Quick Actions</h2>
+          <div className="space-y-3">
+            <Link href="/projects" className="rf-button-primary w-full">
+              New Project
+            </Link>
+            <Link href="/projects" className="rf-button-secondary w-full">
+              Start Session
+            </Link>
+            <Link href="/investigations" className="rf-button-secondary w-full">
+              Investigation
+            </Link>
+          </div>
+        </div>
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-panel p-6">
-        <h2 className="text-xl font-semibold">Recent Investigations</h2>
-        <p className="mt-2 text-sm text-muted">Investigation history will appear here as users run deep-dive queries.</p>
+      <div className="rf-panel rf-clip p-6">
+        <h2 className="text-lg uppercase tracking-wider text-accent">Recent Investigations</h2>
+        <p className="mt-2 text-sm text-muted">Investigation history appears here as users run deep-dive queries.</p>
       </div>
-
-      <Link href="/projects" className="inline-flex rounded-md bg-accent px-4 py-2 font-medium text-white hover:opacity-90">
-        Create New Project
-      </Link>
     </section>
   );
 }

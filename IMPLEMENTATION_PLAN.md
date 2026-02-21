@@ -102,22 +102,22 @@
 
 ### 9) UI Parity Remediation (Mockups -> Implemented App)
 - [ ] Create route-to-screen parity matrix (all screens and mock states)
-- [ ] Add global visual tokens for terminal theme (colors, typography, borders, glow, clip corners)
-- [ ] Build shared UI primitives for mock-consistent shell/cards/modals/badges
-- [ ] Refactor workspace layout header/footer to match mock global chrome
-- [ ] Refactor main navigation and project sub-navigation to mock style and active states
-- [ ] Update `/login` to match `LoginScreen.tsx` visual structure
-- [ ] Update `/dashboard` to match `DashboardScreen.tsx` layout and cards
-- [ ] Update `/projects` to match `ProjectListScreen.tsx` list + modal presentation
-- [ ] Update `/projects/[projectId]` to match `ProjectOverviewScreen.tsx` layout
-- [ ] Update `/projects/[projectId]/sessions/new` to match `SessionCreatorScreen.tsx`
-- [ ] Update `/projects/[projectId]/sessions` to match `ProjectSessionsListScreen.tsx`
-- [ ] Update `/projects/[projectId]/sessions/[sessionId]` to match `SessionRunnerScreen.tsx` states
-- [ ] Update `/projects/[projectId]/repositories` to match `RepositoryListScreen.tsx`
-- [ ] Update `/projects/[projectId]/repositories/[repoId]` to match `ServiceRepositoryDetailScreen.tsx` tabs
-- [ ] Update `/projects/[projectId]/docs` to match `DocumentationWikiScreen.tsx`
-- [ ] Update `/investigations` to match `InvestigationViewScreen.tsx` states
-- [ ] Update `/improvement-pipeline` to match `ImprovementPipelineQueueScreen.tsx` states
-- [ ] Update `/agents` to match `AgentManagementScreen.tsx` states
-- [ ] Update `/admin` to match `AdminDashboardScreen.tsx` tabs/modals
+- [x] Add global visual tokens for terminal theme (colors, typography, borders, glow, clip corners)
+- [x] Build shared UI primitives for mock-consistent shell/cards/modals/badges
+- [x] Refactor workspace layout header/footer to match mock global chrome
+- [x] Refactor main navigation and project sub-navigation to mock style and active states
+- [x] Update `/login` to match `LoginScreen.tsx` visual structure
+- [x] Update `/dashboard` to match `DashboardScreen.tsx` layout and cards
+- [x] Update `/projects` to match `ProjectListScreen.tsx` list + modal presentation
+- [x] Update `/projects/[projectId]` to match `ProjectOverviewScreen.tsx` layout
+- [x] Update `/projects/[projectId]/sessions/new` to match `SessionCreatorScreen.tsx`
+- [x] Update `/projects/[projectId]/sessions` to match `ProjectSessionsListScreen.tsx`
+- [x] Update `/projects/[projectId]/sessions/[sessionId]` to match `SessionRunnerScreen.tsx` states
+- [x] Update `/projects/[projectId]/repositories` to match `RepositoryListScreen.tsx`
+- [x] Update `/projects/[projectId]/repositories/[repoId]` to match `ServiceRepositoryDetailScreen.tsx` tabs
+- [x] Update `/projects/[projectId]/docs` to match `DocumentationWikiScreen.tsx`
+- [x] Update `/investigations` to match `InvestigationViewScreen.tsx` states
+- [x] Update `/improvement-pipeline` to match `ImprovementPipelineQueueScreen.tsx` states
+- [x] Update `/agents` to match `AgentManagementScreen.tsx` states
+- [x] Update `/admin` to match `AdminDashboardScreen.tsx` tabs/modals
 - [ ] Add visual regression snapshots (desktop + mobile) for critical screens

@@ -9,18 +9,21 @@ const tabs = [
 
 export function ProjectSubNav({ projectId, active }: { projectId: string; active: (typeof tabs)[number]["key"] }) {
   return (
-    <nav className="flex flex-wrap gap-2 rounded-lg border border-slate-200 bg-panel p-2">
+    <nav className="border-b border-accent bg-panelSoft px-4 py-3">
+      <div className="flex flex-wrap items-center gap-7">
       {tabs.map((tab) => (
         <Link
           key={tab.key}
           href={`/projects/${projectId}${tab.suffix}`}
-          className={`rounded-md px-3 py-1.5 text-sm font-medium ${
-            active === tab.key ? "bg-accent text-white" : "text-slate-700 hover:bg-slate-100"
+          className={`relative text-xs uppercase tracking-wider ${
+            active === tab.key ? "text-accent" : "text-text hover:text-accent"
           }`}
         >
           {tab.label}
+          {active === tab.key ? <span className="absolute -bottom-[13px] left-0 h-[2px] w-full bg-accent shadow-[0_0_8px_#ec4899]" /> : null}
         </Link>
       ))}
+      </div>
     </nav>
   );
 }

@@ -20,23 +20,23 @@ export default async function ProjectRepositoriesPage({
 
   return (
     <section className="space-y-6">
-      <div className="text-sm text-muted">
+      <div className="text-xs uppercase tracking-wider text-muted">
         <Link href="/dashboard">Dashboard</Link> / <Link href="/projects">Projects</Link> /{" "}
         <Link href={`/projects/${projectId}`}>{project.name}</Link> / Repositories
       </div>
       <ProjectSubNav projectId={projectId} active="repositories" />
-      <div className="rounded-xl border border-slate-200 bg-panel p-6">
-        <h1 className="text-2xl font-bold">Repositories</h1>
+      <div className="rf-panel p-6">
+        <h1 className="text-2xl font-bold uppercase tracking-wider">Repositories</h1>
         <ul className="mt-4 space-y-3">
           {repositories.map((repo) => (
-            <li key={repo.id} className="rounded-md border border-slate-200 bg-slate-50 p-4">
+            <li key={repo.id} className="rf-clip border border-accent bg-panelSoft p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <Link href={`/projects/${projectId}/repositories/${repo.id}`} className="text-lg font-semibold">
+                <Link href={`/projects/${projectId}/repositories/${repo.id}`} className="text-lg font-semibold hover:text-accent">
                   {repo.name}
                 </Link>
                 <span
-                  className={`rounded-full px-3 py-1 text-xs font-semibold uppercase ${
-                    repo.status === "active" ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"
+                  className={`px-3 py-1 text-[10px] font-semibold uppercase tracking-wider ${
+                    repo.status === "active" ? "bg-success text-black" : "bg-warning text-black"
                   }`}
                 >
                   {repo.status}

@@ -49,31 +49,31 @@ export default async function InvestigationsPage({
 
   return (
     <section className="space-y-6">
-      <div className="rounded-xl border border-slate-200 bg-panel p-6">
-        <h1 className="text-2xl font-bold">Investigation Mode</h1>
+      <div className="rf-panel p-6">
+        <h1 className="text-3xl font-bold uppercase tracking-wider">Investigation Mode</h1>
         <p className="mt-2 text-sm text-muted">
           Run deep-dive analysis queries across parent repository or all linked services.
         </p>
 
         {params.error ? (
-          <p className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+          <p className="mt-4 border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
             Enter an investigation query before starting.
           </p>
         ) : null}
 
         <form action={startInvestigationAction} className="mt-6 space-y-4">
-          <label className="block text-sm font-medium">
+          <label className="block text-xs uppercase tracking-wider text-accent">
             Investigation Query
             <input
               name="query"
               defaultValue={query ?? ""}
               placeholder="Analyze security patterns across all services"
-              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+              className="rf-input mt-2"
             />
           </label>
 
           <fieldset className="space-y-2">
-            <legend className="text-sm font-medium">Scope Selector</legend>
+            <legend className="text-xs uppercase tracking-wider text-accent">Scope Selector</legend>
             <label className="flex items-center gap-2 text-sm">
               <input type="radio" name="scope" value="parent_repo" defaultChecked={scope === "parent_repo"} />
               Parent Repo Only
@@ -85,36 +85,36 @@ export default async function InvestigationsPage({
           </fieldset>
 
           <div className="flex flex-wrap gap-2">
-            <button type="submit" className="rounded-md bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+            <button type="submit" className="rf-button-primary">
               Start Investigation
             </button>
             <a
               href={exportHref}
               download={result ? `investigation-${Date.now()}.md` : undefined}
-              className={`rounded-md border px-4 py-2 text-sm font-medium ${
-                result ? "border-slate-300 hover:bg-slate-50" : "cursor-not-allowed border-slate-200 text-slate-400"
+              className={`border px-4 py-2 text-xs font-bold uppercase tracking-wider ${
+                result ? "border-accent text-text hover:bg-accent hover:text-black" : "cursor-not-allowed border-neutral-900 text-neutral-700"
               }`}
             >
               Export Report
             </a>
-            <Link href="/investigations" className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium hover:bg-slate-50">
+            <Link href="/investigations" className="rf-button-secondary">
               Close
             </Link>
           </div>
         </form>
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-panel p-6">
-        <h2 className="text-lg font-semibold">Results</h2>
+      <div className="rf-panel p-6">
+        <h2 className="text-lg font-semibold uppercase tracking-wider text-accent">Results</h2>
         {!result ? (
           <div className="mt-3">
             <EmptyState title="No Results Loaded" description="Enter a query and click Start Investigation." />
           </div>
         ) : (
           <div className="mt-4 space-y-4">
-            <p className="rounded-md bg-slate-100 px-3 py-2 text-sm">{result.summary}</p>
+            <p className="border border-neutral-900 bg-black px-3 py-2 text-sm">{result.summary}</p>
             {result.items.map((item) => (
-              <article key={`${item.service}-${item.filePath}`} className="rounded-md border border-slate-200 p-4">
+              <article key={`${item.service}-${item.filePath}`} className="border border-accent p-4">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm">
                   <p className="font-medium">
                     {item.service} • {item.filePath}
@@ -123,7 +123,7 @@ export default async function InvestigationsPage({
                     Open in GitHub
                   </a>
                 </div>
-                <pre className="overflow-x-auto rounded-md bg-slate-900 p-3 text-xs text-emerald-300">{item.snippet}</pre>
+                <pre className="overflow-x-auto border border-neutral-900 bg-black p-3 text-xs text-success">{item.snippet}</pre>
               </article>
             ))}
           </div>

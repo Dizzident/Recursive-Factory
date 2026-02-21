@@ -8,13 +8,16 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        bg: "#f5f7fb",
-        panel: "#ffffff",
-        text: "#111827",
-        muted: "#64748b",
-        accent: "#0f766e",
-        warning: "#b45309",
-        danger: "#b91c1c"
+        bg: "#000000",
+        panel: "#111111",
+        panelSoft: "#171717",
+        text: "#f5f5f5",
+        muted: "#a3a3a3",
+        accent: "#ec4899",
+        accentAlt: "#4a6fa5",
+        success: "#22c55e",
+        warning: "#f59e0b",
+        danger: "#ef4444"
       }
     }
   },

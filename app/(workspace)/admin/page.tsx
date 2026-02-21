@@ -86,47 +86,47 @@ export default async function AdminPage({
   return (
     <section className="space-y-6">
       <div>
-        <h1 className="text-3xl font-bold">Admin Dashboard</h1>
+        <h1 className="text-3xl font-bold uppercase tracking-wider">Admin Dashboard</h1>
         <p className="text-muted">Manage users, roles, and global system settings.</p>
       </div>
 
       {params.toast === "user_invited" ? (
-        <p className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">User Invited</p>
+        <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">User Invited</p>
       ) : null}
       {params.toast === "role_updated" ? (
-        <p className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">Role Updated</p>
+        <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Role Updated</p>
       ) : null}
       {params.toast === "user_deactivated" ? (
-        <p className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">User Deactivated</p>
+        <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">User Deactivated</p>
       ) : null}
       {params.toast === "settings_saved" ? (
-        <p className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">Settings Saved</p>
+        <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Settings Saved</p>
       ) : null}
 
       {params.error ? (
-        <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">Request validation failed. Check inputs and try again.</p>
+        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Request validation failed. Check inputs and try again.</p>
       ) : null}
 
-      <div className="flex flex-wrap gap-2 rounded-lg border border-slate-200 bg-panel p-2">
+      <div className="flex flex-wrap gap-2 border border-accent bg-panel p-2">
         <Link
           href="/admin?tab=userManagement"
-          className={`rounded-md px-3 py-1.5 text-sm font-medium ${tab === "userManagement" ? "bg-accent text-white" : "hover:bg-slate-100"}`}
+          className={`px-3 py-1.5 text-xs font-bold uppercase tracking-wider ${tab === "userManagement" ? "bg-accent text-black" : "hover:bg-panelSoft"}`}
         >
           User Management
         </Link>
         <Link
           href="/admin?tab=systemSettings"
-          className={`rounded-md px-3 py-1.5 text-sm font-medium ${tab === "systemSettings" ? "bg-accent text-white" : "hover:bg-slate-100"}`}
+          className={`px-3 py-1.5 text-xs font-bold uppercase tracking-wider ${tab === "systemSettings" ? "bg-accent text-black" : "hover:bg-panelSoft"}`}
         >
           System Settings
         </Link>
       </div>
 
       {tab === "userManagement" ? (
-        <div className="rounded-xl border border-slate-200 bg-panel p-6">
+        <div className="rf-panel p-6">
           <div className="mb-4 flex items-center justify-between">
             <h2 className="text-xl font-semibold">Users</h2>
-            <Link href="/admin?tab=userManagement&modal=inviteUserModal" className="rounded-md bg-accent px-4 py-2 text-sm font-semibold text-white">
+            <Link href="/admin?tab=userManagement&modal=inviteUserModal" className="rf-button-primary">
               Invite User
             </Link>
           </div>
@@ -134,7 +134,7 @@ export default async function AdminPage({
           <div className="overflow-x-auto">
             <table className="w-full min-w-[760px] text-left text-sm">
               <thead>
-                <tr className="border-b border-slate-200 text-muted">
+                <tr className="border-b border-accent/30 text-muted">
                   <th className="px-2 py-2 font-medium">Email</th>
                   <th className="px-2 py-2 font-medium">Role</th>
                   <th className="px-2 py-2 font-medium">Status</th>
@@ -144,7 +144,7 @@ export default async function AdminPage({
               </thead>
               <tbody>
                 {users.map((user) => (
-                  <tr key={user.id} className="border-b border-slate-100">
+                  <tr key={user.id} className="border-b border-neutral-900">
                     <td className="px-2 py-3">{user.email}</td>
                     <td className="px-2 py-3">{user.role}</td>
                     <td className="px-2 py-3">{user.active ? "Active" : "Inactive"}</td>
@@ -153,7 +153,7 @@ export default async function AdminPage({
                       <div className="flex gap-2">
                         <Link
                           href={`/admin?tab=userManagement&modal=editUserRoleModal&editUserId=${user.id}`}
-                          className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-50"
+                          className="border border-accent px-3 py-1.5 text-xs font-semibold uppercase tracking-wider hover:bg-accent hover:text-black"
                         >
                           Edit Role
                         </Link>
@@ -161,7 +161,7 @@ export default async function AdminPage({
                           <input type="hidden" name="userId" value={user.id} />
                           <button
                             type="submit"
-                            className="rounded-md border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50"
+                            className="border border-danger px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-danger hover:bg-danger hover:text-black"
                           >
                             Deactivate
                           </button>
@@ -177,37 +177,37 @@ export default async function AdminPage({
       ) : null}
 
       {tab === "systemSettings" ? (
-        <div className="rounded-xl border border-slate-200 bg-panel p-6">
+        <div className="rf-panel p-6">
           <h2 className="text-xl font-semibold">System Settings</h2>
           <form action={saveSettingsAction} className="mt-4 space-y-4">
-            <label className="block text-sm font-medium">
+            <label className="block text-xs uppercase tracking-wider text-accent">
               Default AI Model
               <input
                 name="defaultAiModel"
                 defaultValue={settings.defaultAiModel}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+                className="rf-input mt-2"
                 required
               />
             </label>
-            <label className="block text-sm font-medium">
+            <label className="block text-xs uppercase tracking-wider text-accent">
               Storage Path Configuration
               <input
                 name="storagePath"
                 defaultValue={settings.storagePath}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+                className="rf-input mt-2"
                 required
               />
             </label>
-            <label className="block text-sm font-medium">
+            <label className="block text-xs uppercase tracking-wider text-accent">
               GitHub App Settings
               <input
                 name="githubAppSettings"
                 defaultValue={settings.githubAppSettings}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+                className="rf-input mt-2"
                 required
               />
             </label>
-            <button type="submit" className="rounded-md bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+            <button type="submit" className="rf-button-primary">
               Save Settings
             </button>
           </form>
@@ -215,27 +215,27 @@ export default async function AdminPage({
       ) : null}
 
       {params.modal === "inviteUserModal" ? (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-md rounded-xl bg-panel p-6 shadow-lg">
+        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/80 p-4">
+          <div className="rf-panel rf-clip w-full max-w-md p-6">
             <h3 className="text-lg font-semibold">Invite User</h3>
             <form action={inviteUserAction} className="mt-4 space-y-4">
-              <label className="block text-sm font-medium">
+              <label className="block text-xs uppercase tracking-wider text-accent">
                 User Email
-                <input name="email" type="email" required className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" />
+                <input name="email" type="email" required className="rf-input mt-2" />
               </label>
-              <label className="block text-sm font-medium">
+              <label className="block text-xs uppercase tracking-wider text-accent">
                 Role Selection
-                <select name="role" defaultValue="standard" className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2">
+                <select name="role" defaultValue="standard" className="rf-input mt-2">
                   <option value="standard">Standard</option>
                   <option value="power_user">Power User</option>
                   <option value="admin">Admin</option>
                 </select>
               </label>
               <div className="flex justify-end gap-2">
-                <Link href="/admin?tab=userManagement" className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium hover:bg-slate-50">
+                <Link href="/admin?tab=userManagement" className="rf-button-secondary">
                   Cancel
                 </Link>
-                <button type="submit" className="rounded-md bg-accent px-4 py-2 text-sm font-semibold text-white">
+                <button type="submit" className="rf-button-primary">
                   Send Invite
                 </button>
               </div>
@@ -245,28 +245,28 @@ export default async function AdminPage({
       ) : null}
 
       {params.modal === "editUserRoleModal" && editingUser ? (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-md rounded-xl bg-panel p-6 shadow-lg">
+        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/80 p-4">
+          <div className="rf-panel rf-clip w-full max-w-md p-6">
             <h3 className="text-lg font-semibold">Edit User Role</h3>
             <form action={editUserRoleAction} className="mt-4 space-y-4">
               <input type="hidden" name="userId" value={editingUser.id} />
-              <label className="block text-sm font-medium">
+              <label className="block text-xs uppercase tracking-wider text-accent">
                 User Email
-                <input value={editingUser.email} readOnly className="mt-1 w-full rounded-md border border-slate-300 bg-slate-50 px-3 py-2" />
+                <input value={editingUser.email} readOnly className="rf-input mt-2 border-neutral-800 text-muted" />
               </label>
-              <label className="block text-sm font-medium">
+              <label className="block text-xs uppercase tracking-wider text-accent">
                 Role Selection
-                <select name="role" defaultValue={editingUser.role} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2">
+                <select name="role" defaultValue={editingUser.role} className="rf-input mt-2">
                   <option value="standard">Standard</option>
                   <option value="power_user">Power User</option>
                   <option value="admin">Admin</option>
                 </select>
               </label>
               <div className="flex justify-end gap-2">
-                <Link href="/admin?tab=userManagement" className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium hover:bg-slate-50">
+                <Link href="/admin?tab=userManagement" className="rf-button-secondary">
                   Cancel
                 </Link>
-                <button type="submit" className="rounded-md bg-accent px-4 py-2 text-sm font-semibold text-white">
+                <button type="submit" className="rf-button-primary">
                   Save
                 </button>
               </div>

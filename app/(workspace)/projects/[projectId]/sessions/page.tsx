@@ -39,26 +39,26 @@ export default async function ProjectSessionsPage({
 
   return (
     <section className="space-y-6">
-      <div className="text-sm text-muted">
+      <div className="text-xs uppercase tracking-wider text-muted">
         <Link href="/dashboard">Dashboard</Link> / <Link href="/projects">Projects</Link> /{" "}
         <Link href={`/projects/${projectId}`}>{project.name}</Link> / Sessions
       </div>
 
       <ProjectSubNav projectId={projectId} active="sessions" />
 
-      <div className="rounded-xl border border-slate-200 bg-panel p-6">
+      <div className="rf-panel p-6">
         <div className="mb-4 flex items-center justify-between">
-          <h1 className="text-2xl font-bold">Sessions</h1>
-          <Link href={`/projects/${projectId}/sessions/new`} className="rounded-md bg-accent px-4 py-2 text-sm font-semibold text-white">
+          <h1 className="text-2xl font-bold uppercase tracking-wider">Sessions</h1>
+          <Link href={`/projects/${projectId}/sessions/new`} className="rf-button-primary">
             Start New Session
           </Link>
         </div>
 
         <form action={applyFiltersAction} className="mb-4 grid gap-3 md:grid-cols-3">
           <input type="hidden" name="projectId" value={projectId} />
-          <label className="text-sm font-medium">
+          <label className="text-xs uppercase tracking-wider text-accent">
             Status
-            <select name="status" defaultValue={statusFilter} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2">
+            <select name="status" defaultValue={statusFilter} className="rf-input mt-2">
               <option value="all">All</option>
               <option value="executing">Executing</option>
               <option value="completed">Completed</option>
@@ -67,9 +67,9 @@ export default async function ProjectSessionsPage({
               <option value="approved">Approved</option>
             </select>
           </label>
-          <label className="text-sm font-medium">
+          <label className="text-xs uppercase tracking-wider text-accent">
             Agent
-            <select name="agentId" defaultValue={agentFilter} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2">
+            <select name="agentId" defaultValue={agentFilter} className="rf-input mt-2">
               <option value="all">All</option>
               {allAgents.map((agent) => (
                 <option key={agent.id} value={agent.id}>
@@ -79,7 +79,7 @@ export default async function ProjectSessionsPage({
             </select>
           </label>
           <div className="self-end">
-            <button type="submit" className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium hover:bg-slate-50">
+            <button type="submit" className="rf-button-secondary">
               Apply Filters
             </button>
           </div>
@@ -88,7 +88,7 @@ export default async function ProjectSessionsPage({
         <div className="overflow-x-auto">
           <table className="w-full min-w-[980px] text-left text-sm">
             <thead>
-              <tr className="border-b border-slate-200 text-muted">
+              <tr className="border-b border-accent/30 text-muted">
                 <th className="px-2 py-2 font-medium">Session ID</th>
                 <th className="px-2 py-2 font-medium">Agent</th>
                 <th className="px-2 py-2 font-medium">Type</th>
@@ -103,9 +103,9 @@ export default async function ProjectSessionsPage({
                 const agent = getAgentById(session.agentId);
                 const endTime = session.status === "completed" || session.status === "failed" ? session.updatedAt : "In progress";
                 return (
-                  <tr key={session.id} className="border-b border-slate-100">
+                  <tr key={session.id} className="border-b border-neutral-900">
                     <td className="px-2 py-3">
-                      <Link href={`/projects/${projectId}/sessions/${session.id}`} className="font-semibold">
+                      <Link href={`/projects/${projectId}/sessions/${session.id}`} className="font-semibold hover:text-accent">
                         {session.id}
                       </Link>
                     </td>

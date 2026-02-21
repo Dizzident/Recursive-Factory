@@ -25,7 +25,7 @@ function renderMarkdown(content: string): ReactNode[] {
     }
     if (line.startsWith("- ")) {
       return (
-        <li key={index} className="ml-5 list-disc text-sm">
+        <li key={index} className="ml-5 list-disc text-sm text-muted">
           {line.slice(2)}
         </li>
       );
@@ -34,7 +34,7 @@ function renderMarkdown(content: string): ReactNode[] {
       return <div key={index} className="h-2" />;
     }
     return (
-      <p key={index} className="text-sm text-slate-700">
+      <p key={index} className="text-sm text-muted">
         {line}
       </p>
     );
@@ -64,21 +64,21 @@ export default async function ProjectDocsPage({
 
   return (
     <section className="space-y-6">
-      <div className="text-sm text-muted">
+      <div className="text-xs uppercase tracking-wider text-muted">
         <Link href="/dashboard">Dashboard</Link> / <Link href="/projects">Projects</Link> /{" "}
         <Link href={`/projects/${projectId}`}>{project?.name ?? projectId}</Link> / Documentation
       </div>
       <ProjectSubNav projectId={projectId} active="docs" />
       <div className="grid gap-4 lg:grid-cols-[320px,1fr]">
-        <aside className="rounded-xl border border-slate-200 bg-panel p-4">
-          <h2 className="text-sm font-semibold uppercase text-muted">Documentation Tree</h2>
+        <aside className="rf-panel p-4">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-accent">Documentation Tree</h2>
           <ul className="mt-3 space-y-2 text-sm">
             {nodes.map((node) => (
               <li key={node.id}>
                 <a
                   href={`/projects/${projectId}/docs?nodeId=${node.id}`}
-                  className={`block rounded-md px-3 py-2 ${
-                    selectedNode?.id === node.id ? "bg-cyan-50 text-accent" : "bg-slate-50 hover:bg-slate-100"
+                  className={`block px-3 py-2 ${
+                    selectedNode?.id === node.id ? "border border-accent bg-black text-accent" : "border border-neutral-900 bg-black hover:border-accent"
                   }`}
                 >
                   <p className="font-medium">{node.title}</p>
@@ -89,7 +89,7 @@ export default async function ProjectDocsPage({
           </ul>
         </aside>
 
-        <article className="rounded-xl border border-slate-200 bg-panel p-6">
+        <article className="rf-panel p-6">
           {!selectedNode ? (
             <EmptyState title="No Documentation Nodes" description="No read-only documentation nodes are available for this project yet." />
           ) : (
