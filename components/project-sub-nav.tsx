@@ -20,7 +20,7 @@ export function ProjectSubNav({ projectId, active }: { projectId: string; active
           }`}
         >
           {tab.label}
-          {active === tab.key ? <span className="absolute -bottom-[13px] left-0 h-[2px] w-full bg-accent shadow-[0_0_8px_#ec4899]" /> : null}
+          {active === tab.key ? <span className="absolute -bottom-[13px] left-0 h-[2px] w-full bg-accent shadow-[0_0_8px_#00e5ff]" /> : null}
         </Link>
       ))}
       </div>

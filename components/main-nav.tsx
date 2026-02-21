@@ -29,7 +29,7 @@ export function MainNav({ role }: { role: UserRole }) {
           className="group flex items-center gap-2 text-xs uppercase tracking-wider text-text transition hover:text-accent"
         >
           <span className="opacity-70 group-hover:opacity-100">{item.label}</span>
-          {item.roles ? <span className="text-[10px] text-pink-700">[ADMIN]</span> : null}
+          {item.roles ? <span className="text-[10px] text-cyan-400">[ADMIN]</span> : null}
         </Link>
       ))}
     </nav>

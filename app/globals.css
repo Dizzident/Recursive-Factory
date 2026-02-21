@@ -19,8 +19,8 @@ a {
   .rf-shell {
     @apply min-h-screen bg-bg text-text;
     background-image:
-      linear-gradient(rgba(236, 72, 153, 0.08) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(236, 72, 153, 0.08) 1px, transparent 1px);
+      linear-gradient(rgba(0, 229, 255, 0.08) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0, 229, 255, 0.08) 1px, transparent 1px);
     background-size: 36px 36px;
   }
 
@@ -41,6 +41,6 @@ a {
   }
 
   .rf-input {
-    @apply w-full border border-accent bg-black px-3 py-2 text-sm text-text placeholder:text-muted focus:border-pink-300 focus:outline-none;
+    @apply w-full border border-accent bg-black px-3 py-2 text-sm text-text placeholder:text-muted focus:border-cyan-300 focus:outline-none;
   }
 }
