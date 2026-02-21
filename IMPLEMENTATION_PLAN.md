@@ -2,8 +2,8 @@
 
 ## User Context
 - Source of truth is `SPEC.md`.
-- Repository currently contains only documentation (`SPEC.md`, `README.md`, `AGENTS.md`) and no pre-existing application code.
-- No design mockup `.tsx` files are present in this export, so UI implementation will follow the screen behavior and content hierarchy defined in `SPEC.md`.
+- Repository contains a functional Next.js implementation plus Mowgli screen mockups under `screens/*.tsx`.
+- The screen `.tsx` files are static visual references and must be matched closely while preserving implemented behavior from `SPEC.md`.
 - User requested direct implementation from spec without additional discovery questions.
 
 ## Technical Stack Summary
@@ -99,3 +99,25 @@
 - [x] Ensure desktop/mobile responsive behavior for core screens
 - [x] Add minimal tests for access control and key journey transitions
 - [x] Add basic seed data and utilities for deterministic demo behavior
+
+### 9) UI Parity Remediation (Mockups -> Implemented App)
+- [ ] Create route-to-screen parity matrix (all screens and mock states)
+- [ ] Add global visual tokens for terminal theme (colors, typography, borders, glow, clip corners)
+- [ ] Build shared UI primitives for mock-consistent shell/cards/modals/badges
+- [ ] Refactor workspace layout header/footer to match mock global chrome
+- [ ] Refactor main navigation and project sub-navigation to mock style and active states
+- [ ] Update `/login` to match `LoginScreen.tsx` visual structure
+- [ ] Update `/dashboard` to match `DashboardScreen.tsx` layout and cards
+- [ ] Update `/projects` to match `ProjectListScreen.tsx` list + modal presentation
+- [ ] Update `/projects/[projectId]` to match `ProjectOverviewScreen.tsx` layout
+- [ ] Update `/projects/[projectId]/sessions/new` to match `SessionCreatorScreen.tsx`
+- [ ] Update `/projects/[projectId]/sessions` to match `ProjectSessionsListScreen.tsx`
+- [ ] Update `/projects/[projectId]/sessions/[sessionId]` to match `SessionRunnerScreen.tsx` states
+- [ ] Update `/projects/[projectId]/repositories` to match `RepositoryListScreen.tsx`
+- [ ] Update `/projects/[projectId]/repositories/[repoId]` to match `ServiceRepositoryDetailScreen.tsx` tabs
+- [ ] Update `/projects/[projectId]/docs` to match `DocumentationWikiScreen.tsx`
+- [ ] Update `/investigations` to match `InvestigationViewScreen.tsx` states
+- [ ] Update `/improvement-pipeline` to match `ImprovementPipelineQueueScreen.tsx` states
+- [ ] Update `/agents` to match `AgentManagementScreen.tsx` states
+- [ ] Update `/admin` to match `AdminDashboardScreen.tsx` tabs/modals
+- [ ] Add visual regression snapshots (desktop + mobile) for critical screens
