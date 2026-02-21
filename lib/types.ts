@@ -49,8 +49,53 @@ export interface Agent {
   id: string;
   name: string;
   description: string;
+  systemPrompt: string;
+  tools: string[];
   version: string;
   isActive: boolean;
+  draft: boolean;
+  updatedAt: string;
+}
+
+export interface AgentVersionNote {
+  id: string;
+  agentId: string;
+  version: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface ServiceRepository {
+  id: string;
+  projectId: string;
+  name: string;
+  description: string;
+  githubUrl: string;
+  status: "active" | "deprecated";
+  fileCount: number;
+  linesOfCode: number;
+  lastCommit: string;
+  updatedAt: string;
+}
+
+export interface SessionTouchpoint {
+  id: string;
+  sessionId: string;
+  serviceRepositoryId: string;
+  summary: string;
+  createdAt: string;
+}
+
+export interface DocumentationNode {
+  id: string;
+  projectId: string;
+  serviceRepositoryId?: string;
+  title: string;
+  path: string;
+  content: string;
+  isReadOnly: boolean;
+  generatedBySessionId: string;
+  updatedAt: string;
 }
 
 export interface RunningSessionView {
@@ -65,5 +110,33 @@ export interface SystemSettings {
   defaultAiModel: string;
   storagePath: string;
   githubAppSettings: string;
+  updatedAt: string;
+}
+
+export interface InvestigationResultItem {
+  filePath: string;
+  service: string;
+  snippet: string;
+  githubUrl: string;
+}
+
+export interface InvestigationResult {
+  query: string;
+  scope: "parent_repo" | "all_services";
+  summary: string;
+  items: InvestigationResultItem[];
+  generatedAt: string;
+}
+
+export interface ImprovementTask {
+  id: string;
+  sourceSessionId: string;
+  type: "scaffolding_update" | "application_update";
+  description: string;
+  reflectionText: string;
+  proposedChange: string;
+  status: "queued" | "testing" | "approved" | "deployed" | "rejected";
+  autoVerified: boolean;
+  createdAt: string;
   updatedAt: string;
 }

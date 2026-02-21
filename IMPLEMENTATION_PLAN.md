@@ -17,19 +17,19 @@
 ## File Structure Plan
 - `app/`
 - `app/(auth)/login/page.tsx`
-- `app/(app)/layout.tsx`
-- `app/(app)/dashboard/page.tsx`
-- `app/(app)/projects/page.tsx`
-- `app/(app)/projects/[projectId]/page.tsx`
-- `app/(app)/projects/[projectId]/sessions/page.tsx`
-- `app/(app)/projects/[projectId]/sessions/[sessionId]/page.tsx`
-- `app/(app)/projects/[projectId]/repositories/page.tsx`
-- `app/(app)/projects/[projectId]/repositories/[repoId]/page.tsx`
-- `app/(app)/projects/[projectId]/docs/page.tsx`
-- `app/(app)/investigations/page.tsx`
-- `app/(app)/agents/page.tsx`
-- `app/(app)/improvement-pipeline/page.tsx`
-- `app/(app)/admin/page.tsx`
+- `app/(workspace)/layout.tsx`
+- `app/(workspace)/dashboard/page.tsx`
+- `app/(workspace)/projects/page.tsx`
+- `app/(workspace)/projects/[projectId]/page.tsx`
+- `app/(workspace)/projects/[projectId]/sessions/page.tsx`
+- `app/(workspace)/projects/[projectId]/sessions/[sessionId]/page.tsx`
+- `app/(workspace)/projects/[projectId]/repositories/page.tsx`
+- `app/(workspace)/projects/[projectId]/repositories/[repoId]/page.tsx`
+- `app/(workspace)/projects/[projectId]/docs/page.tsx`
+- `app/(workspace)/investigations/page.tsx`
+- `app/(workspace)/agents/page.tsx`
+- `app/(workspace)/improvement-pipeline/page.tsx`
+- `app/(workspace)/admin/page.tsx`
 - `app/globals.css`
 - `components/` (layout, nav, cards, modals, tables, status badges)
 - `lib/types.ts`
@@ -67,35 +67,35 @@
 - [x] Implement role-gated “View Full Log” action
 
 ### 4) Post-Session Reflection and Improvement
-- [ ] Implement session-end hook in app logic (on completed/failed transition)
-- [ ] Persist reflection output on session records
-- [ ] Generate improvement tasks from reflection data
-- [ ] Implement improvement queue with filters and detail view
-- [ ] Implement approve/reject/manual deployment actions and status transitions
+- [x] Implement session-end hook in app logic (on completed/failed transition)
+- [x] Persist reflection output on session records
+- [x] Generate improvement tasks from reflection data
+- [x] Implement improvement queue with filters and detail view
+- [x] Implement approve/reject/manual deployment actions and status transitions
 
 ### 5) Investigation and Deep Dive
-- [ ] Implement investigation query UI with scope selector
-- [ ] Implement streamed results view with syntax-highlighted snippets
-- [ ] Implement export report as markdown
-- [ ] Implement close/reset workflow
+- [x] Implement investigation query UI with scope selector
+- [x] Implement streamed results view with syntax-highlighted snippets
+- [x] Implement export report as markdown
+- [x] Implement close/reset workflow
 
 ### 6) Agent Management (Power User)
-- [ ] Implement agents list/details split view
-- [ ] Implement create agent modal (v1.0.0 initialization)
-- [ ] Implement editable prompt/tools fields and draft state
-- [ ] Implement save version note modal and version history updates
-- [ ] Implement run test suite simulation with success/failure feedback
+- [x] Implement agents list/details split view
+- [x] Implement create agent modal (v1.0.0 initialization)
+- [x] Implement editable prompt/tools fields and draft state
+- [x] Implement save version note modal and version history updates
+- [x] Implement run test suite simulation with success/failure feedback
 
 ### 7) Project Detail Areas
-- [ ] Implement project sessions list with status/agent filters
-- [ ] Implement repositories list and repository detail tabs
-- [ ] Implement session touchpoint linkage in repository sessions tab
-- [ ] Implement documentation wiki read-only split view
-- [ ] Implement markdown rendering and breadcrumb path navigation
+- [x] Implement project sessions list with status/agent filters
+- [x] Implement repositories list and repository detail tabs
+- [x] Implement session touchpoint linkage in repository sessions tab
+- [x] Implement documentation wiki read-only split view
+- [x] Implement markdown rendering and breadcrumb path navigation
 
 ### 8) Shared UX and Quality
 - [x] Build main navigation, project sub-navigation, profile menu, and global footer
-- [ ] Implement status badges, toasts, empty states, loading states, and error states
-- [ ] Ensure desktop/mobile responsive behavior for core screens
-- [ ] Add minimal tests for access control and key journey transitions
-- [ ] Add basic seed data and utilities for deterministic demo behavior
+- [x] Implement status badges, toasts, empty states, loading states, and error states
+- [x] Ensure desktop/mobile responsive behavior for core screens
+- [x] Add minimal tests for access control and key journey transitions
+- [x] Add basic seed data and utilities for deterministic demo behavior
