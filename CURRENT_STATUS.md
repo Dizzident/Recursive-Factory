@@ -8,8 +8,8 @@
 - Auth/session guards for protected routes.
 - Role-based access controls for admin/power-user sections.
 - Projects list and project creation flow (with validation and GitHub org/permission inputs).
-- Project overview page with stats and quick actions.
-- Session creation flow (agent selection + prompt).
+- Project overview page with stats, quick actions, documentation activity, and project settings modal.
+- Session creation flow (agent selection + prompt + context linking to prior sessions/repositories).
 - Session runner states:
   - Refinement
   - Plan approval/reject

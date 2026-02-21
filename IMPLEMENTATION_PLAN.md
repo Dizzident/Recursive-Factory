@@ -100,6 +100,8 @@
 - [x] Implement session touchpoint linkage in repository sessions tab
 - [x] Implement documentation wiki read-only split view
 - [x] Implement markdown rendering and breadcrumb path navigation
+- [x] Implement project settings modal (API key/docs sync/external access) and persist project-level settings
+- [x] Implement session context linking (previous sessions/repositories + scope toggles) and persist on session records
 
 ### 8) Shared UX and Quality
 - [x] Build main navigation, project sub-navigation, profile menu, and global footer

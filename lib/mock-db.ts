@@ -7,6 +7,7 @@ import type {
   ImprovementTask,
   InvestigationResult,
   Project,
+  ProjectSettings,
   ProjectMember,
   ServiceRepository,
   Session,
@@ -329,6 +330,19 @@ let systemSettings: SystemSettings = {
   updatedAt: now
 };
 
+const projectSettingsById = new Map<string, ProjectSettings>(
+  projects.map((project) => [
+    project.id,
+    {
+      projectId: project.id,
+      apiKey: `rf-${project.id}-key`,
+      docsSyncEnabled: true,
+      externalApiAccessEnabled: true,
+      updatedAt: now
+    }
+  ])
+);
+
 export function listUsers(): User[] {
   return users.slice();
 }
@@ -405,6 +419,13 @@ export function createProject(input: {
     updatedAt: timestamp
   };
   projects.unshift(project);
+  projectSettingsById.set(project.id, {
+    projectId: project.id,
+    apiKey: `rf-${project.id}-key`,
+    docsSyncEnabled: true,
+    externalApiAccessEnabled: true,
+    updatedAt: timestamp
+  });
   projectMembers.push({
     id: `pm-${projectMembers.length + 1}`,
     projectId: project.id,
@@ -517,6 +538,7 @@ export function createSession(input: {
   userId: string;
   agentId: string;
   initialPrompt: string;
+  context?: Session["context"];
 }): Session {
   const timestamp = new Date().toISOString();
   const numericId = 1200 + sessions.length + 1;
@@ -529,6 +551,7 @@ export function createSession(input: {
     status: "refining",
     initialPrompt: input.initialPrompt,
     plan: "",
+    context: input.context,
     logFilePath: `/var/log/recursive/s-${numericId}.log`,
     createdAt: timestamp,
     updatedAt: timestamp
@@ -666,6 +689,32 @@ export function deactivateUser(userId: string): User | undefined {
 
 export function getSystemSettings(): SystemSettings {
   return { ...systemSettings };
+}
+
+export function getProjectSettings(projectId: string): ProjectSettings | undefined {
+  const settings = projectSettingsById.get(projectId);
+  return settings ? { ...settings } : undefined;
+}
+
+export function updateProjectSettings(input: {
+  projectId: string;
+  apiKey: string;
+  docsSyncEnabled: boolean;
+  externalApiAccessEnabled: boolean;
+}): ProjectSettings | undefined {
+  const existing = projectSettingsById.get(input.projectId);
+  if (!existing) {
+    return undefined;
+  }
+  const updated: ProjectSettings = {
+    projectId: input.projectId,
+    apiKey: input.apiKey,
+    docsSyncEnabled: input.docsSyncEnabled,
+    externalApiAccessEnabled: input.externalApiAccessEnabled,
+    updatedAt: new Date().toISOString()
+  };
+  projectSettingsById.set(input.projectId, updated);
+  return { ...updated };
 }
 
 export function updateSystemSettings(input: {

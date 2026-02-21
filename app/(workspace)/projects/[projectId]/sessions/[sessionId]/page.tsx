@@ -107,6 +107,22 @@ export default async function SessionRunnerPage({
       ) : null}
 
       <div className="rf-panel p-6">
+        {session.context ? (
+          <div className="mb-6 border border-neutral-900 bg-black p-4 text-xs">
+            <p className="mb-2 uppercase tracking-wider text-accentAlt">Session Context</p>
+            <p className="text-muted">
+              Parent repo history: {session.context.includeParentRepositoryHistory ? "on" : "off"} • Dependent services:{" "}
+              {session.context.analyzeDependentServices ? "on" : "off"} • Docs sync:{" "}
+              {session.context.fetchLatestDocumentation ? "on" : "off"} • External API:{" "}
+              {session.context.enableExternalApiAccess ? "on" : "off"}
+            </p>
+            <p className="mt-2 text-muted">
+              Linked sessions: {session.context.linkedSessionIds.length ? session.context.linkedSessionIds.join(", ") : "none"} • Linked repos:{" "}
+              {session.context.linkedRepositoryIds.length ? session.context.linkedRepositoryIds.join(", ") : "none"}
+            </p>
+          </div>
+        ) : null}
+
         {(session.status === "refining" || session.status === "pending_input") && (
           <div className="space-y-5">
             <div className="space-y-3 text-sm">

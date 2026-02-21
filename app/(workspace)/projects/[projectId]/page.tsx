@@ -1,24 +1,61 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
-import { getProjectById, listSessionsForProject } from "@/lib/mock-db";
+import {
+  getProjectById,
+  getProjectSettings,
+  listAgents,
+  listDocumentationNodes,
+  listServiceRepositories,
+  listSessionsForProject,
+  updateProjectSettings
+} from "@/lib/mock-db";
+
+async function updateProjectSettingsAction(formData: FormData) {
+  "use server";
+
+  const projectId = String(formData.get("projectId") || "");
+  const apiKey = String(formData.get("apiKey") || "").trim();
+  const docsSyncEnabled = formData.get("docsSyncEnabled") === "on";
+  const externalApiAccessEnabled = formData.get("externalApiAccessEnabled") === "on";
+
+  if (!projectId || !apiKey) {
+    redirect(`/projects/${projectId}?modal=settings&error=invalid_settings`);
+  }
+
+  updateProjectSettings({
+    projectId,
+    apiKey,
+    docsSyncEnabled,
+    externalApiAccessEnabled
+  });
+  redirect(`/projects/${projectId}?saved=settings`);
+}
 
 export default async function ProjectOverviewPage({
-  params
+  params,
+  searchParams
 }: {
   params: Promise<{ projectId: string }>;
+  searchParams: Promise<{ modal?: string; saved?: string; error?: string }>;
 }) {
   const { projectId } = await params;
   await requireProjectAccess(projectId);
+  const query = await searchParams;
   const project = getProjectById(projectId);
 
   if (!project) {
     notFound();
   }
 
-  const recentSessions = listSessionsForProject(projectId).slice(0, 5);
+  const sessions = listSessionsForProject(projectId);
+  const repositories = listServiceRepositories(projectId);
+  const recentSessions = sessions.slice(0, 5);
+  const recentDocumentationNodes = listDocumentationNodes(projectId).slice(0, 5);
+  const activeAgentCount = listAgents().filter((agent) => agent.isActive).length;
+  const settings = getProjectSettings(projectId);
 
   return (
     <section className="space-y-6">
@@ -27,6 +64,13 @@ export default async function ProjectOverviewPage({
       </div>
 
       <ProjectSubNav projectId={projectId} active="overview" />
+
+      {query.saved === "settings" ? (
+        <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Project settings saved.</p>
+      ) : null}
+      {query.error === "invalid_settings" ? (
+        <p className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">API key is required.</p>
+      ) : null}
 
       <div className="rf-panel p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -38,21 +82,23 @@ export default async function ProjectOverviewPage({
             <h1 className="text-4xl font-bold uppercase tracking-wider">{project.name}</h1>
             <p className="mt-2 max-w-2xl text-sm text-muted">{project.description}</p>
           </div>
-          <button className="rf-button-secondary">Project Settings</button>
+          <Link href={`/projects/${projectId}?modal=settings`} className="rf-button-secondary">
+            Project Settings
+          </Link>
         </div>
 
         <div className="mt-6 grid gap-4 md:grid-cols-4">
           <div className="rf-panel p-4">
             <p className="text-[10px] uppercase tracking-wider text-muted">Repositories</p>
-            <p className="text-2xl font-semibold">3</p>
+            <p className="text-2xl font-semibold">{repositories.length}</p>
           </div>
           <div className="rf-panel p-4">
             <p className="text-[10px] uppercase tracking-wider text-muted">Sessions</p>
-            <p className="text-2xl font-semibold">{recentSessions.length}</p>
+            <p className="text-2xl font-semibold">{sessions.length}</p>
           </div>
           <div className="rf-panel p-4">
             <p className="text-[10px] uppercase tracking-wider text-muted">Agents</p>
-            <p className="text-2xl font-semibold text-accent">2</p>
+            <p className="text-2xl font-semibold text-accent">{activeAgentCount}</p>
           </div>
           <div className="rf-panel p-4">
             <p className="text-[10px] uppercase tracking-wider text-muted">Uptime</p>
@@ -91,9 +137,58 @@ export default async function ProjectOverviewPage({
 
         <article className="rf-panel p-5">
           <h2 className="text-lg uppercase tracking-wider text-accent">Recent Documentation Updates</h2>
-          <p className="mt-3 text-sm text-muted">Generated docs updates will appear here once sessions complete.</p>
+          <ul className="mt-3 space-y-2 text-sm">
+            {recentDocumentationNodes.length ? (
+              recentDocumentationNodes.map((node) => (
+                <li key={node.id} className="border border-neutral-900 bg-black px-3 py-2">
+                  <Link href={`/projects/${projectId}/docs?nodeId=${node.id}`} className="font-medium">
+                    {node.title}
+                  </Link>{" "}
+                  • {node.path}
+                </li>
+              ))
+            ) : (
+              <li className="text-muted">No documentation updates yet.</li>
+            )}
+          </ul>
         </article>
       </div>
+
+      {query.modal === "settings" && settings ? (
+        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/85 p-4">
+          <form action={updateProjectSettingsAction} className="rf-panel rf-clip w-full max-w-xl p-6">
+            <div className="mb-5 flex items-center justify-between">
+              <h2 className="text-lg uppercase tracking-wider text-accent">Project Settings</h2>
+              <Link href={`/projects/${projectId}`} className="text-muted hover:text-accent">
+                Close
+              </Link>
+            </div>
+            <input type="hidden" name="projectId" value={projectId} />
+            <div className="space-y-4">
+              <label className="block text-xs uppercase tracking-wider text-accent">
+                Project API Key
+                <input name="apiKey" defaultValue={settings.apiKey} required className="rf-input mt-2" />
+              </label>
+              <label className="flex items-center gap-2 text-xs text-text">
+                <input type="checkbox" name="docsSyncEnabled" defaultChecked={settings.docsSyncEnabled} />
+                Enable documentation sync
+              </label>
+              <label className="flex items-center gap-2 text-xs text-text">
+                <input type="checkbox" name="externalApiAccessEnabled" defaultChecked={settings.externalApiAccessEnabled} />
+                Enable external API access
+              </label>
+              <div className="flex gap-2 pt-2">
+                <Link href={`/projects/${projectId}`} className="rf-button-secondary flex-1">
+                  Cancel
+                </Link>
+                <button type="submit" className="rf-button-primary flex-1">
+                  Save Settings
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      ) : null}
     </section>
   );
 }

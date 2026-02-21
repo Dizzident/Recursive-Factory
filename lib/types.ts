@@ -24,6 +24,14 @@ export interface Project {
   updatedAt: string;
 }
 
+export interface ProjectSettings {
+  projectId: string;
+  apiKey: string;
+  docsSyncEnabled: boolean;
+  externalApiAccessEnabled: boolean;
+  updatedAt: string;
+}
+
 export interface ProjectMember {
   id: string;
   projectId: string;
@@ -40,9 +48,19 @@ export interface Session {
   initialPrompt: string;
   plan: string;
   reflectionData?: string;
+  context?: SessionContext;
   logFilePath: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SessionContext {
+  includeParentRepositoryHistory: boolean;
+  analyzeDependentServices: boolean;
+  fetchLatestDocumentation: boolean;
+  enableExternalApiAccess: boolean;
+  linkedSessionIds: string[];
+  linkedRepositoryIds: string[];
 }
 
 export interface Agent {
