@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { requireProjectAccess } from "@/lib/access-control";
-import { getProjectById, getServiceRepositoryById, listTouchpointsForRepository } from "@/lib/mock-db";
+import { getParentRepositoryByProjectId, getProjectById, getProjectRepositoryById, listTouchpointsForRepository } from "@/lib/mock-db";
 
 export default async function ServiceRepositoryDetailPage({
   params,
@@ -15,13 +15,15 @@ export default async function ServiceRepositoryDetailPage({
   await requireProjectAccess(projectId);
   const tab = (await searchParams).tab ?? "overview";
   const project = getProjectById(projectId);
-  const repository = getServiceRepositoryById(repoId);
+  const repository = getProjectRepositoryById(projectId, repoId);
 
   if (!project || !repository || repository.projectId !== projectId) {
     notFound();
   }
 
+  const parentRepository = getParentRepositoryByProjectId(projectId);
   const touchpoints = listTouchpointsForRepository(repoId);
+  const isParent = repository.repositoryType === "parent";
 
   return (
     <section className="space-y-6">
@@ -37,6 +39,7 @@ export default async function ServiceRepositoryDetailPage({
             <p className="text-sm text-muted">{repository.description}</p>
           </div>
           <div className="flex items-center gap-3">
+            <span className="bg-accent px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-black">{repository.repositoryType}</span>
             <span
               className={`px-3 py-1 text-[10px] font-semibold uppercase tracking-wider ${
                 repository.status === "active" ? "bg-success text-black" : "bg-warning text-black"
@@ -65,7 +68,57 @@ export default async function ServiceRepositoryDetailPage({
           </a>
         </div>
 
-        {tab === "overview" ? (
+        {tab === "overview" && isParent ? (
+          <div className="mt-5 space-y-4">
+            <div className="grid gap-3 md:grid-cols-3">
+              <div className="border border-accent bg-black p-4">
+                <p className="text-xs uppercase text-muted">Default branch</p>
+                <p className="text-2xl font-semibold">{repository.defaultBranch}</p>
+              </div>
+              <div className="border border-accent bg-black p-4">
+                <p className="text-xs uppercase text-muted">Submodules</p>
+                <p className="text-2xl font-semibold">{parentRepository?.submodules.length ?? 0}</p>
+              </div>
+              <div className="border border-accent bg-black p-4">
+                <p className="text-xs uppercase text-muted">Last updated</p>
+                <p className="text-sm font-medium">{new Date(repository.updatedAt).toLocaleString()}</p>
+              </div>
+            </div>
+            <article className="border border-neutral-900 bg-black p-4">
+              <h2 className="text-sm font-semibold uppercase tracking-wider text-accent">Submodule registry</h2>
+              {parentRepository && parentRepository.submodules.length > 0 ? (
+                <ul className="mt-3 space-y-2 text-sm">
+                  {parentRepository.submodules.map((submodule) => (
+                    <li key={submodule.serviceRepositoryId}>
+                      <Link href={`/projects/${projectId}/repositories/${submodule.serviceRepositoryId}`} className="font-medium hover:text-accent">
+                        {submodule.name}
+                      </Link>{" "}
+                      • {submodule.path}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-3 text-sm text-muted">No submodules registered yet.</p>
+              )}
+            </article>
+            <article className="border border-neutral-900 bg-black p-4 text-sm">
+              <h2 className="font-semibold uppercase tracking-wider text-accent">Guide files</h2>
+              <p className="mt-2 text-muted">AGENTS.md and CLAUDE.md are synchronized for this parent repository.</p>
+              <div className="mt-3 flex gap-2">
+                <a href={`/api/projects/${projectId}/repositories/parent-guides`} className="rf-button-secondary">
+                  View Guides JSON
+                </a>
+                <form action={`/api/projects/${projectId}/repositories/checkout`} method="post">
+                  <button type="submit" className="rf-button-secondary">
+                    Checkout Project
+                  </button>
+                </form>
+              </div>
+            </article>
+          </div>
+        ) : null}
+
+        {tab === "overview" && !isParent ? (
           <div className="mt-5 grid gap-3 md:grid-cols-3">
             <div className="border border-accent bg-black p-4">
               <p className="text-xs uppercase text-muted">File count</p>
@@ -84,7 +137,9 @@ export default async function ServiceRepositoryDetailPage({
 
         {tab === "sessions" ? (
           <div className="mt-5 space-y-2">
-            {touchpoints.length === 0 ? (
+            {isParent ? (
+              <p className="text-sm text-muted">Session touchpoints are tracked for module repositories.</p>
+            ) : touchpoints.length === 0 ? (
               <p className="text-sm text-muted">No session touchpoints for this repository yet.</p>
             ) : (
               touchpoints.map((touchpoint) => (

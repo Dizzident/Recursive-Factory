@@ -8,6 +8,8 @@ export default defineConfig({
     }
   },
   test: {
-    environment: "node"
+    environment: "node",
+    setupFiles: ["./tests/setup.ts"],
+    fileParallelism: false
   }
 });

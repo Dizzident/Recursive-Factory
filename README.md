@@ -6,7 +6,7 @@ Recursive Factory is a Next.js App Router application implementing the Mowgli ex
 
 - Next.js 16 + TypeScript
 - Tailwind CSS
-- In-memory typed mock data model for rapid spec iteration
+- SQLite via `better-sqlite3` for all persistence
 - Vitest for minimal behavioral tests
 
 ## Quick Start
@@ -76,11 +76,19 @@ Project initialization is transactional:
 - Parent repository is created first.
 - If project storage fails afterward, repository creation is rolled back.
 
-Required environment variables for live GitHub integration:
+GitHub OAuth credentials are configured in-app from Projects -> GitHub Settings:
 
 - `GITHUB_CLIENT_ID`
 - `GITHUB_CLIENT_SECRET`
-- `GITHUB_OAUTH_CALLBACK_URL` (must match GitHub OAuth app callback, e.g. `http://localhost:3000/api/github/callback`)
+- `GITHUB_OAUTH_CALLBACK_URL`
+
+They are encrypted before being stored in SQLite.
+
+Optional runtime environment variables:
+
+- `APP_ENCRYPTION_KEY` encryption key for credential-at-rest protection (required in production)
+- `RF_DB_PATH` override default app DB path (`./.data/recursive-factory.sqlite`)
+- `RF_TEST_DB_PATH` override default test DB path (`./.data/recursive-factory.test.sqlite`)
 
 ## Implemented Scope
 
@@ -96,6 +104,7 @@ Required environment variables for live GitHub integration:
 
 ## Notes
 
-- All data is currently in-memory (`/home/josh/Recursive-Factory/lib/mock-db.ts`).
+- Data is persisted in SQLite (`/home/josh/Recursive-Factory/.data/recursive-factory.sqlite`).
+- Tests always use `/home/josh/Recursive-Factory/.data/recursive-factory.test.sqlite` via `NODE_ENV=test`/`VITEST=1`.
 - Route groups use `/home/josh/Recursive-Factory/app/(workspace)` and `/home/josh/Recursive-Factory/app/(auth)`.
 - `IMPLEMENTATION_PLAN.md` tracks spec checklist completion.

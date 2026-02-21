@@ -25,6 +25,7 @@ coverage/
 pids/
 *.pid
 *.pid.lock
+.data/
 
 # OS/editor files
 .DS_Store

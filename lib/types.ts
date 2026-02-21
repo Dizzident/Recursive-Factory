@@ -122,6 +122,26 @@ export interface ServiceRepository {
   updatedAt: string;
 }
 
+export interface ProjectRepository {
+  id: string;
+  projectId: string;
+  repositoryType: "parent" | "module";
+  name: string;
+  description: string;
+  githubOrg: string;
+  githubRepoName: string;
+  githubRepoId: string;
+  githubUrl: string;
+  defaultBranch: string;
+  submodulePath: string | null;
+  status: "active" | "deprecated";
+  fileCount: number;
+  linesOfCode: number;
+  lastCommit: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ProjectCheckout {
   projectId: string;
   parentRepositoryPath: string;

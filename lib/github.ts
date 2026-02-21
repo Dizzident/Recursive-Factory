@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
 
+import { getGithubAppCredentials } from "@/lib/mock-db";
+
 type GithubConfig = {
   clientId: string;
   clientSecret: string;
@@ -18,21 +20,22 @@ const stateTtlMs = 10 * 60 * 1000;
 function getGithubConfig():
   | { ok: true; value: GithubConfig }
   | { ok: false; error: "missing_config"; errorDescription: string } {
-  const clientId = process.env.GITHUB_CLIENT_ID?.trim();
-  const clientSecret = process.env.GITHUB_CLIENT_SECRET?.trim();
-  const callbackUrl = process.env.GITHUB_OAUTH_CALLBACK_URL?.trim();
-
-  if (!clientId || !clientSecret || !callbackUrl) {
+  const credentials = getGithubAppCredentials();
+  if (!credentials) {
     return {
       ok: false,
       error: "missing_config",
-      errorDescription: "Missing GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, or GITHUB_OAUTH_CALLBACK_URL."
+      errorDescription: "GitHub app settings are not configured in the application."
     };
   }
 
   return {
     ok: true,
-    value: { clientId, clientSecret, callbackUrl }
+    value: {
+      clientId: credentials.clientId,
+      clientSecret: credentials.clientSecret,
+      callbackUrl: credentials.callbackUrl
+    }
   };
 }
 

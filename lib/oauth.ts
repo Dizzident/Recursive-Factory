@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
+import { getDb } from "@/lib/db/connection";
 import { listUsers } from "@/lib/mock-db";
 
 export type OAuthErrorCode =
@@ -105,9 +106,36 @@ const oauthClients: OAuthClient[] = [
   }
 ];
 
-const authorizationCodes = new Map<string, AuthorizationCodeRecord>();
-const accessTokens = new Map<string, AccessTokenRecord>();
-const refreshTokens = new Map<string, RefreshTokenRecord>();
+function db() {
+  return getDb();
+}
+
+function initOAuthSchema(): void {
+  db().exec(`
+    CREATE TABLE IF NOT EXISTS oauth_records (
+      type TEXT NOT NULL,
+      id TEXT NOT NULL,
+      json TEXT NOT NULL,
+      PRIMARY KEY (type, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_oauth_records_type ON oauth_records(type);
+  `);
+}
+
+function putOAuthRecord(type: string, id: string, value: unknown): void {
+  db()
+    .prepare(`INSERT INTO oauth_records (type, id, json) VALUES (?, ?, ?) ON CONFLICT(type, id) DO UPDATE SET json = excluded.json`)
+    .run(type, id, JSON.stringify(value));
+}
+
+function getOAuthRecord<T>(type: string, id: string): T | undefined {
+  const row = db().prepare("SELECT json FROM oauth_records WHERE type = ? AND id = ?").get(type, id) as { json: string } | undefined;
+  return row ? (JSON.parse(row.json) as T) : undefined;
+}
+
+function deleteOAuthRecord(type: string, id: string): void {
+  db().prepare("DELETE FROM oauth_records WHERE type = ? AND id = ?").run(type, id);
+}
 
 function ok<T>(value: T): OAuthOk<T> {
   return { ok: true, value };
@@ -147,6 +175,8 @@ function sanitizeScopes(client: OAuthClient, scopeRaw?: string): OAuthResult<str
 
   return ok(requested);
 }
+
+initOAuthSchema();
 
 export function getOAuthClient(clientId: string): OAuthClient | undefined {
   return oauthClients.find((client) => client.id === clientId);
@@ -214,7 +244,7 @@ export function createAuthorizationCode(input: {
   codeChallengeMethod?: "plain" | "S256";
 }): string {
   const code = randomToken(24);
-  authorizationCodes.set(code, {
+  putOAuthRecord("authorization_code", code, {
     code,
     clientId: input.clientId,
     userId: input.userId,
@@ -224,28 +254,30 @@ export function createAuthorizationCode(input: {
     codeChallengeMethod: input.codeChallengeMethod,
     expiresAt: Date.now() + AUTH_CODE_TTL_MS,
     consumed: false
-  });
+  } satisfies AuthorizationCodeRecord);
   return code;
 }
 
 function mintTokenPair(input: { clientId: string; userId: string; scopes: string[] }): OAuthTokenPayload {
   const accessToken = randomToken();
   const refreshToken = randomToken();
-  accessTokens.set(accessToken, {
+
+  putOAuthRecord("access_token", accessToken, {
     token: accessToken,
     clientId: input.clientId,
     userId: input.userId,
     scopes: input.scopes,
     expiresAt: Date.now() + ACCESS_TOKEN_TTL_MS
-  });
-  refreshTokens.set(refreshToken, {
+  } satisfies AccessTokenRecord);
+
+  putOAuthRecord("refresh_token", refreshToken, {
     token: refreshToken,
     clientId: input.clientId,
     userId: input.userId,
     scopes: input.scopes,
     expiresAt: Date.now() + REFRESH_TOKEN_TTL_MS,
     revoked: false
-  });
+  } satisfies RefreshTokenRecord);
 
   return {
     accessToken,
@@ -268,7 +300,7 @@ export function exchangeAuthorizationCode(input: {
     return clientResult;
   }
 
-  const codeRecord = authorizationCodes.get(input.code);
+  const codeRecord = getOAuthRecord<AuthorizationCodeRecord>("authorization_code", input.code);
   if (!codeRecord) {
     return err("invalid_grant", "Authorization code not found.");
   }
@@ -293,13 +325,18 @@ export function exchangeAuthorizationCode(input: {
     }
   }
 
-  codeRecord.consumed = true;
-  const token = mintTokenPair({
-    clientId: input.clientId,
-    userId: codeRecord.userId,
-    scopes: codeRecord.scopes
-  });
-  return ok(token);
+  putOAuthRecord("authorization_code", input.code, {
+    ...codeRecord,
+    consumed: true
+  } satisfies AuthorizationCodeRecord);
+
+  return ok(
+    mintTokenPair({
+      clientId: input.clientId,
+      userId: codeRecord.userId,
+      scopes: codeRecord.scopes
+    })
+  );
 }
 
 export function refreshAccessToken(input: {
@@ -312,7 +349,7 @@ export function refreshAccessToken(input: {
     return clientResult;
   }
 
-  const tokenRecord = refreshTokens.get(input.refreshToken);
+  const tokenRecord = getOAuthRecord<RefreshTokenRecord>("refresh_token", input.refreshToken);
   if (!tokenRecord) {
     return err("invalid_grant", "Refresh token not found.");
   }
@@ -323,13 +360,18 @@ export function refreshAccessToken(input: {
     return err("invalid_grant", "Refresh token was not issued for this client.");
   }
 
-  tokenRecord.revoked = true;
-  const token = mintTokenPair({
-    clientId: tokenRecord.clientId,
-    userId: tokenRecord.userId,
-    scopes: tokenRecord.scopes
-  });
-  return ok(token);
+  putOAuthRecord("refresh_token", input.refreshToken, {
+    ...tokenRecord,
+    revoked: true
+  } satisfies RefreshTokenRecord);
+
+  return ok(
+    mintTokenPair({
+      clientId: tokenRecord.clientId,
+      userId: tokenRecord.userId,
+      scopes: tokenRecord.scopes
+    })
+  );
 }
 
 export function introspectAccessToken(token: string): {
@@ -339,7 +381,7 @@ export function introspectAccessToken(token: string): {
   scope?: string;
   exp?: number;
 } {
-  const record = accessTokens.get(token);
+  const record = getOAuthRecord<AccessTokenRecord>("access_token", token);
   if (!record || record.expiresAt <= Date.now()) {
     return { active: false };
   }
@@ -366,10 +408,12 @@ export function getUserFromAccessToken(token: string):
   if (!introspection.active || !introspection.sub) {
     return undefined;
   }
+
   const user = listUsers().find((candidate) => candidate.id === introspection.sub && candidate.active);
   if (!user) {
     return undefined;
   }
+
   return {
     id: user.id,
     username: user.username,
@@ -380,7 +424,5 @@ export function getUserFromAccessToken(token: string):
 }
 
 export function resetOAuthStateForTests(): void {
-  authorizationCodes.clear();
-  accessTokens.clear();
-  refreshTokens.clear();
+  db().prepare("DELETE FROM oauth_records WHERE type IN ('authorization_code', 'access_token', 'refresh_token')").run();
 }

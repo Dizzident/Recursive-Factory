@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
-import { getProjectById, listServiceRepositories } from "@/lib/mock-db";
+import { getProjectById, listRepositoriesForProject } from "@/lib/mock-db";
 
 export default async function ProjectRepositoriesPage({
   params
@@ -13,7 +13,7 @@ export default async function ProjectRepositoriesPage({
   const { projectId } = await params;
   await requireProjectAccess(projectId);
   const project = getProjectById(projectId);
-  const repositories = listServiceRepositories(projectId);
+  const repositories = listRepositoriesForProject(projectId);
   if (!project) {
     notFound();
   }
@@ -34,13 +34,16 @@ export default async function ProjectRepositoriesPage({
                 <Link href={`/projects/${projectId}/repositories/${repo.id}`} className="text-lg font-semibold hover:text-accent">
                   {repo.name}
                 </Link>
-                <span
-                  className={`px-3 py-1 text-[10px] font-semibold uppercase tracking-wider ${
-                    repo.status === "active" ? "bg-success text-black" : "bg-warning text-black"
-                  }`}
-                >
-                  {repo.status}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="bg-accent px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-black">{repo.repositoryType}</span>
+                  <span
+                    className={`px-3 py-1 text-[10px] font-semibold uppercase tracking-wider ${
+                      repo.status === "active" ? "bg-success text-black" : "bg-warning text-black"
+                    }`}
+                  >
+                    {repo.status}
+                  </span>
+                </div>
               </div>
               <p className="mt-1 text-sm text-muted">{repo.description}</p>
               <div className="mt-2 flex flex-wrap gap-4 text-sm">

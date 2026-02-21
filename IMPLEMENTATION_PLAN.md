@@ -131,3 +131,11 @@
 - [x] Update `/agents` to match `AgentManagementScreen.tsx` states
 - [x] Update `/admin` to match `AdminDashboardScreen.tsx` tabs/modals
 - [ ] Add visual regression snapshots (desktop + mobile) for critical screens
+
+### 10) Persistence and Secure GitHub App Settings
+- [x] Migrate app data access from in-memory structures to SQLite using `better-sqlite3`
+- [x] Enforce runtime database separation between app/dev and test execution
+- [x] Add encrypted-at-rest storage for GitHub OAuth app credentials
+- [x] Add Projects page settings modal for GitHub credentials (`admin` + `power_user`)
+- [x] Add `GET/PUT /api/settings/github-app` endpoint for settings retrieval and updates
+- [x] Update GitHub OAuth/connect flows to read credentials from secure application storage

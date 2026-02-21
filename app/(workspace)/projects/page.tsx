@@ -2,7 +2,14 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { requireSessionUser } from "@/lib/auth";
-import { getGithubAuthorization, initializeProjectWithGithub, listGithubOrganizationsForUser, listProjectsForUser } from "@/lib/mock-db";
+import {
+  getGithubAppSettingsSummary,
+  getGithubAuthorization,
+  initializeProjectWithGithub,
+  listGithubOrganizationsForUser,
+  listProjectsForUser,
+  upsertGithubAppCredentials
+} from "@/lib/mock-db";
 import { createGithubRepositoryRemote, deleteGithubRepositoryRemote } from "@/lib/github";
 
 function buildProjectsModalUrl(params: Record<string, string | undefined>): string {
@@ -50,18 +57,55 @@ async function connectGithubAction(formData: FormData) {
   redirect(`/api/github/connect/start?next=${encodeURIComponent(nextPath)}`);
 }
 
+async function saveGithubSettingsAction(formData: FormData) {
+  "use server";
+
+  const userId = String(formData.get("userId") || "").trim();
+  const role = String(formData.get("userRole") || "").trim();
+  const clientId = String(formData.get("clientId") || "").trim();
+  const clientSecret = String(formData.get("clientSecret") || "").trim();
+  const callbackUrl = String(formData.get("callbackUrl") || "").trim();
+
+  if (!userId || ![ "admin", "power_user" ].includes(role)) {
+    redirect("/projects?error=github_settings_forbidden");
+  }
+  if (!clientId || !clientSecret || !callbackUrl) {
+    redirect("/projects?modal=githubSettingsModal&error=invalid_github_settings");
+  }
+
+  try {
+    const callback = new URL(callbackUrl);
+    if (!["http:", "https:"].includes(callback.protocol)) {
+      throw new Error("invalid protocol");
+    }
+  } catch {
+    redirect("/projects?modal=githubSettingsModal&error=invalid_github_settings");
+  }
+
+  upsertGithubAppCredentials({ clientId, clientSecret, callbackUrl });
+  redirect("/projects?toast=github_settings_saved");
+}
+
 export default async function ProjectsPage({
   searchParams
 }: {
-  searchParams: Promise<{ error?: string; modal?: "createProjectModal"; githubConnected?: string; githubOrg?: string }>;
+  searchParams: Promise<{
+    error?: string;
+    toast?: string;
+    modal?: "createProjectModal" | "githubSettingsModal";
+    githubConnected?: string;
+    githubOrg?: string;
+  }>;
 }) {
   const user = await requireSessionUser();
   const projects = listProjectsForUser(user.id);
   const params = await searchParams;
   const githubOrganizations = listGithubOrganizationsForUser(user.id);
+  const githubSettingsSummary = getGithubAppSettingsSummary();
   const selectedGithubOrg = params.githubOrg ?? githubOrganizations[0] ?? "";
   const githubAuthorization = selectedGithubOrg ? getGithubAuthorization(user.id, selectedGithubOrg) : undefined;
   const hasGithubConnection = githubOrganizations.length > 0 && Boolean(githubAuthorization);
+  const canEditGithubSettings = user.role === "admin" || user.role === "power_user";
 
   return (
     <section className="space-y-8">
@@ -70,11 +114,19 @@ export default async function ProjectsPage({
           <h1 className="text-3xl font-bold uppercase tracking-wider">PROJECT_REGISTRY</h1>
           <p className="text-sm text-muted">Manage active development environments.</p>
         </div>
-        <Link href="/projects?modal=createProjectModal" className="rf-button-primary">
-          New Project
-        </Link>
+        <div className="flex gap-2">
+          <Link href="/projects?modal=githubSettingsModal" className="rf-button-secondary">
+            GitHub Settings
+          </Link>
+          <Link href="/projects?modal=createProjectModal" className="rf-button-primary">
+            New Project
+          </Link>
+        </div>
       </div>
 
+      {params.toast === "github_settings_saved" ? (
+        <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">GitHub settings saved.</p>
+      ) : null}
       {params.error ? <p className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">{errorMessage(params.error)}</p> : null}
 
       <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
@@ -167,6 +219,52 @@ export default async function ProjectsPage({
           </form>
         </div>
       ) : null}
+
+      {params.modal === "githubSettingsModal" ? (
+        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/85 p-4">
+          <form action={saveGithubSettingsAction} className="rf-panel rf-clip w-full max-w-xl p-6">
+            <div className="mb-5 flex items-center justify-between">
+              <h2 className="text-lg uppercase tracking-wider text-accent">GitHub OAuth App Settings</h2>
+              <Link href="/projects" className="text-muted hover:text-accent">
+                Close
+              </Link>
+            </div>
+            <input type="hidden" name="userId" value={user.id} />
+            <input type="hidden" name="userRole" value={user.role} />
+            <div className="space-y-4">
+              <div className="rounded border border-border bg-panel/70 p-3 text-xs text-muted">
+                <p>Status: {githubSettingsSummary.configured ? "Configured" : "Not configured"}</p>
+                <p>Client ID: {githubSettingsSummary.clientIdMasked || "not set"}</p>
+                <p>Callback URL: {githubSettingsSummary.callbackUrl || "not set"}</p>
+                <p>Client Secret: {githubSettingsSummary.hasClientSecret ? "set" : "not set"}</p>
+              </div>
+              <label className="block text-xs uppercase tracking-wider text-accent">
+                GITHUB_CLIENT_ID
+                <input name="clientId" required className="rf-input mt-2" />
+              </label>
+              <label className="block text-xs uppercase tracking-wider text-accent">
+                GITHUB_CLIENT_SECRET
+                <input name="clientSecret" required type="password" className="rf-input mt-2" />
+              </label>
+              <label className="block text-xs uppercase tracking-wider text-accent">
+                GITHUB_OAUTH_CALLBACK_URL
+                <input name="callbackUrl" required type="url" className="rf-input mt-2" />
+              </label>
+              {!canEditGithubSettings ? (
+                <p className="text-warning">Only admin and power users can update these settings.</p>
+              ) : null}
+              <div className="flex gap-2 pt-2">
+                <Link href="/projects" className="rf-button-secondary flex-1">
+                  Cancel
+                </Link>
+                <button type="submit" className="rf-button-primary flex-1" disabled={!canEditGithubSettings}>
+                  Save Settings
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -194,13 +292,19 @@ function errorMessage(error: string): string {
     return "GitHub callback failed while exchanging authorization. Please reconnect.";
   }
   if (error === "github_config_missing") {
-    return "GitHub integration is not configured. Set GitHub OAuth environment variables and retry.";
+    return "GitHub integration is not configured. Open Projects > GitHub Settings and save credentials.";
   }
   if (error === "github_no_orgs") {
     return "GitHub authorization succeeded, but no organizations are available for this account.";
   }
   if (error === "github_api_failure") {
     return "GitHub repository operation failed. Verify app permissions and organization access.";
+  }
+  if (error === "invalid_github_settings") {
+    return "GitHub settings are invalid. Provide client id, client secret, and an http(s) callback URL.";
+  }
+  if (error === "github_settings_forbidden") {
+    return "Only admin and power users can update GitHub settings.";
   }
   return "Fill out all fields, connect GitHub, and grant repository permissions.";
 }

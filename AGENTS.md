@@ -58,3 +58,4 @@ Continue implementation according to the plan:
 - The `SPEC.md` is the source of truth for behavior and requirements
 - When implementing a screen, refer to both the spec (for behavior) and the
   `.tsx` file (for design)
+- Use `better-sqlite3` for all database access (application runtime and tests).

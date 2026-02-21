@@ -2,6 +2,9 @@ import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { demoNow, seededIso } from "@/lib/demo-seed";
+import { getDb } from "@/lib/db/connection";
+import { decryptSecret, encryptSecret } from "@/lib/security/secrets";
 import type {
   Agent,
   AgentVersionNote,
@@ -11,6 +14,7 @@ import type {
   InvestigationResult,
   ParentRepository,
   Project,
+  ProjectRepository,
   ProjectCheckout,
   ProjectSettings,
   ProjectMember,
@@ -21,55 +25,110 @@ import type {
   User,
   UserRole
 } from "@/lib/types";
-import { hasProjectMembership } from "@/lib/access-rules";
-import { demoNow, seededIso } from "@/lib/demo-seed";
 
 const now = demoNow();
 const defaultGithubScopes = ["repo", "workflow"];
 const defaultGithubOrganizations = ["recursive-factory", "team-infra", "platform-labs"];
+
+const TYPE_USER = "user";
+const TYPE_PROJECT = "project";
+const TYPE_PROJECT_MEMBER = "project_member";
+const TYPE_AGENT = "agent";
+const TYPE_AGENT_VERSION_NOTE = "agent_version_note";
+const TYPE_SESSION = "session";
+const TYPE_IMPROVEMENT_TASK = "improvement_task";
+const TYPE_SERVICE_REPOSITORY = "service_repository";
+const TYPE_PARENT_REPOSITORY = "parent_repository";
+const TYPE_SESSION_TOUCHPOINT = "session_touchpoint";
+const TYPE_DOCUMENTATION_NODE = "documentation_node";
+const TYPE_PROJECT_SETTINGS = "project_settings";
+const TYPE_GITHUB_AUTH = "github_authorization";
+const TYPE_GITHUB_ORG = "github_org";
+const TYPE_GITHUB_REMOTE_REPO = "github_remote_repo";
+const TYPE_SYSTEM_SETTINGS = "system_settings";
+
+interface GithubRemoteRepository {
+  id: string;
+  githubOrg: string;
+  githubRepoName: string;
+  githubUrl: string;
+  createdByUserId: string;
+  createdAt: string;
+}
+
+interface GithubAppCredentials {
+  clientId: string;
+  clientSecret: string;
+  callbackUrl: string;
+}
+
+function db() {
+  return getDb();
+}
+
+function initializeSchema(): void {
+  const database = db();
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS records (
+      type TEXT NOT NULL,
+      id TEXT NOT NULL,
+      json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (type, id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_records_type ON records(type);
+
+    CREATE TABLE IF NOT EXISTS secure_settings (
+      setting_key TEXT PRIMARY KEY,
+      ciphertext TEXT NOT NULL,
+      iv TEXT NOT NULL,
+      auth_tag TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS metadata (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS repositories (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      repository_type TEXT NOT NULL CHECK(repository_type IN ('parent', 'module')),
+      name TEXT NOT NULL,
+      description TEXT NOT NULL,
+      github_org TEXT NOT NULL,
+      github_repo_name TEXT NOT NULL,
+      github_repo_id TEXT NOT NULL,
+      github_url TEXT NOT NULL,
+      default_branch TEXT NOT NULL DEFAULT 'main',
+      submodule_path TEXT,
+      status TEXT NOT NULL,
+      file_count INTEGER NOT NULL DEFAULT 0,
+      lines_of_code INTEGER NOT NULL DEFAULT 0,
+      last_commit TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_repositories_project_type_repo_name
+      ON repositories(project_id, repository_type, github_repo_name);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_repositories_project_parent_unique
+      ON repositories(project_id, repository_type)
+      WHERE repository_type = 'parent';
+    CREATE INDEX IF NOT EXISTS idx_repositories_project_type
+      ON repositories(project_id, repository_type);
+  `);
+}
 
 function slugify(value: string): string {
   return value
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/(^-|-$)/g, "");
-}
-
-function buildGuideContent(project: Project, repositories: ServiceRepository[]): string {
-  const moduleSection =
-    repositories.length === 0
-      ? "- No module repositories are linked yet."
-      : repositories
-          .map((repo) => `- \`${repo.submodulePath}\` -> \`${repo.name}\`: ${repo.description}`)
-          .join("\n");
-
-  return [
-    `# ${project.name} Parent Repository`,
-    "",
-    "This repository is the project entrypoint used for cross-repository analysis and checkout.",
-    "",
-    "## Submodules",
-    moduleSection,
-    "",
-    "## Agent Workflow",
-    "- Clone the parent repository first.",
-    "- Initialize and update submodules to get the full project tree.",
-    "- Use module repositories for service-specific changes and keep parent metadata synchronized."
-  ].join("\n");
-}
-
-function syncParentGuideFiles(parentRepository: ParentRepository, content: string, timestamp: string): void {
-  parentRepository.agentsMdContent = content;
-  parentRepository.claudeMdContent = content;
-  parentRepository.updatedAt = timestamp;
-}
-
-function githubAuthorizationKey(userId: string, githubOrg: string): string {
-  return `${userId}:${githubOrg}`;
-}
-
-function githubRepositoryKey(githubOrg: string, githubRepoName: string): string {
-  return `${githubOrg}/${githubRepoName}`;
 }
 
 function hashPassword(password: string): string {
@@ -91,7 +150,363 @@ function verifyPassword(password: string, passwordHash: string): boolean {
   return timingSafeEqual(expected, computed);
 }
 
+function githubAuthorizationKey(userId: string, githubOrg: string): string {
+  return `${userId}:${githubOrg}`;
+}
+
+function githubOrganizationKey(userId: string, githubOrg: string): string {
+  return `${userId}:${githubOrg}`;
+}
+
+function githubRepositoryKey(githubOrg: string, githubRepoName: string): string {
+  return `${githubOrg}/${githubRepoName}`;
+}
+
+function buildGuideContent(project: Project, repositories: ServiceRepository[]): string {
+  const moduleSection =
+    repositories.length === 0
+      ? "- No module repositories are linked yet."
+      : repositories.map((repo) => `- \`${repo.submodulePath}\` -> \`${repo.name}\`: ${repo.description}`).join("\n");
+
+  return [
+    `# ${project.name} Parent Repository`,
+    "",
+    "This repository is the project entrypoint used for cross-repository analysis and checkout.",
+    "",
+    "## Submodules",
+    moduleSection,
+    "",
+    "## Agent Workflow",
+    "- Clone the parent repository first.",
+    "- Initialize and update submodules to get the full project tree.",
+    "- Use module repositories for service-specific changes and keep parent metadata synchronized."
+  ].join("\n");
+}
+
+function setMetadata(key: string, value: string): void {
+  db().prepare("INSERT INTO metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+}
+
+function getMetadata(key: string): string | undefined {
+  const row = db().prepare("SELECT value FROM metadata WHERE key = ?").get(key) as { value: string } | undefined;
+  return row?.value;
+}
+
+function upsertRecord(type: string, id: string, value: unknown): void {
+  const timestamp = new Date().toISOString();
+  const asObj = value as { createdAt?: string; updatedAt?: string };
+  const createdAt = asObj?.createdAt || timestamp;
+  const updatedAt = asObj?.updatedAt || timestamp;
+
+  db()
+    .prepare(
+      `
+      INSERT INTO records (type, id, json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(type, id)
+      DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at
+    `
+    )
+    .run(type, id, JSON.stringify(value), createdAt, updatedAt);
+}
+
+function deleteRecord(type: string, id: string): void {
+  db().prepare("DELETE FROM records WHERE type = ? AND id = ?").run(type, id);
+}
+
+function listRecords<T>(type: string): T[] {
+  const rows = db().prepare("SELECT json FROM records WHERE type = ?").all(type) as Array<{ json: string }>;
+  return rows.map((row) => JSON.parse(row.json) as T);
+}
+
+function getRecord<T>(type: string, id: string): T | undefined {
+  const row = db().prepare("SELECT json FROM records WHERE type = ? AND id = ?").get(type, id) as { json: string } | undefined;
+  return row ? (JSON.parse(row.json) as T) : undefined;
+}
+
+function toProjectRepository(row: {
+  id: string;
+  project_id: string;
+  repository_type: "parent" | "module";
+  name: string;
+  description: string;
+  github_org: string;
+  github_repo_name: string;
+  github_repo_id: string;
+  github_url: string;
+  default_branch: string;
+  submodule_path: string | null;
+  status: "active" | "deprecated";
+  file_count: number;
+  lines_of_code: number;
+  last_commit: string;
+  created_at: string;
+  updated_at: string;
+}): ProjectRepository {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    repositoryType: row.repository_type,
+    name: row.name,
+    description: row.description,
+    githubOrg: row.github_org,
+    githubRepoName: row.github_repo_name,
+    githubRepoId: row.github_repo_id,
+    githubUrl: row.github_url,
+    defaultBranch: row.default_branch,
+    submodulePath: row.submodule_path,
+    status: row.status,
+    fileCount: row.file_count,
+    linesOfCode: row.lines_of_code,
+    lastCommit: row.last_commit,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function upsertProjectRepository(repository: ProjectRepository): void {
+  if (repository.repositoryType === "parent") {
+    db().prepare("DELETE FROM repositories WHERE project_id = ? AND repository_type = 'parent' AND id <> ?").run(repository.projectId, repository.id);
+  }
+  db()
+    .prepare(
+      `
+      INSERT INTO repositories (
+        id, project_id, repository_type, name, description, github_org, github_repo_name, github_repo_id, github_url,
+        default_branch, submodule_path, status, file_count, lines_of_code, last_commit, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        project_id = excluded.project_id,
+        repository_type = excluded.repository_type,
+        name = excluded.name,
+        description = excluded.description,
+        github_org = excluded.github_org,
+        github_repo_name = excluded.github_repo_name,
+        github_repo_id = excluded.github_repo_id,
+        github_url = excluded.github_url,
+        default_branch = excluded.default_branch,
+        submodule_path = excluded.submodule_path,
+        status = excluded.status,
+        file_count = excluded.file_count,
+        lines_of_code = excluded.lines_of_code,
+        last_commit = excluded.last_commit,
+        created_at = excluded.created_at,
+        updated_at = excluded.updated_at
+    `
+    )
+    .run(
+      repository.id,
+      repository.projectId,
+      repository.repositoryType,
+      repository.name,
+      repository.description,
+      repository.githubOrg,
+      repository.githubRepoName,
+      repository.githubRepoId,
+      repository.githubUrl,
+      repository.defaultBranch,
+      repository.submodulePath,
+      repository.status,
+      repository.fileCount,
+      repository.linesOfCode,
+      repository.lastCommit,
+      repository.createdAt,
+      repository.updatedAt
+    );
+}
+
+function deleteRepositoriesForProject(projectId: string): void {
+  db().prepare("DELETE FROM repositories WHERE project_id = ?").run(projectId);
+}
+
+function listProjectRepositoriesTable(projectId: string): ProjectRepository[] {
+  const rows = db()
+    .prepare(
+      `
+      SELECT * FROM repositories
+      WHERE project_id = ?
+      ORDER BY CASE repository_type WHEN 'parent' THEN 0 ELSE 1 END ASC, updated_at DESC
+    `
+    )
+    .all(projectId) as Array<{
+    id: string;
+    project_id: string;
+    repository_type: "parent" | "module";
+    name: string;
+    description: string;
+    github_org: string;
+    github_repo_name: string;
+    github_repo_id: string;
+    github_url: string;
+    default_branch: string;
+    submodule_path: string | null;
+    status: "active" | "deprecated";
+    file_count: number;
+    lines_of_code: number;
+    last_commit: string;
+    created_at: string;
+    updated_at: string;
+  }>;
+  return rows.map(toProjectRepository);
+}
+
+function getProjectRepositoryTable(projectId: string, repositoryId: string): ProjectRepository | undefined {
+  const row = db().prepare("SELECT * FROM repositories WHERE project_id = ? AND id = ?").get(projectId, repositoryId) as
+    | {
+        id: string;
+        project_id: string;
+        repository_type: "parent" | "module";
+        name: string;
+        description: string;
+        github_org: string;
+        github_repo_name: string;
+        github_repo_id: string;
+        github_url: string;
+        default_branch: string;
+        submodule_path: string | null;
+        status: "active" | "deprecated";
+        file_count: number;
+        lines_of_code: number;
+        last_commit: string;
+        created_at: string;
+        updated_at: string;
+      }
+    | undefined;
+  return row ? toProjectRepository(row) : undefined;
+}
+
+function backfillRepositoriesTableIfNeeded(): void {
+  if (getMetadata("repositories_table_migrated_v1") === "1") {
+    return;
+  }
+
+  const parentRepositories = listRecords<ParentRepository>(TYPE_PARENT_REPOSITORY);
+  for (const parent of parentRepositories) {
+    const project = getProjectById(parent.projectId);
+    upsertProjectRepository({
+      id: parent.id,
+      projectId: parent.projectId,
+      repositoryType: "parent",
+      name: project?.githubRepoName || parent.githubRepoName,
+      description: project?.description || "Project parent repository",
+      githubOrg: parent.githubOrg,
+      githubRepoName: parent.githubRepoName,
+      githubRepoId: parent.githubRepoId,
+      githubUrl: parent.githubUrl,
+      defaultBranch: parent.defaultBranch,
+      submodulePath: null,
+      status: "active",
+      fileCount: 0,
+      linesOfCode: 0,
+      lastCommit: "chore: initialize parent repository",
+      createdAt: project?.createdAt || parent.updatedAt,
+      updatedAt: parent.updatedAt
+    });
+  }
+
+  const serviceRepositories = listRecords<ServiceRepository>(TYPE_SERVICE_REPOSITORY);
+  for (const serviceRepository of serviceRepositories) {
+    const project = getProjectById(serviceRepository.projectId);
+    upsertProjectRepository({
+      id: serviceRepository.id,
+      projectId: serviceRepository.projectId,
+      repositoryType: "module",
+      name: serviceRepository.name,
+      description: serviceRepository.description,
+      githubOrg: project?.githubOrg || "unknown-org",
+      githubRepoName: serviceRepository.name,
+      githubRepoId: serviceRepository.githubRepoId,
+      githubUrl: serviceRepository.githubUrl,
+      defaultBranch: "main",
+      submodulePath: serviceRepository.submodulePath,
+      status: serviceRepository.status,
+      fileCount: serviceRepository.fileCount,
+      linesOfCode: serviceRepository.linesOfCode,
+      lastCommit: serviceRepository.lastCommit,
+      createdAt: project?.createdAt || serviceRepository.updatedAt,
+      updatedAt: serviceRepository.updatedAt
+    });
+  }
+
+  setMetadata("repositories_table_migrated_v1", "1");
+}
+
+function setSecret(settingKey: string, value: string): void {
+  const encrypted = encryptSecret(value);
+  db()
+    .prepare(
+      `
+      INSERT INTO secure_settings (setting_key, ciphertext, iv, auth_tag, version, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(setting_key)
+      DO UPDATE SET
+        ciphertext = excluded.ciphertext,
+        iv = excluded.iv,
+        auth_tag = excluded.auth_tag,
+        version = excluded.version,
+        updated_at = excluded.updated_at
+    `
+    )
+    .run(settingKey, encrypted.ciphertext, encrypted.iv, encrypted.authTag, encrypted.version, new Date().toISOString());
+}
+
+function getSecret(settingKey: string): string | undefined {
+  const row = db()
+    .prepare("SELECT ciphertext, iv, auth_tag, version FROM secure_settings WHERE setting_key = ?")
+    .get(settingKey) as
+    | {
+        ciphertext: string;
+        iv: string;
+        auth_tag: string;
+        version: number;
+      }
+    | undefined;
+
+  if (!row) {
+    return undefined;
+  }
+
+  return decryptSecret({
+    ciphertext: row.ciphertext,
+    iv: row.iv,
+    authTag: row.auth_tag,
+    version: row.version
+  });
+}
+
+function syncParentRepository(project: Project): void {
+  const repositories = listServiceRepositories(project.id);
+  const parent = getParentRepositoryByProjectId(project.id);
+  if (!parent) {
+    return;
+  }
+
+  const updated: ParentRepository = {
+    ...parent,
+    submodules: repositories.map((repo) => ({
+      serviceRepositoryId: repo.id,
+      name: repo.name,
+      path: repo.submodulePath,
+      githubUrl: repo.githubUrl
+    })),
+    agentsMdContent: buildGuideContent(project, repositories),
+    claudeMdContent: buildGuideContent(project, repositories),
+    updatedAt: new Date().toISOString()
+  };
+
+  upsertRecord(TYPE_PARENT_REPOSITORY, updated.id, updated);
+  const parentRepositoryRow = getProjectRepositoryById(project.id, updated.id);
+  if (parentRepositoryRow) {
+    upsertProjectRepository({
+      ...parentRepositoryRow,
+      updatedAt: updated.updatedAt
+    });
+  }
+}
+
 function buildUsernameFromEmail(email: string): string {
+  const users = listUsers();
   const localPart = email.toLowerCase().split("@")[0] ?? "user";
   const base = localPart.replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "user";
   let username = base;
@@ -103,379 +518,393 @@ function buildUsernameFromEmail(email: string): string {
   return username;
 }
 
-const users: User[] = [
-  {
-    id: "u-admin",
-    username: "admin",
-    email: "admin@recursive.factory",
-    passwordHash: hashPassword("admin"),
-    githubUsername: "recursive-admin",
-    role: "admin",
-    active: true,
-    createdAt: now,
-    updatedAt: now
-  },
-  {
-    id: "u-power",
-    username: "power",
-    email: "power@recursive.factory",
-    passwordHash: hashPassword("power"),
-    githubUsername: "recursive-power",
-    role: "power_user",
-    active: true,
-    createdAt: now,
-    updatedAt: now
-  },
-  {
-    id: "u-standard",
-    username: "dev",
-    email: "dev@recursive.factory",
-    passwordHash: hashPassword("dev"),
-    githubUsername: "recursive-dev",
-    role: "standard",
-    active: true,
-    createdAt: now,
-    updatedAt: now
+function seedIfNeeded(): void {
+  if (getMetadata("seeded") === "1") {
+    return;
   }
-];
 
-const githubAuthorizations = new Map<string, GithubAuthorization>();
-const githubOrganizationsByUser = new Map<string, string[]>();
-const githubRepositories = new Map<
-  string,
-  {
-    id: string;
-    githubOrg: string;
-    githubRepoName: string;
-    githubUrl: string;
-    createdByUserId: string;
-    createdAt: string;
-  }
->();
-
-const projects: Project[] = [
-  {
-    id: "p-recursive-core",
-    name: "Recursive Core",
-    description: "Parent repository orchestration for multi-service generation.",
-    githubOrg: "recursive-factory",
-    githubRepoName: "recursive-core-parent",
-    parentRepositoryId: "pr-recursive-core",
-    githubInstallationId: "gh-install-101",
-    status: "active",
-    lastActivityAt: now,
-    createdAt: now,
-    updatedAt: now
-  },
-  {
-    id: "p-security-audit",
-    name: "Security Audit Workspace",
-    description: "Focused hardening and compliance automation.",
-    githubOrg: "recursive-factory",
-    githubRepoName: "security-audit-parent",
-    parentRepositoryId: "pr-security-audit",
-    githubInstallationId: "gh-install-102",
-    status: "active",
-    lastActivityAt: now,
-    createdAt: now,
-    updatedAt: now
-  }
-];
-
-const projectMembers: ProjectMember[] = [
-  { id: "pm-1", projectId: "p-recursive-core", userId: "u-admin" },
-  { id: "pm-2", projectId: "p-recursive-core", userId: "u-power" },
-  { id: "pm-3", projectId: "p-recursive-core", userId: "u-standard" },
-  { id: "pm-4", projectId: "p-security-audit", userId: "u-admin" },
-  { id: "pm-5", projectId: "p-security-audit", userId: "u-power" }
-];
-
-const agents: Agent[] = [
-  {
-    id: "a-fullstack",
-    name: "Full Stack Agent",
-    description: "End-to-end feature delivery",
-    systemPrompt: "You are a pragmatic full stack engineer. Always produce implementation plan then execute.",
-    tools: ["filesystem", "git", "tests"],
-    version: "2.4.1",
-    isActive: true,
-    draft: false,
-    updatedAt: now
-  },
-  {
-    id: "a-security",
-    name: "Security Audit Agent",
-    description: "Threat model and vulnerability remediation",
-    systemPrompt: "You are a security engineer focused on exploitability and mitigations.",
-    tools: ["filesystem", "static-analysis"],
-    version: "1.8.2",
-    isActive: true,
-    draft: false,
-    updatedAt: now
-  },
-  {
-    id: "a-bugfix",
-    name: "Bug Fix Agent",
-    description: "Debug and fix regressions",
-    systemPrompt: "You isolate regressions, propose root causes, and ship minimal safe fixes.",
-    tools: ["filesystem", "tests"],
-    version: "1.3.0",
-    isActive: true,
-    draft: false,
-    updatedAt: now
-  }
-];
-
-const agentVersionNotes: AgentVersionNote[] = [
-  {
-    id: "av-1",
-    agentId: "a-fullstack",
-    version: "2.4.1",
-    note: "Improved repository split decision checklist.",
-    createdAt: now
-  },
-  {
-    id: "av-2",
-    agentId: "a-security",
-    version: "1.8.2",
-    note: "Added stricter JWT handling validations.",
-    createdAt: now
-  }
-];
-
-const sessions: Session[] = [
-  {
-    id: "s-1201",
-    projectId: "p-recursive-core",
-    userId: "u-power",
-    agentId: "a-fullstack",
-    type: "user_driven",
-    status: "executing",
-    initialPrompt: "Add user authentication service",
-    plan: "Create auth package, wire middleware, add tests",
-    logFilePath: "/var/log/recursive/s-1201.log",
-    createdAt: seededIso(10),
-    updatedAt: seededIso(16)
-  },
-  {
-    id: "s-1202",
-    projectId: "p-security-audit",
-    userId: "u-admin",
-    agentId: "a-security",
-    type: "security",
-    status: "pending_input",
-    initialPrompt: "Audit token handling patterns",
-    plan: "",
-    logFilePath: "/var/log/recursive/s-1202.log",
-    createdAt: seededIso(20),
-    updatedAt: seededIso(20)
-  }
-];
-
-const improvementTasks: ImprovementTask[] = [
-  {
-    id: "it-501",
-    sourceSessionId: "s-1201",
-    type: "application_update",
-    description: "Harden auth middleware token parsing.",
-    reflectionText: "Token parsing assumptions were too optimistic in mixed legacy requests.",
-    proposedChange: "Apply stricter header normalization and add malformed token tests.",
-    status: "queued",
-    autoVerified: false,
-    createdAt: now,
-    updatedAt: now
-  },
-  {
-    id: "it-502",
-    sourceSessionId: "s-1200",
-    type: "scaffolding_update",
-    description: "Refine planning prompt checklist for repository split decisions.",
-    reflectionText: "Repository split criteria were not consistently requested in refinement.",
-    proposedChange: "Update system prompt with mandatory repo-creation decision rubric.",
-    status: "deployed",
-    autoVerified: true,
-    createdAt: now,
-    updatedAt: now
-  }
-];
-
-const serviceRepositories: ServiceRepository[] = [
-  {
-    id: "sr-auth",
-    projectId: "p-recursive-core",
-    parentRepositoryId: "pr-recursive-core",
-    name: "auth-service",
-    description: "Authentication and token lifecycle service.",
-    githubRepoId: "ghr-301",
-    githubUrl: "https://github.com/recursive-factory/auth-service",
-    submodulePath: "modules/auth-service",
-    status: "active",
-    fileCount: 128,
-    linesOfCode: 6230,
-    lastCommit: "feat: harden token verification",
-    updatedAt: now
-  },
-  {
-    id: "sr-api",
-    projectId: "p-recursive-core",
-    parentRepositoryId: "pr-recursive-core",
-    name: "api-gateway",
-    description: "Gateway routes and orchestration APIs.",
-    githubRepoId: "ghr-302",
-    githubUrl: "https://github.com/recursive-factory/api-gateway",
-    submodulePath: "modules/api-gateway",
-    status: "active",
-    fileCount: 212,
-    linesOfCode: 11420,
-    lastCommit: "fix: session routing edge case",
-    updatedAt: now
-  },
-  {
-    id: "sr-audit",
-    projectId: "p-security-audit",
-    parentRepositoryId: "pr-security-audit",
-    name: "audit-worker",
-    description: "Background vulnerability and compliance scanner.",
-    githubRepoId: "ghr-303",
-    githubUrl: "https://github.com/recursive-factory/audit-worker",
-    submodulePath: "modules/audit-worker",
-    status: "deprecated",
-    fileCount: 89,
-    linesOfCode: 4822,
-    lastCommit: "chore: archive legacy scanner implementation",
-    updatedAt: now
-  }
-];
-
-const parentRepositories: ParentRepository[] = projects.map((project, index) => {
-  const modules = serviceRepositories.filter((repo) => repo.projectId === project.id);
-  const content = buildGuideContent(project, modules);
-  return {
-    id: project.parentRepositoryId,
-    projectId: project.id,
-    githubOrg: project.githubOrg,
-    githubRepoName: project.githubRepoName,
-    githubRepoId: `ghr-parent-${index + 101}`,
-    githubUrl: `https://github.com/${project.githubOrg}/${project.githubRepoName}`,
-    defaultBranch: "main",
-    agentsMdContent: content,
-    claudeMdContent: content,
-    submodules: modules.map((repo) => ({
-      serviceRepositoryId: repo.id,
-      name: repo.name,
-      path: repo.submodulePath,
-      githubUrl: repo.githubUrl
-    })),
-    updatedAt: now
-  };
-});
-
-const sessionTouchpoints: SessionTouchpoint[] = [
-  {
-    id: "st-1",
-    sessionId: "s-1201",
-    serviceRepositoryId: "sr-auth",
-    summary: "Added stricter bearer token parser and expanded malformed token tests.",
-    createdAt: now
-  },
-  {
-    id: "st-2",
-    sessionId: "s-1201",
-    serviceRepositoryId: "sr-api",
-    summary: "Updated session start route middleware ordering.",
-    createdAt: now
-  }
-];
-
-const documentationNodes: DocumentationNode[] = [
-  {
-    id: "doc-1",
-    projectId: "p-recursive-core",
-    title: "Project Overview",
-    path: "Project Root/Overview.md",
-    content: "# Recursive Core Overview\n\n- Parent repository architecture\n- Session lifecycle and hooks\n- Service boundaries",
-    isReadOnly: true,
-    generatedBySessionId: "s-1201",
-    updatedAt: now
-  },
-  {
-    id: "doc-2",
-    projectId: "p-recursive-core",
-    serviceRepositoryId: "sr-auth",
-    title: "Auth Service Notes",
-    path: "Project Root/Services/auth-service/README.md",
-    content:
-      "# Auth Service\n\n## Responsibilities\n- Token issue and validation\n- OAuth callback handling\n\n## Recent Changes\n- Hardened malformed token handling",
-    isReadOnly: true,
-    generatedBySessionId: "s-1201",
-    updatedAt: now
-  },
-  {
-    id: "doc-3",
-    projectId: "p-recursive-core",
-    serviceRepositoryId: "sr-api",
-    title: "API Gateway Sessions",
-    path: "Project Root/Services/api-gateway/Sessions.md",
-    content:
-      "# API Gateway Sessions\n\n## Routes\n- `POST /sessions`\n- `GET /sessions/:id`\n\n## Notes\n- Session status transitions are enforced server-side.",
-    isReadOnly: true,
-    generatedBySessionId: "s-1201",
-    updatedAt: now
-  }
-];
-
-let systemSettings: SystemSettings = {
-  defaultAiModel: "claude-sonnet-4",
-  storagePath: "/var/lib/recursive-factory",
-  githubAppSettings: "recursive-factory-app",
-  updatedAt: now
-};
-
-const projectSettingsById = new Map<string, ProjectSettings>(
-  projects.map((project) => [
-    project.id,
+  const users: User[] = [
     {
-      projectId: project.id,
-      apiKey: `rf-${project.id}-key`,
-      docsSyncEnabled: true,
-      externalApiAccessEnabled: true,
+      id: "u-admin",
+      username: "admin",
+      email: "admin@recursive.factory",
+      passwordHash: hashPassword("admin"),
+      githubUsername: "recursive-admin",
+      role: "admin",
+      active: true,
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: "u-power",
+      username: "power",
+      email: "power@recursive.factory",
+      passwordHash: hashPassword("power"),
+      githubUsername: "recursive-power",
+      role: "power_user",
+      active: true,
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: "u-standard",
+      username: "dev",
+      email: "dev@recursive.factory",
+      passwordHash: hashPassword("dev"),
+      githubUsername: "recursive-dev",
+      role: "standard",
+      active: true,
+      createdAt: now,
       updatedAt: now
     }
-  ])
-);
+  ];
+
+  const projects: Project[] = [
+    {
+      id: "p-recursive-core",
+      name: "Recursive Core",
+      description: "Parent repository orchestration for multi-service generation.",
+      githubOrg: "recursive-factory",
+      githubRepoName: "recursive-core-parent",
+      parentRepositoryId: "pr-recursive-core",
+      githubInstallationId: "gh-install-101",
+      status: "active",
+      lastActivityAt: now,
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: "p-security-audit",
+      name: "Security Audit Workspace",
+      description: "Focused hardening and compliance automation.",
+      githubOrg: "recursive-factory",
+      githubRepoName: "security-audit-parent",
+      parentRepositoryId: "pr-security-audit",
+      githubInstallationId: "gh-install-102",
+      status: "active",
+      lastActivityAt: now,
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  const projectMembers: ProjectMember[] = [
+    { id: "pm-1", projectId: "p-recursive-core", userId: "u-admin" },
+    { id: "pm-2", projectId: "p-recursive-core", userId: "u-power" },
+    { id: "pm-3", projectId: "p-recursive-core", userId: "u-standard" },
+    { id: "pm-4", projectId: "p-security-audit", userId: "u-admin" },
+    { id: "pm-5", projectId: "p-security-audit", userId: "u-power" }
+  ];
+
+  const agents: Agent[] = [
+    {
+      id: "a-fullstack",
+      name: "Full Stack Agent",
+      description: "End-to-end feature delivery",
+      systemPrompt: "You are a pragmatic full stack engineer. Always produce implementation plan then execute.",
+      tools: ["filesystem", "git", "tests"],
+      version: "2.4.1",
+      isActive: true,
+      draft: false,
+      updatedAt: now
+    },
+    {
+      id: "a-security",
+      name: "Security Audit Agent",
+      description: "Threat model and vulnerability remediation",
+      systemPrompt: "You are a security engineer focused on exploitability and mitigations.",
+      tools: ["filesystem", "static-analysis"],
+      version: "1.8.2",
+      isActive: true,
+      draft: false,
+      updatedAt: now
+    },
+    {
+      id: "a-bugfix",
+      name: "Bug Fix Agent",
+      description: "Debug and fix regressions",
+      systemPrompt: "You isolate regressions, propose root causes, and ship minimal safe fixes.",
+      tools: ["filesystem", "tests"],
+      version: "1.3.0",
+      isActive: true,
+      draft: false,
+      updatedAt: now
+    }
+  ];
+
+  const agentVersionNotes: AgentVersionNote[] = [
+    {
+      id: "av-1",
+      agentId: "a-fullstack",
+      version: "2.4.1",
+      note: "Improved repository split decision checklist.",
+      createdAt: now
+    },
+    {
+      id: "av-2",
+      agentId: "a-security",
+      version: "1.8.2",
+      note: "Added stricter JWT handling validations.",
+      createdAt: now
+    }
+  ];
+
+  const sessions: Session[] = [
+    {
+      id: "s-1201",
+      projectId: "p-recursive-core",
+      userId: "u-power",
+      agentId: "a-fullstack",
+      type: "user_driven",
+      status: "executing",
+      initialPrompt: "Add user authentication service",
+      plan: "Create auth package, wire middleware, add tests",
+      logFilePath: "/var/log/recursive/s-1201.log",
+      createdAt: seededIso(10),
+      updatedAt: seededIso(16)
+    },
+    {
+      id: "s-1202",
+      projectId: "p-security-audit",
+      userId: "u-admin",
+      agentId: "a-security",
+      type: "security",
+      status: "pending_input",
+      initialPrompt: "Audit token handling patterns",
+      plan: "",
+      logFilePath: "/var/log/recursive/s-1202.log",
+      createdAt: seededIso(20),
+      updatedAt: seededIso(20)
+    }
+  ];
+
+  const improvementTasks: ImprovementTask[] = [
+    {
+      id: "it-501",
+      sourceSessionId: "s-1201",
+      type: "application_update",
+      description: "Harden auth middleware token parsing.",
+      reflectionText: "Token parsing assumptions were too optimistic in mixed legacy requests.",
+      proposedChange: "Apply stricter header normalization and add malformed token tests.",
+      status: "queued",
+      autoVerified: false,
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: "it-502",
+      sourceSessionId: "s-1200",
+      type: "scaffolding_update",
+      description: "Refine planning prompt checklist for repository split decisions.",
+      reflectionText: "Repository split criteria were not consistently requested in refinement.",
+      proposedChange: "Update system prompt with mandatory repo-creation decision rubric.",
+      status: "deployed",
+      autoVerified: true,
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  const serviceRepositories: ServiceRepository[] = [
+    {
+      id: "sr-auth",
+      projectId: "p-recursive-core",
+      parentRepositoryId: "pr-recursive-core",
+      name: "auth-service",
+      description: "Authentication and token lifecycle service.",
+      githubRepoId: "ghr-301",
+      githubUrl: "https://github.com/recursive-factory/auth-service",
+      submodulePath: "modules/auth-service",
+      status: "active",
+      fileCount: 128,
+      linesOfCode: 6230,
+      lastCommit: "feat: harden token verification",
+      updatedAt: now
+    },
+    {
+      id: "sr-api",
+      projectId: "p-recursive-core",
+      parentRepositoryId: "pr-recursive-core",
+      name: "api-gateway",
+      description: "Gateway routes and orchestration APIs.",
+      githubRepoId: "ghr-302",
+      githubUrl: "https://github.com/recursive-factory/api-gateway",
+      submodulePath: "modules/api-gateway",
+      status: "active",
+      fileCount: 212,
+      linesOfCode: 11420,
+      lastCommit: "fix: session routing edge case",
+      updatedAt: now
+    },
+    {
+      id: "sr-audit",
+      projectId: "p-security-audit",
+      parentRepositoryId: "pr-security-audit",
+      name: "audit-worker",
+      description: "Background vulnerability and compliance scanner.",
+      githubRepoId: "ghr-303",
+      githubUrl: "https://github.com/recursive-factory/audit-worker",
+      submodulePath: "modules/audit-worker",
+      status: "deprecated",
+      fileCount: 89,
+      linesOfCode: 4822,
+      lastCommit: "chore: archive legacy scanner implementation",
+      updatedAt: now
+    }
+  ];
+
+  const parentRepositories: ParentRepository[] = projects.map((project, index) => {
+    const modules = serviceRepositories.filter((repo) => repo.projectId === project.id);
+    const content = buildGuideContent(project, modules);
+    return {
+      id: project.parentRepositoryId,
+      projectId: project.id,
+      githubOrg: project.githubOrg,
+      githubRepoName: project.githubRepoName,
+      githubRepoId: `ghr-parent-${index + 101}`,
+      githubUrl: `https://github.com/${project.githubOrg}/${project.githubRepoName}`,
+      defaultBranch: "main",
+      agentsMdContent: content,
+      claudeMdContent: content,
+      submodules: modules.map((repo) => ({
+        serviceRepositoryId: repo.id,
+        name: repo.name,
+        path: repo.submodulePath,
+        githubUrl: repo.githubUrl
+      })),
+      updatedAt: now
+    };
+  });
+
+  const sessionTouchpoints: SessionTouchpoint[] = [
+    {
+      id: "st-1",
+      sessionId: "s-1201",
+      serviceRepositoryId: "sr-auth",
+      summary: "Added stricter bearer token parser and expanded malformed token tests.",
+      createdAt: now
+    },
+    {
+      id: "st-2",
+      sessionId: "s-1201",
+      serviceRepositoryId: "sr-api",
+      summary: "Updated session start route middleware ordering.",
+      createdAt: now
+    }
+  ];
+
+  const documentationNodes: DocumentationNode[] = [
+    {
+      id: "doc-1",
+      projectId: "p-recursive-core",
+      title: "Project Overview",
+      path: "Project Root/Overview.md",
+      content: "# Recursive Core Overview\n\n- Parent repository architecture\n- Session lifecycle and hooks\n- Service boundaries",
+      isReadOnly: true,
+      generatedBySessionId: "s-1201",
+      updatedAt: now
+    },
+    {
+      id: "doc-2",
+      projectId: "p-recursive-core",
+      serviceRepositoryId: "sr-auth",
+      title: "Auth Service Notes",
+      path: "Project Root/Services/auth-service/README.md",
+      content:
+        "# Auth Service\n\n## Responsibilities\n- Token issue and validation\n- OAuth callback handling\n\n## Recent Changes\n- Hardened malformed token handling",
+      isReadOnly: true,
+      generatedBySessionId: "s-1201",
+      updatedAt: now
+    },
+    {
+      id: "doc-3",
+      projectId: "p-recursive-core",
+      serviceRepositoryId: "sr-api",
+      title: "API Gateway Sessions",
+      path: "Project Root/Services/api-gateway/Sessions.md",
+      content:
+        "# API Gateway Sessions\n\n## Routes\n- `POST /sessions`\n- `GET /sessions/:id`\n\n## Notes\n- Session status transitions are enforced server-side.",
+      isReadOnly: true,
+      generatedBySessionId: "s-1201",
+      updatedAt: now
+    }
+  ];
+
+  const systemSettings: SystemSettings = {
+    defaultAiModel: "claude-sonnet-4",
+    storagePath: "/var/lib/recursive-factory",
+    githubAppSettings: "recursive-factory-app",
+    updatedAt: now
+  };
+
+  const projectSettings: ProjectSettings[] = projects.map((project) => ({
+    projectId: project.id,
+    apiKey: `rf-${project.id}-key`,
+    docsSyncEnabled: true,
+    externalApiAccessEnabled: true,
+    updatedAt: now
+  }));
+
+  for (const record of users) upsertRecord(TYPE_USER, record.id, record);
+  for (const record of projects) upsertRecord(TYPE_PROJECT, record.id, record);
+  for (const record of projectMembers) upsertRecord(TYPE_PROJECT_MEMBER, record.id, record);
+  for (const record of agents) upsertRecord(TYPE_AGENT, record.id, record);
+  for (const record of agentVersionNotes) upsertRecord(TYPE_AGENT_VERSION_NOTE, record.id, record);
+  for (const record of sessions) upsertRecord(TYPE_SESSION, record.id, record);
+  for (const record of improvementTasks) upsertRecord(TYPE_IMPROVEMENT_TASK, record.id, record);
+  for (const record of serviceRepositories) upsertRecord(TYPE_SERVICE_REPOSITORY, record.id, record);
+  for (const record of parentRepositories) upsertRecord(TYPE_PARENT_REPOSITORY, record.id, record);
+  for (const record of sessionTouchpoints) upsertRecord(TYPE_SESSION_TOUCHPOINT, record.id, record);
+  for (const record of documentationNodes) upsertRecord(TYPE_DOCUMENTATION_NODE, record.id, record);
+  for (const record of projectSettings) upsertRecord(TYPE_PROJECT_SETTINGS, record.projectId, record);
+  upsertRecord(TYPE_SYSTEM_SETTINGS, "default", systemSettings);
+
+  setMetadata("seeded", "1");
+}
+
+function initializeStorage(): void {
+  initializeSchema();
+  seedIfNeeded();
+  backfillRepositoriesTableIfNeeded();
+}
+
+initializeStorage();
 
 export function listUsers(): User[] {
-  return users.slice();
+  return listRecords<User>(TYPE_USER);
 }
 
 export function listProjectsForUser(userId: string): Project[] {
-  const projectIds = new Set(projectMembers.filter((p) => p.userId === userId).map((p) => p.projectId));
-  return projects.filter((p) => projectIds.has(p.id));
+  const memberships = listRecords<ProjectMember>(TYPE_PROJECT_MEMBER)
+    .filter((membership) => membership.userId === userId)
+    .map((membership) => membership.projectId);
+  const allowed = new Set(memberships);
+  return listRecords<Project>(TYPE_PROJECT).filter((project) => allowed.has(project.id));
 }
 
 export function listAllProjects(): Project[] {
-  return projects.slice();
+  return listRecords<Project>(TYPE_PROJECT);
 }
 
 export function getProjectById(projectId: string): Project | undefined {
-  return projects.find((p) => p.id === projectId);
+  return getRecord<Project>(TYPE_PROJECT, projectId);
 }
 
 export function hasProjectAccess(userId: string, projectId: string): boolean {
-  return hasProjectMembership(projectMembers, userId, projectId);
+  return listRecords<ProjectMember>(TYPE_PROJECT_MEMBER).some((member) => member.userId === userId && member.projectId === projectId);
 }
 
 export function listSessionsForUserProjects(userId: string): Session[] {
-  const userProjects = new Set(listProjectsForUser(userId).map((p) => p.id));
-  return sessions.filter((s) => userProjects.has(s.projectId));
+  const ids = new Set(listProjectsForUser(userId).map((project) => project.id));
+  return listRecords<Session>(TYPE_SESSION).filter((session) => ids.has(session.projectId));
 }
 
 export function listSessionsForProject(projectId: string): Session[] {
-  return sessions.filter((s) => s.projectId === projectId);
+  return listRecords<Session>(TYPE_SESSION).filter((session) => session.projectId === projectId);
 }
 
 export function getSessionById(sessionId: string): Session | undefined {
-  return sessions.find((s) => s.id === sessionId);
+  return getRecord<Session>(TYPE_SESSION, sessionId);
 }
 
 export function listRecentRunningSessionViews(userId: string): Array<{
@@ -485,63 +914,80 @@ export function listRecentRunningSessionViews(userId: string): Array<{
   agentName: string;
   status: "executing" | "pending";
 }> {
-  const agentMap = new Map(agents.map((a) => [a.id, a.name]));
-  const projectMap = new Map(projects.map((p) => [p.id, p.name]));
+  const agentMap = new Map(listAgents().map((agent) => [agent.id, agent.name]));
+  const projectMap = new Map(listAllProjects().map((project) => [project.id, project.name]));
 
   return listSessionsForUserProjects(userId)
-    .filter((s) => s.status === "executing" || s.status === "pending_input")
-    .map((s) => ({
-      sessionId: s.id,
-      projectId: s.projectId,
-      projectName: projectMap.get(s.projectId) ?? "Unknown Project",
-      agentName: agentMap.get(s.agentId) ?? "Unknown Agent",
-      status: s.status === "executing" ? "executing" : "pending"
+    .filter((session) => session.status === "executing" || session.status === "pending_input")
+    .map((session) => ({
+      sessionId: session.id,
+      projectId: session.projectId,
+      projectName: projectMap.get(session.projectId) ?? "Unknown Project",
+      agentName: agentMap.get(session.agentId) ?? "Unknown Agent",
+      status: session.status === "executing" ? "executing" : "pending"
     }));
 }
 
-function createParentRepositoryRecord(project: Project, timestamp: string): ParentRepository {
-  const guideContent = buildGuideContent(project, []);
+function toServiceRepository(repository: ProjectRepository): ServiceRepository {
+  const parentRepository = listRepositoriesForProject(repository.projectId).find((row) => row.repositoryType === "parent");
   return {
-    id: project.parentRepositoryId,
-    projectId: project.id,
-    githubOrg: project.githubOrg,
-    githubRepoName: project.githubRepoName,
-    githubRepoId: `ghr-parent-${parentRepositories.length + 101}`,
-    githubUrl: `https://github.com/${project.githubOrg}/${project.githubRepoName}`,
-    defaultBranch: "main",
-    agentsMdContent: guideContent,
-    claudeMdContent: guideContent,
-    submodules: [],
-    updatedAt: timestamp
+    id: repository.id,
+    projectId: repository.projectId,
+    parentRepositoryId: parentRepository?.id || repository.id,
+    name: repository.name,
+    description: repository.description,
+    githubRepoId: repository.githubRepoId,
+    githubUrl: repository.githubUrl,
+    submodulePath: repository.submodulePath || "modules/unknown",
+    status: repository.status,
+    fileCount: repository.fileCount,
+    linesOfCode: repository.linesOfCode,
+    lastCommit: repository.lastCommit,
+    updatedAt: repository.updatedAt
   };
 }
 
-function refreshParentRepositoryMetadata(projectId: string, timestamp: string): void {
-  const project = getProjectById(projectId);
-  const parentRepository = parentRepositories.find((repo) => repo.projectId === projectId);
-  if (!project || !parentRepository) {
-    return;
-  }
+export function listRepositoriesForProject(projectId: string): ProjectRepository[] {
+  return listProjectRepositoriesTable(projectId);
+}
 
-  const repositories = listServiceRepositories(projectId);
-  parentRepository.submodules = repositories.map((repo) => ({
-    serviceRepositoryId: repo.id,
-    name: repo.name,
-    path: repo.submodulePath,
-    githubUrl: repo.githubUrl
-  }));
-  syncParentGuideFiles(parentRepository, buildGuideContent(project, repositories), timestamp);
+export function getProjectRepositoryById(projectId: string, repositoryId: string): ProjectRepository | undefined {
+  return getProjectRepositoryTable(projectId, repositoryId);
 }
 
 export function listProjectRepositories(projectId: string): { parent: ParentRepository | undefined; modules: ServiceRepository[] } {
   return {
-    parent: parentRepositories.find((repo) => repo.projectId === projectId),
-    modules: listServiceRepositories(projectId)
+    parent: getParentRepositoryByProjectId(projectId),
+    modules: listRepositoriesForProject(projectId)
+      .filter((repository) => repository.repositoryType === "module")
+      .map(toServiceRepository)
   };
 }
 
 export function getParentRepositoryByProjectId(projectId: string): ParentRepository | undefined {
-  return parentRepositories.find((repo) => repo.projectId === projectId);
+  const parentRepositoryRecord = listRepositoriesForProject(projectId).find((repository) => repository.repositoryType === "parent");
+  if (!parentRepositoryRecord) {
+    return undefined;
+  }
+
+  const existing = getRecord<ParentRepository>(TYPE_PARENT_REPOSITORY, parentRepositoryRecord.id);
+  if (existing) {
+    return existing;
+  }
+
+  return {
+    id: parentRepositoryRecord.id,
+    projectId: parentRepositoryRecord.projectId,
+    githubOrg: parentRepositoryRecord.githubOrg,
+    githubRepoName: parentRepositoryRecord.githubRepoName,
+    githubRepoId: parentRepositoryRecord.githubRepoId,
+    githubUrl: parentRepositoryRecord.githubUrl,
+    defaultBranch: parentRepositoryRecord.defaultBranch,
+    agentsMdContent: "",
+    claudeMdContent: "",
+    submodules: [],
+    updatedAt: parentRepositoryRecord.updatedAt
+  };
 }
 
 export function connectGithubForUserOrg(input: {
@@ -557,17 +1003,19 @@ export function connectGithubForUserOrg(input: {
     scopes: input.scopes && input.scopes.length > 0 ? input.scopes : defaultGithubScopes,
     connectedAt: new Date().toISOString()
   };
-  githubAuthorizations.set(githubAuthorizationKey(input.userId, input.githubOrg), authorization);
-  const existingOrganizations = githubOrganizationsByUser.get(input.userId) ?? [];
-  if (!existingOrganizations.includes(input.githubOrg)) {
-    githubOrganizationsByUser.set(input.userId, existingOrganizations.concat(input.githubOrg).sort());
-  }
+
+  upsertRecord(TYPE_GITHUB_AUTH, githubAuthorizationKey(input.userId, input.githubOrg), authorization);
+  upsertRecord(TYPE_GITHUB_ORG, githubOrganizationKey(input.userId, input.githubOrg), {
+    id: githubOrganizationKey(input.userId, input.githubOrg),
+    userId: input.userId,
+    githubOrg: input.githubOrg
+  });
+
   return { ...authorization };
 }
 
 export function getGithubAuthorization(userId: string, githubOrg: string): GithubAuthorization | undefined {
-  const authorization = githubAuthorizations.get(githubAuthorizationKey(userId, githubOrg));
-  return authorization ? { ...authorization } : undefined;
+  return getRecord<GithubAuthorization>(TYPE_GITHUB_AUTH, githubAuthorizationKey(userId, githubOrg));
 }
 
 export function connectGithubForUser(input: {
@@ -576,16 +1024,14 @@ export function connectGithubForUser(input: {
   scopes?: string[];
   organizations?: string[];
 }): { organizations: string[]; authorizations: GithubAuthorization[] } {
-  const organizations = (input.organizations && input.organizations.length > 0 ? input.organizations : defaultGithubOrganizations).map((org) =>
-    org.trim()
-  );
-  const uniqueOrganizations = Array.from(new Set(organizations.filter(Boolean)));
-  githubOrganizationsByUser.set(input.userId, uniqueOrganizations);
-
-  const authorizations = uniqueOrganizations.map((githubOrg) =>
+  const organizations = (input.organizations && input.organizations.length > 0 ? input.organizations : defaultGithubOrganizations)
+    .map((organization) => organization.trim())
+    .filter(Boolean);
+  const uniqueOrganizations = Array.from(new Set(organizations));
+  const authorizations = uniqueOrganizations.map((organization) =>
     connectGithubForUserOrg({
       userId: input.userId,
-      githubOrg,
+      githubOrg: organization,
       scopes: input.scopes,
       accessToken: input.accessToken
     })
@@ -598,7 +1044,9 @@ export function connectGithubForUser(input: {
 }
 
 export function listGithubOrganizationsForUser(userId: string): string[] {
-  return (githubOrganizationsByUser.get(userId) ?? []).slice();
+  return listRecords<{ userId: string; githubOrg: string }>(TYPE_GITHUB_ORG)
+    .filter((record) => record.userId === userId)
+    .map((record) => record.githubOrg);
 }
 
 function createGithubRepository(input: {
@@ -606,54 +1054,52 @@ function createGithubRepository(input: {
   githubOrg: string;
   githubRepoName: string;
 }): { ok: true; value: { id: string; githubUrl: string } } | { ok: false; error: "github_not_connected" | "repository_exists" } {
-  const authorization = githubAuthorizations.get(githubAuthorizationKey(input.userId, input.githubOrg));
+  const authorization = getGithubAuthorization(input.userId, input.githubOrg);
   if (!authorization) {
     return { ok: false, error: "github_not_connected" };
   }
+
   const key = githubRepositoryKey(input.githubOrg, input.githubRepoName);
-  if (githubRepositories.has(key)) {
+  const existing = getRecord<GithubRemoteRepository>(TYPE_GITHUB_REMOTE_REPO, key);
+  if (existing) {
     return { ok: false, error: "repository_exists" };
   }
 
-  const repository = {
-    id: `ghr-remote-${githubRepositories.size + 1001}`,
+  const repository: GithubRemoteRepository = {
+    id: `ghr-remote-${listRecords<GithubRemoteRepository>(TYPE_GITHUB_REMOTE_REPO).length + 1001}`,
     githubOrg: input.githubOrg,
     githubRepoName: input.githubRepoName,
     githubUrl: `https://github.com/${input.githubOrg}/${input.githubRepoName}`,
     createdByUserId: input.userId,
     createdAt: new Date().toISOString()
   };
-  githubRepositories.set(key, repository);
+
+  upsertRecord(TYPE_GITHUB_REMOTE_REPO, key, repository);
   return { ok: true, value: { id: repository.id, githubUrl: repository.githubUrl } };
 }
 
 function deleteGithubRepository(githubOrg: string, githubRepoName: string): void {
-  githubRepositories.delete(githubRepositoryKey(githubOrg, githubRepoName));
+  deleteRecord(TYPE_GITHUB_REMOTE_REPO, githubRepositoryKey(githubOrg, githubRepoName));
 }
 
 function rollbackProjectCreation(projectId: string): void {
-  const projectIndex = projects.findIndex((project) => project.id === projectId);
-  if (projectIndex >= 0) {
-    projects.splice(projectIndex, 1);
+  const parent = getParentRepositoryByProjectId(projectId);
+  const modules = listServiceRepositories(projectId);
+  deleteRepositoriesForProject(projectId);
+  deleteRecord(TYPE_PROJECT, projectId);
+  if (parent) {
+    deleteRecord(TYPE_PARENT_REPOSITORY, parent.id);
   }
 
-  const parentRepositoryIndex = parentRepositories.findIndex((repository) => repository.projectId === projectId);
-  if (parentRepositoryIndex >= 0) {
-    parentRepositories.splice(parentRepositoryIndex, 1);
+  for (const repository of modules) {
+    deleteRecord(TYPE_SERVICE_REPOSITORY, repository.id);
   }
 
-  for (let index = serviceRepositories.length - 1; index >= 0; index -= 1) {
-    if (serviceRepositories[index]?.projectId === projectId) {
-      serviceRepositories.splice(index, 1);
-    }
+  for (const member of listRecords<ProjectMember>(TYPE_PROJECT_MEMBER).filter((row) => row.projectId === projectId)) {
+    deleteRecord(TYPE_PROJECT_MEMBER, member.id);
   }
 
-  for (let index = projectMembers.length - 1; index >= 0; index -= 1) {
-    if (projectMembers[index]?.projectId === projectId) {
-      projectMembers.splice(index, 1);
-    }
-  }
-  projectSettingsById.delete(projectId);
+  deleteRecord(TYPE_PROJECT_SETTINGS, projectId);
 }
 
 export async function initializeProjectWithGithub(input: {
@@ -691,18 +1137,18 @@ export async function initializeProjectWithGithub(input: {
         githubRepoName: parentRepoName,
         description: `${input.name} parent repository`
       })
-    : Promise.resolve(createGithubRepository({
-        userId: input.createdByUserId,
-        githubOrg: input.githubOrg,
-        githubRepoName: parentRepoName
-      })).then((result) =>
+    : Promise.resolve(
+        createGithubRepository({
+          userId: input.createdByUserId,
+          githubOrg: input.githubOrg,
+          githubRepoName: parentRepoName
+        })
+      ).then((result) =>
         result.ok
           ? result
           : {
               ok: false as const,
-              error: (result.error === "repository_exists" ? "repository_exists" : "github_api_failure") as
-                | "repository_exists"
-                | "github_api_failure",
+              error: (result.error === "repository_exists" ? "repository_exists" : "github_api_failure") as "repository_exists" | "github_api_failure",
               errorDescription:
                 result.error === "repository_exists" ? "A parent repository with this name already exists." : "GitHub repository creation failed."
             }
@@ -719,8 +1165,9 @@ export async function initializeProjectWithGithub(input: {
   let createdProject: Project | undefined;
   try {
     if (input.simulateStorageFailure) {
-      throw new Error("Simulated storage failure.");
+      throw new Error("Simulated storage failure");
     }
+
     createdProject = createProject({
       name: input.name,
       description: input.description,
@@ -730,11 +1177,24 @@ export async function initializeProjectWithGithub(input: {
 
     const parentRepository = getParentRepositoryByProjectId(createdProject.id);
     if (!parentRepository) {
-      throw new Error("Parent repository record missing.");
+      throw new Error("Parent repository missing");
     }
-    parentRepository.githubRepoId = remoteRepository.value.id;
-    parentRepository.githubUrl = remoteRepository.value.githubUrl;
-    parentRepository.updatedAt = new Date().toISOString();
+
+    upsertRecord(TYPE_PARENT_REPOSITORY, parentRepository.id, {
+      ...parentRepository,
+      githubRepoId: remoteRepository.value.id,
+      githubUrl: remoteRepository.value.githubUrl,
+      updatedAt: new Date().toISOString()
+    });
+    const parentRepoRow = getProjectRepositoryById(createdProject.id, parentRepository.id);
+    if (parentRepoRow) {
+      upsertProjectRepository({
+        ...parentRepoRow,
+        githubRepoId: remoteRepository.value.id,
+        githubUrl: remoteRepository.value.githubUrl,
+        updatedAt: new Date().toISOString()
+      });
+    }
 
     return { ok: true, value: createdProject };
   } catch {
@@ -747,9 +1207,11 @@ export async function initializeProjectWithGithub(input: {
     } else {
       deleteGithubRepository(input.githubOrg, parentRepoName);
     }
+
     if (createdProject) {
       rollbackProjectCreation(createdProject.id);
     }
+
     return {
       ok: false,
       error: "storage_failure",
@@ -765,6 +1227,8 @@ export function createProject(input: {
   createdByUserId: string;
 }): Project {
   const timestamp = new Date().toISOString();
+  const projects = listAllProjects();
+
   const baseSlug = slugify(input.name) || `project-${Date.now()}`;
   let nameSlug = baseSlug;
   let suffix = 1;
@@ -772,15 +1236,15 @@ export function createProject(input: {
     nameSlug = `${baseSlug}-${suffix}`;
     suffix += 1;
   }
+
   const id = `p-${nameSlug}`;
   const parentRepositoryId = `pr-${nameSlug}`;
-  const repoBase = nameSlug;
   const project: Project = {
     id,
     name: input.name,
     description: input.description,
     githubOrg: input.githubOrg,
-    githubRepoName: `${repoBase}-parent`,
+    githubRepoName: `${nameSlug}-parent`,
     parentRepositoryId,
     githubInstallationId: `${input.githubOrg}-install-${projects.length + 100}`,
     status: "active",
@@ -788,21 +1252,58 @@ export function createProject(input: {
     createdAt: timestamp,
     updatedAt: timestamp
   };
-  projects.unshift(project);
-  projectSettingsById.set(project.id, {
+
+  upsertRecord(TYPE_PROJECT, project.id, project);
+
+  upsertRecord(TYPE_PROJECT_SETTINGS, project.id, {
     projectId: project.id,
     apiKey: `rf-${project.id}-key`,
     docsSyncEnabled: true,
     externalApiAccessEnabled: true,
     updatedAt: timestamp
-  });
-  projectMembers.push({
-    id: `pm-${projectMembers.length + 1}`,
+  } satisfies ProjectSettings);
+
+  const members = listRecords<ProjectMember>(TYPE_PROJECT_MEMBER);
+  upsertRecord(TYPE_PROJECT_MEMBER, `pm-${members.length + 1}`, {
+    id: `pm-${members.length + 1}`,
     projectId: project.id,
     userId: input.createdByUserId
-  });
+  } satisfies ProjectMember);
 
-  parentRepositories.unshift(createParentRepositoryRecord(project, timestamp));
+  const parentRepository: ParentRepository = {
+    id: parentRepositoryId,
+    projectId: project.id,
+    githubOrg: project.githubOrg,
+    githubRepoName: project.githubRepoName,
+    githubRepoId: `ghr-parent-${listRecords<ParentRepository>(TYPE_PARENT_REPOSITORY).length + 101}`,
+    githubUrl: `https://github.com/${project.githubOrg}/${project.githubRepoName}`,
+    defaultBranch: "main",
+    agentsMdContent: buildGuideContent(project, []),
+    claudeMdContent: buildGuideContent(project, []),
+    submodules: [],
+    updatedAt: timestamp
+  };
+
+  upsertRecord(TYPE_PARENT_REPOSITORY, parentRepository.id, parentRepository);
+  upsertProjectRepository({
+    id: parentRepository.id,
+    projectId: project.id,
+    repositoryType: "parent",
+    name: parentRepository.githubRepoName,
+    description: `${project.name} parent repository`,
+    githubOrg: project.githubOrg,
+    githubRepoName: parentRepository.githubRepoName,
+    githubRepoId: parentRepository.githubRepoId,
+    githubUrl: parentRepository.githubUrl,
+    defaultBranch: parentRepository.defaultBranch,
+    submodulePath: null,
+    status: "active",
+    fileCount: 0,
+    linesOfCode: 0,
+    lastCommit: "chore: initialize parent repository",
+    createdAt: timestamp,
+    updatedAt: timestamp
+  });
   return project;
 }
 
@@ -818,22 +1319,23 @@ export function createModuleRepository(input: {
   }
 
   const timestamp = new Date().toISOString();
-  const baseModuleSlug = slugify(input.name) || `module-${serviceRepositories.length + 1}`;
+  const projectRepos = listServiceRepositories(project.id);
+
+  const baseModuleSlug = slugify(input.name) || `module-${projectRepos.length + 1}`;
   let moduleSlug = baseModuleSlug;
   let suffix = 1;
-  while (
-    serviceRepositories.some((repo) => repo.projectId === project.id && (repo.name === moduleSlug || repo.id === `sr-${moduleSlug}`))
-  ) {
+  while (projectRepos.some((repo) => repo.name === moduleSlug || repo.id === `sr-${moduleSlug}`)) {
     moduleSlug = `${baseModuleSlug}-${suffix}`;
     suffix += 1;
   }
+
   const repository: ServiceRepository = {
     id: `sr-${moduleSlug}`,
     projectId: project.id,
     parentRepositoryId: parentRepository.id,
     name: moduleSlug,
     description: input.description,
-    githubRepoId: `ghr-${serviceRepositories.length + 301}`,
+    githubRepoId: `ghr-${listRecords<ServiceRepository>(TYPE_SERVICE_REPOSITORY).length + 301}`,
     githubUrl: `https://github.com/${project.githubOrg}/${moduleSlug}`,
     submodulePath: `modules/${moduleSlug}`,
     status: "active",
@@ -843,10 +1345,33 @@ export function createModuleRepository(input: {
     updatedAt: timestamp
   };
 
-  serviceRepositories.unshift(repository);
-  project.lastActivityAt = timestamp;
-  project.updatedAt = timestamp;
-  refreshParentRepositoryMetadata(project.id, timestamp);
+  upsertRecord(TYPE_SERVICE_REPOSITORY, repository.id, repository);
+  upsertProjectRepository({
+    id: repository.id,
+    projectId: repository.projectId,
+    repositoryType: "module",
+    name: repository.name,
+    description: repository.description,
+    githubOrg: project.githubOrg,
+    githubRepoName: repository.name,
+    githubRepoId: repository.githubRepoId,
+    githubUrl: repository.githubUrl,
+    defaultBranch: "main",
+    submodulePath: repository.submodulePath,
+    status: repository.status,
+    fileCount: repository.fileCount,
+    linesOfCode: repository.linesOfCode,
+    lastCommit: repository.lastCommit,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  });
+  upsertRecord(TYPE_PROJECT, project.id, {
+    ...project,
+    lastActivityAt: timestamp,
+    updatedAt: timestamp
+  });
+
+  syncParentRepository(project);
   return repository;
 }
 
@@ -856,8 +1381,21 @@ export function updateParentRepositoryGuideContent(projectId: string, content: s
     return undefined;
   }
 
-  syncParentGuideFiles(parentRepository, content, new Date().toISOString());
-  return parentRepository;
+  const updated: ParentRepository = {
+    ...parentRepository,
+    agentsMdContent: content,
+    claudeMdContent: content,
+    updatedAt: new Date().toISOString()
+  };
+  upsertRecord(TYPE_PARENT_REPOSITORY, parentRepository.id, updated);
+  const repository = getProjectRepositoryById(projectId, parentRepository.id);
+  if (repository) {
+    upsertProjectRepository({
+      ...repository,
+      updatedAt: updated.updatedAt
+    });
+  }
+  return updated;
 }
 
 export function checkoutProjectRepositories(input: {
@@ -887,16 +1425,16 @@ export function checkoutProjectRepositories(input: {
   const modulePaths = modules.map((repo) => {
     const modulePath = join(parentRepositoryPath, repo.submodulePath);
     mkdirSync(modulePath, { recursive: true });
-    writeFileSync(
-      join(modulePath, "README.md"),
-      `# ${repo.name}\n\n${repo.description}\n\nRemote: ${repo.githubUrl}\n`,
-      "utf8"
-    );
+    writeFileSync(join(modulePath, "README.md"), `# ${repo.name}\n\n${repo.description}\n\nRemote: ${repo.githubUrl}\n`, "utf8");
     return modulePath;
   });
 
-  project.lastActivityAt = timestamp;
-  project.updatedAt = timestamp;
+  upsertRecord(TYPE_PROJECT, project.id, {
+    ...project,
+    lastActivityAt: timestamp,
+    updatedAt: timestamp
+  });
+
   return {
     projectId: project.id,
     parentRepositoryPath,
@@ -906,15 +1444,17 @@ export function checkoutProjectRepositories(input: {
 }
 
 export function listAgents(): Agent[] {
-  return agents.slice();
+  return listRecords<Agent>(TYPE_AGENT);
 }
 
 export function getAgentById(agentId: string): Agent | undefined {
-  return agents.find((a) => a.id === agentId);
+  return getRecord<Agent>(TYPE_AGENT, agentId);
 }
 
 export function listAgentVersionNotes(agentId: string): AgentVersionNote[] {
-  return agentVersionNotes.filter((note) => note.agentId === agentId);
+  return listRecords<AgentVersionNote>(TYPE_AGENT_VERSION_NOTE)
+    .filter((note) => note.agentId === agentId)
+    .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
 }
 
 function bumpPatchVersion(version: string): string {
@@ -932,8 +1472,9 @@ export function createAgent(input: {
   tools: string[];
 }): Agent {
   const timestamp = new Date().toISOString();
+  const slug = input.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || `${Date.now()}`;
   const agent: Agent = {
-    id: `a-${input.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || Date.now()}`,
+    id: `a-${slug}`,
     name: input.name,
     description: input.description,
     systemPrompt: input.systemPrompt,
@@ -943,14 +1484,17 @@ export function createAgent(input: {
     draft: false,
     updatedAt: timestamp
   };
-  agents.unshift(agent);
-  agentVersionNotes.unshift({
-    id: `av-${agentVersionNotes.length + 1}`,
+
+  upsertRecord(TYPE_AGENT, agent.id, agent);
+  const notes = listRecords<AgentVersionNote>(TYPE_AGENT_VERSION_NOTE);
+  upsertRecord(TYPE_AGENT_VERSION_NOTE, `av-${notes.length + 1}`, {
+    id: `av-${notes.length + 1}`,
     agentId: agent.id,
     version: "1.0.0",
     note: "Initial version created.",
     createdAt: timestamp
-  });
+  } satisfies AgentVersionNote);
+
   return agent;
 }
 
@@ -965,13 +1509,19 @@ export function updateAgentDraft(input: {
   if (!agent) {
     return undefined;
   }
-  agent.name = input.name;
-  agent.description = input.description;
-  agent.systemPrompt = input.systemPrompt;
-  agent.tools = input.tools;
-  agent.draft = true;
-  agent.updatedAt = new Date().toISOString();
-  return agent;
+
+  const updated: Agent = {
+    ...agent,
+    name: input.name,
+    description: input.description,
+    systemPrompt: input.systemPrompt,
+    tools: input.tools,
+    draft: true,
+    updatedAt: new Date().toISOString()
+  };
+
+  upsertRecord(TYPE_AGENT, agent.id, updated);
+  return updated;
 }
 
 export function saveAgentVersionWithNote(input: { agentId: string; note: string }): Agent | undefined {
@@ -979,18 +1529,26 @@ export function saveAgentVersionWithNote(input: { agentId: string; note: string 
   if (!agent) {
     return undefined;
   }
+
   const timestamp = new Date().toISOString();
-  agent.version = bumpPatchVersion(agent.version);
-  agent.draft = false;
-  agent.updatedAt = timestamp;
-  agentVersionNotes.unshift({
-    id: `av-${agentVersionNotes.length + 1}`,
-    agentId: agent.id,
-    version: agent.version,
+  const updated: Agent = {
+    ...agent,
+    version: bumpPatchVersion(agent.version),
+    draft: false,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_AGENT, agent.id, updated);
+
+  const notes = listRecords<AgentVersionNote>(TYPE_AGENT_VERSION_NOTE);
+  upsertRecord(TYPE_AGENT_VERSION_NOTE, `av-${notes.length + 1}`, {
+    id: `av-${notes.length + 1}`,
+    agentId: updated.id,
+    version: updated.version,
     note: input.note,
     createdAt: timestamp
-  });
-  return agent;
+  } satisfies AgentVersionNote);
+
+  return updated;
 }
 
 export function runAgentValidation(agentId: string): { ok: boolean; message: string } {
@@ -1012,7 +1570,9 @@ export function createSession(input: {
   context?: Session["context"];
 }): Session {
   const timestamp = new Date().toISOString();
+  const sessions = listRecords<Session>(TYPE_SESSION);
   const numericId = 1200 + sessions.length + 1;
+
   const session: Session = {
     id: `s-${numericId}`,
     projectId: input.projectId,
@@ -1027,11 +1587,12 @@ export function createSession(input: {
     createdAt: timestamp,
     updatedAt: timestamp
   };
-  sessions.unshift(session);
+
+  upsertRecord(TYPE_SESSION, session.id, session);
   return session;
 }
 
-function buildReflection(session: Session): string {
+function buildReflection(): string {
   return [
     "What went well: Plan execution was deterministic and touched the intended modules.",
     "What did not go well: Follow-up validation could be expanded for edge cases.",
@@ -1043,9 +1604,11 @@ function enqueueImprovementTasksFromSession(session: Session): void {
   if (!session.reflectionData) {
     return;
   }
+
+  const tasks = listRecords<ImprovementTask>(TYPE_IMPROVEMENT_TASK);
   const timestamp = new Date().toISOString();
-  improvementTasks.unshift({
-    id: `it-${500 + improvementTasks.length + 1}`,
+  const task: ImprovementTask = {
+    id: `it-${500 + tasks.length + 1}`,
     sourceSessionId: session.id,
     type: "application_update",
     description: `Follow-up improvement from session ${session.id}`,
@@ -1055,7 +1618,9 @@ function enqueueImprovementTasksFromSession(session: Session): void {
     autoVerified: false,
     createdAt: timestamp,
     updatedAt: timestamp
-  });
+  };
+
+  upsertRecord(TYPE_IMPROVEMENT_TASK, task.id, task);
 }
 
 export function setSessionPlan(sessionId: string, plan: string): Session | undefined {
@@ -1063,10 +1628,16 @@ export function setSessionPlan(sessionId: string, plan: string): Session | undef
   if (!session) {
     return undefined;
   }
-  session.plan = plan;
-  session.status = "approved";
-  session.updatedAt = new Date().toISOString();
-  return session;
+
+  const updated: Session = {
+    ...session,
+    plan,
+    status: "approved",
+    updatedAt: new Date().toISOString()
+  };
+
+  upsertRecord(TYPE_SESSION, sessionId, updated);
+  return updated;
 }
 
 export function transitionSessionStatus(
@@ -1078,29 +1649,42 @@ export function transitionSessionStatus(
   if (!session) {
     return undefined;
   }
-  session.status = status;
-  session.updatedAt = new Date().toISOString();
+
+  let nextPlan = session.plan;
   if (status === "failed" && options?.errorSummary) {
-    session.plan = `${session.plan}\nFailure: ${options.errorSummary}`.trim();
+    nextPlan = `${nextPlan}\nFailure: ${options.errorSummary}`.trim();
   }
+
+  const updated: Session = {
+    ...session,
+    plan: nextPlan,
+    status,
+    updatedAt: new Date().toISOString()
+  };
+
   if (status === "completed" || status === "failed") {
-    session.reflectionData = buildReflection(session);
-    enqueueImprovementTasksFromSession(session);
+    updated.reflectionData = buildReflection();
   }
-  return session;
+
+  upsertRecord(TYPE_SESSION, sessionId, updated);
+  if (updated.reflectionData) {
+    enqueueImprovementTasksFromSession(updated);
+  }
+
+  return updated;
 }
 
 export function findUserByEmail(email: string): User | undefined {
-  return users.find((u) => u.email.toLowerCase() === email.toLowerCase());
+  return listUsers().find((user) => user.email.toLowerCase() === email.toLowerCase());
 }
 
 export function findUserByUsername(username: string): User | undefined {
-  return users.find((u) => u.username.toLowerCase() === username.toLowerCase());
+  return listUsers().find((user) => user.username.toLowerCase() === username.toLowerCase());
 }
 
 export function findUserByUsernameOrEmail(identifier: string): User | undefined {
   const normalized = identifier.trim().toLowerCase();
-  return users.find((u) => u.username.toLowerCase() === normalized || u.email.toLowerCase() === normalized);
+  return listUsers().find((user) => user.username.toLowerCase() === normalized || user.email.toLowerCase() === normalized);
 }
 
 export function authenticateInternalUser(identifier: string, password: string): User | undefined {
@@ -1115,24 +1699,33 @@ export function authenticateInternalUser(identifier: string, password: string): 
 }
 
 export function updateUserRole(userId: string, role: UserRole): User | undefined {
-  const user = users.find((u) => u.id === userId);
+  const user = getRecord<User>(TYPE_USER, userId);
   if (!user) {
     return undefined;
   }
-  user.role = role;
-  user.updatedAt = new Date().toISOString();
-  return user;
+  const updated: User = {
+    ...user,
+    role,
+    updatedAt: new Date().toISOString()
+  };
+  upsertRecord(TYPE_USER, userId, updated);
+  return updated;
 }
 
 export function inviteUser(email: string, role: UserRole): User {
   const existing = findUserByEmail(email);
   if (existing) {
-    existing.role = role;
-    existing.active = true;
-    existing.updatedAt = new Date().toISOString();
-    return existing;
+    const updated: User = {
+      ...existing,
+      role,
+      active: true,
+      updatedAt: new Date().toISOString()
+    };
+    upsertRecord(TYPE_USER, existing.id, updated);
+    return updated;
   }
 
+  const users = listUsers();
   const timestamp = new Date().toISOString();
   const user: User = {
     id: `u-${users.length + 1}`,
@@ -1144,27 +1737,32 @@ export function inviteUser(email: string, role: UserRole): User {
     createdAt: timestamp,
     updatedAt: timestamp
   };
-  users.push(user);
+
+  upsertRecord(TYPE_USER, user.id, user);
   return user;
 }
 
 export function deactivateUser(userId: string): User | undefined {
-  const user = users.find((u) => u.id === userId);
+  const user = getRecord<User>(TYPE_USER, userId);
   if (!user) {
     return undefined;
   }
-  user.active = false;
-  user.updatedAt = new Date().toISOString();
-  return user;
+
+  const updated: User = {
+    ...user,
+    active: false,
+    updatedAt: new Date().toISOString()
+  };
+  upsertRecord(TYPE_USER, userId, updated);
+  return updated;
 }
 
 export function getSystemSettings(): SystemSettings {
-  return { ...systemSettings };
+  return getRecord<SystemSettings>(TYPE_SYSTEM_SETTINGS, "default") as SystemSettings;
 }
 
 export function getProjectSettings(projectId: string): ProjectSettings | undefined {
-  const settings = projectSettingsById.get(projectId);
-  return settings ? { ...settings } : undefined;
+  return getRecord<ProjectSettings>(TYPE_PROJECT_SETTINGS, projectId);
 }
 
 export function updateProjectSettings(input: {
@@ -1173,10 +1771,11 @@ export function updateProjectSettings(input: {
   docsSyncEnabled: boolean;
   externalApiAccessEnabled: boolean;
 }): ProjectSettings | undefined {
-  const existing = projectSettingsById.get(input.projectId);
+  const existing = getProjectSettings(input.projectId);
   if (!existing) {
     return undefined;
   }
+
   const updated: ProjectSettings = {
     projectId: input.projectId,
     apiKey: input.apiKey,
@@ -1184,8 +1783,9 @@ export function updateProjectSettings(input: {
     externalApiAccessEnabled: input.externalApiAccessEnabled,
     updatedAt: new Date().toISOString()
   };
-  projectSettingsById.set(input.projectId, updated);
-  return { ...updated };
+
+  upsertRecord(TYPE_PROJECT_SETTINGS, updated.projectId, updated);
+  return updated;
 }
 
 export function updateSystemSettings(input: {
@@ -1193,30 +1793,33 @@ export function updateSystemSettings(input: {
   storagePath: string;
   githubAppSettings: string;
 }): SystemSettings {
-  systemSettings = {
+  const updated: SystemSettings = {
     defaultAiModel: input.defaultAiModel,
     storagePath: input.storagePath,
     githubAppSettings: input.githubAppSettings,
     updatedAt: new Date().toISOString()
   };
-  return { ...systemSettings };
+
+  upsertRecord(TYPE_SYSTEM_SETTINGS, "default", updated);
+  return updated;
 }
 
 export function listImprovementTasks(filter?: "all" | "queued" | "testing" | "deployed"): ImprovementTask[] {
+  const tasks = listRecords<ImprovementTask>(TYPE_IMPROVEMENT_TASK);
   if (!filter || filter === "all") {
-    return improvementTasks.slice();
+    return tasks;
   }
   if (filter === "queued") {
-    return improvementTasks.filter((task) => task.status === "queued");
+    return tasks.filter((task) => task.status === "queued");
   }
   if (filter === "testing") {
-    return improvementTasks.filter((task) => task.status === "testing");
+    return tasks.filter((task) => task.status === "testing");
   }
-  return improvementTasks.filter((task) => task.status === "deployed");
+  return tasks.filter((task) => task.status === "deployed");
 }
 
 export function getImprovementTask(taskId: string): ImprovementTask | undefined {
-  return improvementTasks.find((task) => task.id === taskId);
+  return getRecord<ImprovementTask>(TYPE_IMPROVEMENT_TASK, taskId);
 }
 
 export function updateImprovementTaskStatus(
@@ -1227,29 +1830,61 @@ export function updateImprovementTaskStatus(
   if (!task) {
     return undefined;
   }
-  task.status = status;
-  task.updatedAt = new Date().toISOString();
-  return task;
+
+  const updated: ImprovementTask = {
+    ...task,
+    status,
+    updatedAt: new Date().toISOString()
+  };
+
+  upsertRecord(TYPE_IMPROVEMENT_TASK, taskId, updated);
+  return updated;
 }
 
 export function listServiceRepositories(projectId: string): ServiceRepository[] {
-  return serviceRepositories.filter((repo) => repo.projectId === projectId);
+  return listRepositoriesForProject(projectId)
+    .filter((repository) => repository.repositoryType === "module")
+    .map(toServiceRepository);
 }
 
 export function getServiceRepositoryById(repoId: string): ServiceRepository | undefined {
-  return serviceRepositories.find((repo) => repo.id === repoId);
+  const row = db().prepare("SELECT * FROM repositories WHERE id = ? AND repository_type = 'module'").get(repoId) as
+    | {
+        id: string;
+        project_id: string;
+        repository_type: "parent" | "module";
+        name: string;
+        description: string;
+        github_org: string;
+        github_repo_name: string;
+        github_repo_id: string;
+        github_url: string;
+        default_branch: string;
+        submodule_path: string | null;
+        status: "active" | "deprecated";
+        file_count: number;
+        lines_of_code: number;
+        last_commit: string;
+        created_at: string;
+        updated_at: string;
+      }
+    | undefined;
+  if (!row) {
+    return undefined;
+  }
+  return toServiceRepository(toProjectRepository(row));
 }
 
 export function listTouchpointsForRepository(repoId: string): SessionTouchpoint[] {
-  return sessionTouchpoints.filter((touchpoint) => touchpoint.serviceRepositoryId === repoId);
+  return listRecords<SessionTouchpoint>(TYPE_SESSION_TOUCHPOINT).filter((touchpoint) => touchpoint.serviceRepositoryId === repoId);
 }
 
 export function listDocumentationNodes(projectId: string): DocumentationNode[] {
-  return documentationNodes.filter((node) => node.projectId === projectId);
+  return listRecords<DocumentationNode>(TYPE_DOCUMENTATION_NODE).filter((node) => node.projectId === projectId);
 }
 
 export function getDocumentationNode(nodeId: string): DocumentationNode | undefined {
-  return documentationNodes.find((node) => node.id === nodeId);
+  return getRecord<DocumentationNode>(TYPE_DOCUMENTATION_NODE, nodeId);
 }
 
 export function runInvestigation(query: string, scope: "parent_repo" | "all_services"): InvestigationResult {
@@ -1259,13 +1894,13 @@ export function runInvestigation(query: string, scope: "parent_repo" | "all_serv
           {
             filePath: "services/auth/src/token.ts",
             service: "auth-service",
-            snippet: "if (!token.startsWith(\"Bearer \")) throw new Error(\"Malformed token\")",
+            snippet: 'if (!token.startsWith("Bearer ")) throw new Error("Malformed token")',
             githubUrl: "https://github.com/recursive-core-parent/services/auth/src/token.ts#L18"
           },
           {
             filePath: "services/api/src/routes/sessions.ts",
             service: "api-service",
-            snippet: "router.post(\"/sessions\", validateScope, startSessionHandler)",
+            snippet: 'router.post("/sessions", validateScope, startSessionHandler)',
             githubUrl: "https://github.com/recursive-core-parent/services/api/src/routes/sessions.ts#L42"
           }
         ]
@@ -1294,4 +1929,58 @@ export function runInvestigation(query: string, scope: "parent_repo" | "all_serv
     items,
     generatedAt: new Date().toISOString()
   };
+}
+
+export function getGithubAppCredentials(): GithubAppCredentials | undefined {
+  const clientId = getSecret("github_client_id");
+  const clientSecret = getSecret("github_client_secret");
+  const callbackUrl = getSecret("github_oauth_callback_url");
+
+  if (!clientId || !clientSecret || !callbackUrl) {
+    return undefined;
+  }
+
+  return { clientId, clientSecret, callbackUrl };
+}
+
+export function upsertGithubAppCredentials(input: GithubAppCredentials): void {
+  setSecret("github_client_id", input.clientId.trim());
+  setSecret("github_client_secret", input.clientSecret.trim());
+  setSecret("github_oauth_callback_url", input.callbackUrl.trim());
+}
+
+export function getGithubAppSettingsSummary(): {
+  configured: boolean;
+  clientIdMasked: string;
+  callbackUrl: string;
+  hasClientSecret: boolean;
+} {
+  const creds = getGithubAppCredentials();
+  if (!creds) {
+    return {
+      configured: false,
+      clientIdMasked: "",
+      callbackUrl: "",
+      hasClientSecret: false
+    };
+  }
+
+  const trimmedClient = creds.clientId.trim();
+  const clientIdMasked =
+    trimmedClient.length <= 4 ? "*".repeat(trimmedClient.length) : `${trimmedClient.slice(0, 2)}${"*".repeat(trimmedClient.length - 4)}${trimmedClient.slice(-2)}`;
+
+  return {
+    configured: true,
+    clientIdMasked,
+    callbackUrl: creds.callbackUrl,
+    hasClientSecret: creds.clientSecret.length > 0
+  };
+}
+
+export function resetDatabaseForTests(): void {
+  db().prepare("DELETE FROM records").run();
+  db().prepare("DELETE FROM repositories").run();
+  db().prepare("DELETE FROM secure_settings").run();
+  db().prepare("DELETE FROM metadata").run();
+  initializeStorage();
 }

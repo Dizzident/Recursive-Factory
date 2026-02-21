@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { getSessionUser } from "@/lib/auth";
-import { getProjectById, hasProjectAccess, listProjectRepositories } from "@/lib/mock-db";
+import { getProjectById, hasProjectAccess, listRepositoriesForProject } from "@/lib/mock-db";
 
 export async function GET(_request: Request, context: { params: Promise<{ projectId: string }> }) {
   const { projectId } = await context.params;
@@ -19,10 +19,9 @@ export async function GET(_request: Request, context: { params: Promise<{ projec
     return NextResponse.json({ error: "not_found", error_description: "Project not found." }, { status: 404 });
   }
 
-  const repositories = listProjectRepositories(projectId);
+  const repositories = listRepositoriesForProject(projectId);
   return NextResponse.json({
     project,
-    parentRepository: repositories.parent,
-    moduleRepositories: repositories.modules
+    repositories
   });
 }

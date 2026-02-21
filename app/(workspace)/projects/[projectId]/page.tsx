@@ -8,7 +8,7 @@ import {
   getProjectSettings,
   listAgents,
   listDocumentationNodes,
-  listServiceRepositories,
+  listRepositoriesForProject,
   listSessionsForProject,
   updateProjectSettings
 } from "@/lib/mock-db";
@@ -51,7 +51,7 @@ export default async function ProjectOverviewPage({
   }
 
   const sessions = listSessionsForProject(projectId);
-  const repositories = listServiceRepositories(projectId);
+  const repositories = listRepositoriesForProject(projectId);
   const recentSessions = sessions.slice(0, 5);
   const recentDocumentationNodes = listDocumentationNodes(projectId).slice(0, 5);
   const activeAgentCount = listAgents().filter((agent) => agent.isActive).length;
