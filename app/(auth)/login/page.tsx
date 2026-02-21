@@ -1,31 +1,44 @@
 import { redirect } from "next/navigation";
 
-import { getDemoAccounts, getSessionUser, loginWithGithubDemo } from "@/lib/auth";
+import { getSeededAccounts, getSessionUser, loginWithInternalOAuth } from "@/lib/auth";
 
 async function loginAction(formData: FormData) {
   "use server";
 
-  const email = String(formData.get("email") || "").trim().toLowerCase();
-  if (!email || !email.includes("@")) {
-    redirect("/login?error=invalid_email");
+  const identifier = String(formData.get("identifier") || "").trim().toLowerCase();
+  const password = String(formData.get("password") || "");
+  const next = String(formData.get("next") || "").trim();
+  if (!identifier || !password) {
+    redirect("/login?error=invalid_credentials");
   }
 
-  await loginWithGithubDemo(email);
+  const user = await loginWithInternalOAuth(identifier, password);
+  if (!user) {
+    redirect("/login?error=invalid_credentials");
+  }
+
+  if (next.startsWith("/")) {
+    redirect(next);
+  }
   redirect("/dashboard");
 }
 
 export default async function LoginPage({
   searchParams
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; next?: string }>;
 }) {
+  const params = await searchParams;
   const user = await getSessionUser();
   if (user) {
+    if (params.next?.startsWith("/")) {
+      redirect(params.next);
+    }
     redirect("/dashboard");
   }
 
-  const params = await searchParams;
-  const demoAccounts = getDemoAccounts();
+  const nextPath = params.next?.startsWith("/") ? params.next : "";
+  const seededAccounts = getSeededAccounts();
 
   return (
     <main className="rf-shell relative flex min-h-screen items-center justify-center overflow-hidden px-6 py-16">
@@ -42,36 +55,43 @@ export default async function LoginPage({
         </p>
         <h1 className="mt-6 text-center text-3xl font-bold text-text">AUTONOMOUS DEV TERMINAL</h1>
         <p className="mt-3 text-center text-sm text-muted">
-          Authenticate with GitHub to access projects, sessions, and investigations.
+          Authenticate with internal OAuth credentials to access projects, sessions, and investigations.
         </p>
 
         {params.error ? (
           <p className="mt-5 border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
-            Enter a valid email to continue.
+            Invalid username/email or password.
           </p>
         ) : null}
 
         <form action={loginAction} className="mt-6 space-y-4">
+          <input type="hidden" name="next" value={nextPath} />
           <label className="block text-xs uppercase tracking-wider text-accent">
-            GitHub Email
+            Username or Email
             <input
-              name="email"
-              type="email"
+              name="identifier"
+              type="text"
               required
-              placeholder="you@company.com"
+              placeholder="admin"
               className="rf-input mt-2"
             />
           </label>
+          <label className="block text-xs uppercase tracking-wider text-accent">
+            Password
+            <input name="password" type="password" required placeholder="••••••••" className="rf-input mt-2" />
+          </label>
           <button type="submit" className="rf-button-primary w-full py-3">
-            Initialize Session via GitHub
+            Initialize Internal Session
           </button>
         </form>
 
         <div className="mt-8 border-t border-neutral-900 pt-5 text-xs text-muted">
-          <p className="mb-2 uppercase tracking-wider">Demo accounts</p>
+          <p className="mb-2 uppercase tracking-wider">Seeded accounts</p>
           <ul className="space-y-1 font-semibold text-text">
-            {demoAccounts.map((email) => (
-              <li key={email}>{email}</li>
+            {seededAccounts.map((account) => (
+              <li key={account.username}>
+                {account.username} / {account.password} ({account.role})
+              </li>
             ))}
           </ul>
         </div>

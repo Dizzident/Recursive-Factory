@@ -30,18 +30,34 @@ npm test
 
 ## Demo Login
 
-Login is mocked with GitHub-style email auth.
-Use one of these accounts on `/login`:
+Login uses internal OAuth-style credential validation (no third-party auth providers).
+Use one of these seeded accounts on `/login`:
 
-- `admin@recursive.factory`
-- `power@recursive.factory`
-- `dev@recursive.factory`
+- `admin / admin` (admin role)
+- `power / power` (power_user role)
+- `dev / dev` (standard role)
 
-New emails auto-onboard as `standard` users.
+`admin/admin` is seeded by default.
+
+## Internal OAuth 2.0 Flow
+
+The app now exposes a complete internal OAuth 2.0 Authorization Code flow with PKCE and refresh token support.
+
+- `GET /api/oauth/authorize`
+- `POST /api/oauth/token`
+- `POST /api/oauth/introspect`
+- `GET /api/oauth/userinfo`
+
+Behavior:
+
+- No third-party identity providers are used for authentication.
+- Authorization redirects unauthenticated users to `/login`, then resumes the original authorize request.
+- Access tokens are bearer tokens with expiration.
+- Refresh tokens are rotated (single-use).
 
 ## Implemented Scope
 
-- Auth/login flow with session cookie and role-based route guards
+- Internal auth/login flow with session cookie and role-based route guards
 - Dashboard, projects list/create, and project overview
 - Session creator and session runner (refinement, approval, execution, completed/failed)
 - Investigation mode with query, scope, results, and markdown export
@@ -49,6 +65,7 @@ New emails auto-onboard as `standard` users.
 - Agent management with create/edit/version/test workflow
 - Admin dashboard with user management and system settings
 - Project detail areas: sessions filters, repositories detail, documentation wiki
+- Internal OAuth 2.0 endpoints for repository/client integrations
 
 ## Notes
 

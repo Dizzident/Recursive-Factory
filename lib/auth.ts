@@ -1,20 +1,41 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { randomUUID } from "node:crypto";
 
-import { autoOnboardOAuthUser, findUserByEmail, listUsers } from "@/lib/mock-db";
+import { authenticateInternalUser, findUserByUsernameOrEmail, listUsers } from "@/lib/mock-db";
 import type { User, UserRole } from "@/lib/types";
 
-const SESSION_COOKIE = "rf_user_email";
+const SESSION_COOKIE = "rf_session_token";
+const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
+const sessionStore = new Map<string, { userId: string; expiresAt: number }>();
+
+function createSession(userId: string): string {
+  const token = randomUUID();
+  sessionStore.set(token, {
+    userId,
+    expiresAt: Date.now() + SESSION_TTL_MS
+  });
+  return token;
+}
 
 export async function getSessionUser(): Promise<User | null> {
   const jar = await cookies();
-  const email = jar.get(SESSION_COOKIE)?.value;
+  const token = jar.get(SESSION_COOKIE)?.value;
 
-  if (!email) {
+  if (!token) {
     return null;
   }
 
-  return findUserByEmail(email) ?? null;
+  const session = sessionStore.get(token);
+  if (!session) {
+    return null;
+  }
+  if (session.expiresAt <= Date.now()) {
+    sessionStore.delete(token);
+    return null;
+  }
+
+  return listUsers().find((u) => u.id === session.userId && u.active) ?? null;
 }
 
 export async function requireSessionUser(): Promise<User> {
@@ -35,22 +56,39 @@ export async function requireRole(allowed: UserRole[]): Promise<User> {
 
 export async function signOut(): Promise<void> {
   const jar = await cookies();
+  const token = jar.get(SESSION_COOKIE)?.value;
+  if (token) {
+    sessionStore.delete(token);
+  }
   jar.delete(SESSION_COOKIE);
 }
 
-export async function loginWithGithubDemo(email: string): Promise<User> {
+export async function loginWithInternalOAuth(identifier: string, password: string): Promise<User | null> {
+  const user = authenticateInternalUser(identifier, password);
+  if (!user) {
+    return null;
+  }
+
   const jar = await cookies();
-  const known = findUserByEmail(email);
-  const user = known ?? autoOnboardOAuthUser(email, `gh_${Date.now()}`);
-  jar.set(SESSION_COOKIE, user.email, {
+  const token = createSession(user.id);
+  jar.set(SESSION_COOKIE, token, {
     path: "/",
     httpOnly: true,
-    sameSite: "lax"
+    sameSite: "lax",
+    maxAge: SESSION_TTL_MS / 1000
   });
 
   return user;
 }
 
-export function getDemoAccounts(): string[] {
-  return listUsers().map((u) => u.email);
+export function getSeededAccounts(): Array<{ username: string; password: string; role: UserRole }> {
+  return [
+    { username: "admin", password: "admin", role: "admin" },
+    { username: "power", password: "power", role: "power_user" },
+    { username: "dev", password: "dev", role: "standard" }
+  ];
+}
+
+export async function validateInternalUserExists(identifier: string): Promise<boolean> {
+  return Boolean(findUserByUsernameOrEmail(identifier));
 }

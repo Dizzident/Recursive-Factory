@@ -1,3 +1,5 @@
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+
 import type {
   Agent,
   AgentVersionNote,
@@ -18,12 +20,44 @@ import { demoNow, seededIso } from "@/lib/demo-seed";
 
 const now = demoNow();
 
+function hashPassword(password: string): string {
+  const salt = randomBytes(16).toString("hex");
+  const hash = scryptSync(password, salt, 64).toString("hex");
+  return `scrypt:${salt}:${hash}`;
+}
+
+function verifyPassword(password: string, passwordHash: string): boolean {
+  const [algorithm, salt, hash] = passwordHash.split(":");
+  if (algorithm !== "scrypt" || !salt || !hash) {
+    return false;
+  }
+  const expected = Buffer.from(hash, "hex");
+  const computed = scryptSync(password, salt, 64);
+  if (expected.length !== computed.length) {
+    return false;
+  }
+  return timingSafeEqual(expected, computed);
+}
+
+function buildUsernameFromEmail(email: string): string {
+  const localPart = email.toLowerCase().split("@")[0] ?? "user";
+  const base = localPart.replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "user";
+  let username = base;
+  let suffix = 1;
+  while (users.some((user) => user.username === username)) {
+    username = `${base}${suffix}`;
+    suffix += 1;
+  }
+  return username;
+}
+
 const users: User[] = [
   {
     id: "u-admin",
+    username: "admin",
     email: "admin@recursive.factory",
-    oauthProvider: "github",
-    oauthId: "gh_admin_1",
+    passwordHash: hashPassword("admin"),
+    githubUsername: "recursive-admin",
     role: "admin",
     active: true,
     createdAt: now,
@@ -31,9 +65,10 @@ const users: User[] = [
   },
   {
     id: "u-power",
+    username: "power",
     email: "power@recursive.factory",
-    oauthProvider: "github",
-    oauthId: "gh_power_1",
+    passwordHash: hashPassword("power"),
+    githubUsername: "recursive-power",
     role: "power_user",
     active: true,
     createdAt: now,
@@ -41,9 +76,10 @@ const users: User[] = [
   },
   {
     id: "u-standard",
+    username: "dev",
     email: "dev@recursive.factory",
-    oauthProvider: "github",
-    oauthId: "gh_std_1",
+    passwordHash: hashPassword("dev"),
+    githubUsername: "recursive-dev",
     role: "standard",
     active: true,
     createdAt: now,
@@ -564,24 +600,23 @@ export function findUserByEmail(email: string): User | undefined {
   return users.find((u) => u.email.toLowerCase() === email.toLowerCase());
 }
 
-export function autoOnboardOAuthUser(email: string, oauthId: string): User {
-  const existing = findUserByEmail(email);
-  if (existing) {
-    return existing;
+export function findUserByUsername(username: string): User | undefined {
+  return users.find((u) => u.username.toLowerCase() === username.toLowerCase());
+}
+
+export function findUserByUsernameOrEmail(identifier: string): User | undefined {
+  const normalized = identifier.trim().toLowerCase();
+  return users.find((u) => u.username.toLowerCase() === normalized || u.email.toLowerCase() === normalized);
+}
+
+export function authenticateInternalUser(identifier: string, password: string): User | undefined {
+  const user = findUserByUsernameOrEmail(identifier);
+  if (!user || !user.active) {
+    return undefined;
   }
-
-  const user: User = {
-    id: `u-${users.length + 1}`,
-    email,
-    oauthProvider: "github",
-    oauthId,
-    role: "standard",
-    active: true,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString()
-  };
-
-  users.push(user);
+  if (!verifyPassword(password, user.passwordHash)) {
+    return undefined;
+  }
   return user;
 }
 
@@ -607,9 +642,9 @@ export function inviteUser(email: string, role: UserRole): User {
   const timestamp = new Date().toISOString();
   const user: User = {
     id: `u-${users.length + 1}`,
+    username: buildUsernameFromEmail(email),
     email,
-    oauthProvider: "github",
-    oauthId: `invited_${Date.now()}`,
+    passwordHash: hashPassword("changeme"),
     role,
     active: true,
     createdAt: timestamp,

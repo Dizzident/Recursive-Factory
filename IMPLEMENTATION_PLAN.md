@@ -10,7 +10,7 @@
 - Framework: Next.js (App Router) + TypeScript
 - Styling: Tailwind CSS
 - State/data for initial implementation: in-memory/mock data layer with typed domain models matching the spec
-- Auth for initial implementation: mocked OAuth/session model (GitHub provider semantics), structured so real OAuth can be integrated later
+- Auth for initial implementation: internal OAuth-style credential/session model (no third-party identity provider)
 - Access control: route-level role checks and project-scope membership checks in app-layer guards
 - Real-time/session logs in initial implementation: simulated streaming logs in UI
 
@@ -41,14 +41,14 @@
 ## Implementation Tasks (By User Journey)
 
 ### 1) Administrator Setup and User Management
-- [x] Implement mocked OAuth login screen and post-login routing
+- [x] Implement internal OAuth login screen and post-login routing
 - [x] Implement global route guard for unauthenticated access
 - [x] Implement role-based route restrictions for `/admin`, `/agents`, `/improvement-pipeline`
 - [x] Implement admin dashboard with user management tab
 - [x] Implement invite user modal with email validation and role selection
 - [x] Implement edit user role modal and deactivate action
 - [x] Implement system settings tab and save feedback states
-- [x] Implement automatic onboarding logic for first-time OAuth users (default `standard` role)
+- [x] Seed internal users with default credentials (`admin/admin`) and disable automatic third-party onboarding
 
 ### 2) Project Initialization and GitHub Integration
 - [x] Implement projects list view with status/activity/repository link
@@ -56,6 +56,14 @@
 - [x] Implement GitHub org/account selector and permission checkbox requirement
 - [x] Implement create project flow that initializes parent repository metadata
 - [x] Implement redirect to new project overview on success
+
+### 2.1) Internal OAuth 2.0 Authorization Server
+- [x] Implement `GET /api/oauth/authorize` with redirect-based login continuation
+- [x] Implement `POST /api/oauth/token` for authorization code and refresh grants
+- [x] Implement PKCE verification (`plain` and `S256`) for authorization code exchange
+- [x] Implement refresh-token rotation and access token expiration behavior
+- [x] Implement `POST /api/oauth/introspect` and `GET /api/oauth/userinfo` endpoints
+- [x] Add automated tests for code exchange, PKCE verification, and refresh-token rotation
 
 ### 3) Autonomous Development Session
 - [x] Implement project overview screen with stats/actions/recent lists

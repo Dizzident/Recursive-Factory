@@ -1,11 +1,11 @@
 export type UserRole = "standard" | "power_user" | "admin";
-export type OAuthProvider = "github" | "google";
 
 export interface User {
   id: string;
+  username: string;
   email: string;
-  oauthProvider: OAuthProvider;
-  oauthId: string;
+  passwordHash: string;
+  githubUsername?: string;
   role: UserRole;
   active: boolean;
   createdAt: string;
