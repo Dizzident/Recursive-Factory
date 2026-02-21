@@ -16,11 +16,34 @@ export interface Project {
   id: string;
   name: string;
   description: string;
+  githubOrg: string;
   githubRepoName: string;
+  parentRepositoryId: string;
   githubInstallationId: string;
   status: "active" | "archived";
   lastActivityAt: string;
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface ParentRepositorySubmodule {
+  serviceRepositoryId: string;
+  name: string;
+  path: string;
+  githubUrl: string;
+}
+
+export interface ParentRepository {
+  id: string;
+  projectId: string;
+  githubOrg: string;
+  githubRepoName: string;
+  githubRepoId: string;
+  githubUrl: string;
+  defaultBranch: string;
+  agentsMdContent: string;
+  claudeMdContent: string;
+  submodules: ParentRepositorySubmodule[];
   updatedAt: string;
 }
 
@@ -86,14 +109,32 @@ export interface AgentVersionNote {
 export interface ServiceRepository {
   id: string;
   projectId: string;
+  parentRepositoryId: string;
   name: string;
   description: string;
+  githubRepoId: string;
   githubUrl: string;
+  submodulePath: string;
   status: "active" | "deprecated";
   fileCount: number;
   linesOfCode: number;
   lastCommit: string;
   updatedAt: string;
+}
+
+export interface ProjectCheckout {
+  projectId: string;
+  parentRepositoryPath: string;
+  modulePaths: string[];
+  generatedAt: string;
+}
+
+export interface GithubAuthorization {
+  userId: string;
+  githubOrg: string;
+  accessToken: string;
+  scopes: string[];
+  connectedAt: string;
 }
 
 export interface SessionTouchpoint {

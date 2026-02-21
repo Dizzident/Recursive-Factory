@@ -1,37 +1,118 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { randomUUID } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 
 import { authenticateInternalUser, findUserByUsernameOrEmail, listUsers } from "@/lib/mock-db";
 import type { User, UserRole } from "@/lib/types";
 
-const SESSION_COOKIE = "rf_session_token";
+const SESSION_COOKIE = "rf_session";
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
-const sessionStore = new Map<string, { userId: string; expiresAt: number }>();
+const SESSION_VERSION = 1;
+const DEV_SESSION_SECRET = "recursive-factory-dev-session-secret";
+let warnedAboutDevSecret = false;
 
-function createSession(userId: string): string {
-  const token = randomUUID();
-  sessionStore.set(token, {
-    userId,
-    expiresAt: Date.now() + SESSION_TTL_MS
-  });
-  return token;
+type SessionPayload = {
+  userId: string;
+  exp: number;
+  v?: number;
+};
+
+function getSessionSecret(): string {
+  const configuredSecret = process.env.SESSION_SECRET?.trim();
+  if (configuredSecret) {
+    return configuredSecret;
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("SESSION_SECRET is required in production.");
+  }
+
+  if (!warnedAboutDevSecret) {
+    // Local-only fallback so dev sessions remain stable across route recompiles.
+    console.warn("[auth] SESSION_SECRET is not set. Falling back to an insecure development secret.");
+    warnedAboutDevSecret = true;
+  }
+  return DEV_SESSION_SECRET;
+}
+
+function signEncodedPayload(encodedPayload: string): string {
+  return createHmac("sha256", getSessionSecret()).update(encodedPayload).digest("base64url");
+}
+
+export function signSessionPayload(payload: SessionPayload): string {
+  const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const signature = signEncodedPayload(encodedPayload);
+  return `${encodedPayload}.${signature}`;
+}
+
+function safeVerifySignature(expectedSignature: string, providedSignature: string): boolean {
+  const expected = Buffer.from(expectedSignature, "base64url");
+  const provided = Buffer.from(providedSignature, "base64url");
+  if (expected.length !== provided.length) {
+    return false;
+  }
+  return timingSafeEqual(expected, provided);
+}
+
+export function verifyAndParseSessionCookie(rawCookie: string): SessionPayload | null {
+  const parts = rawCookie.split(".");
+  if (parts.length !== 2) {
+    return null;
+  }
+
+  const [encodedPayload, signature] = parts;
+  if (!encodedPayload || !signature) {
+    return null;
+  }
+
+  const expectedSignature = signEncodedPayload(encodedPayload);
+  if (!safeVerifySignature(expectedSignature, signature)) {
+    return null;
+  }
+
+  let parsed: unknown;
+  try {
+    const json = Buffer.from(encodedPayload, "base64url").toString("utf8");
+    parsed = JSON.parse(json);
+  } catch {
+    return null;
+  }
+
+  if (!parsed || typeof parsed !== "object") {
+    return null;
+  }
+
+  const payload = parsed as Partial<SessionPayload>;
+  if (typeof payload.userId !== "string" || payload.userId.length === 0) {
+    return null;
+  }
+  if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp)) {
+    return null;
+  }
+  if (payload.v !== undefined && payload.v !== SESSION_VERSION) {
+    return null;
+  }
+
+  return {
+    userId: payload.userId,
+    exp: payload.exp,
+    v: payload.v
+  };
 }
 
 export async function getSessionUser(): Promise<User | null> {
   const jar = await cookies();
-  const token = jar.get(SESSION_COOKIE)?.value;
+  const rawCookie = jar.get(SESSION_COOKIE)?.value;
 
-  if (!token) {
+  if (!rawCookie) {
     return null;
   }
 
-  const session = sessionStore.get(token);
+  const session = verifyAndParseSessionCookie(rawCookie);
   if (!session) {
     return null;
   }
-  if (session.expiresAt <= Date.now()) {
-    sessionStore.delete(token);
+  if (session.exp <= Date.now()) {
     return null;
   }
 
@@ -56,10 +137,6 @@ export async function requireRole(allowed: UserRole[]): Promise<User> {
 
 export async function signOut(): Promise<void> {
   const jar = await cookies();
-  const token = jar.get(SESSION_COOKIE)?.value;
-  if (token) {
-    sessionStore.delete(token);
-  }
   jar.delete(SESSION_COOKIE);
 }
 
@@ -70,8 +147,12 @@ export async function loginWithInternalOAuth(identifier: string, password: strin
   }
 
   const jar = await cookies();
-  const token = createSession(user.id);
-  jar.set(SESSION_COOKIE, token, {
+  const sessionToken = signSessionPayload({
+    userId: user.id,
+    exp: Date.now() + SESSION_TTL_MS,
+    v: SESSION_VERSION
+  });
+  jar.set(SESSION_COOKIE, sessionToken, {
     path: "/",
     httpOnly: true,
     sameSite: "lax",

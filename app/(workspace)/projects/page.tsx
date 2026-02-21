@@ -2,7 +2,18 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { requireSessionUser } from "@/lib/auth";
-import { createProject, listProjectsForUser } from "@/lib/mock-db";
+import { getGithubAuthorization, initializeProjectWithGithub, listGithubOrganizationsForUser, listProjectsForUser } from "@/lib/mock-db";
+import { createGithubRepositoryRemote, deleteGithubRepositoryRemote } from "@/lib/github";
+
+function buildProjectsModalUrl(params: Record<string, string | undefined>): string {
+  const search = new URLSearchParams({ modal: "createProjectModal" });
+  for (const [key, value] of Object.entries(params)) {
+    if (value) {
+      search.set(key, value);
+    }
+  }
+  return `/projects?${search.toString()}`;
+}
 
 async function createProjectAction(formData: FormData) {
   "use server";
@@ -14,21 +25,43 @@ async function createProjectAction(formData: FormData) {
   const userId = String(formData.get("userId") || "").trim();
 
   if (!name || !description || !githubOrg || !grant || !userId) {
-    redirect("/projects?error=invalid_project_input");
+    redirect(buildProjectsModalUrl({ error: "invalid_project_input", githubOrg }));
   }
 
-  const project = createProject({ name, description, githubOrg, createdByUserId: userId });
-  redirect(`/projects/${project.id}`);
+  const result = await initializeProjectWithGithub({
+    name,
+    description,
+    githubOrg,
+    createdByUserId: userId,
+    createRemoteRepository: createGithubRepositoryRemote,
+    deleteRemoteRepository: deleteGithubRepositoryRemote
+  });
+  if (!result.ok) {
+    redirect(buildProjectsModalUrl({ error: result.error, githubOrg }));
+  }
+
+  redirect(`/projects/${result.value.id}`);
+}
+
+async function connectGithubAction(formData: FormData) {
+  "use server";
+
+  const nextPath = "/projects?modal=createProjectModal";
+  redirect(`/api/github/connect/start?next=${encodeURIComponent(nextPath)}`);
 }
 
 export default async function ProjectsPage({
   searchParams
 }: {
-  searchParams: Promise<{ error?: string; modal?: "createProjectModal" }>;
+  searchParams: Promise<{ error?: string; modal?: "createProjectModal"; githubConnected?: string; githubOrg?: string }>;
 }) {
   const user = await requireSessionUser();
   const projects = listProjectsForUser(user.id);
   const params = await searchParams;
+  const githubOrganizations = listGithubOrganizationsForUser(user.id);
+  const selectedGithubOrg = params.githubOrg ?? githubOrganizations[0] ?? "";
+  const githubAuthorization = selectedGithubOrg ? getGithubAuthorization(user.id, selectedGithubOrg) : undefined;
+  const hasGithubConnection = githubOrganizations.length > 0 && Boolean(githubAuthorization);
 
   return (
     <section className="space-y-8">
@@ -42,11 +75,7 @@ export default async function ProjectsPage({
         </Link>
       </div>
 
-      {params.error ? (
-        <p className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">
-          Fill out all fields and grant repository permissions.
-        </p>
-      ) : null}
+      {params.error ? <p className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">{errorMessage(params.error)}</p> : null}
 
       <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
         {projects.map((project) => (
@@ -69,7 +98,7 @@ export default async function ProjectsPage({
             <p className="mt-2 line-clamp-3 text-sm text-muted">{project.description}</p>
             <div className="mt-5 flex flex-wrap items-center gap-4 text-xs text-muted">
               <span>{new Date(project.lastActivityAt).toLocaleString()}</span>
-              <a href={`https://github.com/${project.githubRepoName}`} target="_blank" rel="noreferrer" className="text-accent">
+              <a href={`https://github.com/${project.githubOrg}/${project.githubRepoName}`} target="_blank" rel="noreferrer" className="text-accent">
                 Parent Repo
               </a>
             </div>
@@ -98,13 +127,30 @@ export default async function ProjectsPage({
               </label>
               <label className="block text-xs uppercase tracking-wider text-accent">
                 GitHub Organization
-                <select name="githubOrg" required className="rf-input mt-2">
+                <select name="githubOrg" required defaultValue={selectedGithubOrg} className="rf-input mt-2">
                   <option value="">Select organization</option>
-                  <option value="recursive-factory">recursive-factory</option>
-                  <option value="team-infra">team-infra</option>
-                  <option value="platform-labs">platform-labs</option>
+                  {githubOrganizations.map((organization) => (
+                    <option key={organization} value={organization}>
+                      {organization}
+                    </option>
+                  ))}
                 </select>
               </label>
+              <div className="rounded border border-border bg-panel/70 p-3 text-xs">
+                <p className="font-semibold text-text">GitHub Connection</p>
+                <p className="mt-1 text-muted">Connect GitHub first to fetch your organizations. Authorization is stored for future repo operations.</p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button type="submit" formAction={connectGithubAction} formNoValidate className="rf-button-secondary">
+                    Connect GitHub
+                  </button>
+                  {hasGithubConnection ? (
+                    <span className="text-success">Connected. {githubOrganizations.length} organization(s) available.</span>
+                  ) : (
+                    <span className="text-warning">Not connected. Connect to load organizations.</span>
+                  )}
+                  {params.githubConnected === "1" ? <span className="text-success">Authorization saved.</span> : null}
+                </div>
+              </div>
               <label className="flex items-center gap-2 text-xs text-text">
                 <input type="checkbox" name="grant" required />
                 Grant Recursive Factory write access to repositories
@@ -113,7 +159,7 @@ export default async function ProjectsPage({
                 <Link href="/projects" className="rf-button-secondary flex-1">
                   Abort
                 </Link>
-                <button type="submit" className="rf-button-primary flex-1">
+                <button type="submit" className="rf-button-primary flex-1" disabled={!hasGithubConnection || !selectedGithubOrg}>
                   Initialize
                 </button>
               </div>
@@ -123,4 +169,38 @@ export default async function ProjectsPage({
       ) : null}
     </section>
   );
+}
+
+function errorMessage(error: string): string {
+  if (error === "github_not_connected") {
+    return "Connect GitHub authorization for the selected organization before creating the project.";
+  }
+  if (error === "repository_exists") {
+    return "Parent repository creation failed because the repository already exists in GitHub.";
+  }
+  if (error === "storage_failure") {
+    return "Project initialization failed after repository provisioning. Repository creation was rolled back.";
+  }
+  if (error === "missing_github_org") {
+    return "Connect GitHub first so organizations can be loaded.";
+  }
+  if (error === "github_authorization_denied") {
+    return "GitHub authorization was denied. Please retry and grant access.";
+  }
+  if (error === "github_state_missing" || error === "github_state_invalid" || error === "github_session_mismatch") {
+    return "GitHub authorization state was invalid or expired. Please connect again.";
+  }
+  if (error === "github_code_missing" || error === "github_token_exchange_failed") {
+    return "GitHub callback failed while exchanging authorization. Please reconnect.";
+  }
+  if (error === "github_config_missing") {
+    return "GitHub integration is not configured. Set GitHub OAuth environment variables and retry.";
+  }
+  if (error === "github_no_orgs") {
+    return "GitHub authorization succeeded, but no organizations are available for this account.";
+  }
+  if (error === "github_api_failure") {
+    return "GitHub repository operation failed. Verify app permissions and organization access.";
+  }
+  return "Fill out all fields, connect GitHub, and grant repository permissions.";
 }

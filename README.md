@@ -55,6 +55,33 @@ Behavior:
 - Access tokens are bearer tokens with expiration.
 - Refresh tokens are rotated (single-use).
 
+## Project GitHub Integration API
+
+All endpoints require a logged-in session cookie.
+
+- `GET /api/github/connect/start` start GitHub OAuth redirect flow (`?next=/projects?modal=createProjectModal`)
+- `GET /api/github/callback` OAuth callback endpoint used by GitHub
+- `POST /api/github/connect` API-friendly variant that returns `authorizeUrl`
+- `GET /api/github/connect` list imported organizations for current user
+- `GET /api/projects` list projects visible to the current user
+- `POST /api/projects` create project + provision parent repository metadata
+- `GET /api/projects/:projectId/repositories` fetch parent + module repositories
+- `POST /api/projects/:projectId/repositories/modules` create module repository and register it as parent submodule
+- `GET /api/projects/:projectId/repositories/parent-guides` read synchronized `AGENTS.md` + `CLAUDE.md` content
+- `PUT /api/projects/:projectId/repositories/parent-guides` update both guide files with identical content
+- `POST /api/projects/:projectId/repositories/checkout` materialize local parent checkout with submodule tree
+
+Project initialization is transactional:
+- GitHub authorization must exist for the selected org.
+- Parent repository is created first.
+- If project storage fails afterward, repository creation is rolled back.
+
+Required environment variables for live GitHub integration:
+
+- `GITHUB_CLIENT_ID`
+- `GITHUB_CLIENT_SECRET`
+- `GITHUB_OAUTH_CALLBACK_URL` (must match GitHub OAuth app callback, e.g. `http://localhost:3000/api/github/callback`)
+
 ## Implemented Scope
 
 - Internal auth/login flow with session cookie and role-based route guards
