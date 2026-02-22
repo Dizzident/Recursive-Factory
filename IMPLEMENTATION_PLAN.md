@@ -148,3 +148,26 @@
 - [x] Add transactional project deletion domain logic with role + membership checks
 - [x] Add optional remote repository teardown (parent + modules) with failure-safe abort behavior
 - [x] Add tests for local-only deletion, remote deletion, authorization, and failure rollback
+
+### 12) New Project Initialization Gate and Kickoff Chat
+- [x] Persist project-level initialization prompt metadata and helper logic for parent-only projects
+- [x] Gate project overview/sessions with a prominent Initialize Project flow
+- [x] Add mock Claude chat-style initialization page for kickoff prompt submission
+- [x] Enforce `/sessions/new` redirect until project initialization is complete
+- [x] Add tests for initialization required/complete behavior across repository states
+
+### 13) Two-Phase Initialization With Repo Suggestion and Mock Files
+- [x] Add deterministic repository-name suggestion from kickoff prompt
+- [x] Split initialization into kickoff submission and final completion steps
+- [x] Create module repository on completion and persist selected repository reference on project
+- [x] Generate and persist mock `CLAUDE.md`, `AGENTS.md`, and `implementation_plan.md` file records
+- [x] Materialize generated mock files during repository checkout
+- [x] Expand tests for two-phase gating and generated-file checkout output
+
+### 14) Admin Repository Deletion Flow
+- [x] Add domain deletion logic for child repositories with admin-only guard and typed-name confirmation
+- [x] Add `DELETE /api/projects/:projectId/repositories/:repoId` endpoint with error mapping
+- [x] Add repository detail danger-zone UI and modal delete dialog for admins
+- [x] Add optional remote GitHub repository deletion checkbox in dialog
+- [x] Ensure child deletion updates parent submodule registry
+- [x] Add domain + API tests for repository deletion success/failure paths

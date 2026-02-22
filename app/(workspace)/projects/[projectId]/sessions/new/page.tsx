@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
-import { createSession, getProjectById, listAgents, listServiceRepositories, listSessionsForProject } from "@/lib/mock-db";
+import { createSession, getProjectById, isProjectInitializationRequired, listAgents, listServiceRepositories, listSessionsForProject } from "@/lib/mock-db";
 
 async function startSessionAction(formData: FormData) {
   "use server";
@@ -21,6 +21,9 @@ async function startSessionAction(formData: FormData) {
 
   if (!projectId || !userId || !agentId || !prompt) {
     redirect(`/projects/${projectId}/sessions/new?error=invalid_input`);
+  }
+  if (isProjectInitializationRequired(projectId)) {
+    redirect(`/projects/${projectId}/initialize`);
   }
 
   const session = createSession({
@@ -58,6 +61,9 @@ export default async function SessionCreatorPage({
 
   if (!project) {
     redirect("/projects");
+  }
+  if (isProjectInitializationRequired(projectId)) {
+    redirect(`/projects/${projectId}/initialize`);
   }
 
   return (

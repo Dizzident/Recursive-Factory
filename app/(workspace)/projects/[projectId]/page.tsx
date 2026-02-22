@@ -7,6 +7,7 @@ import { requireProjectAccess } from "@/lib/access-control";
 import {
   getProjectById,
   getProjectSettings,
+  isProjectInitializationRequired,
   listAgents,
   listDocumentationNodes,
   listRepositoriesForProject,
@@ -57,6 +58,7 @@ export default async function ProjectOverviewPage({
   const recentDocumentationNodes = listDocumentationNodes(projectId).slice(0, 5);
   const activeAgentCount = listAgents().filter((agent) => agent.isActive).length;
   const settings = getProjectSettings(projectId);
+  const requiresInitialization = isProjectInitializationRequired(projectId);
 
   return (
     <section className="space-y-6">
@@ -108,32 +110,53 @@ export default async function ProjectOverviewPage({
         </div>
 
         <div className="mt-6 flex flex-wrap gap-3">
-          <Link href={`/projects/${projectId}/sessions/new`} className="rf-button-primary">
-            Start New Session
-          </Link>
-          <Link href="/investigations" className="rf-button-secondary">
-            Start Investigation
-          </Link>
+          {requiresInitialization ? (
+            <Link href={`/projects/${projectId}/initialize`} className="rf-button-critical">
+              Initialize Project
+            </Link>
+          ) : (
+            <Link href={`/projects/${projectId}/sessions/new`} className="rf-button-primary">
+              Start New Session
+            </Link>
+          )}
+          {requiresInitialization ? (
+            <span
+              aria-disabled="true"
+              className="inline-flex cursor-not-allowed items-center justify-center border border-accent/40 px-4 py-2 text-xs font-bold uppercase tracking-wider text-muted/80 opacity-60"
+            >
+              Start Investigation
+            </span>
+          ) : (
+            <Link href="/investigations" className="rf-button-secondary">
+              Start Investigation
+            </Link>
+          )}
         </div>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <article className="rf-panel p-5">
           <h2 className="text-lg uppercase tracking-wider text-accent">Recent Sessions</h2>
-          <ul className="mt-3 space-y-2 text-sm">
-            {recentSessions.length ? (
-              recentSessions.map((session) => (
-                <li key={session.id} className="border border-neutral-900 bg-black px-3 py-2">
-                  <Link href={`/projects/${projectId}/sessions/${session.id}`} className="font-medium">
-                    {session.id}
-                  </Link>{" "}
-                  • {session.status} • {session.initialPrompt}
-                </li>
-              ))
-            ) : (
-              <li className="text-muted">No sessions yet.</li>
-            )}
-          </ul>
+          {requiresInitialization ? (
+            <p className="mt-3 border border-warning bg-warning/10 px-3 py-3 text-sm text-warning">
+              This project is new and requires the full initialization flow before sessions can start.
+            </p>
+          ) : (
+            <ul className="mt-3 space-y-2 text-sm">
+              {recentSessions.length ? (
+                recentSessions.map((session) => (
+                  <li key={session.id} className="border border-neutral-900 bg-black px-3 py-2">
+                    <Link href={`/projects/${projectId}/sessions/${session.id}`} className="font-medium">
+                      {session.id}
+                    </Link>{" "}
+                    • {session.status} • {session.initialPrompt}
+                  </li>
+                ))
+              ) : (
+                <li className="text-muted">No sessions yet.</li>
+              )}
+            </ul>
+          )}
         </article>
 
         <article className="rf-panel p-5">

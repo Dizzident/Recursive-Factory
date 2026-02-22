@@ -22,6 +22,12 @@ export interface Project {
   githubInstallationId: string;
   status: "active" | "archived";
   lastActivityAt: string;
+  initializationPrompt?: string;
+  initializationSuggestedRepoName?: string;
+  initializationAcceptedRepoName?: string;
+  initializationRepositoryId?: string;
+  initializedAt?: string;
+  initializedByUserId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -218,4 +224,14 @@ export interface ImprovementTask {
   autoVerified: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface RepositoryGeneratedFile {
+  id: string;
+  projectId: string;
+  repositoryId: string;
+  path: string;
+  content: string;
+  source: "initialization";
+  generatedAt: string;
 }

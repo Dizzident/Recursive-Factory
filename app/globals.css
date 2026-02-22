@@ -36,6 +36,11 @@ a {
     @apply inline-flex items-center justify-center bg-accent px-4 py-2 text-xs font-bold uppercase tracking-wider text-black transition hover:opacity-90;
   }
 
+  .rf-button-critical {
+    @apply inline-flex items-center justify-center border border-accent bg-accent px-6 py-3 text-sm font-bold uppercase tracking-wider text-black transition hover:brightness-110;
+    box-shadow: 0 0 20px rgba(0, 229, 255, 0.45);
+  }
+
   .rf-button-secondary {
     @apply inline-flex items-center justify-center border border-accent px-4 py-2 text-xs font-bold uppercase tracking-wider text-text transition hover:bg-accent hover:text-black;
   }

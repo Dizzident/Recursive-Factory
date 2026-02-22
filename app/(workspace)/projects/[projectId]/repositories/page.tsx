@@ -6,11 +6,14 @@ import { requireProjectAccess } from "@/lib/access-control";
 import { getProjectById, listRepositoriesForProject } from "@/lib/mock-db";
 
 export default async function ProjectRepositoriesPage({
-  params
+  params,
+  searchParams
 }: {
   params: Promise<{ projectId: string }>;
+  searchParams: Promise<{ toast?: string }>;
 }) {
   const { projectId } = await params;
+  const query = await searchParams;
   await requireProjectAccess(projectId);
   const project = getProjectById(projectId);
   const repositories = listRepositoriesForProject(projectId);
@@ -27,6 +30,9 @@ export default async function ProjectRepositoriesPage({
       <ProjectSubNav projectId={projectId} active="repositories" />
       <div className="rf-panel p-6">
         <h1 className="text-2xl font-bold uppercase tracking-wider">Repositories</h1>
+        {query.toast === "repository_deleted" ? (
+          <p className="mt-3 border border-success bg-success/10 px-3 py-2 text-sm text-success">Repository deleted.</p>
+        ) : null}
         <ul className="mt-4 space-y-3">
           {repositories.map((repo) => (
             <li key={repo.id} className="rf-clip border border-accent bg-panelSoft p-4">

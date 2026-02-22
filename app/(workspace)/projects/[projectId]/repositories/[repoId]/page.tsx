@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { RepositoryDeleteDialog } from "@/components/repository-delete-dialog";
 import { requireProjectAccess } from "@/lib/access-control";
 import { getParentRepositoryByProjectId, getProjectById, getProjectRepositoryById, listTouchpointsForRepository } from "@/lib/mock-db";
 
@@ -9,11 +10,12 @@ export default async function ServiceRepositoryDetailPage({
   searchParams
 }: {
   params: Promise<{ projectId: string; repoId: string }>;
-  searchParams: Promise<{ tab?: "overview" | "sessions" }>;
+  searchParams: Promise<{ tab?: "overview" | "sessions"; modal?: "deleteRepository" }>;
 }) {
   const { projectId, repoId } = await params;
-  await requireProjectAccess(projectId);
-  const tab = (await searchParams).tab ?? "overview";
+  const user = await requireProjectAccess(projectId);
+  const query = await searchParams;
+  const tab = query.tab ?? "overview";
   const project = getProjectById(projectId);
   const repository = getProjectRepositoryById(projectId, repoId);
 
@@ -24,6 +26,7 @@ export default async function ServiceRepositoryDetailPage({
   const parentRepository = getParentRepositoryByProjectId(projectId);
   const touchpoints = listTouchpointsForRepository(repoId);
   const isParent = repository.repositoryType === "parent";
+  const canDeleteRepository = user.role === "admin" && !isParent;
 
   return (
     <section className="space-y-6">
@@ -154,7 +157,34 @@ export default async function ServiceRepositoryDetailPage({
             )}
           </div>
         ) : null}
+
+        {tab === "overview" ? (
+          <div className="mt-6 border-t border-border pt-4">
+            <p className="text-xs uppercase tracking-wider text-danger">Danger Zone</p>
+            {canDeleteRepository ? (
+              <>
+                <p className="mt-1 text-xs text-muted">
+                  Delete this child repository from Recursive Factory. Optionally remove the remote GitHub repository.
+                </p>
+                <Link
+                  href={`/projects/${projectId}/repositories/${repoId}?tab=overview&modal=deleteRepository`}
+                  className="mt-3 inline-flex border border-danger px-3 py-2 text-xs font-semibold uppercase tracking-wider text-danger hover:bg-danger hover:text-black"
+                >
+                  Delete Repository
+                </Link>
+              </>
+            ) : isParent && user.role === "admin" ? (
+              <p className="mt-1 text-xs text-muted">
+                Parent repository deletion is blocked in this flow. Delete child repositories from their detail pages.
+              </p>
+            ) : null}
+          </div>
+        ) : null}
       </div>
+
+      {query.modal === "deleteRepository" && canDeleteRepository ? (
+        <RepositoryDeleteDialog projectId={projectId} repositoryId={repoId} repositoryName={repository.name} />
+      ) : null}
     </section>
   );
 }
