@@ -77,6 +77,9 @@ export interface Session {
   initialPrompt: string;
   plan: string;
   reflectionData?: string;
+  claudeRuntimeSessionId?: string;
+  claudeSessionId?: string;
+  claudeAuthMode?: "cli_login" | "api_key" | "unavailable";
   context?: SessionContext;
   logFilePath: string;
   createdAt: string;

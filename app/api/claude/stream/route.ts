@@ -1,0 +1,246 @@
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { getSessionUser } from "@/lib/auth";
+import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
+import { ClaudeSessionManager } from "@/lib/claude/claude-session";
+import {
+  clearAllPermissionRequests,
+  getOrCreateClaudeRuntimeSession,
+  recordPermissionRequest,
+  touchClaudeRuntimeSession
+} from "@/lib/claude/session-store";
+import type { ClaudeEvent, ClaudeSseFrame } from "@/lib/claude/types";
+import {
+  getSessionById,
+  getSystemSettings,
+  hasProjectAccess,
+  transitionSessionStatus,
+  updateSessionClaudeRuntime
+} from "@/lib/mock-db";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+function buildSseFrame(payload: ClaudeSseFrame): string {
+  return `data: ${JSON.stringify(payload)}\n\n`;
+}
+
+function sseHeaders(): HeadersInit {
+  return {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive"
+  };
+}
+
+function buildSingleEventStream(payload: ClaudeSseFrame): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(buildSseFrame(payload)));
+      controller.close();
+    }
+  });
+
+  return new Response(stream, { headers: sseHeaders() });
+}
+
+export async function GET(request: Request) {
+  const user = await getSessionUser();
+  if (!user) {
+    return new Response(JSON.stringify({ error: "unauthorized", error_description: "Login is required." }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" }
+    });
+  }
+
+  const url = new URL(request.url);
+  const projectId = url.searchParams.get("projectId")?.trim() || "";
+  const appSessionId = url.searchParams.get("sessionId")?.trim() || "";
+  const tabId = url.searchParams.get("tabId")?.trim() || "";
+
+  if (!projectId || !appSessionId || !tabId) {
+    return new Response(JSON.stringify({ error: "invalid_request", error_description: "projectId, sessionId, and tabId are required." }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" }
+    });
+  }
+
+  if (!hasProjectAccess(user.id, projectId)) {
+    return new Response(JSON.stringify({ error: "forbidden", error_description: "Project access denied." }), {
+      status: 403,
+      headers: { "Content-Type": "application/json" }
+    });
+  }
+
+  const appSession = getSessionById(appSessionId);
+  if (!appSession || appSession.projectId !== projectId) {
+    return new Response(JSON.stringify({ error: "not_found", error_description: "Session not found." }), {
+      status: 404,
+      headers: { "Content-Type": "application/json" }
+    });
+  }
+
+  if (appSession.userId !== user.id) {
+    return new Response(JSON.stringify({ error: "forbidden", error_description: "Session ownership mismatch." }), {
+      status: 403,
+      headers: { "Content-Type": "application/json" }
+    });
+  }
+
+  const auth = await resolveClaudeRuntimeAuth();
+  if (auth.mode === "unavailable") {
+    return buildSingleEventStream({
+      runtimeSessionId: "",
+      appSessionId,
+      projectId,
+      event: {
+        type: "error",
+        message: auth.info.reason || "Claude authentication is unavailable.",
+        fatal: true,
+        auth: auth.info
+      }
+    });
+  }
+
+  const settings = getSystemSettings();
+  const workingDirectory = join(settings.storagePath, projectId, "repo");
+  mkdirSync(workingDirectory, { recursive: true });
+
+  const runtimeSession = getOrCreateClaudeRuntimeSession({
+    userId: user.id,
+    projectId,
+    appSessionId,
+    tabId,
+    create: () => ({
+      auth: auth.info,
+      manager: new ClaudeSessionManager(
+        {
+          cwd: workingDirectory,
+          env: auth.env,
+          maxTurns: 50,
+          resumeSessionId: appSession.claudeSessionId
+        },
+        auth.info
+      )
+    })
+  });
+
+  updateSessionClaudeRuntime({
+    sessionId: appSessionId,
+    runtimeSessionId: runtimeSession.runtimeSessionId,
+    authMode: runtimeSession.auth.mode
+  });
+
+  if (!runtimeSession.started) {
+    runtimeSession.started = true;
+    transitionSessionStatus(appSessionId, "executing");
+    const initialPrompt = appSession.claudeSessionId ? "" : appSession.initialPrompt;
+    runtimeSession.manager.start(initialPrompt);
+  }
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      let closed = false;
+      const closeStream = () => {
+        if (closed) {
+          return;
+        }
+        closed = true;
+        controller.close();
+      };
+
+      const emit = (event: ClaudeEvent) => {
+        if (closed) {
+          return;
+        }
+        touchClaudeRuntimeSession(runtimeSession.runtimeSessionId);
+
+        if (event.type === "permission_request") {
+          recordPermissionRequest(runtimeSession.runtimeSessionId, {
+            toolUseId: event.toolUseId,
+            toolName: event.toolName,
+            input: event.input
+          });
+        }
+
+        if (event.type === "result") {
+          clearAllPermissionRequests(runtimeSession.runtimeSessionId);
+          updateSessionClaudeRuntime({
+            sessionId: appSessionId,
+            claudeSessionId: event.claudeSessionId || runtimeSession.manager.getClaudeSessionId()
+          });
+
+          // Keep successful sessions open for follow-up turns.
+          if (event.subtype && event.subtype !== "success") {
+            transitionSessionStatus(appSessionId, "failed", {
+              errorSummary: event.result || "Claude reported a non-success result."
+            });
+          }
+        }
+
+        if (event.type === "init") {
+          updateSessionClaudeRuntime({
+            sessionId: appSessionId,
+            claudeSessionId: event.claudeSessionId,
+            authMode: event.auth.mode,
+            runtimeSessionId: runtimeSession.runtimeSessionId
+          });
+        }
+
+        const frame: ClaudeSseFrame = {
+          runtimeSessionId: runtimeSession.runtimeSessionId,
+          appSessionId,
+          projectId,
+          event
+        };
+        controller.enqueue(encoder.encode(buildSseFrame(frame)));
+      };
+
+      const onEvent = (event: ClaudeEvent) => {
+        emit(event);
+      };
+      const onError = (error: unknown) => {
+        const message = error instanceof Error ? error.message : "Claude runtime failed.";
+        emit({
+          type: "error",
+          message,
+          fatal: true,
+          auth: runtimeSession.auth
+        });
+      };
+      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+        runtimeSession.started = false;
+        emit({ type: "exit", code, signal });
+        closeStream();
+      };
+
+      runtimeSession.manager.on("event", onEvent);
+      runtimeSession.manager.on("error", onError);
+      runtimeSession.manager.on("exit", onExit);
+
+      const heartbeatTimer = setInterval(() => {
+        emit({
+          type: "heartbeat",
+          at: new Date().toISOString()
+        });
+      }, 15000);
+
+      const cleanup = () => {
+        clearInterval(heartbeatTimer);
+        runtimeSession.manager.off("event", onEvent);
+        runtimeSession.manager.off("error", onError);
+        runtimeSession.manager.off("exit", onExit);
+      };
+
+      request.signal.addEventListener("abort", () => {
+        cleanup();
+        closeStream();
+      });
+    }
+  });
+
+  return new Response(stream, { headers: sseHeaders() });
+}

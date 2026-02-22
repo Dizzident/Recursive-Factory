@@ -2694,6 +2694,29 @@ export function transitionSessionStatus(
   return updated;
 }
 
+export function updateSessionClaudeRuntime(input: {
+  sessionId: string;
+  runtimeSessionId?: string;
+  claudeSessionId?: string;
+  authMode?: "cli_login" | "api_key" | "unavailable";
+}): Session | undefined {
+  const session = getSessionById(input.sessionId);
+  if (!session) {
+    return undefined;
+  }
+
+  const updated: Session = {
+    ...session,
+    claudeRuntimeSessionId: input.runtimeSessionId ?? session.claudeRuntimeSessionId,
+    claudeSessionId: input.claudeSessionId ?? session.claudeSessionId,
+    claudeAuthMode: input.authMode ?? session.claudeAuthMode,
+    updatedAt: new Date().toISOString()
+  };
+
+  upsertRecord(TYPE_SESSION, input.sessionId, updated);
+  return updated;
+}
+
 export function findUserByEmail(email: string): User | undefined {
   return listUsers().find((user) => user.email.toLowerCase() === email.toLowerCase());
 }

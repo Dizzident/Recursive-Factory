@@ -1,0 +1,292 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import type { ClaudeAuthMode, ClaudePermissionRequest, ClaudeSseFrame } from "@/lib/claude/types";
+
+export interface ClaudeChatMessage {
+  id: string;
+  role: "assistant" | "user" | "tool" | "system";
+  text: string;
+  toolName?: string;
+}
+
+interface UseClaudeInput {
+  projectId: string;
+  appSessionId: string;
+  enabled: boolean;
+}
+
+export interface UseClaudeReturn {
+  messages: ClaudeChatMessage[];
+  isStreaming: boolean;
+  pendingPermission: ClaudePermissionRequest | null;
+  sendMessage: (text: string) => Promise<void>;
+  approvePermission: (toolUseId: string) => Promise<void>;
+  denyPermission: (toolUseId: string, reason?: string) => Promise<void>;
+  runtimeSessionId: string | null;
+  claudeSessionId: string | null;
+  totalCost: number | null;
+  authMode: ClaudeAuthMode | null;
+  error: string | null;
+  restartSession: () => void;
+}
+
+function createClientTabId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `tab-${Math.random().toString(16).slice(2)}`;
+}
+
+export function useClaude(input: UseClaudeInput): UseClaudeReturn {
+  const [messages, setMessages] = useState<ClaudeChatMessage[]>([]);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [pendingPermission, setPendingPermission] = useState<ClaudePermissionRequest | null>(null);
+  const [runtimeSessionId, setRuntimeSessionId] = useState<string | null>(null);
+  const [claudeSessionId, setClaudeSessionId] = useState<string | null>(null);
+  const [totalCost, setTotalCost] = useState<number | null>(null);
+  const [authMode, setAuthMode] = useState<ClaudeAuthMode | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [connectionNonce, setConnectionNonce] = useState(0);
+
+  const tabIdRef = useRef<string>(createClientTabId());
+  const messageCounter = useRef(0);
+  const nextMessageId = useCallback(() => {
+    messageCounter.current += 1;
+    return `m-${messageCounter.current}`;
+  }, []);
+
+  useEffect(() => {
+    if (!input.enabled) {
+      return;
+    }
+
+    setIsStreaming(true);
+    setError(null);
+
+    const url = new URL("/api/claude/stream", window.location.origin);
+    url.searchParams.set("projectId", input.projectId);
+    url.searchParams.set("sessionId", input.appSessionId);
+    url.searchParams.set("tabId", tabIdRef.current);
+
+    const source = new EventSource(url.toString());
+
+    source.onmessage = (message) => {
+      let frame: ClaudeSseFrame;
+      try {
+        frame = JSON.parse(message.data) as ClaudeSseFrame;
+      } catch {
+        setError("Received malformed stream event.");
+        return;
+      }
+
+      setRuntimeSessionId(frame.runtimeSessionId || null);
+
+      const { event } = frame;
+      if (event.type === "heartbeat") {
+        return;
+      }
+
+      if (event.type === "init") {
+        setClaudeSessionId(event.claudeSessionId || null);
+        setAuthMode(event.auth.mode);
+        return;
+      }
+
+      if (event.type === "assistant_text") {
+        setMessages((prev) => {
+          const last = prev[prev.length - 1];
+          if (last && last.role === "assistant") {
+            return [...prev.slice(0, -1), { ...last, text: `${last.text}${event.text}` }];
+          }
+          return [...prev, { id: nextMessageId(), role: "assistant", text: event.text }];
+        });
+        return;
+      }
+
+      if (event.type === "tool_use") {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: nextMessageId(),
+            role: "tool",
+            text: JSON.stringify(event.input, null, 2),
+            toolName: event.name
+          }
+        ]);
+        return;
+      }
+
+      if (event.type === "tool_result") {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: nextMessageId(),
+            role: "tool",
+            text: typeof event.content === "string" ? event.content : JSON.stringify(event.content, null, 2),
+            toolName: "Result"
+          }
+        ]);
+        return;
+      }
+
+      if (event.type === "permission_request") {
+        setPendingPermission({
+          toolUseId: event.toolUseId,
+          toolName: event.toolName,
+          input: event.input
+        });
+        return;
+      }
+
+      if (event.type === "result") {
+        if (typeof event.result === "string" && event.result.trim()) {
+          setMessages((prev) => [...prev, { id: nextMessageId(), role: "assistant", text: event.result as string }]);
+        }
+        if (typeof event.totalCostUsd === "number") {
+          setTotalCost(event.totalCostUsd);
+        }
+        if (event.claudeSessionId) {
+          setClaudeSessionId(event.claudeSessionId);
+        }
+        setIsStreaming(false);
+        return;
+      }
+
+      if (event.type === "error") {
+        setError(event.message);
+        if (event.auth) {
+          setAuthMode(event.auth.mode);
+        }
+        if (event.fatal) {
+          setIsStreaming(false);
+        }
+        return;
+      }
+
+      if (event.type === "exit") {
+        setIsStreaming(false);
+      }
+    };
+
+    source.onerror = () => {
+      setError("Claude stream disconnected. Restart the runtime session.");
+      setIsStreaming(false);
+    };
+
+    return () => {
+      source.close();
+    };
+  }, [connectionNonce, input.appSessionId, input.enabled, input.projectId, nextMessageId]);
+
+  const sendMessage = useCallback(
+    async (text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed || !runtimeSessionId) {
+        return;
+      }
+
+      setMessages((prev) => [...prev, { id: nextMessageId(), role: "user", text: trimmed }]);
+      const response = await fetch("/api/claude/message", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ runtimeSessionId, action: "message", text: trimmed })
+      });
+
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as { error?: string; error_description?: string };
+        if (payload.error === "session_inactive") {
+          setError("Claude runtime is inactive. Restart the runtime session.");
+          return;
+        }
+        setError(payload.error_description || "Failed to send message.");
+      }
+    },
+    [nextMessageId, runtimeSessionId]
+  );
+
+  const approvePermission = useCallback(
+    async (toolUseId: string) => {
+      if (!runtimeSessionId) {
+        return;
+      }
+
+      const response = await fetch("/api/claude/message", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ runtimeSessionId, action: "permission_response", toolUseId, granted: true })
+      });
+
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as { error?: string; error_description?: string };
+        if (payload.error === "session_inactive") {
+          setError("Claude runtime is inactive. Restart the runtime session.");
+          return;
+        }
+        setError(payload.error_description || "Failed to send permission response.");
+        return;
+      }
+      setPendingPermission(null);
+    },
+    [runtimeSessionId]
+  );
+
+  const denyPermission = useCallback(
+    async (toolUseId: string, reason?: string) => {
+      if (!runtimeSessionId) {
+        return;
+      }
+
+      const response = await fetch("/api/claude/message", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          runtimeSessionId,
+          action: "permission_response",
+          toolUseId,
+          granted: false,
+          message: reason || "User denied this action"
+        })
+      });
+
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as { error?: string; error_description?: string };
+        if (payload.error === "session_inactive") {
+          setError("Claude runtime is inactive. Restart the runtime session.");
+          return;
+        }
+        setError(payload.error_description || "Failed to send permission response.");
+        return;
+      }
+      setPendingPermission(null);
+    },
+    [runtimeSessionId]
+  );
+
+  const restartSession = useCallback(() => {
+    setError(null);
+    setIsStreaming(true);
+    setPendingPermission(null);
+    setRuntimeSessionId(null);
+    setConnectionNonce((value) => value + 1);
+  }, []);
+
+  return useMemo(
+    () => ({
+      messages,
+      isStreaming,
+      pendingPermission,
+      sendMessage,
+      approvePermission,
+      denyPermission,
+      runtimeSessionId,
+      claudeSessionId,
+      totalCost,
+      authMode,
+      error,
+      restartSession
+    }),
+    [messages, isStreaming, pendingPermission, sendMessage, approvePermission, denyPermission, runtimeSessionId, claudeSessionId, totalCost, authMode, error, restartSession]
+  );
+}

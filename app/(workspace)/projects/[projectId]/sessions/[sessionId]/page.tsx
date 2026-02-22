@@ -1,11 +1,12 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
+import { ClaudeChat } from "@/app/components/claude-chat";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { SessionStatusBadge } from "@/components/status-badge";
 import { requireProjectAccess } from "@/lib/access-control";
 import { getAgentById, getProjectById, getSessionById, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
-import { buildSessionPlan, parsePlanSummary, sampleExecutionLogs } from "@/lib/session-sim";
+import { buildSessionPlan, parsePlanSummary } from "@/lib/session-sim";
 
 async function proposePlanAction(formData: FormData) {
   "use server";
@@ -93,6 +94,15 @@ export default async function SessionRunnerPage({
       {session.status === "completed" ? (
         <div className="border-l-4 border-success bg-panel p-4">
           <p className="font-semibold uppercase tracking-wider text-success">Session Completed</p>
+          <p className="mt-1 text-sm text-muted">This session can be resumed for follow-up prompts.</p>
+          <form action={setStatusAction} className="mt-3">
+            <input type="hidden" name="projectId" value={projectId} />
+            <input type="hidden" name="sessionId" value={sessionId} />
+            <input type="hidden" name="status" value="executing" />
+            <button type="submit" className="rf-button-secondary border-success text-success hover:bg-success">
+              Resume Session
+            </button>
+          </form>
           <Link href={`/projects/${projectId}/docs`} className="text-sm font-medium text-accent">
             View Generated Documentation
           </Link>
@@ -103,6 +113,14 @@ export default async function SessionRunnerPage({
         <div className="border-l-4 border-danger bg-panel p-4">
           <p className="font-semibold uppercase tracking-wider text-danger">Session Failed</p>
           <p className="text-sm text-danger">{session.plan.includes("Failure:") ? session.plan.split("Failure:")[1]?.trim() : "Execution error occurred."}</p>
+          <form action={setStatusAction} className="mt-3">
+            <input type="hidden" name="projectId" value={projectId} />
+            <input type="hidden" name="sessionId" value={sessionId} />
+            <input type="hidden" name="status" value="executing" />
+            <button type="submit" className="rf-button-secondary border-danger text-danger hover:bg-danger">
+              Retry Session
+            </button>
+          </form>
         </div>
       ) : null}
 
@@ -198,16 +216,10 @@ export default async function SessionRunnerPage({
           </div>
         )}
 
-        {session.status === "executing" && (
+        {(session.status === "executing" || session.status === "completed" || session.status === "failed") && (
           <div className="space-y-4">
-            <h2 className="text-lg font-semibold">Execution Mode</h2>
-            <div className="h-64 overflow-y-auto border border-accentAlt bg-black p-4 text-sm text-success">
-              {sampleExecutionLogs(session.initialPrompt).map((line) => (
-                <p key={line} className="font-mono">
-                  {line}
-                </p>
-              ))}
-            </div>
+            <h2 className="text-lg font-semibold">Live Claude Session</h2>
+            <ClaudeChat projectId={projectId} appSessionId={session.id} />
             <div className="flex flex-wrap gap-3">
               <form action={setStatusAction}>
                 <input type="hidden" name="projectId" value={projectId} />
