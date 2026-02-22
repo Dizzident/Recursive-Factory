@@ -53,8 +53,21 @@ export async function POST(request: Request) {
     deleteRemoteRepository: deleteGithubRepositoryRemote
   });
   if (!result.ok) {
+    console.error("[api:projects:create] failed", {
+      userId: user.id,
+      githubOrg,
+      name,
+      error: result.error,
+      errorDescription: result.errorDescription
+    });
     const status =
-      result.error === "storage_failure" ? 500 : result.error === "github_api_failure" ? 502 : result.error === "github_not_connected" ? 400 : 409;
+      result.error === "storage_failure" || result.error === "git_failure"
+        ? 500
+        : result.error === "github_api_failure"
+          ? 502
+          : result.error === "github_not_connected"
+            ? 400
+            : 409;
     return NextResponse.json(
       {
         error: result.error,

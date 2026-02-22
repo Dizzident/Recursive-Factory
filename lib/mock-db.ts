@@ -1,6 +1,16 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  addOrSyncSubmodule,
+  cloneOrUpdateParentRepository,
+  commitAndPushParent,
+  ensureProjectRuntimeLayout,
+  migrateLegacySubmodulePaths,
+  removeSubmoduleAndCommitParent,
+  resetParentWorkingTree
+} from "@/lib/git-runtime";
+import type { RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
 
 import { demoNow, seededIso } from "@/lib/demo-seed";
 import { getDb } from "@/lib/db/connection";
@@ -65,6 +75,15 @@ interface GithubAppCredentials {
 }
 
 type DeleteRemoteRepositoryResult = { ok: true } | { ok: false; error: "github_api_failure"; errorDescription: string };
+
+type GithubInitError = "github_not_connected" | "repository_exists" | "storage_failure" | "github_api_failure" | "git_failure";
+
+function defaultStoragePath(): string {
+  if (process.env.NODE_ENV === "test" || process.env.VITEST) {
+    return join("/tmp", "recursive-factory");
+  }
+  return "/var/lib/recursive-factory";
+}
 
 function db() {
   return getDb();
@@ -934,7 +953,7 @@ function seedIfNeeded(): void {
 
   const systemSettings: SystemSettings = {
     defaultAiModel: "claude-sonnet-4",
-    storagePath: "/var/lib/recursive-factory",
+    storagePath: defaultStoragePath(),
     githubAppSettings: "recursive-factory-app",
     updatedAt: now
   };
@@ -1110,7 +1129,7 @@ export async function completeProjectInitialization(input: {
   | { ok: true; value: { project: Project; repository: ServiceRepository } }
   | {
       ok: false;
-      error: "invalid_input" | "project_not_found" | "kickoff_missing" | "github_not_connected" | "repository_exists" | "github_api_failure" | "storage_failure";
+      error: "invalid_input" | "project_not_found" | "kickoff_missing" | GithubInitError;
       errorDescription: string;
     }
 > {
@@ -1147,131 +1166,45 @@ export async function completeProjectInitialization(input: {
     }
   }
 
-  const authorization = getGithubAuthorization(input.userId, project.githubOrg);
-  if (!authorization) {
+  const moduleResult = await createModuleRepositoryWithGithub({
+    projectId: project.id,
+    userId: input.userId,
+    name: baseRepositoryName,
+    description: `Initialized from kickoff: ${summarizePrompt(project.initializationPrompt)}`,
+    createRemoteRepository: input.createRemoteRepository,
+    deleteRemoteRepository: input.deleteRemoteRepository
+  });
+  if (!moduleResult.ok) {
     return {
       ok: false,
-      error: "github_not_connected",
-      errorDescription: "Connect GitHub authorization for this organization before creating a repository."
+      error: moduleResult.error,
+      errorDescription: moduleResult.errorDescription
     };
   }
 
-  const existingModuleNames = new Set(listServiceRepositories(project.id).map((repository) => repository.name));
-  let repositoryName = baseRepositoryName;
-  let suffix = 1;
-  while (existingModuleNames.has(repositoryName)) {
-    repositoryName = `${baseRepositoryName}-${suffix}`;
-    suffix += 1;
+  const timestamp = new Date().toISOString();
+  const files = buildInitializationGeneratedFiles({
+    project,
+    repository: moduleResult.value,
+    prompt: project.initializationPrompt,
+    generatedAt: timestamp
+  });
+  for (const file of files) {
+    upsertRecord(TYPE_REPOSITORY_GENERATED_FILE, file.id, file);
   }
 
-  const remoteRepository = await (input.createRemoteRepository
-    ? input.createRemoteRepository({
-        accessToken: authorization.accessToken,
-        githubOrg: project.githubOrg,
-        githubRepoName: repositoryName,
-        description: `Initialized module repository for ${project.name}`
-      })
-    : Promise.resolve(
-        createGithubRepository({
-          userId: input.userId,
-          githubOrg: project.githubOrg,
-          githubRepoName: repositoryName
-        })
-      ).then((result) =>
-        result.ok
-          ? result
-          : {
-              ok: false as const,
-              error: (result.error === "repository_exists" ? "repository_exists" : "github_api_failure") as "repository_exists" | "github_api_failure",
-              errorDescription: result.error === "repository_exists" ? "A repository with this name already exists." : "GitHub repository creation failed."
-            }
-      ));
-  if (!remoteRepository.ok) {
-    return {
-      ok: false,
-      error: remoteRepository.error,
-      errorDescription: remoteRepository.errorDescription
-    };
-  }
+  const updatedProject: Project = {
+    ...project,
+    initializationAcceptedRepoName: moduleResult.value.name,
+    initializationRepositoryId: moduleResult.value.id,
+    initializedAt: timestamp,
+    initializedByUserId: input.userId,
+    lastActivityAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_PROJECT, updatedProject.id, updatedProject);
 
-  let createdRepository: ServiceRepository | undefined;
-  try {
-    const repository = createModuleRepository({
-      projectId: project.id,
-      name: repositoryName,
-      description: `Initialized from kickoff: ${summarizePrompt(project.initializationPrompt)}`
-    });
-    if (!repository) {
-      throw new Error("Failed to create module repository record.");
-    }
-    createdRepository = repository;
-
-    const timestamp = new Date().toISOString();
-    const repositoryWithRemote: ServiceRepository = {
-      ...repository,
-      githubRepoId: remoteRepository.value.id,
-      githubUrl: remoteRepository.value.githubUrl,
-      updatedAt: timestamp
-    };
-    upsertRecord(TYPE_SERVICE_REPOSITORY, repositoryWithRemote.id, repositoryWithRemote);
-    const repositoryRow = getProjectRepositoryById(project.id, repositoryWithRemote.id);
-    if (repositoryRow) {
-      upsertProjectRepository({
-        ...repositoryRow,
-        githubRepoId: repositoryWithRemote.githubRepoId,
-        githubUrl: repositoryWithRemote.githubUrl,
-        updatedAt: timestamp
-      });
-    }
-
-    const files = buildInitializationGeneratedFiles({
-      project,
-      repository: repositoryWithRemote,
-      prompt: project.initializationPrompt,
-      generatedAt: timestamp
-    });
-    for (const file of files) {
-      upsertRecord(TYPE_REPOSITORY_GENERATED_FILE, file.id, file);
-    }
-
-    const updatedProject: Project = {
-      ...project,
-      initializationAcceptedRepoName: repositoryWithRemote.name,
-      initializationRepositoryId: repositoryWithRemote.id,
-      initializedAt: timestamp,
-      initializedByUserId: input.userId,
-      lastActivityAt: timestamp,
-      updatedAt: timestamp
-    };
-    upsertRecord(TYPE_PROJECT, updatedProject.id, updatedProject);
-
-    return { ok: true, value: { project: updatedProject, repository: repositoryWithRemote } };
-  } catch (error) {
-    if (input.deleteRemoteRepository) {
-      await input.deleteRemoteRepository({
-        accessToken: authorization.accessToken,
-        githubOrg: project.githubOrg,
-        githubRepoName: repositoryName
-      });
-    } else {
-      deleteGithubRepository(project.githubOrg, repositoryName);
-    }
-
-    if (createdRepository) {
-      deleteRecord(TYPE_SERVICE_REPOSITORY, createdRepository.id);
-      deleteRecord(TYPE_REPOSITORY_GENERATED_FILE, `rgf-${createdRepository.id}-1`);
-      deleteRecord(TYPE_REPOSITORY_GENERATED_FILE, `rgf-${createdRepository.id}-2`);
-      deleteRecord(TYPE_REPOSITORY_GENERATED_FILE, `rgf-${createdRepository.id}-3`);
-      db().prepare("DELETE FROM repositories WHERE id = ? AND project_id = ?").run(createdRepository.id, project.id);
-      syncParentRepository(project);
-    }
-
-    return {
-      ok: false,
-      error: "storage_failure",
-      errorDescription: error instanceof Error ? error.message : "Project initialization failed due to storage error."
-    };
-  }
+  return { ok: true, value: { project: updatedProject, repository: moduleResult.value } };
 }
 
 export function hasProjectAccess(userId: string, projectId: string): boolean {
@@ -1322,7 +1255,7 @@ function toServiceRepository(repository: ProjectRepository): ServiceRepository {
     description: repository.description,
     githubRepoId: repository.githubRepoId,
     githubUrl: repository.githubUrl,
-    submodulePath: repository.submodulePath || "modules/unknown",
+    submodulePath: repository.submodulePath || "unknown",
     status: repository.status,
     fileCount: repository.fileCount,
     linesOfCode: repository.linesOfCode,
@@ -1505,7 +1438,7 @@ export async function initializeProjectWithGithub(input: {
   }) => Promise<void | DeleteRemoteRepositoryResult>;
 }): Promise<
   | { ok: true; value: Project }
-  | { ok: false; error: "github_not_connected" | "repository_exists" | "storage_failure" | "github_api_failure"; errorDescription: string }
+  | { ok: false; error: GithubInitError; errorDescription: string }
 > {
   const repoBase = slugify(input.name) || `project-${Date.now()}`;
   const parentRepoName = `${repoBase}-parent`;
@@ -1551,6 +1484,7 @@ export async function initializeProjectWithGithub(input: {
   }
 
   let createdProject: Project | undefined;
+  let failure: { error: "storage_failure" | "git_failure"; errorDescription: string } | undefined;
   try {
     if (input.simulateStorageFailure) {
       throw new Error("Simulated storage failure");
@@ -1584,8 +1518,22 @@ export async function initializeProjectWithGithub(input: {
       });
     }
 
+    const settings = getSystemSettings();
+    const checkoutResult = cloneOrUpdateParentRepository({
+      storagePath: settings.storagePath,
+      projectId: createdProject.id,
+      githubOrg: input.githubOrg,
+      githubRepoName: parentRepoName,
+      defaultBranch: "main",
+      accessToken: authorization.accessToken
+    });
+    if (!checkoutResult.ok) {
+      failure = checkoutResult;
+      throw new Error(checkoutResult.errorDescription);
+    }
+
     return { ok: true, value: createdProject };
-  } catch {
+  } catch (error) {
     if (input.deleteRemoteRepository) {
       await input.deleteRemoteRepository({
         accessToken: authorization.accessToken,
@@ -1597,13 +1545,20 @@ export async function initializeProjectWithGithub(input: {
     }
 
     if (createdProject) {
+      const settings = getSystemSettings();
+      const layout = ensureProjectRuntimeLayout({ storagePath: settings.storagePath, projectId: createdProject.id });
+      if (layout.ok) {
+        rmSync(layout.value.projectRootPath, { recursive: true, force: true });
+      }
       rollbackProjectCreation(createdProject.id);
     }
 
     return {
-      ok: false,
-      error: "storage_failure",
-      errorDescription: "Project storage failed. GitHub repository creation was rolled back."
+      ok: false as const,
+      error: failure?.error || "storage_failure",
+      errorDescription:
+        failure?.errorDescription ||
+        (error instanceof Error ? error.message : "Project storage failed. GitHub repository creation was rolled back.")
     };
   }
 }
@@ -1868,6 +1823,13 @@ export async function deleteProjectRepositoryWithOptions(input: {
     githubOrg: string;
     githubRepoName: string;
   }) => Promise<DeleteRemoteRepositoryResult>;
+  removeSubmoduleAndCommitParentFn?: (args: {
+    parentRepositoryPath: string;
+    submodulePath: string;
+    repositoryName: string;
+    defaultBranch: string;
+    accessToken: string;
+  }) => RuntimeResult<{ committed: boolean }> | RuntimeFailure;
 }): Promise<
   | { ok: true; value: { projectId: string; repositoryId: string; deletedRemoteRepository: boolean } }
   | {
@@ -1880,6 +1842,7 @@ export async function deleteProjectRepositoryWithOptions(input: {
         | "repository_name_mismatch"
         | "github_not_connected"
         | "github_api_failure"
+        | "git_failure"
         | "storage_failure";
       errorDescription: string;
     }
@@ -1927,16 +1890,16 @@ export async function deleteProjectRepositoryWithOptions(input: {
     };
   }
 
-  if (input.deleteRemoteRepository) {
-    const authorization = getGithubAuthorization(input.actorUserId, repository.githubOrg);
-    if (!authorization) {
-      return {
-        ok: false,
-        error: "github_not_connected",
-        errorDescription: "Connect GitHub authorization for this organization before deleting repositories."
-      };
-    }
+  const authorization = getGithubAuthorization(input.actorUserId, repository.githubOrg);
+  if (!authorization) {
+    return {
+      ok: false,
+      error: "github_not_connected",
+      errorDescription: "Connect GitHub authorization for this organization before deleting repositories."
+    };
+  }
 
+  if (input.deleteRemoteRepository) {
     const result = input.deleteRemoteRepositoryFn
       ? await input.deleteRemoteRepositoryFn({
           accessToken: authorization.accessToken,
@@ -1955,6 +1918,88 @@ export async function deleteProjectRepositoryWithOptions(input: {
       };
     }
   }
+
+  const parentRepository = getParentRepositoryByProjectId(project.id);
+  if (!parentRepository) {
+    return {
+      ok: false,
+      error: "storage_failure",
+      errorDescription: "Parent repository record is missing."
+    };
+  }
+
+  const settings = getSystemSettings();
+  const parentCheckout = cloneOrUpdateParentRepository({
+    storagePath: settings.storagePath,
+    projectId: project.id,
+    githubOrg: parentRepository.githubOrg,
+    githubRepoName: parentRepository.githubRepoName,
+    defaultBranch: parentRepository.defaultBranch,
+    accessToken: authorization.accessToken
+  });
+  if (!parentCheckout.ok) {
+    console.error("[repo:delete] parent checkout sync failed", {
+      projectId: project.id,
+      repositoryId: repository.id,
+      actorUserId: input.actorUserId,
+      error: parentCheckout.error,
+      errorDescription: parentCheckout.errorDescription
+    });
+    return {
+      ok: false,
+      error: parentCheckout.error,
+      errorDescription: parentCheckout.errorDescription
+    };
+  }
+
+  const removeResult = input.removeSubmoduleAndCommitParentFn
+    ? input.removeSubmoduleAndCommitParentFn({
+        parentRepositoryPath: parentCheckout.value.parentRepositoryPath,
+        submodulePath: repository.submodulePath || repository.name,
+        repositoryName: repository.name,
+        defaultBranch: parentRepository.defaultBranch,
+        accessToken: authorization.accessToken
+      })
+    : removeSubmoduleAndCommitParent({
+        parentRepositoryPath: parentCheckout.value.parentRepositoryPath,
+        submodulePath: repository.submodulePath || repository.name,
+        repositoryName: repository.name,
+        defaultBranch: parentRepository.defaultBranch,
+        accessToken: authorization.accessToken
+      });
+  if (!removeResult.ok) {
+    resetParentWorkingTree({
+      parentRepositoryPath: parentCheckout.value.parentRepositoryPath,
+      accessToken: authorization.accessToken
+    });
+    if (input.deleteRemoteRepository) {
+      console.warn("[repo:delete] remote repo deleted but parent submodule removal failed", {
+        projectId: project.id,
+        repositoryId: repository.id,
+        actorUserId: input.actorUserId,
+        error: removeResult.error,
+        errorDescription: removeResult.errorDescription
+      });
+    } else {
+      console.error("[repo:delete] parent submodule removal failed", {
+        projectId: project.id,
+        repositoryId: repository.id,
+        actorUserId: input.actorUserId,
+        error: removeResult.error,
+        errorDescription: removeResult.errorDescription
+      });
+    }
+    return {
+      ok: false,
+      error: removeResult.error,
+      errorDescription: removeResult.errorDescription
+    };
+  }
+  console.info("[repo:delete] parent repository updated", {
+    projectId: project.id,
+    repositoryId: repository.id,
+    submodulePath: repository.submodulePath || repository.name
+  });
 
   try {
     const deleteTransaction = db().transaction(() => {
@@ -2045,7 +2090,7 @@ export function createModuleRepository(input: {
     description: input.description,
     githubRepoId: `ghr-${listRecords<ServiceRepository>(TYPE_SERVICE_REPOSITORY).length + 301}`,
     githubUrl: `https://github.com/${project.githubOrg}/${moduleSlug}`,
-    submodulePath: `modules/${moduleSlug}`,
+    submodulePath: moduleSlug,
     status: "active",
     fileCount: 0,
     linesOfCode: 0,
@@ -2083,6 +2128,237 @@ export function createModuleRepository(input: {
   return repository;
 }
 
+export async function createModuleRepositoryWithGithub(input: {
+  projectId: string;
+  userId: string;
+  name: string;
+  description: string;
+  createRemoteRepository?: (args: {
+    accessToken: string;
+    githubOrg: string;
+    githubRepoName: string;
+    description: string;
+  }) => Promise<{ ok: true; value: { id: string; githubUrl: string } } | { ok: false; error: "repository_exists" | "github_api_failure"; errorDescription: string }>;
+  deleteRemoteRepository?: (args: {
+    accessToken: string;
+    githubOrg: string;
+    githubRepoName: string;
+  }) => Promise<void | DeleteRemoteRepositoryResult>;
+}): Promise<
+  | { ok: true; value: ServiceRepository }
+  | {
+      ok: false;
+      error: GithubInitError;
+      errorDescription: string;
+    }
+> {
+  const project = getProjectById(input.projectId);
+  const parentRepository = getParentRepositoryByProjectId(input.projectId);
+  if (!project || !parentRepository) {
+    return {
+      ok: false,
+      error: "storage_failure",
+      errorDescription: "Project storage is inconsistent."
+    };
+  }
+
+  const authorization = getGithubAuthorization(input.userId, project.githubOrg);
+  if (!authorization) {
+    return {
+      ok: false,
+      error: "github_not_connected",
+      errorDescription: "Connect GitHub authorization for this organization before creating a repository."
+    };
+  }
+
+  const existingModuleNames = new Set(listServiceRepositories(project.id).map((repository) => repository.name));
+  const requestedRepositoryName = slugify(input.name.trim());
+  if (!requestedRepositoryName) {
+    return {
+      ok: false,
+      error: "storage_failure",
+      errorDescription: "Repository name is required."
+    };
+  }
+
+  let repositoryName = requestedRepositoryName;
+  let suffix = 1;
+  while (existingModuleNames.has(repositoryName)) {
+    repositoryName = `${requestedRepositoryName}-${suffix}`;
+    suffix += 1;
+  }
+
+  const remoteRepository = await (input.createRemoteRepository
+    ? input.createRemoteRepository({
+        accessToken: authorization.accessToken,
+        githubOrg: project.githubOrg,
+        githubRepoName: repositoryName,
+        description: input.description
+      })
+    : Promise.resolve(
+        createGithubRepository({
+          userId: input.userId,
+          githubOrg: project.githubOrg,
+          githubRepoName: repositoryName
+        })
+      ).then((result) =>
+        result.ok
+          ? result
+          : {
+              ok: false as const,
+              error: (result.error === "repository_exists" ? "repository_exists" : "github_api_failure") as "repository_exists" | "github_api_failure",
+              errorDescription: result.error === "repository_exists" ? "A repository with this name already exists." : "GitHub repository creation failed."
+            }
+      ));
+  if (!remoteRepository.ok) {
+    return {
+      ok: false,
+      error: remoteRepository.error,
+      errorDescription: remoteRepository.errorDescription
+    };
+  }
+
+  let createdRepository: ServiceRepository | undefined;
+  let runtimeFailure: RuntimeFailure | undefined;
+  let parentRepositoryPath: string | undefined;
+
+  try {
+    const settings = getSystemSettings();
+    const checkout = cloneOrUpdateParentRepository({
+      storagePath: settings.storagePath,
+      projectId: project.id,
+      githubOrg: parentRepository.githubOrg,
+      githubRepoName: parentRepository.githubRepoName,
+      defaultBranch: parentRepository.defaultBranch,
+      accessToken: authorization.accessToken
+    });
+    if (!checkout.ok) {
+      runtimeFailure = checkout;
+      throw new Error(checkout.errorDescription);
+    }
+    parentRepositoryPath = checkout.value.parentRepositoryPath;
+
+    const existingModules = listServiceRepositories(project.id);
+    const migration = migrateLegacySubmodulePaths({
+      parentRepositoryPath,
+      moduleRepositories: existingModules,
+      accessToken: authorization.accessToken,
+      defaultBranch: parentRepository.defaultBranch
+    });
+    if (!migration.ok) {
+      runtimeFailure = migration;
+      throw new Error(migration.errorDescription);
+    }
+
+    for (const mapping of migration.value) {
+      const legacyRepository = getServiceRepositoryById(mapping.repositoryId);
+      if (!legacyRepository) {
+        continue;
+      }
+      const updatedAt = new Date().toISOString();
+      upsertRecord(TYPE_SERVICE_REPOSITORY, legacyRepository.id, {
+        ...legacyRepository,
+        submodulePath: mapping.newPath,
+        updatedAt
+      });
+      const repositoryRow = getProjectRepositoryById(project.id, legacyRepository.id);
+      if (repositoryRow) {
+        upsertProjectRepository({
+          ...repositoryRow,
+          submodulePath: mapping.newPath,
+          updatedAt
+        });
+      }
+    }
+    if (migration.value.length > 0) {
+      syncParentRepository(project);
+    }
+
+    const repository = createModuleRepository({
+      projectId: project.id,
+      name: repositoryName,
+      description: input.description
+    });
+    if (!repository) {
+      throw new Error("Failed to create module repository record.");
+    }
+    createdRepository = repository;
+
+    const timestamp = new Date().toISOString();
+    const repositoryWithRemote: ServiceRepository = {
+      ...repository,
+      githubRepoId: remoteRepository.value.id,
+      githubUrl: remoteRepository.value.githubUrl,
+      updatedAt: timestamp
+    };
+    upsertRecord(TYPE_SERVICE_REPOSITORY, repositoryWithRemote.id, repositoryWithRemote);
+    const repositoryRow = getProjectRepositoryById(project.id, repositoryWithRemote.id);
+    if (repositoryRow) {
+      upsertProjectRepository({
+        ...repositoryRow,
+        githubRepoId: repositoryWithRemote.githubRepoId,
+        githubUrl: repositoryWithRemote.githubUrl,
+        submodulePath: repositoryWithRemote.name,
+        updatedAt: timestamp
+      });
+    }
+
+    const submoduleResult = addOrSyncSubmodule({
+      parentRepositoryPath,
+      submodulePath: repositoryWithRemote.name,
+      githubOrg: project.githubOrg,
+      githubRepoName: repositoryWithRemote.name,
+      accessToken: authorization.accessToken
+    });
+    if (!submoduleResult.ok) {
+      runtimeFailure = submoduleResult;
+      throw new Error(submoduleResult.errorDescription);
+    }
+
+    const commitResult = commitAndPushParent({
+      parentRepositoryPath,
+      defaultBranch: parentRepository.defaultBranch,
+      message: `chore: add submodule ${repositoryWithRemote.name}`,
+      accessToken: authorization.accessToken
+    });
+    if (!commitResult.ok) {
+      runtimeFailure = commitResult;
+      throw new Error(commitResult.errorDescription);
+    }
+
+    return { ok: true, value: repositoryWithRemote };
+  } catch (error) {
+    if (parentRepositoryPath) {
+      resetParentWorkingTree({
+        parentRepositoryPath,
+        accessToken: authorization.accessToken
+      });
+    }
+
+    if (input.deleteRemoteRepository) {
+      await input.deleteRemoteRepository({
+        accessToken: authorization.accessToken,
+        githubOrg: project.githubOrg,
+        githubRepoName: repositoryName
+      });
+    } else {
+      deleteGithubRepository(project.githubOrg, repositoryName);
+    }
+
+    if (createdRepository) {
+      deleteRecord(TYPE_SERVICE_REPOSITORY, createdRepository.id);
+      db().prepare("DELETE FROM repositories WHERE id = ? AND project_id = ?").run(createdRepository.id, project.id);
+      syncParentRepository(project);
+    }
+
+    return {
+      ok: false,
+      error: runtimeFailure?.error || "storage_failure",
+      errorDescription: runtimeFailure?.errorDescription || (error instanceof Error ? error.message : "Repository initialization failed.")
+    };
+  }
+}
+
 export function updateParentRepositoryGuideContent(projectId: string, content: string): ParentRepository | undefined {
   const parentRepository = getParentRepositoryByProjectId(projectId);
   if (!parentRepository) {
@@ -2109,6 +2385,7 @@ export function updateParentRepositoryGuideContent(projectId: string, content: s
 export function checkoutProjectRepositories(input: {
   projectId: string;
   destinationRoot?: string;
+  userId?: string;
 }): ProjectCheckout | undefined {
   const project = getProjectById(input.projectId);
   const parentRepository = getParentRepositoryByProjectId(input.projectId);
@@ -2116,10 +2393,38 @@ export function checkoutProjectRepositories(input: {
     return undefined;
   }
 
-  const destinationRoot = input.destinationRoot?.trim() || join("/tmp", "recursive-factory-checkouts");
-  const parentRepositoryPath = join(destinationRoot, parentRepository.githubRepoName);
+  const configuredStoragePath = input.destinationRoot?.trim() || getSystemSettings().storagePath;
+  const runtimePaths = ensureProjectRuntimeLayout({
+    storagePath: configuredStoragePath,
+    projectId: input.projectId
+  });
+  if (!runtimePaths.ok) {
+    return undefined;
+  }
+
+  const projectRootPath = runtimePaths.value.projectRootPath;
+  const parentRepositoryPath = input.destinationRoot?.trim()
+    ? join(configuredStoragePath, parentRepository.githubRepoName)
+    : runtimePaths.value.parentRepositoryPath;
   const timestamp = new Date().toISOString();
   const modules = listServiceRepositories(project.id);
+
+  if (!input.destinationRoot && input.userId) {
+    const authorization = getGithubAuthorization(input.userId, project.githubOrg);
+    if (authorization) {
+      const checkout = cloneOrUpdateParentRepository({
+        storagePath: configuredStoragePath,
+        projectId: project.id,
+        githubOrg: parentRepository.githubOrg,
+        githubRepoName: parentRepository.githubRepoName,
+        defaultBranch: parentRepository.defaultBranch,
+        accessToken: authorization.accessToken
+      });
+      if (!checkout.ok) {
+        return undefined;
+      }
+    }
+  }
 
   mkdirSync(parentRepositoryPath, { recursive: true });
   writeFileSync(join(parentRepositoryPath, "AGENTS.md"), parentRepository.agentsMdContent, "utf8");
@@ -2150,8 +2455,10 @@ export function checkoutProjectRepositories(input: {
 
   return {
     projectId: project.id,
+    projectRootPath,
     parentRepositoryPath,
     modulePaths,
+    submodulePaths: [...modulePaths],
     generatedAt: timestamp
   };
 }

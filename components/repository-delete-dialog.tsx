@@ -40,8 +40,12 @@ export function RepositoryDeleteDialog({
         }
       );
 
-      const payload = (await response.json()) as { error_description?: string };
+      const payload = (await response.json()) as { error?: string; error_description?: string };
       if (!response.ok) {
+        if (payload.error === "git_failure" || payload.error === "storage_failure") {
+          setError("Repository deletion cannot continue due to a system error. Contact an administrator.");
+          return;
+        }
         setError(payload.error_description || "Repository deletion failed.");
         return;
       }

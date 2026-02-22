@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,14 +9,17 @@ import {
   completeProjectInitialization,
   connectGithubForUser,
   connectGithubForUserOrg,
+  createModuleRepositoryWithGithub,
   createModuleRepository,
   createProject,
+  getSystemSettings,
   listRepositoryGeneratedFiles,
   listGithubOrganizationsForUser,
   initializeProjectWithGithub,
   getParentRepositoryByProjectId,
   listServiceRepositories,
   submitProjectKickoff,
+  updateSystemSettings,
   updateParentRepositoryGuideContent
 } from "@/lib/mock-db";
 
@@ -56,6 +59,12 @@ describe("github integration", () => {
       createdByUserId: "u-admin"
     });
     expect(initialized.ok).toBe(true);
+    if (!initialized.ok) {
+      return;
+    }
+
+    const settings = getSystemSettings();
+    expect(existsSync(join(settings.storagePath, initialized.value.id, "repo"))).toBe(true);
   });
 
   it("loads organizations after GitHub connection", () => {
@@ -106,7 +115,7 @@ describe("github integration", () => {
     const parent = getParentRepositoryByProjectId(project.id);
 
     expect(moduleRepository).toBeTruthy();
-    expect(moduleRepository?.submodulePath).toBe("modules/auth-module");
+    expect(moduleRepository?.submodulePath).toBe("auth-module");
     expect(parent?.submodules.some((submodule) => submodule.serviceRepositoryId === moduleRepository?.id)).toBe(true);
   });
 
@@ -144,10 +153,11 @@ describe("github integration", () => {
 
       expect(agentsMd).toBe(guideContent);
       expect(claudeMd).toBe(guideContent);
-      expect(gitmodules).toContain("modules/billing-module");
+      expect(gitmodules).toContain("billing-module");
 
       const modules = listServiceRepositories(project.id);
       expect(checkout.modulePaths.length).toBe(modules.length);
+      expect(checkout.submodulePaths.length).toBe(modules.length);
     } finally {
       rmSync(checkoutRoot, { recursive: true, force: true });
     }
@@ -204,5 +214,35 @@ describe("github integration", () => {
     } finally {
       rmSync(checkoutRoot, { recursive: true, force: true });
     }
+  });
+
+  it("migrates legacy modules/* paths to root-level submodule paths during child creation", async () => {
+    const project = { id: "p-recursive-core", githubOrg: "recursive-factory" };
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: "recursive-factory" });
+
+    const legacy = listServiceRepositories(project.id);
+    expect(legacy.some((repository) => repository.submodulePath.startsWith("modules/"))).toBe(true);
+
+    const settings = getSystemSettings();
+    updateSystemSettings({
+      defaultAiModel: settings.defaultAiModel,
+      storagePath: join(tmpdir(), "recursive-factory"),
+      githubAppSettings: settings.githubAppSettings
+    });
+
+    const created = await createModuleRepositoryWithGithub({
+      projectId: project.id,
+      userId: "u-admin",
+      name: "new-service",
+      description: "Created after migration"
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) {
+      return;
+    }
+
+    const repositories = listServiceRepositories(project.id);
+    expect(repositories.every((repository) => !repository.submodulePath.startsWith("modules/"))).toBe(true);
+    expect(repositories.some((repository) => repository.submodulePath === "new-service")).toBe(true);
   });
 });

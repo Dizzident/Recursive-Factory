@@ -72,6 +72,9 @@ export async function DELETE(request: Request, context: { params: Promise<{ proj
     if (result.error === "github_api_failure") {
       return NextResponse.json({ error: result.error, error_description: result.errorDescription }, { status: 502 });
     }
+    if (result.error === "git_failure") {
+      return NextResponse.json({ error: result.error, error_description: result.errorDescription }, { status: 500 });
+    }
     return NextResponse.json({ error: result.error, error_description: result.errorDescription }, { status: 500 });
   }
 

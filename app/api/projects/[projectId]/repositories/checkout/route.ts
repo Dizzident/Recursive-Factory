@@ -31,7 +31,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
   }
 
   const destinationRoot = typeof body.destinationRoot === "string" ? body.destinationRoot.trim() : undefined;
-  const checkout = checkoutProjectRepositories({ projectId, destinationRoot });
+  const checkout = checkoutProjectRepositories({ projectId, destinationRoot, userId: user.id });
   if (!checkout) {
     return NextResponse.json({ error: "checkout_failed", error_description: "Unable to prepare checkout." }, { status: 500 });
   }

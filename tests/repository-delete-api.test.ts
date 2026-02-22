@@ -10,7 +10,8 @@ vi.mock("@/lib/github", () => ({
 
 import { DELETE } from "@/app/api/projects/[projectId]/repositories/[repoId]/route";
 import { getSessionUser } from "@/lib/auth";
-import { createModuleRepository, createProject, getProjectRepositoryById } from "@/lib/mock-db";
+import * as mockDb from "@/lib/mock-db";
+import { connectGithubForUserOrg, createModuleRepository, createProject, getProjectRepositoryById } from "@/lib/mock-db";
 
 describe("DELETE /api/projects/:projectId/repositories/:repoId", () => {
   it("returns 401 when user is not authenticated", async () => {
@@ -77,6 +78,7 @@ describe("DELETE /api/projects/:projectId/repositories/:repoId", () => {
   });
 
   it("deletes module repository and returns success payload", async () => {
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: "recursive-factory" });
     const project = createProject({
       name: "API Repo Delete",
       description: "Created for repository delete API test",
@@ -126,5 +128,41 @@ describe("DELETE /api/projects/:projectId/repositories/:repoId", () => {
       deletedRemoteRepository: false
     });
     expect(getProjectRepositoryById(project.id, moduleRepository.id)).toBeUndefined();
+  });
+
+  it("maps git failure to 500", async () => {
+    vi.mocked(getSessionUser).mockResolvedValueOnce({
+      id: "u-admin",
+      username: "admin",
+      email: "admin@recursive.factory",
+      passwordHash: "",
+      role: "admin",
+      active: true,
+      createdAt: "",
+      updatedAt: ""
+    });
+
+    vi.spyOn(mockDb, "deleteProjectRepositoryWithOptions").mockResolvedValueOnce({
+      ok: false,
+      error: "git_failure",
+      errorDescription: "Simulated git failure"
+    });
+
+    const response = await DELETE(
+      new Request("http://localhost/api/projects/p-recursive-core/repositories/sr-auth", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          repositoryNameConfirmation: "auth-service",
+          deleteRemoteRepository: false
+        })
+      }),
+      {
+        params: Promise.resolve({ projectId: "p-recursive-core", repoId: "sr-auth" })
+      }
+    );
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({ error: "git_failure" });
   });
 });

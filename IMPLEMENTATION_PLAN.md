@@ -171,3 +171,19 @@
 - [x] Add optional remote GitHub repository deletion checkbox in dialog
 - [x] Ensure child deletion updates parent submodule registry
 - [x] Add domain + API tests for repository deletion success/failure paths
+
+### 15) Runtime Git Checkout and Submodule Orchestration
+- [x] Add runtime git service for project layout, parent clone/update, submodule add/sync, and parent commit/push
+- [x] Materialize parent repository under `<storagePath>/<projectId>/repo` during project initialization
+- [x] Apply transactional child repository orchestration (remote create, local submodule add, parent commit/push, rollback on failure)
+- [x] Migrate legacy `modules/*` submodule paths to root-level paths during child creation workflows
+- [x] Update checkout API/domain flow to default to configured system storage path and return expanded checkout metadata
+- [x] Add/adjust integration tests for runtime checkout path creation and legacy submodule migration
+
+### 16) Child Repository Deletion Git Submodule Sync
+- [x] Remove child submodule from checked-out parent repository during child deletion
+- [x] Commit and push parent repository after submodule removal with deterministic commit message
+- [x] Require GitHub authorization for parent git sync even when remote child deletion is disabled
+- [x] Abort DB deletion on git sync failure and return `git_failure`
+- [x] Add API mapping and UI generic error handling for internal deletion failures
+- [x] Expand deletion tests for auth requirement, git failure rollback, and API `git_failure` mapping

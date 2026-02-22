@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 
 import { getSessionUser } from "@/lib/auth";
-import { createModuleRepository, getProjectById, hasProjectAccess } from "@/lib/mock-db";
+import { createGithubRepositoryRemote, deleteGithubRepositoryRemote } from "@/lib/github";
+import { createModuleRepositoryWithGithub, getProjectById, hasProjectAccess } from "@/lib/mock-db";
 
 interface CreateModuleBody {
   name?: unknown;
@@ -40,18 +41,36 @@ export async function POST(request: Request, context: { params: Promise<{ projec
     );
   }
 
-  const moduleRepository = createModuleRepository({ projectId, name, description });
-  if (!moduleRepository) {
+  const result = await createModuleRepositoryWithGithub({
+    projectId,
+    userId: user.id,
+    name,
+    description,
+    createRemoteRepository: createGithubRepositoryRemote,
+    deleteRemoteRepository: deleteGithubRepositoryRemote
+  });
+  if (!result.ok) {
+    const status =
+      result.error === "github_not_connected"
+        ? 400
+        : result.error === "repository_exists"
+          ? 409
+          : result.error === "github_api_failure"
+            ? 502
+            : 500;
     return NextResponse.json(
-      { error: "creation_failed", error_description: "Failed to create module repository." },
-      { status: 500 }
+      {
+        error: result.error,
+        error_description: result.errorDescription
+      },
+      { status }
     );
   }
 
   return NextResponse.json(
     {
       projectId,
-      moduleRepository
+      moduleRepository: result.value
     },
     { status: 201 }
   );

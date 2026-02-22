@@ -72,7 +72,8 @@ export default async function ProjectInitializePage({
       | "github_not_connected"
       | "repository_exists"
       | "github_api_failure"
-      | "storage_failure";
+      | "storage_failure"
+      | "git_failure";
   }>;
 }) {
   const { projectId } = await params;
@@ -126,9 +127,9 @@ export default async function ProjectInitializePage({
             A GitHub repository with this name already exists. Choose another name.
           </p>
         ) : null}
-        {query.error === "github_api_failure" || query.error === "storage_failure" ? (
+        {query.error === "github_api_failure" || query.error === "storage_failure" || query.error === "git_failure" ? (
           <p className="mb-4 border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
-            Initialization failed while creating the repository. Please retry.
+            Initialization failed while synchronizing repositories. Please retry.
           </p>
         ) : null}
 

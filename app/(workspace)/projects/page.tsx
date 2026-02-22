@@ -22,6 +22,30 @@ function buildProjectsModalUrl(params: Record<string, string | undefined>): stri
   return `/projects?${search.toString()}`;
 }
 
+function isProjectCreateError(error?: string): boolean {
+  if (!error) {
+    return false;
+  }
+  return [
+    "invalid_project_input",
+    "github_not_connected",
+    "repository_exists",
+    "storage_failure",
+    "git_failure",
+    "github_api_failure"
+  ].includes(error);
+}
+
+function createProjectModalErrorMessage(error?: string): string | undefined {
+  if (!error || !isProjectCreateError(error)) {
+    return undefined;
+  }
+  if (error === "invalid_project_input") {
+    return "Project initialization cannot continue because required fields are missing.";
+  }
+  return "Project initialization cannot continue due to a system error. Contact an administrator.";
+}
+
 async function createProjectAction(formData: FormData) {
   "use server";
 
@@ -32,7 +56,7 @@ async function createProjectAction(formData: FormData) {
   const userId = String(formData.get("userId") || "").trim();
 
   if (!name || !description || !githubOrg || !grant || !userId) {
-    redirect(buildProjectsModalUrl({ error: "invalid_project_input", githubOrg }));
+    redirect(buildProjectsModalUrl({ error: "invalid_project_input", githubOrg, name, description }));
   }
 
   const result = await initializeProjectWithGithub({
@@ -44,7 +68,15 @@ async function createProjectAction(formData: FormData) {
     deleteRemoteRepository: deleteGithubRepositoryRemote
   });
   if (!result.ok) {
-    redirect(buildProjectsModalUrl({ error: result.error, githubOrg }));
+    // Keep UI messaging generic for internal failures, but log root cause server-side.
+    console.error("[projects:create] initialization failed", {
+      error: result.error,
+      errorDescription: result.errorDescription,
+      githubOrg,
+      userId,
+      projectName: name
+    });
+    redirect(buildProjectsModalUrl({ error: result.error, githubOrg, name, description }));
   }
 
   redirect(`/projects/${result.value.id}`);
@@ -95,6 +127,8 @@ export default async function ProjectsPage({
     modal?: "createProjectModal" | "githubSettingsModal";
     githubConnected?: string;
     githubOrg?: string;
+    name?: string;
+    description?: string;
   }>;
 }) {
   const user = await requireSessionUser();
@@ -103,9 +137,12 @@ export default async function ProjectsPage({
   const githubOrganizations = listGithubOrganizationsForUser(user.id);
   const githubSettingsSummary = getGithubAppSettingsSummary();
   const selectedGithubOrg = params.githubOrg ?? githubOrganizations[0] ?? "";
+  const requestedProjectName = params.name ?? "";
+  const requestedProjectDescription = params.description ?? "";
   const githubAuthorization = selectedGithubOrg ? getGithubAuthorization(user.id, selectedGithubOrg) : undefined;
   const hasGithubConnection = githubOrganizations.length > 0 && Boolean(githubAuthorization);
   const canEditGithubSettings = user.role === "admin" || user.role === "power_user";
+  const createProjectModalError = createProjectModalErrorMessage(params.error);
 
   return (
     <section className="space-y-8">
@@ -171,14 +208,17 @@ export default async function ProjectsPage({
               </Link>
             </div>
             <input type="hidden" name="userId" value={user.id} />
+            {createProjectModalError ? (
+              <p className="mb-4 border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">{createProjectModalError}</p>
+            ) : null}
             <div className="space-y-4">
               <label className="block text-xs uppercase tracking-wider text-accent">
                 Project Designation
-                <input name="name" required className="rf-input mt-2" />
+                <input name="name" required defaultValue={requestedProjectName} className="rf-input mt-2" />
               </label>
               <label className="block text-xs uppercase tracking-wider text-accent">
                 Description
-                <textarea name="description" required rows={4} className="rf-input mt-2" />
+                <textarea name="description" required rows={4} defaultValue={requestedProjectDescription} className="rf-input mt-2" />
               </label>
               <label className="block text-xs uppercase tracking-wider text-accent">
                 GitHub Organization
@@ -280,7 +320,10 @@ function errorMessage(error: string): string {
     return "Parent repository creation failed because the repository already exists in GitHub.";
   }
   if (error === "storage_failure") {
-    return "Project initialization failed after repository provisioning. Repository creation was rolled back.";
+    return "Project initialization failed due to a system error. Please retry or contact an administrator.";
+  }
+  if (error === "git_failure") {
+    return "Project initialization failed due to a system error. Please retry or contact an administrator.";
   }
   if (error === "missing_github_org") {
     return "Connect GitHub first so organizations can be loaded.";

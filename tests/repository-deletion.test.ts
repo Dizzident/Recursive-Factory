@@ -17,6 +17,7 @@ import {
 
 describe("repository deletion", () => {
   it("deletes module repository locally and removes parent submodule link", async () => {
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: "recursive-factory" });
     const project = createProject({
       name: "Repo Delete Local",
       description: "Test local repository deletion",
@@ -175,6 +176,37 @@ describe("repository deletion", () => {
     }
   });
 
+  it("requires github auth for parent submodule commit even when remote deletion is disabled", async () => {
+    const project = createProject({
+      name: "Repo Delete No Git Auth",
+      description: "Local delete still needs parent git sync auth",
+      githubOrg: "team-infra",
+      createdByUserId: "u-admin"
+    });
+    const moduleRepository = createModuleRepository({
+      projectId: project.id,
+      name: "Local Queue Service",
+      description: "Queue module"
+    });
+    expect(moduleRepository).toBeTruthy();
+    if (!moduleRepository) {
+      return;
+    }
+
+    const result = await deleteProjectRepositoryWithOptions({
+      projectId: project.id,
+      repositoryId: moduleRepository.id,
+      actorUserId: "u-admin",
+      repositoryNameConfirmation: moduleRepository.name,
+      deleteRemoteRepository: false
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toBe("github_not_connected");
+    }
+  });
+
   it("aborts local deletion when remote repository deletion fails", async () => {
     connectGithubForUserOrg({ userId: "u-admin", githubOrg: "recursive-factory" });
     const project = createProject({
@@ -215,6 +247,45 @@ describe("repository deletion", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error).toBe("github_api_failure");
+    }
+    expect(getProjectRepositoryById(project.id, moduleRepository.id)).toBeTruthy();
+    expect(listServiceRepositories(project.id).some((repo) => repo.id === moduleRepository.id)).toBe(true);
+  });
+
+  it("aborts local deletion when parent submodule removal/commit fails", async () => {
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: "recursive-factory" });
+    const project = createProject({
+      name: "Repo Delete Git Failure",
+      description: "Git failure should abort local delete",
+      githubOrg: "recursive-factory",
+      createdByUserId: "u-admin"
+    });
+    const moduleRepository = createModuleRepository({
+      projectId: project.id,
+      name: "Risk Service",
+      description: "Risk signals module"
+    });
+    expect(moduleRepository).toBeTruthy();
+    if (!moduleRepository) {
+      return;
+    }
+
+    const result = await deleteProjectRepositoryWithOptions({
+      projectId: project.id,
+      repositoryId: moduleRepository.id,
+      actorUserId: "u-admin",
+      repositoryNameConfirmation: moduleRepository.name,
+      deleteRemoteRepository: false,
+      removeSubmoduleAndCommitParentFn: vi.fn(() => ({
+        ok: false as const,
+        error: "git_failure" as const,
+        errorDescription: "Simulated git failure"
+      }))
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toBe("git_failure");
     }
     expect(getProjectRepositoryById(project.id, moduleRepository.id)).toBeTruthy();
     expect(listServiceRepositories(project.id).some((repo) => repo.id === moduleRepository.id)).toBe(true);

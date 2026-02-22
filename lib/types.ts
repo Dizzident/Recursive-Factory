@@ -150,8 +150,10 @@ export interface ProjectRepository {
 
 export interface ProjectCheckout {
   projectId: string;
+  projectRootPath: string;
   parentRepositoryPath: string;
   modulePaths: string[];
+  submodulePaths: string[];
   generatedAt: string;
 }
 
