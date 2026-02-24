@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { getSessionUser } from "@/lib/auth";
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import { ClaudeSessionManager } from "@/lib/claude/claude-session";
+import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import {
   clearAllPermissionRequestsForRuntime,
   ensureRuntimeSession,
@@ -111,7 +112,8 @@ export async function GET(request: Request) {
   }
 
   const settings = getSystemSettings();
-  const workingDirectory = join(settings.storagePath, projectId, "repo");
+  const workingDirectory = join(settings.sourceCodeRoot, projectId, "repo");
+  const projectIdentity = ensureProjectUnixIdentity(projectId);
   mkdirSync(workingDirectory, { recursive: true });
 
   const runtimeSession = ensureRuntimeSession({
@@ -119,14 +121,16 @@ export async function GET(request: Request) {
     projectId,
     appSessionId,
     tabId,
-    storagePath: settings.storagePath,
+    storagePath: settings.runtimeDataRoot,
     cwd: workingDirectory,
     auth: auth.info,
     createManager: ({ resumeSessionId }) =>
       new ClaudeSessionManager(
         {
           cwd: workingDirectory,
-          env: auth.env,
+          uid: projectIdentity.uid,
+          gid: projectIdentity.gid,
+          env: withProjectEnv(projectId, auth.env),
           maxTurns: 50,
           resumeSessionId: resumeSessionId || appSession.claudeSessionId,
           onStdinWrite: (payload) => {

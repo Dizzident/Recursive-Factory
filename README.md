@@ -26,6 +26,9 @@ npm run build
 npm run start
 npm run typecheck
 npm test
+npm run docker:build
+npm run docker:test
+npm run docker:up
 ```
 
 ## Demo Login
@@ -88,8 +91,11 @@ They are encrypted before being stored in SQLite.
 Optional runtime environment variables:
 
 - `APP_ENCRYPTION_KEY` encryption key for credential-at-rest protection (required in production)
-- `RF_DB_PATH` override default app DB path (`./.data/recursive-factory.sqlite`)
-- `RF_TEST_DB_PATH` override default test DB path (`./.data/recursive-factory.test.sqlite`)
+- `RF_DB_PATH` override default app DB path (`<runtimeDataRoot>/recursive-factory.sqlite`)
+- `RF_TEST_DB_PATH` override default test DB path (`<runtimeDataRoot>/recursive-factory.test.sqlite`)
+- `RF_SOURCE_CODE_ROOT` project source checkout root
+- `RF_RUNTIME_DATA_ROOT` app/runtime data root
+- `RF_USER_HOME_ROOT` per-project user home root
 
 ## Implemented Scope
 
@@ -105,7 +111,45 @@ Optional runtime environment variables:
 
 ## Notes
 
-- Data is persisted in SQLite (`/home/josh/Recursive-Factory/.data/recursive-factory.sqlite`).
-- Tests always use `/home/josh/Recursive-Factory/.data/recursive-factory.test.sqlite` via `NODE_ENV=test`/`VITEST=1`.
+- Data is persisted in SQLite under `runtimeDataRoot`.
+- Tests use `<runtimeDataRoot>/recursive-factory.test.sqlite` via `NODE_ENV=test`/`VITEST=1`.
 - Route groups use `/home/josh/Recursive-Factory/app/(workspace)` and `/home/josh/Recursive-Factory/app/(auth)`.
 - `IMPLEMENTATION_PLAN.md` tracks spec checklist completion.
+
+## Docker Runtime (Per-Project Linux Users)
+
+Run:
+
+```bash
+npm run docker:up
+```
+
+The compose setup uses three persistent volumes:
+
+- `rf_code` -> `/srv/recursive-factory/code` (project source checkouts)
+- `rf_data` -> `/srv/recursive-factory/data` (SQLite, runtime snapshots, app state)
+- `rf_homes` -> `/srv/recursive-factory/homes` (per-project user homes, Claude auth/settings)
+
+Startup behavior:
+
+- `scripts/container-entrypoint.sh` runs on container start.
+- It executes `scripts/run-data-upgrades.mjs` and then starts the app with fail-fast behavior.
+- App startup runs versioned data upgrades (`data_schema_version`) to keep persisted data at the current supported version.
+- It executes `scripts/bootstrap-project-users.mjs`, which recreates deterministic Linux users for known projects.
+- Username and UID/GID are stable from project ID hashing with collision retries.
+- Project-scoped Git/Claude actions run with that project user identity and `$HOME`.
+
+Containerized tests:
+
+```bash
+npm run docker:test
+```
+
+CI:
+
+- GitHub Actions (`.github/workflows/ci.yml`) builds the Docker image once and runs unit tests inside that image on pull requests and pushes to `main`.
+
+Reset behavior:
+
+- Recreating containers is safe while keeping volumes.
+- Removing `rf_homes` resets per-project Claude CLI auth/settings.

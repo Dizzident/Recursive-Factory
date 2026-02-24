@@ -198,7 +198,11 @@ export interface RunningSessionView {
 
 export interface SystemSettings {
   defaultAiModel: string;
+  // Backward-compatible alias for sourceCodeRoot.
   storagePath: string;
+  sourceCodeRoot: string;
+  runtimeDataRoot: string;
+  userHomeRoot: string;
   githubAppSettings: string;
   updatedAt: string;
 }

@@ -1,9 +1,10 @@
 import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { resolveRuntimeDataRoot } from "@/lib/runtime-paths";
 
-const DEFAULT_DB_PATH = "./.data/recursive-factory.sqlite";
-const DEFAULT_TEST_DB_PATH = "./.data/recursive-factory.test.sqlite";
+const DEFAULT_DB_PATH = `${resolveRuntimeDataRoot()}/recursive-factory.sqlite`;
+const DEFAULT_TEST_DB_PATH = `${resolveRuntimeDataRoot()}/recursive-factory.test.sqlite`;
 
 let dbInstance: Database.Database | null = null;
 let warnedDevDb = false;

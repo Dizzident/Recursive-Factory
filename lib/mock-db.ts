@@ -14,6 +14,8 @@ import type { RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
 
 import { demoNow, seededIso } from "@/lib/demo-seed";
 import { getDb } from "@/lib/db/connection";
+import { applyProjectOwnership } from "@/lib/project-user-runtime";
+import { resolveRuntimeDataRoot, resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 import { decryptSecret, encryptSecret } from "@/lib/security/secrets";
 import type {
   Agent,
@@ -58,6 +60,9 @@ const TYPE_GITHUB_ORG = "github_org";
 const TYPE_GITHUB_REMOTE_REPO = "github_remote_repo";
 const TYPE_SYSTEM_SETTINGS = "system_settings";
 const TYPE_REPOSITORY_GENERATED_FILE = "repository_generated_file";
+const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
+
+export const CURRENT_DATA_SCHEMA_VERSION = "2";
 
 interface GithubRemoteRepository {
   id: string;
@@ -79,10 +84,28 @@ type DeleteRemoteRepositoryResult = { ok: true } | { ok: false; error: "github_a
 type GithubInitError = "github_not_connected" | "repository_exists" | "storage_failure" | "github_api_failure" | "git_failure";
 
 function defaultStoragePath(): string {
-  if (process.env.NODE_ENV === "test" || process.env.VITEST) {
-    return join("/tmp", "recursive-factory");
-  }
-  return "/var/lib/recursive-factory";
+  return resolveSourceCodeRoot();
+}
+
+function defaultRuntimeDataRoot(): string {
+  return resolveRuntimeDataRoot();
+}
+
+function defaultUserHomeRoot(): string {
+  return resolveUserHomeRoot();
+}
+
+function normalizeSystemSettings(settings: Partial<SystemSettings> | undefined): SystemSettings {
+  const sourceCodeRoot = settings?.sourceCodeRoot || settings?.storagePath || defaultStoragePath();
+  return {
+    defaultAiModel: settings?.defaultAiModel || "claude-sonnet-4",
+    storagePath: sourceCodeRoot,
+    sourceCodeRoot,
+    runtimeDataRoot: settings?.runtimeDataRoot || defaultRuntimeDataRoot(),
+    userHomeRoot: settings?.userHomeRoot || defaultUserHomeRoot(),
+    githubAppSettings: settings?.githubAppSettings || "recursive-factory-app",
+    updatedAt: settings?.updatedAt || new Date().toISOString()
+  };
 }
 
 function db() {
@@ -178,6 +201,15 @@ function initializeSchema(): void {
 
     CREATE INDEX IF NOT EXISTS idx_claude_permission_requests_runtime
       ON claude_permission_requests(runtime_session_id);
+  `);
+}
+
+function ensureMetadataTableExists(): void {
+  db().exec(`
+    CREATE TABLE IF NOT EXISTS metadata (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
   `);
 }
 
@@ -985,12 +1017,14 @@ function seedIfNeeded(): void {
     }
   ];
 
-  const systemSettings: SystemSettings = {
+  const systemSettings: SystemSettings = normalizeSystemSettings({
     defaultAiModel: "claude-sonnet-4",
-    storagePath: defaultStoragePath(),
+    sourceCodeRoot: defaultStoragePath(),
+    runtimeDataRoot: defaultRuntimeDataRoot(),
+    userHomeRoot: defaultUserHomeRoot(),
     githubAppSettings: "recursive-factory-app",
     updatedAt: now
-  };
+  });
 
   const projectSettings: ProjectSettings[] = projects.map((project) => ({
     projectId: project.id,
@@ -1018,12 +1052,73 @@ function seedIfNeeded(): void {
 }
 
 function initializeStorage(): void {
+  runDataUpgrades();
+}
+
+initializeStorage();
+
+function parseSchemaVersion(raw: string | undefined): number {
+  const parsed = Number(raw || "0");
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw new Error(`Invalid ${METADATA_DATA_SCHEMA_VERSION} value: ${String(raw)}`);
+  }
+  return parsed;
+}
+
+function applyUpgradeToV1(): void {
   initializeSchema();
   seedIfNeeded();
   backfillRepositoriesTableIfNeeded();
 }
 
-initializeStorage();
+function applyUpgradeToV2(): void {
+  initializeSchema();
+  backfillRepositoriesTableIfNeeded();
+  const settings = getRecord<SystemSettings>(TYPE_SYSTEM_SETTINGS, "default");
+  if (settings) {
+    upsertRecord(TYPE_SYSTEM_SETTINGS, "default", normalizeSystemSettings(settings));
+  }
+}
+
+function applyUpgradeStep(fromVersion: number): void {
+  if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
+    throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
+  }
+
+  if (fromVersion === 0) {
+    applyUpgradeToV1();
+    return;
+  }
+  if (fromVersion === 1) {
+    applyUpgradeToV2();
+    return;
+  }
+
+  throw new Error(`No upgrade path defined from schema version ${fromVersion}.`);
+}
+
+export function runDataUpgrades(): void {
+  ensureMetadataTableExists();
+  const targetVersion = parseSchemaVersion(CURRENT_DATA_SCHEMA_VERSION);
+  let currentVersion = parseSchemaVersion(getMetadata(METADATA_DATA_SCHEMA_VERSION));
+
+  if (currentVersion > targetVersion) {
+    throw new Error(
+      `Database schema version ${currentVersion} is newer than supported version ${targetVersion}. Refusing startup.`
+    );
+  }
+
+  while (currentVersion < targetVersion) {
+    applyUpgradeStep(currentVersion);
+    currentVersion += 1;
+    setMetadata(METADATA_DATA_SCHEMA_VERSION, String(currentVersion));
+  }
+}
+
+export function getDataSchemaVersionForTests(): string | undefined {
+  ensureMetadataTableExists();
+  return getMetadata(METADATA_DATA_SCHEMA_VERSION);
+}
 
 export function listUsers(): User[] {
   return listRecords<User>(TYPE_USER);
@@ -1554,7 +1649,7 @@ export async function initializeProjectWithGithub(input: {
 
     const settings = getSystemSettings();
     const checkoutResult = cloneOrUpdateParentRepository({
-      storagePath: settings.storagePath,
+      storagePath: settings.sourceCodeRoot,
       projectId: createdProject.id,
       githubOrg: input.githubOrg,
       githubRepoName: parentRepoName,
@@ -1580,7 +1675,7 @@ export async function initializeProjectWithGithub(input: {
 
     if (createdProject) {
       const settings = getSystemSettings();
-      const layout = ensureProjectRuntimeLayout({ storagePath: settings.storagePath, projectId: createdProject.id });
+      const layout = ensureProjectRuntimeLayout({ storagePath: settings.sourceCodeRoot, projectId: createdProject.id });
       if (layout.ok) {
         rmSync(layout.value.projectRootPath, { recursive: true, force: true });
       }
@@ -1964,7 +2059,7 @@ export async function deleteProjectRepositoryWithOptions(input: {
 
   const settings = getSystemSettings();
   const parentCheckout = cloneOrUpdateParentRepository({
-    storagePath: settings.storagePath,
+    storagePath: settings.sourceCodeRoot,
     projectId: project.id,
     githubOrg: parentRepository.githubOrg,
     githubRepoName: parentRepository.githubRepoName,
@@ -1995,6 +2090,7 @@ export async function deleteProjectRepositoryWithOptions(input: {
         accessToken: authorization.accessToken
       })
     : removeSubmoduleAndCommitParent({
+        projectId: project.id,
         parentRepositoryPath: parentCheckout.value.parentRepositoryPath,
         submodulePath: repository.submodulePath || repository.name,
         repositoryName: repository.name,
@@ -2003,6 +2099,7 @@ export async function deleteProjectRepositoryWithOptions(input: {
       });
   if (!removeResult.ok) {
     resetParentWorkingTree({
+      projectId: project.id,
       parentRepositoryPath: parentCheckout.value.parentRepositoryPath,
       accessToken: authorization.accessToken
     });
@@ -2259,7 +2356,7 @@ export async function createModuleRepositoryWithGithub(input: {
   try {
     const settings = getSystemSettings();
     const checkout = cloneOrUpdateParentRepository({
-      storagePath: settings.storagePath,
+      storagePath: settings.sourceCodeRoot,
       projectId: project.id,
       githubOrg: parentRepository.githubOrg,
       githubRepoName: parentRepository.githubRepoName,
@@ -2274,6 +2371,7 @@ export async function createModuleRepositoryWithGithub(input: {
 
     const existingModules = listServiceRepositories(project.id);
     const migration = migrateLegacySubmodulePaths({
+      projectId: project.id,
       parentRepositoryPath,
       moduleRepositories: existingModules,
       accessToken: authorization.accessToken,
@@ -2338,6 +2436,7 @@ export async function createModuleRepositoryWithGithub(input: {
     }
 
     const submoduleResult = addOrSyncSubmodule({
+      projectId: project.id,
       parentRepositoryPath,
       submodulePath: repositoryWithRemote.name,
       githubOrg: project.githubOrg,
@@ -2350,6 +2449,7 @@ export async function createModuleRepositoryWithGithub(input: {
     }
 
     const commitResult = commitAndPushParent({
+      projectId: project.id,
       parentRepositoryPath,
       defaultBranch: parentRepository.defaultBranch,
       message: `chore: add submodule ${repositoryWithRemote.name}`,
@@ -2364,6 +2464,7 @@ export async function createModuleRepositoryWithGithub(input: {
   } catch (error) {
     if (parentRepositoryPath) {
       resetParentWorkingTree({
+        projectId: project.id,
         parentRepositoryPath,
         accessToken: authorization.accessToken
       });
@@ -2427,7 +2528,7 @@ export function checkoutProjectRepositories(input: {
     return undefined;
   }
 
-  const configuredStoragePath = input.destinationRoot?.trim() || getSystemSettings().storagePath;
+  const configuredStoragePath = input.destinationRoot?.trim() || getSystemSettings().sourceCodeRoot;
   const runtimePaths = ensureProjectRuntimeLayout({
     storagePath: configuredStoragePath,
     projectId: input.projectId
@@ -2447,8 +2548,8 @@ export function checkoutProjectRepositories(input: {
     const authorization = getGithubAuthorization(input.userId, project.githubOrg);
     if (authorization) {
       const checkout = cloneOrUpdateParentRepository({
-        storagePath: configuredStoragePath,
         projectId: project.id,
+        storagePath: configuredStoragePath,
         githubOrg: parentRepository.githubOrg,
         githubRepoName: parentRepository.githubRepoName,
         defaultBranch: parentRepository.defaultBranch,
@@ -2480,6 +2581,9 @@ export function checkoutProjectRepositories(input: {
     }
     return modulePath;
   });
+  if (!input.destinationRoot) {
+    applyProjectOwnership(project.id, parentRepositoryPath);
+  }
 
   upsertRecord(TYPE_PROJECT, project.id, {
     ...project,
@@ -2835,7 +2939,12 @@ export function deactivateUser(userId: string): User | undefined {
 }
 
 export function getSystemSettings(): SystemSettings {
-  return getRecord<SystemSettings>(TYPE_SYSTEM_SETTINGS, "default") as SystemSettings;
+  const stored = getRecord<SystemSettings>(TYPE_SYSTEM_SETTINGS, "default");
+  const normalized = normalizeSystemSettings(stored || undefined);
+  if (!stored || JSON.stringify(stored) !== JSON.stringify(normalized)) {
+    upsertRecord(TYPE_SYSTEM_SETTINGS, "default", normalized);
+  }
+  return normalized;
 }
 
 export function getProjectSettings(projectId: string): ProjectSettings | undefined {
@@ -2868,14 +2977,20 @@ export function updateProjectSettings(input: {
 export function updateSystemSettings(input: {
   defaultAiModel: string;
   storagePath: string;
+  sourceCodeRoot?: string;
+  runtimeDataRoot?: string;
+  userHomeRoot?: string;
   githubAppSettings: string;
 }): SystemSettings {
-  const updated: SystemSettings = {
+  const updated = normalizeSystemSettings({
     defaultAiModel: input.defaultAiModel,
     storagePath: input.storagePath,
+    sourceCodeRoot: input.sourceCodeRoot || input.storagePath,
+    runtimeDataRoot: input.runtimeDataRoot,
+    userHomeRoot: input.userHomeRoot,
     githubAppSettings: input.githubAppSettings,
     updatedAt: new Date().toISOString()
-  };
+  });
 
   upsertRecord(TYPE_SYSTEM_SETTINGS, "default", updated);
   return updated;

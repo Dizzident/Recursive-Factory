@@ -53,14 +53,23 @@ async function saveSettingsAction(formData: FormData) {
   "use server";
 
   const defaultAiModel = String(formData.get("defaultAiModel") || "").trim();
-  const storagePath = String(formData.get("storagePath") || "").trim();
+  const sourceCodeRoot = String(formData.get("sourceCodeRoot") || "").trim();
+  const runtimeDataRoot = String(formData.get("runtimeDataRoot") || "").trim();
+  const userHomeRoot = String(formData.get("userHomeRoot") || "").trim();
   const githubAppSettings = String(formData.get("githubAppSettings") || "").trim();
 
-  if (!defaultAiModel || !storagePath || !githubAppSettings) {
+  if (!defaultAiModel || !sourceCodeRoot || !runtimeDataRoot || !userHomeRoot || !githubAppSettings) {
     redirect("/admin?tab=systemSettings&error=invalid_settings");
   }
 
-  updateSystemSettings({ defaultAiModel, storagePath, githubAppSettings });
+  updateSystemSettings({
+    defaultAiModel,
+    storagePath: sourceCodeRoot,
+    sourceCodeRoot,
+    runtimeDataRoot,
+    userHomeRoot,
+    githubAppSettings
+  });
   redirect("/admin?tab=systemSettings&toast=settings_saved");
 }
 
@@ -190,10 +199,28 @@ export default async function AdminPage({
               />
             </label>
             <label className="block text-xs uppercase tracking-wider text-accent">
-              Storage Path Configuration
+              Source Code Root
               <input
-                name="storagePath"
-                defaultValue={settings.storagePath}
+                name="sourceCodeRoot"
+                defaultValue={settings.sourceCodeRoot}
+                className="rf-input mt-2"
+                required
+              />
+            </label>
+            <label className="block text-xs uppercase tracking-wider text-accent">
+              Runtime Data Root
+              <input
+                name="runtimeDataRoot"
+                defaultValue={settings.runtimeDataRoot}
+                className="rf-input mt-2"
+                required
+              />
+            </label>
+            <label className="block text-xs uppercase tracking-wider text-accent">
+              User Home Root
+              <input
+                name="userHomeRoot"
+                defaultValue={settings.userHomeRoot}
                 className="rf-input mt-2"
                 required
               />

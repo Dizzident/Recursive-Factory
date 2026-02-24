@@ -1,0 +1,166 @@
+#!/usr/bin/env node
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import Database from "better-sqlite3";
+
+const sourceCodeRoot = process.env.RF_SOURCE_CODE_ROOT || "/srv/recursive-factory/code";
+const userHomeRoot = process.env.RF_USER_HOME_ROOT || "/srv/recursive-factory/homes";
+const dbPath = process.env.RF_DB_PATH || "/srv/recursive-factory/data/recursive-factory.sqlite";
+const uidMin = Number(process.env.RF_PROJECT_UID_MIN || "20000");
+const uidRange = Number(process.env.RF_PROJECT_UID_RANGE || "40000");
+const maxRetries = 128;
+
+function run(command, args) {
+  const result = spawnSync(command, args, { encoding: "utf8" });
+  return {
+    status: result.status,
+    stdout: result.stdout || "",
+    stderr: result.stderr || ""
+  };
+}
+
+function hashHex(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function sanitizeProjectId(projectId) {
+  const normalized = String(projectId || "").trim().toLowerCase();
+  const sanitized = normalized.replace(/[^a-z0-9_-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
+  return sanitized || "project";
+}
+
+function usernameFor(projectId, hash, attempt) {
+  const base = sanitizeProjectId(projectId).slice(0, 16);
+  const suffix = hash.slice(0, 8);
+  const retry = attempt > 0 ? attempt.toString(36).slice(0, 2) : "";
+  return `rf-${base}-${suffix}${retry}`.slice(0, 32);
+}
+
+function uidFromHash(hash) {
+  const value = Number.parseInt(hash.slice(0, 8), 16);
+  return uidMin + (value % uidRange);
+}
+
+function passwdByName(username) {
+  const out = run("getent", ["passwd", username]);
+  if (out.status !== 0 || !out.stdout.trim()) {
+    return undefined;
+  }
+  const parts = out.stdout.trim().split(":");
+  return {
+    username: parts[0],
+    uid: Number(parts[2]),
+    gid: Number(parts[3])
+  };
+}
+
+function passwdByUid(uid) {
+  const out = run("getent", ["passwd", String(uid)]);
+  if (out.status !== 0 || !out.stdout.trim()) {
+    return undefined;
+  }
+  const parts = out.stdout.trim().split(":");
+  return {
+    username: parts[0],
+    uid: Number(parts[2]),
+    gid: Number(parts[3])
+  };
+}
+
+function resolveIdentity(projectId) {
+  const normalized = sanitizeProjectId(projectId);
+  for (let attempt = 0; attempt < maxRetries; attempt += 1) {
+    const hash = hashHex(`${normalized}:${attempt}`);
+    const uid = uidFromHash(hash);
+    const gid = uid;
+    const username = usernameFor(normalized, hash, attempt);
+    const byName = passwdByName(username);
+    if (byName && byName.uid === uid && byName.gid === gid) {
+      return { username, uid, gid, homeDir: resolve(userHomeRoot, username) };
+    }
+    const byUid = passwdByUid(uid);
+    if (byUid && byUid.username !== username) {
+      continue;
+    }
+    return { username, uid, gid, homeDir: resolve(userHomeRoot, username) };
+  }
+  throw new Error(`Unable to resolve identity for ${projectId}`);
+}
+
+function ensureGroup(gid, name) {
+  if (run("getent", ["group", String(gid)]).status === 0) {
+    return;
+  }
+  if (run("getent", ["group", name]).status === 0) {
+    return;
+  }
+  const created = run("groupadd", ["-g", String(gid), name]);
+  if (created.status !== 0) {
+    throw new Error(created.stderr || created.stdout || `Failed creating group ${name}`);
+  }
+}
+
+function ensureUser(identity) {
+  const existing = passwdByName(identity.username);
+  if (existing) {
+    if (existing.uid !== identity.uid || existing.gid !== identity.gid) {
+      throw new Error(`User ${identity.username} exists with mismatched uid/gid`);
+    }
+    return;
+  }
+  const created = run("useradd", [
+    "-m",
+    "-d",
+    identity.homeDir,
+    "-u",
+    String(identity.uid),
+    "-g",
+    String(identity.gid),
+    "-s",
+    "/bin/bash",
+    identity.username
+  ]);
+  if (created.status !== 0) {
+    throw new Error(created.stderr || created.stdout || `Failed creating user ${identity.username}`);
+  }
+}
+
+function ensurePermissions(identity, projectId) {
+  mkdirSync(userHomeRoot, { recursive: true, mode: 0o755 });
+  mkdirSync(identity.homeDir, { recursive: true, mode: 0o700 });
+  run("chown", ["-R", `${identity.uid}:${identity.gid}`, identity.homeDir]);
+  run("chmod", ["700", identity.homeDir]);
+
+  const projectRoot = resolve(sourceCodeRoot, sanitizeProjectId(projectId));
+  mkdirSync(projectRoot, { recursive: true, mode: 0o2775 });
+  run("chown", ["-R", `${identity.uid}:${identity.gid}`, projectRoot]);
+  run("chmod", ["-R", "g+rwX", projectRoot]);
+}
+
+function loadProjectIds() {
+  if (!existsSync(dbPath)) {
+    return [];
+  }
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const rows = db.prepare("SELECT id FROM records WHERE type = ?").all("project");
+    return rows.map((row) => String(row.id)).filter(Boolean);
+  } finally {
+    db.close();
+  }
+}
+
+function main() {
+  const projects = loadProjectIds();
+  for (const projectId of projects) {
+    const identity = resolveIdentity(projectId);
+    ensureGroup(identity.gid, identity.username);
+    ensureUser(identity);
+    ensurePermissions(identity, projectId);
+  }
+}
+
+main();
+

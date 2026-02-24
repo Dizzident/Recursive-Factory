@@ -7,6 +7,8 @@ export interface ClaudeRuntimeAuthInfo {
 
 export interface ClaudeSessionOptions {
   cwd: string;
+  uid?: number;
+  gid?: number;
   allowedTools?: string[];
   disallowedTools?: string[];
   systemPrompt?: string;

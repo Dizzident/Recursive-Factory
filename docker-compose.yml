@@ -1,0 +1,52 @@
+services:
+  app:
+    image: recursive-factory:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      RF_DB_PATH: /srv/recursive-factory/data/recursive-factory.sqlite
+      RF_RUNTIME_DATA_ROOT: /srv/recursive-factory/data
+      RF_SOURCE_CODE_ROOT: /srv/recursive-factory/code
+      RF_USER_HOME_ROOT: /srv/recursive-factory/homes
+      SESSION_SECRET: local-dev-session-secret-change-me
+      RF_STRICT_PROJECT_USERS: "1"
+      RF_APP_USER: root
+      RF_PROJECT_UID_MIN: "20000"
+      RF_PROJECT_UID_RANGE: "40000"
+    volumes:
+      - rf_code:/srv/recursive-factory/code
+      - rf_data:/srv/recursive-factory/data
+      - rf_homes:/srv/recursive-factory/homes
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+  test:
+    image: recursive-factory:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: npm test
+    environment:
+      NODE_ENV: test
+      VITEST: "1"
+      RF_DB_PATH: /srv/recursive-factory/data/recursive-factory.sqlite
+      RF_TEST_DB_PATH: /srv/recursive-factory/data/recursive-factory.test.sqlite
+      RF_RUNTIME_DATA_ROOT: /srv/recursive-factory/data
+      RF_SOURCE_CODE_ROOT: /srv/recursive-factory/code
+      RF_USER_HOME_ROOT: /srv/recursive-factory/homes
+      SESSION_SECRET: local-dev-session-secret-change-me
+      RF_STRICT_PROJECT_USERS: "1"
+      RF_APP_USER: root
+      RF_PROJECT_UID_MIN: "20000"
+      RF_PROJECT_UID_RANGE: "40000"
+    volumes:
+      - rf_code:/srv/recursive-factory/code
+      - rf_test_data:/srv/recursive-factory/data
+      - rf_homes:/srv/recursive-factory/homes
+
+volumes:
+  rf_code:
+  rf_data:
+  rf_test_data:
+  rf_homes:

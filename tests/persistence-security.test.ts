@@ -11,11 +11,18 @@ describe("sqlite path isolation and secure settings", () => {
   });
 
   it("rejects overlapping db paths in test mode", () => {
+    const previousDbPath = process.env.RF_DB_PATH;
     const previous = process.env.RF_TEST_DB_PATH;
-    process.env.RF_TEST_DB_PATH = process.env.RF_DB_PATH || "./.data/recursive-factory.sqlite";
+    process.env.RF_DB_PATH = "/tmp/recursive-factory/overlap.sqlite";
+    process.env.RF_TEST_DB_PATH = "/tmp/recursive-factory/overlap.sqlite";
 
     expect(() => resolveDatabasePath()).toThrow(/overlaps/i);
 
+    if (previousDbPath === undefined) {
+      delete process.env.RF_DB_PATH;
+    } else {
+      process.env.RF_DB_PATH = previousDbPath;
+    }
     if (previous === undefined) {
       delete process.env.RF_TEST_DB_PATH;
     } else {

@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { applyProjectOwnership, enforceProjectPath, runAsProjectUser } from "@/lib/project-user-runtime";
 import type { ServiceRepository } from "@/lib/types";
 
 export type GitRuntimeMode = "real" | "mock";
@@ -47,6 +47,7 @@ function sanitizeText(input: string, accessToken: string): string {
 }
 
 function runGitCommand(input: {
+  projectId: string;
   cwd: string;
   args: string[];
   accessToken: string;
@@ -58,19 +59,21 @@ function runGitCommand(input: {
   }
 
   const authHeader = authHeaderValue(input.accessToken);
-  const processResult = spawnSync("git", ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${authHeader}`, ...input.args], {
+  const processResult = runAsProjectUser({
+    projectId: input.projectId,
+    command: "git",
+    args: ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${authHeader}`, ...input.args],
     cwd: input.cwd,
-    encoding: "utf8",
     env: {
       ...process.env,
       GIT_TERMINAL_PROMPT: "0"
     }
   });
 
-  if (processResult.status !== 0) {
+  if (processResult.error || processResult.status !== 0) {
     const stderr = sanitizeText((processResult.stderr || "").trim(), input.accessToken);
     const stdout = sanitizeText((processResult.stdout || "").trim(), input.accessToken);
-    const details = stderr || stdout || "git command failed.";
+    const details = stderr || stdout || processResult.error?.message || "git command failed.";
     return {
       ok: false,
       error: "git_failure",
@@ -140,6 +143,7 @@ export function ensureProjectRuntimeLayout(input: {
     const projectRootPath = join(input.storagePath, input.projectId);
     const parentRepositoryPath = join(projectRootPath, "repo");
     mkdirSync(projectRootPath, { recursive: true });
+    applyProjectOwnership(input.projectId, projectRootPath);
     return {
       ok: true,
       value: {
@@ -166,6 +170,15 @@ export function cloneOrUpdateParentRepository(input: {
   accessToken: string;
   mode?: GitRuntimeMode;
 }): RuntimeResult<RuntimePaths> | RuntimeFailure {
+  try {
+    enforceProjectPath(input.projectId, join(input.storagePath, input.projectId), input.storagePath);
+  } catch (error) {
+    return {
+      ok: false,
+      error: "storage_failure",
+      errorDescription: error instanceof Error ? error.message : "Project path is outside source code root."
+    };
+  }
   const paths = ensureProjectRuntimeLayout({
     storagePath: input.storagePath,
     projectId: input.projectId
@@ -194,6 +207,7 @@ export function cloneOrUpdateParentRepository(input: {
   const gitPath = join(parentRepositoryPath, ".git");
   if (!existsSync(gitPath)) {
     const cloneResult = runGitCommand({
+      projectId: input.projectId,
       cwd: paths.value.projectRootPath,
       args: ["clone", repoUrl, "repo"],
       accessToken: input.accessToken,
@@ -206,6 +220,7 @@ export function cloneOrUpdateParentRepository(input: {
   }
 
   const remoteResult = runGitCommand({
+    projectId: input.projectId,
     cwd: parentRepositoryPath,
     args: ["remote", "get-url", "origin"],
     accessToken: input.accessToken,
@@ -216,6 +231,7 @@ export function cloneOrUpdateParentRepository(input: {
   }
   if (remoteResult.value.stdout.trim() !== repoUrl) {
     const setRemoteResult = runGitCommand({
+      projectId: input.projectId,
       cwd: parentRepositoryPath,
       args: ["remote", "set-url", "origin", repoUrl],
       accessToken: input.accessToken,
@@ -232,6 +248,7 @@ export function cloneOrUpdateParentRepository(input: {
     ["pull", "--ff-only", "origin", input.defaultBranch]
   ]) {
     const result = runGitCommand({
+      projectId: input.projectId,
       cwd: parentRepositoryPath,
       args,
       accessToken: input.accessToken,
@@ -246,6 +263,7 @@ export function cloneOrUpdateParentRepository(input: {
 }
 
 export function addOrSyncSubmodule(input: {
+  projectId: string;
   parentRepositoryPath: string;
   submodulePath: string;
   githubOrg: string;
@@ -278,6 +296,7 @@ export function addOrSyncSubmodule(input: {
   }
 
   const addResult = runGitCommand({
+    projectId: input.projectId,
     cwd: input.parentRepositoryPath,
     args: ["submodule", "add", "--force", repoUrl, input.submodulePath],
     accessToken: input.accessToken,
@@ -288,6 +307,7 @@ export function addOrSyncSubmodule(input: {
   }
 
   const syncResult = runGitCommand({
+    projectId: input.projectId,
     cwd: input.parentRepositoryPath,
     args: ["submodule", "sync", "--", input.submodulePath],
     accessToken: input.accessToken,
@@ -298,6 +318,7 @@ export function addOrSyncSubmodule(input: {
   }
 
   const updateResult = runGitCommand({
+    projectId: input.projectId,
     cwd: input.parentRepositoryPath,
     args: ["submodule", "update", "--init", "--recursive", input.submodulePath],
     accessToken: input.accessToken,
@@ -317,6 +338,7 @@ export function addOrSyncSubmodule(input: {
 }
 
 export function migrateLegacySubmodulePaths(input: {
+  projectId: string;
   parentRepositoryPath: string;
   moduleRepositories: ServiceRepository[];
   accessToken: string;
@@ -369,6 +391,7 @@ export function migrateLegacySubmodulePaths(input: {
   }
 
   const addResult = runGitCommand({
+    projectId: input.projectId,
     cwd: input.parentRepositoryPath,
     args: ["add", "-A"],
     accessToken: input.accessToken,
@@ -379,6 +402,7 @@ export function migrateLegacySubmodulePaths(input: {
   }
 
   const statusResult = runGitCommand({
+    projectId: input.projectId,
     cwd: input.parentRepositoryPath,
     args: ["status", "--porcelain"],
     accessToken: input.accessToken,
@@ -393,6 +417,7 @@ export function migrateLegacySubmodulePaths(input: {
   }
 
   const commitResult = runGitCommand({
+    projectId: input.projectId,
     cwd: input.parentRepositoryPath,
     args: ["commit", "-m", "chore: migrate submodule paths to root layout"],
     accessToken: input.accessToken,
@@ -403,6 +428,7 @@ export function migrateLegacySubmodulePaths(input: {
   }
 
   const pushResult = runGitCommand({
+    projectId: input.projectId,
     cwd: input.parentRepositoryPath,
     args: ["push", "origin", input.defaultBranch],
     accessToken: input.accessToken,
@@ -416,6 +442,7 @@ export function migrateLegacySubmodulePaths(input: {
 }
 
 export function commitAndPushParent(input: {
+  projectId: string;
   parentRepositoryPath: string;
   defaultBranch: string;
   message: string;
@@ -428,6 +455,7 @@ export function commitAndPushParent(input: {
   }
 
   const statusResult = runGitCommand({
+    projectId: input.projectId,
     cwd: input.parentRepositoryPath,
     args: ["status", "--porcelain"],
     accessToken: input.accessToken,
@@ -449,6 +477,7 @@ export function commitAndPushParent(input: {
     ["push", "origin", input.defaultBranch]
   ]) {
     const result = runGitCommand({
+      projectId: input.projectId,
       cwd: input.parentRepositoryPath,
       args,
       accessToken: input.accessToken,
@@ -463,6 +492,7 @@ export function commitAndPushParent(input: {
 }
 
 export function removeSubmoduleAndCommitParent(input: {
+  projectId: string;
   parentRepositoryPath: string;
   submodulePath: string;
   repositoryName: string;
@@ -485,6 +515,7 @@ export function removeSubmoduleAndCommitParent(input: {
       };
     }
     return commitAndPushParent({
+      projectId: input.projectId,
       parentRepositoryPath: input.parentRepositoryPath,
       defaultBranch: input.defaultBranch,
       message: `chore: remove submodule ${input.repositoryName}`,
@@ -494,6 +525,7 @@ export function removeSubmoduleAndCommitParent(input: {
   }
 
   const statusBefore = runGitCommand({
+    projectId: input.projectId,
     cwd: input.parentRepositoryPath,
     args: ["ls-files", "--error-unmatch", input.submodulePath],
     accessToken: input.accessToken,
@@ -502,6 +534,7 @@ export function removeSubmoduleAndCommitParent(input: {
 
   if (statusBefore.ok) {
     const rmResult = runGitCommand({
+      projectId: input.projectId,
       cwd: input.parentRepositoryPath,
       args: ["rm", "-f", input.submodulePath],
       accessToken: input.accessToken,
@@ -518,6 +551,7 @@ export function removeSubmoduleAndCommitParent(input: {
   removeGitmodulesEntry(input.parentRepositoryPath, input.submodulePath);
 
   return commitAndPushParent({
+    projectId: input.projectId,
     parentRepositoryPath: input.parentRepositoryPath,
     defaultBranch: input.defaultBranch,
     message: `chore: remove submodule ${input.repositoryName}`,
@@ -527,6 +561,7 @@ export function removeSubmoduleAndCommitParent(input: {
 }
 
 export function resetParentWorkingTree(input: {
+  projectId: string;
   parentRepositoryPath: string;
   accessToken: string;
   mode?: GitRuntimeMode;
@@ -541,6 +576,7 @@ export function resetParentWorkingTree(input: {
     ["clean", "-fd"]
   ]) {
     const result = runGitCommand({
+      projectId: input.projectId,
       cwd: input.parentRepositoryPath,
       args,
       accessToken: input.accessToken,

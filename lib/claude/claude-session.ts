@@ -21,6 +21,8 @@ interface SpawnFn {
       cwd: string;
       env: NodeJS.ProcessEnv;
       stdio: "pipe";
+      uid?: number;
+      gid?: number;
     }
   ): ChildProcessWithoutNullStreams;
 }
@@ -65,7 +67,9 @@ export class ClaudeSessionManager extends EventEmitter {
     this.child = this.spawnProcess(binary, args, {
       cwd: this.options.cwd,
       env,
-      stdio: "pipe"
+      stdio: "pipe",
+      uid: this.options.uid,
+      gid: this.options.gid
     });
     this.started = true;
 

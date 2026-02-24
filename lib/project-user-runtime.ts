@@ -1,0 +1,309 @@
+import { createHash } from "node:crypto";
+import { chmodSync, chownSync, existsSync, mkdirSync } from "node:fs";
+import { resolve, sep } from "node:path";
+import { spawnSync } from "node:child_process";
+
+import { resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
+
+const UID_MIN = Number(process.env.RF_PROJECT_UID_MIN || "20000");
+const UID_RANGE = Number(process.env.RF_PROJECT_UID_RANGE || "40000");
+const DEFAULT_HOME_MODE = 0o700;
+const PROJECT_DIR_MODE = 0o2775;
+const MAX_COLLISION_RETRIES = 128;
+const APP_USER_FALLBACK = process.env.RF_APP_USER || "root";
+
+const ALLOWED_COMMANDS = new Set(["git", "mkdir", "rm", "chown", "chmod", "tee", "touch"]);
+
+function isTestRuntime(): boolean {
+  return process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+}
+
+function isRootRuntime(): boolean {
+  return typeof process.getuid === "function" && process.getuid() === 0;
+}
+
+function strictProjectUserMode(): boolean {
+  return process.env.RF_STRICT_PROJECT_USERS === "1";
+}
+
+function hashHex(input: string): string {
+  return createHash("sha256").update(input).digest("hex");
+}
+
+function sanitizeProjectId(projectId: string): string {
+  const normalized = projectId.trim().toLowerCase();
+  if (!normalized) {
+    throw new Error("projectId is required");
+  }
+  return normalized.replace(/[^a-z0-9_-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "") || "project";
+}
+
+function usernameFromProject(projectId: string, hash: string, attempt: number): string {
+  const base = sanitizeProjectId(projectId).slice(0, 16);
+  const suffix = hash.slice(0, 8);
+  const retry = attempt > 0 ? attempt.toString(36).slice(0, 2) : "";
+  return `rf-${base}-${suffix}${retry}`.slice(0, 32);
+}
+
+function numericFromHash(hash: string): number {
+  const value = Number.parseInt(hash.slice(0, 8), 16);
+  return UID_MIN + (value % UID_RANGE);
+}
+
+function runSystem(command: string, args: string[]): { status: number | null; stdout: string; stderr: string } {
+  const result = spawnSync(command, args, {
+    encoding: "utf8"
+  });
+  return {
+    status: result.status,
+    stdout: result.stdout || "",
+    stderr: result.stderr || ""
+  };
+}
+
+function getPasswdByUser(username: string): { uid: number; gid: number; home: string } | undefined {
+  const result = runSystem("getent", ["passwd", username]);
+  if (result.status !== 0 || !result.stdout.trim()) {
+    return undefined;
+  }
+  const parts = result.stdout.trim().split(":");
+  if (parts.length < 7) {
+    return undefined;
+  }
+  return {
+    uid: Number(parts[2]),
+    gid: Number(parts[3]),
+    home: parts[5]
+  };
+}
+
+function getPasswdByUid(uid: number): { username: string; uid: number; gid: number; home: string } | undefined {
+  const result = runSystem("getent", ["passwd", String(uid)]);
+  if (result.status !== 0 || !result.stdout.trim()) {
+    return undefined;
+  }
+  const parts = result.stdout.trim().split(":");
+  if (parts.length < 7) {
+    return undefined;
+  }
+  return {
+    username: parts[0],
+    uid: Number(parts[2]),
+    gid: Number(parts[3]),
+    home: parts[5]
+  };
+}
+
+function ensureGroup(gid: number, groupName: string): void {
+  const byId = runSystem("getent", ["group", String(gid)]);
+  if (byId.status === 0 && byId.stdout.trim()) {
+    return;
+  }
+  const byName = runSystem("getent", ["group", groupName]);
+  if (byName.status === 0 && byName.stdout.trim()) {
+    return;
+  }
+  const created = runSystem("groupadd", ["-g", String(gid), groupName]);
+  if (created.status !== 0) {
+    throw new Error(`Failed to create group ${groupName}: ${created.stderr || created.stdout}`);
+  }
+}
+
+function ensureUser(identity: ProjectUnixIdentity): void {
+  const existing = getPasswdByUser(identity.username);
+  if (existing) {
+    if (existing.uid !== identity.uid || existing.gid !== identity.gid) {
+      throw new Error(`User ${identity.username} exists with mismatched uid/gid.`);
+    }
+    return;
+  }
+  const created = runSystem("useradd", [
+    "-m",
+    "-d",
+    identity.homeDir,
+    "-u",
+    String(identity.uid),
+    "-g",
+    String(identity.gid),
+    "-s",
+    "/bin/bash",
+    identity.username
+  ]);
+  if (created.status !== 0) {
+    throw new Error(`Failed to create user ${identity.username}: ${created.stderr || created.stdout}`);
+  }
+}
+
+function ensureHome(identity: ProjectUnixIdentity): void {
+  mkdirSync(resolveUserHomeRoot(), { recursive: true, mode: PROJECT_DIR_MODE });
+  mkdirSync(identity.homeDir, { recursive: true, mode: DEFAULT_HOME_MODE });
+  if (isRootRuntime()) {
+    chownSync(identity.homeDir, identity.uid, identity.gid);
+  }
+  chmodSync(identity.homeDir, DEFAULT_HOME_MODE);
+}
+
+function sharedGroupId(): number | undefined {
+  const raw = process.env.RF_SHARED_GID?.trim();
+  if (!raw) {
+    return undefined;
+  }
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function ensureProjectRoot(identity: ProjectUnixIdentity, projectId: string): void {
+  const projectRoot = resolveSourceCodeRootForProject(projectId);
+  mkdirSync(projectRoot, { recursive: true, mode: PROJECT_DIR_MODE });
+  if (isRootRuntime()) {
+    const gid = sharedGroupId() ?? identity.gid;
+    chownSync(projectRoot, identity.uid, gid);
+    chmodSync(projectRoot, PROJECT_DIR_MODE);
+  }
+}
+
+function resolveSourceCodeRootForProject(projectId: string, sourceCodeRoot?: string): string {
+  return resolve(sourceCodeRoot || resolveSourceCodeRoot(), sanitizeProjectId(projectId));
+}
+
+function pathContains(root: string, target: string): boolean {
+  if (target === root) {
+    return true;
+  }
+  return target.startsWith(`${root}${sep}`);
+}
+
+export interface ProjectUnixIdentity {
+  username: string;
+  uid: number;
+  gid: number;
+  homeDir: string;
+}
+
+export interface RunAsProjectUserInput {
+  projectId: string;
+  command: string;
+  args: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  input?: string;
+}
+
+export function resolveProjectUnixIdentity(projectId: string): ProjectUnixIdentity {
+  const normalizedProjectId = sanitizeProjectId(projectId);
+  const userHomeRoot = resolveUserHomeRoot();
+  for (let attempt = 0; attempt < MAX_COLLISION_RETRIES; attempt += 1) {
+    const hash = hashHex(`${normalizedProjectId}:${attempt}`);
+    const uid = numericFromHash(hash);
+    const gid = uid;
+    const username = usernameFromProject(normalizedProjectId, hash, attempt);
+    const homeDir = resolve(userHomeRoot, username);
+
+    if (!isRootRuntime()) {
+      return {
+        username,
+        uid: typeof process.getuid === "function" ? process.getuid() : uid,
+        gid: typeof process.getgid === "function" ? process.getgid() : gid,
+        homeDir
+      };
+    }
+
+    const userByName = getPasswdByUser(username);
+    if (userByName && userByName.uid === uid && userByName.gid === gid) {
+      return { username, uid, gid, homeDir };
+    }
+
+    const userByUid = getPasswdByUid(uid);
+    if (userByUid && userByUid.username !== username) {
+      continue;
+    }
+
+    return { username, uid, gid, homeDir };
+  }
+
+  throw new Error(`Unable to resolve deterministic unix identity for ${projectId}`);
+}
+
+export function ensureProjectUnixIdentity(projectId: string): ProjectUnixIdentity {
+  const identity = resolveProjectUnixIdentity(projectId);
+  if (!isRootRuntime()) {
+    if (strictProjectUserMode() && !isTestRuntime()) {
+      throw new Error("Project user isolation requires running as root.");
+    }
+    mkdirSync(identity.homeDir, { recursive: true, mode: DEFAULT_HOME_MODE });
+    return identity;
+  }
+
+  ensureGroup(identity.gid, identity.username);
+  ensureUser(identity);
+  ensureHome(identity);
+  ensureProjectRoot(identity, projectId);
+  return identity;
+}
+
+export function withProjectEnv(projectId: string, baseEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const identity = ensureProjectUnixIdentity(projectId);
+  return {
+    ...process.env,
+    ...(baseEnv || {}),
+    HOME: identity.homeDir,
+    USER: identity.username,
+    LOGNAME: identity.username
+  };
+}
+
+export function runAsProjectUser(input: RunAsProjectUserInput): {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  error?: Error;
+} {
+  if (!ALLOWED_COMMANDS.has(input.command)) {
+    throw new Error(`Command is not allowlisted for project runtime: ${input.command}`);
+  }
+  const identity = ensureProjectUnixIdentity(input.projectId);
+  const env = withProjectEnv(input.projectId, input.env);
+  const result = spawnSync(input.command, input.args, {
+    cwd: input.cwd,
+    encoding: "utf8",
+    env,
+    uid: identity.uid,
+    gid: identity.gid,
+    input: input.input
+  });
+  return {
+    status: result.status,
+    stdout: result.stdout || "",
+    stderr: result.stderr || "",
+    error: result.error || undefined
+  };
+}
+
+export function enforceProjectPath(projectId: string, targetPath: string, sourceCodeRoot?: string): string {
+  const projectRoot = resolveSourceCodeRootForProject(projectId, sourceCodeRoot);
+  const normalized = resolve(targetPath);
+  if (!pathContains(projectRoot, normalized)) {
+    throw new Error(`Path escapes project root (${projectId}): ${targetPath}`);
+  }
+  return normalized;
+}
+
+export function applyProjectOwnership(projectId: string, targetPath: string): void {
+  if (!existsSync(targetPath)) {
+    return;
+  }
+  const identity = ensureProjectUnixIdentity(projectId);
+  if (!isRootRuntime()) {
+    return;
+  }
+  const sharedGid = sharedGroupId() ?? identity.gid;
+  const chownResult = runSystem("chown", ["-R", `${identity.uid}:${sharedGid}`, targetPath]);
+  if (chownResult.status !== 0) {
+    throw new Error(chownResult.stderr || chownResult.stdout || "Failed to apply project ownership.");
+  }
+  runSystem("chmod", ["-R", "g+rwX", targetPath]);
+}
+
+export function getAppRuntimeUser(): string {
+  return APP_USER_FALLBACK;
+}
