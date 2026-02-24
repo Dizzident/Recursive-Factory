@@ -1,0 +1,458 @@
+import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+
+import { getDb } from "@/lib/db/connection";
+import { getSystemSettings } from "@/lib/mock-db";
+import type { SystemSettings } from "@/lib/types";
+
+const LOCK_KEY = "scheduler_dispatch";
+const EXECUTION_TIMEZONE = "UTC";
+const POLL_INTERVAL_MS = Number(process.env.RF_SCHEDULER_POLL_MS || "60000");
+const LOCK_TTL_MS = Number(process.env.RF_SCHEDULER_LOCK_TTL_MS || "120000");
+
+let schedulerStarted = false;
+let tickInProgress = false;
+let schedulerTimer: NodeJS.Timeout | null = null;
+const ownerId = randomUUID();
+
+export interface JobResult {
+  status: "success" | "failed";
+  output?: string;
+  error?: string;
+}
+
+export interface JobDefinition {
+  key: string;
+  scheduleKind: "daily_midnight";
+  isEnabled: (settings: SystemSettings) => boolean;
+  run: () => Promise<JobResult>;
+}
+
+interface ScheduledJobRow {
+  job_key: string;
+  enabled: number;
+  schedule_kind: "daily_midnight";
+  timezone: string;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  last_status: string | null;
+  last_error: string | null;
+}
+
+const jobRegistry = new Map<string, JobDefinition>();
+
+function isTestRuntime(): boolean {
+  return process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function validateTimezone(timezone: string): string {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: timezone }).format();
+    return timezone;
+  } catch {
+    return "UTC";
+  }
+}
+
+function toZonedParts(date: Date, timezone: string): { year: number; month: number; day: number; hour: number; minute: number; second: number } {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23"
+  });
+  const parts = formatter.formatToParts(date);
+  const value = (type: string) => Number(parts.find((part) => part.type === type)?.value || "0");
+  return {
+    year: value("year"),
+    month: value("month"),
+    day: value("day"),
+    hour: value("hour"),
+    minute: value("minute"),
+    second: value("second")
+  };
+}
+
+function zonedDateTimeToUtc(year: number, month: number, day: number, hour: number, minute: number, second: number, timezone: string): Date {
+  let guess = Date.UTC(year, month - 1, day, hour, minute, second);
+  for (let i = 0; i < 5; i += 1) {
+    const parts = toZonedParts(new Date(guess), timezone);
+    const represented = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+    const target = Date.UTC(year, month - 1, day, hour, minute, second);
+    const delta = target - represented;
+    guess += delta;
+    if (delta === 0) {
+      break;
+    }
+  }
+  return new Date(guess);
+}
+
+function nextLocalDay(year: number, month: number, day: number): { year: number; month: number; day: number } {
+  const utc = new Date(Date.UTC(year, month - 1, day) + 24 * 60 * 60 * 1000);
+  return {
+    year: utc.getUTCFullYear(),
+    month: utc.getUTCMonth() + 1,
+    day: utc.getUTCDate()
+  };
+}
+
+export function computeNextRunAt(job: Pick<ScheduledJobRow, "schedule_kind">, now: Date, timezone: string): string {
+  const validTimezone = validateTimezone(timezone);
+  if (job.schedule_kind !== "daily_midnight") {
+    throw new Error(`Unsupported schedule kind: ${job.schedule_kind}`);
+  }
+
+  const local = toZonedParts(now, validTimezone);
+  const todayMidnightUtc = zonedDateTimeToUtc(local.year, local.month, local.day, 0, 0, 0, validTimezone);
+  if (now.getTime() < todayMidnightUtc.getTime()) {
+    return todayMidnightUtc.toISOString();
+  }
+  const tomorrow = nextLocalDay(local.year, local.month, local.day);
+  return zonedDateTimeToUtc(tomorrow.year, tomorrow.month, tomorrow.day, 0, 0, 0, validTimezone).toISOString();
+}
+
+export function reconcileMissedRun(job: Pick<ScheduledJobRow, "next_run_at">, now: Date): boolean {
+  if (!job.next_run_at) {
+    return false;
+  }
+  const next = Date.parse(job.next_run_at);
+  return Number.isFinite(next) && now.getTime() >= next;
+}
+
+function acquireDispatchLock(now: Date): boolean {
+  const database = getDb();
+  const expiresAt = new Date(now.getTime() + LOCK_TTL_MS).toISOString();
+  const updatedAt = now.toISOString();
+
+  const tx = database.transaction(() => {
+    const existing = database.prepare("SELECT expires_at FROM scheduler_locks WHERE lock_key = ?").get(LOCK_KEY) as { expires_at: string } | undefined;
+    if (existing) {
+      const expiresMs = Date.parse(existing.expires_at);
+      if (Number.isFinite(expiresMs) && expiresMs > now.getTime()) {
+        return false;
+      }
+      database
+        .prepare("UPDATE scheduler_locks SET owner_id = ?, expires_at = ?, updated_at = ? WHERE lock_key = ?")
+        .run(ownerId, expiresAt, updatedAt, LOCK_KEY);
+      return true;
+    }
+
+    database
+      .prepare("INSERT INTO scheduler_locks (lock_key, owner_id, expires_at, updated_at) VALUES (?, ?, ?, ?)")
+      .run(LOCK_KEY, ownerId, expiresAt, updatedAt);
+    return true;
+  });
+
+  return tx();
+}
+
+function releaseDispatchLock(): void {
+  getDb().prepare("DELETE FROM scheduler_locks WHERE lock_key = ? AND owner_id = ?").run(LOCK_KEY, ownerId);
+}
+
+function getScheduledJobRow(jobKey: string): ScheduledJobRow | undefined {
+  return getDb().prepare("SELECT * FROM scheduled_jobs WHERE job_key = ?").get(jobKey) as ScheduledJobRow | undefined;
+}
+
+function upsertScheduledJob(input: {
+  jobKey: string;
+  enabled: boolean;
+  scheduleKind: "daily_midnight";
+  timezone: string;
+  nextRunAt: string;
+  lastRunAt?: string;
+  lastStatus?: "success" | "failed";
+  lastError?: string;
+}): void {
+  getDb()
+    .prepare(
+      `
+      INSERT INTO scheduled_jobs (
+        job_key, enabled, schedule_kind, timezone, last_run_at, next_run_at, last_status, last_error, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(job_key) DO UPDATE SET
+        enabled = excluded.enabled,
+        schedule_kind = excluded.schedule_kind,
+        timezone = excluded.timezone,
+        last_run_at = COALESCE(excluded.last_run_at, scheduled_jobs.last_run_at),
+        next_run_at = excluded.next_run_at,
+        last_status = COALESCE(excluded.last_status, scheduled_jobs.last_status),
+        last_error = excluded.last_error,
+        updated_at = excluded.updated_at
+    `
+    )
+    .run(
+      input.jobKey,
+      input.enabled ? 1 : 0,
+      input.scheduleKind,
+      validateTimezone(input.timezone),
+      input.lastRunAt ?? null,
+      input.nextRunAt,
+      input.lastStatus ?? null,
+      input.lastError ?? null,
+      nowIso()
+    );
+}
+
+function insertJobRun(input: {
+  id: string;
+  jobKey: string;
+  startedAt: string;
+  status: "running" | "success" | "failed";
+  output?: string;
+  error?: string;
+  finishedAt?: string;
+}): void {
+  getDb()
+    .prepare(
+      `
+      INSERT INTO job_runs (id, job_key, started_at, finished_at, status, output, error)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `
+    )
+    .run(input.id, input.jobKey, input.startedAt, input.finishedAt ?? null, input.status, input.output ?? null, input.error ?? null);
+}
+
+function updateJobRunFinished(input: {
+  id: string;
+  status: "success" | "failed";
+  output?: string;
+  error?: string;
+}): void {
+  getDb()
+    .prepare("UPDATE job_runs SET finished_at = ?, status = ?, output = ?, error = ? WHERE id = ?")
+    .run(nowIso(), input.status, input.output ?? null, input.error ?? null, input.id);
+}
+
+function ensureJobSeeded(job: JobDefinition, settings: SystemSettings, now: Date): ScheduledJobRow {
+  const existing = getScheduledJobRow(job.key);
+  const timezone = validateTimezone(settings.schedulerTimezone);
+  const enabled = settings.schedulerEnabled && job.isEnabled(settings);
+
+  if (!existing) {
+    const nextRunAt = computeNextRunAt({ schedule_kind: job.scheduleKind }, now, EXECUTION_TIMEZONE);
+    upsertScheduledJob({
+      jobKey: job.key,
+      enabled,
+      scheduleKind: job.scheduleKind,
+      timezone,
+      nextRunAt
+    });
+    return getScheduledJobRow(job.key) as ScheduledJobRow;
+  }
+
+  const nextRunAt = existing.next_run_at || computeNextRunAt(existing, now, EXECUTION_TIMEZONE);
+  upsertScheduledJob({
+    jobKey: job.key,
+    enabled,
+    scheduleKind: job.scheduleKind,
+    timezone,
+    nextRunAt,
+    lastRunAt: existing.last_run_at ?? undefined,
+    lastStatus: (existing.last_status as "success" | "failed" | null) ?? undefined,
+    lastError: existing.last_error ?? undefined
+  });
+  return getScheduledJobRow(job.key) as ScheduledJobRow;
+}
+
+export function registerJob(definition: JobDefinition): void {
+  jobRegistry.set(definition.key, definition);
+}
+
+export async function runDueJobsOnce(): Promise<void> {
+  if (tickInProgress || jobRegistry.size === 0) {
+    return;
+  }
+  const now = new Date();
+  if (!acquireDispatchLock(now)) {
+    return;
+  }
+
+  tickInProgress = true;
+  try {
+    const settings = getSystemSettings();
+    if (!settings.schedulerEnabled) {
+      return;
+    }
+
+    for (const job of jobRegistry.values()) {
+      const row = ensureJobSeeded(job, settings, now);
+      if (!row.enabled) {
+        continue;
+      }
+
+      if (!reconcileMissedRun(row, now)) {
+        continue;
+      }
+
+      const runId = randomUUID();
+      const startedAt = nowIso();
+      insertJobRun({
+        id: runId,
+        jobKey: job.key,
+        startedAt,
+        status: "running"
+      });
+
+      try {
+        const result = await job.run();
+        updateJobRunFinished({
+          id: runId,
+          status: result.status,
+          output: result.output,
+          error: result.error
+        });
+        upsertScheduledJob({
+          jobKey: job.key,
+          enabled: true,
+          scheduleKind: row.schedule_kind,
+          timezone: row.timezone,
+          lastRunAt: startedAt,
+          lastStatus: result.status,
+          lastError: result.error,
+          nextRunAt: computeNextRunAt(row, new Date(), EXECUTION_TIMEZONE)
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        updateJobRunFinished({
+          id: runId,
+          status: "failed",
+          error: message
+        });
+        upsertScheduledJob({
+          jobKey: job.key,
+          enabled: true,
+          scheduleKind: row.schedule_kind,
+          timezone: row.timezone,
+          lastRunAt: startedAt,
+          lastStatus: "failed",
+          lastError: message,
+          nextRunAt: computeNextRunAt(row, new Date(), EXECUTION_TIMEZONE)
+        });
+      }
+    }
+  } finally {
+    tickInProgress = false;
+    releaseDispatchLock();
+  }
+}
+
+function startSchedulerTimer(): void {
+  if (schedulerTimer) {
+    return;
+  }
+  schedulerTimer = setInterval(() => {
+    runDueJobsOnce().catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      // eslint-disable-next-line no-console
+      console.error(`[scheduler] tick failed: ${message}`);
+    });
+  }, POLL_INTERVAL_MS);
+  schedulerTimer.unref();
+}
+
+export function ensureSchedulerStarted(): void {
+  if (schedulerStarted || isTestRuntime()) {
+    return;
+  }
+  schedulerStarted = true;
+  startSchedulerTimer();
+  // Catch up missed runs quickly on startup.
+  runDueJobsOnce().catch((error) => {
+    const message = error instanceof Error ? error.message : String(error);
+    // eslint-disable-next-line no-console
+    console.error(`[scheduler] startup run failed: ${message}`);
+  });
+}
+
+export function resetSchedulerForTests(): void {
+  if (schedulerTimer) {
+    clearInterval(schedulerTimer);
+    schedulerTimer = null;
+  }
+  schedulerStarted = false;
+  tickInProgress = false;
+  jobRegistry.clear();
+  getDb().prepare("DELETE FROM scheduler_locks WHERE lock_key = ?").run(LOCK_KEY);
+}
+
+interface RunCommandInput {
+  command: string;
+  args: string[];
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}
+
+const ALLOWED_COMMANDS = new Set(["npm", "claude"]);
+
+export async function runAllowlistedCommand(input: RunCommandInput): Promise<{ code: number; stdout: string; stderr: string }> {
+  if (!ALLOWED_COMMANDS.has(input.command)) {
+    throw new Error(`Disallowed command: ${input.command}`);
+  }
+  return new Promise((resolve, reject) => {
+    const child = spawn(input.command, input.args, {
+      env: {
+        ...process.env,
+        ...(input.env || {})
+      },
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+
+    if (input.timeoutMs && input.timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGTERM");
+      }, input.timeoutMs);
+      timer.unref();
+    }
+
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string | Buffer) => {
+      stdout += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk: string | Buffer) => {
+      stderr += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    });
+
+    child.on("error", (error) => {
+      if (timer) {
+        clearTimeout(timer);
+      }
+      reject(error);
+    });
+
+    child.on("exit", (code) => {
+      if (timer) {
+        clearTimeout(timer);
+      }
+      if (timedOut) {
+        resolve({
+          code: code ?? 124,
+          stdout,
+          stderr: `${stderr}\nCommand timed out.`
+        });
+        return;
+      }
+      resolve({
+        code: code ?? 1,
+        stdout,
+        stderr
+      });
+    });
+  });
+}

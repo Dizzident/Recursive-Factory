@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 
 import { MainNav } from "@/components/main-nav";
 import { requireSessionUser, signOut } from "@/lib/auth";
+import { ensureApplicationRuntimeStarted } from "@/lib/startup";
 
 async function signOutAction() {
   "use server";
@@ -13,6 +14,7 @@ async function signOutAction() {
 }
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
+  ensureApplicationRuntimeStarted();
   const user = await requireSessionUser();
 
   return (

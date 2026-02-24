@@ -56,9 +56,12 @@ async function saveSettingsAction(formData: FormData) {
   const sourceCodeRoot = String(formData.get("sourceCodeRoot") || "").trim();
   const runtimeDataRoot = String(formData.get("runtimeDataRoot") || "").trim();
   const userHomeRoot = String(formData.get("userHomeRoot") || "").trim();
+  const schedulerTimezone = String(formData.get("schedulerTimezone") || "").trim();
+  const schedulerEnabled = String(formData.get("schedulerEnabled") || "") === "on";
+  const claudeAutoUpdateEnabled = String(formData.get("claudeAutoUpdateEnabled") || "") === "on";
   const githubAppSettings = String(formData.get("githubAppSettings") || "").trim();
 
-  if (!defaultAiModel || !sourceCodeRoot || !runtimeDataRoot || !userHomeRoot || !githubAppSettings) {
+  if (!defaultAiModel || !sourceCodeRoot || !runtimeDataRoot || !userHomeRoot || !schedulerTimezone || !githubAppSettings) {
     redirect("/admin?tab=systemSettings&error=invalid_settings");
   }
 
@@ -68,6 +71,9 @@ async function saveSettingsAction(formData: FormData) {
     sourceCodeRoot,
     runtimeDataRoot,
     userHomeRoot,
+    schedulerTimezone,
+    schedulerEnabled,
+    claudeAutoUpdateEnabled,
     githubAppSettings
   });
   redirect("/admin?tab=systemSettings&toast=settings_saved");
@@ -224,6 +230,31 @@ export default async function AdminPage({
                 className="rf-input mt-2"
                 required
               />
+            </label>
+            <label className="block text-xs uppercase tracking-wider text-accent">
+              Scheduler Display Timezone
+              <input
+                name="schedulerTimezone"
+                defaultValue={settings.schedulerTimezone}
+                className="rf-input mt-2"
+                required
+              />
+            </label>
+            <label className="flex items-center gap-3 text-xs uppercase tracking-wider text-accent">
+              <input
+                name="schedulerEnabled"
+                type="checkbox"
+                defaultChecked={settings.schedulerEnabled}
+              />
+              Scheduler Enabled
+            </label>
+            <label className="flex items-center gap-3 text-xs uppercase tracking-wider text-accent">
+              <input
+                name="claudeAutoUpdateEnabled"
+                type="checkbox"
+                defaultChecked={settings.claudeAutoUpdateEnabled}
+              />
+              Claude Auto Update Enabled
             </label>
             <label className="block text-xs uppercase tracking-wider text-accent">
               GitHub App Settings

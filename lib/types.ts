@@ -203,6 +203,10 @@ export interface SystemSettings {
   sourceCodeRoot: string;
   runtimeDataRoot: string;
   userHomeRoot: string;
+  schedulerTimezone: string;
+  schedulerEnabled: boolean;
+  claudeAutoUpdateEnabled: boolean;
+  claudeAutoUpdateSchedule: "daily_midnight";
   githubAppSettings: string;
   updatedAt: string;
 }

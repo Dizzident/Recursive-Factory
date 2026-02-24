@@ -96,6 +96,10 @@ Optional runtime environment variables:
 - `RF_SOURCE_CODE_ROOT` project source checkout root
 - `RF_RUNTIME_DATA_ROOT` app/runtime data root
 - `RF_USER_HOME_ROOT` per-project user home root
+- `RF_SCHEDULER_TIMEZONE` scheduler display/localization timezone (IANA name, e.g. `UTC`, `America/New_York`); cron execution remains UTC
+- `RF_SCHEDULER_ENABLED` global scheduler enable/disable (`1`/`0`)
+- `RF_CLAUDE_AUTO_UPDATE_ENABLED` daily Claude CLI auto-update job enable/disable (`1`/`0`)
+- `RF_CLAUDE_NPM_PACKAGE` Claude CLI npm package name (default `@anthropic-ai/claude-code`)
 
 ## Implemented Scope
 
@@ -136,8 +140,10 @@ Startup behavior:
 - It executes `scripts/run-data-upgrades.mjs` and then starts the app with fail-fast behavior.
 - App startup runs versioned data upgrades (`data_schema_version`) to keep persisted data at the current supported version.
 - It executes `scripts/bootstrap-project-users.mjs`, which recreates deterministic Linux users for known projects.
+- Claude CLI is installed globally in the image and available for all project users.
 - Username and UID/GID are stable from project ID hashing with collision retries.
 - Project-scoped Git/Claude actions run with that project user identity and `$HOME`.
+- An internal scheduler runs daily at configured midnight timezone and executes the Claude CLI self-update job.
 
 Containerized tests:
 

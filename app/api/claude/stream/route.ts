@@ -5,6 +5,7 @@ import { getSessionUser } from "@/lib/auth";
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import { ClaudeSessionManager } from "@/lib/claude/claude-session";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
+import { ensureApplicationRuntimeStarted } from "@/lib/startup";
 import {
   clearAllPermissionRequestsForRuntime,
   ensureRuntimeSession,
@@ -54,6 +55,7 @@ function buildSingleEventStream(payload: ClaudeSseFrame): Response {
 }
 
 export async function GET(request: Request) {
+  ensureApplicationRuntimeStarted();
   const user = await getSessionUser();
   if (!user) {
     return new Response(JSON.stringify({ error: "unauthorized", error_description: "Login is required." }), {

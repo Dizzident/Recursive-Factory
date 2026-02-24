@@ -15,6 +15,10 @@ services:
       RF_APP_USER: root
       RF_PROJECT_UID_MIN: "20000"
       RF_PROJECT_UID_RANGE: "40000"
+      RF_SCHEDULER_TIMEZONE: UTC
+      RF_SCHEDULER_ENABLED: "1"
+      RF_CLAUDE_AUTO_UPDATE_ENABLED: "1"
+      RF_CLAUDE_NPM_PACKAGE: "@anthropic-ai/claude-code"
     volumes:
       - rf_code:/srv/recursive-factory/code
       - rf_data:/srv/recursive-factory/data
@@ -42,6 +46,10 @@ services:
       RF_APP_USER: root
       RF_PROJECT_UID_MIN: "20000"
       RF_PROJECT_UID_RANGE: "40000"
+      RF_SCHEDULER_TIMEZONE: UTC
+      RF_SCHEDULER_ENABLED: "1"
+      RF_CLAUDE_AUTO_UPDATE_ENABLED: "1"
+      RF_CLAUDE_NPM_PACKAGE: "@anthropic-ai/claude-code"
     volumes:
       - rf_code:/srv/recursive-factory/code
       - rf_test_data:/srv/recursive-factory/data

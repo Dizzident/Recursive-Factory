@@ -62,7 +62,7 @@ const TYPE_SYSTEM_SETTINGS = "system_settings";
 const TYPE_REPOSITORY_GENERATED_FILE = "repository_generated_file";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "2";
+export const CURRENT_DATA_SCHEMA_VERSION = "3";
 
 interface GithubRemoteRepository {
   id: string;
@@ -95,6 +95,18 @@ function defaultUserHomeRoot(): string {
   return resolveUserHomeRoot();
 }
 
+function envFlag(name: string, fallback: boolean): boolean {
+  const raw = process.env[name];
+  if (!raw) {
+    return fallback;
+  }
+  return !["0", "false", "no", "off"].includes(raw.trim().toLowerCase());
+}
+
+function defaultSchedulerTimezone(): string {
+  return process.env.RF_SCHEDULER_TIMEZONE?.trim() || "UTC";
+}
+
 function normalizeSystemSettings(settings: Partial<SystemSettings> | undefined): SystemSettings {
   const sourceCodeRoot = settings?.sourceCodeRoot || settings?.storagePath || defaultStoragePath();
   return {
@@ -103,6 +115,10 @@ function normalizeSystemSettings(settings: Partial<SystemSettings> | undefined):
     sourceCodeRoot,
     runtimeDataRoot: settings?.runtimeDataRoot || defaultRuntimeDataRoot(),
     userHomeRoot: settings?.userHomeRoot || defaultUserHomeRoot(),
+    schedulerTimezone: settings?.schedulerTimezone || defaultSchedulerTimezone(),
+    schedulerEnabled: settings?.schedulerEnabled ?? envFlag("RF_SCHEDULER_ENABLED", true),
+    claudeAutoUpdateEnabled: settings?.claudeAutoUpdateEnabled ?? envFlag("RF_CLAUDE_AUTO_UPDATE_ENABLED", true),
+    claudeAutoUpdateSchedule: "daily_midnight",
     githubAppSettings: settings?.githubAppSettings || "recursive-factory-app",
     updatedAt: settings?.updatedAt || new Date().toISOString()
   };
@@ -201,6 +217,38 @@ function initializeSchema(): void {
 
     CREATE INDEX IF NOT EXISTS idx_claude_permission_requests_runtime
       ON claude_permission_requests(runtime_session_id);
+
+    CREATE TABLE IF NOT EXISTS scheduled_jobs (
+      job_key TEXT PRIMARY KEY,
+      enabled INTEGER NOT NULL,
+      schedule_kind TEXT NOT NULL,
+      timezone TEXT NOT NULL,
+      last_run_at TEXT,
+      next_run_at TEXT,
+      last_status TEXT,
+      last_error TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS job_runs (
+      id TEXT PRIMARY KEY,
+      job_key TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      finished_at TEXT,
+      status TEXT NOT NULL,
+      output TEXT,
+      error TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_job_runs_job_started
+      ON job_runs(job_key, started_at DESC);
+
+    CREATE TABLE IF NOT EXISTS scheduler_locks (
+      lock_key TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 }
 
@@ -1080,6 +1128,14 @@ function applyUpgradeToV2(): void {
   }
 }
 
+function applyUpgradeToV3(): void {
+  initializeSchema();
+  const settings = getRecord<SystemSettings>(TYPE_SYSTEM_SETTINGS, "default");
+  if (settings) {
+    upsertRecord(TYPE_SYSTEM_SETTINGS, "default", normalizeSystemSettings(settings));
+  }
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1091,6 +1147,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 1) {
     applyUpgradeToV2();
+    return;
+  }
+  if (fromVersion === 2) {
+    applyUpgradeToV3();
     return;
   }
 
@@ -2980,6 +3040,9 @@ export function updateSystemSettings(input: {
   sourceCodeRoot?: string;
   runtimeDataRoot?: string;
   userHomeRoot?: string;
+  schedulerTimezone?: string;
+  schedulerEnabled?: boolean;
+  claudeAutoUpdateEnabled?: boolean;
   githubAppSettings: string;
 }): SystemSettings {
   const updated = normalizeSystemSettings({
@@ -2988,6 +3051,9 @@ export function updateSystemSettings(input: {
     sourceCodeRoot: input.sourceCodeRoot || input.storagePath,
     runtimeDataRoot: input.runtimeDataRoot,
     userHomeRoot: input.userHomeRoot,
+    schedulerTimezone: input.schedulerTimezone,
+    schedulerEnabled: input.schedulerEnabled,
+    claudeAutoUpdateEnabled: input.claudeAutoUpdateEnabled,
     githubAppSettings: input.githubAppSettings,
     updatedAt: new Date().toISOString()
   });
