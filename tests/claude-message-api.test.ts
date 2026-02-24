@@ -4,10 +4,14 @@ vi.mock("@/lib/auth", () => ({
   getSessionUser: vi.fn()
 }));
 
-vi.mock("@/lib/claude/session-store", () => ({
-  getClaudeRuntimeSession: vi.fn(),
-  touchClaudeRuntimeSession: vi.fn(),
-  clearPermissionRequest: vi.fn()
+vi.mock("@/lib/claude/runtime-session-repo", () => ({
+  getRuntimeSessionById: vi.fn()
+}));
+
+vi.mock("@/lib/claude/runtime-session-service", () => ({
+  getRuntimeSessionForMessage: vi.fn(),
+  touchRuntimeSessionActivity: vi.fn(),
+  clearPermissionRequestForRuntime: vi.fn()
 }));
 
 vi.mock("@/lib/mock-db", () => ({
@@ -17,7 +21,7 @@ vi.mock("@/lib/mock-db", () => ({
 
 import { POST } from "@/app/api/claude/message/route";
 import { getSessionUser } from "@/lib/auth";
-import { clearPermissionRequest, getClaudeRuntimeSession } from "@/lib/claude/session-store";
+import { getRuntimeSessionForMessage, clearPermissionRequestForRuntime } from "@/lib/claude/runtime-session-service";
 import { hasProjectAccess } from "@/lib/mock-db";
 
 describe("POST /api/claude/message", () => {
@@ -47,7 +51,7 @@ describe("POST /api/claude/message", () => {
       updatedAt: ""
     });
 
-    vi.mocked(getClaudeRuntimeSession).mockReturnValueOnce({
+    vi.mocked(getRuntimeSessionForMessage).mockReturnValueOnce({
       runtimeSessionId: "runtime-1",
       userId: "u-other",
       projectId: "p-recursive-core",
@@ -86,7 +90,7 @@ describe("POST /api/claude/message", () => {
       updatedAt: ""
     });
 
-    vi.mocked(getClaudeRuntimeSession).mockReturnValueOnce({
+    vi.mocked(getRuntimeSessionForMessage).mockReturnValueOnce({
       runtimeSessionId: "runtime-2",
       userId: "u-admin",
       projectId: "p-recursive-core",
@@ -116,6 +120,6 @@ describe("POST /api/claude/message", () => {
 
     expect(response.status).toBe(200);
     expect(respondToPermission).toHaveBeenCalledWith("toolu_1", false, "Denied");
-    expect(clearPermissionRequest).toHaveBeenCalledWith("runtime-2", "toolu_1");
+    expect(clearPermissionRequestForRuntime).toHaveBeenCalledWith("runtime-2", "toolu_1");
   });
 });

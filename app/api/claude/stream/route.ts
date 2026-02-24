@@ -5,11 +5,17 @@ import { getSessionUser } from "@/lib/auth";
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import { ClaudeSessionManager } from "@/lib/claude/claude-session";
 import {
-  clearAllPermissionRequests,
-  getOrCreateClaudeRuntimeSession,
-  recordPermissionRequest,
-  touchClaudeRuntimeSession
-} from "@/lib/claude/session-store";
+  clearAllPermissionRequestsForRuntime,
+  ensureRuntimeSession,
+  markRuntimeSessionStarted,
+  markRuntimeSessionStopped,
+  persistPermissionRequest,
+  persistRuntimeEvent,
+  persistStdinPayload,
+  persistStdoutLine,
+  touchRuntimeSessionActivity,
+  updateRuntimeClaudeSessionId
+} from "@/lib/claude/runtime-session-service";
 import type { ClaudeEvent, ClaudeSseFrame } from "@/lib/claude/types";
 import {
   getSessionById,
@@ -108,23 +114,30 @@ export async function GET(request: Request) {
   const workingDirectory = join(settings.storagePath, projectId, "repo");
   mkdirSync(workingDirectory, { recursive: true });
 
-  const runtimeSession = getOrCreateClaudeRuntimeSession({
+  const runtimeSession = ensureRuntimeSession({
     userId: user.id,
     projectId,
     appSessionId,
     tabId,
-    create: () => ({
-      auth: auth.info,
-      manager: new ClaudeSessionManager(
+    storagePath: settings.storagePath,
+    cwd: workingDirectory,
+    auth: auth.info,
+    createManager: ({ resumeSessionId }) =>
+      new ClaudeSessionManager(
         {
           cwd: workingDirectory,
           env: auth.env,
           maxTurns: 50,
-          resumeSessionId: appSession.claudeSessionId
+          resumeSessionId: resumeSessionId || appSession.claudeSessionId,
+          onStdinWrite: (payload) => {
+            persistStdinPayload(runtimeSession.runtimeSessionId, payload as unknown as Record<string, unknown>);
+          },
+          onStdoutLine: (line) => {
+            persistStdoutLine(runtimeSession.runtimeSessionId, line);
+          }
         },
         auth.info
       )
-    })
   });
 
   updateSessionClaudeRuntime({
@@ -134,9 +147,11 @@ export async function GET(request: Request) {
   });
 
   if (!runtimeSession.started) {
-    runtimeSession.started = true;
-    transitionSessionStatus(appSessionId, "executing");
-    const initialPrompt = appSession.claudeSessionId ? "" : appSession.initialPrompt;
+    markRuntimeSessionStarted(runtimeSession.runtimeSessionId);
+    if (appSession.status !== "completed" && appSession.status !== "failed") {
+      transitionSessionStatus(appSessionId, "executing");
+    }
+    const initialPrompt = runtimeSession.claudeSessionId ? "" : appSession.initialPrompt;
     runtimeSession.manager.start(initialPrompt);
   }
 
@@ -156,10 +171,11 @@ export async function GET(request: Request) {
         if (closed) {
           return;
         }
-        touchClaudeRuntimeSession(runtimeSession.runtimeSessionId);
+        touchRuntimeSessionActivity(runtimeSession.runtimeSessionId);
+        persistRuntimeEvent(runtimeSession.runtimeSessionId, event);
 
         if (event.type === "permission_request") {
-          recordPermissionRequest(runtimeSession.runtimeSessionId, {
+          persistPermissionRequest(runtimeSession.runtimeSessionId, {
             toolUseId: event.toolUseId,
             toolName: event.toolName,
             input: event.input
@@ -167,7 +183,8 @@ export async function GET(request: Request) {
         }
 
         if (event.type === "result") {
-          clearAllPermissionRequests(runtimeSession.runtimeSessionId);
+          clearAllPermissionRequestsForRuntime(runtimeSession.runtimeSessionId);
+          updateRuntimeClaudeSessionId(runtimeSession.runtimeSessionId, event.claudeSessionId || runtimeSession.manager.getClaudeSessionId());
           updateSessionClaudeRuntime({
             sessionId: appSessionId,
             claudeSessionId: event.claudeSessionId || runtimeSession.manager.getClaudeSessionId()
@@ -182,6 +199,7 @@ export async function GET(request: Request) {
         }
 
         if (event.type === "init") {
+          updateRuntimeClaudeSessionId(runtimeSession.runtimeSessionId, event.claudeSessionId);
           updateSessionClaudeRuntime({
             sessionId: appSessionId,
             claudeSessionId: event.claudeSessionId,
@@ -194,7 +212,8 @@ export async function GET(request: Request) {
           runtimeSessionId: runtimeSession.runtimeSessionId,
           appSessionId,
           projectId,
-          event
+          event,
+          recovered: runtimeSession.recovered || undefined
         };
         controller.enqueue(encoder.encode(buildSseFrame(frame)));
       };
@@ -212,7 +231,7 @@ export async function GET(request: Request) {
         });
       };
       const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
-        runtimeSession.started = false;
+        markRuntimeSessionStopped(runtimeSession.runtimeSessionId);
         emit({ type: "exit", code, signal });
         closeStream();
       };

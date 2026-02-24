@@ -144,6 +144,40 @@ function initializeSchema(): void {
       WHERE repository_type = 'parent';
     CREATE INDEX IF NOT EXISTS idx_repositories_project_type
       ON repositories(project_id, repository_type);
+
+    CREATE TABLE IF NOT EXISTS claude_runtime_sessions (
+      runtime_session_id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      app_session_id TEXT NOT NULL,
+      tab_id TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('active', 'detached', 'ended', 'expired')),
+      started INTEGER NOT NULL DEFAULT 0,
+      claude_session_id TEXT,
+      auth_mode TEXT,
+      cwd TEXT NOT NULL,
+      snapshot_dir TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      last_activity_at TEXT NOT NULL
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_claude_runtime_sessions_composite
+      ON claude_runtime_sessions(user_id, project_id, app_session_id, tab_id);
+    CREATE INDEX IF NOT EXISTS idx_claude_runtime_sessions_status_activity
+      ON claude_runtime_sessions(status, last_activity_at);
+
+    CREATE TABLE IF NOT EXISTS claude_permission_requests (
+      runtime_session_id TEXT NOT NULL,
+      tool_use_id TEXT NOT NULL,
+      tool_name TEXT NOT NULL,
+      input_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (runtime_session_id, tool_use_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_claude_permission_requests_runtime
+      ON claude_permission_requests(runtime_session_id);
   `);
 }
 
@@ -3025,5 +3059,7 @@ export function resetDatabaseForTests(): void {
   db().prepare("DELETE FROM repositories").run();
   db().prepare("DELETE FROM secure_settings").run();
   db().prepare("DELETE FROM metadata").run();
+  db().prepare("DELETE FROM claude_permission_requests").run();
+  db().prepare("DELETE FROM claude_runtime_sessions").run();
   initializeStorage();
 }

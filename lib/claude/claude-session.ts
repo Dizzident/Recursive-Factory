@@ -173,6 +173,7 @@ export class ClaudeSessionManager extends EventEmitter {
     }
 
     try {
+      this.options.onStdinWrite?.(payload);
       this.child.stdin.write(`${JSON.stringify(payload)}\n`);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown stdin write error";
@@ -232,6 +233,7 @@ export class ClaudeSessionManager extends EventEmitter {
         continue;
       }
 
+      this.options.onStdoutLine?.(line);
       this.parseLine(line);
     }
   }

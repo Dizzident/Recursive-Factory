@@ -196,8 +196,12 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
 
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as { error?: string; error_description?: string };
-        if (payload.error === "session_inactive") {
+        if (payload.error === "session_inactive" || payload.error === "session_detached_reconnect_required") {
           setError("Claude runtime is inactive. Restart the runtime session.");
+          return;
+        }
+        if (payload.error === "session_expired") {
+          setError("Claude runtime session expired. Restart the runtime session.");
           return;
         }
         setError(payload.error_description || "Failed to send message.");
@@ -220,8 +224,12 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
 
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as { error?: string; error_description?: string };
-        if (payload.error === "session_inactive") {
+        if (payload.error === "session_inactive" || payload.error === "session_detached_reconnect_required") {
           setError("Claude runtime is inactive. Restart the runtime session.");
+          return;
+        }
+        if (payload.error === "session_expired") {
+          setError("Claude runtime session expired. Restart the runtime session.");
           return;
         }
         setError(payload.error_description || "Failed to send permission response.");
@@ -252,8 +260,12 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
 
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as { error?: string; error_description?: string };
-        if (payload.error === "session_inactive") {
+        if (payload.error === "session_inactive" || payload.error === "session_detached_reconnect_required") {
           setError("Claude runtime is inactive. Restart the runtime session.");
+          return;
+        }
+        if (payload.error === "session_expired") {
+          setError("Claude runtime session expired. Restart the runtime session.");
           return;
         }
         setError(payload.error_description || "Failed to send permission response.");

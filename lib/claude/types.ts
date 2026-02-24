@@ -14,6 +14,8 @@ export interface ClaudeSessionOptions {
   resumeSessionId?: string;
   env?: NodeJS.ProcessEnv;
   claudeBinary?: string;
+  onStdinWrite?: (payload: ClaudeMessageInput | ClaudePermissionResponseInput) => void;
+  onStdoutLine?: (line: string) => void;
 }
 
 export interface ClaudePermissionRequest {
@@ -100,4 +102,5 @@ export interface ClaudeSseFrame {
   appSessionId: string;
   projectId: string;
   event: ClaudeEvent;
+  recovered?: boolean;
 }

@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 
 import { getSessionUser } from "@/lib/auth";
-import { clearPermissionRequest, getClaudeRuntimeSession, touchClaudeRuntimeSession } from "@/lib/claude/session-store";
+import { getRuntimeSessionById } from "@/lib/claude/runtime-session-repo";
+import {
+  clearPermissionRequestForRuntime,
+  getRuntimeSessionForMessage,
+  touchRuntimeSessionActivity
+} from "@/lib/claude/runtime-session-service";
 import { hasProjectAccess, transitionSessionStatus } from "@/lib/mock-db";
 
 interface MessageBody {
@@ -41,8 +46,21 @@ export async function POST(request: Request) {
     );
   }
 
-  const runtimeSession = getClaudeRuntimeSession(runtimeSessionId);
+  const runtimeSession = getRuntimeSessionForMessage(runtimeSessionId);
   if (!runtimeSession) {
+    const persisted = getRuntimeSessionById(runtimeSessionId);
+    if (persisted?.status === "expired") {
+      return NextResponse.json(
+        { error: "session_expired", error_description: "Runtime session expired due to inactivity." },
+        { status: 409 }
+      );
+    }
+    if (persisted?.status === "detached") {
+      return NextResponse.json(
+        { error: "session_detached_reconnect_required", error_description: "Runtime session is detached. Reconnect stream first." },
+        { status: 409 }
+      );
+    }
     return NextResponse.json({ error: "session_not_found", error_description: "Runtime session not found." }, { status: 404 });
   }
 
@@ -69,7 +87,7 @@ export async function POST(request: Request) {
 
     runtimeSession.manager.sendMessage(text);
     transitionSessionStatus(runtimeSession.appSessionId, "executing");
-    touchClaudeRuntimeSession(runtimeSessionId);
+    touchRuntimeSessionActivity(runtimeSessionId);
     return NextResponse.json({ ok: true });
   }
 
@@ -95,7 +113,7 @@ export async function POST(request: Request) {
   }
 
   runtimeSession.manager.respondToPermission(toolUseId, granted, message);
-  clearPermissionRequest(runtimeSessionId, toolUseId);
-  touchClaudeRuntimeSession(runtimeSessionId);
+  clearPermissionRequestForRuntime(runtimeSessionId, toolUseId);
+  touchRuntimeSessionActivity(runtimeSessionId);
   return NextResponse.json({ ok: true });
 }
