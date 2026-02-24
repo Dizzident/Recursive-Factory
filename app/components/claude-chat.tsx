@@ -7,6 +7,17 @@ import { PermissionDialog } from "@/app/components/permission-dialog";
 import { ToolCallDisplay } from "@/app/components/tool-call-display";
 import { useClaude } from "@/app/hooks/use-claude";
 
+function canRestartFromError(error: string): boolean {
+  const normalized = error.toLowerCase();
+  return (
+    normalized.includes("inactive") ||
+    normalized.includes("disconnected") ||
+    normalized.includes("expired") ||
+    normalized.includes("unavailable") ||
+    normalized.includes("not configured")
+  );
+}
+
 export function ClaudeChat({ projectId, appSessionId }: { projectId: string; appSessionId: string }) {
   const [draft, setDraft] = useState("");
   const {
@@ -69,7 +80,7 @@ export function ClaudeChat({ projectId, appSessionId }: { projectId: string; app
       {error ? (
         <div className="flex flex-wrap items-center justify-between gap-3 border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
           <p>{error}</p>
-          {(error.toLowerCase().includes("inactive") || error.toLowerCase().includes("disconnected")) && (
+          {canRestartFromError(error) && (
             <button type="button" onClick={restartSession} className="rf-button-secondary border-danger text-danger hover:bg-danger">
               Restart Runtime
             </button>

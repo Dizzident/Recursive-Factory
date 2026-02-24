@@ -59,3 +59,5 @@ Continue implementation according to the plan:
 - When implementing a screen, refer to both the spec (for behavior) and the
   `.tsx` file (for design)
 - Use `better-sqlite3` for all database access (application runtime and tests).
+- When you run a production build, also build the Docker container and deploy
+  the updated app container so the user can verify the running version.

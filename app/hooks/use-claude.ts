@@ -17,6 +17,18 @@ interface UseClaudeInput {
   enabled: boolean;
 }
 
+interface SourceErrorDecisionInput {
+  terminalEventReceived: boolean;
+  readyState: number;
+}
+
+export function shouldApplyGenericDisconnectError(input: SourceErrorDecisionInput): boolean {
+  if (input.terminalEventReceived) {
+    return false;
+  }
+  return input.readyState !== EventSource.CONNECTING;
+}
+
 export interface UseClaudeReturn {
   messages: ClaudeChatMessage[];
   isStreaming: boolean;
@@ -51,6 +63,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
   const [connectionNonce, setConnectionNonce] = useState(0);
 
   const tabIdRef = useRef<string>(createClientTabId());
+  const terminalEventReceivedRef = useRef(false);
   const messageCounter = useRef(0);
   const nextMessageId = useCallback(() => {
     messageCounter.current += 1;
@@ -64,6 +77,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
 
     setIsStreaming(true);
     setError(null);
+    terminalEventReceivedRef.current = false;
 
     const url = new URL("/api/claude/stream", window.location.origin);
     url.searchParams.set("projectId", input.projectId);
@@ -160,17 +174,43 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
           setAuthMode(event.auth.mode);
         }
         if (event.fatal) {
+          console.error("[claude:stream] fatal event", {
+            projectId: input.projectId,
+            appSessionId: input.appSessionId,
+            message: event.message,
+            authMode: event.auth?.mode
+          });
+        } else {
+          console.warn("[claude:stream] non-fatal event error", {
+            projectId: input.projectId,
+            appSessionId: input.appSessionId,
+            message: event.message
+          });
+        }
+        if (event.fatal) {
+          terminalEventReceivedRef.current = true;
           setIsStreaming(false);
+          source.close();
         }
         return;
       }
 
       if (event.type === "exit") {
+        terminalEventReceivedRef.current = true;
         setIsStreaming(false);
+        source.close();
       }
     };
 
     source.onerror = () => {
+      if (!shouldApplyGenericDisconnectError({ terminalEventReceived: terminalEventReceivedRef.current, readyState: source.readyState })) {
+        return;
+      }
+      console.error("[claude:stream] disconnected", {
+        projectId: input.projectId,
+        appSessionId: input.appSessionId,
+        readyState: source.readyState
+      });
       setError("Claude stream disconnected. Restart the runtime session.");
       setIsStreaming(false);
     };

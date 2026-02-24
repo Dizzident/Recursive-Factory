@@ -100,6 +100,12 @@ export async function GET(request: Request) {
 
   const auth = await resolveClaudeRuntimeAuth();
   if (auth.mode === "unavailable") {
+    console.error("[claude:stream] auth unavailable", {
+      userId: user.id,
+      projectId,
+      appSessionId,
+      reason: auth.info.reason || "Claude authentication is unavailable."
+    });
     return buildSingleEventStream({
       runtimeSessionId: "",
       appSessionId,
@@ -229,6 +235,12 @@ export async function GET(request: Request) {
       };
       const onError = (error: unknown) => {
         const message = error instanceof Error ? error.message : "Claude runtime failed.";
+        console.error("[claude:stream] runtime manager error", {
+          runtimeSessionId: runtimeSession.runtimeSessionId,
+          projectId,
+          appSessionId,
+          message
+        });
         emit({
           type: "error",
           message,
