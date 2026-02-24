@@ -10,6 +10,7 @@ services:
       RF_SOURCE_CODE_ROOT: /srv/recursive-factory/code
       RF_USER_HOME_ROOT: /srv/recursive-factory/homes
       SESSION_SECRET: local-dev-session-secret-change-me
+      APP_ENCRYPTION_KEY: recursive-factory-dev-encryption-key
       RF_STRICT_PROJECT_USERS: "1"
       RF_APP_USER: root
       RF_PROJECT_UID_MIN: "20000"
@@ -36,6 +37,7 @@ services:
       RF_SOURCE_CODE_ROOT: /srv/recursive-factory/code
       RF_USER_HOME_ROOT: /srv/recursive-factory/homes
       SESSION_SECRET: local-dev-session-secret-change-me
+      APP_ENCRYPTION_KEY: recursive-factory-dev-encryption-key
       RF_STRICT_PROJECT_USERS: "1"
       RF_APP_USER: root
       RF_PROJECT_UID_MIN: "20000"
