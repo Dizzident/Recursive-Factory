@@ -6,6 +6,8 @@ import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import { ClaudeSessionManager } from "@/lib/claude/claude-session";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import { logRequestEnd, logRequestError, logRequestStart } from "@/lib/logging/request-log";
 import {
   clearAllPermissionRequestsForRuntime,
   ensureRuntimeSession,
@@ -29,6 +31,7 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+const logger = getLogger("api.claude.stream");
 
 function buildSseFrame(payload: ClaudeSseFrame): string {
   return `data: ${JSON.stringify(payload)}\n\n`;
@@ -56,20 +59,33 @@ function buildSingleEventStream(payload: ClaudeSseFrame): Response {
 
 export async function GET(request: Request) {
   ensureApplicationRuntimeStarted();
+  const url = new URL(request.url);
+  const projectId = url.searchParams.get("projectId")?.trim() || "";
+  const appSessionId = url.searchParams.get("sessionId")?.trim() || "";
+  const requestLog = logRequestStart(logger, {
+    route: "/api/claude/stream",
+    method: "GET",
+    projectId,
+    sessionId: appSessionId
+  });
   const user = await getSessionUser();
   if (!user) {
+    logRequestEnd(logger, requestLog, 401);
     return new Response(JSON.stringify({ error: "unauthorized", error_description: "Login is required." }), {
       status: 401,
       headers: { "Content-Type": "application/json" }
     });
   }
-
-  const url = new URL(request.url);
-  const projectId = url.searchParams.get("projectId")?.trim() || "";
-  const appSessionId = url.searchParams.get("sessionId")?.trim() || "";
   const tabId = url.searchParams.get("tabId")?.trim() || "";
+  const scopedRequestLogger = logger.withRequestContext({
+    requestId: requestLog.requestId,
+    userId: user.id,
+    projectId,
+    sessionId: appSessionId
+  });
 
   if (!projectId || !appSessionId || !tabId) {
+    logRequestEnd(logger, requestLog, 400, { userId: user.id });
     return new Response(JSON.stringify({ error: "invalid_request", error_description: "projectId, sessionId, and tabId are required." }), {
       status: 400,
       headers: { "Content-Type": "application/json" }
@@ -77,6 +93,7 @@ export async function GET(request: Request) {
   }
 
   if (!hasProjectAccess(user.id, projectId)) {
+    logRequestEnd(logger, requestLog, 403, { userId: user.id });
     return new Response(JSON.stringify({ error: "forbidden", error_description: "Project access denied." }), {
       status: 403,
       headers: { "Content-Type": "application/json" }
@@ -85,6 +102,7 @@ export async function GET(request: Request) {
 
   const appSession = getSessionById(appSessionId);
   if (!appSession || appSession.projectId !== projectId) {
+    logRequestEnd(logger, requestLog, 404, { userId: user.id });
     return new Response(JSON.stringify({ error: "not_found", error_description: "Session not found." }), {
       status: 404,
       headers: { "Content-Type": "application/json" }
@@ -92,6 +110,7 @@ export async function GET(request: Request) {
   }
 
   if (appSession.userId !== user.id) {
+    logRequestEnd(logger, requestLog, 403, { userId: user.id });
     return new Response(JSON.stringify({ error: "forbidden", error_description: "Session ownership mismatch." }), {
       status: 403,
       headers: { "Content-Type": "application/json" }
@@ -100,12 +119,13 @@ export async function GET(request: Request) {
 
   const auth = await resolveClaudeRuntimeAuth();
   if (auth.mode === "unavailable") {
-    console.error("[claude:stream] auth unavailable", {
+    scopedRequestLogger.error("auth unavailable", {
       userId: user.id,
       projectId,
       appSessionId,
       reason: auth.info.reason || "Claude authentication is unavailable."
     });
+    logRequestEnd(logger, requestLog, 200, { userId: user.id, streamEvent: "fatal_auth_unavailable" });
     return buildSingleEventStream({
       runtimeSessionId: "",
       appSessionId,
@@ -235,12 +255,14 @@ export async function GET(request: Request) {
       };
       const onError = (error: unknown) => {
         const message = error instanceof Error ? error.message : "Claude runtime failed.";
-        console.error("[claude:stream] runtime manager error", {
+        scopedRequestLogger.error("runtime manager error", {
           runtimeSessionId: runtimeSession.runtimeSessionId,
           projectId,
           appSessionId,
+          error: serializeError(error),
           message
         });
+        logRequestError(logger, requestLog, error, { userId: user.id, runtimeSessionId: runtimeSession.runtimeSessionId });
         emit({
           type: "error",
           message,
@@ -250,6 +272,12 @@ export async function GET(request: Request) {
       };
       const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
         markRuntimeSessionStopped(runtimeSession.runtimeSessionId);
+        logRequestEnd(logger, requestLog, 200, {
+          userId: user.id,
+          runtimeSessionId: runtimeSession.runtimeSessionId,
+          exitCode: code,
+          signal
+        });
         emit({ type: "exit", code, signal });
         closeStream();
       };
@@ -274,6 +302,11 @@ export async function GET(request: Request) {
 
       request.signal.addEventListener("abort", () => {
         cleanup();
+        logRequestEnd(logger, requestLog, 499, {
+          userId: user.id,
+          runtimeSessionId: runtimeSession.runtimeSessionId,
+          aborted: true
+        });
         closeStream();
       });
     }

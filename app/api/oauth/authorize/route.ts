@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 
 import { getSessionUser } from "@/lib/auth";
+import { getLogger } from "@/lib/logging/logger";
+import { logRequestEnd, logRequestStart } from "@/lib/logging/request-log";
 import { createAuthorizationCode, validateAuthorizeRequest } from "@/lib/oauth";
 
 function appendQuery(url: URL, key: string, value: string | null): void {
@@ -8,8 +10,10 @@ function appendQuery(url: URL, key: string, value: string | null): void {
     url.searchParams.set(key, value);
   }
 }
+const logger = getLogger("api.oauth.authorize");
 
 export async function GET(request: Request) {
+  const requestLog = logRequestStart(logger, { route: "/api/oauth/authorize", method: "GET" });
   const url = new URL(request.url);
   const responseType = url.searchParams.get("response_type");
   const clientId = url.searchParams.get("client_id");
@@ -29,6 +33,7 @@ export async function GET(request: Request) {
   });
 
   if (!validation.ok) {
+    logRequestEnd(logger, requestLog, validation.status, { error: validation.error });
     return NextResponse.json(
       {
         error: validation.error,
@@ -42,6 +47,7 @@ export async function GET(request: Request) {
   if (!user) {
     const nextPath = `${url.pathname}${url.search}`;
     const loginUrl = new URL(`/login?next=${encodeURIComponent(nextPath)}`, url.origin);
+    logRequestEnd(logger, requestLog, 302, { reason: "redirect_login" });
     return NextResponse.redirect(loginUrl);
   }
 
@@ -57,5 +63,6 @@ export async function GET(request: Request) {
   const redirectTarget = new URL(validation.value.redirectUri);
   appendQuery(redirectTarget, "code", code);
   appendQuery(redirectTarget, "state", state);
+  logRequestEnd(logger, requestLog, 302, { userId: user.id, clientId: validation.value.client.id });
   return NextResponse.redirect(redirectTarget);
 }

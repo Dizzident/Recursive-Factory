@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { requireSessionUser } from "@/lib/auth";
+import { getLogger } from "@/lib/logging/logger";
 import {
   getGithubAppSettingsSummary,
   getGithubAuthorization,
@@ -11,6 +12,9 @@ import {
   upsertGithubAppCredentials
 } from "@/lib/mock-db";
 import { createGithubRepositoryRemote, deleteGithubRepositoryRemote } from "@/lib/github";
+import { logRequestEnd, logRequestError, logRequestStart } from "@/lib/logging/request-log";
+
+const logger = getLogger("workspace.projects");
 
 function buildProjectsModalUrl(params: Record<string, string | undefined>): string {
   const search = new URLSearchParams({ modal: "createProjectModal" });
@@ -49,6 +53,7 @@ function createProjectModalErrorMessage(error?: string): string | undefined {
 async function createProjectAction(formData: FormData) {
   "use server";
 
+  const requestLog = logRequestStart(logger, { route: "/projects:createProjectAction", method: "SERVER_ACTION" });
   const name = String(formData.get("name") || "").trim();
   const description = String(formData.get("description") || "").trim();
   const githubOrg = String(formData.get("githubOrg") || "").trim();
@@ -56,29 +61,39 @@ async function createProjectAction(formData: FormData) {
   const userId = String(formData.get("userId") || "").trim();
 
   if (!name || !description || !githubOrg || !grant || !userId) {
+    logRequestEnd(logger, requestLog, 400, { userId, reason: "invalid_project_input" });
     redirect(buildProjectsModalUrl({ error: "invalid_project_input", githubOrg, name, description }));
   }
 
-  const result = await initializeProjectWithGithub({
-    name,
-    description,
-    githubOrg,
-    createdByUserId: userId,
-    createRemoteRepository: createGithubRepositoryRemote,
-    deleteRemoteRepository: deleteGithubRepositoryRemote
-  });
+  let result;
+  try {
+    result = await initializeProjectWithGithub({
+      name,
+      description,
+      githubOrg,
+      createdByUserId: userId,
+      createRemoteRepository: createGithubRepositoryRemote,
+      deleteRemoteRepository: deleteGithubRepositoryRemote
+    });
+  } catch (error) {
+    logRequestError(logger, requestLog, error, { userId, githubOrg, projectName: name });
+    throw error;
+  }
   if (!result.ok) {
     // Keep UI messaging generic for internal failures, but log root cause server-side.
-    console.error("[projects:create] initialization failed", {
+    logger.error("project initialization failed", {
+      requestId: requestLog.requestId,
       error: result.error,
       errorDescription: result.errorDescription,
       githubOrg,
       userId,
       projectName: name
     });
+    logRequestEnd(logger, requestLog, 500, { userId, githubOrg, error: result.error });
     redirect(buildProjectsModalUrl({ error: result.error, githubOrg, name, description }));
   }
 
+  logRequestEnd(logger, requestLog, 201, { userId, projectId: result.value.id });
   redirect(`/projects/${result.value.id}`);
 }
 

@@ -61,3 +61,15 @@ Continue implementation according to the plan:
 - Use `better-sqlite3` for all database access (application runtime and tests).
 - When you run a production build, also build the Docker container and deploy
   the updated app container so the user can verify the running version.
+
+## Logging Style
+
+- Server/runtime logging must use `getLogger(\"<scope>\")` from `lib/logging/logger.ts`; do not use raw `console.*` in server code.
+- Client/browser logging must use the thin wrapper in `lib/logging/client-logger.ts`.
+- All server logs must emit to both console and file (daily-rotated files under `RF_LOG_DIR`).
+- Rotation/retention policy is mandatory: `app-%DATE%.log`, `YYYY-MM-DD`, and 14-day retention (`RF_LOG_RETENTION_DAYS=14`).
+- Use structured logs with context metadata for operations: include `requestId`, and when applicable `userId`, `projectId`, `sessionId`, `runtimeSessionId`.
+- Route handlers and server actions must emit lifecycle request logs (`request.start`, `request.end`, `request.error`) via `lib/logging/request-log.ts`.
+- Error logs must include sanitized error details via `serializeError(error)` and operation context.
+- Never log secrets or credentials. Fields containing `token`, `password`, `secret`, `authorization`, `cookie`, or API keys must be redacted.
+- Logging changes require tests covering rotation settings, redaction behavior, and stable error serialization.

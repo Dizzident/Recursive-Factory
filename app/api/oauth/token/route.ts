@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 
+import { getLogger } from "@/lib/logging/logger";
+import { logRequestEnd, logRequestStart } from "@/lib/logging/request-log";
 import { exchangeAuthorizationCode, refreshAccessToken } from "@/lib/oauth";
 
 function oauthJson(body: Record<string, string | number>, status = 200) {
@@ -11,8 +13,10 @@ function oauthJson(body: Record<string, string | number>, status = 200) {
     }
   });
 }
+const logger = getLogger("api.oauth.token");
 
 export async function POST(request: Request) {
+  const requestLog = logRequestStart(logger, { route: "/api/oauth/token", method: "POST" });
   const formData = await request.formData();
   const grantType = String(formData.get("grant_type") || "");
   const clientId = String(formData.get("client_id") || "");
@@ -20,6 +24,7 @@ export async function POST(request: Request) {
   const clientSecret = clientSecretRaw || undefined;
 
   if (!grantType || !clientId) {
+    logRequestEnd(logger, requestLog, 400, { reason: "missing_grant_or_client" });
     return oauthJson(
       {
         error: "invalid_request",
@@ -35,6 +40,7 @@ export async function POST(request: Request) {
     const codeVerifierRaw = String(formData.get("code_verifier") || "");
 
     if (!code || !redirectUri) {
+      logRequestEnd(logger, requestLog, 400, { clientId, grantType, reason: "missing_code_or_redirect_uri" });
       return oauthJson(
         {
           error: "invalid_request",
@@ -53,6 +59,7 @@ export async function POST(request: Request) {
     });
 
     if (!result.ok) {
+      logRequestEnd(logger, requestLog, result.status, { clientId, grantType, error: result.error });
       return oauthJson(
         {
           error: result.error,
@@ -62,6 +69,7 @@ export async function POST(request: Request) {
       );
     }
 
+    logRequestEnd(logger, requestLog, 200, { clientId, grantType });
     return oauthJson({
       access_token: result.value.accessToken,
       token_type: result.value.tokenType,
@@ -74,6 +82,7 @@ export async function POST(request: Request) {
   if (grantType === "refresh_token") {
     const refreshToken = String(formData.get("refresh_token") || "");
     if (!refreshToken) {
+      logRequestEnd(logger, requestLog, 400, { clientId, grantType, reason: "missing_refresh_token" });
       return oauthJson(
         {
           error: "invalid_request",
@@ -90,6 +99,7 @@ export async function POST(request: Request) {
     });
 
     if (!result.ok) {
+      logRequestEnd(logger, requestLog, result.status, { clientId, grantType, error: result.error });
       return oauthJson(
         {
           error: result.error,
@@ -99,6 +109,7 @@ export async function POST(request: Request) {
       );
     }
 
+    logRequestEnd(logger, requestLog, 200, { clientId, grantType });
     return oauthJson({
       access_token: result.value.accessToken,
       token_type: result.value.tokenType,
@@ -108,6 +119,7 @@ export async function POST(request: Request) {
     });
   }
 
+  logRequestEnd(logger, requestLog, 400, { clientId, grantType, reason: "unsupported_grant_type" });
   return oauthJson(
     {
       error: "unsupported_grant_type",

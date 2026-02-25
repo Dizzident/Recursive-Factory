@@ -134,6 +134,18 @@ The compose setup uses three persistent volumes:
 - `rf_data` -> `/srv/recursive-factory/data` (SQLite, runtime snapshots, app state)
 - `rf_homes` -> `/srv/recursive-factory/homes` (per-project user homes, Claude auth/settings)
 
+Application logs are persisted outside the container with host bind mounts:
+
+- `./.data/logs` -> `/srv/recursive-factory/logs` (app runtime logs)
+- `./.data/test-logs` -> `/srv/recursive-factory/logs` (containerized test logs)
+
+Logging behavior:
+
+- Structured JSON logs always emit to console and rotated daily log files.
+- Default file pattern: `app-YYYY-MM-DD.log`.
+- Retention is capped to 14 days (`RF_LOG_RETENTION_DAYS=14`).
+- Configure via `RF_LOG_DIR`, `RF_LOG_LEVEL`, `RF_LOG_ENABLE_CONSOLE`, `RF_LOG_ENABLE_FILE`.
+
 Startup behavior:
 
 - `scripts/container-entrypoint.sh` runs on container start.

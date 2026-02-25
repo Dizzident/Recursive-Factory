@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { getLogger } from "@/lib/logging/logger";
 import { resolveRuntimeDataRoot } from "@/lib/runtime-paths";
 
 const DEFAULT_DB_PATH = `${resolveRuntimeDataRoot()}/recursive-factory.sqlite`;
@@ -8,6 +9,7 @@ const DEFAULT_TEST_DB_PATH = `${resolveRuntimeDataRoot()}/recursive-factory.test
 
 let dbInstance: Database.Database | null = null;
 let warnedDevDb = false;
+const logger = getLogger("db.connection");
 
 function isTestRuntime(): boolean {
   return process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
@@ -38,7 +40,7 @@ export function resolveDatabasePath(): string {
 
   if (!warnedDevDb && process.env.NODE_ENV !== "production") {
     warnedDevDb = true;
-    console.info(`[db] using database at ${normalPath}`);
+    logger.info("using database path", { path: normalPath });
   }
   return normalPath;
 }

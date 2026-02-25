@@ -9,6 +9,11 @@ services:
       RF_RUNTIME_DATA_ROOT: /srv/recursive-factory/data
       RF_SOURCE_CODE_ROOT: /srv/recursive-factory/code
       RF_USER_HOME_ROOT: /srv/recursive-factory/homes
+      RF_LOG_DIR: /srv/recursive-factory/logs
+      RF_LOG_LEVEL: info
+      RF_LOG_RETENTION_DAYS: "14"
+      RF_LOG_ENABLE_CONSOLE: "1"
+      RF_LOG_ENABLE_FILE: "1"
       SESSION_SECRET: local-dev-session-secret-change-me
       APP_ENCRYPTION_KEY: recursive-factory-dev-encryption-key
       RF_STRICT_PROJECT_USERS: "1"
@@ -23,6 +28,7 @@ services:
       - rf_code:/srv/recursive-factory/code
       - rf_data:/srv/recursive-factory/data
       - rf_homes:/srv/recursive-factory/homes
+      - ./.data/logs:/srv/recursive-factory/logs
     ports:
       - "3000:3000"
     restart: unless-stopped
@@ -40,6 +46,11 @@ services:
       RF_RUNTIME_DATA_ROOT: /srv/recursive-factory/data
       RF_SOURCE_CODE_ROOT: /srv/recursive-factory/code
       RF_USER_HOME_ROOT: /srv/recursive-factory/homes
+      RF_LOG_DIR: /srv/recursive-factory/logs
+      RF_LOG_LEVEL: info
+      RF_LOG_RETENTION_DAYS: "14"
+      RF_LOG_ENABLE_CONSOLE: "1"
+      RF_LOG_ENABLE_FILE: "1"
       SESSION_SECRET: local-dev-session-secret-change-me
       APP_ENCRYPTION_KEY: recursive-factory-dev-encryption-key
       RF_STRICT_PROJECT_USERS: "1"
@@ -54,6 +65,7 @@ services:
       - rf_code:/srv/recursive-factory/code
       - rf_test_data:/srv/recursive-factory/data
       - rf_homes:/srv/recursive-factory/homes
+      - ./.data/test-logs:/srv/recursive-factory/logs
 
 volumes:
   rf_code:

@@ -1,7 +1,9 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { getLogger } from "@/lib/logging/logger";
 
 let warnedDevKey = false;
 const DEV_ENCRYPTION_KEY = "recursive-factory-dev-encryption-key";
+const logger = getLogger("security.secrets");
 
 function getRawEncryptionKey(): string {
   const key = process.env.APP_ENCRYPTION_KEY?.trim();
@@ -15,7 +17,7 @@ function getRawEncryptionKey(): string {
 
   if (!warnedDevKey) {
     warnedDevKey = true;
-    console.warn("[security] APP_ENCRYPTION_KEY not set. Falling back to a development key.");
+    logger.warn("APP_ENCRYPTION_KEY not set. Falling back to a development key.");
   }
   return DEV_ENCRYPTION_KEY;
 }

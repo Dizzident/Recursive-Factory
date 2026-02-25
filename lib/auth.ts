@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
+import { getLogger } from "@/lib/logging/logger";
 import { authenticateInternalUser, findUserByUsernameOrEmail, listUsers } from "@/lib/mock-db";
 import type { User, UserRole } from "@/lib/types";
 
@@ -10,6 +11,7 @@ const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
 const SESSION_VERSION = 1;
 const DEV_SESSION_SECRET = "recursive-factory-dev-session-secret";
 let warnedAboutDevSecret = false;
+const logger = getLogger("auth");
 
 type SessionPayload = {
   userId: string;
@@ -29,7 +31,7 @@ function getSessionSecret(): string {
 
   if (!warnedAboutDevSecret) {
     // Local-only fallback so dev sessions remain stable across route recompiles.
-    console.warn("[auth] SESSION_SECRET is not set. Falling back to an insecure development secret.");
+    logger.warn("SESSION_SECRET is not set. Falling back to an insecure development secret.");
     warnedAboutDevSecret = true;
   }
   return DEV_SESSION_SECRET;

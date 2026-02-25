@@ -187,3 +187,12 @@
 - [x] Abort DB deletion on git sync failure and return `git_failure`
 - [x] Add API mapping and UI generic error handling for internal deletion failures
 - [x] Expand deletion tests for auth requirement, git failure rollback, and API `git_failure` mapping
+
+### 17) Robust Structured Logging and Retention
+- [x] Add centralized logger with scoped API (`getLogger`) and request context support
+- [x] Add file + console transports with daily rotation and 14-day retention
+- [x] Add metadata redaction and stable error serialization helpers
+- [x] Add host-persisted Docker log bind mounts and log environment defaults
+- [x] Migrate server/runtime call sites from `console.*` to structured logger usage
+- [x] Add request lifecycle logging to high-traffic API routes and server actions
+- [x] Update `AGENTS.md` with required logging style and policy

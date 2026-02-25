@@ -17,6 +17,7 @@ import { getDb } from "@/lib/db/connection";
 import { applyProjectOwnership } from "@/lib/project-user-runtime";
 import { resolveRuntimeDataRoot, resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 import { decryptSecret, encryptSecret } from "@/lib/security/secrets";
+import { getLogger } from "@/lib/logging/logger";
 import type {
   Agent,
   AgentVersionNote,
@@ -63,6 +64,7 @@ const TYPE_REPOSITORY_GENERATED_FILE = "repository_generated_file";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
 export const CURRENT_DATA_SCHEMA_VERSION = "3";
+const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
   id: string;
@@ -2127,7 +2129,7 @@ export async function deleteProjectRepositoryWithOptions(input: {
     accessToken: authorization.accessToken
   });
   if (!parentCheckout.ok) {
-    console.error("[repo:delete] parent checkout sync failed", {
+    logger.error("repository delete parent checkout sync failed", {
       projectId: project.id,
       repositoryId: repository.id,
       actorUserId: input.actorUserId,
@@ -2164,7 +2166,7 @@ export async function deleteProjectRepositoryWithOptions(input: {
       accessToken: authorization.accessToken
     });
     if (input.deleteRemoteRepository) {
-      console.warn("[repo:delete] remote repo deleted but parent submodule removal failed", {
+      logger.warn("repository delete remote removed but parent submodule removal failed", {
         projectId: project.id,
         repositoryId: repository.id,
         actorUserId: input.actorUserId,
@@ -2172,7 +2174,7 @@ export async function deleteProjectRepositoryWithOptions(input: {
         errorDescription: removeResult.errorDescription
       });
     } else {
-      console.error("[repo:delete] parent submodule removal failed", {
+      logger.error("repository delete parent submodule removal failed", {
         projectId: project.id,
         repositoryId: repository.id,
         actorUserId: input.actorUserId,
@@ -2186,7 +2188,7 @@ export async function deleteProjectRepositoryWithOptions(input: {
       errorDescription: removeResult.errorDescription
     };
   }
-  console.info("[repo:delete] parent repository updated", {
+  logger.info("repository delete parent repository updated", {
     projectId: project.id,
     repositoryId: repository.id,
     submodulePath: repository.submodulePath || repository.name

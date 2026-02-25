@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { ClaudeAuthMode, ClaudePermissionRequest, ClaudeSseFrame } from "@/lib/claude/types";
+import { createClientLogger } from "@/lib/logging/client-logger";
 
 export interface ClaudeChatMessage {
   id: string;
@@ -43,6 +44,7 @@ export interface UseClaudeReturn {
   error: string | null;
   restartSession: () => void;
 }
+const logger = createClientLogger("claude.stream.client");
 
 function createClientTabId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -174,14 +176,14 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
           setAuthMode(event.auth.mode);
         }
         if (event.fatal) {
-          console.error("[claude:stream] fatal event", {
+          logger.error("fatal event", {
             projectId: input.projectId,
             appSessionId: input.appSessionId,
             message: event.message,
             authMode: event.auth?.mode
           });
         } else {
-          console.warn("[claude:stream] non-fatal event error", {
+          logger.warn("non-fatal event error", {
             projectId: input.projectId,
             appSessionId: input.appSessionId,
             message: event.message
@@ -206,7 +208,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
       if (!shouldApplyGenericDisconnectError({ terminalEventReceived: terminalEventReceivedRef.current, readyState: source.readyState })) {
         return;
       }
-      console.error("[claude:stream] disconnected", {
+      logger.error("disconnected", {
         projectId: input.projectId,
         appSessionId: input.appSessionId,
         readyState: source.readyState

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 
 import { getDb } from "@/lib/db/connection";
+import { getLogger } from "@/lib/logging/logger";
 import { getSystemSettings } from "@/lib/mock-db";
 import type { SystemSettings } from "@/lib/types";
 
@@ -40,6 +41,7 @@ interface ScheduledJobRow {
 }
 
 const jobRegistry = new Map<string, JobDefinition>();
+const logger = getLogger("scheduler");
 
 function isTestRuntime(): boolean {
   return process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
@@ -354,8 +356,7 @@ function startSchedulerTimer(): void {
   schedulerTimer = setInterval(() => {
     runDueJobsOnce().catch((error) => {
       const message = error instanceof Error ? error.message : String(error);
-      // eslint-disable-next-line no-console
-      console.error(`[scheduler] tick failed: ${message}`);
+      logger.error("tick failed", { message });
     });
   }, POLL_INTERVAL_MS);
   schedulerTimer.unref();
@@ -370,8 +371,7 @@ export function ensureSchedulerStarted(): void {
   // Catch up missed runs quickly on startup.
   runDueJobsOnce().catch((error) => {
     const message = error instanceof Error ? error.message : String(error);
-    // eslint-disable-next-line no-console
-    console.error(`[scheduler] startup run failed: ${message}`);
+    logger.error("startup run failed", { message });
   });
 }
 

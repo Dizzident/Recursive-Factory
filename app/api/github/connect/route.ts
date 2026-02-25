@@ -2,11 +2,17 @@ import { NextResponse } from "next/server";
 
 import { getSessionUser } from "@/lib/auth";
 import { createGithubConnectStart } from "@/lib/github";
+import { getLogger } from "@/lib/logging/logger";
+import { logRequestEnd, logRequestStart } from "@/lib/logging/request-log";
 import { listGithubOrganizationsForUser } from "@/lib/mock-db";
 
+const logger = getLogger("api.github.connect");
+
 export async function POST(request: Request) {
+  const requestLog = logRequestStart(logger, { route: "/api/github/connect", method: "POST" });
   const user = await getSessionUser();
   if (!user) {
+    logRequestEnd(logger, requestLog, 401);
     return NextResponse.json({ error: "unauthorized", error_description: "Login is required." }, { status: 401 });
   }
 
@@ -25,6 +31,7 @@ export async function POST(request: Request) {
     nextPath
   });
   if (!start.ok) {
+    logRequestEnd(logger, requestLog, 500, { userId: user.id, error: start.error });
     return NextResponse.json(
       {
         error: start.error,
@@ -34,15 +41,19 @@ export async function POST(request: Request) {
     );
   }
 
+  logRequestEnd(logger, requestLog, 200, { userId: user.id });
   return NextResponse.json({ authorizeUrl: start.authorizeUrl });
 }
 
 export async function GET() {
+  const requestLog = logRequestStart(logger, { route: "/api/github/connect", method: "GET" });
   const user = await getSessionUser();
   if (!user) {
+    logRequestEnd(logger, requestLog, 401);
     return NextResponse.json({ error: "unauthorized", error_description: "Login is required." }, { status: 401 });
   }
 
+  logRequestEnd(logger, requestLog, 200, { userId: user.id });
   return NextResponse.json({
     organizations: listGithubOrganizationsForUser(user.id)
   });

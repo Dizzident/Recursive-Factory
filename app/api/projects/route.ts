@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 
 import { getSessionUser } from "@/lib/auth";
 import { createGithubRepositoryRemote, deleteGithubRepositoryRemote } from "@/lib/github";
+import { getLogger } from "@/lib/logging/logger";
+import { logRequestEnd, logRequestStart } from "@/lib/logging/request-log";
 import { initializeProjectWithGithub, listProjectsForUser } from "@/lib/mock-db";
 
 interface CreateProjectBody {
@@ -10,20 +12,27 @@ interface CreateProjectBody {
   githubOrg?: unknown;
 }
 
+const logger = getLogger("api.projects");
+
 export async function GET() {
+  const requestLog = logRequestStart(logger, { route: "/api/projects", method: "GET" });
   const user = await getSessionUser();
   if (!user) {
+    logRequestEnd(logger, requestLog, 401);
     return NextResponse.json({ error: "unauthorized", error_description: "Login is required." }, { status: 401 });
   }
 
+  logRequestEnd(logger, requestLog, 200, { userId: user.id });
   return NextResponse.json({
     projects: listProjectsForUser(user.id)
   });
 }
 
 export async function POST(request: Request) {
+  const requestLog = logRequestStart(logger, { route: "/api/projects", method: "POST" });
   const user = await getSessionUser();
   if (!user) {
+    logRequestEnd(logger, requestLog, 401);
     return NextResponse.json({ error: "unauthorized", error_description: "Login is required." }, { status: 401 });
   }
 
@@ -31,6 +40,7 @@ export async function POST(request: Request) {
   try {
     body = (await request.json()) as CreateProjectBody;
   } catch {
+    logRequestEnd(logger, requestLog, 400, { userId: user.id, reason: "invalid_json" });
     return NextResponse.json({ error: "invalid_json", error_description: "Request body must be valid JSON." }, { status: 400 });
   }
 
@@ -38,6 +48,7 @@ export async function POST(request: Request) {
   const description = typeof body.description === "string" ? body.description.trim() : "";
   const githubOrg = typeof body.githubOrg === "string" ? body.githubOrg.trim() : "";
   if (!name || !description || !githubOrg) {
+    logRequestEnd(logger, requestLog, 400, { userId: user.id, reason: "invalid_request" });
     return NextResponse.json(
       { error: "invalid_request", error_description: "name, description, and githubOrg are required." },
       { status: 400 }
@@ -53,7 +64,8 @@ export async function POST(request: Request) {
     deleteRemoteRepository: deleteGithubRepositoryRemote
   });
   if (!result.ok) {
-    console.error("[api:projects:create] failed", {
+    logger.error("project create failed", {
+      requestId: requestLog.requestId,
       userId: user.id,
       githubOrg,
       name,
@@ -68,6 +80,7 @@ export async function POST(request: Request) {
           : result.error === "github_not_connected"
             ? 400
             : 409;
+    logRequestEnd(logger, requestLog, status, { userId: user.id, error: result.error });
     return NextResponse.json(
       {
         error: result.error,
@@ -77,5 +90,6 @@ export async function POST(request: Request) {
     );
   }
 
+  logRequestEnd(logger, requestLog, 201, { userId: user.id, projectId: result.value.id });
   return NextResponse.json({ project: result.value }, { status: 201 });
 }
