@@ -117,7 +117,16 @@ export async function GET(request: Request) {
     });
   }
 
-  const auth = await resolveClaudeRuntimeAuth();
+  const settings = getSystemSettings();
+  const workingDirectory = join(settings.sourceCodeRoot, projectId, "repo");
+  const projectIdentity = ensureProjectUnixIdentity(projectId);
+  mkdirSync(workingDirectory, { recursive: true });
+  const auth = await resolveClaudeRuntimeAuth({
+    env: withProjectEnv(projectId),
+    uid: projectIdentity.uid,
+    gid: projectIdentity.gid,
+    cwd: workingDirectory
+  });
   if (auth.mode === "unavailable") {
     scopedRequestLogger.error("auth unavailable", {
       userId: user.id,
@@ -138,11 +147,6 @@ export async function GET(request: Request) {
       }
     });
   }
-
-  const settings = getSystemSettings();
-  const workingDirectory = join(settings.sourceCodeRoot, projectId, "repo");
-  const projectIdentity = ensureProjectUnixIdentity(projectId);
-  mkdirSync(workingDirectory, { recursive: true });
 
   const runtimeSession = ensureRuntimeSession({
     userId: user.id,

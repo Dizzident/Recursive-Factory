@@ -196,3 +196,20 @@
 - [x] Migrate server/runtime call sites from `console.*` to structured logger usage
 - [x] Add request lifecycle logging to high-traffic API routes and server actions
 - [x] Update `AGENTS.md` with required logging style and policy
+
+### 18) Project-Scoped Claude Max Login Terminal
+- [x] Add terminal dependencies (`@xterm/xterm`, `@xterm/addon-fit`, `node-pty`) and integrate xterm global styles
+- [x] Add project-scoped Claude login access guard (`admin` + `power_user`) for API routes and page
+- [x] Implement in-memory PTY auth terminal store with one-session-per-user/project reuse
+- [x] Implement PTY session idle timeout expiration + cleanup and explicit session end operation
+- [x] Add API routes for terminal session start, stream, input, resize, verify, and session end
+- [x] Add Project Settings launch action for Claude Max sign-in and success/error banners
+- [x] Add dedicated `/projects/[projectId]/claude-login` xterm UI with bottom verification button
+- [x] Restrict terminal command surface to `claude auth login` under project Unix identity
+- [x] Extend auth resolver probe options with `uid`, `gid`, `cwd` support
+- [x] Update `/api/claude/stream` auth resolution to use project user env/identity context
+- [x] Add tests for resolver passthrough, terminal store lifecycle, and new Claude login API guards/status handling
+- [x] Run verification: `npm run build`
+- [x] Run verification: `npm test`
+- [x] Run verification: `npm run docker:build`
+- [x] Run verification: `npm run docker:up`

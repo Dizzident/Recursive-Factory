@@ -1,5 +1,8 @@
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
+import { resolveProjectClaudeOAuthTokenPath } from "@/lib/claude/oauth-token-store";
 import { enforceProjectPath, resolveProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 
 describe("project user runtime", () => {
@@ -17,6 +20,22 @@ describe("project user runtime", () => {
     expect(env.HOME).toBeTruthy();
     expect(env.USER).toBeTruthy();
     expect(env.LOGNAME).toBeTruthy();
+  });
+
+  it("injects stored project OAuth token into env", () => {
+    const projectId = "p-recursive-oauth";
+    const identity = resolveProjectUnixIdentity(projectId);
+    const tokenPath = resolveProjectClaudeOAuthTokenPath(identity.homeDir);
+    mkdirSync(identity.homeDir, { recursive: true });
+    mkdirSync(tokenPath.replace(/\/[^/]+$/, ""), { recursive: true });
+    writeFileSync(tokenPath, "sk-ant-oat01-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890_abcd\n");
+
+    try {
+      const env = withProjectEnv(projectId, { ...process.env });
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("sk-ant-oat01-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890_abcd");
+    } finally {
+      rmSync(identity.homeDir, { recursive: true, force: true });
+    }
   });
 
   it("rejects escaped project paths", () => {

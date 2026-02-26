@@ -32,4 +32,34 @@ describe("resolveClaudeRuntimeAuth", () => {
     expect(resolved.mode).toBe("unavailable");
     expect(resolved.info.reason).toContain("ANTHROPIC_API_KEY");
   });
+
+  it("forwards uid, gid, and cwd to the CLI auth probe", async () => {
+    let probeInput: Record<string, unknown> | undefined;
+    await resolveClaudeRuntimeAuth({
+      env: { ...process.env },
+      uid: 1001,
+      gid: 1002,
+      cwd: "/tmp/project-cwd",
+      probeCliLogin: async (options) => {
+        probeInput = options as unknown as Record<string, unknown>;
+        return true;
+      }
+    });
+
+    expect(probeInput?.uid).toBe(1001);
+    expect(probeInput?.gid).toBe(1002);
+    expect(probeInput?.cwd).toBe("/tmp/project-cwd");
+  });
+
+  it("detects CLI login from JSON auth status output", async () => {
+    const resolved = await resolveClaudeRuntimeAuth({
+      env: { ...process.env },
+      probeCliLogin: async () => {
+        return JSON.parse('{ "loggedIn": true }').loggedIn === true;
+      }
+    });
+
+    expect(resolved.mode).toBe("cli_login");
+    expect(resolved.info.mode).toBe("cli_login");
+  });
 });

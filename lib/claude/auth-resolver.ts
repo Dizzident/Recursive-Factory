@@ -1,42 +1,198 @@
 import { execFile } from "node:child_process";
+import type { ExecFileException } from "node:child_process";
 
 import type { ClaudeAuthMode, ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
 
 interface ProbeOptions {
   claudeBinary?: string;
   env?: NodeJS.ProcessEnv;
+  uid?: number;
+  gid?: number;
+  cwd?: string;
   timeoutMs?: number;
 }
 
-function containsLoggedInText(output: string): boolean {
-  const normalized = output.toLowerCase();
-  return normalized.includes("logged in") || normalized.includes("authenticated") || normalized.includes("active account");
+export interface ClaudeCliCommandDetails {
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  timedOut: boolean;
+  errorCode?: string;
+  stdout: string;
+  stderr: string;
 }
 
-export async function probeClaudeCliLogin(options?: ProbeOptions): Promise<boolean> {
+interface ParsedAuthStatus {
+  loggedIn?: boolean;
+  authMethod?: string;
+  apiProvider?: string;
+}
+
+function parseAuthStatusJson(output: string): ParsedAuthStatus | undefined {
+  const trimmed = output.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      loggedIn?: unknown;
+      authMethod?: unknown;
+      apiProvider?: unknown;
+    };
+    return {
+      loggedIn: typeof parsed.loggedIn === "boolean" ? parsed.loggedIn : undefined,
+      authMethod: typeof parsed.authMethod === "string" ? parsed.authMethod : undefined,
+      apiProvider: typeof parsed.apiProvider === "string" ? parsed.apiProvider : undefined
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function evaluateAuthStatusOutput(output: string): {
+  authenticated: boolean;
+  reason: string;
+  parsed?: ParsedAuthStatus;
+} {
+  const normalized = output.toLowerCase();
+  if (normalized.includes("logged in") || normalized.includes("authenticated") || normalized.includes("active account")) {
+    return {
+      authenticated: true,
+      reason: "text_match"
+    };
+  }
+
+  if (/"loggedin"\s*:\s*false/i.test(output)) {
+    return {
+      authenticated: false,
+      reason: "json_loggedIn_false_pattern"
+    };
+  }
+
+  const parsed = parseAuthStatusJson(output);
+  if (parsed?.loggedIn === true) {
+    return {
+      authenticated: true,
+      reason: "json_loggedIn_true",
+      parsed
+    };
+  }
+  if (parsed?.loggedIn === false) {
+    return {
+      authenticated: false,
+      reason: "json_loggedIn_false",
+      parsed
+    };
+  }
+  if (typeof parsed?.authMethod === "string") {
+    const method = parsed.authMethod.trim().toLowerCase();
+    if (method && method !== "none") {
+      return {
+        authenticated: true,
+        reason: "json_auth_method_non_none",
+        parsed
+      };
+    }
+    if (method === "none") {
+      return {
+        authenticated: false,
+        reason: "json_auth_method_none",
+        parsed
+      };
+    }
+  }
+
+  if (normalized.includes("not logged in") || normalized.includes("authmethod") && normalized.includes("none")) {
+    return {
+      authenticated: false,
+      reason: "text_match_not_logged_in"
+    };
+  }
+
+  if (/"loggedin"\s*:\s*true/i.test(output)) {
+    return {
+      authenticated: true,
+      reason: "json_loggedIn_true_pattern"
+    };
+  }
+
+  return {
+    authenticated: false,
+    reason: "unknown"
+  };
+}
+
+function summarizeOutput(text: string): string {
+  return text.trim().slice(0, 1200);
+}
+
+export interface ClaudeCliProbeDetails {
+  authenticated: boolean;
+  reason: string;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  timedOut: boolean;
+  errorCode?: string;
+  stdout: string;
+  stderr: string;
+  parsed?: ParsedAuthStatus;
+}
+
+export async function runClaudeCliCommandDetailed(
+  args: string[],
+  options?: ProbeOptions
+): Promise<ClaudeCliCommandDetails> {
   const binary = options?.claudeBinary || "claude";
   const timeoutMs = options?.timeoutMs ?? 4000;
 
-  return new Promise<boolean>((resolve) => {
+  return new Promise<ClaudeCliCommandDetails>((resolve) => {
     execFile(
       binary,
-      ["auth", "status"],
+      args,
       {
         env: options?.env,
+        uid: options?.uid,
+        gid: options?.gid,
+        cwd: options?.cwd,
         timeout: timeoutMs,
         windowsHide: true
       },
       (error, stdout, stderr) => {
-        if (!error) {
-          resolve(true);
-          return;
-        }
-
-        const combined = `${stdout || ""}\n${stderr || ""}`;
-        resolve(containsLoggedInText(combined));
+        const execError = error as ExecFileException | null;
+        resolve({
+          exitCode: typeof execError?.code === "number" ? execError.code : error ? null : 0,
+          signal: execError?.signal ?? null,
+          timedOut: Boolean(execError?.killed && execError?.signal === "SIGTERM"),
+          errorCode: typeof execError?.code === "string" ? execError.code : undefined,
+          stdout: summarizeOutput(stdout || ""),
+          stderr: summarizeOutput(stderr || "")
+        });
       }
     );
   });
+}
+
+export async function probeClaudeCliLoginDetailed(options?: ProbeOptions): Promise<ClaudeCliProbeDetails> {
+  const command = await runClaudeCliCommandDetailed(["auth", "status"], options);
+  const combined = `${command.stdout || ""}\n${command.stderr || ""}`;
+  const evaluated = evaluateAuthStatusOutput(combined);
+
+  return {
+    authenticated: evaluated.authenticated,
+    reason: evaluated.reason,
+    exitCode: command.exitCode,
+    signal: command.signal,
+    timedOut: command.timedOut,
+    errorCode: command.errorCode,
+    stdout: command.stdout,
+    stderr: command.stderr,
+    parsed: evaluated.parsed
+  };
+}
+
+export async function probeClaudeCliLogin(options?: ProbeOptions): Promise<boolean> {
+  const details = await probeClaudeCliLoginDetailed(options);
+  return details.authenticated;
 }
 
 export interface ResolveClaudeAuthResult {
@@ -48,6 +204,9 @@ export interface ResolveClaudeAuthResult {
 interface ResolveClaudeAuthOptions {
   claudeBinary?: string;
   env?: NodeJS.ProcessEnv;
+  uid?: number;
+  gid?: number;
+  cwd?: string;
   probeCliLogin?: (options?: ProbeOptions) => Promise<boolean>;
 }
 
@@ -60,7 +219,10 @@ export async function resolveClaudeRuntimeAuth(options?: ResolveClaudeAuthOption
   const probe = options?.probeCliLogin ?? probeClaudeCliLogin;
   const hasCliLogin = await probe({
     claudeBinary: options?.claudeBinary,
-    env: mergedEnv
+    env: mergedEnv,
+    uid: options?.uid,
+    gid: options?.gid,
+    cwd: options?.cwd
   });
 
   if (hasCliLogin) {

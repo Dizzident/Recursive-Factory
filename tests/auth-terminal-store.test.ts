@@ -1,0 +1,204 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+interface FakeTerminal {
+  pid: number;
+  onData: (cb: (chunk: string) => void) => void;
+  onExit: (cb: (event: { exitCode?: number; signal?: number }) => void) => void;
+  write: (data: string) => void;
+  resize: (cols: number, rows: number) => void;
+  kill: (signal?: string) => void;
+}
+
+const fakeSpawn = vi.fn();
+
+vi.mock("node-pty", () => ({
+  spawn: fakeSpawn
+}));
+
+function buildFakeTerminal(pid = 999): {
+  terminal: FakeTerminal;
+  emitData: (chunk: string) => void;
+  emitExit: (event: { exitCode?: number; signal?: number }) => void;
+  writes: string[];
+  resizes: Array<{ cols: number; rows: number }>;
+  kills: string[];
+} {
+  const dataListeners = new Set<(chunk: string) => void>();
+  const exitListeners = new Set<(event: { exitCode?: number; signal?: number }) => void>();
+  const writes: string[] = [];
+  const resizes: Array<{ cols: number; rows: number }> = [];
+  const kills: string[] = [];
+  return {
+    terminal: {
+      pid,
+      onData: (cb) => {
+        dataListeners.add(cb);
+      },
+      onExit: (cb) => {
+        exitListeners.add(cb);
+      },
+      write: (data) => {
+        writes.push(data);
+      },
+      resize: (cols, rows) => {
+        resizes.push({ cols, rows });
+      },
+      kill: (signal = "SIGTERM") => {
+        kills.push(signal);
+      }
+    },
+    emitData: (chunk) => {
+      for (const listener of dataListeners) {
+        listener(chunk);
+      }
+    },
+    emitExit: (event) => {
+      for (const listener of exitListeners) {
+        listener(event);
+      }
+    },
+    writes,
+    resizes,
+    kills
+  };
+}
+
+describe("auth-terminal-store", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    fakeSpawn.mockReset();
+    delete process.env.RF_AUTH_TERMINAL_IDLE_TTL_MS;
+  });
+
+  it("reuses active sessions per user and project", async () => {
+    const fake = buildFakeTerminal();
+    fakeSpawn.mockReturnValue(fake.terminal);
+    const store = await import("@/lib/claude/auth-terminal-store");
+
+    const first = store.createOrReuseAuthTerminalSession({
+      userId: "u-1",
+      projectId: "p-1",
+      uid: 1000,
+      gid: 1000,
+      cwd: "/tmp",
+      env: process.env
+    });
+    const second = store.createOrReuseAuthTerminalSession({
+      userId: "u-1",
+      projectId: "p-1",
+      uid: 1000,
+      gid: 1000,
+      cwd: "/tmp",
+      env: process.env
+    });
+
+    expect(first.recovered).toBe(false);
+    expect(second.recovered).toBe(true);
+    expect(second.session.terminalSessionId).toBe(first.session.terminalSessionId);
+    expect(fakeSpawn).toHaveBeenCalledTimes(1);
+  });
+
+  it("creates a new session when forceNew is requested", async () => {
+    const fakeFirst = buildFakeTerminal(501);
+    const fakeSecond = buildFakeTerminal(502);
+    fakeSpawn.mockReturnValueOnce(fakeFirst.terminal).mockReturnValueOnce(fakeSecond.terminal);
+    const store = await import("@/lib/claude/auth-terminal-store");
+
+    const first = store.createOrReuseAuthTerminalSession({
+      userId: "u-force",
+      projectId: "p-force",
+      uid: 1000,
+      gid: 1000,
+      cwd: "/tmp",
+      env: process.env
+    });
+    const second = store.createOrReuseAuthTerminalSession({
+      userId: "u-force",
+      projectId: "p-force",
+      uid: 1000,
+      gid: 1000,
+      cwd: "/tmp",
+      env: process.env,
+      forceNew: true
+    });
+
+    expect(first.session.terminalSessionId).not.toBe(second.session.terminalSessionId);
+    expect(second.recovered).toBe(false);
+    expect(fakeFirst.kills).toContain("SIGTERM");
+    expect(fakeSpawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("supports input/resize and explicit end with ownership checks", async () => {
+    const fake = buildFakeTerminal(201);
+    fakeSpawn.mockReturnValue(fake.terminal);
+    const store = await import("@/lib/claude/auth-terminal-store");
+
+    const created = store.createOrReuseAuthTerminalSession({
+      userId: "u-2",
+      projectId: "p-2",
+      uid: 1000,
+      gid: 1000,
+      cwd: "/tmp",
+      env: process.env
+    });
+
+    const denied = store.writeAuthTerminalInput({
+      terminalSessionId: created.session.terminalSessionId,
+      userId: "u-x",
+      projectId: "p-2",
+      data: "no"
+    });
+    const wrote = store.writeAuthTerminalInput({
+      terminalSessionId: created.session.terminalSessionId,
+      userId: "u-2",
+      projectId: "p-2",
+      data: "yes"
+    });
+    const resized = store.resizeAuthTerminal({
+      terminalSessionId: created.session.terminalSessionId,
+      userId: "u-2",
+      projectId: "p-2",
+      cols: 120,
+      rows: 40
+    });
+    const ended = store.endAuthTerminalSession({
+      terminalSessionId: created.session.terminalSessionId,
+      userId: "u-2",
+      projectId: "p-2"
+    });
+
+    expect(denied).toBe(false);
+    expect(wrote).toBe(true);
+    expect(resized).toBe(true);
+    expect(ended).toBe(true);
+    expect(fake.writes).toEqual(["yes"]);
+    expect(fake.resizes).toEqual([{ cols: 120, rows: 40 }]);
+    expect(fake.kills).toContain("SIGTERM");
+  });
+
+  it("expires idle sessions and cleans them up", async () => {
+    process.env.RF_AUTH_TERMINAL_IDLE_TTL_MS = "1";
+    const fake = buildFakeTerminal(301);
+    fakeSpawn.mockReturnValue(fake.terminal);
+    const store = await import("@/lib/claude/auth-terminal-store");
+
+    const created = store.createOrReuseAuthTerminalSession({
+      userId: "u-3",
+      projectId: "p-3",
+      uid: 1000,
+      gid: 1000,
+      cwd: "/tmp",
+      env: process.env
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const session = store.getAuthTerminalSession({
+      terminalSessionId: created.session.terminalSessionId,
+      userId: "u-3",
+      projectId: "p-3"
+    });
+
+    expect(session).toBeUndefined();
+    expect(fake.kills).toContain("SIGTERM");
+  });
+});

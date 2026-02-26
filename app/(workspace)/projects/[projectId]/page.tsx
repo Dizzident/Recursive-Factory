@@ -44,7 +44,7 @@ export default async function ProjectOverviewPage({
   searchParams: Promise<{ modal?: string; saved?: string; error?: string }>;
 }) {
   const { projectId } = await params;
-  await requireProjectAccess(projectId);
+  const user = await requireProjectAccess(projectId);
   const query = await searchParams;
   const project = getProjectById(projectId);
 
@@ -71,8 +71,18 @@ export default async function ProjectOverviewPage({
       {query.saved === "settings" ? (
         <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Project settings saved.</p>
       ) : null}
+      {query.saved === "claude_login" ? (
+        <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">
+          Claude login verified for this project user.
+        </p>
+      ) : null}
       {query.error === "invalid_settings" ? (
         <p className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">API key is required.</p>
+      ) : null}
+      {query.error === "claude_login_forbidden" ? (
+        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
+          Admin or power user role is required to manage project Claude login.
+        </p>
       ) : null}
 
       <div className="rf-panel p-6">
@@ -201,6 +211,11 @@ export default async function ProjectOverviewPage({
                 <input type="checkbox" name="externalApiAccessEnabled" defaultChecked={settings.externalApiAccessEnabled} />
                 Enable external API access
               </label>
+              {user.role === "admin" || user.role === "power_user" ? (
+                <Link href={`/projects/${projectId}/claude-login`} className="rf-button-secondary w-full text-center">
+                  Sign In To Claude Max
+                </Link>
+              ) : null}
               <div className="flex gap-2 pt-2">
                 <Link href={`/projects/${projectId}`} className="rf-button-secondary flex-1">
                   Cancel

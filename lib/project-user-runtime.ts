@@ -3,6 +3,7 @@ import { chmodSync, chownSync, existsSync, mkdirSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 
+import { readProjectClaudeOAuthToken } from "@/lib/claude/oauth-token-store";
 import { resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 
 const UID_MIN = Number(process.env.RF_PROJECT_UID_MIN || "20000");
@@ -243,13 +244,22 @@ export function ensureProjectUnixIdentity(projectId: string): ProjectUnixIdentit
 
 export function withProjectEnv(projectId: string, baseEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const identity = ensureProjectUnixIdentity(projectId);
-  return {
+  const merged: NodeJS.ProcessEnv = {
     ...process.env,
     ...(baseEnv || {}),
     HOME: identity.homeDir,
     USER: identity.username,
     LOGNAME: identity.username
   };
+
+  if (!merged.CLAUDE_CODE_OAUTH_TOKEN) {
+    const storedToken = readProjectClaudeOAuthToken(identity.homeDir);
+    if (storedToken) {
+      merged.CLAUDE_CODE_OAUTH_TOKEN = storedToken;
+    }
+  }
+
+  return merged;
 }
 
 export function runAsProjectUser(input: RunAsProjectUserInput): {
