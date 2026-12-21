@@ -312,3 +312,11 @@ See `docs/PLAYBOOKS.md`. Not part of `SPEC.md`.
 - [ ] Next: email / Slack notifications for attention items (in-app only for now)
 - [ ] Next: DevOps actions beyond read-only checks (restart, rollback, cleanup)
 - [ ] Next: playbook version history (prompt/budget changes with notes, like agent versions)
+
+## 25) Improvement queue (2026-12-21)
+
+- [x] it-503: test suite is hermetic (global setup points RF_* paths at a per-run temp dir; Docker/CI values kept)
+- [x] it-504: AGENTS.md section "Working in a Recursive Factory session"
+- [x] it-505: execution prompt tells the agent to check for already-finished work before starting
+- [x] it-507: session environment notes (no RF_* / secrets, npm ci, git identity, verify CLI flags) in AGENTS.md
+- [x] it-508: re-submitted tasks are reported as done when the work and passing tests already exist
