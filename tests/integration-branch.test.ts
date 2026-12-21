@@ -1,0 +1,319 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+
+import { loadPolicy } from "@/lib/autonomy/policy-store";
+import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
+import { buildHandBackMessage, enqueueIntegration, integrationEnabled, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
+import { getProjectIntegrationState } from "@/lib/integration-state";
+import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
+import {
+  connectGithubForUserOrg,
+  createSession,
+  getParentRepositoryByProjectId,
+  getSessionById,
+  getSystemSettings,
+  listAttentionItems,
+  listAutopilotAudit,
+  patchSession,
+  setProjectMaxParallelSessions,
+  setSessionPlan,
+  transitionSessionStatus
+} from "@/lib/mock-db";
+import { transitionSession } from "@/lib/session-lifecycle";
+import { PROJECT, clearBusyProject } from "./autonomy-helpers";
+
+const shared = () => join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
+const defaultBranch = () => getParentRepositoryByProjectId(PROJECT)!.defaultBranch;
+
+function git(cwd: string, ...args: string[]) {
+  return execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd, encoding: "utf8" }).trim();
+}
+
+/** A shared checkout with `origin/<default>` and a package.json with typecheck and test scripts. */
+function setupRepo() {
+  const repo = shared();
+  rmSync(join(repo, ".."), { recursive: true, force: true });
+  mkdirSync(repo, { recursive: true });
+  writeDefaultGitIdentity(ensureProjectUnixIdentity(PROJECT));
+  execFileSync("git", ["init", "-q", "-b", defaultBranch(), repo]);
+  writeFileSync(join(repo, "shared.txt"), "line 1\nline 2\nline 3\n");
+  writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { typecheck: "x", test: "y" } }));
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "base");
+  git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, "HEAD");
+  return repo;
+}
+
+/** Creates a branch with one commit that writes `content` to `file`, then returns to the default branch. */
+function branchWith(repo: string, branch: string, file: string, content: string) {
+  git(repo, "checkout", "-q", "-b", branch, defaultBranch());
+  writeFileSync(join(repo, file), content);
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", `work on ${branch}`);
+  git(repo, "checkout", "-q", defaultBranch());
+}
+
+function acceptedSession(branch: string) {
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: `Work on ${branch}` });
+  setSessionPlan(session.id, "Steps:\n1. Do it");
+  patchSession(session.id, { branchName: branch });
+  transitionSessionStatus(session.id, "completed");
+  return session.id;
+}
+
+interface RunnerState {
+  failTests?: (cwd: string) => boolean;
+  failTypecheck?: boolean;
+}
+
+function fakeRunner(state: RunnerState = {}) {
+  const calls: string[] = [];
+  const runner: CheckoutRunner = async ({ cwd, command, args }) => {
+    const line = `${command} ${args.join(" ")}`;
+    calls.push(line);
+    if (line === "npm run typecheck" && state.failTypecheck) {
+      return { status: 1, stdout: "src/a.ts(1,1): error TS2322", stderr: "", timedOut: false };
+    }
+    if (line === "npm test" && state.failTests?.(cwd)) {
+      return { status: 1, stdout: " FAIL  tests/a.test.ts > breaks\nTests  1 failed", stderr: "", timedOut: false };
+    }
+    return { status: 0, stdout: "", stderr: "", timedOut: false };
+  };
+  return { runner, calls };
+}
+
+
+const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "rs", alreadyRunning: false }));
+const deps = (extra: Record<string, unknown> = {}) => ({ mode: "real" as const, hasScript: () => true, startAgent: startAgent as never, ...extra });
+
+beforeEach(() => {
+  clearBusyProject();
+  startAgent.mockClear();
+  setProjectMaxParallelSessions(PROJECT, 2);
+});
+
+describe("when integration applies", () => {
+  it("is for projects that run sessions in parallel and for sessions that have a branch", () => {
+    setProjectMaxParallelSessions(PROJECT, 1);
+    expect(integrationEnabled(PROJECT)).toBe(false);
+    const single = acceptedSession("rf/session-x");
+    expect(enqueueIntegration(single)).toBe(false);
+    expect(getSessionById(single)?.integrationState).toBeUndefined();
+
+    setProjectMaxParallelSessions(PROJECT, 2);
+    const noBranch = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "legacy" });
+    expect(enqueueIntegration(noBranch.id)).toBe(false);
+    expect(enqueueIntegration(acceptedSession("rf/session-y"))).toBe(true);
+  });
+
+  it("queues a session when it is accepted", () => {
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Work" });
+    setSessionPlan(session.id, "Steps:\n1. x");
+    patchSession(session.id, { branchName: "rf/session-z" });
+    transitionSession(session.id, "completed");
+    expect(getSessionById(session.id)?.integrationState).toMatchObject({ status: "queued", attempts: 0 });
+    expect(getProjectIntegrationState(PROJECT).queuedSessionIds).toEqual([session.id]);
+  });
+
+  it("names the branch and the steps in the message to the session", () => {
+    const message = buildHandBackMessage("conflict", "Conflicting files: shared.txt.");
+    expect(message).toContain("rf/integration");
+    expect(message).toContain("git merge rf/integration");
+    expect(message).toContain("shared.txt");
+    expect(message).toContain("Do not push");
+  });
+});
+
+describe.skipIf(process.getuid?.() === 0)("merging with real git", () => {
+  it("merges accepted branches one at a time in acceptance order and checks after each merge", async () => {
+    const repo = setupRepo();
+    branchWith(repo, "rf/session-a", "a.txt", "from a\n");
+    branchWith(repo, "rf/session-b", "b.txt", "from b\n");
+    const a = acceptedSession("rf/session-a");
+    const b = acceptedSession("rf/session-b");
+    enqueueIntegration(b);
+    patchSession(b, { integrationState: { ...getSessionById(b)!.integrationState!, queuedAt: "2030-01-01T00:00:02.000Z" } });
+    enqueueIntegration(a);
+    patchSession(a, { integrationState: { ...getSessionById(a)!.integrationState!, queuedAt: "2030-01-01T00:00:01.000Z" } });
+
+    const { runner, calls } = fakeRunner();
+    const outcomes = await runIntegration(PROJECT, deps({ runner }));
+    expect(outcomes).toEqual([
+      { sessionId: a, result: "merged" },
+      { sessionId: b, result: "merged" }
+    ]);
+    // Type check then tests after each merge, before the next one starts (npm ci runs first only to install).
+    expect(calls.filter((line) => !line.startsWith("npm ci"))).toEqual(["npm run typecheck", "npm test", "npm run typecheck", "npm test"]);
+
+    const integration = integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
+    expect(git(integration, "rev-parse", "--abbrev-ref", "HEAD")).toBe("rf/integration");
+    const subjects = git(integration, "log", "--merges", "--format=%s", "--reverse").split("\n");
+    expect(subjects).toEqual([`Integrate ${a} (rf/session-a)`, `Integrate ${b} (rf/session-b)`]);
+    expect(getSessionById(a)?.integrationState).toMatchObject({ status: "merged" });
+    expect(getSessionById(b)?.integrationState?.mergedCommit).toBe(git(integration, "rev-parse", "HEAD"));
+    expect(getProjectIntegrationState(PROJECT)).toMatchObject({ status: "ready", mergedSessionIds: [a, b], queuedSessionIds: [] });
+
+    // The default branch is never touched.
+    expect(git(repo, "rev-parse", defaultBranch())).toBe(git(repo, "rev-parse", `origin/${defaultBranch()}`));
+    // Ready is surfaced (policy: ask), not acted on.
+    const ready = listAttentionItems({ status: "open" }).find((item) => item.title.includes("rf/integration is ready"));
+    expect(ready?.recommendation).toMatch(/asks before anything goes to/);
+    expect(loadPolicy(PROJECT).rules.mergeToDefaultBranch).toBe("ask");
+    expect(listAutopilotAudit(PROJECT).some((entry) => entry.ruleId === "merge_to_default_branch" && entry.kind === "recorded")).toBe(true);
+  });
+
+  it("pushes only the integration branch for review, never the default branch", async () => {
+    const repo = setupRepo();
+    branchWith(repo, "rf/session-a", "a.txt", "from a\n");
+    const parent = getParentRepositoryByProjectId(PROJECT)!;
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: parent.githubOrg, accessToken: "token-admin" });
+    const a = acceptedSession("rf/session-a");
+    enqueueIntegration(a);
+    const push = vi.fn(() => ({ ok: true as const, value: { pushed: true as const, branch: "rf/integration", commits: 1 } }));
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner, push }));
+    expect(push).toHaveBeenCalledTimes(1);
+    const input = (push.mock.calls[0] as unknown as [Record<string, unknown>])[0];
+    expect(input).toMatchObject({ parentRepositoryPath: integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT), defaultBranch: defaultBranch(), accessToken: "token-admin" });
+    expect(input.branch).toBeUndefined(); // HEAD of the integration worktree: rf/integration
+    expect(getProjectIntegrationState(PROJECT).note).toContain("Pushed to rf/integration");
+  });
+
+  it("sends a conflicting branch back to its session instead of asking the user, and leaves the integration branch as it was", async () => {
+    const repo = setupRepo();
+    git(repo, "checkout", "-q", "-b", "rf/session-a", defaultBranch());
+    writeFileSync(join(repo, "shared.txt"), "line 1\nA changed line 2\nline 3\n");
+    git(repo, "commit", "-q", "-am", "a");
+    git(repo, "checkout", "-q", "-b", "rf/session-b", defaultBranch());
+    writeFileSync(join(repo, "shared.txt"), "line 1\nB changed line 2\nline 3\n");
+    git(repo, "commit", "-q", "-am", "b");
+    git(repo, "checkout", "-q", defaultBranch());
+    const a = acceptedSession("rf/session-a");
+    const b = acceptedSession("rf/session-b");
+    enqueueIntegration(a);
+    patchSession(a, { integrationState: { ...getSessionById(a)!.integrationState!, queuedAt: "2030-01-01T00:00:01.000Z" } });
+    enqueueIntegration(b);
+    patchSession(b, { integrationState: { ...getSessionById(b)!.integrationState!, queuedAt: "2030-01-01T00:00:02.000Z" } });
+
+    const { runner } = fakeRunner();
+    const outcomes = await runIntegration(PROJECT, deps({ runner }));
+    expect(outcomes.map((outcome) => [outcome.sessionId, outcome.result])).toEqual([[a, "merged"], [b, "conflict"]]);
+
+    const integration = integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
+    expect(git(integration, "status", "--porcelain")).toBe("");
+    expect(git(integration, "rev-parse", "HEAD")).toBe(getSessionById(a)?.integrationState?.mergedCommit);
+    expect(getSessionById(b)).toMatchObject({ status: "executing", integrationState: { status: "conflict", attempts: 1 } });
+    expect(startAgent).toHaveBeenCalledTimes(1);
+    const sent = (startAgent.mock.calls[0] as unknown as [{ sessionId: string; message: string }])[0];
+    expect(sent.sessionId).toBe(b);
+    expect(sent.message).toContain("shared.txt");
+    expect(sent.message).toContain("git merge rf/integration");
+    expect(listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision")).toHaveLength(0);
+    expect(getProjectIntegrationState(PROJECT)).toMatchObject({ mergedSessionIds: [a] });
+
+    // The agent merges the integration branch into its own and finishes again: the branch now integrates cleanly.
+    git(repo, "checkout", "-q", "rf/session-b");
+    git(repo, "merge", "-q", "-X", "theirs", "rf/integration", "-m", "update onto integration");
+    git(repo, "checkout", "-q", defaultBranch());
+    transitionSession(b, "completed");
+    expect(getSessionById(b)?.integrationState).toMatchObject({ status: "queued", attempts: 1 });
+    const second = await runIntegration(PROJECT, deps({ runner }));
+    expect(second).toEqual([{ sessionId: b, result: "merged" }]);
+    expect(getProjectIntegrationState(PROJECT).mergedSessionIds).toEqual([a, b]);
+  });
+
+  it("undoes a merge whose checks fail and hands it back with the failing output", async () => {
+    const repo = setupRepo();
+    branchWith(repo, "rf/session-a", "a.txt", "from a\n");
+    branchWith(repo, "rf/session-b", "b.txt", "from b\n");
+    const a = acceptedSession("rf/session-a");
+    const b = acceptedSession("rf/session-b");
+    enqueueIntegration(a);
+    patchSession(a, { integrationState: { ...getSessionById(a)!.integrationState!, queuedAt: "2030-01-01T00:00:01.000Z" } });
+    enqueueIntegration(b);
+    patchSession(b, { integrationState: { ...getSessionById(b)!.integrationState!, queuedAt: "2030-01-01T00:00:02.000Z" } });
+
+    const fake = fakeRunner();
+    const failing: CheckoutRunner = async (input) => {
+      const result = await fake.runner(input);
+      const failsNow = input.command === "npm" && input.args.join(" ") === "npm test".slice(4) && existsBFile(input.cwd);
+      return failsNow ? { status: 1, stdout: " FAIL  tests/b.test.ts > breaks\nTests  1 failed", stderr: "", timedOut: false } : result;
+    };
+    const existsBFile = (cwd: string) => {
+      try {
+        return git(cwd, "ls-files", "b.txt") === "b.txt";
+      } catch {
+        return false;
+      }
+    };
+    const outcomes = await runIntegration(PROJECT, deps({ runner: failing }));
+    expect(outcomes.map((outcome) => [outcome.sessionId, outcome.result])).toEqual([[a, "merged"], [b, "checks_failed"]]);
+    const integration = integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
+    expect(git(integration, "rev-parse", "HEAD")).toBe(getSessionById(a)?.integrationState?.mergedCommit);
+    expect(git(integration, "ls-files", "b.txt")).toBe("");
+    expect(getSessionById(b)).toMatchObject({ status: "executing", integrationState: { status: "checks_failed", attempts: 1 } });
+    const sent = (startAgent.mock.calls[0] as unknown as [{ message: string }])[0];
+    expect(sent.message).toContain("checks fail once it is combined");
+    expect(sent.message).toContain("tests/b.test.ts");
+  });
+
+  it("stops after the retry limit and raises an attention item instead of sending the session back again", async () => {
+    const repo = setupRepo();
+    git(repo, "checkout", "-q", "-b", "rf/session-a", defaultBranch());
+    writeFileSync(join(repo, "shared.txt"), "A\n");
+    git(repo, "commit", "-q", "-am", "a");
+    git(repo, "checkout", "-q", "-b", "rf/session-b", defaultBranch());
+    writeFileSync(join(repo, "shared.txt"), "B\n");
+    git(repo, "commit", "-q", "-am", "b");
+    git(repo, "checkout", "-q", defaultBranch());
+    const a = acceptedSession("rf/session-a");
+    const b = acceptedSession("rf/session-b");
+    enqueueIntegration(a);
+    patchSession(a, { integrationState: { ...getSessionById(a)!.integrationState!, queuedAt: "2030-01-01T00:00:01.000Z" } });
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+
+    for (let attempt = 1; attempt <= MAX_INTEGRATION_RETRIES; attempt += 1) {
+      transitionSession(b, "completed"); // the agent "finished" without fixing the conflict
+      await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+      expect(getSessionById(b)?.integrationState).toMatchObject({ status: "conflict", attempts: attempt });
+    }
+    expect(startAgent).toHaveBeenCalledTimes(MAX_INTEGRATION_RETRIES);
+    transitionSession(b, "completed");
+    const last = await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(last).toEqual([expect.objectContaining({ sessionId: b, result: "escalated" })]);
+    expect(startAgent).toHaveBeenCalledTimes(MAX_INTEGRATION_RETRIES);
+    expect(getSessionById(b)?.integrationState).toMatchObject({ status: "escalated" });
+    expect(listAttentionItems({ status: "open" }).some((item) => item.title.includes(`${b} cannot be combined`))).toBe(true);
+    expect(getProjectIntegrationState(PROJECT).status).toBe("attention");
+  });
+
+  it("starts the integration branch again from the default branch once its work is in the default branch", async () => {
+    const repo = setupRepo();
+    branchWith(repo, "rf/session-a", "a.txt", "from a\n");
+    branchWith(repo, "rf/session-b", "b.txt", "from b\n");
+    const a = acceptedSession("rf/session-a");
+    enqueueIntegration(a);
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(getProjectIntegrationState(PROJECT).mergedSessionIds).toEqual([a]);
+
+    // A person merges rf/integration into the default branch (as the origin sees it).
+    git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, "rf/integration");
+    const b = acceptedSession("rf/session-b");
+    enqueueIntegration(b);
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(getProjectIntegrationState(PROJECT).mergedSessionIds).toEqual([b]);
+    const integration = integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
+    // Its history is the default branch's (which now holds A) plus B on top.
+    expect(git(integration, "log", "-1", "--format=%s")).toBe(`Integrate ${b} (rf/session-b)`);
+    expect(git(integration, "merge-base", "--is-ancestor", `origin/${defaultBranch()}`, "HEAD") || "ok").toBeTruthy();
+  });
+
+  it("does nothing when the queue is empty", async () => {
+    setupRepo();
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([]);
+  });
+});

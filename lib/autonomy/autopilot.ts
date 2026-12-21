@@ -3,6 +3,7 @@ import { scanFinishedSessions } from "@/lib/autonomy/finished-work";
 import { routePendingProposals } from "@/lib/autonomy/proposals";
 import { recoverInterruptedSessions } from "@/lib/autonomy/recovery";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { resumeIntegrations } from "@/lib/integration";
 import { sweepFinishedWorktrees } from "@/lib/session-workspace";
 
 const logger = getLogger("autonomy.autopilot");
@@ -40,6 +41,7 @@ export function runAutopilotScan(): Promise<ScanSummary | undefined> {
     const finished = await scanFinishedSessions();
     const proposals = routePendingProposals();
     const started = await startWaitingSessions();
+    resumeIntegrations();
     const cleaned = sweepFinishedWorktrees();
     if (cleaned.length) {
       logger.info("finished worktrees removed", { sessionIds: cleaned });
