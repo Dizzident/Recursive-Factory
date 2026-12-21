@@ -73,7 +73,7 @@ export default async function ProjectSessionsPage({
                 <option value="completed">Completed</option>
                 <option value="failed">Failed</option>
                 <option value="refining">Refining</option>
-                <option value="approved">Approved</option>
+                <option value="approved">Awaiting approval</option>
               </select>
             </label>
             <label className="text-xs uppercase tracking-wider text-accent">
