@@ -6,6 +6,7 @@ import {
   buildReflectionPrompt,
   formatReflectionText,
   parseReflectionResponse,
+  REFLECTION_SCHEMA,
   runSessionReflection,
   scheduleSessionReflection
 } from "@/lib/claude/session-reflection";
@@ -108,7 +109,7 @@ describe("runSessionReflection", () => {
     await runSessionReflection(sessionId, runner);
 
     expect(runner).toHaveBeenCalledWith(
-      expect.objectContaining({ resumeSessionId: "claude-exec-1", forkSession: true, projectId: "p-recursive-core" })
+      expect.objectContaining({ resumeSessionId: "claude-exec-1", forkSession: true, projectId: "p-recursive-core", jsonSchema: REFLECTION_SCHEMA })
     );
   });
 

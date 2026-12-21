@@ -28,6 +28,11 @@ export interface ClaudeOneShotInput {
   resumeSessionId?: string;
   /** With resumeSessionId: branch into a new session instead of appending to the original. */
   forkSession?: boolean;
+  /**
+   * JSON Schema the final answer must satisfy (`claude --json-schema`). The CLI validates it and returns
+   * `structured_output`; free-form JSON in prose was sometimes malformed (a reflection once closed its object early).
+   */
+  jsonSchema?: Record<string, unknown>;
   requestId?: string;
   sessionId?: string;
 }
@@ -80,7 +85,7 @@ async function resolveProjectRuntime(projectId: string): Promise<ClaudeOneShotRu
 }
 
 export function buildOneShotArgs(
-  input: Pick<ClaudeOneShotInput, "systemPrompt" | "maxTurns" | "resumeSessionId" | "forkSession">
+  input: Pick<ClaudeOneShotInput, "systemPrompt" | "maxTurns" | "resumeSessionId" | "forkSession" | "jsonSchema">
 ): string[] {
   const args = [
     "-p",
@@ -96,6 +101,9 @@ export function buildOneShotArgs(
   if (input.systemPrompt?.trim()) {
     args.push("--append-system-prompt", input.systemPrompt.trim());
   }
+  if (input.jsonSchema) {
+    args.push("--json-schema", JSON.stringify(input.jsonSchema));
+  }
   if (input.resumeSessionId?.trim()) {
     args.push("--resume", input.resumeSessionId.trim());
     if (input.forkSession) {
@@ -110,6 +118,7 @@ interface CliResultPayload {
   subtype?: unknown;
   is_error?: unknown;
   result?: unknown;
+  structured_output?: unknown;
   session_id?: unknown;
   total_cost_usd?: unknown;
 }
@@ -138,9 +147,11 @@ export function parseOneShotOutput(stdout: string): ClaudeOneShotResult {
     return { ok: false, code: "claude_error", reason: `Claude did not finish successfully: ${detail}` };
   }
 
+  // With --json-schema the validated object is authoritative; hand it to the callers' parsers as JSON text.
+  const structured = result.structured_output;
   return {
     ok: true,
-    text,
+    text: structured !== undefined && structured !== null && typeof structured === "object" ? JSON.stringify(structured) : text,
     claudeSessionId: typeof result.session_id === "string" ? result.session_id : undefined,
     costUsd: typeof result.total_cost_usd === "number" ? result.total_cost_usd : undefined
   };

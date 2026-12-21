@@ -41,6 +41,27 @@ const RESPONSE_SHAPE = [
   "Only list improvements that are actionable; an empty array is fine."
 ].join("\n");
 
+export const REFLECTION_SCHEMA = {
+  type: "object",
+  properties: {
+    wentWell: { type: "array", items: { type: "string" } },
+    didNotGoWell: { type: "array", items: { type: "string" } },
+    improvements: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          type: { type: "string", enum: ["scaffolding_update", "application_update"] },
+          description: { type: "string" },
+          proposedChange: { type: "string" }
+        },
+        required: ["type", "description", "proposedChange"]
+      }
+    }
+  },
+  required: ["wentWell", "didNotGoWell", "improvements"]
+};
+
 /** Spec 4.1.2: the predefined Session End reflection prompt. */
 export function buildReflectionPrompt(session: Pick<Session, "status" | "initialPrompt" | "plan">, hasExecutionContext: boolean): string {
   const outcome = session.status === "failed" ? "FAILED" : "COMPLETED";
@@ -177,6 +198,7 @@ export async function runSessionReflection(sessionId: string, runner: OneShotRun
     systemPrompt: agent?.systemPrompt,
     resumeSessionId,
     forkSession: Boolean(resumeSessionId),
+    jsonSchema: REFLECTION_SCHEMA,
     maxTurns: 10,
     timeoutMs: 240_000
   });

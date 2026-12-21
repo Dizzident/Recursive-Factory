@@ -79,6 +79,27 @@ export function buildInvestigationPrompt(input: {
   ].join("\n");
 }
 
+export const INVESTIGATION_SCHEMA = {
+  type: "object",
+  properties: {
+    summary: { type: "string" },
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          filePath: { type: "string" },
+          line: { type: ["integer", "null"] },
+          snippet: { type: "string" },
+          insight: { type: "string" }
+        },
+        required: ["filePath", "snippet", "insight"]
+      }
+    }
+  },
+  required: ["summary", "findings"]
+};
+
 function extractJsonObject(text: string): unknown {
   const trimmed = text.trim();
   const candidates = [trimmed];
@@ -213,6 +234,7 @@ export async function runInvestigation(investigationId: string, deps: Investigat
   const result = await (deps.runner ?? runClaudeOneShot)({
     projectId: project.id,
     prompt: buildInvestigationPrompt({ projectName: project.name, query: investigation.query, scope: investigation.scope, repositories }),
+    jsonSchema: INVESTIGATION_SCHEMA,
     maxTurns: 30,
     timeoutMs: 300_000
   });

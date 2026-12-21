@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { chmodSync, chownSync, existsSync, mkdirSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { chmodSync, chownSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 
 import { readProjectClaudeOAuthToken } from "@/lib/claude/oauth-token-store";
@@ -16,12 +16,19 @@ const PROJECT_DIR_MODE = 0o2770;
 // forge an admin login; with APP_ENCRYPTION_KEY it could decrypt the stored GitHub tokens.
 const APP_SECRET_ENV_NAMES = new Set(["SESSION_SECRET", "APP_ENCRYPTION_KEY", "GITHUB_CLIENT_SECRET", "GITHUB_CLIENT_ID", "GITHUB_TOKEN", "GH_TOKEN"]);
 const APP_SECRET_ENV_PATTERN = /(SECRET|ENCRYPTION|PASSWORD|PRIVATE_KEY)/i;
+// The app's own runtime configuration is not the project's: NODE_ENV=production makes `npm ci` skip dev
+// dependencies, npm_config_* (set because the app is launched via npm) points npm at root's cache, and RF_*
+// would aim the project's own tests and tools at the live app's database and paths.
+const APP_CONFIG_ENV_PATTERN = /^(RF_|npm_|NODE_ENV$)/i;
 // Credentials the project process is meant to use.
 const PROJECT_CREDENTIAL_ENV_NAMES = new Set(["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]);
 
 export function stripAppSecrets(env: Record<string, string | undefined>): NodeJS.ProcessEnv {
   const result: Record<string, string | undefined> = {};
   for (const [name, value] of Object.entries(env)) {
+    if (APP_CONFIG_ENV_PATTERN.test(name)) {
+      continue;
+    }
     if (PROJECT_CREDENTIAL_ENV_NAMES.has(name) || (!APP_SECRET_ENV_NAMES.has(name) && !APP_SECRET_ENV_PATTERN.test(name))) {
       result[name] = value;
     }
@@ -160,6 +167,26 @@ function ensureHome(identity: ProjectUnixIdentity): void {
     chownSync(identity.homeDir, identity.uid, identity.gid);
   }
   chmodSync(identity.homeDir, DEFAULT_HOME_MODE);
+  writeDefaultGitIdentity(identity);
+}
+
+export const AGENT_GIT_NAME = "Recursive Factory Agent";
+
+/**
+ * Gives the project user a git identity so session commits are attributed to the agent, not guessed from
+ * `git log` (a session once committed as the repository owner). Written once; a repo's own config still wins.
+ */
+export function writeDefaultGitIdentity(identity: Pick<ProjectUnixIdentity, "homeDir" | "username" | "uid" | "gid">): void {
+  const gitconfigPath = join(identity.homeDir, ".gitconfig");
+  if (existsSync(gitconfigPath)) {
+    return;
+  }
+  writeFileSync(gitconfigPath, `[user]\n\tname = ${AGENT_GIT_NAME}\n\temail = ${identity.username}@recursive-factory.invalid\n`, {
+    mode: 0o644
+  });
+  if (isRootRuntime()) {
+    chownSync(gitconfigPath, identity.uid, identity.gid);
+  }
 }
 
 function sharedGroupId(): number | undefined {

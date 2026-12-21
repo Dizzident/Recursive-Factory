@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { resolveProjectClaudeOAuthTokenPath } from "@/lib/claude/oauth-token-store";
-import { enforceProjectPath, resolveProjectUnixIdentity, stripAppSecrets, withProjectEnv } from "@/lib/project-user-runtime";
+import { AGENT_GIT_NAME, enforceProjectPath, resolveProjectUnixIdentity, stripAppSecrets, withProjectEnv, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 
 describe("project user runtime", () => {
   it("resolves deterministic identities for the same project", () => {
@@ -74,6 +74,42 @@ describe("project user runtime", () => {
     }
     expect(env).toMatchObject({ ANTHROPIC_API_KEY: "a", CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-keep", PATH: "/usr/bin" });
     expect(stripAppSecrets({ HOME: "/h", NEXT_RUNTIME: "nodejs" })).toEqual({ HOME: "/h", NEXT_RUNTIME: "nodejs" });
+  });
+
+  it("keeps the app's runtime configuration (NODE_ENV, npm_config_*, RF_*) out of project processes", () => {
+    const env = withProjectEnv("p-recursive-core", {
+      ...process.env,
+      NODE_ENV: "production",
+      npm_config_cache: "/root/.npm",
+      npm_config_userconfig: "/root/.npmrc",
+      RF_DB_PATH: "/srv/recursive-factory/data/recursive-factory.sqlite",
+      RF_SOURCE_CODE_ROOT: "/srv/recursive-factory/code",
+      PATH: "/usr/bin"
+    });
+    for (const name of ["NODE_ENV", "npm_config_cache", "npm_config_userconfig", "RF_DB_PATH", "RF_SOURCE_CODE_ROOT"]) {
+      expect(name in env).toBe(false);
+    }
+    expect(env.PATH).toBe("/usr/bin");
+  });
+
+  it("writes a default agent git identity once, without overwriting an existing one", async () => {
+    const { mkdtempSync, readFileSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const homeDir = mkdtempSync(join(tmpdir(), "rf-git-identity-"));
+    try {
+      const identity = { homeDir, username: "rf-p-demo-1234", uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 };
+      writeDefaultGitIdentity(identity);
+      const written = readFileSync(join(homeDir, ".gitconfig"), "utf8");
+      expect(written).toContain(`name = ${AGENT_GIT_NAME}`);
+      expect(written).toContain("email = rf-p-demo-1234@recursive-factory.invalid");
+
+      writeFileSync(join(homeDir, ".gitconfig"), "[user]\n\tname = Custom\n");
+      writeDefaultGitIdentity(identity);
+      expect(readFileSync(join(homeDir, ".gitconfig"), "utf8")).toBe("[user]\n\tname = Custom\n");
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
   });
 
   it("rejects escaped project paths", () => {

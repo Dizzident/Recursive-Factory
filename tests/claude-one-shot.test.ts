@@ -40,6 +40,13 @@ describe("buildOneShotArgs", () => {
     const disallowed = args[args.indexOf("--disallowedTools") + 1].split(",");
     expect(disallowed).toEqual(expect.arrayContaining(["Bash", "Edit", "Write"]));
     expect(args[args.indexOf("--append-system-prompt") + 1]).toBe("Be a planner.");
+    expect(args).not.toContain("--json-schema");
+  });
+
+  it("passes a JSON schema for structured output when given", () => {
+    const schema = { type: "object", properties: { a: { type: "string" } }, required: ["a"] };
+    const args = buildOneShotArgs({ jsonSchema: schema });
+    expect(JSON.parse(args[args.indexOf("--json-schema") + 1])).toEqual(schema);
   });
 });
 
@@ -49,6 +56,13 @@ describe("parseOneShotOutput", () => {
       JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "hello", session_id: "c-1", total_cost_usd: 0.02 })
     );
     expect(result).toEqual({ ok: true, text: "hello", claudeSessionId: "c-1", costUsd: 0.02 });
+  });
+
+  it("prefers the schema-validated structured_output over the prose result", () => {
+    const result = parseOneShotOutput(
+      JSON.stringify({ type: "result", subtype: "success", result: "Here you go: {broken", structured_output: { a: "x", n: [1] } })
+    );
+    expect(result).toMatchObject({ ok: true, text: JSON.stringify({ a: "x", n: [1] }) });
   });
 
   it("finds the result entry in verbose event arrays", () => {

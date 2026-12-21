@@ -213,11 +213,28 @@ export function formatPlanText(plan: StructuredPlan): string {
   return lines.join("\n");
 }
 
+export const PLAN_SCHEMA = {
+  type: "object",
+  properties: {
+    summary: { type: "string" },
+    steps: { type: "array", items: { type: "string" } },
+    newRepositories: {
+      type: "array",
+      items: { type: "object", properties: { name: { type: "string" }, reason: { type: "string" } }, required: ["name", "reason"] }
+    },
+    filesToModify: { type: "integer" },
+    testSuites: { type: "integer" },
+    assumptions: { type: "array", items: { type: "string" } }
+  },
+  required: ["summary", "steps", "newRepositories", "filesToModify", "testSuites", "assumptions"]
+};
+
 /** Asks Claude (read-only, in the project's checkout) to propose a structured plan. */
 export async function generateSessionPlan(input: SessionPlanInput, runner: OneShotRunner = runClaudeOneShot): Promise<SessionPlanResult> {
   const result = await runner({
     projectId: input.projectId,
     prompt: buildPlanPrompt(input),
+    jsonSchema: PLAN_SCHEMA,
     systemPrompt: input.agent?.systemPrompt,
     requestId: input.requestId,
     sessionId: input.sessionId
