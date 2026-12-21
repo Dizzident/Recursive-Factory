@@ -7,7 +7,8 @@ import { failOrphanedPlaybookRuns, seedPlaybookTemplates } from "@/lib/mock-db";
 import { syncPlaybookSchedules } from "@/lib/playbooks/schedule";
 import { ensureSchedulerStarted, registerJob } from "@/lib/scheduler";
 
-let started = false;
+// Shared across module copies: the instrumentation hook starts the runtime at boot, pages and routes call it again.
+const globalStartup = globalThis as typeof globalThis & { __rfRuntimeStarted?: boolean };
 const logger = getLogger("startup");
 
 function isTestRuntime(): boolean {
@@ -15,10 +16,10 @@ function isTestRuntime(): boolean {
 }
 
 export function ensureApplicationRuntimeStarted(): void {
-  if (started || isTestRuntime()) {
+  if (globalStartup.__rfRuntimeStarted || isTestRuntime()) {
     return;
   }
-  started = true;
+  globalStartup.__rfRuntimeStarted = true;
   logger.info("application runtime startup");
 
   registerJob({
