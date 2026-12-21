@@ -212,11 +212,13 @@ describe("the adaptive fallback check", () => {
     expect(readDispatcherStatus(PROJECT)).toMatchObject({ code: "dispatched", intervalMs: 3 * MINUTE, nextCheckAt: new Date(Date.now() + 3 * MINUTE).toISOString() });
   });
 
-  it("restores the stored timer after a restart", async () => {
-    writeDispatcherStatus(PROJECT, { lastCheckAt: new Date().toISOString(), nextCheckAt: new Date(Date.now() + 5 * MINUTE).toISOString(), intervalMs: 24 * MINUTE, code: "nothing_queued", queueDepth: 0 });
+  it("restores the stored interval after a restart, without checking before the boot delay", async () => {
+    writeDispatcherStatus(PROJECT, { lastCheckAt: new Date().toISOString(), nextCheckAt: new Date(Date.now() - MINUTE).toISOString(), intervalMs: 24 * MINUTE, code: "nothing_queued", queueDepth: 0 });
     const { controller, runPass } = start();
-    controller.start(60 * MINUTE);
-    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    controller.start(10 * MINUTE);
+    await vi.advanceTimersByTimeAsync(10 * MINUTE - 1);
+    expect(runPass).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     expect(runPass).toHaveBeenCalledTimes(1);
     expect(readDispatcherStatus(PROJECT)?.intervalMs).toBe(48 * MINUTE);
   });

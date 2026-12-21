@@ -159,7 +159,8 @@ export function createDispatchController(deps: ControllerDeps = {}) {
         const stored = readDispatcherStatus(projectId);
         if (stored) {
           stateOf(projectId).intervalMs = stored.intervalMs;
-          arm(projectId, new Date(stored.nextCheckAt));
+          // Never before the boot delay: the agent host is reconciled first.
+          arm(projectId, new Date(Math.max(Date.parse(stored.nextCheckAt), Date.now() + bootDelayMs)));
         }
       }
       armRollover();

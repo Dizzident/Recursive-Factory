@@ -35,7 +35,7 @@ Always ask, whatever the preset or override (`applyHardStops` runs after the gat
 
 credentials, secrets or tokens · payments or plan/billing changes · deleting repositories, projects or data · changing user access or roles · force pushes or rewriting history · changing the intervention policy or the host safety list · anything an agent explicitly says needs a human decision.
 
-Detection is keyword-based and deliberately broad (a false positive costs one question). It runs over the plan text of dispatched work and over the agent's final message (only the "agent says it needs a human" category, so an agent that merely mentions "secrets" in a summary does not stop acceptance). Changing the policy is itself a hard stop: administrators and power users of the project change it directly; anyone else's change becomes a decision for someone who may approve it (the requester cannot approve their own).
+Detection is keyword-based and deliberately broad (a false positive costs one question), read for intent (`lib/autonomy/hard-stops.ts`): a mention is set aside only when it is clearly negated or protective ("never force push", "secrets are redacted", "no credentials", "do not read, print or store tokens"). Anything doubtful still counts: an exception ("never …, except …", "unless", "only", "if"), a second instruction in the same sentence ("never commit secrets, rotate the API key"), a follow-up on the same thing ("never log it, store it"), a question, a double negation, removing a protection ('remove the "never force push" rule') or "without" around signing in. The same reading applies to the risky-plan areas; the categories themselves are unchanged. The "agent says it needs a human" phrases are read as written, also when quoted. It runs over the plan text of dispatched work and over the agent's final message (only the "agent says it needs a human" category, so an agent that merely mentions "secrets" in a summary does not stop acceptance). Changing the policy is itself a hard stop: administrators and power users of the project change it directly; anyone else's change becomes a decision for someone who may approve it (the requester cannot approve their own).
 
 ## Decision requests
 
@@ -49,15 +49,34 @@ The only way the app interrupts the user. An attention item of kind `decision` h
 
 ## Autopilot
 
-Runs in the app process, one executor at a time (`globalThis.__rfAutopilotBusy`). Scheduler jobs: `autopilot_scan` every 5 minutes and `autopilot_dispatch` every 30 minutes; one scan also runs ~30 s after boot (`RF_AUTOPILOT_BOOT_DELAY_MS`).
+Runs in the app process. The scheduler job `autopilot_scan` runs every 5 minutes, one at a time (`globalThis.__rfAutopilotBusy`), and once ~30 s after boot (`RF_AUTOPILOT_BOOT_DELAY_MS`). Queued work is started by the dispatch controller (below), not by a fixed tick.
 
 1. **Agent without a browser.** `runtime-recorder.ts` is attached to every Claude manager: it records the event log, permission requests, the conversation id, cost and the agent's turn state (`Session.agentTurn`) whether or not a browser is attached. The stream route only forwards frames and attaches to a live process instead of starting a second one. Since section 29 the process is owned by the **agent host** (`docs/AGENT_HOST.md`): the recorder is attached to a `HostSessionLink` that follows the host's event log from a stored cursor, so recording continues across web restarts. `background-runtime.ts` starts or reuses the process exactly as the stream route would (same project user, in the session's own worktree); the execution prompt is only sent to a conversation that never existed.
 2. **Finished-work detection** (`finished-work.ts`). When a turn ends successfully (and on every scan), as the project user: current branch, commits ahead of the default branch, clean tree, then `npm run typecheck` and `npm test`. Apply `session_acceptance`: complete the session (which pushes the branch for review) or raise a decision with the check results. If the agent's last message asks a question or reports a blocker, a decision with that question replaces acceptance. Each idle turn is evaluated at most once.
 3. **Interrupted-session recovery** (`recovery.ts`). An app restart no longer interrupts anything (the agent host keeps the process), so recovery only applies to conversations the host does not own (a host crash, a lost state file); sessions the host runs or has paused for a host update are skipped (the update flow resumes those, never twice), and while the host is unreachable recovery waits out an exponential backoff without counting a failure. Executing sessions with no live process and no finished turn are resumed with a short message (check `git status`, the branch and `git log`, continue the approved plan; the execution prompt is never re-sent). Each attempt counts as a failure until the agent completes a turn; at the limit, or if it cannot resume, a decision is raised.
-4. **Task dispatcher** (`dispatcher.ts`). For queued `application_update` / `scaffolding_update` tasks the policy allows (type, minimum priority): group by type and area (paths in the task text) in batches of at most 3, write a brief from descriptions, proposed changes and source reflections, check the spend guard, plan with the project's agent, apply `plan_approval`, start. Up to the project's parallel-session limit run at once, each in its own git worktree and on unrelated areas (see `docs/PARALLEL_SESSIONS.md`); an approved session waits (`autoStart`) for a free slot or until a session on the same area finishes. Tasks are `testing` while their session runs, `deployed` when it is accepted, and go back to the queue (counted for escalation) when it fails. Tasks the policy only asks about raise one question at a time.
+4. **Task dispatcher** (`dispatcher.ts`, run as described under "When the dispatcher looks"). For queued `application_update` / `scaffolding_update` tasks the policy allows (type, minimum priority): group by type and area (paths in the task text) in batches of at most 3, write a brief from descriptions, proposed changes and source reflections, check the spend guard, plan with the project's agent, apply `plan_approval`, start. Up to the project's parallel-session limit run at once, each in its own git worktree and on unrelated areas (see `docs/PARALLEL_SESSIONS.md`); an approved session waits (`autoStart`) for a free slot or until a session on the same area finishes. Tasks are `testing` while their session runs, `deployed` when it is accepted, and go back to the queue (counted for escalation) when it fails. Tasks the policy only asks about raise one question at a time.
 5. **Playbook proposals** (`proposals.ts`): pending proposals go through `playbook_proposal_apply` (and the `playbook_update` dispatch rule): applied automatically as a new version, or a decision.
 
 Agents still never get GitHub credentials, app secrets, the database or logs; pushes stay branch-only through `lib/git-runtime.ts`. The checks run as the project user with the stripped project environment.
+
+## When the dispatcher looks
+
+`lib/dispatch/controller.ts`; deterministic, no Claude calls.
+
+**Events** (`lib/dispatch/events.ts`) run a pass for the project 15 seconds after the first one (later events in that window share it): a session is completed, failed or integrated; a task is queued or returns to the queue (reflection, Feedback Triage, playbooks, owners); a decision is answered; the policy, the project's parallel limit or the global cap changes; the daily budget window rolls over (00:00 UTC, which includes the monthly one); and boot. One pass per project at a time; what arrives during a pass causes one more. Passes, waiting-session starts and approved decisions of a project share one lock (`lib/dispatch/lock.ts`); a session whose start is in progress is not started again, and batches being planned count against the global cap.
+
+**Fallback check.** After each pass (`lib/dispatch/cadence.ts`): 3 minutes when work was just started or is ready with room for it, or after an event; otherwise the previous interval doubled, up to 60 minutes (nothing queued, no free slot, area conflict, pending decision, budget, failures, holds, usage limit, host unreachable, failed start). A known end of a hold, limit or retry delay brings the check forward. Next check time, reason and interval are stored in metadata (`dispatch_status:<project>`) and restored after a restart. With the scheduler switched off in System settings, automatic passes stop.
+
+**Check the queue now** (project page and Autopilot activity; administrators and the project's power users) runs a pass at once in the background. It retries failed session starts immediately but does not override holds or limits.
+
+**Waiting instead of retrying.**
+- A failed plan or a failed session holds its tasks for 5 minutes, doubling up to 60; the retry limit is unchanged.
+- A failed start of an approved session is retried with the same delays.
+- A Claude usage-limit error (`lib/dispatch/usage-limit.ts`) pauses planning and starts until the stated reset time, else 30 minutes, and does not count against any task.
+
+**Rejected plans** (from a decision or the session page): the session is closed as failed with the reason, so it stops holding its areas; no reflection and no failure count. Its tasks return to the queue, held for 24 hours.
+
+**Budget questions.** "Allow it" records a one-time approval on the tasks and starts the batch at once (if that attempt fails, the retry does not ask again). "Not now" keeps the tasks queued and held until the daily or monthly window that is over its limit starts again; raising the budget does not end that hold early.
 
 ## Owners
 
@@ -72,7 +91,7 @@ Owner playbooks (`docs/OWNERS.md`) take decisions off the user's plate inside th
 
 ## Data
 
-Schema v9 adds optional owner fields (no stored record changes; owner templates are installed at start-up); v7 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): `intervention_policy` per project (every existing project gets Balanced), `autopilot_audit`, `autopilot_counter` (consecutive failures), decision fields on attention items, `agentTurn` / `dispatchedTaskIds` / `autoStart` on sessions, dispatch fields on improvement tasks.
+Schema v11 adds optional task fields (`holdUntil`, `holdReason`, `spendApprovedAt`) and `baseCommit` on sessions, and closes dispatched sessions left `refining` by an earlier rejected plan. Schema v9 adds optional owner fields (no stored record changes; owner templates are installed at start-up); v7 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): `intervention_policy` per project (every existing project gets Balanced), `autopilot_audit`, `autopilot_counter` (consecutive failures), decision fields on attention items, `agentTurn` / `dispatchedTaskIds` / `autoStart` on sessions, dispatch fields on improvement tasks.
 
 ## Known limits
 
