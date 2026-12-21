@@ -1,0 +1,50 @@
+import { getLogger } from "@/lib/logging/logger";
+import { getPlaybook, listPlaybooks } from "@/lib/mock-db";
+import { startPlaybookRun } from "@/lib/playbooks/runner";
+import { listRegisteredJobKeys, registerJob, unregisterJob } from "@/lib/scheduler";
+
+const logger = getLogger("playbooks.schedule");
+export const PLAYBOOK_JOB_PREFIX = "playbook:";
+
+/**
+ * Makes the scheduler's registry match the stored playbooks: one cron job per enabled cron playbook,
+ * jobs of disabled, edited-away or deleted playbooks removed. Cheap and idempotent; call it after every change.
+ */
+export function syncPlaybookSchedules(): { registered: number; removed: number } {
+  const desired = new Map<string, string>();
+  for (const playbook of listPlaybooks()) {
+    if (playbook.enabled && playbook.trigger.kind === "cron" && playbook.trigger.cron) {
+      desired.set(`${PLAYBOOK_JOB_PREFIX}${playbook.id}`, playbook.trigger.cron);
+    }
+  }
+
+  let removed = 0;
+  for (const key of listRegisteredJobKeys()) {
+    if (key.startsWith(PLAYBOOK_JOB_PREFIX) && !desired.has(key)) {
+      unregisterJob(key);
+      removed += 1;
+    }
+  }
+
+  for (const [key, cron] of desired) {
+    const playbookId = key.slice(PLAYBOOK_JOB_PREFIX.length);
+    registerJob({
+      key,
+      scheduleKind: "cron",
+      cronExpression: cron,
+      isEnabled: () => Boolean(getPlaybook(playbookId)?.enabled),
+      run: async () => {
+        const started = startPlaybookRun(playbookId, { trigger: "schedule" });
+        if (started.ok) {
+          return { status: "success", output: `Queued playbook run ${started.run.id}.` };
+        }
+        // An overlapping run is not an error: the previous one is still working.
+        logger.warn("scheduled playbook run not started", { playbookId, reason: started.reason });
+        return started.reason === "already_running"
+          ? { status: "success", output: "Skipped: the previous run is still in progress." }
+          : { status: "failed", error: `Could not start the run (${started.reason}).` };
+      }
+    });
+  }
+  return { registered: desired.size, removed };
+}
