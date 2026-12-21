@@ -16,7 +16,7 @@ import type {
  */
 
 export const POLICY_PRESETS: readonly PolicyPreset[] = ["guided", "balanced", "autonomous"];
-export const TASK_DISPATCH_TYPES: readonly TaskDispatchType[] = ["application_update", "scaffolding_update", "playbook_update"];
+export const TASK_DISPATCH_TYPES: readonly TaskDispatchType[] = ["application_update", "scaffolding_update", "playbook_update", "documentation_update"];
 
 export type GateId =
   | "plan_approval"
@@ -45,7 +45,8 @@ const baseRules = (): PolicyRules => ({
   taskDispatch: {
     application_update: { mode: "ask", minPriority: 0 },
     scaffolding_update: { mode: "ask", minPriority: 0 },
-    playbook_update: { mode: "ask", minPriority: 0 }
+    playbook_update: { mode: "ask", minPriority: 0 },
+    documentation_update: { mode: "ask", minPriority: 0 }
   },
   playbookProposalApply: { mode: "ask", minGrade: 100 },
   mergeToDefaultBranch: "ask",
@@ -69,7 +70,8 @@ export function presetRules(preset: PolicyPreset): PolicyRules {
       taskDispatch: {
         application_update: { mode: "auto", minPriority: 40 },
         scaffolding_update: { mode: "auto", minPriority: 50 },
-        playbook_update: { mode: "auto", minPriority: 60 }
+        playbook_update: { mode: "auto", minPriority: 60 },
+        documentation_update: { mode: "auto", minPriority: 0 }
       },
       playbookProposalApply: { mode: "auto", minGrade: 60 },
       spend: { dailyUsd: 20, monthlyUsd: 200 },
@@ -84,7 +86,8 @@ export function presetRules(preset: PolicyPreset): PolicyRules {
     taskDispatch: {
       application_update: { mode: "auto", minPriority: 0 },
       scaffolding_update: { mode: "auto", minPriority: 0 },
-      playbook_update: { mode: "auto", minPriority: 0 }
+      playbook_update: { mode: "auto", minPriority: 0 },
+      documentation_update: { mode: "auto", minPriority: 0 }
     },
     playbookProposalApply: { mode: "auto", minGrade: 0 },
     mergeToDefaultBranch: "auto",
@@ -433,10 +436,17 @@ export function decideSessionAcceptance(rules: PolicyRules, checks: AcceptanceCh
   return applyHardStops(outcome, context);
 }
 
-export function decideTaskDispatch(rules: PolicyRules, input: { type: TaskDispatchType; priority: number }, context?: GateContext): GateOutcome {
+export function decideTaskDispatch(
+  rules: PolicyRules,
+  input: { type: TaskDispatchType; priority: number; ownerApproved?: boolean },
+  context?: GateContext
+): GateOutcome {
   const rule = rules.taskDispatch[input.type];
   let outcome: GateOutcome;
-  if (rule.mode === "ask") {
+  if (input.ownerApproved && input.type !== "playbook_update") {
+    // The playbook that owns the area approved the task; the user is asked only when a hard stop applies.
+    outcome = auto("task_dispatch", "The playbook that owns this area approved the task.");
+  } else if (rule.mode === "ask") {
     outcome = ask("task_dispatch", "Your policy asks you before this kind of task is turned into work.");
   } else if (input.priority < rule.minPriority) {
     outcome = ask("task_dispatch", `The task's priority (${input.priority}) is below your automatic threshold (${rule.minPriority}).`);

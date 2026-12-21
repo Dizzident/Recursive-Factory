@@ -8,6 +8,8 @@ import { collectImprovementQueue } from "./improvement-queue";
 import { collectFeedback } from "./feedback";
 import { collectPlaybookReview } from "./playbook-review";
 import { collectPlaybookRuns } from "./playbook-runs";
+import { collectOwnedDocuments } from "./owned-documents";
+import { collectAuthzScan, collectClaudePermissions, collectContainerConfig, collectHostSafety, collectIsolationCheck, collectNpmAudit, collectSecretsScan } from "./security";
 import { collectSessions } from "./sessions";
 import { COLLECTOR_MAX_CHARS, COLLECTOR_MAX_CHARS_BY_ID } from "./types";
 import type { CollectorContext, CollectorFn } from "./types";
@@ -22,7 +24,15 @@ export const COLLECTORS: Record<PlaybookCollectorId, CollectorFn> = {
   playbook_runs: collectPlaybookRuns,
   deployment: collectDeployment,
   playbook_review: collectPlaybookReview,
-  feedback: collectFeedback
+  feedback: collectFeedback,
+  owned_documents: collectOwnedDocuments,
+  npm_audit: collectNpmAudit,
+  secrets_scan: collectSecretsScan,
+  authz_scan: collectAuthzScan,
+  container_config: collectContainerConfig,
+  isolation_check: collectIsolationCheck,
+  claude_permissions: collectClaudePermissions,
+  host_safety: collectHostSafety
 };
 
 export const COLLECTOR_DESCRIPTIONS: Record<PlaybookCollectorId, string> = {
@@ -33,7 +43,15 @@ export const COLLECTOR_DESCRIPTIONS: Record<PlaybookCollectorId, string> = {
   playbook_runs: "Latest run of every other playbook and unacknowledged attention items",
   deployment: "Uptime, versions, agent host (version, protocol, uptime, running/paused conversations, reachability), scheduler jobs, database/disk size, checkout commit, GitHub Actions",
   playbook_review: "For the target playbooks: current version, recent runs with objective signals, grades, reports, feedback, attention outcomes, reference examples, proposals and outcome checks",
-  feedback: "New user feedback (application-level), with the session / investigation it concerns"
+  feedback: "New user feedback (application-level), with the session / investigation it concerns",
+  owned_documents: "The owner's documents from the repository (redacted, capped), loaded before anything else",
+  npm_audit: "npm audit: vulnerability counts and advisories (unknown when offline)",
+  secrets_scan: "Repository and log scan for secret shapes: file, line and pattern only, never values",
+  authz_scan: "Server actions and routes whose handlers show no authorization call",
+  container_config: "Compose and Dockerfile: required secrets, ports, users; secrets as present / length / age only",
+  isolation_check: "Per-project Unix user isolation settings and checkout ownership",
+  claude_permissions: "Claude Code permission settings (allow, deny, default mode)",
+  host_safety: "The host safety list and which entries the app can enforce"
 };
 
 /**

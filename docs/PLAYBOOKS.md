@@ -225,6 +225,10 @@ Feedback about playbook runs is left to the Playbook Reviewer.
 - The GitHub token stays inside the app (never in prompts or logs); only workflow run names and conclusions are shown to the agent.
 - Budget (`--max-budget-usd`), turns and timeout bound the cost of every run; one run per playbook at a time.
 
+## Owner playbooks
+
+A playbook can be an **owner**: it owns repository paths (`ownedPaths`), watches others (`reviewPaths`), answers questions ("Ask the architect" / "Ask security"), approves changes to its documents and reviews other work in its area. Architect and Security ship as templates installed for every project. Owner runs (`consult`, `review`, `plan_review`) are read-only one-shots stored as playbook runs with an `owner` record; they do not block the playbook's scheduled run. New collectors: `owned_documents` (always first for owners), `npm_audit`, `secrets_scan`, `authz_scan`, `container_config`, `isolation_check`, `claude_permissions`, `host_safety`. A report of an owner playbook may carry `proposedDocChange`, which becomes an owner-approved `documentation_update` task; improvement findings of an owner become owner-approved tasks with a label. See `docs/OWNERS.md`.
+
 ## Phase 1 limits / next steps
 
 See `IMPLEMENTATION_PLAN.md` section 24: playbooks that start sessions or change code, email/Slack notifications, DevOps

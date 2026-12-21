@@ -6,6 +6,12 @@ function text(data: FormData, key: string): string {
   return String(data.get(key) ?? "").trim();
 }
 
+/** One pattern per line (commas also separate); an empty box means none. */
+function lines(data: FormData, key: string): string[] | undefined {
+  const items = String(data.get(key) ?? "").split(/[\n,]+/).map((line) => line.trim()).filter(Boolean);
+  return items.length ? items : undefined;
+}
+
 function number(data: FormData, key: string): number {
   const raw = text(data, key);
   return raw === "" ? Number.NaN : Number(raw);
@@ -46,7 +52,10 @@ export function parsePlaybookForm(data: FormData): PlaybookInput {
     effort: (PLAYBOOK_EFFORTS as readonly string[]).includes(effort) ? (effort as PlaybookEffort) : undefined,
     requiresInput: data.get("requiresInput") === "on" || data.get("requiresInput") === "true",
     reviewTargets: parseReviewTargets(data),
-    includeReferenceExample: data.get("includeReferenceExample") === "on" || data.get("includeReferenceExample") === "true"
+    includeReferenceExample: data.get("includeReferenceExample") === "on" || data.get("includeReferenceExample") === "true",
+    owner: data.get("owner") === "on" || data.get("owner") === "true" ? true : undefined,
+    ownedPaths: lines(data, "ownedPaths"),
+    reviewPaths: lines(data, "reviewPaths")
   };
 }
 

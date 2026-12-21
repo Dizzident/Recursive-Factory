@@ -1,4 +1,5 @@
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
+import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import type { Agent, PlanSummary, Session, SessionContext } from "@/lib/types";
 
@@ -263,7 +264,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
  * approved plan rather than the raw initial prompt.
  */
 export function buildExecutionPrompt(
-  session: Pick<Session, "initialPrompt" | "plan" | "refinement"> & { id?: string; worktreePath?: string; branchName?: string; baseBranch?: string }
+  session: Pick<Session, "initialPrompt" | "plan" | "refinement"> & { id?: string; projectId?: string; worktreePath?: string; branchName?: string; baseBranch?: string }
 ): string {
   const approvedPlan = session.plan
     .split("\n")
@@ -282,7 +283,8 @@ export function buildExecutionPrompt(
     "- Commit your finished work on that branch and leave the working tree clean.",
     "- Do not push: you have no GitHub credentials. When the session is completed, Recursive Factory pushes your branch for review.",
     "- Do not change the repository's git config or hooks.",
-    "- Before starting, check `git status`, the current branch and `git log` for work that already matches the plan. If it is there and the tests pass, report it as done instead of repeating it (the task may have been re-submitted)."
+    "- Before starting, check `git status`, the current branch and `git log` for work that already matches the plan. If it is there and the tests pass, report it as done instead of repeating it (the task may have been re-submitted).",
+    ...buildOwnerGuidance(session.projectId)
   ];
 
   if (!approvedPlan) {
@@ -310,7 +312,7 @@ export function buildExecutionPrompt(
  * existing conversation, and re-sending the prompt there made the agent redo finished work.
  */
 export function initialExecutionPrompt(
-  session: Pick<Session, "initialPrompt" | "plan" | "refinement" | "claudeSessionId"> & { id?: string; worktreePath?: string; branchName?: string; baseBranch?: string },
+  session: Pick<Session, "initialPrompt" | "plan" | "refinement" | "claudeSessionId"> & { id?: string; projectId?: string; worktreePath?: string; branchName?: string; baseBranch?: string },
   runtimeClaudeSessionId?: string
 ): string {
   if (runtimeClaudeSessionId?.trim() || session.claudeSessionId?.trim()) {

@@ -7,6 +7,10 @@ import { clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guard
 import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy";
 import type { AcceptanceChecks, GateOutcome } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
+import { startAgentInBackground } from "@/lib/claude/background-runtime";
+import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, recordSecurityChanges, reviewFinishedWork } from "@/lib/playbooks/owner-review";
+import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
+import type { OwnerGateDeps } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getParentRepositoryByProjectId, getSessionById, listSessionsForProject } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
@@ -40,6 +44,9 @@ export interface FinishedWorkDeps {
   runner?: CheckoutRunner;
   /** Whether the checkout's package.json defines an npm script. */
   hasScript?: (cwd: string, name: string) => boolean;
+  /** Owner review gate: fakes for the one-shot, collectors and the change set. */
+  owner?: OwnerGateDeps;
+  startAgent?: typeof startAgentInBackground;
 }
 
 function defaultHasScript(cwd: string, name: string): boolean {
@@ -175,7 +182,8 @@ function plainChecks(inspection: CheckoutInspection): string {
 export type FinishedWorkResult =
   | { action: "skipped"; reason: string }
   | { action: "accepted"; sessionId: string; gate: GateOutcome; inspection: CheckoutInspection }
-  | { action: "asked"; sessionId: string; decisionId: string; created: boolean; gate?: GateOutcome; inspection?: CheckoutInspection };
+  | { action: "asked"; sessionId: string; decisionId: string; created: boolean; gate?: GateOutcome; inspection?: CheckoutInspection }
+  | { action: "owner_changes_requested"; sessionId: string; reasons: string[] };
 
 const evaluating = new Set<string>();
 
@@ -252,6 +260,58 @@ export async function evaluateFinishedSession(sessionId: string, deps: FinishedW
     } else if (inspection.typecheck === "passed" && inspection.tests === "passed") {
       clearFailures("checks", sessionId);
     }
+    const askForDecision = (reason: string, ruleId: string, more: string): FinishedWorkResult => {
+      const { item, created } = requestDecision({
+        projectId,
+        dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
+        title: `Review finished work: ${title}`,
+        question: "The agent says it has finished. Do you want to accept its work?",
+        context: `${reason}\n\n${plainChecks(inspection)}${more ? `\n\n${more}` : ""}`,
+        options: acceptOptions(),
+        ruleId,
+        link,
+        action: { type: "accept_work", sessionId }
+      });
+      log.info("finished work needs a decision (owner review)", { decisionId: item.id, created, rule: ruleId });
+      return { action: "asked", sessionId, decisionId: item.id, created, inspection };
+    };
+
+    // Owners of the areas this work touches review the diff before it is accepted (only work that passes its checks).
+    let ownerNote = "";
+    let ownerHardStop = false;
+    let ownerDecisions: OwnerDecisionSummary[] = [];
+    if (inspection.commitsAhead > 0 && inspection.clean && inspection.typecheck === "passed" && inspection.tests === "passed") {
+      const review = await reviewFinishedWork(sessionId, deps.runner ?? defaultCheckoutRunner, deps.owner);
+      if (review.status !== "none") {
+        ownerNote = describeOwnerDecisions(review.decisions);
+        ownerDecisions = review.decisions;
+        ownerHardStop = diffHardStopPaths(review.files ?? []).length > 0;
+      }
+      if (review.status === "changes_requested") {
+        const attempts = recordFailure("owner_review", sessionId);
+        if (attempts <= policy.rules.escalation.maxFailures) {
+          const started = await (deps.startAgent ?? startAgentInBackground)({ sessionId, message: buildOwnerHandBackMessage(review.reasons) });
+          if (started.ok) {
+            recordAutopilotEvent({ projectId, ruleId: "owner_review", kind: "automatic", summary: `Sent ${sessionId} back to the owners' requested changes`, outcome: review.reasons.join(" | "), refs: { sessionId } });
+            return { action: "owner_changes_requested", sessionId, reasons: review.reasons };
+          }
+          log.warn("could not hand work back to its session", { reason: started.reason });
+        }
+        return askForDecision(
+          `The owners asked for changes ${attempts} time${attempts === 1 ? "" : "s"} and the work is not there yet, or the agent could not be restarted.`,
+          "owner_review",
+          `${review.reasons.join("\n")}${ownerNote}`
+        );
+      }
+      if (review.status === "escalate") {
+        return askForDecision(review.summary, "owner_review", `${review.recommendation}${ownerNote}`);
+      }
+      clearFailures("owner_review", sessionId);
+    }
+    if (ownerHardStop) {
+      return askForDecision("This work changes the intervention policy or the host safety list, which always needs a person.", "hard_stop:policy_change", ownerNote);
+    }
+
     const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });
     const actor = autopilotActorUserId(projectId);
 
@@ -267,6 +327,7 @@ export async function evaluateFinishedSession(sessionId: string, deps: FinishedW
       });
       log.info("finished work accepted automatically", { branch: inspection.branch, commits: inspection.commitsAhead });
       recordMergeDeployDecisions(sessionId);
+      recordSecurityChanges(sessionId, ownerDecisions);
       return { action: "accepted", sessionId, gate, inspection };
     }
 
@@ -283,7 +344,7 @@ export async function evaluateFinishedSession(sessionId: string, deps: FinishedW
       question: "The agent says it has finished. Do you want to accept its work?",
       context: `${reason}\n\n${plainChecks(inspection)}${inspection.typecheckOutput && inspection.typecheck === "failed" ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
         inspection.testsOutput && inspection.tests === "failed" ? `\n\nTest output:\n${inspection.testsOutput}` : ""
-      }${escalation}`,
+      }${escalation}${ownerNote}`,
       options: acceptOptions(),
       ruleId: gate.ruleId,
       link,

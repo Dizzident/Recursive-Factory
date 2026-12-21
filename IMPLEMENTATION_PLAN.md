@@ -436,7 +436,7 @@ Phase B: pause, resume, drain
 Phase C: deploy and health
 - [x] `scripts/deploy-web.sh` and `scripts/deploy-agent-host.sh` (operator only)
 - [x] Deployment collector and Deployment Check playbook report host version, protocol, uptime, running / paused counts, socket reachability; admin deployment UI shows it
-- [x] Data schema v9 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): runtime session columns `host_owned`, `host_state`, `host_last_offset`, `paused_at` (the Claude session id column already existed), additive and idempotent, with a migration test
+- [x] Data schema v10 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): runtime session columns `host_owned`, `host_state`, `host_last_offset`, `paused_at` (the Claude session id column already existed), additive and idempotent, with a migration test
 - [x] `docs/AGENT_HOST.md`; `docs/AUTONOMY.md`, `docs/PARALLEL_SESSIONS.md`, `AGENTS.md` updated
 
 Remaining (what was not done or not verified)
@@ -452,3 +452,47 @@ Remaining (what was not done or not verified)
 - [ ] Known limit: the 30-minute idle expiry now stops the idle process through the host (best effort; an unreachable host keeps it until the next maintenance pass)
 - [ ] Known limit: replay reads the whole `events.ndjson` of a conversation on every (re)connect from offset 0; very long conversations will want an index or paging
 - [ ] Next: show a paused/resuming notice and the host health on the project and session pages beyond the stream banner; alert (attention item) when conversations stay paused longer than a few minutes
+
+### 30) Owner playbooks (2026-12-21)
+Not part of `SPEC.md`; see `docs/OWNERS.md`. Branch `rf/owner-playbooks`, built on `rf/base-for-lanes`. Order: ownership and data, consult, templates, review gate, audits and installation, docs.
+
+Ownership and data
+- [x] `ownedPaths` / `reviewPaths` / `owner` on playbooks; CODEOWNERS-style matcher (`lib/playbooks/ownership.ts`: `*`, `**`, `?`, normalised repo-relative paths, `..`, absolute and empty patterns refused), `findOwnersForPaths`, overlap detection
+- [x] Validation at intake, edit and approve (shared `validatePlaybookInput` + project-level overlap check); overlapping `ownedPaths` refused, `reviewPaths` may overlap; form fields on the playbook page
+- [x] Data schema v9 in `lib/mock-db.ts` and `scripts/run-data-upgrades.mjs` (kept equal by the existing test). Shape-only: all new fields optional; the upgrade step is self-contained (`applyUpgradeToV9`) so a renumber after merging with the agent-host session's bump is trivial
+- [x] New task type `documentation_update` with `ownerApproved`, `ownerPlaybookId`, `labels`, `docChange`; policy presets carry a rule for it
+
+Consult
+- [x] `owned_documents` collector (redacted, capped, first); consult run kind; structured answer (answer, sources, confidence, proposedDocChange); proposed paths outside `ownedPaths` dropped and recorded
+- [x] `askOwner` (structured, awaited, access-checked) and `startConsult` (background) in `lib/playbooks/consult.ts`; proposed change becomes an owner-approved documentation task; dispatcher runs it without asking unless a hard stop applies
+- [x] Project page: Ask the architect / Ask security, answers with sources and confidence, owner decisions
+
+Templates and agent instructions
+- [x] Architect and Security templates (`lib/playbooks/owner-templates.ts`), bootstrap from the code through a documentation task
+- [x] Session execution prompt and `AGENTS.md` tell agents to read owner documents and that owned documents need the owner's approval
+
+Review gate
+- [x] `lib/playbooks/owner-review.ts` hooked into finished-work detection: sequential reviews, all must approve; `request_changes` hands back to the session, `escalate` is a plain-language decision, unavailable review escalates
+- [x] Plan review for risky plans; under Balanced the owners' approval replaces asking; hard stops always reach the user with the owners' summary and recommendation
+- [x] Policy-diff classifier (documents and policy rules): weakening is escalated even when approved, tightening passes; host safety list / policy engine changes are hard stops
+- [x] Every owner decision in the audit list and the owner's run history
+
+Audits and installation
+- [x] Collectors `npm_audit`, `secrets_scan`, `authz_scan`, `container_config`, `isolation_check`, `claude_permissions`, `host_safety`; secrets reported as presence/length/age only; test plants secrets and asserts none reach any output
+- [x] Security daily audit (03:30 UTC, Haiku) and Architect weekly check (Mon 05:00 UTC); findings become owner-approved, `security`/`architecture`-labelled tasks; accepted security changes recorded in the change log by a documentation task
+- [x] Installed for new projects (schedules enabled) and for existing ones at start-up (disabled, consultable); idempotent, no clobbering
+
+Tests and docs
+- [x] `tests/owners-ownership|consult|review|security.test.ts`; `docs/OWNERS.md`, `docs/PLAYBOOKS.md`, `docs/AUTONOMY.md`, `AGENTS.md`
+- [x] `npm run typecheck`, `npm test`
+
+Remaining
+- [ ] Not verified with the real `claude` CLI (no login in a session): the consult / verdict `--json-schema` shapes, a real read-only investigation and the Haiku audit cost are exercised with fakes only
+- [ ] Not done: the integration step (section 28) does not run its own owner review; owners review at finished-work detection, so work that conflicts at integration is reviewed again only after the agent's update turn
+- [ ] Not done: an accept by a person (decision answer) does not record the security change log entry; only automatic acceptance does
+- [ ] Not done: the planner and dispatcher do not yet call `askOwner` themselves (the API exists and is tested); only plan review and the review gate consult owners automatically
+- [ ] Not done: the Architect weekly check sees recent work through the `sessions` collector only (no merge/commit log collector); the `npm audit` collector needs network from the app container
+- [ ] Not done: the container check reads the repository's compose file, not the live container; Claude Code permission settings are read from the repository's `.claude/settings*.json`, not from the project users' homes
+- [ ] Known limit: `request_changes` hand-backs count against the policy's failure limit, then a person is asked; ownership of a path by one playbook is exclusive per project but `reviewPaths` of the templates are fixed defaults (editable per project)
+- [x] Schema numbering: the agent-host session took v10 (`applyUpgradeToV10`) after this merge; this session keeps v9
+- [ ] Not done: no production build, Docker build or deploy from this session

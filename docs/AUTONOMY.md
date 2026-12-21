@@ -59,9 +59,20 @@ Runs in the app process, one executor at a time (`globalThis.__rfAutopilotBusy`)
 
 Agents still never get GitHub credentials, app secrets, the database or logs; pushes stay branch-only through `lib/git-runtime.ts`. The checks run as the project user with the stripped project environment.
 
+## Owners
+
+Owner playbooks (`docs/OWNERS.md`) take decisions off the user's plate inside their area. They plug into the gates, never into the hard stops:
+
+- **Plan approval**: when a plan is risky, the owners of its area review it first; under Balanced all approving replaces asking. Anything else (objection, escalation, unavailable owner) becomes a decision that carries what the owners said. Under "ask every plan" the user decides.
+- **Session acceptance**: after typecheck and tests pass, owners whose `ownedPaths`/`reviewPaths` match the diff review it sequentially, all must approve. `request_changes` resumes the session with the reasons (counted against the escalation limit), `escalate` raises a decision, and an unavailable review escalates.
+- **Task dispatch**: a task with `ownerApproved` (documentation tasks from a consult, improvement tasks an owner raised) needs no further approval, whatever the preset, unless its text touches a hard stop.
+- **Hard stops** still always reach the user; a change to `docs/security/host-safety-list.md` or the policy engine is one. The decision carries the owners' summary and recommendation.
+- **Weakening** a security policy is escalated even if the owner approved; tightening is the owner's call (`lib/playbooks/policy-diff.ts`).
+- Every owner decision is an audit entry (`owner_review`) and a run in the owner's history.
+
 ## Data
 
-Schema v7 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): `intervention_policy` per project (every existing project gets Balanced), `autopilot_audit`, `autopilot_counter` (consecutive failures), decision fields on attention items, `agentTurn` / `dispatchedTaskIds` / `autoStart` on sessions, dispatch fields on improvement tasks.
+Schema v9 adds optional owner fields (no stored record changes; owner templates are installed at start-up); v7 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): `intervention_policy` per project (every existing project gets Balanced), `autopilot_audit`, `autopilot_counter` (consecutive failures), decision fields on attention items, `agentTurn` / `dispatchedTaskIds` / `autoStart` on sessions, dispatch fields on improvement tasks.
 
 ## Known limits
 

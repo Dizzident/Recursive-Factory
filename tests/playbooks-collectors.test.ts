@@ -1,3 +1,4 @@
+import { PLAYBOOK_COLLECTOR_IDS } from "@/lib/types";
 import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -269,6 +270,6 @@ describe("runCollectors", () => {
   });
 
   it("has a collector for every id", () => {
-    expect(Object.keys(COLLECTORS).sort()).toEqual(["app_logs", "costs", "deployment", "feedback", "improvement_queue", "playbook_review", "playbook_runs", "sessions"]);
+    expect(Object.keys(COLLECTORS).sort()).toEqual([...PLAYBOOK_COLLECTOR_IDS].sort());
   });
 });
