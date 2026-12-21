@@ -17,7 +17,7 @@ export const HERMETIC_DEFAULTS: Record<string, { sub: string; isFile: boolean }>
  * Points every unset (empty after trim) RF_* path in `env` at a fresh directory under os.tmpdir().
  * Returns that directory, or null when everything was already supplied. Externally supplied values are kept.
  */
-export function applyHermeticEnv(env: NodeJS.ProcessEnv): string | null {
+export function applyHermeticEnv(env: Record<string, string | undefined>): string | null {
   const missing = Object.keys(HERMETIC_DEFAULTS).filter((name) => !env[name]?.trim());
   if (missing.length === 0) {
     return null;

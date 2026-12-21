@@ -18,7 +18,7 @@ afterEach(() => {
 
 describe("hermetic test environment", () => {
   it("points every unset (or blank) RF_* path under os.tmpdir()", () => {
-    const env: NodeJS.ProcessEnv = { RF_LOG_DIR: "   " };
+    const env: Record<string, string | undefined> = { RF_LOG_DIR: "   " };
     const root = applyHermeticEnv(env)!;
     created.push(root);
     expect(resolve(root).startsWith(resolve(tmpdir()))).toBe(true);
@@ -30,11 +30,11 @@ describe("hermetic test environment", () => {
   });
 
   it("respects explicit values and creates nothing when all are supplied", () => {
-    const supplied = Object.fromEntries(NAMES.map((name) => [name, `/explicit/${name}`])) as NodeJS.ProcessEnv;
+    const supplied = Object.fromEntries(NAMES.map((name) => [name, `/explicit/${name}`])) as Record<string, string | undefined>;
     expect(applyHermeticEnv(supplied)).toBeNull();
     expect(supplied.RF_DB_PATH).toBe("/explicit/RF_DB_PATH");
 
-    const partial: NodeJS.ProcessEnv = { RF_DB_PATH: "/explicit/app.db" };
+    const partial: Record<string, string | undefined> = { RF_DB_PATH: "/explicit/app.db" };
     const root = applyHermeticEnv(partial)!;
     created.push(root);
     expect(partial.RF_DB_PATH).toBe("/explicit/app.db");
