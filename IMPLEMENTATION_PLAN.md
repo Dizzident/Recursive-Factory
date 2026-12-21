@@ -7,15 +7,16 @@
 - User requested direct implementation from spec without additional discovery questions.
 
 ## Technical Stack Summary
-- Framework: Next.js 16 (App Router) + React 19 + TypeScript
-- Styling: Tailwind CSS 3
-- Persistence: SQLite via `better-sqlite3` (separate app/test databases, versioned data upgrades); data layer lives in `lib/mock-db.ts` (name is historical)
+- Runtime: Node.js 24 LTS (container base `node:24-trixie-slim`, Debian 13)
+- Framework: Next.js 16 (App Router) + React 19 + TypeScript 7 (native compiler)
+- Styling: Tailwind CSS 4 (CSS-first `@theme` config in `app/globals.css`)
+- Persistence: SQLite via `better-sqlite3` 13 (separate app/test databases, versioned data upgrades); data layer lives in `lib/mock-db.ts` (name is historical)
 - Auth: internal credential login + session cookie, plus an internal OAuth 2.0 server (PKCE, refresh rotation); no third-party identity provider
 - Access control: route-level role checks and project-scope membership checks in app-layer guards
 - Claude integration: Claude CLI `stream-json` runtime sessions (resume, tool permissions) and a project-scoped `claude auth login` PTY terminal (xterm + node-pty)
 - Git: real parent/submodule checkout, commit, and push via `lib/git-runtime.ts`; GitHub OAuth app credentials encrypted at rest
 - Logging: winston + daily rotation, 14-day retention (`lib/logging`)
-- Testing: Vitest
+- Testing: Vitest 5
 - Deployment: Docker image + docker compose; GitHub Actions CI builds the image and runs tests in it
 
 ## File Structure Plan
@@ -257,3 +258,14 @@
 - [x] Add `runLoggedAction` helper so every server action emits request lifecycle logs (redirect/not-found recorded with status, not as errors)
 - [x] Tests that unauthorized callers cannot invoke privileged actions or forge identity (`tests/server-action-auth.test.ts`), verified to fail when guards are removed
 - [ ] Rate-limit or audit-log denied privileged actions (optional follow-up)
+
+### 22) Dependency and Platform Upgrades (2026-12-21)
+- [x] Container base `node:22-bookworm-slim` -> `node:24-trixie-slim`; always pull the base image on build (local + CI)
+- [x] CI actions: checkout v7, setup-buildx v4, upload-artifact v7
+- [x] `@types/node` aligned with the Node 24 runtime; npm `allowScripts` approvals for native modules (better-sqlite3, node-pty)
+- [x] vitest 4 -> 5; better-sqlite3 12 -> 13 (N-API) and `@types/better-sqlite3` 9
+- [x] TypeScript 5.9 -> 7.1 (`baseUrl` removed; confirmed `next build` still fails on type errors)
+- [x] Tailwind 3 -> 4 via the official upgrade tool, verified by full-page screenshot diffs of 16 screens against the v3 build
+  - Kept v3 button pointer cursor and default border color via compatibility rules
+  - Accepted differences: no phantom gap above forms that start with a hidden input (matches the mockups), 2px shorter session table rows (v4 relative line heights)
+- [x] Run verification: typecheck, `npm test`, `npm run build`, `npm run docker:build`, `npm run docker:test`, deploy container

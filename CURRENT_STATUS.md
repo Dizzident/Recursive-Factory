@@ -27,7 +27,8 @@ _Last reviewed: 2026-12-21_
 - Server actions live in per-route `actions.ts` modules, each authorizing the caller from the session (never from form fields) and emitting lifecycle logs via `runLoggedAction`.
 - Structured logging (`getLogger`) to console + daily-rotated files with 14-day retention, redaction, and request lifecycle logs.
 - Scheduler with a daily Claude CLI auto-update job (cron anchored to UTC).
-- Docker image + compose (`app`, `test` services) and GitHub Actions CI that builds the image and runs tests inside it.
+- Docker image (Node 24 LTS on Debian 13, base pulled fresh on every build) + compose (`app`, `test` services) and GitHub Actions CI that builds the image and runs tests inside it.
+- Toolchain: Next.js 16.5, React 19.3, TypeScript 7.1, Tailwind 4.3, Vitest 5, better-sqlite3 13 — all at their latest major versions as of 2026-12-21.
 
 ### Quality
 - `npm run typecheck` passes.
@@ -50,4 +51,4 @@ _Last reviewed: 2026-12-21_
 ## Known Technical Debt
 - `lib/mock-db.ts` is the real SQLite data layer (~3,250 lines) despite its name; most domain records are stored as JSON in a generic `records` table.
 - No linter is configured (the obsolete `next lint` script was removed; Next.js 16 dropped it).
-- Major-version upgrades deferred: Tailwind 4, TypeScript 7, vitest 5, better-sqlite3 13, `@types/better-sqlite3` 9.
+- `@types/node` is pinned to 24.x to match the Node 24 runtime; bump it together with the container's Node version.
