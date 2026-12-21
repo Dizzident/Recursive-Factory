@@ -82,6 +82,9 @@ export function validatePlaybookInput(input: PlaybookInput): string[] {
   return errors;
 }
 
+/** De-duplicates and orders known collectors; unknown ids are kept (at the end) so validation can reject them. */
 export function normalizeCollectors(ids: readonly string[]): PlaybookCollectorId[] {
-  return PLAYBOOK_COLLECTOR_IDS.filter((id) => ids.includes(id));
+  const known = PLAYBOOK_COLLECTOR_IDS.filter((id) => ids.includes(id));
+  const unknown = [...new Set(ids.filter((id) => !(PLAYBOOK_COLLECTOR_IDS as readonly string[]).includes(id)))];
+  return [...known, ...unknown] as PlaybookCollectorId[];
 }

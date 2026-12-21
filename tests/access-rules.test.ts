@@ -19,6 +19,12 @@ describe("access rules", () => {
     expect(canAccessRoute("/improvement-pipeline", "standard")).toBe(false);
   });
 
+  it("allows power user and admin to /playbooks", () => {
+    expect(canAccessRoute("/playbooks", "power_user")).toBe(true);
+    expect(canAccessRoute("/playbooks/pb-1", "admin")).toBe(true);
+    expect(canAccessRoute("/playbooks", "standard")).toBe(false);
+  });
+
   it("checks project membership", () => {
     const members = [
       { userId: "u1", projectId: "p1" },

@@ -1,0 +1,235 @@
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+import { collectAppLogs, logFilesForWindow } from "@/lib/playbooks/collectors/app-logs";
+import { collectCosts } from "@/lib/playbooks/collectors/costs";
+import { readCheckoutHead, collectDeployment } from "@/lib/playbooks/collectors/deployment";
+import { collectImprovementQueue } from "@/lib/playbooks/collectors/improvement-queue";
+import { COLLECTORS, runCollectors } from "@/lib/playbooks/collectors";
+import { collectPlaybookRuns } from "@/lib/playbooks/collectors/playbook-runs";
+import { collectSessions } from "@/lib/playbooks/collectors/sessions";
+import { COLLECTOR_MAX_CHARS } from "@/lib/playbooks/collectors/types";
+import { capText, oneLine, redactText } from "@/lib/playbooks/text";
+import {
+  createAttentionItem,
+  createImprovementTaskFromPlaybook,
+  createPlaybookRun,
+  getProjectById,
+  recordClaudeUsage,
+  updatePlaybookRun
+} from "@/lib/mock-db";
+import { makePlaybook } from "./playbooks-helpers";
+
+const NOW = new Date("2026-12-21T12:00:00.000Z");
+const project = () => getProjectById("p-recursive-core")!;
+const context = (windowHours = 24, id = "pb-x") => ({ project: project(), playbook: { id, windowHours }, now: NOW });
+
+function logLine(level: string, message: string, timestamp: string, extra: Record<string, unknown> = {}) {
+  return JSON.stringify({ level, message, timestamp, scope: "test.scope", ...extra });
+}
+
+function logDir(lines: Record<string, string[]>): string {
+  const dir = mkdtempSync(join(tmpdir(), "rf-logs-"));
+  for (const [name, content] of Object.entries(lines)) {
+    writeFileSync(join(dir, name), `${content.join("\n")}\n`);
+  }
+  return dir;
+}
+
+describe("redaction and caps", () => {
+  it("redacts bearer tokens, key/value secrets, well-known token shapes and credentials in URLs", () => {
+    const text = [
+      "Authorization: Bearer abcdefghijklmnop",
+      'password=hunter2hunter2 and "api_key": "sk-ant-abcdefgh12345678"',
+      "token: ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      "clone https://user:pa55w0rd@github.com/org/repo.git",
+      "cookie=session123",
+      "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop",
+      "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----"
+    ].join("\n");
+    const redacted = redactText(text);
+    for (const secret of ["abcdefghijklmnop", "hunter2hunter2", "sk-ant-abcdefgh12345678", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "pa55w0rd", "session123", "MIIEvQIBADANBg", "eyJzdWIiOiIx"]) {
+      expect(redacted, secret).not.toContain(secret);
+    }
+    expect(redacted).toContain("github.com/org/repo.git");
+  });
+
+  it("leaves ordinary text alone and caps with a visible marker", () => {
+    expect(redactText("Disk at 80% on /srv/data")).toBe("Disk at 80% on /srv/data");
+    const capped = capText("x".repeat(100), 10, "logs");
+    expect(capped.startsWith("xxxxxxxxxx")).toBe(true);
+    expect(capped).toContain("logs truncated: 90 more characters");
+    expect(capText("short", 10)).toBe("short");
+    expect(oneLine("a\nb\tc password=zzzzzzzz", 100)).not.toContain("zzzzzzzz");
+    expect(oneLine("x".repeat(50), 10)).toHaveLength(11);
+  });
+});
+
+describe("app_logs collector", () => {
+  it("de-duplicates warn/error entries with counts, ignores info, old entries and other projects, and redacts", async () => {
+    const dir = logDir({
+      "app-2026-12-21.log": [
+        logLine("info", "request.end", "2026-12-21T11:00:00.000Z"),
+        logLine("error", "claim failed", "2026-12-21T10:00:00.000Z", { error: { message: "boom token=abcdef123456" } }),
+        logLine("error", "claim failed", "2026-12-21T11:30:00.000Z"),
+        logLine("warn", "slow query", "2026-12-21T09:00:00.000Z"),
+        logLine("error", "other project failure", "2026-12-21T09:00:00.000Z", { projectId: "p-other" }),
+        logLine("error", "mine", "2026-12-21T09:30:00.000Z", { projectId: "p-recursive-core" }),
+        "not json at all"
+      ],
+      "app-2026-12-20.log": [logLine("error", "yesterday morning", "2026-12-20T05:00:00.000Z"), logLine("error", "yesterday evening", "2026-12-20T23:00:00.000Z")],
+      "app-2026-12-10.log": [logLine("error", "ancient", "2026-12-10T05:00:00.000Z")],
+      "other.txt": ["ignored"]
+    });
+    const output = await collectAppLogs(context(24), dir);
+    expect(output).toContain("5 warn/error entries in 4 distinct patterns");
+    expect(output).toContain("claim failed (x2");
+    expect(output).toContain("slow query");
+    expect(output).toContain("yesterday evening");
+    expect(output).toContain("mine");
+    expect(output).not.toContain("yesterday morning");
+    expect(output).not.toContain("ancient");
+    expect(output).not.toContain("other project failure");
+    expect(output).not.toContain("request.end");
+    expect(output).not.toContain("abcdef123456");
+    // most frequent first
+    expect(output.indexOf("claim failed")).toBeLessThan(output.indexOf("slow query"));
+  });
+
+  it("reports quiet and missing logs", async () => {
+    expect(await collectAppLogs(context(), join(tmpdir(), "rf-does-not-exist"))).toContain("No application log files");
+    const dir = logDir({ "app-2026-12-21.log": [logLine("info", "fine", "2026-12-21T11:00:00.000Z")] });
+    expect(await collectAppLogs(context(), dir)).toContain("No warnings or errors");
+  });
+
+  it("caps the summary size and the number of patterns", async () => {
+    const lines = Array.from({ length: 300 }, (_, index) => logLine("error", `distinct failure number ${index} ${"x".repeat(150)}`, "2026-12-21T10:00:00.000Z"));
+    const output = await collectAppLogs(context(), logDir({ "app-2026-12-21.log": lines }));
+    expect(output.length).toBeLessThanOrEqual(COLLECTOR_MAX_CHARS + 100);
+    expect(output).toMatch(/truncated|omitted/);
+  });
+
+  it("only opens log files whose date can hold entries of the window", () => {
+    const dir = logDir({ "app-2026-12-21.log": [], "app-2026-12-20.log": [], "app-2026-12-18.log": [], "app-2026-12-22.log": [] });
+    const names = logFilesForWindow(dir, new Date("2026-12-20T13:00:00Z"), NOW).map((path) => path.split("/").pop());
+    expect(names).toEqual(["app-2026-12-20.log", "app-2026-12-21.log"]);
+  });
+});
+
+describe("data collectors", () => {
+  it("summarizes sessions with stalled ones and branch push outcomes", () => {
+    const output = collectSessions(context());
+    expect(output).toContain("Sessions by status");
+    expect(output).toContain("Success rate");
+    expect(output).toContain("Stalled sessions (executing but no live Claude process): 1");
+    expect(output).toContain("s-1201");
+  });
+
+  it("summarizes costs by day, source and playbook, and says so when there is nothing", () => {
+    expect(collectCosts(context())).toContain("No Claude spend recorded");
+    const playbook = makePlaybook({ name: "Cost watcher" });
+    const run = createPlaybookRun({ playbookId: playbook.id, trigger: "manual" })!;
+    updatePlaybookRun(run.id, { status: "stopped_budget", costUsd: 0.5 });
+    recordClaudeUsage({ projectId: "p-recursive-core", source: "playbook", costUsd: 0.5, refId: run.id });
+    recordClaudeUsage({ projectId: "p-recursive-core", source: "session", costUsd: 1.25 });
+    recordClaudeUsage({ projectId: "p-recursive-core", source: "reflection", costUsd: 0.05 });
+    recordClaudeUsage({ projectId: "p-security-audit", source: "session", costUsd: 99 });
+    const output = collectCosts({ ...context(48), now: new Date() });
+    expect(output).toContain("$1.8000");
+    expect(output).toContain("session: $1.2500");
+    expect(output).toContain("reflection: $0.0500");
+    expect(output).toContain("Cost watcher: $0.5000 over 1 runs, 1 stopped by budget");
+    expect(output).not.toContain("99");
+  });
+
+  it("lists open improvement tasks oldest first with age, including legacy session tasks", () => {
+    // The seeded legacy task has no projectId; it belongs to the project of its source session.
+    expect(collectImprovementQueue(context())).toContain("it-501");
+    createImprovementTaskFromPlaybook({ projectId: "p-recursive-core", runId: "pr-1", title: "Retry pushes", detail: "d", recommendation: "do password=hunter2hunter2" });
+    createImprovementTaskFromPlaybook({ projectId: "p-security-audit", runId: "pr-2", title: "Other project", detail: "d", recommendation: "r" });
+    const output = collectImprovementQueue({ ...context(), now: new Date(Date.now() + 3 * 86_400_000) });
+    expect(output).toContain("Retry pushes");
+    expect(output).toContain("3d old");
+    expect(output.indexOf("it-501")).toBeLessThan(output.indexOf("Retry pushes"));
+    expect(output).not.toContain("Other project");
+    expect(output).not.toContain("hunter2hunter2");
+  });
+
+  it("summarizes other playbooks' latest runs and unacknowledged items, excluding itself", () => {
+    const self = makePlaybook({ name: "Self" });
+    const other = makePlaybook({ name: "Log watcher" });
+    makePlaybook({ name: "Never run" });
+    const run = createPlaybookRun({ playbookId: other.id, trigger: "schedule" })!;
+    updatePlaybookRun(run.id, {
+      status: "completed",
+      costUsd: 0.02,
+      report: { summary: "Errors up", health: "degraded", findings: [{ severity: "warning", title: "DB errors", detail: "", recommendation: "", kind: "attention" }] }
+    });
+    createAttentionItem({ projectId: "p-recursive-core", severity: "warning", title: "DB errors", detail: "", sourcePlaybookId: other.id });
+    const output = collectPlaybookRuns({ ...context(24, self.id), now: new Date() });
+    expect(output).toContain("Log watcher");
+    expect(output).toContain("health degraded: Errors up");
+    expect(output).toContain("[warning/attention] DB errors");
+    expect(output).toContain("Never run");
+    expect(output).toContain("never run");
+    expect(output).not.toContain("Self (");
+    expect(output).toContain("Open attention items nobody has acknowledged: 1");
+  });
+});
+
+describe("deployment collector", () => {
+  it("reports deployment facts and skips GitHub Actions gracefully without a connection", async () => {
+    const output = await collectDeployment(context());
+    expect(output).toContain(`Node ${process.version}`);
+    expect(output).toContain("Database:");
+    expect(output).toContain("Scheduler:");
+    expect(output).toContain("Scheduled jobs");
+    expect(output).toContain("Checkout:");
+    expect(output.length).toBeLessThanOrEqual(COLLECTOR_MAX_CHARS + 100);
+  });
+
+  it("reads the checkout HEAD without running git", () => {
+    const repo = mkdtempSync(join(tmpdir(), "rf-repo-"));
+    mkdirSync(join(repo, ".git", "refs", "heads"), { recursive: true });
+    writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(repo, ".git", "refs", "heads", "main"), "0123456789abcdef0123456789abcdef01234567\n");
+    expect(readCheckoutHead(repo)).toBe("main @ 0123456789ab");
+
+    writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/packed\n");
+    appendFileSync(join(repo, ".git", "packed-refs"), "# pack-refs\nfedcba9876543210fedcba9876543210fedcba98 refs/heads/packed\n");
+    expect(readCheckoutHead(repo)).toBe("packed @ fedcba987654");
+
+    writeFileSync(join(repo, ".git", "HEAD"), "aaaaaaaaaaaabbbbbbbb\n");
+    expect(readCheckoutHead(repo)).toBe("detached at aaaaaaaaaaaa");
+    expect(readCheckoutHead(join(repo, "missing"))).toBe("no checkout found");
+  });
+});
+
+describe("runCollectors", () => {
+  it("isolates failures, redacts and caps each collector's output", async () => {
+    const output = await runCollectors(
+      ["app_logs", "costs", "sessions"],
+      context(),
+      {
+        app_logs: () => "x".repeat(COLLECTOR_MAX_CHARS * 3),
+        costs: () => {
+          throw new Error("ledger down password=hunter2hunter2");
+        },
+        sessions: () => "api_key=sk-ant-abcdefghijkl and fine"
+      }
+    );
+    expect(output.app_logs.length).toBeLessThan(COLLECTOR_MAX_CHARS + 100);
+    expect(output.app_logs).toContain("truncated");
+    expect(output.costs).toContain("costs collector failed");
+    expect(output.costs).not.toContain("hunter2hunter2");
+    expect(output.sessions).not.toContain("sk-ant-abcdefghijkl");
+    expect(output.sessions).toContain("fine");
+  });
+
+  it("has a collector for every id", () => {
+    expect(Object.keys(COLLECTORS).sort()).toEqual(["app_logs", "costs", "deployment", "improvement_queue", "playbook_runs", "sessions"]);
+  });
+});

@@ -3773,6 +3773,13 @@ function deletePlaybookDataForProject(projectId: string): void {
 }
 
 const ACTIVE_RUN_STATUSES: PlaybookRunStatus[] = ["queued", "running"];
+let playbookRunSequence = 0;
+
+/** Run ids sort by creation order (time, then a per-process counter), so history order is stable within a millisecond. */
+function nextPlaybookRunId(): string {
+  playbookRunSequence = (playbookRunSequence + 1) % 46_656;
+  return `pr-${Date.now().toString(36).padStart(9, "0")}${playbookRunSequence.toString(36).padStart(3, "0")}${randomBytes(2).toString("hex")}`;
+}
 
 export function getPlaybookRun(runId: string): PlaybookRun | undefined {
   return getRecord<PlaybookRun>(TYPE_PLAYBOOK_RUN, runId);
@@ -3813,7 +3820,7 @@ export function createPlaybookRun(input: {
   }
   const timestamp = new Date().toISOString();
   const run: PlaybookRun = {
-    id: `pr-${randomBytes(6).toString("hex")}`,
+    id: nextPlaybookRunId(),
     playbookId: playbook.id,
     projectId: playbook.projectId,
     trigger: input.trigger,

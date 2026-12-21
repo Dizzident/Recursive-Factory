@@ -457,6 +457,9 @@ export function resetSchedulerForTests(): void {
   tickInProgress = false;
   jobRegistry.clear();
   getDb().prepare("DELETE FROM scheduler_locks WHERE lock_key = ?").run(LOCK_KEY);
+  // Stored schedules would otherwise leak from one test (or test run) into the next.
+  getDb().prepare("DELETE FROM scheduled_jobs").run();
+  getDb().prepare("DELETE FROM job_runs").run();
 }
 
 interface RunCommandInput {
