@@ -1,10 +1,22 @@
 /**
  * Predicts which part of the code a piece of work touches, so parallel sessions can be kept on unrelated areas.
  * Pure and heuristic: paths named in the text first, then a keyword-to-directory map; when nothing is recognised the
- * area is "unknown" and the work runs exclusively (nothing else runs beside it).
+ * area is "unknown".
+ *
+ * Shared documents (AGENTS.md, IMPLEMENTATION_PLAN.md, ...) are named by almost every task, if only as "read this first"
+ * or "tick the plan", so counting them as an area made every batch wait for every other one (parallelism of one). They
+ * are recorded as `shared:<file>` areas that never collide; when two sessions really edit the same lines, the
+ * integration step hands the second one back to resolve it. An "unknown" batch only waits for another unknown batch.
  */
 
 export const UNKNOWN_AREA = "unknown";
+export const SHARED_AREA_PREFIX = "shared:";
+
+const SHARED_DOCUMENTS = new Set(["AGENTS.md", "CLAUDE.md", "IMPLEMENTATION_PLAN.md", "SPEC.md"]);
+
+function isShared(area: string): boolean {
+  return area.startsWith(SHARED_AREA_PREFIX);
+}
 
 const ROOT_FILES = /\b(package(?:-lock)?\.json|AGENTS\.md|CLAUDE\.md|IMPLEMENTATION_PLAN\.md|SPEC\.md|Dockerfile|docker-compose\.yml|tsconfig\.json|next\.config\.mjs)\b/g;
 const PATH_PATTERN = /\b((?:lib|app|components|tests|docs|scripts|screens)\/[\w\-.()[\]]+(?:\/[\w\-.()[\]]+)*)/g;
@@ -47,8 +59,13 @@ export function predictAreasFromText(...texts: Array<string | undefined>): strin
   for (const match of joined.matchAll(PATH_PATTERN)) {
     found.add(areaOfPath(match[1]));
   }
+  const shared = new Set<string>();
   for (const match of joined.matchAll(ROOT_FILES)) {
-    found.add(match[1]);
+    if (SHARED_DOCUMENTS.has(match[1])) {
+      shared.add(`${SHARED_AREA_PREFIX}${match[1]}`);
+    } else {
+      found.add(match[1]);
+    }
   }
   if (found.size === 0) {
     for (const { pattern, areas } of KEYWORD_AREAS) {
@@ -56,6 +73,10 @@ export function predictAreasFromText(...texts: Array<string | undefined>): strin
         areas.forEach((area) => found.add(area));
       }
     }
+  }
+  // A task that only names shared documents (e.g. new guidance in AGENTS.md) is still a known, non-colliding area.
+  if (found.size === 0) {
+    shared.forEach((area) => found.add(area));
   }
   return [...found].sort();
 }
@@ -70,19 +91,26 @@ export function isExclusive(areas: readonly string[]): boolean {
   return areas.length === 0 || areas.includes(UNKNOWN_AREA);
 }
 
+function codeAreas(areas: readonly string[]): string[] {
+  return areas.filter((area) => !isShared(area));
+}
+
 function related(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
 /** The first pair of areas that would collide, or undefined when the two sets are independent. */
 export function firstOverlap(a: readonly string[], b: readonly string[]): string | undefined {
-  if (isExclusive(a) || isExclusive(b)) {
+  // Two batches whose areas are both unknown might touch the same code; one unknown batch beside a known one runs.
+  if (isExclusive(a) && isExclusive(b)) {
     return UNKNOWN_AREA;
   }
-  for (const left of a) {
-    const right = b.find((candidate) => related(left, candidate));
+  const left = codeAreas(a).filter((area) => area !== UNKNOWN_AREA);
+  const rightAreas = codeAreas(b).filter((area) => area !== UNKNOWN_AREA);
+  for (const area of left) {
+    const right = rightAreas.find((candidate) => related(area, candidate));
     if (right) {
-      return left === right ? left : `${left} / ${right}`;
+      return area === right ? area : `${area} / ${right}`;
     }
   }
   return undefined;
