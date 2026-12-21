@@ -12,7 +12,7 @@ import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, r
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { getParentRepositoryByProjectId, getSessionById, listSessionsForProject } from "@/lib/mock-db";
+import { findDecisionByKey, getParentRepositoryByProjectId, getSessionById, listSessionsForProject } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
 import { runAsProjectUserAsync } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
@@ -207,6 +207,14 @@ export async function evaluateFinishedSession(sessionId: string, deps: FinishedW
   }
   if (evaluating.has(sessionId)) {
     return { action: "skipped", reason: "already being checked" };
+  }
+  // A turn that already led to a decision has been evaluated: re-evaluating it on every scan re-ran the owners'
+  // reviews every five minutes while the decision waited (38 reviews of one session).
+  if (
+    findDecisionByKey(session.projectId, `accept:${sessionId}:${turn.endedAt}`) ||
+    findDecisionByKey(session.projectId, `agent_question:${sessionId}:${turn.endedAt}`)
+  ) {
+    return { action: "skipped", reason: "already decided for this turn" };
   }
   evaluating.add(sessionId);
   const projectId = session.projectId;

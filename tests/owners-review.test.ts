@@ -115,6 +115,22 @@ describe("owner review gate on finished work", () => {
     expect(listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision")).toHaveLength(0);
   });
 
+  it("reviews a finished turn once: while its decision is open, later scans do not run the owners again", async () => {
+    owners();
+    const session = executingSession();
+    const seen: ClaudeOneShotInput[] = [];
+    const deps = {
+      runner: fakeRunner().runner,
+      hasScript,
+      owner: { change: change(["lib/mock-db.ts"]), oneShot: verdictsBy({ Architect: { decision: "escalate", summary: "A person must choose.", recommendation: "Pick one." } }, seen) }
+    };
+    expect((await evaluateFinishedSession(session.id, deps)).action).toBe("asked");
+    const reviews = seen.length;
+    expect(reviews).toBeGreaterThan(0);
+    expect(await evaluateFinishedSession(session.id, deps)).toMatchObject({ action: "skipped", reason: "already decided for this turn" });
+    expect(seen).toHaveLength(reviews);
+  });
+
   it("requires every matching owner: one request_changes beats an approval, reviewed one after the other", async () => {
     owners();
     const session = executingSession();
