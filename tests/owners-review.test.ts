@@ -64,6 +64,27 @@ describe("owner review gate on finished work", () => {
     expect(run.owner).toMatchObject({ sessionId: b.id, verdict: { decision: "approve" } });
   });
 
+  it("shows an owner the whole change, its own files first, so new helpers are not reported as missing", async () => {
+    owners();
+    const session = executingSession();
+    const seen: ClaudeOneShotInput[] = [];
+    await evaluateFinishedSession(session.id, {
+      runner: fakeRunner().runner,
+      hasScript,
+      owner: {
+        change: change(["Dockerfile", "lib/dispatch/controller.ts"], { Dockerfile: "+RUN node scripts/x.mjs", "lib/dispatch/controller.ts": "+export function newHelper() {}" }),
+        oneShot: verdictsBy({ Security: APPROVE }, seen),
+        repoRoot: "/nonexistent"
+      }
+    });
+    expect(seen).toHaveLength(1);
+    const prompt = seen[0].prompt;
+    expect(prompt).toContain("lib/dispatch/controller.ts");
+    expect(prompt).toContain("export function newHelper");
+    expect(prompt).toContain("do not report them as missing");
+    expect(prompt.indexOf("### Dockerfile (in your area)")).toBeLessThan(prompt.indexOf("### lib/dispatch/controller.ts"));
+  });
+
   it("records accepted security changes in the security change log through an owner-approved documentation task", async () => {
     const { security } = owners();
     const session = executingSession();

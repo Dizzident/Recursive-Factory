@@ -12,7 +12,7 @@ import type { OwnerVerdict, Playbook } from "@/lib/types";
 
 const logger = getLogger("playbooks.owner-review");
 const GIT_TIMEOUT_MS = 60_000;
-const MAX_DIFF_CHARS = 30_000;
+const MAX_DIFF_CHARS = 60_000;
 
 export type GitRunner = (input: { projectId: string; cwd: string; command: "git" | "npm"; args: string[]; timeoutMs: number }) => Promise<AsyncRunResult>;
 
@@ -162,7 +162,21 @@ export async function reviewFinishedWork(sessionId: string, runner: GitRunner, d
   const decisions: OwnerDecisionSummary[] = [];
   for (const match of matches) {
     const files = [...match.owned, ...match.watched];
-    const material = capText(redactText(files.map((file) => `### ${file}\n${change.diffs[file] ?? "(diff unavailable)"}`).join("\n\n")), MAX_DIFF_CHARS, "diff");
+    // The owner's files first, then the rest of the change: reviewing only the matched files made owners report the
+    // new helpers those files call as "missing" (they exist on the session's branch, not in the shared checkout).
+    const others = change.files.filter((file) => !files.includes(file));
+    const material = capText(
+      redactText(
+        [
+          `Changed files on the session's branch (${change.files.length}): ${change.files.join(", ")}`,
+          "Files added by this change exist on the session's branch only: the working directory you can read may not have them. Judge them from the diffs below; do not report them as missing.",
+          ...files.map((file) => `### ${file} (in your area)\n${change.diffs[file] ?? "(diff unavailable)"}`),
+          ...others.map((file) => `### ${file}\n${change.diffs[file] ?? "(diff unavailable)"}`)
+        ].join("\n\n")
+      ),
+      MAX_DIFF_CHARS,
+      "diff"
+    );
     const decision = await reviewByOwner(
       match.playbook as Playbook,
       {
