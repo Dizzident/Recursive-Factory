@@ -1,0 +1,69 @@
+import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
+import { listImprovementTasks, updateImprovementTaskStatus, listSessionsForProject, saveInterventionPolicy, getInterventionPolicy, createSession, recordAgentTurn, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
+import type { PolicyOverrides, PolicyPreset } from "@/lib/types";
+
+export const PROJECT = "p-recursive-core";
+
+export function setPolicy(preset: PolicyPreset, overrides: PolicyOverrides = {}, projectId = PROJECT) {
+  saveInterventionPolicy({ ...getInterventionPolicy(projectId)!, preset, overrides });
+}
+
+export function executingSession(options: { prompt?: string; idle?: boolean; lastText?: string; projectId?: string } = {}) {
+  const session = createSession({
+    projectId: options.projectId ?? PROJECT,
+    userId: "u-admin",
+    agentId: "a-fullstack",
+    initialPrompt: options.prompt ?? "Add a settings toggle"
+  });
+  setSessionPlan(session.id, "Steps:\n1. Add the toggle");
+  transitionSessionStatus(session.id, "executing");
+  if (options.idle !== false) {
+    recordAgentTurn(session.id, { state: "idle", endedAt: new Date().toISOString(), subtype: "success", lastText: options.lastText ?? "All done. Tests pass." });
+  }
+  return session;
+}
+
+export interface CheckoutState {
+  branch?: string;
+  ahead?: number;
+  dirty?: string;
+  typecheck?: number;
+  tests?: number;
+  throwOn?: string;
+}
+
+/** A checkout runner that answers git and npm like a real checkout in the given state, recording what it ran. */
+export function fakeRunner(state: CheckoutState = {}): { runner: CheckoutRunner; calls: string[] } {
+  const calls: string[] = [];
+  const runner: CheckoutRunner = async ({ command, args }) => {
+    const line = `${command} ${args.join(" ")}`;
+    calls.push(line);
+    if (state.throwOn && line.startsWith(state.throwOn)) {
+      throw new Error("boom");
+    }
+    const ok = (stdout = "") => ({ status: 0, stdout, stderr: "", timedOut: false });
+    if (line.startsWith("git rev-parse")) return ok(`${state.branch ?? "rf/session-x"}\n`);
+    if (line.startsWith("git rev-list")) return ok(`${state.ahead ?? 2}\n`);
+    if (line.startsWith("git status")) return ok(state.dirty ?? "");
+    if (line === "npm run typecheck") return { status: state.typecheck ?? 0, stdout: "src/a.ts(1,1): error TS2322", stderr: "", timedOut: false };
+    if (line === "npm test") return { status: state.tests ?? 0, stdout: "1 failed", stderr: "", timedOut: false };
+    return ok();
+  };
+  return { runner, calls };
+}
+
+/** The demo data has sessions in `executing`; finish them so a test starts from an idle project. */
+export function clearBusyProject(projectId = PROJECT) {
+  for (const session of listSessionsForProject(projectId)) {
+    if (session.status === "executing") {
+      transitionSessionStatus(session.id, "completed");
+    }
+  }
+}
+
+/** The demo data has queued improvement tasks; reject them so a test only sees the tasks it creates. */
+export function clearQueuedTasks() {
+  for (const task of listImprovementTasks("queued")) {
+    updateImprovementTaskStatus(task.id, "rejected");
+  }
+}

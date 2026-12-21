@@ -1,0 +1,168 @@
+import { randomBytes } from "node:crypto";
+
+import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { canChangePolicy, loadPolicy } from "@/lib/autonomy/policy-store";
+import { getLogger } from "@/lib/logging/logger";
+import {
+  answerDecisionItem,
+  createDecisionItem,
+  findDecisionByKey,
+  getAttentionItem,
+  hasProjectAccess,
+  setDecisionOutcome,
+  withdrawDecisionItem
+} from "@/lib/mock-db";
+import { redactText } from "@/lib/playbooks/text";
+import type { AttentionItem, DecisionAction, DecisionOption, User } from "@/lib/types";
+
+const logger = getLogger("autonomy.decisions");
+
+/**
+ * Decision requests are the only way the app asks the user for something. Each one is an attention item of kind
+ * "decision" with a plain-language question, what happened, why the app could not decide, what each option does, the
+ * policy rule that required it and a link. The same question (dedupe key) is never asked twice.
+ */
+export interface DecisionDraft {
+  projectId: string;
+  dedupeKey: string;
+  title: string;
+  question: string;
+  /** What happened, why the app cannot decide, what each option does. */
+  context: string;
+  options: DecisionOption[];
+  ruleId: string;
+  link?: string;
+  severity?: AttentionItem["severity"];
+  action: DecisionAction;
+}
+
+export const APPROVE_OPTION: DecisionOption = { id: "approve", label: "Approve", description: "Go ahead." };
+export const REJECT_OPTION: DecisionOption = { id: "reject", label: "Reject", description: "Do not do this." };
+
+/** Decisions of a project share a batch per day when the policy delivers a digest, otherwise each stands alone. */
+export function batchIdFor(projectId: string, delivery: "immediate" | "digest", now: Date = new Date()): string {
+  return delivery === "digest" ? `${projectId}:${now.toISOString().slice(0, 10)}` : `${projectId}:${now.getTime().toString(36)}-${randomBytes(3).toString("hex")}`;
+}
+
+export function requestDecision(draft: DecisionDraft): { item: AttentionItem; created: boolean } {
+  const existing = findDecisionByKey(draft.projectId, draft.dedupeKey);
+  if (existing) {
+    return { item: existing, created: false };
+  }
+  const delivery = loadPolicy(draft.projectId).rules.notifications.delivery;
+  const item = createDecisionItem({
+    projectId: draft.projectId,
+    title: draft.title,
+    detail: `${draft.question}\n\n${draft.context}`.trim(),
+    recommendation: undefined,
+    severity: draft.severity ?? "warning",
+    link: draft.link,
+    decision: {
+      question: draft.question,
+      options: draft.options,
+      ruleId: draft.ruleId,
+      dedupeKey: draft.dedupeKey,
+      batchId: batchIdFor(draft.projectId, delivery),
+      action: draft.action
+    }
+  });
+  recordAutopilotEvent({
+    projectId: draft.projectId,
+    ruleId: draft.ruleId,
+    kind: "decision_requested",
+    summary: draft.title,
+    outcome: "asked the user",
+    refs: { decisionId: item.id }
+  });
+  logger.info("decision requested", { projectId: draft.projectId, decisionId: item.id, ruleId: draft.ruleId, dedupeKey: draft.dedupeKey });
+  return { item, created: true };
+}
+
+/** Withdraws the open decision with this key (for example the agent resumed and the question went away). */
+export function withdrawDecision(projectId: string, dedupeKey: string): void {
+  const existing = findDecisionByKey(projectId, dedupeKey);
+  if (existing) {
+    withdrawDecisionItem(existing.id);
+  }
+}
+
+/** Who may answer: members of the project and administrators; policy changes need someone allowed to change the policy. */
+export function canAnswerDecision(user: Pick<User, "id" | "role">, item: AttentionItem): boolean {
+  if (item.kind !== "decision" || !item.decision) {
+    return false;
+  }
+  if (item.decision.action.type === "policy_change") {
+    return canChangePolicy(user, item.projectId);
+  }
+  return user.role === "admin" || hasProjectAccess(user.id, item.projectId);
+}
+
+export type AnswerResult =
+  | { ok: true; alreadyAnswered: boolean; item: AttentionItem; outcome?: string }
+  | { ok: false; error: "not_found" | "forbidden" | "invalid_option" | "text_required" };
+
+/**
+ * Answers a decision and continues the flow it was blocking. Safe to call twice: the first answer wins and the second
+ * returns it without repeating the side effect. Authorization happens here, not in the caller.
+ */
+export async function answerDecision(input: {
+  itemId: string;
+  user: Pick<User, "id" | "role">;
+  optionId: string;
+  text?: string;
+}): Promise<AnswerResult> {
+  const item = getAttentionItem(input.itemId);
+  if (!item || item.kind !== "decision" || !item.decision) {
+    return { ok: false, error: "not_found" };
+  }
+  if (!canAnswerDecision(input.user, item)) {
+    return { ok: false, error: "forbidden" };
+  }
+  if (item.status !== "open") {
+    return { ok: true, alreadyAnswered: true, item, outcome: item.decision.answer?.outcome };
+  }
+  const option = item.decision.options.find((candidate) => candidate.id === input.optionId);
+  if (!option) {
+    return { ok: false, error: "invalid_option" };
+  }
+  // Free text goes on to an agent or a log: anything that looks like a secret is stripped first.
+  const text = input.text ? redactText(input.text.trim()).slice(0, 4000) : undefined;
+  if (option.needsText && !text) {
+    return { ok: false, error: "text_required" };
+  }
+
+  const answered = answerDecisionItem(item.id, {
+    optionId: option.id,
+    text,
+    answeredByUserId: input.user.id,
+    answeredAt: new Date().toISOString()
+  });
+  if (!answered) {
+    return { ok: true, alreadyAnswered: true, item: getAttentionItem(item.id) ?? item };
+  }
+
+  let outcome: string;
+  try {
+    const { runDecisionContinuation } = await import("@/lib/autonomy/continuations");
+    outcome = await runDecisionContinuation(answered, option, text, input.user);
+  } catch (error) {
+    outcome = "The answer was recorded, but continuing failed. See the logs.";
+    logger.error("decision continuation failed", {
+      projectId: item.projectId,
+      decisionId: item.id,
+      userId: input.user.id,
+      error: error instanceof Error ? error.message : "unknown"
+    });
+  }
+  setDecisionOutcome(item.id, outcome);
+  recordAutopilotEvent({
+    projectId: item.projectId,
+    actor: input.user.id,
+    ruleId: item.decision.ruleId,
+    kind: "decision_answered",
+    summary: `${item.title}: ${option.label}`,
+    outcome,
+    refs: { decisionId: item.id }
+  });
+  return { ok: true, alreadyAnswered: false, item: getAttentionItem(item.id) ?? answered, outcome };
+}

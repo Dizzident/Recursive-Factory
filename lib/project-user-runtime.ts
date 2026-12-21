@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { chmodSync, chownSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 import { readProjectClaudeOAuthToken } from "@/lib/claude/oauth-token-store";
 import { resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
@@ -39,6 +39,8 @@ const MAX_COLLISION_RETRIES = 128;
 const APP_USER_FALLBACK = process.env.RF_APP_USER || "root";
 
 const ALLOWED_COMMANDS = new Set(["git", "mkdir", "rm", "chown", "chmod", "tee", "touch"]);
+/** Commands the autopilot runs asynchronously as the project user to verify a checkout (see runAsProjectUserAsync). */
+const ALLOWED_ASYNC_COMMANDS = new Set(["git", "npm"]);
 
 function isTestRuntime(): boolean {
   return process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
@@ -333,6 +335,59 @@ export function runAsProjectUser(input: RunAsProjectUserInput): {
     stderr: result.stderr || "",
     error: result.error || undefined
   };
+}
+
+export interface AsyncRunResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+const MAX_ASYNC_OUTPUT = 200_000;
+
+/**
+ * Runs an allowlisted command as the project user without blocking the server (typecheck and tests take minutes).
+ * Same stripped environment and identity as runAsProjectUser; output is capped and the process is killed on timeout.
+ */
+export function runAsProjectUserAsync(input: {
+  projectId: string;
+  command: string;
+  args: string[];
+  cwd: string;
+  timeoutMs: number;
+  env?: NodeJS.ProcessEnv;
+}): Promise<AsyncRunResult> {
+  if (!ALLOWED_ASYNC_COMMANDS.has(input.command)) {
+    throw new Error(`Command is not allowlisted for project runtime: ${input.command}`);
+  }
+  const identity = ensureProjectUnixIdentity(input.projectId);
+  const env = withProjectEnv(input.projectId, input.env);
+  return new Promise((resolvePromise) => {
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const child = spawn(input.command, input.args, { cwd: input.cwd, env, uid: identity.uid, gid: identity.gid, stdio: ["ignore", "pipe", "pipe"] });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, input.timeoutMs);
+    const append = (current: string, chunk: Buffer) => (current.length < MAX_ASYNC_OUTPUT ? current + chunk.toString("utf8") : current);
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout = append(stdout, chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr = append(stderr, chunk);
+    });
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      resolvePromise({ status: null, stdout, stderr: `${stderr}${error.message}`, timedOut });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolvePromise({ status: code, stdout, stderr, timedOut });
+    });
+  });
 }
 
 export function enforceProjectPath(projectId: string, targetPath: string, sourceCodeRoot?: string): string {

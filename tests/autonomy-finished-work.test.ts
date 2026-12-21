@@ -1,0 +1,141 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+
+import { classifyAgentMessage, evaluateFinishedSession, inspectCheckout, scanFinishedSessions } from "@/lib/autonomy/finished-work";
+import { listAutopilotAudit, getSessionById, listAttentionItems, noteAgentWorkingFor } from "./autonomy-db";
+import { PROJECT, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+
+const hasScript = () => true;
+
+describe("classifying the agent's last message", () => {
+  it.each([
+    ["All done. Tests pass.", "done"],
+    ["", "done"],
+    ["I changed two files.\n\nWhich option do you prefer, A or B?", "question"],
+    ["Should I also update the docs?", "question"],
+    ["I am blocked: the CI token is missing.", "blocker"],
+    ["This needs a human decision before I continue.", "blocker"]
+  ])("%s -> %s", (text, kind) => {
+    expect(classifyAgentMessage(text)).toBe(kind);
+  });
+});
+
+describe("inspecting the checkout", () => {
+  it("reports branch, commits ahead, cleanliness and check results", async () => {
+    const { runner, calls } = fakeRunner({ branch: "rf/session-s-1", ahead: 3 });
+    const inspection = await inspectCheckout(PROJECT, { runner, hasScript });
+    expect(inspection).toMatchObject({ branch: "rf/session-s-1", commitsAhead: 3, clean: true, typecheck: "passed", tests: "passed", onDefaultBranch: false });
+    expect(calls).toEqual(expect.arrayContaining(["npm run typecheck", "npm test"]));
+  });
+
+  it("skips the expensive checks until the work is committed and clean", async () => {
+    for (const state of [{ ahead: 0 }, { dirty: " M lib/a.ts" }]) {
+      const { runner, calls } = fakeRunner(state);
+      const inspection = await inspectCheckout(PROJECT, { runner, hasScript });
+      expect(inspection.typecheck).toBe("unavailable");
+      expect(calls.some((call) => call.startsWith("npm"))).toBe(false);
+    }
+  });
+
+  it("treats a project without the scripts as unverifiable", async () => {
+    const { runner } = fakeRunner();
+    expect(await inspectCheckout(PROJECT, { runner, hasScript: () => false })).toMatchObject({ typecheck: "unavailable", tests: "unavailable" });
+  });
+});
+
+describe("applying session_acceptance to finished work", () => {
+  it("completes the session automatically when the checks pass (Balanced)", async () => {
+    const session = executingSession();
+    const { runner } = fakeRunner();
+    const result = await evaluateFinishedSession(session.id, { runner, hasScript });
+    expect(result.action).toBe("accepted");
+    expect(getSessionById(session.id)?.status).toBe("completed");
+    expect(listAutopilotAudit(PROJECT).map((entry) => entry.kind)).toContain("automatic");
+    expect(listAutopilotAudit(PROJECT).some((entry) => entry.ruleId === "merge_to_default_branch" && entry.kind === "recorded")).toBe(true);
+    expect(listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision")).toHaveLength(0);
+  });
+
+  it.each([
+    ["no commits", { ahead: 0 }, /no saved changes/],
+    ["unsaved changes", { dirty: " M lib/a.ts" }, /not clean/],
+    ["failing type check", { typecheck: 1 }, /type check failed/],
+    ["failing tests", { tests: 1 }, /tests failed/]
+  ])("raises a decision instead when there are %s", async (_name, state, reason) => {
+    const session = executingSession();
+    const { runner } = fakeRunner(state);
+    const result = await evaluateFinishedSession(session.id, { runner, hasScript });
+    expect(result.action).toBe("asked");
+    expect(getSessionById(session.id)?.status).toBe("executing");
+    const [decision] = listAttentionItems({ status: "open" });
+    expect(decision.kind).toBe("decision");
+    expect(decision.detail).toMatch(reason);
+    expect(decision.decision?.ruleId).toBe("session_acceptance");
+    expect(decision.decision?.options.map((option) => option.id)).toEqual(["accept", "keep_going", "stop"]);
+    expect(decision.link).toBe(`/projects/${PROJECT}/sessions/${session.id}`);
+  });
+
+  it("asks in Guided mode even when everything passes", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const result = await evaluateFinishedSession(session.id, { runner: fakeRunner().runner, hasScript });
+    expect(result.action).toBe("asked");
+    expect(getSessionById(session.id)?.status).toBe("executing");
+  });
+
+  it("asks a plain-language question when the agent ended by asking one, without inspecting the checkout", async () => {
+    const session = executingSession({ lastText: "I need the API key for the staging server. Which one should I use?" });
+    const { runner, calls } = fakeRunner();
+    const result = await evaluateFinishedSession(session.id, { runner, hasScript });
+    expect(result.action).toBe("asked");
+    expect(calls).toEqual([]);
+    const [decision] = listAttentionItems({ status: "open" });
+    expect(decision.decision?.action).toEqual({ type: "agent_question", sessionId: session.id });
+    expect(decision.detail).toContain("API key for the staging server");
+    expect(decision.decision?.options.find((option) => option.id === "answer")?.needsText).toBe(true);
+  });
+
+  it("treats a reported blocker as a hard stop", async () => {
+    setPolicy("autonomous");
+    const session = executingSession({ lastText: "I am blocked and this needs a human decision." });
+    await evaluateFinishedSession(session.id, { runner: fakeRunner().runner, hasScript });
+    expect(listAttentionItems({ status: "open" })[0].decision?.ruleId).toBe("hard_stop:agent_requested");
+    expect(getSessionById(session.id)?.status).toBe("executing");
+  });
+
+  it("asks about the same finished turn only once", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const deps = { runner: fakeRunner().runner, hasScript };
+    const first = await evaluateFinishedSession(session.id, deps);
+    const second = await evaluateFinishedSession(session.id, deps);
+    expect(first).toMatchObject({ action: "asked", created: true });
+    expect(second).toMatchObject({ action: "asked", created: false });
+    expect(listAttentionItems().filter((item) => item.kind === "decision")).toHaveLength(1);
+  });
+
+  it("raises a decision when the checkout cannot be inspected", async () => {
+    setPolicy("autonomous");
+    const session = executingSession();
+    const result = await evaluateFinishedSession(session.id, { runner: fakeRunner({ throwOn: "git rev-parse" }).runner, hasScript });
+    expect(result.action).toBe("asked");
+    expect(getSessionById(session.id)?.status).toBe("executing");
+  });
+
+  it("ignores sessions whose agent is still working or that are not executing", async () => {
+    const working = executingSession({ idle: false });
+    noteAgentWorkingFor(working.id);
+    expect((await evaluateFinishedSession(working.id, { runner: fakeRunner().runner, hasScript })).action).toBe("skipped");
+    expect((await evaluateFinishedSession("s-nope")).action).toBe("skipped");
+  });
+
+  it("scans every idle executing session once", async () => {
+    setPolicy("autonomous");
+    const a = executingSession();
+    const b = executingSession({ idle: false });
+    const results = await scanFinishedSessions({ runner: fakeRunner().runner, hasScript });
+    expect(results).toHaveLength(1);
+    expect(getSessionById(a.id)?.status).toBe("completed");
+    expect(getSessionById(b.id)?.status).toBe("executing");
+  });
+});
