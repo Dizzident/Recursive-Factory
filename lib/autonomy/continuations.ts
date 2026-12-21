@@ -23,7 +23,7 @@ export async function runDecisionContinuation(
   switch (action.type) {
     case "approve_plan": {
       if (option.id !== "approve") {
-        return releaseRejectedSession(action.sessionId)
+        return releaseRejectedSession(action.sessionId, user.id)
           ? "Plan rejected; the session is closed and the tasks went back in the queue."
           : "The session is no longer waiting for this plan; nothing to do.";
       }

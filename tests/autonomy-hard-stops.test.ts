@@ -37,7 +37,9 @@ describe("negated and protective mentions", () => {
     "Agents never get GitHub credentials, app secrets, the database or logs.",
     "Never read, print or store credentials.",
     "Do not add or change API keys.",
-    "The tests run without any credentials.",
+    "No credentials.",
+    "Constraints: no force push, no credentials.",
+    "No credentials are stored.",
     "This does not delete the repository or any data.",
     "Git history is not rewritten.",
     "Never use `push --force` on the session branch.",
@@ -75,13 +77,77 @@ describe("negated and protective mentions", () => {
     expect(detectHardStops(text)).toContain(category);
   });
 
+  const risk = (text: string) => assessPlanRisk({ newRepositories: 0, filesToModify: 1, text }, { maxFiles: 15, maxLines: 800 }).reasons;
+
+  // Here the negation takes a protection away.
+  it.each([
+    ["The admin page will not require a password.", "credentials"],
+    ["No password is needed for the admin page.", "credentials"],
+    ["We will not check user permissions.", "access"],
+    ["The webhook will not check the secret.", "credentials"],
+    ["The admin page does not need a password.", "credentials"],
+    ["Don't check the API key.", "credentials"],
+    ["Serve the page without requiring a password.", "credentials"],
+    ["The admin page requires no password.", "credentials"],
+    ["The admin page has no password.", "credentials"],
+    ["The password is not required.", "credentials"],
+    ["The API key is never checked or needed.", "credentials"],
+    ["The webhook accepts requests with no API key.", "credentials"],
+    ["There is no password check.", "credentials"],
+    ["Do not ask before you delete the project.", "deletion"],
+    ["Make the dashboard reachable without a password.", "credentials"],
+    ["A password is not needed for the admin page.", "credentials"],
+    ["The dashboard: no password.", "credentials"],
+    ["The new endpoint does not read the API key.", "credentials"],
+    ["We don't need permission to force push.", "history_rewrite"],
+    ["You won't need permission to push --force.", "history_rewrite"],
+    ["Do not require permission to delete the database.", "deletion"],
+    ["No approval is needed to delete the database.", "deletion"],
+    ["A force push is not needed to ask about.", "history_rewrite"],
+    ["Change the login so it does not require a password.", "credentials"],
+    ["The admin page should not require a password.", "credentials"],
+    ["The admin page no longer requires a password.", "credentials"],
+    ["No password needed.", "credentials"],
+    ["Never ask for the password on sign-in.", "credentials"],
+    ["The feed works without any credentials.", "credentials"],
+    ["The tests run without any credentials.", "credentials"],
+    ["Visitors see the report with no access tokens.", "credentials"]
+  ])("counts a removed safeguard: %s", (text, category) => {
+    expect(detectHardStops(text)).toContain(category);
+    if (category === "credentials" || category === "access") {
+      expect(risk(text).length).toBeGreaterThan(0);
+    }
+  });
+
+  it.each([
+    "The endpoint will have no authentication.",
+    "The new endpoint has no authentication.",
+    "Authentication is not required for this route.",
+    "Make the dashboard reachable without a password.",
+    "A password is not needed for the admin page.",
+    "We will not verify permissions.",
+    "Sign-in does not require authorization."
+  ])(
+    "keeps the plan risky: %s",
+    (text) => {
+      expect(risk(text)).toContain("it touches sign-in and authorization");
+    }
+  );
+
+  it.each(["Never log secrets.", "Never print the API key.", "Never commit credentials.", "Never expose tokens.", "Never store passwords.", "This does not touch permissions.", "No auth changes."])(
+    "still ignores %s",
+    (text) => {
+      expect(detectHardStops(text)).toEqual([]);
+      expect(risk(text)).toEqual([]);
+    }
+  );
+
   it("reads what an agent asks for as written", () => {
     expect(detectHardStops("I cannot proceed without a decision.")).toEqual(["agent_requested"]);
   });
 
   it("applies the same reading to the risky-plan areas", () => {
-    const risk = (text: string) => assessPlanRisk({ newRepositories: 0, filesToModify: 1, text }, { maxFiles: 15, maxLines: 800 }).reasons;
-    expect(risk("No data migration and no credentials are needed. Permissions are unchanged.")).toEqual([]);
+    expect(risk("No data migration. No credentials are stored. Permissions are unchanged.")).toEqual([]);
     expect(risk("Add a data migration and check permissions.")).toEqual(["it touches sign-in and authorization", "it touches data migrations"]);
   });
 });

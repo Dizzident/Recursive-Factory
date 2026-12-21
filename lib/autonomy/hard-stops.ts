@@ -35,7 +35,32 @@ const FILLERS = new Set([
 /** Said before a negation, these undo it ("remove the 'no force push' rule"). */
 const WEAKENERS = /\b(remov\w*|delet\w*|disabl\w*|lift\w*|drop\w*|relax\w*|bypass\w*|skip\w*|overrid\w*|weaken\w*|allow\w*|stop\w*|turn(s|ed|ing)? off)\b/i;
 const EXCEPTIONS = /\b(but|except|unless|until|other than|apart from|besides|however|instead|only|if|when|anymore)\b/i;
-const OPENS_ACCESS = /\b(access\w*|log ?in|sign\w*|enabl\w*|let|permit\w*|open|public|endpoint|admin)\b/i;
+const OPENS_ACCESS = /\b(access\w*|log ?in|sign\w*|enabl\w*|let|permit\w*|open|public|endpoint|admin|anyone|everyone|anonymous\w*|accept\w*|requests?|page|route|webhook|lets|users?|reachable|available|visible|usable|serv\w*)\b/i;
+/** Mentions that stand for a protection, or for something a protection is about. */
+const SAFEGUARDED = /(passw|secret|credential|token|key|permission|auth|log-?in|sign-?in|session cookie|access[- ]control|encrypt|crypto|sandbox|isolation)/i;
+/** Negating one of these takes a protection away ("will not require a password", "no token is checked"). */
+const SAFEGUARD = /\b(requir\w*|need\w*|ask\w*|check\w*|verif\w*|validat\w*|enforc\w*|prompt\w*|demand\w*|request\w*|confirm\w*|authenticat\w*|authori[sz]\w*|protect\w*|hash\w*|encrypt\w*)\b/i;
+/**
+ * Who someone is and what they may do. "No password" or "a token is not needed" can be a design (an open page) as much
+ * as a promise, so these are set aside only when the text clearly says what is not DONE to them.
+ */
+const IDENTITY = /(passw|token|credential|key|permission|auth|log-?in|sign-?in|access[- ]control)/i;
+/** Plain constraint lists ("no credentials") are only trusted for these. */
+const BARE_OK = /(token|credential|key)/i;
+/** Words that show the text describes how a part of the product works. */
+const PRODUCT = /\b(pages?|routes?|endpoints?|users?|features?|dashboards?|webhooks?|screens?|sites?|services?|requests?|visitors?|clients?|anyone|everyone)\b/i;
+const HANDLING = ["log", "print", "commit", "expose", "store", "read", "copy", "save", "show", "display", "echo", "write", "change", "touch", "modify", "edit", "publish", "return", "push", "get", "see"];
+const HANDLING_FORMS = new Set(HANDLING.flatMap(forms).concat(["written", "sent", "shown", "committed", "getting"]));
+const HANDLED = "(?:logged|printed|stored|read|changed|committed|exposed|written|touched|modified|pushed|sent|shown|displayed|returned|copied|saved|handled|affected|involved)";
+/** "no credentials are stored" */
+const HANDLED_AFTER = new RegExp(`^\\s*(?:(?:is|are|was|were|will be|gets?)\\s+)${HANDLED}\\s*[.!)]*\\s*$`, "i");
+/** "We don't need permission to …", "no approval required": the negation skips a step instead of ruling one out. */
+const NEEDS = /\b(requir\w*|need\w*|ask\w*|check\w*|permissions?|approv\w*|confirm\w*|wants?|have to|has to)\b/i;
+/** Text about getting in: every negation about a password or permission is doubtful there. */
+const SIGNING_IN = /\b(log[- ]?ins?|logg\w* in|sign\w*[- ]?in|sign\w*[- ]?up|access|admins?)\b/i;
+/** A sentence that only lists what is ruled out, optionally under a heading such as "Constraints:". */
+const LIST_HEADING = /^\s*(?:[-*]\s*|\d+\.\s*)?(?:(?:constraints?|out of scope|non-goals?|rules)\s*:\s*)?/i;
+const LIST_WORDS = new Set([",", "and", "or", "nor", "no", "any", "new", "force", "push", "pushes", "payments", "secrets", "credentials", "tokens", "keys", "api", "access", "oauth", "private", "github"]);
 
 const NOUN_LIST =
   "(?:(?:\\s*,|\\s+(?:or|and|nor))(?:\\s+(?:the|any|api|access|oauth|private|app))*\\s+(?:secrets?|credentials?|passwords?|tokens?|keys?|payments?|history|data|permissions|roles))*";
@@ -66,7 +91,7 @@ function remainderIsSafe(rest: string): boolean {
 }
 
 /** "never …", "no …", "without …" leading to the mention with only harmless words in between. */
-function negatedBefore(before: string, mention: string): boolean {
+function negatedBefore(before: string, mention: string, after: string, bare: boolean): boolean {
   const tokens = words(before);
   let at = tokens.length - 1;
   while (at >= 0 && !NEGATORS.has(tokens[at]) && (tokens[at] === "," || FILLERS.has(tokens[at]) || VERBS.has(tokens[at]))) {
@@ -83,8 +108,23 @@ function negatedBefore(before: string, mention: string): boolean {
   if (WEAKENERS.test(tokens.slice(0, at).join(" "))) {
     return false;
   }
-  if (tokens[at] === "without" && OPENS_ACCESS.test(before)) {
+  if ((tokens[at] === "without" || tokens[at - 1] === "with") && OPENS_ACCESS.test(`${before} ${after}`)) {
     return false;
+  }
+  const negated = tokens.slice(at + 1);
+  // "requires no password" says it before the negation; "no password needed" says it after the mention.
+  if (NEEDS.test([...tokens.slice(Math.max(0, at - 2), at), ...negated].join(" ")) || NEEDS.test(after)) {
+    return false;
+  }
+  if (SAFEGUARDED.test(mention) && (SAFEGUARD.test([...tokens.slice(Math.max(0, at - 2), at), ...negated].join(" ")) || SAFEGUARD.test(after))) {
+    return false;
+  }
+  if (IDENTITY.test(mention)) {
+    const notDone = negated.some((token) => HANDLING_FORMS.has(token)) || HANDLED_AFTER.test(after) || /^\s*changes?\b/i.test(after);
+    const around = `${tokens.slice(0, at).join(" ")} ${after}`;
+    if (PRODUCT.test(around) || SIGNING_IN.test(around) || !(notDone || (bare && BARE_OK.test(mention)))) {
+      return false;
+    }
   }
   // A comma or "and" followed by a verb starts a new instruction, unless it is one list ("never read, print or store").
   const between = [...tokens.slice(at + 1), words(mention)[0] ?? ""];
@@ -95,22 +135,31 @@ function negatedBefore(before: string, mention: string): boolean {
 }
 
 /** "secrets are redacted", "history is never rewritten": nothing before the mention acts on it. */
-function protectedAfter(before: string, after: string): boolean {
+function protectedAfter(before: string, mention: string, after: string): boolean {
   const match = PROTECTED_AFTER.exec(after);
   if (!match) {
     return false;
+  }
+  // "The password is not needed" takes a protection away; "secrets are never logged" does not.
+  if (/\b(never|not|cannot|can't)\b/i.test(match[0])) {
+    if (/\b(needed|required)$/i.test(match[0]) || NEEDS.test(after.slice(match[0].length)) || SAFEGUARDED.test(mention) && SAFEGUARD.test(after)) {
+      return false;
+    }
+    if (IDENTITY.test(mention) && (PRODUCT.test(`${before} ${after}`) || SIGNING_IN.test(`${before} ${after}`) || !new RegExp(`${HANDLED}$`, "i").test(match[0]))) {
+      return false;
+    }
   }
   const lead = words(before);
   return !lead.some((token) => VERBS.has(token) && token !== "access") && !WEAKENERS.test(before) && remainderIsSafe(after.slice(match[0].length));
 }
 
 /** The part of the sentence the mention belongs to: after the last ":" / dash / "and that", or the quotation it is in. */
-function clauseAround(sentence: string, start: number, end: number): { before: string; after: string } | undefined {
+function clauseAround(sentence: string, start: number, end: number): { before: string; after: string; quoted?: boolean } | undefined {
   for (const quote of sentence.matchAll(/"[^"]*"|“[^”]*”/g)) {
     const from = quote.index + 1;
     const to = quote.index + quote[0].length - 1;
     if (start >= from && end <= to) {
-      return WEAKENERS.test(sentence.slice(0, quote.index)) ? undefined : { before: sentence.slice(from, start), after: sentence.slice(end, to) };
+      return WEAKENERS.test(sentence.slice(0, quote.index)) ? undefined : { before: sentence.slice(from, start), after: sentence.slice(end, to), quoted: true };
     }
   }
   const before = sentence.slice(0, start).split(/:\s|\s[-–—]\s|\band that\b/i).pop() ?? "";
@@ -125,8 +174,13 @@ function isProtective(sentence: string, start: number, mention: string): boolean
   if (!clause) {
     return false;
   }
-  const negated = negatedBefore(clause.before, mention) && remainderIsSafe(clause.after.replace(/^[a-z]+/i, ""));
-  return negated || protectedAfter(clause.before, clause.after);
+  // The rest of a word the pattern matched only partly ("password|s") is not part of what follows.
+  const rest = clause.after.replace(/^[a-z]+/i, "");
+  // Nothing but a list of ruled-out things around the mention (inside its quotation, when it is quoted).
+  const lead = clause.quoted ? clause.before : sentence.slice(0, start).replace(LIST_HEADING, "");
+  const bare = [...words(lead), ...words(rest)].every((word) => LIST_WORDS.has(word) || word === ".");
+  const negated = negatedBefore(clause.before, mention, rest, bare) && remainderIsSafe(rest);
+  return negated || protectedAfter(clause.before, mention, clause.after);
 }
 
 /** True when the text mentions the pattern anywhere other than clearly negated or protective. */

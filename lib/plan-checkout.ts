@@ -98,13 +98,18 @@ export function preparePlanCheckout(input: PlanCheckoutInput): PlanCheckout {
       }
     }
 
-    inUse.set(path, (inUse.get(path) ?? 0) + 1);
-    for (const name of readdirSync(root)) {
-      const other = join(root, name);
-      if (other !== path && !inUse.get(other)) {
-        remove(other);
+    // Tidying old checkouts must not fail the plan. The use count is taken last, so a failure here cannot leave it up.
+    try {
+      for (const name of readdirSync(root)) {
+        const other = join(root, name);
+        if (other !== path && !inUse.get(other)) {
+          remove(other);
+        }
       }
+    } catch (error) {
+      logger.warn("could not tidy old plan checkouts", { projectId, error: serializeError(error) });
     }
+    inUse.set(path, (inUse.get(path) ?? 0) + 1);
     let released = false;
     const release = () => {
       if (released) return;

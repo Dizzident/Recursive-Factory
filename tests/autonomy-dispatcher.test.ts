@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
 import { areaOf, buildSessionBrief, dispatchProject, groupTasks, launchBatch, MAX_BATCH_SIZE, releaseRejectedSession, onSessionAccepted, runDispatcherOnce, startWaitingSessions } from "@/lib/autonomy/dispatcher";
-import { setProjectMaxParallelSessions, recordClaudeUsage, createImprovementTaskFromPlaybook, getImprovementTask, patchImprovementTask, getSessionById, listAttentionItems, listSessionsForProject } from "@/lib/mock-db";
+import { setProjectMaxParallelSessions, recordClaudeUsage, createImprovementTaskFromPlaybook, getImprovementTask, patchImprovementTask, getSessionById, listAttentionItems, listAutopilotAudit, listSessionsForProject } from "@/lib/mock-db";
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { failureCount } from "@/lib/autonomy/guards";
@@ -111,11 +111,12 @@ describe("dispatching to a session", () => {
   it("releases a dispatched session rejected from the session page and withdraws the question", async () => {
     const queued = task("Rework sign-in in lib/auth.ts");
     const result = (await dispatchProject(PROJECT, { planRunner: plan({ newRepositories: [{ name: "x", reason: "y" }] }), startAgent })) as { sessionId: string };
-    expect(releaseRejectedSession(result.sessionId)).toBe(true);
+    expect(releaseRejectedSession(result.sessionId, "u-admin")).toBe(true);
+    expect(listAutopilotAudit(PROJECT)).toEqual(expect.arrayContaining([expect.objectContaining({ actor: "u-admin", summary: expect.stringContaining(`Closed ${result.sessionId}`) })]));
     expect(getSessionById(result.sessionId)?.status).toBe("failed");
     expect(getImprovementTask(queued.id)?.status).toBe("queued");
     expect(listAttentionItems({ status: "open" })).toHaveLength(0);
-    expect(releaseRejectedSession(result.sessionId)).toBe(false);
+    expect(releaseRejectedSession(result.sessionId, "u-admin")).toBe(false);
   });
 
   it("keeps the tasks queued until the budget window resets on 'Not now'", async () => {

@@ -67,9 +67,16 @@ describe("check the queue now", () => {
     expect(runNow).toHaveBeenCalledWith(PROJECT);
   });
 
-  it("refuses a member who may not change the policy", async () => {
+  it("refuses a standard member with the forbidden message and starts no pass", async () => {
     await signInAs("dev");
-    await press();
+    expect(hasProjectAccess("u-standard", PROJECT)).toBe(true);
+    const data = new FormData();
+    data.append("projectId", PROJECT);
+    const error = await checkQueueNowAction(data).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    expect((error as { digest: string }).digest).toContain(`/projects/${PROJECT}?error=check_queue_forbidden`);
     expect(runNow).not.toHaveBeenCalled();
   });
 

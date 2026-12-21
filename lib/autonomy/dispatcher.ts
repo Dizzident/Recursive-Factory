@@ -720,7 +720,8 @@ export function onSessionFailed(sessionId: string): void {
  * A dispatched plan was rejected: the session is closed (an open one would keep holding its predicted areas) and its
  * tasks go back to the queue, held for a while. Not a failure: nothing counts against retries and no reflection runs.
  */
-export function releaseRejectedSession(sessionId: string, reason = "Its plan was rejected.", now: Date = new Date()): boolean {
+export function releaseRejectedSession(sessionId: string, actorUserId: string, now: Date = new Date()): boolean {
+  const reason = "Its plan was rejected.";
   const session = getSessionById(sessionId);
   if (!session?.dispatchedTaskIds?.length || session.status === "executing" || session.status === "completed" || session.status === "failed") {
     return false;
@@ -739,12 +740,14 @@ export function releaseRejectedSession(sessionId: string, reason = "Its plan was
   withdrawDecision(session.projectId, `plan:${sessionId}`);
   recordAutopilotEvent({
     projectId: session.projectId,
+    actor: actorUserId,
     ruleId: "plan_approval",
     kind: "recorded",
     summary: `Closed ${sessionId}; its tasks went back to the queue`,
     outcome: `${reason} The app does not plan them again before ${holdUntil.slice(0, 16).replace("T", " ")} UTC.`,
     refs: { sessionId }
   });
+  logger.info("rejected plan released its session", { projectId: session.projectId, sessionId, userId: actorUserId });
   return true;
 }
 
