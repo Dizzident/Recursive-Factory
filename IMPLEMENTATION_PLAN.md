@@ -321,4 +321,5 @@ See `docs/PLAYBOOKS.md`. Not part of `SPEC.md`.
 - [x] it-507: session environment notes (no RF_* / secrets, npm ci, git identity, verify CLI flags) in AGENTS.md
 - [x] it-508: re-submitted tasks are reported as done when the work and passing tests already exist
 - [x] it-511: redactText hardened against a shared corpus (tests/fixtures/redaction-corpus.ts), patterns shared with the logger (lib/logging/redaction-patterns.ts), app_logs collector passes structured summaries only
+- [x] it-510: real CLI results recorded with Claude Code 2.1.353 in tests/fixtures/claude-cli/ (normal, --json-schema, budget-stopped) drive the one-shot parsing tests; they showed a budget-stopped run reports zero tokens in `usage`, so token counts now come from `modelUsage`. Recorded by the operator: the `claude` command an agent runs inside a session has no login
 - [x] it-509: no-browser render tests for /playbooks, /playbooks/new, /playbooks/[id] and the attention panel (tests/playbooks-pages.test.tsx)

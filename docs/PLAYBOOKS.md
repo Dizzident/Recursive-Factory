@@ -54,15 +54,21 @@ with `kind` one of `attention | improvement | info`.
 | `error_max_turns`, wall-clock timeout | `stopped_timeout` |
 | auth/process error, invalid output, crash, restart while running | `failed` |
 
+The parsing is tested against real CLI results recorded with Claude Code 2.1.353 (`tests/fixtures/claude-cli/`). A
+budget-stopped result reports zero tokens in its top-level `usage` block, so token counts are read from the per-model
+`modelUsage` totals. The CLI checks the budget between steps, so a run can overshoot its cap slightly.
+
 Any run that does not complete raises an attention item (the orchestrator's takes the place of its daily digest). Runs
 orphaned by a restart are failed at boot.
 
 ### Output mapping
 
-- `attention` findings become attention items, de-duplicated by project + playbook + title while open (a repeated
-  finding refreshes the open item instead of piling up).
+- `attention` findings become attention items, de-duplicated by project + title (case-insensitive) while open, across
+  all of the project's playbooks: a repeated finding refreshes the open item instead of piling up, and never lowers its
+  severity.
 - `improvement` findings become queued improvement tasks (the same records the reflection path creates; source session
-  `playbook-run:<runId>`), de-duplicated by title against open tasks (queued, testing, approved) of the project.
+  `playbook-run:<runId>`), de-duplicated by title against open tasks (queued, testing, approved) of the project. The
+  orchestrator's improvement findings are advice about the queue and stay in its report instead of becoming tasks.
 - `info` findings stay in the stored report.
 - The orchestrator always yields exactly one `Daily digest — YYYY-MM-DD` item: the agent's digest finding when present,
   otherwise a generated one from the summary and health.

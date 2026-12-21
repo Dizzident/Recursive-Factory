@@ -157,6 +157,7 @@ interface CliResultPayload {
   session_id?: unknown;
   total_cost_usd?: unknown;
   usage?: unknown;
+  modelUsage?: unknown;
 }
 
 function numberOrZero(value: unknown): number {
@@ -175,6 +176,29 @@ export function parseTokenUsage(raw: unknown): ClaudeTokenUsage | undefined {
     cacheCreationTokens: numberOrZero(usage.cache_creation_input_tokens),
     cacheReadTokens: numberOrZero(usage.cache_read_input_tokens)
   };
+}
+
+/**
+ * Token usage of a whole run. The CLI's per-model `modelUsage` totals are preferred: when a run is stopped by
+ * --max-budget-usd its top-level `usage` block is all zeros while `modelUsage` still has the real counts
+ * (recorded in tests/fixtures/claude-cli/result-budget-stopped.json). Falls back to `usage`.
+ */
+export function parseResultUsage(result: { usage?: unknown; modelUsage?: unknown }): ClaudeTokenUsage | undefined {
+  if (result.modelUsage && typeof result.modelUsage === "object") {
+    const models = Object.values(result.modelUsage as Record<string, unknown>).filter(
+      (entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === "object"
+    );
+    if (models.length > 0) {
+      const sum = (field: string) => models.reduce((total, model) => total + numberOrZero(model[field]), 0);
+      return {
+        inputTokens: sum("inputTokens"),
+        outputTokens: sum("outputTokens"),
+        cacheCreationTokens: sum("cacheCreationInputTokens"),
+        cacheReadTokens: sum("cacheReadInputTokens")
+      };
+    }
+  }
+  return parseTokenUsage(result.usage);
 }
 
 function stopReasonForSubtype(subtype: unknown): ClaudeOneShotStopReason | undefined {
@@ -221,7 +245,7 @@ export function parseOneShotOutput(stdout: string): ClaudeOneShotResult {
       reason: `Claude did not finish successfully: ${detail}`,
       stopReason,
       costUsd: typeof result.total_cost_usd === "number" ? result.total_cost_usd : undefined,
-      usage: parseTokenUsage(result.usage),
+      usage: parseResultUsage(result),
       claudeSessionId: typeof result.session_id === "string" ? result.session_id : undefined
     };
   }
@@ -233,7 +257,7 @@ export function parseOneShotOutput(stdout: string): ClaudeOneShotResult {
     text: structured !== undefined && structured !== null && typeof structured === "object" ? JSON.stringify(structured) : text,
     claudeSessionId: typeof result.session_id === "string" ? result.session_id : undefined,
     costUsd: typeof result.total_cost_usd === "number" ? result.total_cost_usd : undefined,
-    usage: parseTokenUsage(result.usage)
+    usage: parseResultUsage(result)
   };
 }
 

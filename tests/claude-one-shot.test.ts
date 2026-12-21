@@ -1,9 +1,11 @@
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { buildOneShotArgs, parseOneShotOutput, parseTokenUsage, runClaudeOneShot } from "@/lib/claude/one-shot";
+import { buildOneShotArgs, parseOneShotOutput, parseResultUsage, parseTokenUsage, runClaudeOneShot } from "@/lib/claude/one-shot";
 import { listClaudeUsage } from "@/lib/mock-db";
 import type { ClaudeOneShotRuntime } from "@/lib/claude/one-shot";
 
@@ -127,6 +129,57 @@ describe("one-shot usage and stop reasons", () => {
     const usage = listClaudeUsage("p-recursive-core", "2000-01-01T00:00:00.000Z");
     expect(usage).toHaveLength(1);
     expect(usage[0]).toMatchObject({ source: "plan", refId: "s-1", costUsd: 0.3 });
+  });
+});
+
+/** Real `claude -p --output-format json` results recorded with Claude Code 2.1.353 (ids replaced with fake values). */
+function cliFixture(name: string): string {
+  return readFileSync(join(process.cwd(), "tests/fixtures/claude-cli", name), "utf8");
+}
+
+describe("parseOneShotOutput against recorded CLI results", () => {
+  it("reads text, cost and usage from a normal run", () => {
+    expect(parseOneShotOutput(cliFixture("result-ok.json"))).toEqual({
+      ok: true,
+      text: "OK",
+      claudeSessionId: "00000000-0000-4000-8000-000000000001",
+      costUsd: 0.0015236100000000001,
+      usage: { inputTokens: 2, outputTokens: 4, cacheCreationTokens: 7012, cacheReadTokens: 11901 }
+    });
+  });
+
+  it("returns the validated object of a --json-schema run as JSON text", () => {
+    const result = parseOneShotOutput(cliFixture("result-structured.json"));
+    expect(result).toMatchObject({ ok: true, costUsd: 0.00403545, usage: { inputTokens: 6, outputTokens: 57 } });
+    expect(result.ok && JSON.parse(result.text)).toEqual({ answer: "OK" });
+  });
+
+  it("maps a --max-budget-usd stop to the budget reason with the real spend and tokens", () => {
+    // The CLI zeroes the top-level usage block when the budget stops a run; modelUsage keeps the real counts.
+    const raw = JSON.parse(cliFixture("result-budget-stopped.json"));
+    expect(raw.usage.input_tokens + raw.usage.output_tokens).toBe(0);
+    expect(parseOneShotOutput(cliFixture("result-budget-stopped.json"))).toMatchObject({
+      ok: false,
+      code: "claude_error",
+      stopReason: "budget",
+      costUsd: 0.0009418800000000001,
+      claudeSessionId: "00000000-0000-4000-8000-000000000003",
+      usage: { inputTokens: 2, outputTokens: 4, cacheCreationTokens: 3949, cacheReadTokens: 14988 }
+    });
+  });
+
+  it("sums modelUsage across models and falls back to usage without it", () => {
+    expect(
+      parseResultUsage({
+        modelUsage: {
+          a: { inputTokens: 1, outputTokens: 2, cacheCreationInputTokens: 3, cacheReadInputTokens: 4 },
+          b: { inputTokens: 10, outputTokens: 20, cacheCreationInputTokens: 30, cacheReadInputTokens: 40 }
+        },
+        usage: { input_tokens: 999 }
+      })
+    ).toEqual({ inputTokens: 11, outputTokens: 22, cacheCreationTokens: 33, cacheReadTokens: 44 });
+    expect(parseResultUsage({ usage: { input_tokens: 5 } })).toMatchObject({ inputTokens: 5 });
+    expect(parseResultUsage({})).toBeUndefined();
   });
 });
 

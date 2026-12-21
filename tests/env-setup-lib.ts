@@ -1,6 +1,6 @@
 // Runs before tests/setup.ts (see vitest.config.ts) and therefore before any app module is imported, so modules that
 // read RF_* paths at load time see the per-run temp directory instead of real data under /srv/recursive-factory.
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
