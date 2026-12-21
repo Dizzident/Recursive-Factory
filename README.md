@@ -90,9 +90,15 @@ GitHub OAuth credentials are configured in-app from Projects -> GitHub Settings:
 
 They are encrypted before being stored in SQLite.
 
+Required secrets live in `.env` (git-ignored; copy `.env.example`), never in `docker-compose.yml`:
+
+- `SESSION_SECRET` signs login cookies; changing it signs everyone out once
+- `APP_ENCRYPTION_KEY` encrypts the GitHub OAuth app settings; changing it makes them unreadable, so re-enter them under Projects -> GitHub Settings afterwards
+
+Generate each with `openssl rand -hex 32`. `docker compose up` refuses to start the app without them.
+
 Optional runtime environment variables:
 
-- `APP_ENCRYPTION_KEY` encryption key for credential-at-rest protection (required in production)
 - `RF_DB_PATH` override default app DB path (`<runtimeDataRoot>/recursive-factory.sqlite`)
 - `RF_TEST_DB_PATH` override default test DB path (`<runtimeDataRoot>/recursive-factory.test.sqlite`)
 - `RF_HOST_PORT` host port docker compose publishes the app on (default `3000`; e.g. `RF_HOST_PORT=3100 docker compose up -d app`)

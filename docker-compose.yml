@@ -14,8 +14,8 @@ services:
       RF_LOG_RETENTION_DAYS: "14"
       RF_LOG_ENABLE_CONSOLE: "1"
       RF_LOG_ENABLE_FILE: "1"
-      SESSION_SECRET: local-dev-session-secret-change-me
-      APP_ENCRYPTION_KEY: recursive-factory-dev-encryption-key
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env (see .env.example)}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?Set APP_ENCRYPTION_KEY in .env (see .env.example)}
       RF_STRICT_PROJECT_USERS: "1"
       RF_APP_USER: root
       RF_PROJECT_UID_MIN: "20000"
@@ -51,8 +51,6 @@ services:
       RF_LOG_RETENTION_DAYS: "14"
       RF_LOG_ENABLE_CONSOLE: "1"
       RF_LOG_ENABLE_FILE: "1"
-      SESSION_SECRET: local-dev-session-secret-change-me
-      APP_ENCRYPTION_KEY: recursive-factory-dev-encryption-key
       RF_STRICT_PROJECT_USERS: "1"
       RF_APP_USER: root
       RF_PROJECT_UID_MIN: "20000"
