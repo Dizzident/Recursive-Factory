@@ -5,6 +5,9 @@ import { rmSync } from "node:fs";
 import { applyHermeticEnv } from "./env-setup-lib";
 
 export default function setup(): () => void {
+  // Tests must never make real (paid) Claude calls, whatever login the shell running them has.
+  delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  delete process.env.ANTHROPIC_API_KEY;
   const root = applyHermeticEnv(process.env);
   return () => {
     if (root) {

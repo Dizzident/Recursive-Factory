@@ -337,6 +337,18 @@ export function runAsProjectUser(input: RunAsProjectUserInput): {
   };
 }
 
+/**
+ * Checks (typecheck, tests) never need Claude, and with the project's login present a test that expects "no login"
+ * made a real, paid Claude call and then failed. Check commands therefore run without the project's Claude login.
+ */
+export function withoutClaudeLogin(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const result: NodeJS.ProcessEnv = { ...env };
+  for (const name of PROJECT_CREDENTIAL_ENV_NAMES) {
+    delete result[name];
+  }
+  return result;
+}
+
 export interface AsyncRunResult {
   status: number | null;
   stdout: string;
@@ -362,15 +374,31 @@ export function runAsProjectUserAsync(input: {
     throw new Error(`Command is not allowlisted for project runtime: ${input.command}`);
   }
   const identity = ensureProjectUnixIdentity(input.projectId);
-  const env = withProjectEnv(input.projectId, input.env);
+  const env = withoutClaudeLogin(withProjectEnv(input.projectId, input.env));
   return new Promise((resolvePromise) => {
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    const child = spawn(input.command, input.args, { cwd: input.cwd, env, uid: identity.uid, gid: identity.gid, stdio: ["ignore", "pipe", "pipe"] });
+    // Own process group, so a timeout also stops what npm started (test workers, tsc).
+    const child = spawn(input.command, input.args, {
+      cwd: input.cwd,
+      env,
+      uid: identity.uid,
+      gid: identity.gid,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true
+    });
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGKILL");
+      try {
+        if (child.pid) {
+          process.kill(-child.pid, "SIGKILL");
+        } else {
+          child.kill("SIGKILL");
+        }
+      } catch {
+        child.kill("SIGKILL");
+      }
     }, input.timeoutMs);
     const append = (current: string, chunk: Buffer) => (current.length < MAX_ASYNC_OUTPUT ? current + chunk.toString("utf8") : current);
     child.stdout.on("data", (chunk: Buffer) => {

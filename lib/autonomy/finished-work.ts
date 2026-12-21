@@ -54,9 +54,32 @@ function defaultHasScript(cwd: string, name: string): boolean {
   }
 }
 
+// Terminal colour/cursor codes (ESC [ ... letter) that test runners print.
+const ANSI_PATTERN = /\u001b\[[0-9;?]*[A-Za-z]/g;
+
+/**
+ * A readable summary of check output for a decision request: terminal colour codes and the app's own JSON log lines
+ * are removed, failing tests and the result lines come first, then the end of the remaining output.
+ */
+export function summarizeCheckOutput(output: string): string {
+  const lines = output
+    .replace(ANSI_PATTERN, "")
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim() && !line.trimStart().startsWith("{\""));
+  const failing = [...new Set(lines.filter((line) => /^\s*(FAIL|×|✗)\s/.test(line)).map((line) => line.trim().replace(/\s+/g, " ")))].slice(0, 10);
+  const results = lines.filter((line) => /^\s*(Test Files|Tests)\s/.test(line)).map((line) => line.trim());
+  const rest = redactText(lines.join("\n"));
+  const restTail = rest.length > OUTPUT_TAIL ? `…${rest.slice(-OUTPUT_TAIL)}` : rest;
+  const head = [
+    ...(failing.length ? ["Failing:", ...failing.map((line) => `- ${redactText(line)}`)] : []),
+    ...results.map((line) => redactText(line))
+  ];
+  return head.length ? `${head.join("\n")}\n\nEnd of the output:\n${restTail}` : restTail;
+}
+
 function tail(output: string): string {
-  const text = redactText(output.trim());
-  return text.length > OUTPUT_TAIL ? `…${text.slice(-OUTPUT_TAIL)}` : text;
+  return summarizeCheckOutput(output.trim());
 }
 
 /**

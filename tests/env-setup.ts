@@ -8,3 +8,7 @@ const root = applyHermeticEnv(process.env);
 if (root) {
   process.on("exit", () => rmSync(root, { recursive: true, force: true }));
 }
+
+// Workers too: no real Claude login in tests (see tests/global-setup.ts).
+delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+delete process.env.ANTHROPIC_API_KEY;

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { classifyAgentMessage, evaluateFinishedSession, inspectCheckout, scanFinishedSessions } from "@/lib/autonomy/finished-work";
+import { classifyAgentMessage, evaluateFinishedSession, inspectCheckout, scanFinishedSessions , summarizeCheckOutput } from "@/lib/autonomy/finished-work";
 import { listAutopilotAudit, getSessionById, listAttentionItems, noteAgentWorkingFor } from "./autonomy-db";
 import { PROJECT, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 
@@ -137,5 +137,23 @@ describe("applying session_acceptance to finished work", () => {
     expect(results).toHaveLength(1);
     expect(getSessionById(a.id)?.status).toBe("completed");
     expect(getSessionById(b.id)?.status).toBe("executing");
+  });
+});
+
+describe("summarizing check output for a decision", () => {
+  it("drops colour codes and JSON log lines and lists failing tests first", () => {
+    const output = [
+      '{"level":"error","message":"job failed","scope":"claude.background-jobs"}',
+      "\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m tests/playbooks-runner.test.ts > loop > queues a review",
+      "\u001b[31mAssertionError\u001b[39m: expected 'completed' to be 'failed'",
+      " Test Files  1 failed | 57 passed (58)",
+      "      Tests  1 failed | 534 passed (535)"
+    ].join("\n");
+    const summary = summarizeCheckOutput(output);
+    expect(summary).not.toMatch(/\u001b/);
+    expect(summary).not.toContain('"level"');
+    expect(summary.startsWith("Failing:\n- FAIL tests/playbooks-runner.test.ts > loop > queues a review")).toBe(true);
+    expect(summary).toContain("Tests  1 failed | 534 passed (535)");
+    expect(summary).toContain("AssertionError: expected 'completed' to be 'failed'");
   });
 });
