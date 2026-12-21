@@ -166,6 +166,23 @@ export function PlaybookForm({
       </div>
 
       <fieldset className="border border-neutral-900 p-3">
+        <legend className="px-2 text-xs uppercase tracking-wider text-accent">Owner (owns documents in the repository)</legend>
+        <label className="flex items-center gap-2 text-xs uppercase tracking-wider text-accent">
+          <input type="checkbox" name="owner" defaultChecked={playbook?.owner ?? false} /> Owner playbook: can be asked questions and reviews changes in its area
+        </label>
+        <div className="mt-3 grid gap-4 md:grid-cols-2">
+          <label className="block text-xs uppercase tracking-wider text-accent">
+            Owned paths (one glob per line, e.g. docs/architecture/**)
+            <textarea name="ownedPaths" rows={3} defaultValue={(playbook?.ownedPaths ?? []).join("\n")} className="rf-input mt-2" />
+          </label>
+          <label className="block text-xs uppercase tracking-wider text-accent">
+            Review paths (changes here need this owner&apos;s review)
+            <textarea name="reviewPaths" rows={3} defaultValue={(playbook?.reviewPaths ?? []).join("\n")} className="rf-input mt-2" />
+          </label>
+        </div>
+      </fieldset>
+
+      <fieldset className="border border-neutral-900 p-3">
         <legend className="px-2 text-xs uppercase tracking-wider text-accent">Review targets (playbooks with the playbook_review collector)</legend>
         <div className="grid gap-4 md:grid-cols-3">
           <label className={label}>

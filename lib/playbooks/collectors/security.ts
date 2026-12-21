@@ -18,12 +18,12 @@ export const SECRET_ENV_NAMES = ["SESSION_SECRET", "APP_ENCRYPTION_KEY", "CLAUDE
 
 const SECRET_NAME = new RegExp(`^${SECRET_KEY_SOURCE}$`, "i");
 export function isSecretName(name: string): boolean {
-  return SECRET_NAME.test(name);
+  return SECRET_NAME.test(name) || /(encryption|private|_key$|^key$)/i.test(name);
 }
 
 /** Presence, length and first-seen age of a secret environment variable. The value is never read into the output. */
 export function describeSecret(name: string, value: string | undefined, now: Date, persist = true): string {
-  if (!value) return `${name}: NOT SET`;
+  if (!value) return `${name} is NOT SET`;
   const marker = `secret_seen:${name}`;
   const stored = readMetadataValue(marker);
   let since = now.toISOString();
@@ -34,7 +34,7 @@ export function describeSecret(name: string, value: string | undefined, now: Dat
     writeMetadataValue(marker, `${value.length}|${since}`);
   }
   const days = Math.max(0, Math.floor((now.getTime() - new Date(since).getTime()) / 86_400_000));
-  return `${name}: set, ${value.length} characters, unchanged for ${days} day${days === 1 ? "" : "s"} (first seen ${since.slice(0, 10)})`;
+  return `${name} is present (${value.length} characters, unchanged for ${days} day${days === 1 ? "" : "s"}, first seen ${since.slice(0, 10)})`;
 }
 
 // --- npm audit ---

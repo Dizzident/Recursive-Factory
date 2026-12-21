@@ -28,7 +28,7 @@ export function checkSpend(rules: PolicyRules, projectId: string, estimateUsd: n
   return decideSpend(rules, projectSpend(projectId, now), estimateUsd);
 }
 
-export type FailureKind = "session" | "playbook" | "task" | "resume" | "checks";
+export type FailureKind = "session" | "playbook" | "task" | "resume" | "checks" | "owner_review";
 
 function failureKey(kind: FailureKind, refId: string): string {
   return `failures:${kind}:${refId}`;

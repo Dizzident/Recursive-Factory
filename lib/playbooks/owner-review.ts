@@ -1,0 +1,277 @@
+import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import { getParentRepositoryByProjectId, getSessionById, listPlaybooks } from "@/lib/mock-db";
+import { createOwnerRun, executeOwnerRun } from "@/lib/playbooks/owner-run";
+import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
+import { findOwnersForPaths, isOwnerPlaybook, matchesAny } from "@/lib/playbooks/ownership";
+import { classifyDiffPolicyChange } from "@/lib/playbooks/policy-diff";
+import { capText, redactText } from "@/lib/playbooks/text";
+import type { AsyncRunResult } from "@/lib/project-user-runtime";
+import { sessionWorkingDirectory } from "@/lib/session-workspace";
+import type { OwnerVerdict, Playbook } from "@/lib/types";
+
+const logger = getLogger("playbooks.owner-review");
+const GIT_TIMEOUT_MS = 60_000;
+const MAX_DIFF_CHARS = 30_000;
+
+export type GitRunner = (input: { projectId: string; cwd: string; command: "git" | "npm"; args: string[]; timeoutMs: number }) => Promise<AsyncRunResult>;
+
+export interface OwnerGateDeps extends OwnerRunDeps {
+  /** Test seam: the changed files and diffs of the session instead of asking git. */
+  change?: (sessionId: string) => Promise<ChangeSet | undefined>;
+}
+
+export interface ChangeSet {
+  files: string[];
+  /** Unified diff per file (may be truncated). */
+  diffs: Record<string, string>;
+}
+
+export interface OwnerDecisionSummary {
+  ownerId: string;
+  ownerName: string;
+  decision: OwnerVerdict["decision"] | "unavailable";
+  summary: string;
+  reasons?: string[];
+  recommendation?: string;
+  runId?: string;
+  /** Set when the owner approved a change that weakens a security policy and the gate escalated it. */
+  weakens?: string[];
+}
+
+export type OwnerGateResult =
+  | { status: "none" }
+  | { status: "approved"; decisions: OwnerDecisionSummary[]; files?: string[] }
+  | { status: "changes_requested"; decisions: OwnerDecisionSummary[]; reasons: string[]; files?: string[] }
+  | { status: "escalate"; decisions: OwnerDecisionSummary[]; summary: string; recommendation: string; files?: string[] };
+
+/** Paths whose change is a hard stop for the user whatever the owner says: the intervention policy and the host safety list. */
+export function diffHardStopPaths(files: readonly string[]): string[] {
+  return files.filter((file) => /^docs\/security\/host-safety-list\.md$/i.test(file) || /^lib\/autonomy\/policy(-store)?\.ts$/.test(file));
+}
+
+export async function readSessionChange(sessionId: string, runner: GitRunner): Promise<ChangeSet | undefined> {
+  const session = getSessionById(sessionId);
+  if (!session) return undefined;
+  const projectId = session.projectId;
+  const cwd = sessionWorkingDirectory(session);
+  const defaultBranch = getParentRepositoryByProjectId(projectId)?.defaultBranch ?? "main";
+  const git = (args: string[]) => runner({ projectId, cwd, command: "git", args, timeoutMs: GIT_TIMEOUT_MS });
+  let base = `origin/${defaultBranch}`;
+  let names = await git(["diff", "--name-only", `${base}...HEAD`]);
+  if (names.status !== 0) {
+    base = defaultBranch;
+    names = await git(["diff", "--name-only", `${base}...HEAD`]);
+  }
+  if (names.status !== 0) return undefined;
+  const files = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+  const diffs: Record<string, string> = {};
+  for (const file of files.slice(0, 200)) {
+    const diff = await git(["diff", `${base}...HEAD`, "--", file]);
+    if (diff.status === 0) diffs[file] = diff.stdout;
+  }
+  return { files, diffs };
+}
+
+function recordDecision(projectId: string, sessionId: string | undefined, owner: Playbook, summary: OwnerDecisionSummary, subject: string): void {
+  recordAutopilotEvent({
+    projectId,
+    ruleId: "owner_review",
+    kind: "automatic",
+    summary: `${owner.name} on ${subject}: ${summary.decision}`,
+    outcome: summary.summary,
+    refs: { playbookId: owner.id, ...(sessionId ? { sessionId } : {}), ...(summary.runId ? { runId: summary.runId } : {}) }
+  });
+}
+
+function combine(decisions: OwnerDecisionSummary[]): OwnerGateResult {
+  const changes = decisions.filter((d) => d.decision === "request_changes");
+  if (changes.length) {
+    return { status: "changes_requested", decisions, reasons: changes.flatMap((d) => (d.reasons ?? [d.summary]).map((reason) => `${d.ownerName}: ${reason}`)) };
+  }
+  const escalated = decisions.filter((d) => d.decision === "escalate" || d.decision === "unavailable");
+  if (escalated.length) {
+    return {
+      status: "escalate",
+      decisions,
+      summary: escalated.map((d) => `${d.ownerName}: ${d.summary}`).join("\n"),
+      recommendation: escalated.map((d) => d.recommendation).filter(Boolean).join("\n") || "Look at the change and decide."
+    };
+  }
+  return { status: "approved", decisions };
+}
+
+/** Runs one owner's review run and turns it into a summary; a review that could not run is "unavailable" (never an approval). */
+async function reviewByOwner(
+  owner: Playbook,
+  input: { kind: "review" | "plan_review"; subject: string; question: string; material: string; sessionId?: string; files?: string[] },
+  deps: OwnerRunDeps
+): Promise<OwnerDecisionSummary> {
+  const run = createOwnerRun({
+    playbookId: owner.id,
+    record: { kind: input.kind, question: input.question, sessionId: input.sessionId, files: input.files?.slice(0, 50), asker: { type: "system" } },
+    material: input.material
+  });
+  if (!run) return { ownerId: owner.id, ownerName: owner.name, decision: "unavailable", summary: "The owner's review could not be started." };
+  const outcome = await executeOwnerRun(run.id, deps);
+  if (!outcome.ok || !outcome.verdict) {
+    return { ownerId: owner.id, ownerName: owner.name, decision: "unavailable", summary: `The ${owner.name} could not review this (${outcome.ok ? "no verdict" : outcome.reason.slice(0, 200)}).`, runId: run.id };
+  }
+  const verdict = outcome.verdict;
+  return {
+    ownerId: owner.id,
+    ownerName: owner.name,
+    decision: verdict.decision,
+    summary: verdict.summary,
+    reasons: verdict.decision === "request_changes" ? verdict.reasons : undefined,
+    recommendation: verdict.decision === "escalate" ? verdict.recommendation : undefined,
+    runId: run.id
+  };
+}
+
+function ownersOf(projectId: string): Playbook[] {
+  return listPlaybooks({ projectIds: [projectId] }).filter((playbook) => isOwnerPlaybook(playbook) && playbook.ownedPaths?.length);
+}
+
+/**
+ * Review gate for finished work: owners whose ownedPaths or reviewPaths match the changed files review the diff one after
+ * the other with their documents as context. All of them must approve. A change that weakens a security policy is
+ * escalated whatever the owner says; tightening is the owner's call.
+ */
+export async function reviewFinishedWork(sessionId: string, runner: GitRunner, deps: OwnerGateDeps = {}): Promise<OwnerGateResult> {
+  const session = getSessionById(sessionId);
+  if (!session) return { status: "none" };
+  const projectId = session.projectId;
+  const owners = ownersOf(projectId);
+  if (!owners.length) return { status: "none" };
+  let change: ChangeSet | undefined;
+  try {
+    change = await (deps.change ?? ((id: string) => readSessionChange(id, runner)))(sessionId);
+  } catch (error) {
+    logger.error("could not read the session's change", { projectId, sessionId, error: serializeError(error) });
+  }
+  if (!change) {
+    // Without the diff no owner can vouch for the work; only matters when the project has owners.
+    return { status: "escalate", decisions: [], summary: "The app could not read what this work changed, so the owners could not review it.", recommendation: "Look at the session's branch yourself." };
+  }
+  const matches = findOwnersForPaths(owners, change.files);
+  if (!matches.length) return { status: "none" };
+
+  const decisions: OwnerDecisionSummary[] = [];
+  for (const match of matches) {
+    const files = [...match.owned, ...match.watched];
+    const material = capText(redactText(files.map((file) => `### ${file}\n${change.diffs[file] ?? "(diff unavailable)"}`).join("\n\n")), MAX_DIFF_CHARS, "diff");
+    const decision = await reviewByOwner(
+      match.playbook as Playbook,
+      {
+        kind: "review",
+        subject: sessionId,
+        question: `Review the finished work of session ${sessionId}${match.owned.length ? ` (it changes your own documents: ${match.owned.join(", ")})` : ""}. Task: ${redactText(session.initialPrompt).slice(0, 600)}`,
+        material,
+        sessionId,
+        files
+      },
+      deps
+    );
+    // Weakening a security policy is never the owner's decision to wave through.
+    if (decision.decision === "approve") {
+      const weakens: string[] = [];
+      for (const file of match.owned.filter((candidate) => matchesAny(match.playbook.ownedPaths, candidate) && /^docs\/security\//i.test(candidate))) {
+        const result = classifyDiffPolicyChange(file, change.diffs[file] ?? "");
+        if (result.direction === "weakens") weakens.push(`${file} ${result.reasons.join("; ")}`);
+      }
+      if (weakens.length) {
+        decision.decision = "escalate";
+        decision.weakens = weakens;
+        decision.summary = `This change weakens a security policy (${weakens.join(" | ")}). ${decision.summary}`;
+        decision.recommendation = "Only approve this if you really want the policy relaxed; otherwise ask for the change to be reverted.";
+      }
+    }
+    decisions.push(decision);
+    recordDecision(projectId, sessionId, match.playbook as Playbook, decision, `session ${sessionId}`);
+  }
+  logger.info("owner review finished", { projectId, sessionId, owners: decisions.map((d) => `${d.ownerName}:${d.decision}`) });
+  return { ...combine(decisions), files: change.files } as OwnerGateResult;
+}
+
+/** The message that sends work back to its session, like an integration conflict hand-back. */
+export function buildOwnerHandBackMessage(reasons: readonly string[]): string {
+  return [
+    "The owners of the areas your change touches reviewed your work and ask for changes before it can be accepted:",
+    ...reasons.map((reason) => `- ${reason}`),
+    "",
+    "Fix each point in your worktree, update tests, run `npm run typecheck` and `npm test` until they pass, and commit. Read the owner documents named above before you change anything. Do not push and do not switch branches. When you are done, say so; do not ask for a decision unless you truly cannot decide.",
+  ].join("\n");
+}
+
+const REASON_OWNER_AREAS: Array<{ pattern: RegExp; templateKey: string }> = [
+  { pattern: /sign-in|authorization|secrets|encryption|git runtime|sandbox|project users/i, templateKey: "security-owner" },
+  { pattern: /migration|new repositor|files \(the limit|lines \(the limit/i, templateKey: "architect-owner" }
+];
+
+/** Owners that must look at a plan: those whose paths it names, and the owners of the risk areas it touches. */
+export function ownersForPlan(projectId: string, planText: string, riskReasons: readonly string[]): Playbook[] {
+  const owners = ownersOf(projectId);
+  const mentioned = [...planText.matchAll(/[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]{1,5}|[A-Za-z0-9_\-]+(?:\/[A-Za-z0-9_.\-]+)+\/?|\b(?:Dockerfile)\b/g)].map((m) => m[0]);
+  const selected = new Map<string, Playbook>();
+  for (const match of findOwnersForPaths(owners, mentioned)) selected.set(match.playbook.id, match.playbook as Playbook);
+  for (const { pattern, templateKey } of REASON_OWNER_AREAS) {
+    if (riskReasons.some((reason) => pattern.test(reason))) {
+      for (const owner of owners.filter((candidate) => candidate.templateKey === templateKey)) selected.set(owner.id, owner);
+    }
+  }
+  return owners.filter((owner) => selected.has(owner.id));
+}
+
+export type PlanReviewResult =
+  | { status: "none" }
+  | { status: "approved"; decisions: OwnerDecisionSummary[] }
+  | { status: "needs_user"; decisions: OwnerDecisionSummary[]; summary: string; recommendation: string };
+
+/**
+ * Plan review: the owners of the plan's area review it before it runs. All approving replaces asking the user (the caller
+ * decides when that is allowed: not for hard stops). Anything else becomes a decision that carries the owners' words.
+ */
+export async function reviewPlanWithOwners(
+  input: { projectId: string; sessionId: string; planText: string; brief: string; riskReasons: readonly string[] },
+  deps: OwnerRunDeps = {}
+): Promise<PlanReviewResult> {
+  const owners = ownersForPlan(input.projectId, `${input.planText}\n${input.brief}`, input.riskReasons);
+  if (!owners.length) return { status: "none" };
+  const decisions: OwnerDecisionSummary[] = [];
+  for (const owner of owners) {
+    const decision = await reviewByOwner(
+      owner,
+      {
+        kind: "plan_review",
+        subject: input.sessionId,
+        question: `Review this plan before it runs (session ${input.sessionId}). Why it is flagged: ${input.riskReasons.join("; ") || "it touches your area"}.`,
+        material: capText(redactText(input.planText), MAX_DIFF_CHARS, "plan"),
+        sessionId: input.sessionId
+      },
+      deps
+    );
+    decisions.push(decision);
+    recordDecision(input.projectId, input.sessionId, owner, decision, `the plan of ${input.sessionId}`);
+  }
+  const combined = combine(decisions);
+  if (combined.status === "approved") return { status: "approved", decisions };
+  if (combined.status === "changes_requested") {
+    return {
+      status: "needs_user",
+      decisions,
+      summary: combined.reasons.join("\n"),
+      recommendation: "Reject the plan so it can be revised, or approve it if you accept the concerns."
+    };
+  }
+  if (combined.status === "escalate") return { status: "needs_user", decisions, summary: combined.summary, recommendation: combined.recommendation };
+  return { status: "none" };
+}
+
+/** Text added to a decision request so the person sees what the owners said. */
+export function describeOwnerDecisions(decisions: readonly OwnerDecisionSummary[]): string {
+  if (!decisions.length) return "";
+  return `\n\nWhat the owners said:\n${decisions
+    .map((d) => `- ${d.ownerName} (${d.decision.replace("_", " ")}): ${d.summary}${d.reasons?.length ? ` Concerns: ${d.reasons.join("; ")}` : ""}${d.recommendation ? ` Recommendation: ${d.recommendation}` : ""}`)
+    .join("\n")}`;
+}

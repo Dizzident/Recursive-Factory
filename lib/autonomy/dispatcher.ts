@@ -1,6 +1,8 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { checkSpend, clearFailures, estimateSessionCostUsd, failureCount, recordFailure } from "@/lib/autonomy/guards";
+import { describeOwnerDecisions, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
+import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { assessPlanRisk, decidePlanApproval, decideTaskDispatch, detectHardStops } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, listAutopilotProjectIds, loadPolicy } from "@/lib/autonomy/policy-store";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
@@ -131,6 +133,8 @@ export function sessionAreas(session: Session): string[] {
 export interface DispatchDeps {
   planRunner?: OneShotRunner;
   startAgent?: typeof startAgentInBackground;
+  /** Owner plan review: fakes for the one-shot and collectors. */
+  owner?: OwnerRunDeps;
 }
 
 /** Why a session cannot start right now: no free slot, or another running session changes the same area. */
@@ -285,7 +289,24 @@ export async function launchBatch(projectId: string, tasks: ImprovementTask[], d
     { newRepositories: planResult.plan.newRepositories.length, filesToModify: planResult.plan.filesToModify, text: `${planResult.planText}\n${brief}` },
     policy.rules.risk
   );
-  const gate = decidePlanApproval(policy.rules, risk, { hardStops: detectHardStops(planResult.planText) });
+  const hardStops = detectHardStops(planResult.planText);
+  let gate = decidePlanApproval(policy.rules, risk, { hardStops });
+  let ownerNote = "";
+  // Owners review a risky plan in their area first. Under Balanced their approval replaces asking the user, unless a hard
+  // stop applies: then the user is still asked, with what the owners said. Under "ask every plan" the user decides anyway.
+  if (gate.outcome === "ask" && policy.rules.planApproval !== "ask" && (risk.risky || hardStops.length)) {
+    const review = await reviewPlanWithOwners({ projectId, sessionId: session.id, planText: planResult.planText, brief, riskReasons: risk.reasons }, deps.owner);
+    if (review.status !== "none") {
+      ownerNote = describeOwnerDecisions(review.decisions) + (review.status === "needs_user" ? `\n\nOwner recommendation: ${review.recommendation}` : "");
+      if (review.status === "approved" && !hardStops.length) {
+        gate = { outcome: "auto", ruleId: "plan_approval", reason: "The owners of the affected areas approved this plan, so you were not asked." };
+      }
+    }
+  }
+  const documentationOnly = tasks.every((task) => task.type === "documentation_update" && task.ownerApproved);
+  if (gate.outcome === "ask" && documentationOnly && !hardStops.length && policy.rules.planApproval !== "ask") {
+    gate = { outcome: "auto", ruleId: "plan_approval", reason: "The owner approved this documentation change." };
+  }
   const link = `/projects/${projectId}/sessions/${session.id}`;
   if (gate.outcome === "ask") {
     requestDecision({
@@ -293,7 +314,7 @@ export async function launchBatch(projectId: string, tasks: ImprovementTask[], d
       dedupeKey: `plan:${session.id}`,
       title: `Approve a plan: ${titleOfBatch(tasks)}`,
       question: "The app prepared a plan for these improvements. Should it go ahead?",
-      context: `${gate.reason}\n\nPlan:\n${planResult.planText}\n\nApproving starts the work in the background. Rejecting puts the tasks back in the queue.`,
+      context: `${gate.reason}${ownerNote}\n\nPlan:\n${planResult.planText}\n\nApproving starts the work in the background. Rejecting puts the tasks back in the queue.`,
       options: [
         { id: "approve", label: "Approve the plan", description: "Start the agent on this plan." },
         { id: "reject", label: "Reject", description: "Do not do this work now; the tasks go back in the queue." }
