@@ -371,3 +371,36 @@ Not part of `SPEC.md`; see `docs/AUTONOMY.md`. Branch `rf/autonomy-autopilot`, b
 - [ ] Not done: deleting a project does not remove its policy, audit and counter records
 - [ ] Next: the default Balanced limits ($20/day, $200/month, 3 failures) are guesses; confirm them after watching real spend
 
+
+### 28) Parallel sessions (2026-12-21)
+Not part of `SPEC.md`; see `docs/PARALLEL_SESSIONS.md`. Branch `rf/parallel-sessions`, built on `rf/base-for-parallel`. Priority order: settings and worktrees, then the dispatcher, then integration.
+
+Settings and caps
+- [ ] Data schema v8 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): `maxParallelSessions` per project (default 2, `p-recursive-factory` seeded 3), admin `globalMaxParallelSessions` (4), `backgroundJobCap` (2), `planLaneSize` (1); session fields `worktreePath`, `baseBranch`, `integrationState`
+- [ ] Validation and clamping (integers >= 1; project value clamped to the global cap at dispatch time)
+- [ ] "Parallel sessions" panel next to the Autonomy panel (numeric input, plain-language note), global cap and background-job cap on the admin page
+- [ ] Background job cap read from the admin setting; separate lane for plan proposals so dispatched plans never wait behind long playbook runs
+
+Worktrees
+- [ ] `lib/git-worktrees.ts`: create (idempotent, from the freshly fetched default or base branch), per-worktree `npm ci --prefer-offline`, remove with rescue branch for uncommitted work, boot reconcile
+- [ ] Session working directory = its worktree (stream route, background runtime, finished-work checks); the prompt names the worktree's branch
+- [ ] Mark Completed's branch push runs in the session's worktree; the plan-time refresh never moves a worktree
+- [ ] Interrupted-session recovery resumes in the session's own worktree (recreated from the pushed or rescued branch when missing)
+- [ ] Cleanup when a session is accepted or failed and its branch is pushed; reconcile at boot
+
+Dispatch
+- [ ] Area predictor (`lib/dispatch/areas.ts`): paths in task text and reflections, keyword-to-directory map, unknown = exclusive
+- [ ] Dispatcher starts up to min(project limit, global capacity) sessions; batches with overlapping areas never run together, waiting reason recorded
+- [ ] Project page: sessions running vs the limit, waiting batches with the reason, integration branch state
+
+Integration
+- [ ] `lib/integration.ts`: serialized worker in a dedicated worktree, `rf/integration` recreated from the default branch when empty or stale, merge in acceptance order, typecheck and tests after each merge
+- [ ] Conflict or failing tests: abort the merge and resume the session in its worktree with an update message; capped retries, then an attention item
+- [ ] `merge_to_default_branch` stays governed by the policy: "rf/integration ready" is surfaced, never auto-merged for "ask"
+
+Docs and tests
+- [ ] `docs/PARALLEL_SESSIONS.md`; AGENTS.md, `docs/AUTONOMY.md`, `docs/PLAYBOOKS.md` updated where they assume one shared checkout
+- [ ] Tests: settings and caps, worktree lifecycle with real git, refresh never touching another worktree, commands in the worktree, dispatcher concurrency and area separation, integration order and conflict hand-back, recovery in the worktree, schema-version equality
+
+Remaining
+- (filled in at the end)
