@@ -5,13 +5,15 @@ import { redirect } from "next/navigation";
 import { runLoggedAction } from "@/lib/actions/run-action";
 import { requireSessionUser, safeNextPath } from "@/lib/auth";
 import { getLogger } from "@/lib/logging/logger";
-import { getAttentionItem, getPlaybook, resolveAttentionItem } from "@/lib/mock-db";
+import { getAttentionItem, getPlaybook, getPlaybookRun, markReferenceExample, removeReferenceExample, listReferenceExamples, resolveAttentionItem } from "@/lib/mock-db";
+import { parseGradeForm, setHumanGrade } from "@/lib/playbooks/grading";
 import { canAccessPlaybookProject, canManagePlaybooks } from "@/lib/playbooks/access";
 import { parsePlaybookForm } from "@/lib/playbooks/form";
 import { startPlaybookRun } from "@/lib/playbooks/runner";
 import {
   createPlaybookAndSchedule,
   deletePlaybookAndSchedule,
+  restoreVersionAndSchedule,
   togglePlaybookAndSchedule,
   updatePlaybookAndSchedule
 } from "@/lib/playbooks/service";
@@ -48,7 +50,7 @@ export async function createPlaybookAction(formData: FormData) {
     if (!canAccessPlaybookProject(actor, input.projectId)) {
       errorRedirect("/playbooks/new", ["You do not have access to that project."]);
     }
-    const result = createPlaybookAndSchedule(input);
+    const result = createPlaybookAndSchedule(input, { author: actor.id });
     if (!result.ok) {
       errorRedirect("/playbooks/new", result.errors);
     }
@@ -64,7 +66,8 @@ export async function updatePlaybookAction(formData: FormData) {
     const playbook = playbookForManager(actor, String(formData.get("playbookId") || ""));
     setMeta({ playbookId: playbook.id, projectId: playbook.projectId });
     const { projectId: _ignored, ...input } = parsePlaybookForm(formData);
-    const result = updatePlaybookAndSchedule(playbook.id, input);
+    const note = String(formData.get("changeNote") || "").slice(0, 500);
+    const result = updatePlaybookAndSchedule(playbook.id, input, { author: actor.id, note });
     if (!result?.ok) {
       errorRedirect(`/playbooks/${playbook.id}`, result ? result.errors : ["Playbook not found."]);
     }
@@ -137,4 +140,77 @@ export async function acknowledgeAttentionAction(formData: FormData) {
 
 export async function dismissAttentionAction(formData: FormData) {
   await resolveAttention(formData, "dismissed", "/playbooks#dismiss");
+}
+
+/** The run's playbook must be one the actor can manage; returns both. */
+function runForManager(actor: User, runId: string) {
+  const run = runId ? getPlaybookRun(runId) : undefined;
+  const playbook = run ? getPlaybook(run.playbookId) : undefined;
+  if (!run || !playbook || !canAccessPlaybookProject(actor, playbook.projectId)) {
+    redirect("/playbooks?error=not_found");
+  }
+  return { run, playbook };
+}
+
+export async function gradeRunAction(formData: FormData) {
+  await runLoggedAction(logger, { route: "/playbooks#gradeRun" }, async (_log, setMeta) => {
+    const actor = await requireManager();
+    setMeta({ userId: actor.id });
+    const { run, playbook } = runForManager(actor, String(formData.get("runId") || ""));
+    setMeta({ runId: run.id, playbookId: playbook.id, projectId: playbook.projectId });
+    const result = setHumanGrade(run.id, actor.id, parseGradeForm(formData));
+    if (!result.ok) {
+      errorRedirect(`/playbooks/${playbook.id}?run=${run.id}`, result.errors);
+    }
+    redirect(`/playbooks/${playbook.id}?run=${run.id}&toast=graded`);
+  });
+}
+
+export async function markReferenceExampleAction(formData: FormData) {
+  await runLoggedAction(logger, { route: "/playbooks#markExample" }, async (_log, setMeta) => {
+    const actor = await requireManager();
+    setMeta({ userId: actor.id });
+    const { run, playbook } = runForManager(actor, String(formData.get("runId") || ""));
+    setMeta({ runId: run.id, playbookId: playbook.id, projectId: playbook.projectId });
+    const kind = String(formData.get("kind") || "");
+    const note = String(formData.get("note") || "").trim();
+    if ((kind !== "good" && kind !== "bad") || !note) {
+      errorRedirect(`/playbooks/${playbook.id}?run=${run.id}`, ["Choose good or bad and say why in a short note."]);
+    }
+    if (run.status === "queued" || run.status === "running") {
+      errorRedirect(`/playbooks/${playbook.id}?run=${run.id}`, ["Only finished runs can be reference examples."]);
+    }
+    markReferenceExample({ runId: run.id, kind, note, userId: actor.id });
+    redirect(`/playbooks/${playbook.id}?run=${run.id}&toast=example_saved`);
+  });
+}
+
+export async function removeReferenceExampleAction(formData: FormData) {
+  await runLoggedAction(logger, { route: "/playbooks#removeExample" }, async (_log, setMeta) => {
+    const actor = await requireManager();
+    setMeta({ userId: actor.id });
+    const playbook = playbookForManager(actor, String(formData.get("playbookId") || ""));
+    const exampleId = String(formData.get("exampleId") || "");
+    // The example must belong to this (authorized) playbook.
+    if (listReferenceExamples(playbook.id).some((example) => example.id === exampleId)) {
+      removeReferenceExample(exampleId);
+    }
+    setMeta({ playbookId: playbook.id, projectId: playbook.projectId, exampleId });
+    redirect(`/playbooks/${playbook.id}?toast=example_removed`);
+  });
+}
+
+export async function restorePlaybookVersionAction(formData: FormData) {
+  await runLoggedAction(logger, { route: "/playbooks#restoreVersion" }, async (_log, setMeta) => {
+    const actor = await requireManager();
+    setMeta({ userId: actor.id });
+    const playbook = playbookForManager(actor, String(formData.get("playbookId") || ""));
+    const number = Number(formData.get("version"));
+    setMeta({ playbookId: playbook.id, projectId: playbook.projectId, version: number });
+    const result = Number.isInteger(number) ? restoreVersionAndSchedule(playbook.id, number, actor.id) : undefined;
+    if (!result?.ok) {
+      errorRedirect(`/playbooks/${playbook.id}`, result ? result.errors : ["That version does not exist."]);
+    }
+    redirect(`/playbooks/${playbook.id}?toast=restored`);
+  });
 }

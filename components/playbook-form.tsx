@@ -160,7 +160,46 @@ export function PlaybookForm({
         <label className="flex items-end gap-2 pb-2 text-xs uppercase tracking-wider text-accent md:col-span-2">
           <input type="checkbox" name="requiresInput" defaultChecked={playbook?.requiresInput ?? false} /> Asks for a free-text input when run ({"{{input}}"})
         </label>
+        <label className="flex items-end gap-2 pb-2 text-xs uppercase tracking-wider text-accent md:col-span-2">
+          <input type="checkbox" name="includeReferenceExample" defaultChecked={playbook?.includeReferenceExample ?? false} /> Include the best &quot;good&quot; reference example in the prompt ({"{{reference_example}}"}, max 3000 characters)
+        </label>
       </div>
+
+      <fieldset className="border border-neutral-900 p-3">
+        <legend className="px-2 text-xs uppercase tracking-wider text-accent">Review targets (playbooks with the playbook_review collector)</legend>
+        <div className="grid gap-4 md:grid-cols-3">
+          <label className={label}>
+            Which playbooks
+            <select name="reviewMode" defaultValue={playbook?.reviewTargets?.mode ?? ""} className="rf-input mt-2">
+              <option value="">Not a reviewer</option>
+              <option value="all">All playbooks of the project</option>
+              <option value="category">One category</option>
+              <option value="ids">A list of playbook ids</option>
+            </select>
+          </label>
+          <label className={label}>
+            Category
+            <select name="reviewCategory" defaultValue={playbook?.reviewTargets?.mode === "category" ? playbook.reviewTargets.category : "devops"} className="rf-input mt-2">
+              {PLAYBOOK_CATEGORIES.map((category) => (
+                <option key={category} value={category}>
+                  {CATEGORY_LABELS[category]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={label}>
+            Playbook ids (comma separated)
+            <input name="reviewIds" defaultValue={playbook?.reviewTargets?.mode === "ids" ? playbook.reviewTargets.ids.join(", ") : ""} className="rf-input mt-2 font-mono" />
+          </label>
+        </div>
+      </fieldset>
+
+      {playbook ? (
+        <label className={label}>
+          Change note (recorded with the new version if you change prompt, instructions, budget, schedule, model, effort or collectors)
+          <input name="changeNote" maxLength={500} className="rf-input mt-2" placeholder="Why this change?" />
+        </label>
+      ) : null}
 
       <button type="submit" className="rf-button-primary">
         {submitLabel}

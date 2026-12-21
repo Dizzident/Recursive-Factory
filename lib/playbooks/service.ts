@@ -7,8 +7,8 @@ import { restorePlaybookVersion } from "@/lib/playbooks/versions";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
 
 /** Playbook mutations that keep the scheduler in step. UI code and actions go through these. */
-export function createPlaybookAndSchedule(input: PlaybookInput): PlaybookValidation {
-  const result = createPlaybook(input);
+export function createPlaybookAndSchedule(input: PlaybookInput, options?: { author?: string }): PlaybookValidation {
+  const result = createPlaybook(input, options);
   if (result.ok) {
     syncPlaybookSchedules();
   }
