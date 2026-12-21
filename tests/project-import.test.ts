@@ -1,0 +1,220 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { createGithubRepositoryRemote, fetchGithubAccounts, fetchGithubRepository } from "@/lib/github";
+import {
+  connectGithubForUserOrg,
+  createModuleRepository,
+  deleteProjectWithOptions,
+  getGithubAuthorization,
+  getParentRepositoryByProjectId,
+  getProjectById,
+  importProjectFromGithub,
+  listAllProjects,
+  parseGithubRepositoryReference
+} from "@/lib/mock-db";
+
+const remoteRepository = {
+  id: "424242",
+  owner: "Octo-User",
+  name: "Recursive-Factory",
+  githubUrl: "https://github.com/Octo-User/Recursive-Factory",
+  defaultBranch: "trunk",
+  canPush: true,
+  archived: false
+};
+
+function fetchRepositoryStub(overrides: Partial<typeof remoteRepository> = {}) {
+  return vi.fn(async () => ({ ok: true as const, value: { ...remoteRepository, ...overrides } }));
+}
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("parseGithubRepositoryReference", () => {
+  it.each([
+    ["Octo-User/Recursive-Factory", { owner: "Octo-User", name: "Recursive-Factory" }],
+    ["https://github.com/Octo-User/Recursive-Factory", { owner: "Octo-User", name: "Recursive-Factory" }],
+    ["https://github.com/Octo-User/Recursive-Factory.git/", { owner: "Octo-User", name: "Recursive-Factory" }],
+    ["git@github.com:Octo-User/Recursive-Factory.git", { owner: "Octo-User", name: "Recursive-Factory" }],
+    ["  octo/repo.name_1  ", { owner: "octo", name: "repo.name_1" }]
+  ])("parses %s", (value, expected) => {
+    expect(parseGithubRepositoryReference(value)).toEqual(expected);
+  });
+
+  it.each(["", "octo", "octo/repo/extra", "https://gitlab.com/octo/repo", "octo/..", "-octo/repo", "octo/re po"])("rejects %j", (value) => {
+    expect(parseGithubRepositoryReference(value)).toBeUndefined();
+  });
+});
+
+describe("importProjectFromGithub", () => {
+  it("requires a GitHub connection", async () => {
+    const fetchRepository = fetchRepositoryStub();
+    const result = await importProjectFromGithub({
+      name: "Factory",
+      description: "Self",
+      repository: "Octo-User/Recursive-Factory",
+      createdByUserId: "u-admin",
+      fetchRepository
+    });
+    expect(result).toMatchObject({ ok: false, error: "github_not_connected" });
+    expect(fetchRepository).not.toHaveBeenCalled();
+  });
+
+  it("imports an existing repository as the parent, using its real owner and default branch", async () => {
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: "Factory-Test", accessToken: "token-a" });
+    const fetchRepository = fetchRepositoryStub();
+
+    const result = await importProjectFromGithub({
+      name: "Factory Self",
+      description: "The factory improving itself",
+      repository: "https://github.com/octo-user/recursive-factory",
+      createdByUserId: "u-admin",
+      fetchRepository
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(fetchRepository).toHaveBeenCalledWith({ accessToken: "token-a", owner: "octo-user", name: "recursive-factory" });
+    expect(result.value).toMatchObject({ githubOrg: "Octo-User", githubRepoName: "Recursive-Factory", repositorySource: "imported" });
+    expect(getParentRepositoryByProjectId(result.value.id)).toMatchObject({
+      githubRepoId: "424242",
+      githubUrl: "https://github.com/Octo-User/Recursive-Factory",
+      defaultBranch: "trunk"
+    });
+    // The owner is registered so later git operations find the token.
+    expect(getGithubAuthorization("u-admin", "Octo-User")?.accessToken).toBe("token-a");
+  });
+
+  it("refuses archived repositories and repositories already used by a project", async () => {
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: "Octo-User", accessToken: "token-a" });
+    const base = { name: "Factory", description: "Self", repository: "Octo-User/Recursive-Factory", createdByUserId: "u-admin" };
+
+    expect(await importProjectFromGithub({ ...base, fetchRepository: fetchRepositoryStub({ archived: true }) })).toMatchObject({
+      ok: false,
+      error: "repository_archived"
+    });
+
+    expect((await importProjectFromGithub({ ...base, fetchRepository: fetchRepositoryStub() })).ok).toBe(true);
+    const count = listAllProjects().length;
+    expect(await importProjectFromGithub({ ...base, name: "Again", fetchRepository: fetchRepositoryStub() })).toMatchObject({
+      ok: false,
+      error: "repository_already_imported"
+    });
+    expect(listAllProjects()).toHaveLength(count);
+  });
+
+  it("passes through lookup failures without creating anything", async () => {
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: "Factory-Test", accessToken: "token-a" });
+    const count = listAllProjects().length;
+    const result = await importProjectFromGithub({
+      name: "Missing",
+      description: "Nope",
+      repository: "Octo-User/missing",
+      createdByUserId: "u-admin",
+      fetchRepository: async () => ({ ok: false as const, error: "repository_not_found" as const, errorDescription: "not found" })
+    });
+    expect(result).toMatchObject({ ok: false, error: "repository_not_found" });
+    expect(listAllProjects()).toHaveLength(count);
+    expect(getGithubAuthorization("u-admin", "Octo-User")).toBeUndefined();
+  });
+});
+
+describe("deleting an imported project", () => {
+  it("never deletes the imported parent repository, even when deleting repositories", async () => {
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: "Octo-User", accessToken: "token-a" });
+    const imported = await importProjectFromGithub({
+      name: "Factory Self",
+      description: "Self",
+      repository: "Octo-User/Recursive-Factory",
+      createdByUserId: "u-admin",
+      fetchRepository: fetchRepositoryStub()
+    });
+    if (!imported.ok) throw new Error(imported.errorDescription);
+    createModuleRepository({ projectId: imported.value.id, name: "factory-worker", description: "Created by the factory" });
+
+    const deleteRemoteRepository = vi.fn(async () => ({ ok: true as const }));
+    const result = await deleteProjectWithOptions({
+      projectId: imported.value.id,
+      actorUserId: "u-admin",
+      projectNameConfirmation: "Factory Self",
+      deleteRepositories: true,
+      deleteRemoteRepository
+    });
+
+    expect(result.ok).toBe(true);
+    expect(getProjectById(imported.value.id)).toBeUndefined();
+    const deletedNames = deleteRemoteRepository.mock.calls.map((call) => (call as unknown as [{ githubRepoName: string }])[0].githubRepoName);
+    expect(deletedNames).not.toContain("Recursive-Factory");
+    expect(deletedNames).toContain("factory-worker");
+  });
+});
+
+describe("GitHub accounts", () => {
+  it("lists the personal account first, then organizations", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url.endsWith("/user") ? jsonResponse(200, { login: "octo-user" }) : jsonResponse(200, [{ login: "acme" }, { login: "octo-user" }])
+      )
+    );
+    expect(await fetchGithubAccounts("token")).toEqual(["octo-user", "acme"]);
+  });
+
+  it("still lists the personal account when the user has no organizations", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => (url.endsWith("/user") ? jsonResponse(200, { login: "solo" }) : jsonResponse(200, []))));
+    expect(await fetchGithubAccounts("token")).toEqual(["solo"]);
+  });
+
+  it("creates personal-account repositories via /user/repos and organization ones via /orgs", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith("/user") && !init?.method) return jsonResponse(200, { login: "Octo-User" });
+        calls.push(url);
+        return jsonResponse(201, { id: 1, html_url: "https://github.com/x/y" });
+      })
+    );
+    const base = { accessToken: "t", githubRepoName: "y", description: "d" };
+    expect((await createGithubRepositoryRemote({ ...base, githubOrg: "octo-user" })).ok).toBe(true);
+    expect((await createGithubRepositoryRemote({ ...base, githubOrg: "acme" })).ok).toBe(true);
+    expect(calls).toEqual(["https://api.github.com/user/repos", "https://api.github.com/orgs/acme/repos"]);
+  });
+
+  it("maps repository lookups, including push permission and default branch", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(200, {
+          id: 9,
+          name: "Recursive-Factory",
+          html_url: "https://github.com/Octo-User/Recursive-Factory",
+          default_branch: "main",
+          archived: false,
+          owner: { login: "Octo-User" },
+          permissions: { push: false }
+        })
+      )
+    );
+    expect(await fetchGithubRepository({ accessToken: "t", owner: "octo-user", name: "recursive-factory" })).toEqual({
+      ok: true,
+      value: {
+        id: "9",
+        owner: "Octo-User",
+        name: "Recursive-Factory",
+        githubUrl: "https://github.com/Octo-User/Recursive-Factory",
+        defaultBranch: "main",
+        canPush: false,
+        archived: false
+      }
+    });
+
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(404, { message: "Not Found" })));
+    expect(await fetchGithubRepository({ accessToken: "t", owner: "a", name: "b" })).toMatchObject({ ok: false, error: "repository_not_found" });
+  });
+});

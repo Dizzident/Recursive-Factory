@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 
-import { getRuntimeManager, attachRuntimeManager, destroyRuntimeManager, markRuntimeManagerStarted } from "@/lib/claude/session-store";
+import {
+  attachRuntimeManager,
+  destroyRuntimeManager,
+  getRuntimeManager,
+  isRuntimeManagerLive,
+  markRuntimeManagerStarted
+} from "@/lib/claude/session-store";
 import {
   appendRuntimeEvent,
   appendRuntimeStdin,
@@ -17,6 +23,7 @@ import {
   getRuntimeSessionByComposite,
   getRuntimeSessionById,
   listRuntimeSessionsByStatuses,
+  listRuntimeSessionsForAppSession,
   touchRuntimeSession,
   updateRuntimeSession,
   upsertPermissionRequest,
@@ -99,6 +106,11 @@ function runMaintenance(): void {
     destroyRuntimeManager(session.runtimeSessionId);
     deleteRuntimeSession(session.runtimeSessionId);
   }
+}
+
+/** True when a Claude process is currently running for the app session (any tab, any user). */
+export function hasLiveRuntimeForAppSession(appSessionId: string): boolean {
+  return listRuntimeSessionsForAppSession(appSessionId).some((row) => isRuntimeManagerLive(row.runtimeSessionId));
 }
 
 export function ensureRuntimeSessionMaintenance(): void {

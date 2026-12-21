@@ -1559,6 +1559,141 @@ export function listGithubOrganizationsForUser(userId: string): string[] {
     .map((record) => record.githubOrg);
 }
 
+/** Any stored GitHub authorization for the user (one OAuth token covers all of the user's accounts). */
+export function getAnyGithubAuthorizationForUser(userId: string): GithubAuthorization | undefined {
+  return listRecords<GithubAuthorization>(TYPE_GITHUB_AUTH)
+    .filter((record) => record.userId === userId)
+    .sort((a, b) => b.connectedAt.localeCompare(a.connectedAt))[0];
+}
+
+/** Parses "owner/name", "https://github.com/owner/name(.git)" or "git@github.com:owner/name.git". */
+export function parseGithubRepositoryReference(value: string): { owner: string; name: string } | undefined {
+  const trimmed = value.trim().replace(/\/+$/, "").replace(/\.git$/, "");
+  const match = /^(?:https?:\/\/(?:www\.)?github\.com\/|git@github\.com:)?([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})$/.exec(trimmed);
+  if (!match || match[2] === "." || match[2] === "..") {
+    return undefined;
+  }
+  return { owner: match[1], name: match[2] };
+}
+
+export type GithubImportError =
+  | "invalid_repository_reference"
+  | "github_not_connected"
+  | "repository_not_found"
+  | "repository_archived"
+  | "repository_already_imported"
+  | "github_api_failure"
+  | "storage_failure"
+  | "git_failure";
+
+/**
+ * Creates a project whose parent repository is an existing GitHub repository (for example the factory's own repo).
+ * Unlike initializeProjectWithGithub, a failure here only rolls back local state: the remote repository is never deleted.
+ */
+export async function importProjectFromGithub(input: {
+  name: string;
+  description: string;
+  repository: string;
+  createdByUserId: string;
+  fetchRepository: (args: { accessToken: string; owner: string; name: string }) => Promise<
+    | {
+        ok: true;
+        value: { id: string; owner: string; name: string; githubUrl: string; defaultBranch: string; canPush: boolean; archived: boolean };
+      }
+    | { ok: false; error: "repository_not_found" | "github_api_failure"; errorDescription: string }
+  >;
+}): Promise<{ ok: true; value: Project; canPush: boolean } | { ok: false; error: GithubImportError; errorDescription: string }> {
+  const reference = parseGithubRepositoryReference(input.repository);
+  if (!reference) {
+    return { ok: false, error: "invalid_repository_reference", errorDescription: "Enter the repository as owner/name or a github.com URL." };
+  }
+  const authorization =
+    getGithubAuthorization(input.createdByUserId, reference.owner) ?? getAnyGithubAuthorizationForUser(input.createdByUserId);
+  if (!authorization) {
+    return { ok: false, error: "github_not_connected", errorDescription: "Connect GitHub before importing a repository." };
+  }
+
+  const remote = await input.fetchRepository({ accessToken: authorization.accessToken, owner: reference.owner, name: reference.name });
+  if (!remote.ok) {
+    return remote;
+  }
+  if (remote.value.archived) {
+    return { ok: false, error: "repository_archived", errorDescription: "Archived repositories are read-only and cannot be imported." };
+  }
+  const alreadyImported = listAllProjects().find(
+    (project) =>
+      project.githubOrg.toLowerCase() === remote.value.owner.toLowerCase() &&
+      project.githubRepoName.toLowerCase() === remote.value.name.toLowerCase()
+  );
+  if (alreadyImported) {
+    return {
+      ok: false,
+      error: "repository_already_imported",
+      errorDescription: `${remote.value.owner}/${remote.value.name} is already the parent repository of project ${alreadyImported.name}.`
+    };
+  }
+
+  let createdProject: Project | undefined;
+  let registeredOwner = false;
+  try {
+    // Later git operations look the token up by repository owner.
+    if (!getGithubAuthorization(input.createdByUserId, remote.value.owner)) {
+      connectGithubForUserOrg({
+        userId: input.createdByUserId,
+        githubOrg: remote.value.owner,
+        scopes: authorization.scopes,
+        accessToken: authorization.accessToken
+      });
+      registeredOwner = true;
+    }
+
+    createdProject = createProject({
+      name: input.name,
+      description: input.description,
+      githubOrg: remote.value.owner,
+      createdByUserId: input.createdByUserId,
+      existingRepository: {
+        githubRepoName: remote.value.name,
+        githubRepoId: remote.value.id,
+        githubUrl: remote.value.githubUrl,
+        defaultBranch: remote.value.defaultBranch
+      }
+    });
+    const settings = getSystemSettings();
+    const checkoutResult = cloneOrUpdateParentRepository({
+      storagePath: settings.sourceCodeRoot,
+      projectId: createdProject.id,
+      githubOrg: remote.value.owner,
+      githubRepoName: remote.value.name,
+      defaultBranch: remote.value.defaultBranch,
+      accessToken: authorization.accessToken
+    });
+    if (!checkoutResult.ok) {
+      throw Object.assign(new Error(checkoutResult.errorDescription), { importError: "git_failure" as const });
+    }
+    return { ok: true, value: createdProject, canPush: remote.value.canPush };
+  } catch (error) {
+    if (createdProject) {
+      const settings = getSystemSettings();
+      const layout = ensureProjectRuntimeLayout({ storagePath: settings.sourceCodeRoot, projectId: createdProject.id });
+      if (layout.ok) {
+        rmSync(layout.value.projectRootPath, { recursive: true, force: true });
+      }
+      rollbackProjectCreation(createdProject.id);
+    }
+    if (registeredOwner) {
+      deleteRecord(TYPE_GITHUB_AUTH, githubAuthorizationKey(input.createdByUserId, remote.value.owner));
+      deleteRecord(TYPE_GITHUB_ORG, githubOrganizationKey(input.createdByUserId, remote.value.owner));
+    }
+    const importError = (error as { importError?: GithubImportError }).importError;
+    return {
+      ok: false,
+      error: importError ?? "storage_failure",
+      errorDescription: error instanceof Error ? error.message : "Project storage failed."
+    };
+  }
+}
+
 function createGithubRepository(input: {
   userId: string;
   githubOrg: string;
@@ -1761,6 +1896,8 @@ export function createProject(input: {
   description: string;
   githubOrg: string;
   createdByUserId: string;
+  /** Set when the parent repository already exists on GitHub (import). */
+  existingRepository?: { githubRepoName: string; githubRepoId: string; githubUrl: string; defaultBranch: string };
 }): Project {
   const timestamp = new Date().toISOString();
   const projects = listAllProjects();
@@ -1780,11 +1917,12 @@ export function createProject(input: {
     name: input.name,
     description: input.description,
     githubOrg: input.githubOrg,
-    githubRepoName: `${nameSlug}-parent`,
+    githubRepoName: input.existingRepository?.githubRepoName ?? `${nameSlug}-parent`,
     parentRepositoryId,
     githubInstallationId: `${input.githubOrg}-install-${projects.length + 100}`,
     status: "active",
     lastActivityAt: timestamp,
+    repositorySource: input.existingRepository ? "imported" : "created",
     createdAt: timestamp,
     updatedAt: timestamp
   };
@@ -1811,9 +1949,9 @@ export function createProject(input: {
     projectId: project.id,
     githubOrg: project.githubOrg,
     githubRepoName: project.githubRepoName,
-    githubRepoId: `ghr-parent-${listRecords<ParentRepository>(TYPE_PARENT_REPOSITORY).length + 101}`,
-    githubUrl: `https://github.com/${project.githubOrg}/${project.githubRepoName}`,
-    defaultBranch: "main",
+    githubRepoId: input.existingRepository?.githubRepoId ?? `ghr-parent-${listRecords<ParentRepository>(TYPE_PARENT_REPOSITORY).length + 101}`,
+    githubUrl: input.existingRepository?.githubUrl ?? `https://github.com/${project.githubOrg}/${project.githubRepoName}`,
+    defaultBranch: input.existingRepository?.defaultBranch ?? "main",
     agentsMdContent: buildGuideContent(project, []),
     claudeMdContent: buildGuideContent(project, []),
     submodules: [],
@@ -1836,7 +1974,7 @@ export function createProject(input: {
     status: "active",
     fileCount: 0,
     linesOfCode: 0,
-    lastCommit: "chore: initialize parent repository",
+    lastCommit: input.existingRepository ? "imported existing repository" : "chore: initialize parent repository",
     createdAt: timestamp,
     updatedAt: timestamp
   });
@@ -1915,6 +2053,10 @@ export async function deleteProjectWithOptions(input: {
     }
 
     for (const repository of repositories) {
+      // An imported parent repository existed before the project; deleting the project must never delete it.
+      if (project.repositorySource === "imported" && repository.repositoryType === "parent") {
+        continue;
+      }
       const result = input.deleteRemoteRepository
         ? await input.deleteRemoteRepository({
             accessToken: authorization.accessToken,
@@ -3046,6 +3188,54 @@ export function inviteUser(email: string, role: UserRole): User {
 
   upsertRecord(TYPE_USER, user.id, user);
   return user;
+}
+
+export const MIN_PASSWORD_LENGTH = 12;
+
+// Passwords the app itself hands out: the seeded accounts and the invite default.
+const KNOWN_DEFAULT_PASSWORDS: Record<string, string[]> = { admin: ["admin"], power: ["power"], dev: ["dev"] };
+const INVITE_DEFAULT_PASSWORD = "changeme";
+const defaultPasswordCache = new Map<string, boolean>();
+
+/** Whether the user's password is still one the app handed out (cached per password hash; scrypt is slow on purpose). */
+export function userHasDefaultPassword(user: User): boolean {
+  const cached = defaultPasswordCache.get(user.passwordHash);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const candidates = [...(KNOWN_DEFAULT_PASSWORDS[user.username] ?? []), INVITE_DEFAULT_PASSWORD];
+  const result = candidates.some((candidate) => verifyPassword(candidate, user.passwordHash));
+  defaultPasswordCache.set(user.passwordHash, result);
+  return result;
+}
+
+export function listActiveUsersWithDefaultPasswords(): User[] {
+  return listUsers().filter((user) => user.active && userHasDefaultPassword(user));
+}
+
+export function changeUserPassword(input: {
+  userId: string;
+  currentPassword: string;
+  newPassword: string;
+}): { ok: true } | { ok: false; error: "user_not_found" | "invalid_current_password" | "password_too_short" | "password_unchanged" | "password_is_default" } {
+  const user = getRecord<User>(TYPE_USER, input.userId);
+  if (!user || !user.active) {
+    return { ok: false, error: "user_not_found" };
+  }
+  if (!verifyPassword(input.currentPassword, user.passwordHash)) {
+    return { ok: false, error: "invalid_current_password" };
+  }
+  if (input.newPassword.length < MIN_PASSWORD_LENGTH) {
+    return { ok: false, error: "password_too_short" };
+  }
+  if (input.newPassword === input.currentPassword) {
+    return { ok: false, error: "password_unchanged" };
+  }
+  if (input.newPassword === INVITE_DEFAULT_PASSWORD || Object.values(KNOWN_DEFAULT_PASSWORDS).flat().includes(input.newPassword)) {
+    return { ok: false, error: "password_is_default" };
+  }
+  upsertRecord(TYPE_USER, user.id, { ...user, passwordHash: hashPassword(input.newPassword), updatedAt: new Date().toISOString() });
+  return { ok: true };
 }
 
 export function deactivateUser(userId: string): User | undefined {

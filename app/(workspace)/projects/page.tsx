@@ -9,28 +9,21 @@ import {
 } from "@/lib/mock-db";
 import { createProjectAction, connectGithubAction, saveGithubSettingsAction } from "./actions";
 
-function isProjectCreateError(error?: string): boolean {
-  if (!error) {
-    return false;
-  }
-  return [
-    "invalid_project_input",
-    "github_not_connected",
-    "repository_exists",
-    "storage_failure",
-    "git_failure",
-    "github_api_failure"
-  ].includes(error);
-}
+const CREATE_PROJECT_ERRORS: Record<string, string> = {
+  invalid_project_input: "Project initialization cannot continue because required fields are missing.",
+  github_not_connected: "Connect GitHub before creating or importing a project.",
+  repository_exists: "A repository with this project's name already exists in that GitHub account. Choose another name or import the existing repository.",
+  invalid_repository_reference: "Enter the existing repository as owner/name or a github.com URL.",
+  repository_not_found: "That repository was not found, or your GitHub connection cannot access it. Reconnect GitHub with access to it.",
+  repository_archived: "Archived repositories are read-only and cannot be imported.",
+  repository_already_imported: "That repository is already the parent repository of another project.",
+  git_failure: "The repository could not be cloned. Check the GitHub connection and try again.",
+  github_api_failure: "GitHub rejected the request. Check the GitHub connection and try again.",
+  storage_failure: "Project initialization cannot continue due to a system error. Contact an administrator."
+};
 
 function createProjectModalErrorMessage(error?: string): string | undefined {
-  if (!error || !isProjectCreateError(error)) {
-    return undefined;
-  }
-  if (error === "invalid_project_input") {
-    return "Project initialization cannot continue because required fields are missing.";
-  }
-  return "Project initialization cannot continue due to a system error. Contact an administrator.";
+  return error ? CREATE_PROJECT_ERRORS[error] : undefined;
 }
 
 export default async function ProjectsPage({
@@ -44,6 +37,8 @@ export default async function ProjectsPage({
     githubOrg?: string;
     name?: string;
     description?: string;
+    repoSource?: string;
+    existingRepository?: string;
   }>;
 }) {
   const user = await requireSessionUser();
@@ -134,10 +129,28 @@ export default async function ProjectsPage({
                 Description
                 <textarea name="description" required rows={4} defaultValue={requestedProjectDescription} className="rf-input mt-2" />
               </label>
+              <fieldset className="space-y-2 text-xs">
+                <legend className="uppercase tracking-wider text-accent">Parent Repository</legend>
+                <label className="flex items-center gap-2 text-text">
+                  <input type="radio" name="repoSource" value="new" defaultChecked={params.repoSource !== "existing"} />
+                  Create a new parent repository in the selected account
+                </label>
+                <label className="flex items-center gap-2 text-text">
+                  <input type="radio" name="repoSource" value="existing" defaultChecked={params.repoSource === "existing"} />
+                  Use an existing repository (it is never deleted by Recursive Factory)
+                </label>
+                <input
+                  name="existingRepository"
+                  defaultValue={params.existingRepository ?? ""}
+                  placeholder="owner/repository or https://github.com/owner/repository"
+                  className="rf-input"
+                  aria-label="Existing repository"
+                />
+              </fieldset>
               <label className="block text-xs uppercase tracking-wider text-accent">
-                GitHub Organization
-                <select name="githubOrg" required defaultValue={selectedGithubOrg} className="rf-input mt-2">
-                  <option value="">Select organization</option>
+                GitHub Account
+                <select name="githubOrg" defaultValue={selectedGithubOrg} className="rf-input mt-2">
+                  <option value="">Select account or organization</option>
                   {githubOrganizations.map((organization) => (
                     <option key={organization} value={organization}>
                       {organization}
@@ -147,13 +160,13 @@ export default async function ProjectsPage({
               </label>
               <div className="rounded-sm border border-border bg-panel/70 p-3 text-xs">
                 <p className="font-semibold text-text">GitHub Connection</p>
-                <p className="mt-1 text-muted">Connect GitHub first to fetch your organizations. Authorization is stored for future repo operations.</p>
+                <p className="mt-1 text-muted">Connect GitHub first to fetch your account and organizations. Authorization is stored for future repo operations.</p>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <button type="submit" formAction={connectGithubAction} formNoValidate className="rf-button-secondary">
                     Connect GitHub
                   </button>
                   {hasGithubConnection ? (
-                    <span className="text-success">Connected. {githubOrganizations.length} organization(s) available.</span>
+                    <span className="text-success">Connected. {githubOrganizations.length} account(s) available.</span>
                   ) : (
                     <span className="text-warning">Not connected. Connect to load organizations.</span>
                   )}

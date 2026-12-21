@@ -22,6 +22,8 @@ export interface Project {
   githubInstallationId: string;
   status: "active" | "archived";
   lastActivityAt: string;
+  /** "imported" parent repositories already existed on GitHub; the factory must never delete them. */
+  repositorySource?: "created" | "imported";
   initializationPrompt?: string;
   initializationSuggestedRepoName?: string;
   initializationAcceptedRepoName?: string;

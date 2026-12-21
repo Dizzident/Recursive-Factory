@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { getSessionUser } from "@/lib/auth";
-import { consumeGithubConnectState, exchangeGithubCodeForToken, fetchGithubOrganizations } from "@/lib/github";
+import { consumeGithubConnectState, exchangeGithubCodeForToken, fetchGithubAccounts } from "@/lib/github";
 import { getLogger } from "@/lib/logging/logger";
 import { logRequestEnd, logRequestStart } from "@/lib/logging/request-log";
 import { connectGithubForUser } from "@/lib/mock-db";
@@ -51,7 +51,8 @@ export async function GET(request: Request) {
     return redirectWithError(request.url, pending.nextPath, "github_token_exchange_failed");
   }
 
-  const organizations = await fetchGithubOrganizations(tokenResult.accessToken);
+  // The personal account is listed first so users without organizations can still create and import projects.
+  const organizations = await fetchGithubAccounts(tokenResult.accessToken);
   if (organizations.length === 0) {
     logRequestEnd(logger, requestLog, 302, { userId: user.id, reason: "github_no_orgs" });
     return redirectWithError(request.url, pending.nextPath, "github_no_orgs");

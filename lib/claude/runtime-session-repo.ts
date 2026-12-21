@@ -327,6 +327,13 @@ export function listPermissionRequests(runtimeSessionId: string): ClaudePermissi
   return rows.map(toPermissionRow);
 }
 
+export function listRuntimeSessionsForAppSession(appSessionId: string): ClaudeRuntimeSessionRow[] {
+  const rows = getDb()
+    .prepare("SELECT * FROM claude_runtime_sessions WHERE app_session_id = ?")
+    .all(appSessionId) as RuntimeSessionDbRow[];
+  return rows.map(toRuntimeRow);
+}
+
 export function listRuntimeSessionsByStatuses(statuses: ClaudeRuntimeSessionStatus[]): ClaudeRuntimeSessionRow[] {
   if (!statuses.length) {
     return [];

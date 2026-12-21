@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 
 import { MainNav } from "@/components/main-nav";
 import { requireSessionUser, signOut } from "@/lib/auth";
+import { listActiveUsersWithDefaultPasswords } from "@/lib/mock-db";
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
 
 async function signOutAction() {
@@ -16,6 +17,8 @@ async function signOutAction() {
 export default async function AppLayout({ children }: { children: ReactNode }) {
   ensureApplicationRuntimeStarted();
   const user = await requireSessionUser();
+  // Admins see which active accounts still use a published default password.
+  const defaultPasswordUsers = user.role === "admin" ? listActiveUsersWithDefaultPasswords() : [];
 
   return (
     <div className="rf-shell flex min-h-screen flex-col">
@@ -34,20 +37,37 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
             </div>
             <div className="h-8 w-8 overflow-hidden rounded-full border border-accent bg-panel">
               <img
-                src="/screens/images/profile-placeholder.jpg"
+                src="/images/profile-placeholder.jpg"
                 alt="Profile avatar"
                 className="h-full w-full object-cover"
               />
             </div>
           </div>
           <form action={signOutAction} className="hidden items-center gap-3 text-xs md:flex">
-            <span className="text-muted">{user.email}</span>
+            <Link href="/account" className="text-muted hover:text-accent" title="Account settings">
+              {user.email}
+            </Link>
             <button type="submit" className="border border-accent px-3 py-1 uppercase tracking-wider hover:bg-accent hover:text-black">
               Sign Out
             </button>
           </form>
         </div>
       </header>
+
+      {defaultPasswordUsers.length ? (
+        <div className="border-b border-warning bg-warning/10">
+          <p className="mx-auto max-w-384 px-6 py-2 text-xs text-warning">
+            Security: {defaultPasswordUsers.map((account) => account.username).join(", ")}{" "}
+            {defaultPasswordUsers.length === 1 ? "still uses a" : "still use"} default password
+            {defaultPasswordUsers.length === 1 ? "" : "s"}. Anyone who can reach this server can sign in as{" "}
+            {defaultPasswordUsers.length === 1 ? "that account" : "those accounts"}.{" "}
+            <Link href="/account" className="underline">
+              Change your password
+            </Link>{" "}
+            and deactivate unused accounts in Admin.
+          </p>
+        </div>
+      ) : null}
 
       <main className="mx-auto w-full max-w-384 flex-1 px-6 py-8">{children}</main>
 

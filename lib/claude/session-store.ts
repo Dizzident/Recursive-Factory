@@ -7,7 +7,10 @@ interface RuntimeSessionManagerRecord {
   attachedAt: number;
 }
 
-const runtimeManagersById = new Map<string, RuntimeSessionManagerRecord>();
+// Shared through globalThis: Next.js can load this module once per server bundle (route handlers vs. pages),
+// and every bundle must see the same live Claude processes.
+const globalStore = globalThis as typeof globalThis & { __rfRuntimeManagers?: Map<string, RuntimeSessionManagerRecord> };
+const runtimeManagersById = (globalStore.__rfRuntimeManagers ??= new Map<string, RuntimeSessionManagerRecord>());
 
 function destroyRecord(record: RuntimeSessionManagerRecord): void {
   record.manager.destroy();
@@ -35,6 +38,11 @@ export function attachRuntimeManager(input: { runtimeSessionId: string; manager:
 
 export function getRuntimeManager(runtimeSessionId: string): RuntimeSessionManagerRecord | undefined {
   return runtimeManagersById.get(runtimeSessionId);
+}
+
+/** True when a Claude process for this runtime session is running in this server. */
+export function isRuntimeManagerLive(runtimeSessionId: string): boolean {
+  return runtimeManagersById.get(runtimeSessionId)?.manager.isRunning() === true;
 }
 
 export function markRuntimeManagerStarted(runtimeSessionId: string, started: boolean): void {

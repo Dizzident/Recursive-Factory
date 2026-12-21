@@ -164,6 +164,20 @@ export async function loginWithInternalOAuth(identifier: string, password: strin
   return user;
 }
 
+/** Only same-site paths: "//host" and "/\\host" are protocol-relative redirects to other sites. */
+export function safeNextPath(value: string | undefined | null): string | undefined {
+  const next = (value ?? "").trim();
+  if (!next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\") || /[\u0000-\u001f]/.test(next)) {
+    return undefined;
+  }
+  return next;
+}
+
+/** Seeded credentials are shown on the login page only outside production, or when explicitly enabled. */
+export function shouldShowSeededAccounts(): boolean {
+  return process.env.RF_SHOW_SEEDED_ACCOUNTS === "1" || process.env.NODE_ENV !== "production";
+}
+
 export function getSeededAccounts(): Array<{ username: string; password: string; role: UserRole }> {
   return [
     { username: "admin", password: "admin", role: "admin" },

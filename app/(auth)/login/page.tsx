@@ -1,27 +1,8 @@
 import { redirect } from "next/navigation";
 
-import { getSeededAccounts, getSessionUser, loginWithInternalOAuth } from "@/lib/auth";
+import { getSeededAccounts, getSessionUser, safeNextPath, shouldShowSeededAccounts } from "@/lib/auth";
 
-async function loginAction(formData: FormData) {
-  "use server";
-
-  const identifier = String(formData.get("identifier") || "").trim().toLowerCase();
-  const password = String(formData.get("password") || "");
-  const next = String(formData.get("next") || "").trim();
-  if (!identifier || !password) {
-    redirect("/login?error=invalid_credentials");
-  }
-
-  const user = await loginWithInternalOAuth(identifier, password);
-  if (!user) {
-    redirect("/login?error=invalid_credentials");
-  }
-
-  if (next.startsWith("/")) {
-    redirect(next);
-  }
-  redirect("/dashboard");
-}
+import { loginAction } from "./actions";
 
 export default async function LoginPage({
   searchParams
@@ -30,15 +11,12 @@ export default async function LoginPage({
 }) {
   const params = await searchParams;
   const user = await getSessionUser();
+  const nextPath = safeNextPath(params.next) ?? "";
   if (user) {
-    if (params.next?.startsWith("/")) {
-      redirect(params.next);
-    }
-    redirect("/dashboard");
+    redirect(nextPath || "/dashboard");
   }
 
-  const nextPath = params.next?.startsWith("/") ? params.next : "";
-  const seededAccounts = getSeededAccounts();
+  const seededAccounts = shouldShowSeededAccounts() ? getSeededAccounts() : [];
 
   return (
     <main className="rf-shell relative flex min-h-screen items-center justify-center overflow-hidden px-6 py-16">
@@ -85,16 +63,18 @@ export default async function LoginPage({
           </button>
         </form>
 
-        <div className="mt-8 border-t border-neutral-900 pt-5 text-xs text-muted">
-          <p className="mb-2 uppercase tracking-wider">Seeded accounts</p>
-          <ul className="space-y-1 font-semibold text-text">
-            {seededAccounts.map((account) => (
-              <li key={account.username}>
-                {account.username} / {account.password} ({account.role})
-              </li>
-            ))}
-          </ul>
-        </div>
+        {seededAccounts.length ? (
+          <div className="mt-8 border-t border-neutral-900 pt-5 text-xs text-muted">
+            <p className="mb-2 uppercase tracking-wider">Seeded accounts (development only)</p>
+            <ul className="space-y-1 font-semibold text-text">
+              {seededAccounts.map((account) => (
+                <li key={account.username}>
+                  {account.username} / {account.password} ({account.role})
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </div>
     </main>
   );

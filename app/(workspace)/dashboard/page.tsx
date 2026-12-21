@@ -1,7 +1,14 @@
 import Link from "next/link";
 
 import { requireSessionUser } from "@/lib/auth";
-import { listProjectsForUser, listRecentRunningSessionViews } from "@/lib/mock-db";
+import { hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
+import {
+  listImprovementTasks,
+  listInvestigations,
+  listProjectsForUser,
+  listRecentRunningSessionViews,
+  listSessionsForUserProjects
+} from "@/lib/mock-db";
 
 export default async function DashboardPage({
   searchParams
@@ -10,8 +17,18 @@ export default async function DashboardPage({
 }) {
   const user = await requireSessionUser();
   const projects = listProjectsForUser(user.id);
-  const running = listRecentRunningSessionViews(user.id);
   const params = await searchParams;
+  // "Executing" is only real while a Claude process runs; after a restart the session is stalled until resumed.
+  const running = listRecentRunningSessionViews(user.id).map((session) => ({
+    ...session,
+    stalled: session.status === "executing" && !hasLiveRuntimeForAppSession(session.sessionId)
+  }));
+  const liveCount = running.filter((session) => !session.stalled).length;
+  const plansAwaitingApproval = listSessionsForUserProjects(user.id).filter((session) => session.status === "approved").length;
+  const queuedImprovements = user.role === "admin" || user.role === "power_user" ? listImprovementTasks("queued").length : 0;
+  const pendingApprovals = plansAwaitingApproval + queuedImprovements;
+  const projectNames = new Map(projects.map((project) => [project.id, project.name]));
+  const recentInvestigations = listInvestigations({ projectIds: projects.map((project) => project.id) }).slice(0, 5);
 
   return (
     <section className="space-y-8">
@@ -33,11 +50,11 @@ export default async function DashboardPage({
         </article>
         <article className="rf-panel rf-clip p-5">
           <h2 className="text-xs uppercase tracking-wider text-muted">Running Sessions</h2>
-          <p className="mt-2 text-3xl font-bold text-success">{String(running.length).padStart(3, "0")}</p>
+          <p className="mt-2 text-3xl font-bold text-success">{String(liveCount).padStart(3, "0")}</p>
         </article>
         <article className="rf-panel rf-clip p-5">
           <h2 className="text-xs uppercase tracking-wider text-muted">Pending Approvals</h2>
-          <p className="mt-2 text-3xl font-bold text-warning">001</p>
+          <p className="mt-2 text-3xl font-bold text-warning">{String(pendingApprovals).padStart(3, "0")}</p>
         </article>
         <article className="rf-panel rf-clip p-5">
           <h2 className="text-xs uppercase tracking-wider text-muted">Operator</h2>
@@ -59,11 +76,19 @@ export default async function DashboardPage({
                 <li key={session.sessionId} className="flex items-center justify-between border-b border-neutral-900 px-2 py-3">
                   <div>
                     <p className="font-semibold text-text">
-                      <Link href={`/projects/${session.projectId}`}>{session.projectName}</Link>
+                      <Link href={`/projects/${session.projectId}/sessions/${session.sessionId}`}>{session.projectName}</Link>
                     </p>
-                    <p className="text-xs text-muted">{session.agentName}</p>
+                    <p className="text-xs text-muted">
+                      {session.agentName} · {session.sessionId}
+                    </p>
                   </div>
-                  <span className="text-xs uppercase text-success">{session.status}</span>
+                  {session.stalled ? (
+                    <span className="text-xs uppercase text-warning" title="No Claude process is running for this session. Open it to resume.">
+                      Stalled
+                    </span>
+                  ) : (
+                    <span className="text-xs uppercase text-success">{session.status}</span>
+                  )}
                 </li>
               ))
             ) : (
@@ -88,8 +113,31 @@ export default async function DashboardPage({
       </div>
 
       <div className="rf-panel rf-clip p-6">
-        <h2 className="text-lg uppercase tracking-wider text-accent">Recent Investigations</h2>
-        <p className="mt-2 text-sm text-muted">Investigation history appears here as users run deep-dive queries.</p>
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg uppercase tracking-wider text-accent">Recent Investigations</h2>
+          <Link href="/investigations" className="text-xs uppercase tracking-wider text-muted hover:text-accent">
+            View All
+          </Link>
+        </div>
+        {recentInvestigations.length ? (
+          <ul className="mt-3 space-y-2 text-sm">
+            {recentInvestigations.map((investigation) => (
+              <li key={investigation.id} className="flex items-center justify-between gap-4 border-b border-neutral-900 px-2 py-2">
+                <Link href={`/investigations?id=${encodeURIComponent(investigation.id)}`} className="truncate text-text hover:text-accent">
+                  {investigation.query}
+                </Link>
+                <span className="shrink-0 text-xs uppercase text-muted">
+                  {projectNames.get(investigation.projectId) ?? investigation.projectId} ·{" "}
+                  <span className={investigation.status === "failed" ? "text-danger" : investigation.status === "running" ? "text-warning" : "text-success"}>
+                    {investigation.status}
+                  </span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-2 text-sm text-muted">No investigations yet. Run one from the Investigation view.</p>
+        )}
       </div>
     </section>
   );

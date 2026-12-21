@@ -155,6 +155,85 @@ export async function fetchGithubOrganizations(accessToken: string): Promise<str
     .filter(Boolean);
 }
 
+function githubApiHeaders(accessToken: string): Record<string, string> {
+  return {
+    Accept: "application/vnd.github+json",
+    Authorization: `Bearer ${accessToken}`,
+    "X-GitHub-Api-Version": "2022-11-28"
+  };
+}
+
+/** The login of the GitHub account the token belongs to (its personal account). */
+export async function fetchGithubViewerLogin(accessToken: string): Promise<string | undefined> {
+  try {
+    const response = await fetch("https://api.github.com/user", { headers: githubApiHeaders(accessToken) });
+    if (!response.ok) {
+      return undefined;
+    }
+    const payload = (await response.json()) as { login?: string };
+    return payload.login?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Personal account first, then organizations, without duplicates. */
+export async function fetchGithubAccounts(accessToken: string): Promise<string[]> {
+  const [viewer, organizations] = await Promise.all([fetchGithubViewerLogin(accessToken), fetchGithubOrganizations(accessToken)]);
+  return Array.from(new Set([...(viewer ? [viewer] : []), ...organizations]));
+}
+
+export type GithubRepositoryLookup =
+  | {
+      ok: true;
+      value: { id: string; owner: string; name: string; githubUrl: string; defaultBranch: string; canPush: boolean; archived: boolean };
+    }
+  | { ok: false; error: "repository_not_found" | "github_api_failure"; errorDescription: string };
+
+/** Looks up an existing repository the token can see (used to import it as a project's parent repository). */
+export async function fetchGithubRepository(input: { accessToken: string; owner: string; name: string }): Promise<GithubRepositoryLookup> {
+  let response: Response;
+  try {
+    response = await fetch(`https://api.github.com/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.name)}`, {
+      headers: githubApiHeaders(input.accessToken)
+    });
+  } catch (error) {
+    return { ok: false, error: "github_api_failure", errorDescription: error instanceof Error ? error.message : "GitHub request failed." };
+  }
+  if (response.status === 404 || response.status === 403) {
+    return {
+      ok: false,
+      error: "repository_not_found",
+      errorDescription: `Repository ${input.owner}/${input.name} was not found or the GitHub connection cannot access it.`
+    };
+  }
+  const payload = (await response.json().catch(() => ({}))) as {
+    id?: number;
+    name?: string;
+    html_url?: string;
+    default_branch?: string;
+    archived?: boolean;
+    owner?: { login?: string };
+    permissions?: { push?: boolean };
+    message?: string;
+  };
+  if (!response.ok || !payload.id || !payload.html_url || !payload.name || !payload.owner?.login) {
+    return { ok: false, error: "github_api_failure", errorDescription: payload.message || "GitHub repository lookup failed." };
+  }
+  return {
+    ok: true,
+    value: {
+      id: String(payload.id),
+      owner: payload.owner.login,
+      name: payload.name,
+      githubUrl: payload.html_url,
+      defaultBranch: payload.default_branch || "main",
+      canPush: payload.permissions?.push === true,
+      archived: payload.archived === true
+    }
+  };
+}
+
 export async function createGithubRepositoryRemote(input: {
   accessToken: string;
   githubOrg: string;
@@ -164,7 +243,13 @@ export async function createGithubRepositoryRemote(input: {
   | { ok: true; value: { id: string; githubUrl: string } }
   | { ok: false; error: "repository_exists" | "github_api_failure"; errorDescription: string }
 > {
-  const response = await fetch(`https://api.github.com/orgs/${encodeURIComponent(input.githubOrg)}/repos`, {
+  // Repositories for the token's own (personal) account are created via /user/repos; /orgs/<login>/repos 404s for users.
+  const viewer = await fetchGithubViewerLogin(input.accessToken);
+  const isPersonalAccount = Boolean(viewer) && viewer!.toLowerCase() === input.githubOrg.toLowerCase();
+  const endpoint = isPersonalAccount
+    ? "https://api.github.com/user/repos"
+    : `https://api.github.com/orgs/${encodeURIComponent(input.githubOrg)}/repos`;
+  const response = await fetch(endpoint, {
     method: "POST",
     headers: {
       Accept: "application/vnd.github+json",

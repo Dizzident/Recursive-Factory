@@ -4,9 +4,9 @@ import { redirect } from "next/navigation";
 
 import { runLoggedAction } from "@/lib/actions/run-action";
 import { requireSessionUser } from "@/lib/auth";
-import { createGithubRepositoryRemote, deleteGithubRepositoryRemote } from "@/lib/github";
+import { createGithubRepositoryRemote, deleteGithubRepositoryRemote, fetchGithubRepository } from "@/lib/github";
 import { getLogger } from "@/lib/logging/logger";
-import { initializeProjectWithGithub, upsertGithubAppCredentials } from "@/lib/mock-db";
+import { importProjectFromGithub, initializeProjectWithGithub, upsertGithubAppCredentials } from "@/lib/mock-db";
 
 const logger = getLogger("workspace.projects");
 
@@ -31,6 +31,35 @@ export async function createProjectAction(formData: FormData) {
     const description = String(formData.get("description") || "").trim();
     const githubOrg = String(formData.get("githubOrg") || "").trim();
     const grant = formData.get("grant") === "on";
+    const repoSource = formData.get("repoSource") === "existing" ? "existing" : "new";
+    const existingRepository = String(formData.get("existingRepository") || "").trim();
+
+    if (repoSource === "existing") {
+      if (!name || !description || !existingRepository || !grant) {
+        setMeta({ reason: "invalid_project_input" });
+        redirect(buildProjectsModalUrl({ error: "invalid_project_input", repoSource, existingRepository, name, description }));
+      }
+      const imported = await importProjectFromGithub({
+        name,
+        description,
+        repository: existingRepository,
+        createdByUserId: userId,
+        fetchRepository: fetchGithubRepository
+      });
+      if (!imported.ok) {
+        logger.error("project import failed", {
+          requestId: requestLog.requestId,
+          error: imported.error,
+          errorDescription: imported.errorDescription,
+          repository: existingRepository,
+          userId
+        });
+        setMeta({ error: imported.error });
+        redirect(buildProjectsModalUrl({ error: imported.error, repoSource, existingRepository, name, description }));
+      }
+      setMeta({ projectId: imported.value.id, imported: true, canPush: imported.canPush });
+      redirect(`/projects/${encodeURIComponent(imported.value.id)}`);
+    }
 
     if (!name || !description || !githubOrg || !grant) {
       setMeta({ reason: "invalid_project_input" });
