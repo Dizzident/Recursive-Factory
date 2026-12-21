@@ -93,6 +93,7 @@ Optional runtime environment variables:
 - `APP_ENCRYPTION_KEY` encryption key for credential-at-rest protection (required in production)
 - `RF_DB_PATH` override default app DB path (`<runtimeDataRoot>/recursive-factory.sqlite`)
 - `RF_TEST_DB_PATH` override default test DB path (`<runtimeDataRoot>/recursive-factory.test.sqlite`)
+- `RF_HOST_PORT` host port docker compose publishes the app on (default `3000`; e.g. `RF_HOST_PORT=3100 docker compose up -d app`)
 - `RF_SOURCE_CODE_ROOT` project source checkout root
 - `RF_RUNTIME_DATA_ROOT` app/runtime data root
 - `RF_USER_HOME_ROOT` per-project user home root

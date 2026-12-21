@@ -7,12 +7,16 @@
 - User requested direct implementation from spec without additional discovery questions.
 
 ## Technical Stack Summary
-- Framework: Next.js (App Router) + TypeScript
-- Styling: Tailwind CSS
-- State/data for initial implementation: in-memory/mock data layer with typed domain models matching the spec
-- Auth for initial implementation: internal OAuth-style credential/session model (no third-party identity provider)
+- Framework: Next.js 16 (App Router) + React 19 + TypeScript
+- Styling: Tailwind CSS 3
+- Persistence: SQLite via `better-sqlite3` (separate app/test databases, versioned data upgrades); data layer lives in `lib/mock-db.ts` (name is historical)
+- Auth: internal credential login + session cookie, plus an internal OAuth 2.0 server (PKCE, refresh rotation); no third-party identity provider
 - Access control: route-level role checks and project-scope membership checks in app-layer guards
-- Real-time/session logs in initial implementation: simulated streaming logs in UI
+- Claude integration: Claude CLI `stream-json` runtime sessions (resume, tool permissions) and a project-scoped `claude auth login` PTY terminal (xterm + node-pty)
+- Git: real parent/submodule checkout, commit, and push via `lib/git-runtime.ts`; GitHub OAuth app credentials encrypted at rest
+- Logging: winston + daily rotation, 14-day retention (`lib/logging`)
+- Testing: Vitest
+- Deployment: Docker image + docker compose; GitHub Actions CI builds the image and runs tests in it
 
 ## File Structure Plan
 - `app/`
@@ -213,3 +217,10 @@
 - [x] Run verification: `npm test`
 - [x] Run verification: `npm run docker:build`
 - [x] Run verification: `npm run docker:up`
+
+### 19) Maintenance Pass (2026-12-21)
+- [x] Replace raw `console.error` calls in `app/components/claude-auth-terminal.tsx` with the client logger
+- [x] Remove obsolete `next lint` script (removed in Next.js 16; no ESLint configured)
+- [x] Update dependencies within declared semver ranges (Next 16.5, React 19.3, better-sqlite3 12.11, vitest 4.1) and clear `npm audit` findings
+- [x] Refresh `CURRENT_STATUS.md` and the technical stack summary
+- [x] Run verification: `npm run typecheck`, `npm test`, `npm run build`, `npm run docker:build`, `npm run docker:test`, deploy container (host port now configurable via `RF_HOST_PORT`, default 3000)

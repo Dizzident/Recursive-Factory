@@ -30,7 +30,7 @@ services:
       - rf_homes:/srv/recursive-factory/homes
       - ./.data/logs:/srv/recursive-factory/logs
     ports:
-      - "3000:3000"
+      - "${RF_HOST_PORT:-3000}:3000"
     restart: unless-stopped
   test:
     image: recursive-factory:local

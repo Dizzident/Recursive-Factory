@@ -5,6 +5,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 
+import { createClientLogger } from "@/lib/logging/client-logger";
+
+const logger = createClientLogger("claude.login.client");
+
 interface ClaudeAuthTerminalProps {
   projectId: string;
 }
@@ -188,8 +192,7 @@ export function ClaudeAuthTerminal({ projectId }: ClaudeAuthTerminalProps) {
       }
       const payload = (await response.json().catch(() => null)) as unknown;
       // Intentionally visible in console for support diagnostics.
-      // eslint-disable-next-line no-console
-      console.error(`Claude login ${label} debug snapshot`, payload);
+      logger.error("debug snapshot", { label, snapshot: payload });
       return payload;
     },
     [projectId]
@@ -349,8 +352,7 @@ export function ClaudeAuthTerminal({ projectId }: ClaudeAuthTerminalProps) {
         }
         if (body.debug) {
           // Intentionally visible in console for support diagnostics.
-          // eslint-disable-next-line no-console
-          console.error("Claude login verify debug", body.debug);
+          logger.error("verify debug", { debug: body.debug });
         }
         await fetchDebugSnapshot("verify-failed");
         throw new Error(body.error_description || "Claude login verification failed.");
@@ -426,8 +428,7 @@ export function ClaudeAuthTerminal({ projectId }: ClaudeAuthTerminalProps) {
             );
           }
           // Intentionally visible in console for support diagnostics.
-          // eslint-disable-next-line no-console
-          console.error("Claude login polling debug", body.debug);
+          logger.error("polling debug", { debug: body.debug });
         }
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
