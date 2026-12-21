@@ -4632,7 +4632,7 @@ export function recordAgentTurn(sessionId: string, turn: Omit<AgentTurnState, "u
   return updated;
 }
 
-export function patchSession(sessionId: string, patch: Partial<Pick<Session, "dispatchedTaskIds">>): Session | undefined {
+export function patchSession(sessionId: string, patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type">>): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
     return undefined;

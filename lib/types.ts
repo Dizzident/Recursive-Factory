@@ -93,6 +93,8 @@ export interface Session {
   agentTurn?: AgentTurnState;
   /** Set when the autopilot started this session from queued improvement tasks. */
   dispatchedTaskIds?: string[];
+  /** The plan is approved and the autopilot starts the agent as soon as no other session of the project is executing. */
+  autoStart?: boolean;
   context?: SessionContext;
   logFilePath: string;
   createdAt: string;

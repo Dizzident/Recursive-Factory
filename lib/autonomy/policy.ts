@@ -410,10 +410,13 @@ export function describeAcceptanceProblems(checks: AcceptanceChecks): string[] {
   if (!checks.clean) {
     problems.push("some changes are not saved (the working copy is not clean)");
   }
-  if (checks.typecheck === "failed") problems.push("the type check failed");
-  if (checks.typecheck === "unavailable") problems.push("the type check could not be run");
-  if (checks.tests === "failed") problems.push("the tests failed");
-  if (checks.tests === "unavailable") problems.push("the tests could not be run");
+  // Nothing to verify until the work is saved on a branch.
+  if (checks.commitsAhead > 0 && checks.clean) {
+    if (checks.typecheck === "failed") problems.push("the type check failed");
+    if (checks.typecheck === "unavailable") problems.push("the type check could not be run");
+    if (checks.tests === "failed") problems.push("the tests failed");
+    if (checks.tests === "unavailable") problems.push("the tests could not be run");
+  }
   return problems;
 }
 
