@@ -212,6 +212,9 @@ export class ClaudeSessionManager extends EventEmitter {
     if (disallowedTools.length) {
       args.push("--disallowedTools", disallowedTools.join(","));
     }
+    if (this.options.permissionMode) {
+      args.push("--permission-mode", this.options.permissionMode);
+    }
     if (this.options.systemPrompt?.trim()) {
       args.push("--append-system-prompt", this.options.systemPrompt.trim());
     }

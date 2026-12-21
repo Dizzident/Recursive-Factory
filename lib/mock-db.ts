@@ -124,6 +124,7 @@ function normalizeSystemSettings(settings: Partial<SystemSettings> | undefined):
     schedulerEnabled: settings?.schedulerEnabled ?? envFlag("RF_SCHEDULER_ENABLED", true),
     claudeAutoUpdateEnabled: settings?.claudeAutoUpdateEnabled ?? envFlag("RF_CLAUDE_AUTO_UPDATE_ENABLED", true),
     claudeAutoUpdateSchedule: "daily_midnight",
+    sessionPermissionMode: settings?.sessionPermissionMode === "manual" ? "manual" : "auto",
     githubAppSettings: settings?.githubAppSettings || "recursive-factory-app",
     updatedAt: settings?.updatedAt || new Date().toISOString()
   };
@@ -3303,6 +3304,7 @@ export function updateSystemSettings(input: {
   schedulerTimezone?: string;
   schedulerEnabled?: boolean;
   claudeAutoUpdateEnabled?: boolean;
+  sessionPermissionMode?: SystemSettings["sessionPermissionMode"];
   githubAppSettings: string;
 }): SystemSettings {
   const updated = normalizeSystemSettings({
@@ -3314,6 +3316,7 @@ export function updateSystemSettings(input: {
     schedulerTimezone: input.schedulerTimezone,
     schedulerEnabled: input.schedulerEnabled,
     claudeAutoUpdateEnabled: input.claudeAutoUpdateEnabled,
+    sessionPermissionMode: input.sessionPermissionMode ?? getSystemSettings().sessionPermissionMode,
     githubAppSettings: input.githubAppSettings,
     updatedAt: new Date().toISOString()
   });

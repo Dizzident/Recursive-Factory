@@ -238,3 +238,16 @@ describe("deployment-pinned storage paths", () => {
     vi.unstubAllEnvs();
   });
 });
+
+describe("session permission mode setting", () => {
+  it("defaults to auto and can be switched to manual", async () => {
+    const { getSystemSettings, updateSystemSettings } = await import("@/lib/mock-db");
+    expect(getSystemSettings().sessionPermissionMode).toBe("auto");
+    const current = getSystemSettings();
+    updateSystemSettings({ ...current, sessionPermissionMode: "manual" });
+    expect(getSystemSettings().sessionPermissionMode).toBe("manual");
+    // Saving other settings keeps the chosen mode.
+    updateSystemSettings({ ...getSystemSettings(), sessionPermissionMode: undefined, schedulerTimezone: "UTC" });
+    expect(getSystemSettings().sessionPermissionMode).toBe("manual");
+  });
+});

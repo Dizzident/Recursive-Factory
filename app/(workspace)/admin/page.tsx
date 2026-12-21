@@ -196,6 +196,13 @@ export default async function AdminPage({
               Claude Auto Update Enabled
             </label>
             <label className="block text-xs uppercase tracking-wider text-accent">
+              Session Permission Mode
+              <select name="sessionPermissionMode" defaultValue={settings.sessionPermissionMode} className="rf-input mt-2">
+                <option value="auto">Auto: Claude Code approves routine actions, escalates risky ones</option>
+                <option value="manual">Manual: approve every edit and command in the session</option>
+              </select>
+            </label>
+            <label className="block text-xs uppercase tracking-wider text-accent">
               GitHub App Settings
               <input
                 name="githubAppSettings"

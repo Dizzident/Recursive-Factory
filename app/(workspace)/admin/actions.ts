@@ -83,6 +83,7 @@ export async function saveSettingsAction(formData: FormData) {
     const schedulerEnabled = String(formData.get("schedulerEnabled") || "") === "on";
     const claudeAutoUpdateEnabled = String(formData.get("claudeAutoUpdateEnabled") || "") === "on";
     const githubAppSettings = String(formData.get("githubAppSettings") || "").trim();
+    const sessionPermissionMode = formData.get("sessionPermissionMode") === "manual" ? "manual" : "auto";
 
     if (!defaultAiModel || !sourceCodeRoot || !runtimeDataRoot || !userHomeRoot || !schedulerTimezone || !githubAppSettings) {
       redirect("/admin?tab=systemSettings&error=invalid_settings");
@@ -97,6 +98,7 @@ export async function saveSettingsAction(formData: FormData) {
       schedulerTimezone,
       schedulerEnabled,
       claudeAutoUpdateEnabled,
+      sessionPermissionMode,
       githubAppSettings
     });
     redirect("/admin?tab=systemSettings&toast=settings_saved");

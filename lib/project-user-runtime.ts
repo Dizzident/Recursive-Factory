@@ -9,7 +9,25 @@ import { resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths"
 const UID_MIN = Number(process.env.RF_PROJECT_UID_MIN || "20000");
 const UID_RANGE = Number(process.env.RF_PROJECT_UID_RANGE || "40000");
 const DEFAULT_HOME_MODE = 0o700;
-const PROJECT_DIR_MODE = 0o2775;
+// Group-shared, closed to everyone else: one project's agent must not read another project's code.
+const PROJECT_DIR_MODE = 0o2770;
+
+// The app's own secrets never reach project processes (Claude sessions, git). With SESSION_SECRET an agent could
+// forge an admin login; with APP_ENCRYPTION_KEY it could decrypt the stored GitHub tokens.
+const APP_SECRET_ENV_NAMES = new Set(["SESSION_SECRET", "APP_ENCRYPTION_KEY", "GITHUB_CLIENT_SECRET", "GITHUB_CLIENT_ID", "GITHUB_TOKEN", "GH_TOKEN"]);
+const APP_SECRET_ENV_PATTERN = /(SECRET|ENCRYPTION|PASSWORD|PRIVATE_KEY)/i;
+// Credentials the project process is meant to use.
+const PROJECT_CREDENTIAL_ENV_NAMES = new Set(["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]);
+
+export function stripAppSecrets(env: Record<string, string | undefined>): NodeJS.ProcessEnv {
+  const result: Record<string, string | undefined> = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (PROJECT_CREDENTIAL_ENV_NAMES.has(name) || (!APP_SECRET_ENV_NAMES.has(name) && !APP_SECRET_ENV_PATTERN.test(name))) {
+      result[name] = value;
+    }
+  }
+  return result as NodeJS.ProcessEnv;
+}
 const MAX_COLLISION_RETRIES = 128;
 const APP_USER_FALLBACK = process.env.RF_APP_USER || "root";
 
@@ -245,8 +263,7 @@ export function ensureProjectUnixIdentity(projectId: string): ProjectUnixIdentit
 export function withProjectEnv(projectId: string, baseEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const identity = ensureProjectUnixIdentity(projectId);
   const merged: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...(baseEnv || {}),
+    ...stripAppSecrets({ ...process.env, ...(baseEnv || {}) }),
     HOME: identity.homeDir,
     USER: identity.username,
     LOGNAME: identity.username
@@ -314,6 +331,10 @@ export function applyProjectOwnership(projectId: string, targetPath: string): vo
     throw new Error(chownResult.stderr || chownResult.stdout || "Failed to apply project ownership.");
   }
   runSystem("chmod", ["-R", "g+rwX", targetPath]);
+  const projectRoot = resolveSourceCodeRootForProject(projectId);
+  if (existsSync(projectRoot)) {
+    chmodSync(projectRoot, PROJECT_DIR_MODE);
+  }
 }
 
 export function getAppRuntimeUser(): string {

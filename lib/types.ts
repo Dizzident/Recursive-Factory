@@ -220,9 +220,17 @@ export interface SystemSettings {
   schedulerEnabled: boolean;
   claudeAutoUpdateEnabled: boolean;
   claudeAutoUpdateSchedule: "daily_midnight";
+  /**
+   * Claude Code permission mode for execution sessions. "auto" lets Claude Code's classifier approve routine
+   * actions and only escalates risky ones to the session UI; "manual" asks the UI for every non-read action.
+   */
+  sessionPermissionMode: SessionPermissionMode;
   githubAppSettings: string;
   updatedAt: string;
 }
+
+export const SESSION_PERMISSION_MODES = ["auto", "manual"] as const;
+export type SessionPermissionMode = (typeof SESSION_PERMISSION_MODES)[number];
 
 export interface InvestigationResultItem {
   filePath: string;

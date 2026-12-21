@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { resolveProjectClaudeOAuthTokenPath } from "@/lib/claude/oauth-token-store";
-import { enforceProjectPath, resolveProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
+import { enforceProjectPath, resolveProjectUnixIdentity, stripAppSecrets, withProjectEnv } from "@/lib/project-user-runtime";
 
 describe("project user runtime", () => {
   it("resolves deterministic identities for the same project", () => {
@@ -55,6 +55,25 @@ describe("project user runtime", () => {
     } finally {
       rmSync(identity.homeDir, { recursive: true, force: true });
     }
+  });
+
+  it("never passes the app's own secrets to project processes, but keeps Claude credentials", () => {
+    const env = withProjectEnv("p-recursive-core", {
+      ...process.env,
+      SESSION_SECRET: "s",
+      APP_ENCRYPTION_KEY: "k",
+      GITHUB_CLIENT_SECRET: "g",
+      GH_TOKEN: "t",
+      SOME_DB_PASSWORD: "p",
+      ANTHROPIC_API_KEY: "a",
+      CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-keep",
+      PATH: "/usr/bin"
+    });
+    for (const name of ["SESSION_SECRET", "APP_ENCRYPTION_KEY", "GITHUB_CLIENT_SECRET", "GH_TOKEN", "SOME_DB_PASSWORD"]) {
+      expect(name in env).toBe(false);
+    }
+    expect(env).toMatchObject({ ANTHROPIC_API_KEY: "a", CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-keep", PATH: "/usr/bin" });
+    expect(stripAppSecrets({ HOME: "/h", NEXT_RUNTIME: "nodejs" })).toEqual({ HOME: "/h", NEXT_RUNTIME: "nodejs" });
   });
 
   it("rejects escaped project paths", () => {

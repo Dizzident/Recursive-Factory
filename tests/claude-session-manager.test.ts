@@ -29,6 +29,20 @@ function createFakeChild() {
 }
 
 describe("ClaudeSessionManager", () => {
+  it("passes the permission mode and keeps escalations on the permission prompt tool", () => {
+    const argsFor = (permissionMode?: "auto" | "manual") => {
+      const spawnImpl = vi.fn((..._args: unknown[]) => createFakeChild() as never);
+      new ClaudeSessionManager({ cwd: process.cwd(), env: { ...process.env }, permissionMode }, { mode: "api_key" }, spawnImpl).start("Go");
+      return spawnImpl.mock.calls[0][1] as string[];
+    };
+
+    const auto = argsFor("auto");
+    expect(auto[auto.indexOf("--permission-mode") + 1]).toBe("auto");
+    expect(auto[auto.indexOf("--permission-prompt-tool") + 1]).toBe("stdio");
+    expect(argsFor("manual")[argsFor("manual").indexOf("--permission-mode") + 1]).toBe("manual");
+    expect(argsFor()).not.toContain("--permission-mode");
+  });
+
   it("parses chunked stream-json lines and emits normalized events", () => {
     const fakeChild = createFakeChild();
     const spawnImpl = vi.fn(() => fakeChild as never);

@@ -13,6 +13,8 @@ export interface ClaudeSessionOptions {
   disallowedTools?: string[];
   systemPrompt?: string;
   maxTurns?: number;
+  /** Claude Code --permission-mode; prompts the mode does not settle still go to the permission prompt tool. */
+  permissionMode?: "auto" | "manual";
   resumeSessionId?: string;
   env?: NodeJS.ProcessEnv;
   claudeBinary?: string;

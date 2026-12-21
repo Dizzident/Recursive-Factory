@@ -165,6 +165,7 @@ export async function GET(request: Request) {
           gid: projectIdentity.gid,
           env: withProjectEnv(projectId, auth.env),
           maxTurns: 50,
+          permissionMode: settings.sessionPermissionMode,
           resumeSessionId: resumeSessionId || appSession.claudeSessionId,
           onStdinWrite: (payload) => {
             persistStdinPayload(runtimeSession.runtimeSessionId, payload as unknown as Record<string, unknown>);
