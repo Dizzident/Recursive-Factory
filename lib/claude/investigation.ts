@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { enqueueBackgroundJob, processBootTimeIso } from "@/lib/claude/background-jobs";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
+import { hasLiveRuntimeForProject } from "@/lib/claude/runtime-session-service";
 import { getLogger } from "@/lib/logging/logger";
 import {
   checkoutProjectRepositories,
@@ -202,7 +203,10 @@ function defaultHasCheckoutContent(projectId: string): boolean {
 }
 
 function defaultCheckout(input: { projectId: string; userId: string }): boolean {
-  return Boolean(checkoutProjectRepositories({ projectId: input.projectId, userId: input.userId }));
+  // Never switch branches or stash files under a session that is working in the checkout.
+  return Boolean(
+    checkoutProjectRepositories({ projectId: input.projectId, userId: input.userId, skipRemoteRefresh: hasLiveRuntimeForProject(input.projectId) })
+  );
 }
 
 /** Runs one investigation: sync the parent checkout (spec 5.1.2), then a read-only Claude analysis. */

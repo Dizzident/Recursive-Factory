@@ -46,6 +46,64 @@ function sanitizeText(input: string, accessToken: string): string {
   return input.replaceAll(accessToken, "[REDACTED]");
 }
 
+/*
+ * Checkouts are written by agents running as the project user, so their .git/config and hooks are untrusted.
+ * Git exports `-c` settings (including the auth header) to every program it launches, so:
+ *  - only network commands get the GitHub token; local ones (checkout, merge, commit…) run without it;
+ *  - every command runs with hooks, fsmonitor, credential helpers and askpass disabled, https only;
+ *  - before an authenticated command the repo config is checked for settings that run programs or
+ *    reroute/downgrade traffic (proxies, sslVerify, url rewrites, filters, includes…) and refused if present.
+ */
+const HARDENING_ARGS = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "credential.helper=",
+  "-c",
+  "core.askPass=/bin/false",
+  "-c",
+  "protocol.allow=never",
+  "-c",
+  "protocol.https.allow=always",
+  "-c",
+  "protocol.file.allow=user"
+];
+
+const UNSAFE_CONFIG_KEY = new RegExp(
+  [
+    "^http\\.",
+    "^url\\.",
+    "^credential\\.",
+    "^include\\.",
+    "^includeif\\.",
+    "^filter\\.",
+    "^merge\\..*\\.driver$",
+    "^diff\\..*\\.(command|textconv)$",
+    "^uploadpack\\.",
+    "^protocol\\.",
+    "^core\\.(askpass|fsmonitor|hookspath|sshcommand|gitproxy|pager|editor)$",
+    "^remote\\..*\\.(pushurl|proxy|receivepack|uploadpack|vcs|mirror)$",
+    "^submodule\\..*\\.update$"
+  ].join("|"),
+  "i"
+);
+
+/** Config keys in a checkout that make authenticated git commands unsafe to run there. */
+export function findUnsafeGitConfigKeys(configList: string): string[] {
+  return configList
+    .split("\n")
+    .map((line) => line.split("=")[0]?.trim() ?? "")
+    .filter((key) => key && UNSAFE_CONFIG_KEY.test(key));
+}
+
+const NETWORK_COMMANDS = new Set(["clone", "fetch", "push", "ls-remote"]);
+
+function needsAuthentication(args: string[]): boolean {
+  return NETWORK_COMMANDS.has(args[0]) || (args[0] === "submodule" && (args[1] === "add" || args[1] === "update"));
+}
+
 function runGitCommand(input: {
   projectId: string;
   cwd: string;
@@ -58,11 +116,32 @@ function runGitCommand(input: {
     return { ok: true, value: { stdout: "", stderr: "" } };
   }
 
-  const authHeader = authHeaderValue(input.accessToken);
+  const authenticated = needsAuthentication(input.args);
+  if (authenticated && existsSync(join(input.cwd, ".git"))) {
+    const configResult = runAsProjectUser({
+      projectId: input.projectId,
+      command: "git",
+      args: [...HARDENING_ARGS, "config", "--list", "--includes", "--local"],
+      cwd: input.cwd,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
+    });
+    const unsafeKeys = findUnsafeGitConfigKeys(configResult.stdout || "");
+    if (configResult.error || configResult.status !== 0 || unsafeKeys.length) {
+      return {
+        ok: false,
+        error: "git_failure",
+        errorDescription: unsafeKeys.length
+          ? `Refusing to use GitHub credentials in this checkout: its git config sets ${[...new Set(unsafeKeys)].join(", ")}. Remove those settings from ${join(input.cwd, ".git/config")}.`
+          : "Could not read the checkout's git config."
+      };
+    }
+  }
+
+  const authArgs = authenticated ? ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${authHeaderValue(input.accessToken)}`] : [];
   const processResult = runAsProjectUser({
     projectId: input.projectId,
     command: "git",
-    args: ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${authHeader}`, ...input.args],
+    args: [...HARDENING_ARGS, ...authArgs, ...input.args],
     cwd: input.cwd,
     env: {
       ...process.env,
@@ -242,10 +321,33 @@ export function cloneOrUpdateParentRepository(input: {
     }
   }
 
+  const fetchResult = runGitCommand({
+    projectId: input.projectId,
+    cwd: parentRepositoryPath,
+    args: ["fetch", "origin", input.defaultBranch],
+    accessToken: input.accessToken,
+    mode
+  });
+  if (!fetchResult.ok) {
+    return fetchResult;
+  }
+
+  // Resetting the default branch must never lose an agent's work: stash uncommitted changes and keep
+  // local default-branch commits that are not on the remote on a rescue branch.
+  const rescue = preserveLocalWork({
+    projectId: input.projectId,
+    cwd: parentRepositoryPath,
+    defaultBranch: input.defaultBranch,
+    accessToken: input.accessToken,
+    mode
+  });
+  if (!rescue.ok) {
+    return rescue;
+  }
+
   for (const args of [
-    ["fetch", "origin", input.defaultBranch],
     ["checkout", "-B", input.defaultBranch, `origin/${input.defaultBranch}`],
-    ["pull", "--ff-only", "origin", input.defaultBranch]
+    ["merge", "--ff-only", `origin/${input.defaultBranch}`]
   ]) {
     const result = runGitCommand({
       projectId: input.projectId,
@@ -260,6 +362,113 @@ export function cloneOrUpdateParentRepository(input: {
   }
 
   return { ok: true, value: paths.value };
+}
+
+function preserveLocalWork(input: {
+  projectId: string;
+  cwd: string;
+  defaultBranch: string;
+  accessToken: string;
+  mode: GitRuntimeMode;
+}): RuntimeResult<null> | RuntimeFailure {
+  const git = (args: string[]) =>
+    runGitCommand({ projectId: input.projectId, cwd: input.cwd, args, accessToken: input.accessToken, mode: input.mode });
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "");
+
+  const status = git(["status", "--porcelain"]);
+  if (!status.ok) {
+    return status;
+  }
+  if (status.value.stdout.trim()) {
+    const stash = git(["stash", "push", "--include-untracked", "-m", `rf: uncommitted changes saved before refresh ${stamp}`]);
+    if (!stash.ok) {
+      return stash;
+    }
+  }
+
+  const ahead = git(["rev-list", "--count", `origin/${input.defaultBranch}..refs/heads/${input.defaultBranch}`]);
+  if (ahead.ok && Number(ahead.value.stdout.trim()) > 0) {
+    const branch = git(["branch", `rf/rescued-${input.defaultBranch}-${stamp}`, `refs/heads/${input.defaultBranch}`]);
+    if (!branch.ok) {
+      return branch;
+    }
+  }
+  return { ok: true, value: null };
+}
+
+const SAFE_BRANCH_NAME = /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9._\/-]{1,200}(?<![./])$/;
+
+export type SessionBranchPush =
+  | { pushed: true; branch: string; commits: number }
+  | { pushed: false; branch?: string; reason: "nothing_to_push" | "detached_head" };
+
+/**
+ * Pushes the branch a session left checked out, for review. Never the default branch (work committed there
+ * is moved to `fallbackBranch` first), never forced, to the project's GitHub repository by explicit URL
+ * (not the checkout's own remote config) and without hooks.
+ */
+export function pushSessionBranch(input: {
+  projectId: string;
+  parentRepositoryPath: string;
+  githubOrg: string;
+  githubRepoName: string;
+  defaultBranch: string;
+  fallbackBranch: string;
+  accessToken: string;
+  mode?: GitRuntimeMode;
+}): RuntimeResult<SessionBranchPush> | RuntimeFailure {
+  const mode = resolveMode(input.mode);
+  if (mode === "mock") {
+    return { ok: true, value: { pushed: true, branch: input.fallbackBranch, commits: 1 } };
+  }
+  const git = (args: string[]) =>
+    runGitCommand({ projectId: input.projectId, cwd: input.parentRepositoryPath, args, accessToken: input.accessToken, mode });
+
+  const head = git(["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (!head.ok) {
+    return head;
+  }
+  let branch = head.value.stdout.trim();
+  if (branch === "HEAD") {
+    return { ok: true, value: { pushed: false, reason: "detached_head" } };
+  }
+
+  const base = `origin/${input.defaultBranch}`;
+  const aheadOf = (ref: string) => {
+    const count = git(["rev-list", "--count", `${base}..${ref}`]);
+    return count.ok ? Number(count.value.stdout.trim()) || 0 : 0;
+  };
+
+  if (branch === input.defaultBranch) {
+    if (aheadOf("HEAD") === 0) {
+      return { ok: true, value: { pushed: false, branch, reason: "nothing_to_push" } };
+    }
+    const moved = git(["branch", input.fallbackBranch, "HEAD"]);
+    if (!moved.ok) {
+      return moved;
+    }
+    branch = input.fallbackBranch;
+  }
+
+  if (!SAFE_BRANCH_NAME.test(branch) || branch === input.defaultBranch) {
+    return { ok: false, error: "git_failure", errorDescription: `Refusing to push branch "${branch}".` };
+  }
+  const commits = aheadOf(`refs/heads/${branch}`);
+  if (commits === 0) {
+    return { ok: true, value: { pushed: false, branch, reason: "nothing_to_push" } };
+  }
+
+  const push = git([
+    "push",
+    "--no-verify",
+    "--no-follow-tags",
+    sanitizedRepoUrl(input.githubOrg, input.githubRepoName),
+    `refs/heads/${branch}:refs/heads/${branch}`
+  ]);
+  if (!push.ok) {
+    return push;
+  }
+  return { ok: true, value: { pushed: true, branch, commits } };
 }
 
 export function addOrSyncSubmodule(input: {

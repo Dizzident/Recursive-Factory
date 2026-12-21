@@ -269,3 +269,22 @@
   - No v3 compatibility shims: added a `border` theme color for the `border-border` class (it never existed under v3 and only showed the default gray); buttons keep a pointer cursor as an explicit design rule
   - Accepted differences: no phantom gap above forms that start with a hidden input (matches the mockups), 2px shorter session table rows (v4 relative line heights)
 - [x] Run verification: typecheck, `npm test`, `npm run build`, `npm run docker:build`, `npm run docker:test`, deploy container
+
+### 23) Self-Hosting: the factory working on its own repository (2026-12-21)
+- [x] Import an existing GitHub repository as a project (no remote created; deleting the project never deletes the remote)
+- [x] Persist checkouts on the code volume (`RF_SOURCE_CODE_ROOT` etc. pin deployment paths); `docker:test` isolated from live volumes
+- [x] Deployment-wide Claude login via `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) when a project has no login of its own
+- [x] Execution sessions run in Claude Code auto permission mode (admin setting; "manual" restores per-action approval)
+- [x] Account security: password change page, admin banner for accounts still on default passwords, seeded accounts hidden from the production login page
+- [x] Dashboard: stalled sessions, real pending approvals, recent investigations
+- [x] Never overwrite files in a real git checkout (stored AGENTS/CLAUDE templates were replacing the repo's own)
+- [x] First self-hosted session (s-1206) replaced the hard-coded uptime tile with a real session success rate
+- [x] Session environment: app secrets, `NODE_ENV`, `npm_config_*` and `RF_*` stripped from project processes; agents commit as "Recursive Factory Agent"
+- [x] Plans, investigations and reflections use schema-validated output (`claude --json-schema`)
+- [x] Branch publishing: completing a session pushes the branch the agent worked on, with the completing user's GitHub connection (agents never hold GitHub credentials). Never the default branch (work committed there moves to `rf/session-<id>`), never forced, explicit GitHub URL, hooks disabled. "Push again" on the session page
+- [x] Git hardening: the token is only sent on network commands; hooks, fsmonitor, credential helpers and askpass disabled; authenticated commands refused when the checkout's config reroutes or downgrades traffic or runs programs
+- [x] Checkout refresh never loses agent work: uncommitted changes are stashed and unpushed default-branch commits kept on `rf/rescued-*`; no refresh while a session's agent is live
+- [ ] Host safety list (agreed to define later): resource limits per session, outbound network policy, GitHub token scope (drop `delete_repo`), per-project vs deployment-wide Claude account
+- [ ] Goal after validation: sessions update the live application directly instead of publishing branches for review (needs the safety list, a deploy pipeline with rollback, and a test gate)
+- [ ] Improvement tasks queued by s-1206's reflection (agent instructions: pre-flight `git status`, sandbox setup notes)
+

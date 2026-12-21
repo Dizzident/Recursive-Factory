@@ -20,6 +20,7 @@ _Last reviewed: 2026-12-21_
 - Agent management (create, edit, draft, version notes, test-suite run).
 - Admin dashboard (users, invite, role edit, deactivate, system settings).
 - Documentation wiki split view with markdown rendering.
+- Self-hosting: existing repositories can be imported; the factory manages and improves its own repository. Sessions run in Claude Code auto mode as a per-project Unix user without app secrets or GitHub credentials; completing a session pushes its branch for review (never the default branch).
 
 ### Platform
 - SQLite persistence via `better-sqlite3` with separate app and test databases and versioned data upgrades (schema version 3).
@@ -32,21 +33,23 @@ _Last reviewed: 2026-12-21_
 
 ### Quality
 - `npm run typecheck` passes.
-- `npm test`: 33 test files / 167 tests passing.
+- `npm test`: 37 test files / 227 tests passing (3 real-git tests skip when run as root in the container).
 - `npm audit`: 0 known vulnerabilities (as of 2026-12-21).
 
 ## Still Simulated (UI complete, backend logic deterministic/placeholder)
-- Project initialization chat writes placeholder `CLAUDE.md` / `AGENTS.md` / `implementation_plan.md` content.
+- Project initialization chat writes placeholder `CLAUDE.md` / `AGENTS.md` / `implementation_plan.md` content (imported repositories skip initialization).
 - Agent test-suite runs are simulated.
 
 ## Open Plan Items
 - Route-to-screen parity matrix (section 9).
 - Visual regression snapshots, desktop + mobile (section 9).
 - Replace remaining simulated features with real Claude-backed logic (section 20).
+- Host safety list, then sessions updating the live application directly (section 23).
 
 ## Operational Notes
 - Reflections and investigations run as in-process background jobs (max 2 concurrent). On restart, pending reflections are re-queued and running investigations are marked failed.
-- Both need the project to be signed in to Claude (project Claude login) or `ANTHROPIC_API_KEY`; otherwise they fail with a visible reason.
+- Both need a Claude login: the project's own, the deployment-wide `CLAUDE_CODE_OAUTH_TOKEN`, or `ANTHROPIC_API_KEY`; otherwise they fail with a visible reason.
+- Branch pushes use the GitHub connection of the user who completes the session; without one the session page says so and offers "Push again".
 
 ## Known Technical Debt
 - `lib/mock-db.ts` is the real SQLite data layer (~3,250 lines) despite its name; most domain records are stored as JSON in a generic `records` table.

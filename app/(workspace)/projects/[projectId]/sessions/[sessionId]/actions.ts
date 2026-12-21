@@ -13,6 +13,7 @@ import {
   getProjectById,
   getSessionById,
   listRepositoriesForProject,
+  pushSessionWork,
   setSessionPlan,
   updateSessionReflectionStatus
 } from "@/lib/mock-db";
@@ -131,7 +132,7 @@ export async function setStatusAction(formData: FormData) {
         redirect(basePath);
       }
 
-      transitionSession(sessionId, status as SettableStatus, { errorSummary });
+      transitionSession(sessionId, status as SettableStatus, { errorSummary, actorUserId: user.id });
       redirect(basePath);
     }
   );
@@ -160,6 +161,32 @@ export async function retryReflectionAction(formData: FormData) {
 
       updateSessionReflectionStatus(sessionId, "pending");
       scheduleSessionReflection(sessionId);
+      redirect(basePath);
+    }
+  );
+}
+
+export async function pushSessionBranchAction(formData: FormData) {
+  const projectId = String(formData.get("projectId") || "");
+  const sessionId = String(formData.get("sessionId") || "");
+  const basePath = sessionPath(projectId, sessionId);
+
+  await runLoggedAction(
+    logger,
+    { route: "/projects/[projectId]/sessions/[sessionId]#pushBranch", projectId, sessionId },
+    async (_log, setMeta) => {
+      const user = await requireProjectAccess(projectId);
+      setMeta({ userId: user.id });
+      const session = getSessionById(sessionId);
+      if (!session || session.projectId !== projectId) {
+        notFound();
+      }
+      if (session.status !== "completed") {
+        setMeta({ rejected: "not_completed", sessionStatus: session.status });
+        redirect(basePath);
+      }
+      const outcome = pushSessionWork(sessionId, user.id);
+      setMeta({ pushStatus: outcome?.status });
       redirect(basePath);
     }
   );

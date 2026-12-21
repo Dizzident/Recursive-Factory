@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { hasLiveRuntimeForProject } from "@/lib/claude/runtime-session-service";
 import { getSessionUser } from "@/lib/auth";
 import { getLogger } from "@/lib/logging/logger";
 import { logRequestEnd, logRequestStart } from "@/lib/logging/request-log";
@@ -38,7 +39,12 @@ export async function POST(request: Request, context: { params: Promise<{ projec
   }
 
   const destinationRoot = typeof body.destinationRoot === "string" ? body.destinationRoot.trim() : undefined;
-  const checkout = checkoutProjectRepositories({ projectId, destinationRoot, userId: user.id });
+  const checkout = checkoutProjectRepositories({
+    projectId,
+    destinationRoot,
+    userId: user.id,
+    skipRemoteRefresh: hasLiveRuntimeForProject(projectId)
+  });
   if (!checkout) {
     logRequestEnd(logger, requestLog, 500, { userId: user.id, reason: "checkout_failed" });
     return NextResponse.json({ error: "checkout_failed", error_description: "Unable to prepare checkout." }, { status: 500 });

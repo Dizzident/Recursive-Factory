@@ -7,9 +7,9 @@ import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { SessionStatusBadge } from "@/components/status-badge";
 import { requireProjectAccess } from "@/lib/access-control";
-import { getAgentById, getProjectById, getSessionById } from "@/lib/mock-db";
+import { getAgentById, getParentRepositoryByProjectId, getProjectById, getSessionById } from "@/lib/mock-db";
 import { parsePlanSummary } from "@/lib/session-sim";
-import { proposePlanAction, retryReflectionAction, setStatusAction } from "./actions";
+import { proposePlanAction, pushSessionBranchAction, retryReflectionAction, setStatusAction } from "./actions";
 
 export default async function SessionRunnerPage({
   params,
@@ -240,6 +240,7 @@ export default async function SessionRunnerPage({
         {(session.status === "completed" || session.status === "failed") && (
           <div className="space-y-4">
             <h2 className="text-lg font-semibold">Session Summary</h2>
+            {session.status === "completed" ? <BranchPushPanel projectId={projectId} sessionId={sessionId} /> : null}
             <p className="text-sm text-muted">Reflection hook output:</p>
             {reflectionInProgress ? (
               <div className="border border-neutral-900 bg-black p-4 text-sm text-muted" aria-live="polite">
@@ -277,5 +278,39 @@ export default async function SessionRunnerPage({
         )}
       </div>
     </section>
+  );
+}
+
+function BranchPushPanel({ projectId, sessionId }: { projectId: string; sessionId: string }) {
+  const session = getSessionById(sessionId);
+  const parent = getParentRepositoryByProjectId(projectId);
+  const push = session?.branchPush;
+  const repoUrl = parent ? `https://github.com/${parent.githubOrg}/${parent.githubRepoName}` : undefined;
+  const tone = push?.status === "pushed" ? "border-success text-success" : push?.status === "failed" ? "border-danger text-danger" : "border-neutral-700 text-muted";
+  return (
+    <div className={`border-l-4 bg-panel p-4 text-sm ${tone}`}>
+      <p className="font-semibold uppercase tracking-wider">GitHub Branch</p>
+      <p className="mt-1">{push ? push.message : "Not pushed yet."}</p>
+      {push?.status === "pushed" && push.branch && repoUrl && parent ? (
+        <a
+          href={`${repoUrl}/compare/${encodeURIComponent(parent.defaultBranch)}...${encodeURIComponent(push.branch)}`}
+          target="_blank"
+          rel="noreferrer"
+          className="mt-2 inline-block text-accent"
+        >
+          Review changes on GitHub
+        </a>
+      ) : null}
+      <p className="mt-2 text-xs text-muted">
+        Completing a session pushes the branch the agent worked on. The default branch is never pushed or force-pushed.
+      </p>
+      <form action={pushSessionBranchAction} className="mt-3">
+        <input type="hidden" name="projectId" value={projectId} />
+        <input type="hidden" name="sessionId" value={sessionId} />
+        <PendingSubmitButton pendingLabel="Pushing…" className="rf-button-secondary">
+          {push ? "Push Again" : "Push Branch"}
+        </PendingSubmitButton>
+      </form>
+    </div>
   );
 }

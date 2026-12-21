@@ -84,6 +84,8 @@ export interface Session {
   /** Lifecycle of the session-end reflection hook. Absent on legacy records (treat reflectionData as final). */
   reflectionStatus?: "pending" | "running" | "completed" | "failed";
   reflectionError?: string;
+  /** Outcome of pushing the session's branch to GitHub when it was completed. */
+  branchPush?: SessionBranchPushRecord;
   claudeRuntimeSessionId?: string;
   claudeSessionId?: string;
   claudeAuthMode?: "cli_login" | "api_key" | "unavailable";
@@ -288,4 +290,13 @@ export interface RepositoryGeneratedFile {
   content: string;
   source: "initialization";
   generatedAt: string;
+}
+
+export interface SessionBranchPushRecord {
+  status: "pushed" | "skipped" | "failed";
+  branch?: string;
+  commits?: number;
+  /** Plain-language outcome shown on the session page. */
+  message: string;
+  at: string;
 }

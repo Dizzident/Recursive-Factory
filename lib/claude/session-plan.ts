@@ -260,15 +260,25 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
  * Builds the first message for the execution run. Execution starts from the
  * approved plan rather than the raw initial prompt.
  */
-export function buildExecutionPrompt(session: Pick<Session, "initialPrompt" | "plan" | "refinement">): string {
+export function buildExecutionPrompt(session: Pick<Session, "initialPrompt" | "plan" | "refinement"> & { id?: string }): string {
   const approvedPlan = session.plan
     .split("\n")
     .filter((line) => !line.startsWith("Failure:"))
     .join("\n")
     .trim();
 
+  const branch = session.id ? `rf/session-${session.id}` : "rf/<short-description>";
+  const workingRules = [
+    "",
+    "## Working rules",
+    `- Work on a new git branch (for example ${branch}); never commit to the default branch.`,
+    "- Commit your finished work on that branch and leave the working tree clean.",
+    "- Do not push: you have no GitHub credentials. When the session is completed, Recursive Factory pushes your branch for review.",
+    "- Do not change the repository's git config or hooks."
+  ];
+
   if (!approvedPlan) {
-    return session.initialPrompt;
+    return [session.initialPrompt.trim(), ...workingRules].join("\n");
   }
 
   const sections = [session.initialPrompt.trim()];
@@ -280,7 +290,8 @@ export function buildExecutionPrompt(session: Pick<Session, "initialPrompt" | "p
     "## Approved plan",
     approvedPlan,
     "",
-    "Carry out the approved plan step by step. If you reach a blocker that needs a human decision, stop and explain it."
+    "Carry out the approved plan step by step. If you reach a blocker that needs a human decision, stop and explain it.",
+    ...workingRules
   );
   return sections.join("\n");
 }

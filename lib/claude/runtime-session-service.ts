@@ -29,6 +29,7 @@ import {
   upsertPermissionRequest,
   upsertRuntimeSessionByComposite
 } from "@/lib/claude/runtime-session-repo";
+import { listSessionsForProject } from "@/lib/mock-db";
 import type { ClaudeRuntimeSessionStatus } from "@/lib/claude/runtime-session-repo";
 import type { ClaudeSessionManager } from "@/lib/claude/claude-session";
 import type { ClaudeEvent, ClaudePermissionRequest, ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
@@ -111,6 +112,11 @@ function runMaintenance(): void {
 /** True when a Claude process is currently running for the app session (any tab, any user). */
 export function hasLiveRuntimeForAppSession(appSessionId: string): boolean {
   return listRuntimeSessionsForAppSession(appSessionId).some((row) => isRuntimeManagerLive(row.runtimeSessionId));
+}
+
+/** True while any session of the project has a live Claude process working in its checkout. */
+export function hasLiveRuntimeForProject(projectId: string): boolean {
+  return listSessionsForProject(projectId).some((session) => hasLiveRuntimeForAppSession(session.id));
 }
 
 export function ensureRuntimeSessionMaintenance(): void {

@@ -8,6 +8,7 @@ import {
   ensureProjectRuntimeLayout,
   migrateLegacySubmodulePaths,
   removeSubmoduleAndCommitParent,
+  pushSessionBranch,
   resetParentWorkingTree
 } from "@/lib/git-runtime";
 import type { RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
@@ -28,13 +29,14 @@ import type {
   InvestigationResultItem,
   ParentRepository,
   Project,
-  ProjectRepository,
   ProjectCheckout,
-  RepositoryGeneratedFile,
-  ProjectSettings,
   ProjectMember,
+  ProjectRepository,
+  ProjectSettings,
+  RepositoryGeneratedFile,
   ServiceRepository,
   Session,
+  SessionBranchPushRecord,
   SessionTouchpoint,
   SystemSettings,
   User,
@@ -2733,6 +2735,8 @@ export function checkoutProjectRepositories(input: {
   projectId: string;
   destinationRoot?: string;
   userId?: string;
+  /** Leave the checkout as it is (no fetch/reset), e.g. while a session's agent is working in it. */
+  skipRemoteRefresh?: boolean;
 }): ProjectCheckout | undefined {
   const project = getProjectById(input.projectId);
   const parentRepository = getParentRepositoryByProjectId(input.projectId);
@@ -2756,7 +2760,7 @@ export function checkoutProjectRepositories(input: {
   const timestamp = new Date().toISOString();
   const modules = listServiceRepositories(project.id);
 
-  if (!input.destinationRoot && input.userId) {
+  if (!input.destinationRoot && input.userId && !input.skipRemoteRefresh) {
     const authorization = getGithubAuthorization(input.userId, project.githubOrg);
     if (authorization) {
       const checkout = cloneOrUpdateParentRepository({
@@ -3079,6 +3083,81 @@ export function setSessionPlan(
 
   upsertRecord(TYPE_SESSION, sessionId, updated);
   return updated;
+}
+
+export function sessionFallbackBranch(sessionId: string): string {
+  return `rf/session-${sessionId}`;
+}
+
+function recordSessionBranchPush(sessionId: string, record: Omit<SessionBranchPushRecord, "at">): SessionBranchPushRecord {
+  const stored: SessionBranchPushRecord = { ...record, at: new Date().toISOString() };
+  const session = getSessionById(sessionId);
+  if (session) {
+    upsertRecord(TYPE_SESSION, sessionId, { ...session, branchPush: stored });
+  }
+  return stored;
+}
+
+/**
+ * Pushes a completed session's branch to the project's GitHub repository for review, with the completing
+ * user's GitHub connection. The agent itself never holds GitHub credentials. The default branch is never
+ * pushed: commits the agent left there go to rf/session-<id> instead.
+ */
+export function pushSessionWork(
+  sessionId: string,
+  actorUserId: string,
+  push: typeof pushSessionBranch = pushSessionBranch
+): SessionBranchPushRecord | undefined {
+  const session = getSessionById(sessionId);
+  const project = session ? getProjectById(session.projectId) : undefined;
+  const parentRepository = project ? getParentRepositoryByProjectId(project.id) : undefined;
+  if (!session || !project || !parentRepository) {
+    return undefined;
+  }
+  const context = { sessionId, projectId: project.id, userId: actorUserId };
+
+  const authorization = getGithubAuthorization(actorUserId, parentRepository.githubOrg);
+  if (!authorization) {
+    logger.info("session branch push skipped", { ...context, reason: "no_github_connection" });
+    return recordSessionBranchPush(sessionId, {
+      status: "skipped",
+      message: `Not pushed: your account has no GitHub connection for ${parentRepository.githubOrg}.`
+    });
+  }
+
+  const parentRepositoryPath = join(getSystemSettings().sourceCodeRoot, project.id, "repo");
+  const result = push({
+    projectId: project.id,
+    parentRepositoryPath,
+    githubOrg: parentRepository.githubOrg,
+    githubRepoName: parentRepository.githubRepoName,
+    defaultBranch: parentRepository.defaultBranch,
+    fallbackBranch: sessionFallbackBranch(sessionId),
+    accessToken: authorization.accessToken
+  });
+
+  if (!result.ok) {
+    logger.warn("session branch push failed", { ...context, error: result.error, errorDescription: result.errorDescription });
+    return recordSessionBranchPush(sessionId, { status: "failed", message: `Push failed: ${result.errorDescription}` });
+  }
+  if (!result.value.pushed) {
+    logger.info("session branch push skipped", { ...context, reason: result.value.reason, branch: result.value.branch });
+    return recordSessionBranchPush(sessionId, {
+      status: "skipped",
+      branch: result.value.branch,
+      message:
+        result.value.reason === "detached_head"
+          ? "Not pushed: the checkout is not on a branch."
+          : `Not pushed: no commits ahead of ${parentRepository.defaultBranch}.`
+    });
+  }
+  logger.info("session branch pushed", { ...context, branch: result.value.branch, commits: result.value.commits });
+  return recordSessionBranchPush(sessionId, {
+    status: "pushed",
+    branch: result.value.branch,
+    commits: result.value.commits,
+    message: `Pushed ${result.value.commits} commit${result.value.commits === 1 ? "" : "s"} to ${result.value.branch}.`
+  });
 }
 
 export function transitionSessionStatus(

@@ -121,7 +121,10 @@ describe("buildExecutionPrompt", () => {
   });
 
   it("falls back to the initial prompt when there is no plan", () => {
-    expect(buildExecutionPrompt({ initialPrompt: "Just do it", plan: "" })).toBe("Just do it");
+    const prompt = buildExecutionPrompt({ initialPrompt: "Just do it", plan: "" });
+    expect(prompt.startsWith("Just do it\n")).toBe(true);
+    expect(prompt).not.toContain("## Approved plan");
+    expect(prompt).toContain("## Working rules");
   });
 });
 
