@@ -485,6 +485,24 @@ function getMetadata(key: string): string | undefined {
   return row?.value;
 }
 
+/**
+ * The next id for a record type numbered `<prefix><n>`. Ids are never reused: a per-prefix counter in metadata only
+ * grows, and it starts above the highest id that exists. Counting records (the old approach) handed out an existing
+ * id again after a deletion, and the new record then overwrote that one.
+ */
+export function nextSequentialId(type: string, prefix: string, floor: number): string {
+  const counterKey = `id_counter:${prefix}`;
+  const pattern = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\d+)$`);
+  const highestExisting = (db().prepare("SELECT id FROM records WHERE type = ?").all(type) as Array<{ id: string }>).reduce((max, row) => {
+    const numeric = Number(row.id.match(pattern)?.[1] ?? 0);
+    return Number.isFinite(numeric) && numeric > max ? numeric : max;
+  }, floor);
+  const stored = Number(getMetadata(counterKey) ?? 0);
+  const next = Math.max(highestExisting, Number.isFinite(stored) ? stored : 0) + 1;
+  setMetadata(counterKey, String(next));
+  return `${prefix}${next}`;
+}
+
 /** Small key/value state for debouncing and bookkeeping that is not a record. */
 export function readMetadataValue(key: string): string | undefined {
   return getMetadata(key);
@@ -1899,7 +1917,7 @@ function createGithubRepository(input: {
   }
 
   const repository: GithubRemoteRepository = {
-    id: `ghr-remote-${listRecords<GithubRemoteRepository>(TYPE_GITHUB_REMOTE_REPO).length + 1001}`,
+    id: nextSequentialId(TYPE_GITHUB_REMOTE_REPO, "ghr-remote-", 1000),
     githubOrg: input.githubOrg,
     githubRepoName: input.githubRepoName,
     githubUrl: `https://github.com/${input.githubOrg}/${input.githubRepoName}`,
@@ -2127,9 +2145,9 @@ export function createProject(input: {
     updatedAt: timestamp
   } satisfies ProjectSettings);
 
-  const members = listRecords<ProjectMember>(TYPE_PROJECT_MEMBER);
-  upsertRecord(TYPE_PROJECT_MEMBER, `pm-${members.length + 1}`, {
-    id: `pm-${members.length + 1}`,
+  const memberId = nextSequentialId(TYPE_PROJECT_MEMBER, "pm-", 0);
+  upsertRecord(TYPE_PROJECT_MEMBER, memberId, {
+    id: memberId,
     projectId: project.id,
     userId: input.createdByUserId
   } satisfies ProjectMember);
@@ -3052,9 +3070,9 @@ export function createAgent(input: {
   };
 
   upsertRecord(TYPE_AGENT, agent.id, agent);
-  const notes = listRecords<AgentVersionNote>(TYPE_AGENT_VERSION_NOTE);
-  upsertRecord(TYPE_AGENT_VERSION_NOTE, `av-${notes.length + 1}`, {
-    id: `av-${notes.length + 1}`,
+  const noteId = nextSequentialId(TYPE_AGENT_VERSION_NOTE, "av-", 0);
+  upsertRecord(TYPE_AGENT_VERSION_NOTE, noteId, {
+    id: noteId,
     agentId: agent.id,
     version: "1.0.0",
     note: "Initial version created.",
@@ -3105,9 +3123,9 @@ export function saveAgentVersionWithNote(input: { agentId: string; note: string 
   };
   upsertRecord(TYPE_AGENT, agent.id, updated);
 
-  const notes = listRecords<AgentVersionNote>(TYPE_AGENT_VERSION_NOTE);
-  upsertRecord(TYPE_AGENT_VERSION_NOTE, `av-${notes.length + 1}`, {
-    id: `av-${notes.length + 1}`,
+  const noteId = nextSequentialId(TYPE_AGENT_VERSION_NOTE, "av-", 0);
+  upsertRecord(TYPE_AGENT_VERSION_NOTE, noteId, {
+    id: noteId,
     agentId: updated.id,
     version: updated.version,
     note: input.note,
@@ -3136,11 +3154,10 @@ export function createSession(input: {
   context?: Session["context"];
 }): Session {
   const timestamp = new Date().toISOString();
-  const sessions = listRecords<Session>(TYPE_SESSION);
-  const numericId = 1200 + sessions.length + 1;
+  const sessionId = nextSequentialId(TYPE_SESSION, "s-", 1200);
 
   const session: Session = {
-    id: `s-${numericId}`,
+    id: sessionId,
     projectId: input.projectId,
     userId: input.userId,
     agentId: input.agentId,
@@ -3149,7 +3166,7 @@ export function createSession(input: {
     initialPrompt: input.initialPrompt,
     plan: "",
     context: input.context,
-    logFilePath: `/var/log/recursive/s-${numericId}.log`,
+    logFilePath: `/var/log/recursive/${sessionId}.log`,
     createdAt: timestamp,
     updatedAt: timestamp
   };
@@ -3450,10 +3467,9 @@ export function inviteUser(email: string, role: UserRole): User {
     return updated;
   }
 
-  const users = listUsers();
   const timestamp = new Date().toISOString();
   const user: User = {
-    id: `u-${users.length + 1}`,
+    id: nextSequentialId(TYPE_USER, "u-", 0),
     username: buildUsernameFromEmail(email),
     email,
     passwordHash: hashPassword("changeme"),
