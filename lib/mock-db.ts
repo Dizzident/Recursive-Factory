@@ -1,6 +1,6 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { dirname, join } from "node:path";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import {
   addOrSyncSubmodule,
   cloneOrUpdateParentRepository,
@@ -2774,16 +2774,25 @@ export function checkoutProjectRepositories(input: {
   }
 
   mkdirSync(parentRepositoryPath, { recursive: true });
-  writeFileSync(join(parentRepositoryPath, "AGENTS.md"), parentRepository.agentsMdContent, "utf8");
-  writeFileSync(join(parentRepositoryPath, "CLAUDE.md"), parentRepository.claudeMdContent, "utf8");
+  // A real git checkout is the source of truth: writing the stored guide files, .gitmodules and module stubs
+  // over it clobbered the repository's own AGENTS.md/CLAUDE.md (and reverted changes made by sessions).
+  // Materialize them only for non-git trees (simulated runtime, exports to a separate destination).
+  const isGitCheckout = existsSync(join(parentRepositoryPath, ".git"));
+  if (!isGitCheckout) {
+    writeFileSync(join(parentRepositoryPath, "AGENTS.md"), parentRepository.agentsMdContent, "utf8");
+    writeFileSync(join(parentRepositoryPath, "CLAUDE.md"), parentRepository.claudeMdContent, "utf8");
 
-  const gitmodulesContent = modules
-    .map((repo) => [`[submodule "${repo.submodulePath}"]`, `\tpath = ${repo.submodulePath}`, `\turl = ${repo.githubUrl}`].join("\n"))
-    .join("\n\n");
-  writeFileSync(join(parentRepositoryPath, ".gitmodules"), gitmodulesContent, "utf8");
+    const gitmodulesContent = modules
+      .map((repo) => [`[submodule "${repo.submodulePath}"]`, `\tpath = ${repo.submodulePath}`, `\turl = ${repo.githubUrl}`].join("\n"))
+      .join("\n\n");
+    writeFileSync(join(parentRepositoryPath, ".gitmodules"), gitmodulesContent, "utf8");
+  }
 
   const modulePaths = modules.map((repo) => {
     const modulePath = join(parentRepositoryPath, repo.submodulePath);
+    if (isGitCheckout) {
+      return modulePath;
+    }
     mkdirSync(modulePath, { recursive: true });
     writeFileSync(join(modulePath, "README.md"), `# ${repo.name}\n\n${repo.description}\n\nRemote: ${repo.githubUrl}\n`, "utf8");
     for (const file of listRepositoryGeneratedFiles(repo.id)) {

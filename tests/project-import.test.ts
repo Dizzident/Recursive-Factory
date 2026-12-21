@@ -251,3 +251,30 @@ describe("session permission mode setting", () => {
     expect(getSystemSettings().sessionPermissionMode).toBe("manual");
   });
 });
+
+describe("checkout of a real git repository", () => {
+  it("never overwrites the repository's own AGENTS.md, CLAUDE.md or .gitmodules", async () => {
+    const { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { checkoutProjectRepositories, createProject, getParentRepositoryByProjectId, updateParentRepositoryGuideContent } = await import(
+      "@/lib/mock-db"
+    );
+    const project = createProject({ name: "Real Checkout", description: "d", githubOrg: "octo", createdByUserId: "u-admin" });
+    updateParentRepositoryGuideContent(project.id, "# Stored template");
+    const root = mkdtempSync(join(tmpdir(), "rf-real-checkout-"));
+    try {
+      const repoPath = join(root, getParentRepositoryByProjectId(project.id)!.githubRepoName);
+      mkdirSync(join(repoPath, ".git"), { recursive: true });
+      writeFileSync(join(repoPath, "AGENTS.md"), "# The project's real instructions");
+
+      const checkout = checkoutProjectRepositories({ projectId: project.id, destinationRoot: root });
+      expect(checkout).toBeTruthy();
+      expect(readFileSync(join(repoPath, "AGENTS.md"), "utf8")).toBe("# The project's real instructions");
+      expect(existsSync(join(repoPath, "CLAUDE.md"))).toBe(false);
+      expect(existsSync(join(repoPath, ".gitmodules"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
