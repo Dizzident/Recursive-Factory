@@ -22,6 +22,7 @@ import { getLogger, serializeError } from "@/lib/logging/logger";
 import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
 import { changedConfigFields, sameConfig, snapshotPlaybook } from "@/lib/playbooks/snapshot";
+import { presetRules } from "@/lib/autonomy/policy";
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type {
   Agent,
@@ -43,7 +44,11 @@ import type {
   PlaybookRunStatus,
   DocumentationNode,
   GithubAuthorization,
+  AgentTurnState,
+  AutopilotAuditEntry,
+  DecisionRecord,
   ImprovementTask,
+  InterventionPolicy,
   Investigation,
   InvestigationResultItem,
   ParentRepository,
@@ -92,9 +97,12 @@ const TYPE_PLAYBOOK_VERSION = "playbook_version";
 const TYPE_PLAYBOOK_PROPOSAL = "playbook_proposal";
 const TYPE_REFERENCE_EXAMPLE = "reference_example";
 const TYPE_FEEDBACK = "feedback";
+const TYPE_INTERVENTION_POLICY = "intervention_policy";
+const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
+const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "6";
+export const CURRENT_DATA_SCHEMA_VERSION = "7";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1237,6 +1245,13 @@ function applyUpgradeToV6(): void {
   }
 }
 
+/** v7: intervention policies. Every existing project gets the Balanced preset; sessions and tasks need no changes. */
+function applyUpgradeToV7(): void {
+  for (const project of listAllProjects()) {
+    ensureInterventionPolicy(project.id);
+  }
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1264,6 +1279,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 5) {
     applyUpgradeToV6();
+    return;
+  }
+  if (fromVersion === 6) {
+    applyUpgradeToV7();
     return;
   }
 
@@ -2098,6 +2117,7 @@ export function createProject(input: {
   };
 
   upsertRecord(TYPE_PROJECT, project.id, project);
+  ensureInterventionPolicy(project.id, { actingUserId: input.createdByUserId });
 
   upsertRecord(TYPE_PROJECT_SETTINGS, project.id, {
     projectId: project.id,
@@ -4136,7 +4156,8 @@ export function createAttentionItem(input: {
 
 export function resolveAttentionItem(itemId: string, status: "acknowledged" | "dismissed", userId: string): AttentionItem | undefined {
   const item = getAttentionItem(itemId);
-  if (!item) {
+  // Decision requests are answered (lib/autonomy/decisions.ts), never acknowledged or dismissed away.
+  if (!item || item.kind === "decision") {
     return undefined;
   }
   const updated: AttentionItem = { ...item, status, acknowledgedByUserId: userId, updatedAt: new Date().toISOString() };
@@ -4455,6 +4476,183 @@ export function getFeedbackPromptState(userId: string): FeedbackPromptState {
 
 export function saveFeedbackPromptState(userId: string, state: FeedbackPromptState): void {
   upsertRecord("feedback_prompt_state", userId, { ...state, shownItems: state.shownItems.slice(-500) });
+}
+
+// --- Intervention policies, autopilot audit and counters (see lib/autonomy) ---
+
+export function getInterventionPolicy(projectId: string): InterventionPolicy | undefined {
+  return getRecord<InterventionPolicy>(TYPE_INTERVENTION_POLICY, projectId);
+}
+
+export function saveInterventionPolicy(policy: InterventionPolicy): InterventionPolicy {
+  const saved: InterventionPolicy = { ...policy, updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_INTERVENTION_POLICY, saved.projectId, saved);
+  return saved;
+}
+
+/** Creates the Balanced policy for a project that has none. Idempotent: an existing policy is returned untouched. */
+export function ensureInterventionPolicy(projectId: string, options?: { actingUserId?: string }): InterventionPolicy {
+  const existing = getInterventionPolicy(projectId);
+  if (existing) {
+    return existing;
+  }
+  const timestamp = new Date().toISOString();
+  // p-recursive-factory is still being validated: merge and deploy stay "ask". Balanced already asks for both, so
+  // this needs no override; the explicit check keeps it true if the Balanced defaults ever change.
+  const policy: InterventionPolicy = {
+    projectId,
+    preset: "balanced",
+    overrides: presetRules("balanced").mergeToDefaultBranch === "ask" && presetRules("balanced").deploy === "ask"
+      ? {}
+      : { mergeToDefaultBranch: "ask", deploy: "ask" },
+    actingUserId: options?.actingUserId,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_INTERVENTION_POLICY, projectId, policy);
+  return policy;
+}
+
+export function appendAutopilotAudit(input: Omit<AutopilotAuditEntry, "id" | "createdAt">): AutopilotAuditEntry {
+  const entry: AutopilotAuditEntry = {
+    ...input,
+    id: `au-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`,
+    createdAt: new Date().toISOString()
+  };
+  upsertRecord(TYPE_AUTOPILOT_AUDIT, entry.id, entry);
+  return entry;
+}
+
+export function listAutopilotAudit(projectId: string, limit = 50): AutopilotAuditEntry[] {
+  return listRecords<AutopilotAuditEntry>(TYPE_AUTOPILOT_AUDIT)
+    .filter((entry) => entry.projectId === projectId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+    .slice(0, limit);
+}
+
+interface AutopilotCounter {
+  key: string;
+  count: number;
+  updatedAt: string;
+}
+
+export function getAutopilotCounter(key: string): number {
+  return getRecord<AutopilotCounter>(TYPE_AUTOPILOT_COUNTER, key)?.count ?? 0;
+}
+
+export function incrementAutopilotCounter(key: string): number {
+  const count = getAutopilotCounter(key) + 1;
+  upsertRecord(TYPE_AUTOPILOT_COUNTER, key, { key, count, updatedAt: new Date().toISOString() } satisfies AutopilotCounter);
+  return count;
+}
+
+export function resetAutopilotCounter(key: string): void {
+  if (getRecord(TYPE_AUTOPILOT_COUNTER, key)) {
+    deleteRecord(TYPE_AUTOPILOT_COUNTER, key);
+  }
+}
+
+/** Open or answered decision with this key (a question is never asked twice). */
+export function findDecisionByKey(projectId: string, dedupeKey: string): AttentionItem | undefined {
+  return listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).find(
+    (item) => item.kind === "decision" && item.projectId === projectId && item.decision?.dedupeKey === dedupeKey
+  );
+}
+
+export function createDecisionItem(input: {
+  projectId: string;
+  title: string;
+  detail: string;
+  recommendation?: string;
+  severity: AttentionItem["severity"];
+  link?: string;
+  decision: DecisionRecord;
+}): AttentionItem {
+  const timestamp = new Date().toISOString();
+  const item: AttentionItem = {
+    id: `dec-${randomBytes(6).toString("hex")}`,
+    kind: "decision",
+    projectId: input.projectId,
+    severity: input.severity,
+    title: input.title.slice(0, 200),
+    detail: input.detail,
+    recommendation: input.recommendation,
+    link: input.link,
+    decision: input.decision,
+    status: "open",
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_ATTENTION_ITEM, item.id, item);
+  return item;
+}
+
+/**
+ * Compare-and-set for answering: only an open decision can be answered, and the first caller wins. better-sqlite3
+ * is synchronous, so the read and the write cannot interleave with another request in this process.
+ */
+export function answerDecisionItem(itemId: string, answer: NonNullable<DecisionRecord["answer"]>): AttentionItem | undefined {
+  const item = getAttentionItem(itemId);
+  if (!item || item.kind !== "decision" || !item.decision || item.status !== "open") {
+    return undefined;
+  }
+  const updated: AttentionItem = {
+    ...item,
+    status: "answered",
+    acknowledgedByUserId: answer.answeredByUserId,
+    decision: { ...item.decision, answer },
+    updatedAt: new Date().toISOString()
+  };
+  upsertRecord(TYPE_ATTENTION_ITEM, itemId, updated);
+  return updated;
+}
+
+export function setDecisionOutcome(itemId: string, outcome: string): void {
+  const item = getAttentionItem(itemId);
+  if (item?.decision?.answer) {
+    upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...item, decision: { ...item.decision, answer: { ...item.decision.answer, outcome } } });
+  }
+}
+
+/** Withdraws an open decision whose question no longer applies (the work was handled another way). */
+export function withdrawDecisionItem(itemId: string): void {
+  const item = getAttentionItem(itemId);
+  if (item?.kind === "decision" && item.status === "open") {
+    upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...item, status: "dismissed", updatedAt: new Date().toISOString() });
+  }
+}
+
+export function recordAgentTurn(sessionId: string, turn: Omit<AgentTurnState, "updatedAt">): Session | undefined {
+  const session = getSessionById(sessionId);
+  if (!session) {
+    return undefined;
+  }
+  const updated: Session = { ...session, agentTurn: { ...turn, updatedAt: new Date().toISOString() } };
+  upsertRecord(TYPE_SESSION, sessionId, updated);
+  return updated;
+}
+
+export function patchSession(sessionId: string, patch: Partial<Pick<Session, "dispatchedTaskIds">>): Session | undefined {
+  const session = getSessionById(sessionId);
+  if (!session) {
+    return undefined;
+  }
+  const updated: Session = { ...session, ...patch };
+  upsertRecord(TYPE_SESSION, sessionId, updated);
+  return updated;
+}
+
+export function patchImprovementTask(
+  taskId: string,
+  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState">>
+): ImprovementTask | undefined {
+  const task = getImprovementTask(taskId);
+  if (!task) {
+    return undefined;
+  }
+  const updated: ImprovementTask = { ...task, ...patch, updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_IMPROVEMENT_TASK, taskId, updated);
+  return updated;
 }
 
 export function resetDatabaseForTests(): void {

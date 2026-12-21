@@ -89,9 +89,24 @@ export interface Session {
   claudeRuntimeSessionId?: string;
   claudeSessionId?: string;
   claudeAuthMode?: "cli_login" | "api_key" | "unavailable";
+  /** What the agent is doing, kept across restarts so the autopilot can tell finished work from interrupted work. */
+  agentTurn?: AgentTurnState;
+  /** Set when the autopilot started this session from queued improvement tasks. */
+  dispatchedTaskIds?: string[];
   context?: SessionContext;
   logFilePath: string;
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentTurnState {
+  state: "working" | "idle";
+  /** When the last turn ended (state "idle"). */
+  endedAt?: string;
+  /** "success" or the CLI's error subtype of the last result. */
+  subtype?: string;
+  /** The agent's final message of its last turn (truncated). */
+  lastText?: string;
   updatedAt: string;
 }
 
@@ -285,6 +300,10 @@ export interface ImprovementTask {
   sourcePlaybookRunId?: string;
   /** Set for "playbook_update" tasks: the structured proposal this task applies when approved. */
   proposalId?: string;
+  /** Autopilot dispatch state: the session working on it, failed attempts, and whether it declined or blocked. */
+  dispatchSessionId?: string;
+  dispatchAttempts?: number;
+  dispatchState?: "declined" | "blocked";
   status: "queued" | "testing" | "approved" | "deployed" | "rejected";
   autoVerified: boolean;
   createdAt: string;
@@ -575,8 +594,43 @@ export interface Feedback {
   updatedAt: string;
 }
 
+/** One option a decision request offers. `needsText` options ask for a free-text note with the answer. */
+export interface DecisionOption {
+  id: string;
+  label: string;
+  description: string;
+  needsText?: boolean;
+}
+
+/** What answering a decision continues. The payload carries only ids, never secrets. */
+export type DecisionAction =
+  | { type: "approve_plan"; sessionId: string }
+  | { type: "accept_work"; sessionId: string }
+  | { type: "agent_question"; sessionId: string }
+  | { type: "resume_session"; sessionId: string }
+  | { type: "dispatch_tasks"; taskIds: string[] }
+  | { type: "apply_proposal"; proposalId: string }
+  | { type: "policy_change"; patch: Record<string, unknown>; requestedByUserId: string }
+  | { type: "record_only"; topic: "merge" | "deploy"; sessionId?: string };
+
+export interface DecisionRecord {
+  question: string;
+  options: DecisionOption[];
+  /** Policy rule that required the human, e.g. "plan_approval" or "hard_stop:credentials". */
+  ruleId: string;
+  /** One open or answered decision per key: the same question is never asked twice. */
+  dedupeKey: string;
+  /** Decisions of one project and delivery window share a batch so they are shown together. */
+  batchId: string;
+  action: DecisionAction;
+  answer?: { optionId: string; text?: string; answeredByUserId: string; answeredAt: string; outcome?: string };
+}
+
 export interface AttentionItem {
   id: string;
+  /** Absent on playbook items ("info"); "decision" items are asked of the user and answered, not acknowledged. */
+  kind?: "info" | "decision";
+  decision?: DecisionRecord;
   projectId: string;
   severity: AttentionSeverity;
   title: string;
@@ -585,7 +639,7 @@ export interface AttentionItem {
   link?: string;
   sourceRunId?: string;
   sourcePlaybookId?: string;
-  status: "open" | "acknowledged" | "dismissed";
+  status: "open" | "acknowledged" | "dismissed" | "answered";
   acknowledgedByUserId?: string;
   createdAt: string;
   updatedAt: string;
@@ -603,4 +657,67 @@ export interface ClaudeUsageRecord {
   refId?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+// --- Intervention policy and autopilot ---
+
+export type PolicyPreset = "guided" | "balanced" | "autonomous";
+export type TaskDispatchType = ImprovementTask["type"];
+
+export interface TaskDispatchRule {
+  mode: "auto" | "ask";
+  /** Tasks below this priority (0-100) are not dispatched automatically. */
+  minPriority: number;
+}
+
+/** The rules every gate reads. Presets define all of them; a project overrides single values. */
+export interface PolicyRules {
+  planApproval: "auto" | "ask" | "ask_when_risky";
+  /** "auto" accepts finished work only when the branch has commits, the tree is clean and typecheck + tests pass. */
+  sessionAcceptance: "auto" | "ask";
+  taskDispatch: Record<TaskDispatchType, TaskDispatchRule>;
+  playbookProposalApply: { mode: "auto" | "ask"; minGrade: number };
+  mergeToDefaultBranch: "auto" | "ask";
+  deploy: "auto" | "ask";
+  spend: { dailyUsd: number; monthlyUsd: number };
+  escalation: { maxFailures: number };
+  risk: { maxFiles: number; maxLines: number };
+  notifications: { delivery: "immediate" | "digest"; feedbackCheckins: boolean };
+}
+
+export interface PolicyOverrides {
+  planApproval?: PolicyRules["planApproval"];
+  sessionAcceptance?: PolicyRules["sessionAcceptance"];
+  taskDispatch?: Partial<Record<TaskDispatchType, Partial<TaskDispatchRule>>>;
+  playbookProposalApply?: Partial<PolicyRules["playbookProposalApply"]>;
+  mergeToDefaultBranch?: PolicyRules["mergeToDefaultBranch"];
+  deploy?: PolicyRules["deploy"];
+  spend?: Partial<PolicyRules["spend"]>;
+  escalation?: Partial<PolicyRules["escalation"]>;
+  risk?: Partial<PolicyRules["risk"]>;
+  notifications?: Partial<PolicyRules["notifications"]>;
+}
+
+export interface InterventionPolicy {
+  projectId: string;
+  preset: PolicyPreset;
+  overrides: PolicyOverrides;
+  /** User the autopilot acts as when it completes work (the GitHub connection used to push the branch). */
+  actingUserId?: string;
+  updatedByUserId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutopilotAuditEntry {
+  id: string;
+  projectId: string;
+  /** "autopilot", or the user id of the human who decided. */
+  actor: string;
+  ruleId: string;
+  kind: "automatic" | "decision_requested" | "decision_answered" | "blocked" | "recorded";
+  summary: string;
+  outcome: string;
+  refs?: Record<string, string>;
+  createdAt: string;
 }
