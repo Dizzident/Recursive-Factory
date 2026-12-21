@@ -8,6 +8,9 @@ import { resetClaudeSessionStoreForTests } from "@/lib/claude/session-store";
 import { resetDatabaseForTests } from "@/lib/mock-db";
 import { resetOAuthStateForTests } from "@/lib/oauth";
 import { resetSchedulerForTests } from "@/lib/scheduler";
+import { resetStartBackoffForTests } from "@/lib/dispatch/start-backoff";
+import { resetDispatchListenersForTests } from "@/lib/dispatch/events";
+import { resetProjectLocksForTests } from "@/lib/dispatch/lock";
 
 afterEach(async () => {
   // Hosts started by a test (in-process) are stopped here; the dynamic import keeps tests that do not use one light.
@@ -25,4 +28,7 @@ beforeEach(() => {
   resetDatabaseForTests();
   resetOAuthStateForTests();
   resetSchedulerForTests();
+  resetStartBackoffForTests();
+  resetDispatchListenersForTests();
+  resetProjectLocksForTests();
 });

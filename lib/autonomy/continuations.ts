@@ -1,9 +1,9 @@
 import { applyPolicyChange, isPolicyPreset } from "@/lib/autonomy/policy-store";
 import { clearFailures } from "@/lib/autonomy/guards";
-import { declineTasks, dispatchApprovedTasks, onSessionFailed, startOrQueueSession } from "@/lib/autonomy/dispatcher";
+import { allowOverBudget, declineTasks, dispatchApprovedTasks, holdTasksForBudget, onSessionFailed, releaseRejectedSession, startOrQueueSession } from "@/lib/autonomy/dispatcher";
 import { RESTART_MESSAGE } from "@/lib/autonomy/recovery";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
-import { getPlaybookProposal, getSessionById, transitionSessionStatus } from "@/lib/mock-db";
+import { getPlaybookProposal, getSessionById } from "@/lib/mock-db";
 import { approveProposalAndSchedule, rejectProposal } from "@/lib/playbooks/service";
 import { transitionSession } from "@/lib/session-lifecycle";
 import type { AttentionItem, DecisionOption, PolicyOverrides, User } from "@/lib/types";
@@ -23,9 +23,13 @@ export async function runDecisionContinuation(
   switch (action.type) {
     case "approve_plan": {
       if (option.id !== "approve") {
-        transitionSessionStatus(action.sessionId, "refining");
-        releaseTasks(action.sessionId);
-        return "Plan rejected; the tasks went back in the queue.";
+        return releaseRejectedSession(action.sessionId)
+          ? "Plan rejected; the session is closed and the tasks went back in the queue."
+          : "The session is no longer waiting for this plan; nothing to do.";
+      }
+      const status = getSessionById(action.sessionId)?.status;
+      if (status !== "approved" && status !== "executing") {
+        return "The session is no longer waiting for this plan; nothing to do.";
       }
       const outcome = await startOrQueueSession(action.sessionId);
       return outcome === "started" ? "Plan approved; the agent started in the background." : outcome === "waiting" ? "Plan approved; it starts when the project's checkout is free." : "Plan approved, but the agent could not start yet. The autopilot will retry.";
@@ -61,9 +65,17 @@ export async function runDecisionContinuation(
       return stopSession(action.sessionId);
     }
     case "dispatch_tasks": {
+      const overBudget = item.decision!.ruleId === "spend";
       if (option.id !== "approve") {
+        if (overBudget) {
+          const until = holdTasksForBudget(item.projectId, action.taskIds);
+          return `Not now: the tasks stay in the queue until the budget window resets (${until.slice(0, 10)} UTC).`;
+        }
         declineTasks(action.taskIds);
         return "Declined; the app will not ask about these tasks again.";
+      }
+      if (overBudget) {
+        allowOverBudget(action.taskIds);
       }
       const result = await dispatchApprovedTasks(action.taskIds);
       return result.status === "dispatched"
@@ -102,8 +114,4 @@ function stopSession(sessionId: string): string {
   transitionSession(sessionId, "failed", { errorSummary: "Stopped from a decision request." });
   onSessionFailed(sessionId);
   return "Stopped; the session is marked failed and nothing was published.";
-}
-
-function releaseTasks(sessionId: string): void {
-  onSessionFailed(sessionId);
 }

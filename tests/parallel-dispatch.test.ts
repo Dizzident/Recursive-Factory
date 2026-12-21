@@ -167,7 +167,7 @@ describe("keeping parallel sessions on unrelated areas", () => {
     patchSession(running.id, { areas: ["lib/aaa"] });
     task("Tidy lib/aaa/one.ts");
     const result = await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
-    expect(result).toMatchObject({ status: "idle" });
+    expect(result).toMatchObject({ status: "waiting", code: "area_conflict" });
     expect(startAgent).not.toHaveBeenCalled();
     expect(getWaitingBatches(PROJECT)[0].reason).toContain(`"${running.id}"`.replace(/"/g, "")) ;
   });

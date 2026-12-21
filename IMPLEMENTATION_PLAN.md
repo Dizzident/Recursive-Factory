@@ -496,3 +496,14 @@ Remaining
 - [ ] Known limit: `request_changes` hand-backs count against the policy's failure limit, then a person is asked; ownership of a path by one playbook is exclusive per project but `reviewPaths` of the templates are fixed defaults (editable per project)
 - [x] Schema numbering: the agent-host session took v10 (`applyUpgradeToV10`) after this merge; this session keeps v9
 - [ ] Not done: no production build, Docker build or deploy from this session
+
+### 31) Event-driven dispatch (2026-12-21)
+Not part of `SPEC.md`; see `docs/AUTONOMY.md` and `docs/PARALLEL_SESSIONS.md`. Branch `rf/event-dispatch`.
+
+- [ ] Data schema v11: task holds and one-time spend approval, `baseCommit` on sessions, stuck rejected sessions closed
+- [ ] A rejected plan closes its session and returns its tasks (held 24 hours); budget answers keep or start the work
+- [ ] Hard stops and plan risk ignore clearly negated or protective mentions
+- [ ] New work and plans start from the latest accepted code (`rf/integration` when ahead)
+- [ ] Dispatch on events (debounced, one pass per project) with an adaptive fallback check
+- [ ] "Check the queue now" and the dispatcher status on the project page
+- [ ] Docs

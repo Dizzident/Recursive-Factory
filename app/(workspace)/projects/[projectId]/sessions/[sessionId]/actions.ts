@@ -3,6 +3,7 @@
 import { notFound, redirect } from "next/navigation";
 
 import { requireProjectAccess } from "@/lib/access-control";
+import { releaseRejectedSession } from "@/lib/autonomy/dispatcher";
 import { runLoggedAction } from "@/lib/actions/run-action";
 import { sharedCheckoutInUse } from "@/lib/session-workspace";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
@@ -140,6 +141,10 @@ export async function setStatusAction(formData: FormData) {
         redirect(basePath);
       }
 
+      // "Reject" on a plan the autopilot dispatched closes the session, so it stops holding its part of the code.
+      if (status === "refining" && releaseRejectedSession(sessionId)) {
+        redirect(basePath);
+      }
       transitionSession(sessionId, status as SettableStatus, { errorSummary, actorUserId: user.id });
       redirect(basePath);
     }

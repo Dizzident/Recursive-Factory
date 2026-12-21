@@ -2,10 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { areaOf, buildSessionBrief, dispatchProject, groupTasks, launchBatch, MAX_BATCH_SIZE, onSessionAccepted, runDispatcherOnce, startWaitingSessions } from "@/lib/autonomy/dispatcher";
-import { setProjectMaxParallelSessions, recordClaudeUsage, createImprovementTaskFromPlaybook, getImprovementTask, getSessionById, listAttentionItems, listSessionsForProject } from "@/lib/mock-db";
+import { areaOf, buildSessionBrief, dispatchProject, groupTasks, launchBatch, MAX_BATCH_SIZE, releaseRejectedSession, onSessionAccepted, runDispatcherOnce, startWaitingSessions } from "@/lib/autonomy/dispatcher";
+import { setProjectMaxParallelSessions, recordClaudeUsage, createImprovementTaskFromPlaybook, getImprovementTask, patchImprovementTask, getSessionById, listAttentionItems, listSessionsForProject } from "@/lib/mock-db";
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { transitionSession } from "@/lib/session-lifecycle";
+import { failureCount } from "@/lib/autonomy/guards";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, setPolicy } from "./autonomy-helpers";
 
 function task(title: string, proposedChange = title) {
@@ -82,12 +83,70 @@ describe("dispatching to a session", () => {
     expect(getImprovementTask(queued.id)?.status).toBe("testing");
   });
 
-  it("puts a rejected plan's tasks back in the queue", async () => {
+  it("closes the session of a rejected plan and holds its tasks without counting a failure", async () => {
     const queued = task("Rework sign-in in lib/auth.ts");
     await dispatchProject(PROJECT, { planRunner: plan({ newRepositories: [{ name: "x", reason: "y" }] }), startAgent });
     const [decision] = listAttentionItems({ status: "open" });
+    const sessionId = (decision.decision!.action as { sessionId: string }).sessionId;
     await answerDecision({ itemId: decision.id, user: { id: "u-admin", role: "admin" }, optionId: "reject" });
-    expect(getImprovementTask(queued.id)).toMatchObject({ status: "queued" });
+
+    expect(getSessionById(sessionId)).toMatchObject({ status: "failed" });
+    expect(getSessionById(sessionId)?.plan).toContain("Failure: Its plan was rejected.");
+    expect(getSessionById(sessionId)?.reflectionStatus).toBeUndefined();
+    const released = getImprovementTask(queued.id)!;
+    expect(released).toMatchObject({ status: "queued", holdReason: "rejected_plan" });
+    expect(released.dispatchSessionId).toBeUndefined();
+    expect(released.dispatchAttempts ?? 0).toBe(0);
+    expect(failureCount("task", queued.id)).toBe(0);
+    expect(Date.parse(released.holdUntil!)).toBeGreaterThan(Date.now() + 23 * 60 * 60_000);
+
+    // Held: the next pass does not plan the same thing again, and the closed session no longer blocks its area.
+    const planRunner = vi.fn(plan());
+    expect(await dispatchProject(PROJECT, { planRunner, startAgent })).toMatchObject({ status: "waiting", code: "held" });
+    expect(planRunner).not.toHaveBeenCalled();
+    task("Also change lib/auth.ts");
+    expect(await dispatchProject(PROJECT, { planRunner: plan(), startAgent })).toMatchObject({ status: "dispatched" });
+  });
+
+  it("releases a dispatched session rejected from the session page and withdraws the question", async () => {
+    const queued = task("Rework sign-in in lib/auth.ts");
+    const result = (await dispatchProject(PROJECT, { planRunner: plan({ newRepositories: [{ name: "x", reason: "y" }] }), startAgent })) as { sessionId: string };
+    expect(releaseRejectedSession(result.sessionId)).toBe(true);
+    expect(getSessionById(result.sessionId)?.status).toBe("failed");
+    expect(getImprovementTask(queued.id)?.status).toBe("queued");
+    expect(listAttentionItems({ status: "open" })).toHaveLength(0);
+    expect(releaseRejectedSession(result.sessionId)).toBe(false);
+  });
+
+  it("keeps the tasks queued until the budget window resets on 'Not now'", async () => {
+    setPolicy("balanced", { spend: { dailyUsd: 1, monthlyUsd: 100 } });
+    const queued = task("Tidy lib/a.ts");
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    const [decision] = listAttentionItems({ status: "open" });
+    await answerDecision({ itemId: decision.id, user: { id: "u-admin", role: "admin" }, optionId: "reject" });
+
+    const held = getImprovementTask(queued.id)!;
+    expect(held).toMatchObject({ status: "queued", holdReason: "spend" });
+    expect(held.dispatchState).toBeUndefined();
+    const tomorrow = new Date();
+    tomorrow.setUTCHours(24, 0, 0, 0);
+    expect(held.holdUntil).toBe(tomorrow.toISOString());
+    expect(await dispatchProject(PROJECT, { planRunner: plan(), startAgent })).toMatchObject({ status: "waiting", code: "spend_limit" });
+    expect(listAttentionItems({ status: "open" })).toHaveLength(0);
+  });
+
+  it("starts the work right away when going over budget is allowed", async () => {
+    setPolicy("balanced", { spend: { dailyUsd: 1, monthlyUsd: 100 } });
+    const queued = task("Tidy lib/a.ts");
+    expect(await dispatchProject(PROJECT, { planRunner: plan(), startAgent })).toMatchObject({ status: "asked", code: "spend_limit" });
+    const [decision] = listAttentionItems({ status: "open" });
+    // The continuation uses the real planner, so it fails here (no Claude in tests): the approval is remembered.
+    await answerDecision({ itemId: decision.id, user: { id: "u-admin", role: "admin" }, optionId: "approve" });
+    expect(getImprovementTask(queued.id)?.spendApprovedAt).toBeDefined();
+    patchImprovementTask(queued.id, { holdUntil: undefined });
+    expect(await dispatchProject(PROJECT, { planRunner: plan(), startAgent })).toMatchObject({ status: "dispatched" });
+    expect(listAttentionItems({ status: "open" })).toHaveLength(0);
+    expect(getImprovementTask(queued.id)?.spendApprovedAt).toBeUndefined();
   });
 
   it("with a limit of one, starts only one executing session per project and lets the rest wait", async () => {
@@ -159,7 +218,12 @@ describe("dispatching to a session", () => {
     const queued = task("Tidy lib/a.ts");
     const failing = async () => ({ ok: false, reason: "Claude is not signed in", code: "auth_unavailable" }) as never;
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      expect(await dispatchProject(PROJECT, { planRunner: failing, startAgent })).toMatchObject({ status: "failed" });
+      expect(await dispatchProject(PROJECT, { planRunner: failing, startAgent })).toMatchObject({ status: "failed", code: "failures" });
+      if (attempt < 2) {
+        // A failed plan is not retried at once: the task waits out a backoff.
+        expect(await dispatchProject(PROJECT, { planRunner: plan(), startAgent })).toMatchObject({ status: "waiting", code: "failures" });
+        patchImprovementTask(queued.id, { holdUntil: undefined });
+      }
     }
     expect(getImprovementTask(queued.id)?.dispatchAttempts).toBe(3);
     const result = await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
