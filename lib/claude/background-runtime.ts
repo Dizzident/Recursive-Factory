@@ -2,17 +2,18 @@ import { mkdirSync } from "node:fs";
 
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import type { ResolveClaudeAuthResult } from "@/lib/claude/auth-resolver";
-import { ClaudeSessionManager } from "@/lib/claude/claude-session";
+import { HostUnreachable, ProtocolMismatch, HostRequestError } from "@/lib/agent-host/client";
+import type { HostClient } from "@/lib/agent-host/client";
+import { HostSessionLink, credentialEnvOnly } from "@/lib/agent-host/session-link";
+import { noteHostReachable, noteHostUnreachable } from "@/lib/agent-host/backoff";
 import { attachRuntimeRecorder } from "@/lib/claude/runtime-recorder";
 import {
   ensureRuntimeSession,
   findLiveRuntimeTabForAppSession,
-  markRuntimeSessionStarted,
-  persistStdinPayload,
-  persistStdoutLine
+  markRuntimeSessionStarted
 } from "@/lib/claude/runtime-session-service";
 import { initialExecutionPrompt } from "@/lib/claude/session-plan";
-import { getLogger } from "@/lib/logging/logger";
+import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSessionById, getSystemSettings, updateSessionClaudeRuntime } from "@/lib/mock-db";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import { prepareSessionWorkspace } from "@/lib/session-workspace";
@@ -27,11 +28,13 @@ export const BACKGROUND_TAB_ID = "autopilot";
 
 export type BackgroundStart =
   | { ok: true; runtimeSessionId: string; alreadyRunning: boolean }
-  | { ok: false; reason: string; authUnavailable?: boolean };
+  | { ok: false; reason: string; authUnavailable?: boolean; hostUnreachable?: boolean };
 
 export interface BackgroundRuntimeDeps {
   resolveAuth?: typeof resolveClaudeRuntimeAuth;
-  spawn?: ConstructorParameters<typeof ClaudeSessionManager>[2];
+  /** The agent host client (tests point it at a host in the same process). */
+  client?: HostClient;
+  claudeBinary?: string;
   workspace?: Parameters<typeof prepareSessionWorkspace>[1];
 }
 
@@ -82,22 +85,8 @@ export async function startAgentInBackground(
     storagePath: settings.runtimeDataRoot,
     cwd: workingDirectory,
     auth: auth.info,
-    createManager: ({ resumeSessionId }) =>
-      new ClaudeSessionManager(
-        {
-          cwd: workingDirectory,
-          uid: identity.uid,
-          gid: identity.gid,
-          env: withProjectEnv(session.projectId, auth.env),
-          maxTurns: EXECUTION_MAX_TURNS,
-          permissionMode: settings.sessionPermissionMode,
-          resumeSessionId: resumeSessionId || session.claudeSessionId,
-          onStdinWrite: (payload) => persistStdinPayload(runtimeSession.runtimeSessionId, payload as unknown as Record<string, unknown>),
-          onStdoutLine: (line) => persistStdoutLine(runtimeSession.runtimeSessionId, line)
-        },
-        auth.info,
-        deps.spawn
-      )
+    createManager: ({ runtimeSessionId, snapshotDir }) =>
+      new HostSessionLink({ runtimeSessionId, appSessionId: session.id, projectId: session.projectId, snapshotDir, client: deps.client })
   });
   attachRuntimeRecorder({
     manager: runtimeSession.manager,
@@ -108,9 +97,45 @@ export async function startAgentInBackground(
   updateSessionClaudeRuntime({ sessionId: session.id, runtimeSessionId: runtimeSession.runtimeSessionId, authMode: auth.info.mode });
 
   const message = input.message?.trim();
-  if (runtimeSession.manager.isRunning()) {
-    if (message) {
-      runtimeSession.manager.sendMessage(message);
+  // Re-read: preparing the workspace recorded the worktree and branch the prompt names.
+  const execution = initialExecutionPrompt(getSessionById(session.id) ?? session, runtimeSession.claudeSessionId);
+  const firstMessage = [execution, message].filter(Boolean).join("\n\n");
+  let mode: Awaited<ReturnType<typeof runtimeSession.manager.attachOrStart>>;
+  try {
+    mode = await runtimeSession.manager.attachOrStart({
+      appSessionId: session.id,
+      projectId: session.projectId,
+      cwd: workingDirectory,
+      snapshotDir: runtimeSession.snapshotDir,
+      env: credentialEnvOnly(auth.env),
+      options: {
+        maxTurns: EXECUTION_MAX_TURNS,
+        permissionMode: settings.sessionPermissionMode,
+        resumeSessionId: runtimeSession.claudeSessionId || session.claudeSessionId,
+        claudeBinary: deps.claudeBinary
+      },
+      message: firstMessage || undefined,
+      messageKind: execution ? "execution" : "continuation",
+      followUp: message || undefined
+    });
+    noteHostReachable();
+  } catch (error) {
+    if (error instanceof HostUnreachable || error instanceof ProtocolMismatch) {
+      noteHostUnreachable();
+      logger.warn("background start refused: agent host unavailable", { ...context, reason: error.message });
+      return { ok: false, reason: error.message, hostUnreachable: true };
+    }
+    const reason = error instanceof HostRequestError ? error.message : "The agent host could not start the conversation.";
+    logger.error("background start failed", { ...context, reason, error: serializeError(error) });
+    return { ok: false, reason };
+  }
+
+  if (mode === "paused") {
+    // Paused for a host update: the update orchestrator resumes it; nothing to start here.
+    return { ok: true, runtimeSessionId: runtimeSession.runtimeSessionId, alreadyRunning: true };
+  }
+  if (mode === "attached") {
+    if (message || session.status !== "executing") {
       noteAgentWorking(session.id);
       if (session.status !== "executing") {
         transitionSession(session.id, "executing");
@@ -121,10 +146,6 @@ export async function startAgentInBackground(
 
   markRuntimeSessionStarted(runtimeSession.runtimeSessionId);
   transitionSession(session.id, "executing");
-  // Re-read: preparing the workspace recorded the worktree and branch the prompt names.
-  const execution = initialExecutionPrompt(getSessionById(session.id) ?? session, runtimeSession.claudeSessionId);
-  const firstMessage = [execution, message].filter(Boolean).join("\n\n");
-  runtimeSession.manager.start(firstMessage);
   noteAgentWorking(session.id);
   logger.info("agent started in the background", { ...context, runtimeSessionId: runtimeSession.runtimeSessionId, resumed: !execution });
   return { ok: true, runtimeSessionId: runtimeSession.runtimeSessionId, alreadyRunning: false };

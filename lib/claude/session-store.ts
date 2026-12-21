@@ -1,8 +1,11 @@
-import { ClaudeSessionManager } from "@/lib/claude/claude-session";
+import type { HostSessionLink } from "@/lib/agent-host/session-link";
+
+/** What the app holds for a conversation: a link to the agent host, which owns the process. */
+export type RuntimeManager = HostSessionLink;
 
 interface RuntimeSessionManagerRecord {
   runtimeSessionId: string;
-  manager: ClaudeSessionManager;
+  manager: RuntimeManager;
   started: boolean;
   attachedAt: number;
 }
@@ -17,7 +20,7 @@ function destroyRecord(record: RuntimeSessionManagerRecord): void {
   runtimeManagersById.delete(record.runtimeSessionId);
 }
 
-export function attachRuntimeManager(input: { runtimeSessionId: string; manager: ClaudeSessionManager; started?: boolean }): RuntimeSessionManagerRecord {
+export function attachRuntimeManager(input: { runtimeSessionId: string; manager: RuntimeManager; started?: boolean }): RuntimeSessionManagerRecord {
   const existing = runtimeManagersById.get(input.runtimeSessionId);
   if (existing) {
     existing.manager = input.manager;
@@ -40,7 +43,7 @@ export function getRuntimeManager(runtimeSessionId: string): RuntimeSessionManag
   return runtimeManagersById.get(runtimeSessionId);
 }
 
-/** True when a Claude process for this runtime session is running in this server. */
+/** True when the link knows the host runs a process for this runtime session (the database row says the same after a restart). */
 export function isRuntimeManagerLive(runtimeSessionId: string): boolean {
   return runtimeManagersById.get(runtimeSessionId)?.manager.isRunning() === true;
 }

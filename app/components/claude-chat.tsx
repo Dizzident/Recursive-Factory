@@ -31,6 +31,7 @@ export function ClaudeChat({ projectId, appSessionId }: { projectId: string; app
     totalCost,
     claudeSessionId,
     error,
+    hostStatus,
     restartSession
   } = useClaude({
     projectId,
@@ -76,6 +77,19 @@ export function ClaudeChat({ projectId, appSessionId }: { projectId: string; app
           )
         )}
       </div>
+
+      {hostStatus !== "ok" ? (
+        <div role="status" className="border border-accent bg-accent/10 px-3 py-2 text-sm text-accent">
+          <p className="font-semibold uppercase tracking-wider">
+            {hostStatus === "protocol_mismatch" ? "Agent host needs an update" : "Agent host unreachable"}
+          </p>
+          <p className="mt-1 text-text">
+            {hostStatus === "protocol_mismatch"
+              ? "The app and the agent host speak different protocol versions. The agent keeps its place; update the host or the app so both match."
+              : "The app cannot reach the process that runs the agent (it may be restarting or being updated). Nothing is lost: the conversation continues there and this page reconnects by itself."}
+          </p>
+        </div>
+      ) : null}
 
       {error ? (
         <div className="flex flex-wrap items-center justify-between gap-3 border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">

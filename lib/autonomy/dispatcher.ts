@@ -3,6 +3,7 @@ import { requestDecision } from "@/lib/autonomy/decisions";
 import { checkSpend, clearFailures, estimateSessionCostUsd, failureCount, recordFailure } from "@/lib/autonomy/guards";
 import { assessPlanRisk, decidePlanApproval, decideTaskDispatch, detectHardStops } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, listAutopilotProjectIds, loadPolicy } from "@/lib/autonomy/policy-store";
+import { mayAttemptHostWork } from "@/lib/agent-host/backoff";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { runInPlanLane } from "@/lib/claude/background-jobs";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
@@ -184,6 +185,10 @@ export async function startOrQueueSession(sessionId: string, deps: DispatchDeps 
 /** Starts approved sessions that were waiting, oldest first, as far as the limits and area separation allow. */
 export async function startWaitingSessions(deps: DispatchDeps = {}): Promise<string[]> {
   const started: string[] = [];
+  // The agent host was unreachable a moment ago: the sessions stay queued and are tried again after the backoff.
+  if (!mayAttemptHostWork()) {
+    return started;
+  }
   for (const projectId of listAutopilotProjectIds()) {
     const waiting = listSessionsForProject(projectId)
       .filter((session) => session.status === "approved" && session.autoStart)

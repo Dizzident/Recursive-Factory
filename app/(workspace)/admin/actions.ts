@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 
 import { runLoggedAction } from "@/lib/actions/run-action";
 import { requireRole } from "@/lib/auth";
+import { drainAgentHost, resumeAfterUpdate } from "@/lib/agent-host/update";
 import { getLogger } from "@/lib/logging/logger";
 import { parseLimitInput } from "@/lib/parallel/limits";
 import { deactivateUser, inviteUser, updateSystemSettings, updateUserRole } from "@/lib/mock-db";
@@ -131,5 +132,47 @@ export async function saveSettingsAction(formData: FormData) {
       ...limits
     });
     redirect("/admin?tab=systemSettings&toast=settings_saved");
+  });
+}
+
+/**
+ * "Update agent host", step 1: the host stops taking new work and pauses every conversation at a turn boundary. The
+ * operator then replaces the host (scripts/deploy-agent-host.sh does all steps); the app resumes the conversations
+ * once the new host is up. Admin only.
+ */
+export async function drainAgentHostAction() {
+  await runLoggedAction(logger, { route: "/admin#drainAgentHost" }, async (_log, setMeta) => {
+    const actor = await requireRole(["admin"]);
+    setMeta({ userId: actor.id });
+    try {
+      const summary = await drainAgentHost();
+      setMeta({ paused: summary.paused.length, failed: summary.failed.length });
+      redirect(`/admin?tab=systemSettings&toast=agent_host_drained&paused=${summary.paused.length}&failed=${summary.failed.length}`);
+    } catch (error) {
+      if (error && typeof error === "object" && "digest" in error) {
+        throw error;
+      }
+      setMeta({ error: error instanceof Error ? error.message : "drain failed" });
+      redirect("/admin?tab=systemSettings&error=agent_host_unreachable");
+    }
+  });
+}
+
+/** After the host was replaced (or to cancel a drain): resume the conversations the drain paused. Admin only. */
+export async function resumeAgentHostAction() {
+  await runLoggedAction(logger, { route: "/admin#resumeAgentHost" }, async (_log, setMeta) => {
+    const actor = await requireRole(["admin"]);
+    setMeta({ userId: actor.id });
+    try {
+      const result = await resumeAfterUpdate();
+      setMeta({ resumed: result.resumed.length, failed: result.resumeFailed.length });
+      redirect(`/admin?tab=systemSettings&toast=agent_host_resumed&resumed=${result.resumed.length}&failed=${result.resumeFailed.length}`);
+    } catch (error) {
+      if (error && typeof error === "object" && "digest" in error) {
+        throw error;
+      }
+      setMeta({ error: error instanceof Error ? error.message : "resume failed" });
+      redirect("/admin?tab=systemSettings&error=agent_host_unreachable");
+    }
   });
 }

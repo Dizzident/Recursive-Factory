@@ -1,3 +1,4 @@
+import { reconcileHost } from "@/lib/agent-host/reconcile";
 import { runDispatcherOnce, startWaitingSessions } from "@/lib/autonomy/dispatcher";
 import { scanFinishedSessions } from "@/lib/autonomy/finished-work";
 import { routePendingProposals } from "@/lib/autonomy/proposals";
@@ -37,6 +38,9 @@ export interface ScanSummary {
 /** Frequent pass: resume interrupted sessions, look at finished work, route playbook proposals, start waiting sessions. */
 export function runAutopilotScan(): Promise<ScanSummary | undefined> {
   return exclusive("scan", async () => {
+    // First the app's view of the agent host (conversations it owns, ones paused for an update), so recovery never
+    // resumes a conversation the host still has.
+    await reconcileHost().catch((error) => logger.error("agent host reconcile failed", { error: serializeError(error) }));
     const recovered = await recoverInterruptedSessions();
     const finished = await scanFinishedSessions();
     const proposals = routePendingProposals();

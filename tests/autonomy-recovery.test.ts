@@ -1,3 +1,4 @@
+import { startTestHost } from "./agent-host-harness";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 
@@ -28,6 +29,18 @@ function fakeChild() {
   return child;
 }
 
+const hostClients = new Map<unknown, import("@/lib/agent-host/client").HostClient>();
+/** An in-process agent host whose Claude processes are made by `spawn` (the fake child); one host per spawn function. */
+async function hostFor(spawn: unknown) {
+  const known = hostClients.get(spawn);
+  if (known) {
+    return known;
+  }
+  const started = await startTestHost({ spawnImpl: spawn as never });
+  hostClients.set(spawn, started.client);
+  return started.client;
+}
+
 const authOk = async () => ({ mode: "api_key" as const, env: {} as NodeJS.ProcessEnv, info: { mode: "api_key" as const } });
 const later = new Date(Date.now() + 10 * 60_000);
 
@@ -45,7 +58,7 @@ describe("starting the agent without a browser", () => {
     setSessionPlan(session.id, "Steps:\n1. Add it");
     const child = fakeChild();
     const spawn = vi.fn(() => child as never);
-    const started = await startAgentInBackground({ sessionId: session.id }, { resolveAuth: authOk, spawn });
+    const started = await startAgentInBackground({ sessionId: session.id }, { resolveAuth: authOk, client: await hostFor(spawn) });
     expect(started).toMatchObject({ ok: true, alreadyRunning: false });
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(stdinOf(child)).toContain("## Approved plan");
@@ -57,7 +70,7 @@ describe("starting the agent without a browser", () => {
     updateSessionClaudeRuntime({ sessionId: session.id, claudeSessionId: "claude-abc" });
     const child = fakeChild();
     const spawn = vi.fn(() => child as never);
-    await startAgentInBackground({ sessionId: session.id, message: RESTART_MESSAGE }, { resolveAuth: authOk, spawn });
+    await startAgentInBackground({ sessionId: session.id, message: RESTART_MESSAGE }, { resolveAuth: authOk, client: await hostFor(spawn) });
     const args = (spawn.mock.calls[0] as unknown as [string, string[]])[1];
     expect(args[args.indexOf("--resume") + 1]).toBe("claude-abc");
     const sent = stdinOf(child);
@@ -68,7 +81,7 @@ describe("starting the agent without a browser", () => {
   it("keeps recording output and the turn state with no browser attached", async () => {
     const session = executingSession({ idle: false });
     const child = fakeChild();
-    await startAgentInBackground({ sessionId: session.id, message: RESTART_MESSAGE }, { resolveAuth: authOk, spawn: vi.fn(() => child as never) });
+    await startAgentInBackground({ sessionId: session.id, message: RESTART_MESSAGE }, { resolveAuth: authOk, client: await hostFor(vi.fn(() => child as never)) });
     const lines = [
       { type: "system", subtype: "init", session_id: "claude-new" },
       { type: "assistant", message: { content: [{ type: "text", text: "Working on it" }] } },
@@ -87,7 +100,7 @@ describe("starting the agent without a browser", () => {
   it("marks the session failed when Claude reports a non-success result", async () => {
     const session = executingSession({ idle: false });
     const child = fakeChild();
-    await startAgentInBackground({ sessionId: session.id, message: "go" }, { resolveAuth: authOk, spawn: vi.fn(() => child as never) });
+    await startAgentInBackground({ sessionId: session.id, message: "go" }, { resolveAuth: authOk, client: await hostFor(vi.fn(() => child as never)) });
     child.stdout.write(JSON.stringify({ type: "result", subtype: "error_max_turns", result: "Out of turns" }) + "\n");
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(getSessionById(session.id)?.status).toBe("failed");
@@ -97,12 +110,12 @@ describe("starting the agent without a browser", () => {
     const session = executingSession({ idle: false });
     const child = fakeChild();
     const spawn = vi.fn(() => child as never);
-    await startAgentInBackground({ sessionId: session.id, message: "first" }, { resolveAuth: authOk, spawn });
+    await startAgentInBackground({ sessionId: session.id, message: "first" }, { resolveAuth: authOk, client: await hostFor(spawn) });
     expect(hasLiveRuntimeForAppSession(session.id)).toBe(true);
     expect(findLiveRuntimeTabForAppSession(session.id, "u-admin")).toBe("autopilot");
     expect(findLiveRuntimeTabForAppSession(session.id, "u-power")).toBeUndefined();
     stdinOf(child);
-    const again = await startAgentInBackground({ sessionId: session.id, message: "second" }, { resolveAuth: authOk, spawn });
+    const again = await startAgentInBackground({ sessionId: session.id, message: "second" }, { resolveAuth: authOk, client: await hostFor(spawn) });
     expect(again).toMatchObject({ ok: true, alreadyRunning: true });
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(stdinOf(child)).toContain("second");
@@ -113,7 +126,7 @@ describe("starting the agent without a browser", () => {
     const spawn = vi.fn();
     const result = await startAgentInBackground(
       { sessionId: session.id },
-      { resolveAuth: async () => ({ mode: "unavailable" as const, env: {} as NodeJS.ProcessEnv, info: { mode: "unavailable" as const, reason: "No login" } }), spawn: spawn as never }
+      { resolveAuth: async () => ({ mode: "unavailable" as const, env: {} as NodeJS.ProcessEnv, info: { mode: "unavailable" as const, reason: "No login" } }), client: await hostFor(spawn) }
     );
     expect(result).toMatchObject({ ok: false, authUnavailable: true, reason: "No login" });
     expect(spawn).not.toHaveBeenCalled();

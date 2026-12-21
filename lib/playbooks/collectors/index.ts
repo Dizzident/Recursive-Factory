@@ -31,7 +31,7 @@ export const COLLECTOR_DESCRIPTIONS: Record<PlaybookCollectorId, string> = {
   costs: "Claude spend by day, source and playbook",
   improvement_queue: "Open improvement tasks and their age",
   playbook_runs: "Latest run of every other playbook and unacknowledged attention items",
-  deployment: "Uptime, versions, scheduler jobs, database/disk size, checkout commit, GitHub Actions",
+  deployment: "Uptime, versions, agent host (version, protocol, uptime, running/paused conversations, reachability), scheduler jobs, database/disk size, checkout commit, GitHub Actions",
   playbook_review: "For the target playbooks: current version, recent runs with objective signals, grades, reports, feedback, attention outcomes, reference examples, proposals and outcome checks",
   feedback: "New user feedback (application-level), with the session / investigation it concerns"
 };

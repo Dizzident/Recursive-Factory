@@ -151,6 +151,35 @@ export class ClaudeSessionManager extends EventEmitter {
     this.writeStdin(payload);
   }
 
+  /** Asks the CLI to stop the current turn (the control request the Claude SDK sends). The process keeps running. */
+  interrupt(): void {
+    this.writeStdin({
+      type: "control_request",
+      request_id: `rf-interrupt-${Date.now()}`,
+      request: { subtype: "interrupt" }
+    } as unknown as ClaudeMessageInput);
+  }
+
+  /**
+   * Stops the process and waits until it has exited (SIGKILL after `graceMs`). Unlike destroy() the exit event still
+   * reaches the listeners, so the owner can tell a requested stop from a crash.
+   */
+  stop(graceMs = 5000): Promise<void> {
+    const child = this.child;
+    if (!child) {
+      this.started = false;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      const killer = setTimeout(() => child.kill("SIGKILL"), graceMs);
+      child.once("exit", () => {
+        clearTimeout(killer);
+        resolve();
+      });
+      child.kill("SIGTERM");
+    });
+  }
+
   destroy(): void {
     if (!this.child) {
       this.started = false;

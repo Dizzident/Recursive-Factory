@@ -110,7 +110,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "8";
+export const CURRENT_DATA_SCHEMA_VERSION = "9";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -258,7 +258,11 @@ function initializeSchema(): void {
       snapshot_dir TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
-      last_activity_at TEXT NOT NULL
+      last_activity_at TEXT NOT NULL,
+      host_owned INTEGER NOT NULL DEFAULT 0,
+      host_state TEXT,
+      host_last_offset INTEGER NOT NULL DEFAULT 0,
+      paused_at TEXT
     );
 
     CREATE UNIQUE INDEX IF NOT EXISTS idx_claude_runtime_sessions_composite
@@ -1298,6 +1302,27 @@ function applyUpgradeToV8(): void {
   }
 }
 
+/**
+ * v9: agent host. Conversations live in a separate long-lived process; the runtime session rows remember whether the
+ * host owns the conversation, the state the host last reported, how far the app has processed the host's event log and
+ * when it was paused. Additive and idempotent (fresh databases already have the columns).
+ */
+function applyUpgradeToV9(): void {
+  const columns = [
+    { name: "host_owned", definition: "INTEGER NOT NULL DEFAULT 0" },
+    { name: "host_state", definition: "TEXT" },
+    { name: "host_last_offset", definition: "INTEGER NOT NULL DEFAULT 0" },
+    { name: "paused_at", definition: "TEXT" }
+  ];
+  const database = db();
+  const existing = new Set((database.prepare("PRAGMA table_info(claude_runtime_sessions)").all() as Array<{ name: string }>).map((column) => column.name));
+  for (const column of columns) {
+    if (!existing.has(column.name)) {
+      database.exec(`ALTER TABLE claude_runtime_sessions ADD COLUMN ${column.name} ${column.definition}`);
+    }
+  }
+}
+
 /** New and migrated projects start at 2; the factory's own project is seeded with 3. */
 export function defaultMaxParallelSessionsFor(projectId: string): number {
   return projectId === TEMPLATE_PROJECT_ID ? 3 : DEFAULT_MAX_PARALLEL_SESSIONS;
@@ -1338,6 +1363,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 7) {
     applyUpgradeToV8();
+    return;
+  }
+  if (fromVersion === 8) {
+    applyUpgradeToV9();
     return;
   }
 

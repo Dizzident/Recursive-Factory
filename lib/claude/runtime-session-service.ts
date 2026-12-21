@@ -9,13 +9,12 @@ import {
   markRuntimeManagerStarted
 } from "@/lib/claude/session-store";
 import {
-  appendRuntimeEvent,
-  appendRuntimeStdin,
-  appendRuntimeStdout,
   ensureRuntimeSnapshotDir,
   resolveRuntimeSessionSnapshotDir,
   writeRuntimeSnapshotMeta
 } from "@/lib/claude/runtime-session-log";
+import { isLiveState } from "@/lib/agent-host/protocol";
+import { getHostClient } from "@/lib/agent-host/client";
 import {
   clearPermissionRequests,
   deletePermissionRequest,
@@ -31,8 +30,8 @@ import {
 } from "@/lib/claude/runtime-session-repo";
 import { noteAgentWorking } from "@/lib/autonomy/turns";
 import { listSessionsForProject, recordClaudeUsage } from "@/lib/mock-db";
-import type { ClaudeRuntimeSessionStatus } from "@/lib/claude/runtime-session-repo";
-import type { ClaudeSessionManager } from "@/lib/claude/claude-session";
+import type { ClaudeRuntimeSessionRow, ClaudeRuntimeSessionStatus } from "@/lib/claude/runtime-session-repo";
+import type { RuntimeManager } from "@/lib/claude/session-store";
 import type { ClaudeEvent, ClaudePermissionRequest, ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
 
 const SESSION_TTL_MS = 30 * 60 * 1000;
@@ -85,7 +84,8 @@ function runMaintenance(): void {
   const now = Date.now();
   const activeOrDetached = listRuntimeSessionsByStatuses(["active", "detached"]);
   for (const session of activeOrDetached) {
-    if (now - toMs(session.lastActivityAt) <= SESSION_TTL_MS) {
+    // A conversation paused for a host update is waiting, not idle: it is resumed, never expired.
+    if (session.hostState === "paused" || now - toMs(session.lastActivityAt) <= SESSION_TTL_MS) {
       continue;
     }
 
@@ -94,6 +94,10 @@ function runMaintenance(): void {
       lastActivityAt: nowIso()
     });
     destroyRuntimeManager(session.runtimeSessionId);
+    if (session.hostOwned) {
+      // The idle process is the host's: ask it to stop (best effort; an unreachable host keeps it until the next pass).
+      void getHostClient().request({ op: "stop", runtimeSessionId: session.runtimeSessionId }).catch(() => undefined);
+    }
   }
 
   const expirable = listRuntimeSessionsByStatuses(["expired", "ended"]);
@@ -110,9 +114,22 @@ function runMaintenance(): void {
   }
 }
 
+/** True when the row's conversation has a running process (the host's last reported state, or a live link in this server). */
+function isRowLive(row: ClaudeRuntimeSessionRow): boolean {
+  return (row.hostOwned && isLiveState(row.hostState)) || isRuntimeManagerLive(row.runtimeSessionId);
+}
+
 /** True when a Claude process is currently running for the app session (any tab, any user). */
 export function hasLiveRuntimeForAppSession(appSessionId: string): boolean {
-  return listRuntimeSessionsForAppSession(appSessionId).some((row) => isRuntimeManagerLive(row.runtimeSessionId));
+  return listRuntimeSessionsForAppSession(appSessionId).some(isRowLive);
+}
+
+/**
+ * True when the agent host owns the app session's conversation, running or paused for a host update. Interrupted-session
+ * recovery leaves such sessions alone: the host (and the update orchestrator) continues them.
+ */
+export function hasHostOwnedRuntimeForAppSession(appSessionId: string): boolean {
+  return listRuntimeSessionsForAppSession(appSessionId).some((row) => row.hostOwned && (isLiveState(row.hostState) || row.hostState === "paused"));
 }
 
 /**
@@ -120,7 +137,7 @@ export function hasLiveRuntimeForAppSession(appSessionId: string): boolean {
  * (for example one the autopilot started in the background) instead of starting a second one in the same checkout.
  */
 export function findLiveRuntimeTabForAppSession(appSessionId: string, userId: string): string | undefined {
-  return listRuntimeSessionsForAppSession(appSessionId).find((row) => row.userId === userId && isRuntimeManagerLive(row.runtimeSessionId))?.tabId;
+  return listRuntimeSessionsForAppSession(appSessionId).find((row) => row.userId === userId && (isRowLive(row) || (row.hostOwned && row.hostState === "paused")))?.tabId;
 }
 
 /**
@@ -153,7 +170,7 @@ export interface RuntimeSessionHydrated {
   auth: ClaudeRuntimeAuthInfo;
   cwd: string;
   snapshotDir: string;
-  manager: ClaudeSessionManager;
+  manager: RuntimeManager;
   recovered: boolean;
 }
 
@@ -192,7 +209,7 @@ export function ensureRuntimeSession(input: {
   storagePath: string;
   cwd: string;
   auth: ClaudeRuntimeAuthInfo;
-  createManager: (options: { resumeSessionId?: string; snapshotDir: string }) => ClaudeSessionManager;
+  createManager: (options: { resumeSessionId?: string; snapshotDir: string; runtimeSessionId: string }) => RuntimeManager;
 }): RuntimeSessionHydrated {
   ensureRuntimeSessionMaintenance();
 
@@ -231,8 +248,14 @@ export function ensureRuntimeSession(input: {
   }
 
   let recovered = false;
-  const managerRecord = getRuntimeManager(row.runtimeSessionId);
-  if (!managerRecord && row.status === "active") {
+  let managerRecord = getRuntimeManager(row.runtimeSessionId);
+  if (managerRecord?.manager.isClosed()) {
+    // The conversation's process exited and its link stopped following: a restart needs a fresh link.
+    destroyRuntimeManager(row.runtimeSessionId);
+    managerRecord = undefined;
+  }
+  const hostKeepsRunning = row.hostOwned && (isLiveState(row.hostState) || row.hostState === "paused");
+  if (!managerRecord && row.status === "active" && !hostKeepsRunning) {
     row = updateRuntimeSession(row.runtimeSessionId, {
       status: runtimeStatusForDetached(row.status),
       authMode: input.auth.mode
@@ -244,7 +267,8 @@ export function ensureRuntimeSession(input: {
   if (!attached) {
     const manager = input.createManager({
       resumeSessionId: row.claudeSessionId,
-      snapshotDir: row.snapshotDir
+      snapshotDir: row.snapshotDir,
+      runtimeSessionId: row.runtimeSessionId
     });
     attached = attachRuntimeManager({
       runtimeSessionId: row.runtimeSessionId,
@@ -252,6 +276,7 @@ export function ensureRuntimeSession(input: {
       started: false
     });
     if (row.status === "active") {
+      // A conversation the host kept running across an app restart is "recovered" too: the page replays it.
       recovered = row.started;
     }
   }
@@ -340,34 +365,15 @@ export function clearAllPermissionRequestsForRuntime(runtimeSessionId: string): 
   clearPermissionRequests(runtimeSessionId);
 }
 
-export function persistStdinPayload(runtimeSessionId: string, payload: Record<string, unknown>): void {
-  const row = getRuntimeSessionById(runtimeSessionId);
-  if (!row) {
-    return;
-  }
-  appendRuntimeStdin(row.snapshotDir, payload);
-  touchRuntimeSession(runtimeSessionId);
-  if (payload.type === "user") {
-    // A message went to the agent: it is working again until its next result.
-    noteAgentWorking(row.appSessionId);
-  }
-}
-
-export function persistStdoutLine(runtimeSessionId: string, rawLine: string): void {
-  const row = getRuntimeSessionById(runtimeSessionId);
-  if (!row) {
-    return;
-  }
-  appendRuntimeStdout(row.snapshotDir, rawLine);
-  touchRuntimeSession(runtimeSessionId);
-}
-
+/**
+ * What the app does with an event the host reported. The host already wrote the event to the conversation's log (the
+ * replay source); the app records its own side: activity, cost ledger. Safe to repeat (the ledger entry is updated in place).
+ */
 export function persistRuntimeEvent(runtimeSessionId: string, event: ClaudeEvent): void {
   const row = getRuntimeSessionById(runtimeSessionId);
   if (!row) {
     return;
   }
-  appendRuntimeEvent(row.snapshotDir, event);
   touchRuntimeSession(runtimeSessionId);
   if (event.type === "result" && typeof event.totalCostUsd === "number" && event.totalCostUsd > 0) {
     // The CLI reports cumulative spend for the process; keep one ledger entry per runtime session, updated in place.

@@ -412,3 +412,31 @@ Remaining (nothing in sections 1-3 of the brief was dropped; these are what was 
 - [ ] Known limit: area prediction is heuristic (paths, keyword map); two tasks that touch the same code without naming it can still run together and meet at integration
 - [ ] Known limit: a failed session's worktree is removed after a rescue commit even if its branch was never pushed (the branch itself stays in the shared checkout); deleting a project does not remove its worktrees
 - [ ] Next: show the integration state and waiting reason on the session page, and a "retry integration" button after an escalation
+
+
+### 29) Agent host (2026-12-21)
+Not part of `SPEC.md`; see `docs/AGENT_HOST.md`. Branch `rf/agent-host`, built on `rf/base-for-lanes`. Order: A (host, client, stream, web-restart survival), B (pause/resume, drain), C (deploy scripts, health).
+
+Phase A: host, client, stream
+- [ ] Protocol (`lib/agent-host/protocol.ts`): versioned JSON lines, request ids, typed ops (hello, start, send, permission, interrupt, stop, pause, resume, status, subscribe, unsubscribe, drain, undrain), stream framer (partial lines, size limit, malformed / unknown-version frames rejected)
+- [ ] Host core (`lib/agent-host/host.ts`, `scripts/agent-host.mjs`): root-only socket (dir 0700, socket 0600, verified at start), spawns Claude as the project user in the session worktree with `withProjectEnv`, persists every output line and event with monotonic offsets, tracks state (starting, running, idle, paused, exited) and cost, state file on the data volume
+- [ ] Client (`lib/agent-host/client.ts`): connect, timeouts, backoff, typed errors (`HostUnreachable`, `ProtocolMismatch`), subscribe from an offset
+- [ ] App rewired: session start, follow-ups, permission answers, Mark Completed and the stream route go through the host; the in-process manager is a host-backed link; stream route replays from an offset (SSE `id` / `Last-Event-ID`) and then tails
+- [ ] "Agent host unreachable" state in the stream and the session screen; autopilot recovery treats an unreachable host as retryable with backoff
+- [ ] Compose service `agent-host` (same image, shared data/code/homes/run volumes, no app secrets), entrypoint role, app startup never signals host-owned children
+- [ ] Tests: protocol, framer, socket permissions, start/send/subscribe/replay with a mock CLI, web-restart survival, host unreachable
+
+Phase B: pause, resume, drain
+- [ ] `pause` at a turn boundary (interrupt after a timeout), Claude session id and state recorded, process stopped
+- [ ] `resume` with `claude --resume <id>` in the same worktree and a short continuation message; the execution prompt is never re-sent
+- [ ] `drain`: refuse new work, pause everything, persist the pause set; app orchestrator (`lib/agent-host/update.ts`) resumes when the host is back; admin action "Update agent host", CLI `scripts/agent-host-ctl.mjs`
+- [ ] Section 27 recovery does not resume conversations the host owns (running or paused)
+- [ ] Tests: turn boundary, interrupt after timeout, resume without the execution prompt, drain-and-update with a host restart, no double resume, pause state across a host crash
+
+Phase C: deploy and health
+- [ ] `scripts/deploy-web.sh` and `scripts/deploy-agent-host.sh` (operator only)
+- [ ] Deployment collector and Deployment Check playbook report host version, protocol, uptime, running / paused counts, socket reachability; admin deployment UI shows it
+- [ ] Data schema v9 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`): runtime session columns `host_owned`, `host_state`, `host_last_offset`, `paused_at`, with a migration test
+- [ ] `docs/AGENT_HOST.md`; `docs/AUTONOMY.md`, `docs/PARALLEL_SESSIONS.md`, `AGENTS.md` updated
+
+Remaining (filled in at the end)
