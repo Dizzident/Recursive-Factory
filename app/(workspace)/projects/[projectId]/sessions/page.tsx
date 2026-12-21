@@ -1,18 +1,11 @@
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { SessionStatusBadge } from "@/components/status-badge";
 import { requireProjectAccess } from "@/lib/access-control";
 import { getAgentById, getProjectById, isProjectInitializationRequired, listAgents, listSessionsForProject } from "@/lib/mock-db";
-
-async function applyFiltersAction(formData: FormData) {
-  "use server";
-  const projectId = String(formData.get("projectId") || "");
-  const status = String(formData.get("status") || "all");
-  const agentId = String(formData.get("agentId") || "all");
-  redirect(`/projects/${projectId}/sessions?status=${status}&agentId=${agentId}`);
-}
+import { applyFiltersAction } from "./actions";
 
 export default async function ProjectSessionsPage({
   params,

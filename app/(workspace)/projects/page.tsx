@@ -1,30 +1,13 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { requireSessionUser } from "@/lib/auth";
-import { getLogger } from "@/lib/logging/logger";
 import {
   getGithubAppSettingsSummary,
   getGithubAuthorization,
-  initializeProjectWithGithub,
   listGithubOrganizationsForUser,
-  listProjectsForUser,
-  upsertGithubAppCredentials
+  listProjectsForUser
 } from "@/lib/mock-db";
-import { createGithubRepositoryRemote, deleteGithubRepositoryRemote } from "@/lib/github";
-import { logRequestEnd, logRequestError, logRequestStart } from "@/lib/logging/request-log";
-
-const logger = getLogger("workspace.projects");
-
-function buildProjectsModalUrl(params: Record<string, string | undefined>): string {
-  const search = new URLSearchParams({ modal: "createProjectModal" });
-  for (const [key, value] of Object.entries(params)) {
-    if (value) {
-      search.set(key, value);
-    }
-  }
-  return `/projects?${search.toString()}`;
-}
+import { createProjectAction, connectGithubAction, saveGithubSettingsAction } from "./actions";
 
 function isProjectCreateError(error?: string): boolean {
   if (!error) {
@@ -48,89 +31,6 @@ function createProjectModalErrorMessage(error?: string): string | undefined {
     return "Project initialization cannot continue because required fields are missing.";
   }
   return "Project initialization cannot continue due to a system error. Contact an administrator.";
-}
-
-async function createProjectAction(formData: FormData) {
-  "use server";
-
-  const requestLog = logRequestStart(logger, { route: "/projects:createProjectAction", method: "SERVER_ACTION" });
-  const name = String(formData.get("name") || "").trim();
-  const description = String(formData.get("description") || "").trim();
-  const githubOrg = String(formData.get("githubOrg") || "").trim();
-  const grant = formData.get("grant") === "on";
-  const userId = String(formData.get("userId") || "").trim();
-
-  if (!name || !description || !githubOrg || !grant || !userId) {
-    logRequestEnd(logger, requestLog, 400, { userId, reason: "invalid_project_input" });
-    redirect(buildProjectsModalUrl({ error: "invalid_project_input", githubOrg, name, description }));
-  }
-
-  let result;
-  try {
-    result = await initializeProjectWithGithub({
-      name,
-      description,
-      githubOrg,
-      createdByUserId: userId,
-      createRemoteRepository: createGithubRepositoryRemote,
-      deleteRemoteRepository: deleteGithubRepositoryRemote
-    });
-  } catch (error) {
-    logRequestError(logger, requestLog, error, { userId, githubOrg, projectName: name });
-    throw error;
-  }
-  if (!result.ok) {
-    // Keep UI messaging generic for internal failures, but log root cause server-side.
-    logger.error("project initialization failed", {
-      requestId: requestLog.requestId,
-      error: result.error,
-      errorDescription: result.errorDescription,
-      githubOrg,
-      userId,
-      projectName: name
-    });
-    logRequestEnd(logger, requestLog, 500, { userId, githubOrg, error: result.error });
-    redirect(buildProjectsModalUrl({ error: result.error, githubOrg, name, description }));
-  }
-
-  logRequestEnd(logger, requestLog, 201, { userId, projectId: result.value.id });
-  redirect(`/projects/${result.value.id}`);
-}
-
-async function connectGithubAction(formData: FormData) {
-  "use server";
-
-  const nextPath = "/projects?modal=createProjectModal";
-  redirect(`/api/github/connect/start?next=${encodeURIComponent(nextPath)}`);
-}
-
-async function saveGithubSettingsAction(formData: FormData) {
-  "use server";
-
-  const userId = String(formData.get("userId") || "").trim();
-  const role = String(formData.get("userRole") || "").trim();
-  const clientId = String(formData.get("clientId") || "").trim();
-  const clientSecret = String(formData.get("clientSecret") || "").trim();
-  const callbackUrl = String(formData.get("callbackUrl") || "").trim();
-
-  if (!userId || ![ "admin", "power_user" ].includes(role)) {
-    redirect("/projects?error=github_settings_forbidden");
-  }
-  if (!clientId || !clientSecret || !callbackUrl) {
-    redirect("/projects?modal=githubSettingsModal&error=invalid_github_settings");
-  }
-
-  try {
-    const callback = new URL(callbackUrl);
-    if (!["http:", "https:"].includes(callback.protocol)) {
-      throw new Error("invalid protocol");
-    }
-  } catch {
-    redirect("/projects?modal=githubSettingsModal&error=invalid_github_settings");
-  }
-
-  upsertGithubAppCredentials({ clientId, clientSecret, callbackUrl });
-  redirect("/projects?toast=github_settings_saved");
 }
 
 export default async function ProjectsPage({
@@ -222,7 +122,6 @@ export default async function ProjectsPage({
                 Close
               </Link>
             </div>
-            <input type="hidden" name="userId" value={user.id} />
             {createProjectModalError ? (
               <p className="mb-4 border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">{createProjectModalError}</p>
             ) : null}
@@ -287,8 +186,6 @@ export default async function ProjectsPage({
                 Close
               </Link>
             </div>
-            <input type="hidden" name="userId" value={user.id} />
-            <input type="hidden" name="userRole" value={user.role} />
             <div className="space-y-4">
               <div className="rounded border border-border bg-panel/70 p-3 text-xs text-muted">
                 <p>Status: {githubSettingsSummary.configured ? "Configured" : "Not configured"}</p>

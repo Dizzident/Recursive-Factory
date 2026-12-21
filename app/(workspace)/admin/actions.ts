@@ -1,0 +1,104 @@
+"use server";
+
+import { redirect } from "next/navigation";
+
+import { runLoggedAction } from "@/lib/actions/run-action";
+import { requireRole } from "@/lib/auth";
+import { getLogger } from "@/lib/logging/logger";
+import { deactivateUser, inviteUser, updateSystemSettings, updateUserRole } from "@/lib/mock-db";
+import type { UserRole } from "@/lib/types";
+
+const logger = getLogger("action.admin");
+const USER_ROLES: readonly UserRole[] = ["admin", "power_user", "standard"];
+
+function isValidEmail(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
+function isUserRole(value: string): value is UserRole {
+  return (USER_ROLES as readonly string[]).includes(value);
+}
+
+export async function inviteUserAction(formData: FormData) {
+  await runLoggedAction(logger, { route: "/admin#inviteUser" }, async (_log, setMeta) => {
+    const actor = await requireRole(["admin"]);
+    setMeta({ userId: actor.id });
+
+    const email = String(formData.get("email") || "").trim().toLowerCase();
+    const role = String(formData.get("role") || "standard");
+
+    if (!isValidEmail(email) || !isUserRole(role)) {
+      redirect("/admin?tab=userManagement&modal=inviteUserModal&error=invalid_email");
+    }
+
+    inviteUser(email, role);
+    setMeta({ invitedRole: role });
+    redirect("/admin?tab=userManagement&toast=user_invited");
+  });
+}
+
+export async function editUserRoleAction(formData: FormData) {
+  await runLoggedAction(logger, { route: "/admin#editUserRole" }, async (_log, setMeta) => {
+    const actor = await requireRole(["admin"]);
+    setMeta({ userId: actor.id });
+
+    const userId = String(formData.get("userId") || "");
+    const role = String(formData.get("role") || "");
+    if (!userId || !isUserRole(role)) {
+      redirect("/admin?tab=userManagement&error=invalid_role_update");
+    }
+
+    updateUserRole(userId, role);
+    setMeta({ targetUserId: userId, role });
+    redirect("/admin?tab=userManagement&toast=role_updated");
+  });
+}
+
+export async function deactivateUserAction(formData: FormData) {
+  await runLoggedAction(logger, { route: "/admin#deactivateUser" }, async (_log, setMeta) => {
+    const actor = await requireRole(["admin"]);
+    setMeta({ userId: actor.id });
+
+    const userId = String(formData.get("userId") || "");
+    if (!userId) {
+      redirect("/admin?tab=userManagement&error=invalid_user");
+    }
+
+    deactivateUser(userId);
+    setMeta({ targetUserId: userId });
+    redirect("/admin?tab=userManagement&toast=user_deactivated");
+  });
+}
+
+export async function saveSettingsAction(formData: FormData) {
+  await runLoggedAction(logger, { route: "/admin#saveSettings" }, async (_log, setMeta) => {
+    const actor = await requireRole(["admin"]);
+    setMeta({ userId: actor.id });
+
+    const defaultAiModel = String(formData.get("defaultAiModel") || "").trim();
+    const sourceCodeRoot = String(formData.get("sourceCodeRoot") || "").trim();
+    const runtimeDataRoot = String(formData.get("runtimeDataRoot") || "").trim();
+    const userHomeRoot = String(formData.get("userHomeRoot") || "").trim();
+    const schedulerTimezone = String(formData.get("schedulerTimezone") || "").trim();
+    const schedulerEnabled = String(formData.get("schedulerEnabled") || "") === "on";
+    const claudeAutoUpdateEnabled = String(formData.get("claudeAutoUpdateEnabled") || "") === "on";
+    const githubAppSettings = String(formData.get("githubAppSettings") || "").trim();
+
+    if (!defaultAiModel || !sourceCodeRoot || !runtimeDataRoot || !userHomeRoot || !schedulerTimezone || !githubAppSettings) {
+      redirect("/admin?tab=systemSettings&error=invalid_settings");
+    }
+
+    updateSystemSettings({
+      defaultAiModel,
+      storagePath: sourceCodeRoot,
+      sourceCodeRoot,
+      runtimeDataRoot,
+      userHomeRoot,
+      schedulerTimezone,
+      schedulerEnabled,
+      claudeAutoUpdateEnabled,
+      githubAppSettings
+    });
+    redirect("/admin?tab=systemSettings&toast=settings_saved");
+  });
+}

@@ -3,46 +3,8 @@ import { redirect } from "next/navigation";
 
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
-import { createSession, getProjectById, isProjectInitializationRequired, listAgents, listServiceRepositories, listSessionsForProject } from "@/lib/mock-db";
-
-async function startSessionAction(formData: FormData) {
-  "use server";
-
-  const projectId = String(formData.get("projectId") || "");
-  const userId = String(formData.get("userId") || "");
-  const agentId = String(formData.get("agentId") || "");
-  const prompt = String(formData.get("prompt") || "").trim();
-  const includeParentRepositoryHistory = formData.get("includeParentRepositoryHistory") === "on";
-  const analyzeDependentServices = formData.get("analyzeDependentServices") === "on";
-  const fetchLatestDocumentation = formData.get("fetchLatestDocumentation") === "on";
-  const enableExternalApiAccess = formData.get("enableExternalApiAccess") === "on";
-  const linkedSessionIds = formData.getAll("linkedSessionIds").map((value) => String(value));
-  const linkedRepositoryIds = formData.getAll("linkedRepositoryIds").map((value) => String(value));
-
-  if (!projectId || !userId || !agentId || !prompt) {
-    redirect(`/projects/${projectId}/sessions/new?error=invalid_input`);
-  }
-  if (isProjectInitializationRequired(projectId)) {
-    redirect(`/projects/${projectId}/initialize`);
-  }
-
-  const session = createSession({
-    projectId,
-    userId,
-    agentId,
-    initialPrompt: prompt,
-    context: {
-      includeParentRepositoryHistory,
-      analyzeDependentServices,
-      fetchLatestDocumentation,
-      enableExternalApiAccess,
-      linkedSessionIds,
-      linkedRepositoryIds
-    }
-  });
-
-  redirect(`/projects/${projectId}/sessions/${session.id}`);
-}
+import { getProjectById, isProjectInitializationRequired, listAgents, listServiceRepositories, listSessionsForProject } from "@/lib/mock-db";
+import { startSessionAction } from "./actions";
 
 export default async function SessionCreatorPage({
   params,
@@ -52,7 +14,7 @@ export default async function SessionCreatorPage({
   searchParams: Promise<{ error?: string }>;
 }) {
   const { projectId } = await params;
-  const user = await requireProjectAccess(projectId);
+  await requireProjectAccess(projectId);
   const project = getProjectById(projectId);
   const agents = listAgents().filter((a) => a.isActive);
   const priorSessions = listSessionsForProject(projectId).slice(0, 5);
@@ -89,7 +51,6 @@ export default async function SessionCreatorPage({
 
         <form action={startSessionAction} className="mt-6 space-y-5">
           <input type="hidden" name="projectId" value={projectId} />
-          <input type="hidden" name="userId" value={user.id} />
 
           <label className="block text-xs uppercase tracking-wider text-accent">
             Agent Selection

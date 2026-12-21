@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { ProjectDeleteDialog } from "@/components/project-delete-dialog";
 import { ProjectSubNav } from "@/components/project-sub-nav";
@@ -11,30 +11,9 @@ import {
   listAgents,
   listDocumentationNodes,
   listRepositoriesForProject,
-  listSessionsForProject,
-  updateProjectSettings
+  listSessionsForProject
 } from "@/lib/mock-db";
-
-async function updateProjectSettingsAction(formData: FormData) {
-  "use server";
-
-  const projectId = String(formData.get("projectId") || "");
-  const apiKey = String(formData.get("apiKey") || "").trim();
-  const docsSyncEnabled = formData.get("docsSyncEnabled") === "on";
-  const externalApiAccessEnabled = formData.get("externalApiAccessEnabled") === "on";
-
-  if (!projectId || !apiKey) {
-    redirect(`/projects/${projectId}?modal=settings&error=invalid_settings`);
-  }
-
-  updateProjectSettings({
-    projectId,
-    apiKey,
-    docsSyncEnabled,
-    externalApiAccessEnabled
-  });
-  redirect(`/projects/${projectId}?saved=settings`);
-}
+import { updateProjectSettingsAction } from "./actions";
 
 export default async function ProjectOverviewPage({
   params,

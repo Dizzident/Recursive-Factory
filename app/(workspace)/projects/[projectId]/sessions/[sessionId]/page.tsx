@@ -1,133 +1,14 @@
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { ClaudeChat } from "@/app/components/claude-chat";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { SessionStatusBadge } from "@/components/status-badge";
 import { requireProjectAccess } from "@/lib/access-control";
-import { generateSessionPlan } from "@/lib/claude/session-plan";
-import { getLogger } from "@/lib/logging/logger";
-import { logRequestEnd, logRequestError, logRequestStart } from "@/lib/logging/request-log";
-import {
-  getAgentById,
-  getProjectById,
-  getSessionById,
-  listRepositoriesForProject,
-  setSessionPlan,
-  transitionSessionStatus
-} from "@/lib/mock-db";
+import { getAgentById, getProjectById, getSessionById } from "@/lib/mock-db";
 import { parsePlanSummary } from "@/lib/session-sim";
-
-const logger = getLogger("action.session-runner");
-const SETTABLE_STATUSES = ["refining", "approved", "executing", "completed", "failed"] as const;
-type SettableStatus = (typeof SETTABLE_STATUSES)[number];
-
-function sessionPath(projectId: string, sessionId: string): string {
-  return `/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}`;
-}
-
-async function proposePlanAction(formData: FormData) {
-  "use server";
-
-  const projectId = String(formData.get("projectId") || "");
-  const sessionId = String(formData.get("sessionId") || "");
-  const refinement = String(formData.get("refinement") || "").trim();
-  const basePath = sessionPath(projectId, sessionId);
-
-  const requestLog = logRequestStart(logger, {
-    route: "/projects/[projectId]/sessions/[sessionId]#proposePlan",
-    method: "POST",
-    projectId,
-    sessionId
-  });
-  // Server actions are public endpoints: authorize here, not only in the page render.
-  const user = await requireProjectAccess(projectId);
-  const project = getProjectById(projectId);
-  const session = getSessionById(sessionId);
-  if (!project || !session || session.projectId !== projectId) {
-    logRequestEnd(logger, requestLog, 404, { userId: user.id });
-    notFound();
-  }
-  if (session.status !== "refining" && session.status !== "pending_input") {
-    logRequestEnd(logger, requestLog, 409, { userId: user.id, sessionStatus: session.status });
-    redirect(basePath);
-  }
-
-  const repositories = listRepositoriesForProject(projectId);
-  const linkedRepositoryNames = (session.context?.linkedRepositoryIds ?? [])
-    .map((id) => repositories.find((repository) => repository.id === id)?.name)
-    .filter((name): name is string => Boolean(name));
-  const linkedSessionPrompts = (session.context?.linkedSessionIds ?? [])
-    .map((id) => getSessionById(id))
-    .filter((linked): linked is NonNullable<typeof linked> => Boolean(linked) && linked?.projectId === projectId)
-    .map((linked) => ({ id: linked.id, prompt: linked.initialPrompt }));
-  const agent = getAgentById(session.agentId);
-
-  let result: Awaited<ReturnType<typeof generateSessionPlan>>;
-  try {
-    result = await generateSessionPlan({
-      projectId,
-      projectName: project.name,
-      prompt: session.initialPrompt,
-      refinement,
-      agent,
-      context: session.context,
-      linkedRepositoryNames,
-      linkedSessionPrompts,
-      rejectedPlan: session.plan || undefined,
-      requestId: requestLog.requestId,
-      sessionId
-    });
-  } catch (error) {
-    logRequestError(logger, requestLog, error, { userId: user.id });
-    result = { ok: false, reason: "Plan generation failed unexpectedly.", authUnavailable: false };
-  }
-
-  if (!result.ok) {
-    logRequestEnd(logger, requestLog, 502, { userId: user.id, reason: result.reason, authUnavailable: result.authUnavailable });
-    const params = new URLSearchParams({ planError: result.reason, draft: refinement });
-    if (result.authUnavailable) {
-      params.set("planAuth", "1");
-    }
-    redirect(`${basePath}?${params.toString()}`);
-  }
-
-  setSessionPlan(sessionId, result.planText, { summary: result.summary, refinement });
-  logRequestEnd(logger, requestLog, 200, { userId: user.id, planSteps: result.plan.steps.length });
-  redirect(basePath);
-}
-
-async function setStatusAction(formData: FormData) {
-  "use server";
-
-  const projectId = String(formData.get("projectId") || "");
-  const sessionId = String(formData.get("sessionId") || "");
-  const status = String(formData.get("status") || "");
-  const errorSummary = String(formData.get("errorSummary") || "").trim();
-  const basePath = sessionPath(projectId, sessionId);
-
-  const requestLog = logRequestStart(logger, {
-    route: "/projects/[projectId]/sessions/[sessionId]#setStatus",
-    method: "POST",
-    projectId,
-    sessionId
-  });
-  const user = await requireProjectAccess(projectId);
-  const session = getSessionById(sessionId);
-  if (!session || session.projectId !== projectId) {
-    logRequestEnd(logger, requestLog, 404, { userId: user.id });
-    notFound();
-  }
-  if (!SETTABLE_STATUSES.includes(status as SettableStatus)) {
-    logRequestEnd(logger, requestLog, 400, { userId: user.id, status });
-    redirect(basePath);
-  }
-
-  transitionSessionStatus(sessionId, status as SettableStatus, { errorSummary });
-  logRequestEnd(logger, requestLog, 200, { userId: user.id, status });
-  redirect(basePath);
-}
+import { proposePlanAction, setStatusAction } from "./actions";
 
 export default async function SessionRunnerPage({
   params,

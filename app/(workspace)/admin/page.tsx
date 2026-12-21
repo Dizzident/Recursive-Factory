@@ -1,83 +1,8 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { requireRole } from "@/lib/auth";
-import { deactivateUser, getSystemSettings, inviteUser, listUsers, updateSystemSettings, updateUserRole } from "@/lib/mock-db";
-import type { UserRole } from "@/lib/types";
-
-function isValidEmail(value: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
-}
-
-async function inviteUserAction(formData: FormData) {
-  "use server";
-
-  const email = String(formData.get("email") || "").trim().toLowerCase();
-  const role = String(formData.get("role") || "standard") as UserRole;
-
-  if (!isValidEmail(email)) {
-    redirect("/admin?tab=userManagement&modal=inviteUserModal&error=invalid_email");
-  }
-
-  inviteUser(email, role);
-  redirect("/admin?tab=userManagement&toast=user_invited");
-}
-
-async function editUserRoleAction(formData: FormData) {
-  "use server";
-
-  const userId = String(formData.get("userId") || "");
-  const role = String(formData.get("role") || "") as UserRole;
-
-  if (!userId || !role) {
-    redirect("/admin?tab=userManagement&error=invalid_role_update");
-  }
-
-  updateUserRole(userId, role);
-  redirect("/admin?tab=userManagement&toast=role_updated");
-}
-
-async function deactivateUserAction(formData: FormData) {
-  "use server";
-
-  const userId = String(formData.get("userId") || "");
-  if (!userId) {
-    redirect("/admin?tab=userManagement&error=invalid_user");
-  }
-
-  deactivateUser(userId);
-  redirect("/admin?tab=userManagement&toast=user_deactivated");
-}
-
-async function saveSettingsAction(formData: FormData) {
-  "use server";
-
-  const defaultAiModel = String(formData.get("defaultAiModel") || "").trim();
-  const sourceCodeRoot = String(formData.get("sourceCodeRoot") || "").trim();
-  const runtimeDataRoot = String(formData.get("runtimeDataRoot") || "").trim();
-  const userHomeRoot = String(formData.get("userHomeRoot") || "").trim();
-  const schedulerTimezone = String(formData.get("schedulerTimezone") || "").trim();
-  const schedulerEnabled = String(formData.get("schedulerEnabled") || "") === "on";
-  const claudeAutoUpdateEnabled = String(formData.get("claudeAutoUpdateEnabled") || "") === "on";
-  const githubAppSettings = String(formData.get("githubAppSettings") || "").trim();
-
-  if (!defaultAiModel || !sourceCodeRoot || !runtimeDataRoot || !userHomeRoot || !schedulerTimezone || !githubAppSettings) {
-    redirect("/admin?tab=systemSettings&error=invalid_settings");
-  }
-
-  updateSystemSettings({
-    defaultAiModel,
-    storagePath: sourceCodeRoot,
-    sourceCodeRoot,
-    runtimeDataRoot,
-    userHomeRoot,
-    schedulerTimezone,
-    schedulerEnabled,
-    claudeAutoUpdateEnabled,
-    githubAppSettings
-  });
-  redirect("/admin?tab=systemSettings&toast=settings_saved");
-}
+import { getSystemSettings, listUsers } from "@/lib/mock-db";
+import { inviteUserAction, editUserRoleAction, deactivateUserAction, saveSettingsAction } from "./actions";
 
 export default async function AdminPage({
   searchParams

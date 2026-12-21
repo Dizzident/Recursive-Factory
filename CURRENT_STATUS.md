@@ -23,13 +23,14 @@ _Last reviewed: 2026-12-21_
 ### Platform
 - SQLite persistence via `better-sqlite3` with separate app and test databases and versioned data upgrades (schema version 3).
 - GitHub OAuth app credentials encrypted at rest (`APP_ENCRYPTION_KEY`).
+- Server actions live in per-route `actions.ts` modules, each authorizing the caller from the session (never from form fields) and emitting lifecycle logs via `runLoggedAction`.
 - Structured logging (`getLogger`) to console + daily-rotated files with 14-day retention, redaction, and request lifecycle logs.
 - Scheduler with a daily Claude CLI auto-update job (cron anchored to UTC).
 - Docker image + compose (`app`, `test` services) and GitHub Actions CI that builds the image and runs tests inside it.
 
 ### Quality
 - `npm run typecheck` passes.
-- `npm test`: 29 test files / 125 tests passing.
+- `npm test`: 30 test files / 139 tests passing.
 - `npm audit`: 0 known vulnerabilities (as of 2026-12-21).
 
 ## Still Simulated (UI complete, backend logic deterministic/placeholder)
@@ -42,10 +43,6 @@ _Last reviewed: 2026-12-21_
 - Route-to-screen parity matrix (section 9).
 - Visual regression snapshots, desktop + mobile (section 9).
 - Replace remaining simulated features with real Claude-backed logic (section 20).
-- Server action authorization hardening (section 21).
-
-## Known Security Gap
-- Most server actions (including admin user/role/settings actions) rely on the page render's guard and do not re-check the caller's role inside the action. Server actions are public POST endpoints, so each needs its own guard. Fixed for the session runner; remaining pages tracked in plan section 21.
 
 ## Known Technical Debt
 - `lib/mock-db.ts` is the real SQLite data layer (~3,250 lines) despite its name; most domain records are stored as JSON in a generic `records` table.

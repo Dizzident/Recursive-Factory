@@ -242,5 +242,11 @@
 - [ ] Pass the agent's system prompt and tool list to execution runs (stream route currently uses defaults)
 
 ### 21) Server Action Authorization Hardening
-- [ ] Add in-action role/project guards to every server action (admin, agents, improvement pipeline, projects, investigations, initialize, sessions list/new) — currently only page renders are guarded
-- [ ] Add tests that unauthorized callers cannot invoke privileged actions
+- [x] Move inline server actions into per-route `actions.ts` modules (testable, one place per route)
+- [x] Add in-action guards matching each page's render guard: admin (`admin`), agents + improvement pipeline (`power_user`/`admin`), project-scoped actions (project membership), others (signed-in session)
+- [x] Stop trusting identity from form fields: project creator, session owner, and GitHub-settings role now come from the session; hidden `userId`/`userRole` inputs removed
+- [x] Validate enumerated inputs (user roles, improvement task statuses) and referenced records (agents, tasks, linked sessions/repositories scoped to the project)
+- [x] Enforce session status transitions offered by the runner UI (no skipping plan approval, no duplicate terminal transitions)
+- [x] Add `runLoggedAction` helper so every server action emits request lifecycle logs (redirect/not-found recorded with status, not as errors)
+- [x] Tests that unauthorized callers cannot invoke privileged actions or forge identity (`tests/server-action-auth.test.ts`), verified to fail when guards are removed
+- [ ] Rate-limit or audit-log denied privileged actions (optional follow-up)

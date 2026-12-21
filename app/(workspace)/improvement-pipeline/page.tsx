@@ -1,21 +1,7 @@
 import { requireRole } from "@/lib/auth";
 import { EmptyState } from "@/components/empty-state";
-import { getImprovementTask, listImprovementTasks, updateImprovementTaskStatus } from "@/lib/mock-db";
-import { redirect } from "next/navigation";
-
-async function updateTaskStatusAction(formData: FormData) {
-  "use server";
-
-  const taskId = String(formData.get("taskId") || "");
-  const status = String(formData.get("status") || "") as "queued" | "testing" | "approved" | "deployed" | "rejected";
-
-  if (!taskId || !status) {
-    redirect("/improvement-pipeline?error=invalid_update");
-  }
-
-  updateImprovementTaskStatus(taskId, status);
-  redirect(`/improvement-pipeline?taskId=${taskId}&filter=all&toast=task_updated`);
-}
+import { getImprovementTask, listImprovementTasks } from "@/lib/mock-db";
+import { updateTaskStatusAction } from "./actions";
 
 export default async function ImprovementPipelinePage({
   searchParams

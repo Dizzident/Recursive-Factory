@@ -1,24 +1,9 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { EmptyState } from "@/components/empty-state";
 import { requireSessionUser } from "@/lib/auth";
 import { runInvestigation } from "@/lib/mock-db";
-
-async function startInvestigationAction(formData: FormData) {
-  "use server";
-
-  const query = String(formData.get("query") || "").trim();
-  const scope = String(formData.get("scope") || "parent_repo");
-
-  if (!query) {
-    redirect("/investigations?error=missing_query");
-  }
-
-  const encodedQuery = encodeURIComponent(query);
-  const normalizedScope = scope === "all_services" ? "all_services" : "parent_repo";
-  redirect(`/investigations?query=${encodedQuery}&scope=${normalizedScope}`);
-}
+import { startInvestigationAction } from "./actions";
 
 export default async function InvestigationsPage({
   searchParams
