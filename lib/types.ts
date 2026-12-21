@@ -79,6 +79,9 @@ export interface Session {
   planSummary?: PlanSummary;
   refinement?: string;
   reflectionData?: string;
+  /** Lifecycle of the session-end reflection hook. Absent on legacy records (treat reflectionData as final). */
+  reflectionStatus?: "pending" | "running" | "completed" | "failed";
+  reflectionError?: string;
   claudeRuntimeSessionId?: string;
   claudeSessionId?: string;
   claudeAuthMode?: "cli_login" | "api_key" | "unavailable";
@@ -224,6 +227,8 @@ export interface InvestigationResultItem {
   service: string;
   snippet: string;
   githubUrl: string;
+  insight?: string;
+  line?: number;
 }
 
 export interface InvestigationResult {
@@ -234,11 +239,27 @@ export interface InvestigationResult {
   generatedAt: string;
 }
 
+export interface Investigation {
+  id: string;
+  projectId: string;
+  userId: string;
+  query: string;
+  scope: InvestigationResult["scope"];
+  status: "running" | "completed" | "failed";
+  summary?: string;
+  items?: InvestigationResultItem[];
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ImprovementTask {
   id: string;
   sourceSessionId: string;
   type: "scaffolding_update" | "application_update";
   description: string;
+  /** Agent whose prompt the change targets (scaffolding updates). */
+  targetAgentId?: string;
   reflectionText: string;
   proposedChange: string;
   status: "queued" | "testing" | "approved" | "deployed" | "rejected";

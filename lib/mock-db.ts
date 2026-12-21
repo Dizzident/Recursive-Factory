@@ -24,7 +24,8 @@ import type {
   DocumentationNode,
   GithubAuthorization,
   ImprovementTask,
-  InvestigationResult,
+  Investigation,
+  InvestigationResultItem,
   ParentRepository,
   Project,
   ProjectRepository,
@@ -61,6 +62,7 @@ const TYPE_GITHUB_ORG = "github_org";
 const TYPE_GITHUB_REMOTE_REPO = "github_remote_repo";
 const TYPE_SYSTEM_SETTINGS = "system_settings";
 const TYPE_REPOSITORY_GENERATED_FILE = "repository_generated_file";
+const TYPE_INVESTIGATION = "investigation";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
 export const CURRENT_DATA_SCHEMA_VERSION = "3";
@@ -2812,35 +2814,91 @@ export function createSession(input: {
   return session;
 }
 
-function buildReflection(): string {
-  return [
-    "What went well: Plan execution was deterministic and touched the intended modules.",
-    "What did not go well: Follow-up validation could be expanded for edge cases.",
-    "Improvements: Add stricter pre-flight checks and broaden regression coverage."
-  ].join("\n");
+function nextImprovementTaskId(): string {
+  const highest = listRecords<ImprovementTask>(TYPE_IMPROVEMENT_TASK).reduce((max, task) => {
+    const numeric = Number(task.id.match(/^it-(\d+)$/)?.[1] ?? 0);
+    return Number.isFinite(numeric) && numeric > max ? numeric : max;
+  }, 500);
+  return `it-${highest + 1}`;
 }
 
-function enqueueImprovementTasksFromSession(session: Session): void {
-  if (!session.reflectionData) {
-    return;
+export interface ReflectionImprovementInput {
+  type: ImprovementTask["type"];
+  description: string;
+  proposedChange: string;
+}
+
+/** Marks the session-end reflection hook's progress (pending -> running -> completed/failed). */
+export function updateSessionReflectionStatus(
+  sessionId: string,
+  status: NonNullable<Session["reflectionStatus"]>,
+  error?: string
+): Session | undefined {
+  const session = getSessionById(sessionId);
+  if (!session) {
+    return undefined;
+  }
+  const updated: Session = {
+    ...session,
+    reflectionStatus: status,
+    reflectionError: status === "failed" ? error || "Reflection failed." : undefined,
+    updatedAt: new Date().toISOString()
+  };
+  upsertRecord(TYPE_SESSION, sessionId, updated);
+  return updated;
+}
+
+/**
+ * Stores the agent's reflection and pipes its improvements into the Improvement Pipeline
+ * as queued ImprovementTask records (spec 4.1.4 / 4.2.4).
+ */
+export function recordSessionReflection(
+  sessionId: string,
+  reflectionText: string,
+  improvements: ReflectionImprovementInput[]
+): { session: Session; tasks: ImprovementTask[] } | undefined {
+  const session = getSessionById(sessionId);
+  if (!session) {
+    return undefined;
   }
 
-  const tasks = listRecords<ImprovementTask>(TYPE_IMPROVEMENT_TASK);
   const timestamp = new Date().toISOString();
-  const task: ImprovementTask = {
-    id: `it-${500 + tasks.length + 1}`,
-    sourceSessionId: session.id,
-    type: "application_update",
-    description: `Follow-up improvement from session ${session.id}`,
-    reflectionText: session.reflectionData,
-    proposedChange: "Run targeted hardening pass and expand regression assertions for changed modules.",
-    status: "queued",
-    autoVerified: false,
-    createdAt: timestamp,
+  const updated: Session = {
+    ...session,
+    reflectionData: reflectionText,
+    reflectionStatus: "completed",
+    reflectionError: undefined,
     updatedAt: timestamp
   };
+  upsertRecord(TYPE_SESSION, sessionId, updated);
 
-  upsertRecord(TYPE_IMPROVEMENT_TASK, task.id, task);
+  const tasks: ImprovementTask[] = [];
+  for (const improvement of improvements) {
+    const task: ImprovementTask = {
+      id: nextImprovementTaskId(),
+      sourceSessionId: sessionId,
+      type: improvement.type,
+      description: improvement.description,
+      targetAgentId: improvement.type === "scaffolding_update" ? session.agentId : undefined,
+      reflectionText,
+      proposedChange: improvement.proposedChange,
+      status: "queued",
+      autoVerified: false,
+      createdAt: timestamp,
+      updatedAt: timestamp
+    };
+    upsertRecord(TYPE_IMPROVEMENT_TASK, task.id, task);
+    tasks.push(task);
+  }
+
+  return { session: updated, tasks };
+}
+
+/** Sessions whose reflection hook has not finished (used to recover after a restart). */
+export function listSessionsAwaitingReflection(): Session[] {
+  return listRecords<Session>(TYPE_SESSION).filter(
+    (session) => session.reflectionStatus === "pending" || session.reflectionStatus === "running"
+  );
 }
 
 export function setSessionPlan(
@@ -2889,14 +2947,13 @@ export function transitionSessionStatus(
   };
 
   if (status === "completed" || status === "failed") {
-    updated.reflectionData = buildReflection();
+    // Session End hook: the reflection itself runs in the background (lib/session-lifecycle.ts).
+    updated.reflectionStatus = "pending";
+    updated.reflectionData = undefined;
+    updated.reflectionError = undefined;
   }
 
   upsertRecord(TYPE_SESSION, sessionId, updated);
-  if (updated.reflectionData) {
-    enqueueImprovementTasksFromSession(updated);
-  }
-
   return updated;
 }
 
@@ -3153,48 +3210,67 @@ export function getDocumentationNode(nodeId: string): DocumentationNode | undefi
   return getRecord<DocumentationNode>(TYPE_DOCUMENTATION_NODE, nodeId);
 }
 
-export function runInvestigation(query: string, scope: "parent_repo" | "all_services"): InvestigationResult {
-  const items =
-    scope === "all_services"
-      ? [
-          {
-            filePath: "services/auth/src/token.ts",
-            service: "auth-service",
-            snippet: 'if (!token.startsWith("Bearer ")) throw new Error("Malformed token")',
-            githubUrl: "https://github.com/recursive-core-parent/services/auth/src/token.ts#L18"
-          },
-          {
-            filePath: "services/api/src/routes/sessions.ts",
-            service: "api-service",
-            snippet: 'router.post("/sessions", validateScope, startSessionHandler)',
-            githubUrl: "https://github.com/recursive-core-parent/services/api/src/routes/sessions.ts#L42"
-          }
-        ]
-      : [
-          {
-            filePath: "docs/architecture/session-orchestration.md",
-            service: "parent-repo",
-            snippet: "Session runner transitions: refining -> approved -> executing -> completed/failed",
-            githubUrl: "https://github.com/recursive-core-parent/docs/architecture/session-orchestration.md#L12"
-          },
-          {
-            filePath: "README.md",
-            service: "parent-repo",
-            snippet: "Investigation mode supports cross-repository analysis with source-linked snippets.",
-            githubUrl: "https://github.com/recursive-core-parent/README.md#L44"
-          }
-        ];
-
-  return {
-    query,
-    scope,
-    summary:
-      scope === "all_services"
-        ? `Found ${items.length} relevant matches across service repositories for: ${query}.`
-        : `Found ${items.length} relevant matches in the parent repository for: ${query}.`,
-    items,
-    generatedAt: new Date().toISOString()
+export function createInvestigation(input: {
+  projectId: string;
+  userId: string;
+  query: string;
+  scope: Investigation["scope"];
+}): Investigation {
+  const timestamp = new Date().toISOString();
+  const investigation: Investigation = {
+    id: `inv-${randomBytes(6).toString("hex")}`,
+    projectId: input.projectId,
+    userId: input.userId,
+    query: input.query,
+    scope: input.scope,
+    status: "running",
+    createdAt: timestamp,
+    updatedAt: timestamp
   };
+  upsertRecord(TYPE_INVESTIGATION, investigation.id, investigation);
+  return investigation;
+}
+
+export function getInvestigation(investigationId: string): Investigation | undefined {
+  return getRecord<Investigation>(TYPE_INVESTIGATION, investigationId);
+}
+
+export function completeInvestigation(
+  investigationId: string,
+  result: { summary: string; items: InvestigationResultItem[] }
+): Investigation | undefined {
+  const investigation = getInvestigation(investigationId);
+  if (!investigation) {
+    return undefined;
+  }
+  const updated: Investigation = {
+    ...investigation,
+    status: "completed",
+    summary: result.summary,
+    items: result.items,
+    error: undefined,
+    updatedAt: new Date().toISOString()
+  };
+  upsertRecord(TYPE_INVESTIGATION, investigationId, updated);
+  return updated;
+}
+
+export function failInvestigation(investigationId: string, error: string): Investigation | undefined {
+  const investigation = getInvestigation(investigationId);
+  if (!investigation) {
+    return undefined;
+  }
+  const updated: Investigation = { ...investigation, status: "failed", error, updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_INVESTIGATION, investigationId, updated);
+  return updated;
+}
+
+export function listInvestigations(filter?: { status?: Investigation["status"]; projectIds?: string[] }): Investigation[] {
+  const projectIds = filter?.projectIds ? new Set(filter.projectIds) : undefined;
+  return listRecords<Investigation>(TYPE_INVESTIGATION)
+    .filter((investigation) => (!filter?.status || investigation.status === filter.status))
+    .filter((investigation) => (!projectIds || projectIds.has(investigation.projectId)))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export function getGithubAppCredentials(): GithubAppCredentials | undefined {

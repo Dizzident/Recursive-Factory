@@ -26,6 +26,14 @@ vi.mock("@/lib/claude/session-plan", () => ({
   }))
 }));
 
+vi.mock("@/lib/claude/investigation", () => ({
+  scheduleInvestigation: vi.fn(() => true)
+}));
+
+vi.mock("@/lib/claude/session-reflection", () => ({
+  scheduleSessionReflection: vi.fn(() => true)
+}));
+
 vi.mock("@/lib/mock-db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/mock-db")>();
   return {
@@ -37,13 +45,20 @@ vi.mock("@/lib/mock-db", async (importOriginal) => {
 import { deactivateUserAction, editUserRoleAction, inviteUserAction, saveSettingsAction } from "@/app/(workspace)/admin/actions";
 import { createAgentAction, runTestSuiteAction } from "@/app/(workspace)/agents/actions";
 import { updateTaskStatusAction } from "@/app/(workspace)/improvement-pipeline/actions";
+import { startInvestigationAction } from "@/app/(workspace)/investigations/actions";
 import { createProjectAction, saveGithubSettingsAction } from "@/app/(workspace)/projects/actions";
 import { updateProjectSettingsAction } from "@/app/(workspace)/projects/[projectId]/actions";
-import { proposePlanAction, setStatusAction } from "@/app/(workspace)/projects/[projectId]/sessions/[sessionId]/actions";
+import {
+  proposePlanAction,
+  retryReflectionAction,
+  setStatusAction
+} from "@/app/(workspace)/projects/[projectId]/sessions/[sessionId]/actions";
 import { startSessionAction } from "@/app/(workspace)/projects/[projectId]/sessions/new/actions";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
+import { scheduleInvestigation } from "@/lib/claude/investigation";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
+import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
 import {
   createSession,
   getGithubAppSettingsSummary,
@@ -51,10 +66,13 @@ import {
   getSessionById,
   getSystemSettings,
   initializeProjectWithGithub,
+  listInvestigations,
   listAgents,
   listImprovementTasks,
   listUsers,
-  setSessionPlan
+  setSessionPlan,
+  transitionSessionStatus,
+  updateSessionReflectionStatus
 } from "@/lib/mock-db";
 
 type Account = "admin" | "power" | "dev";
@@ -96,6 +114,8 @@ beforeEach(() => {
   process.env.SESSION_SECRET = "test-session-secret";
   vi.mocked(generateSessionPlan).mockClear();
   vi.mocked(initializeProjectWithGithub).mockClear();
+  vi.mocked(scheduleInvestigation).mockClear();
+  vi.mocked(scheduleSessionReflection).mockClear();
 });
 
 describe("controlFlowOutcome", () => {
@@ -297,5 +317,45 @@ describe("session actions", () => {
     );
     expect(controlFlowOutcome(error)?.status).toBe(404);
     expect(getSessionById(foreign.id)?.status).toBe("approved");
+  });
+});
+
+describe("investigation and reflection actions", () => {
+  it("only let project members start investigations, owned by the signed-in user", async () => {
+    await signInAs("dev");
+    await expectRedirect(
+      startInvestigationAction(form({ projectId: "p-security-audit", query: "Find secrets", scope: "all_services" })),
+      "/investigations"
+    );
+    expect(listInvestigations()).toHaveLength(0);
+    expect(scheduleInvestigation).not.toHaveBeenCalled();
+
+    await expectRedirect(
+      startInvestigationAction(form({ projectId: "p-recursive-core", query: "Find TODOs", scope: "all_services", userId: "u-admin" })),
+      "/investigations"
+    );
+    const [created] = listInvestigations();
+    expect(created).toMatchObject({ projectId: "p-recursive-core", userId: "u-standard", scope: "all_services", status: "running" });
+    expect(scheduleInvestigation).toHaveBeenCalledWith(created.id);
+  });
+
+  it("only retry failed reflections, and only for project members", async () => {
+    const session = createSession({ projectId: "p-security-audit", userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+    setSessionPlan(session.id, "1. Do it");
+    transitionSessionStatus(session.id, "completed");
+    updateSessionReflectionStatus(session.id, "failed", "Not signed in");
+
+    await signInAs("dev");
+    await expectRedirect(retryReflectionAction(form({ projectId: "p-security-audit", sessionId: session.id })), "/projects");
+    expect(scheduleSessionReflection).not.toHaveBeenCalled();
+
+    await signInAs("admin");
+    await expectRedirect(retryReflectionAction(form({ projectId: "p-security-audit", sessionId: session.id })), "/projects");
+    expect(getSessionById(session.id)?.reflectionStatus).toBe("pending");
+    expect(scheduleSessionReflection).toHaveBeenCalledWith(session.id);
+
+    vi.mocked(scheduleSessionReflection).mockClear();
+    await expectRedirect(retryReflectionAction(form({ projectId: "p-security-audit", sessionId: session.id })), "/projects");
+    expect(scheduleSessionReflection).not.toHaveBeenCalled();
   });
 });

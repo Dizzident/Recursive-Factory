@@ -9,7 +9,8 @@ import {
   getRuntimeSessionForMessage,
   touchRuntimeSessionActivity
 } from "@/lib/claude/runtime-session-service";
-import { hasProjectAccess, transitionSessionStatus } from "@/lib/mock-db";
+import { hasProjectAccess } from "@/lib/mock-db";
+import { transitionSession } from "@/lib/session-lifecycle";
 
 interface MessageBody {
   runtimeSessionId?: unknown;
@@ -103,7 +104,7 @@ export async function POST(request: Request) {
     }
 
     runtimeSession.manager.sendMessage(text);
-    transitionSessionStatus(runtimeSession.appSessionId, "executing");
+    transitionSession(runtimeSession.appSessionId, "executing");
     touchRuntimeSessionActivity(runtimeSessionId);
     logRequestEnd(logger, requestLog, 200, { userId: user.id, runtimeSessionId, action });
     return NextResponse.json({ ok: true });

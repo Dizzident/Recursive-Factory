@@ -5,6 +5,7 @@ import { notFound, redirect } from "next/navigation";
 import { requireProjectAccess } from "@/lib/access-control";
 import { runLoggedAction } from "@/lib/actions/run-action";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
+import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
 import type { SessionPlanResult } from "@/lib/claude/session-plan";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
@@ -13,8 +14,9 @@ import {
   getSessionById,
   listRepositoriesForProject,
   setSessionPlan,
-  transitionSessionStatus
+  updateSessionReflectionStatus
 } from "@/lib/mock-db";
+import { transitionSession } from "@/lib/session-lifecycle";
 import type { Session } from "@/lib/types";
 
 const logger = getLogger("action.session-runner");
@@ -129,7 +131,35 @@ export async function setStatusAction(formData: FormData) {
         redirect(basePath);
       }
 
-      transitionSessionStatus(sessionId, status as SettableStatus, { errorSummary });
+      transitionSession(sessionId, status as SettableStatus, { errorSummary });
+      redirect(basePath);
+    }
+  );
+}
+
+export async function retryReflectionAction(formData: FormData) {
+  const projectId = String(formData.get("projectId") || "");
+  const sessionId = String(formData.get("sessionId") || "");
+  const basePath = sessionPath(projectId, sessionId);
+
+  await runLoggedAction(
+    logger,
+    { route: "/projects/[projectId]/sessions/[sessionId]#retryReflection", projectId, sessionId },
+    async (_log, setMeta) => {
+      const user = await requireProjectAccess(projectId);
+      setMeta({ userId: user.id });
+      const session = getSessionById(sessionId);
+      if (!session || session.projectId !== projectId) {
+        notFound();
+      }
+      const ended = session.status === "completed" || session.status === "failed";
+      if (!ended || session.reflectionStatus !== "failed") {
+        setMeta({ rejected: "not_retryable", sessionStatus: session.status, reflectionStatus: session.reflectionStatus });
+        redirect(basePath);
+      }
+
+      updateSessionReflectionStatus(sessionId, "pending");
+      scheduleSessionReflection(sessionId);
       redirect(basePath);
     }
   );

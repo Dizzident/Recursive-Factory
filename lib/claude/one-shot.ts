@@ -24,6 +24,10 @@ export interface ClaudeOneShotInput {
   systemPrompt?: string;
   maxTurns?: number;
   timeoutMs?: number;
+  /** Resume an existing Claude session (e.g. the execution run) so the turn has its full context. */
+  resumeSessionId?: string;
+  /** With resumeSessionId: branch into a new session instead of appending to the original. */
+  forkSession?: boolean;
   requestId?: string;
   sessionId?: string;
 }
@@ -75,7 +79,9 @@ async function resolveProjectRuntime(projectId: string): Promise<ClaudeOneShotRu
   };
 }
 
-export function buildOneShotArgs(input: Pick<ClaudeOneShotInput, "systemPrompt" | "maxTurns">): string[] {
+export function buildOneShotArgs(
+  input: Pick<ClaudeOneShotInput, "systemPrompt" | "maxTurns" | "resumeSessionId" | "forkSession">
+): string[] {
   const args = [
     "-p",
     "--output-format",
@@ -89,6 +95,12 @@ export function buildOneShotArgs(input: Pick<ClaudeOneShotInput, "systemPrompt" 
   ];
   if (input.systemPrompt?.trim()) {
     args.push("--append-system-prompt", input.systemPrompt.trim());
+  }
+  if (input.resumeSessionId?.trim()) {
+    args.push("--resume", input.resumeSessionId.trim());
+    if (input.forkSession) {
+      args.push("--fork-session");
+    }
   }
   return args;
 }

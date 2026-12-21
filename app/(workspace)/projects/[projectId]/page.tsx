@@ -116,7 +116,7 @@ export default async function ProjectOverviewPage({
               Start Investigation
             </span>
           ) : (
-            <Link href="/investigations" className="rf-button-secondary">
+            <Link href={`/investigations?projectId=${encodeURIComponent(projectId)}`} className="rf-button-secondary">
               Start Investigation
             </Link>
           )}

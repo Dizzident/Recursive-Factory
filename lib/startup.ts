@@ -1,4 +1,6 @@
 import { runClaudeAutoUpdateJob } from "@/lib/claude/auto-update-job";
+import { failInterruptedInvestigations } from "@/lib/claude/investigation";
+import { recoverPendingReflections } from "@/lib/claude/session-reflection";
 import { getLogger } from "@/lib/logging/logger";
 import { ensureSchedulerStarted, registerJob } from "@/lib/scheduler";
 
@@ -23,4 +25,11 @@ export function ensureApplicationRuntimeStarted(): void {
     run: () => runClaudeAutoUpdateJob()
   });
   ensureSchedulerStarted();
+
+  // Background Claude jobs live in-process; recover what a restart interrupted.
+  const requeuedReflections = recoverPendingReflections();
+  const interruptedInvestigations = failInterruptedInvestigations();
+  if (requeuedReflections || interruptedInvestigations) {
+    logger.info("background jobs recovered", { requeuedReflections, interruptedInvestigations });
+  }
 }

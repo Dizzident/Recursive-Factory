@@ -235,8 +235,15 @@
 - [x] Authorize session-runner server actions inside the action (project access, session/project match, status allow-list) with request lifecycle logs
 - [x] Remove the unused template plan generator and sample execution logs from `lib/session-sim.ts`
 - [x] Tests for one-shot runner (args, parsing, auth gate, timeout, crash) and session planning (prompt, parsing, formatting, execution prompt, persistence)
-- [ ] Session reflection via Claude on completed/failed transition (replace `buildReflection()`), feeding real improvement tasks
-- [ ] Investigations via Claude searching the project checkout (replace hard-coded `runInvestigation()` results)
+- [x] Session reflection via Claude on completed/failed transition (replace `buildReflection()`), feeding real improvement tasks
+  - Background job queue (`lib/claude/background-jobs.ts`, concurrency 2, per-key dedupe, restart recovery)
+  - Reflection resumes a fork of the execution Claude session (`--resume --fork-session`) for full context
+  - One categorized ImprovementTask per improvement (`scaffolding_update` targets the session's agent)
+  - `transitionSession()` (`lib/session-lifecycle.ts`) is the single Session End hook entry point; runner shows pending/failed states with retry
+- [x] Investigations via Claude searching the project checkout (replace hard-coded `runInvestigation()` results)
+  - Persisted `Investigation` records, project selector, background run with auto-refresh, recent list
+  - Parent checkout sync before analysis (spec 5.1.2); findings mapped to owning submodule with GitHub blob links
+  - Unsafe/absolute paths outside the checkout are dropped; interrupted runs fail on restart
 - [ ] Project initialization kickoff chat and generated `CLAUDE.md` / `AGENTS.md` / `implementation_plan.md` via Claude
 - [ ] Agent test-suite runs via Claude
 - [ ] Pass the agent's system prompt and tool list to execution runs (stream route currently uses defaults)

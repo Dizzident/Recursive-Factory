@@ -2,13 +2,14 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { ClaudeChat } from "@/app/components/claude-chat";
+import { AutoRefresh } from "@/components/auto-refresh";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { SessionStatusBadge } from "@/components/status-badge";
 import { requireProjectAccess } from "@/lib/access-control";
 import { getAgentById, getProjectById, getSessionById } from "@/lib/mock-db";
 import { parsePlanSummary } from "@/lib/session-sim";
-import { proposePlanAction, setStatusAction } from "./actions";
+import { proposePlanAction, retryReflectionAction, setStatusAction } from "./actions";
 
 export default async function SessionRunnerPage({
   params,
@@ -31,6 +32,7 @@ export default async function SessionRunnerPage({
   const canViewFullLog = user.role === "power_user" || user.role === "admin";
   const planSummary = session.planSummary ?? parsePlanSummary(session.plan);
   const canManageClaudeLogin = user.role === "power_user" || user.role === "admin";
+  const reflectionInProgress = session.reflectionStatus === "pending" || session.reflectionStatus === "running";
 
   return (
     <section className="space-y-6">
@@ -239,9 +241,38 @@ export default async function SessionRunnerPage({
           <div className="space-y-4">
             <h2 className="text-lg font-semibold">Session Summary</h2>
             <p className="text-sm text-muted">Reflection hook output:</p>
-            <pre className="whitespace-pre-wrap border border-neutral-900 bg-black p-4 text-sm text-muted">
-              {session.reflectionData ?? "No reflection data captured."}
-            </pre>
+            {reflectionInProgress ? (
+              <div className="border border-neutral-900 bg-black p-4 text-sm text-muted" aria-live="polite">
+                <AutoRefresh />
+                <p className="animate-pulse text-accent">
+                  {session.reflectionStatus === "running" ? "Agent is reflecting on this session…" : "Reflection queued…"}
+                </p>
+                <p className="mt-1 text-xs">What went well, what didn&apos;t, and what to improve will appear here.</p>
+              </div>
+            ) : session.reflectionStatus === "failed" ? (
+              <div role="alert" className="border-l-4 border-danger bg-panel p-4 text-sm">
+                <p className="font-semibold uppercase tracking-wider text-danger">Reflection Failed</p>
+                <p className="mt-1 text-danger">{session.reflectionError}</p>
+                <form action={retryReflectionAction} className="mt-3">
+                  <input type="hidden" name="projectId" value={projectId} />
+                  <input type="hidden" name="sessionId" value={sessionId} />
+                  <PendingSubmitButton pendingLabel="Queuing…" className="rf-button-secondary border-danger text-danger hover:bg-danger">
+                    Retry Reflection
+                  </PendingSubmitButton>
+                </form>
+              </div>
+            ) : (
+              <>
+                <pre className="whitespace-pre-wrap border border-neutral-900 bg-black p-4 text-sm text-muted">
+                  {session.reflectionData ?? "No reflection data captured."}
+                </pre>
+                {canViewFullLog && session.reflectionData ? (
+                  <Link href="/improvement-pipeline?filter=queued" className="text-sm font-medium text-accent">
+                    View improvement tasks
+                  </Link>
+                ) : null}
+              </>
+            )}
           </div>
         )}
       </div>

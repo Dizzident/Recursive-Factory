@@ -1,0 +1,229 @@
+import { enqueueBackgroundJob, processBootTimeIso } from "@/lib/claude/background-jobs";
+import { runClaudeOneShot } from "@/lib/claude/one-shot";
+import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
+import { getLogger } from "@/lib/logging/logger";
+import {
+  getAgentById,
+  getSessionById,
+  listSessionsAwaitingReflection,
+  recordSessionReflection,
+  updateSessionReflectionStatus
+} from "@/lib/mock-db";
+import type { ReflectionImprovementInput } from "@/lib/mock-db";
+import type { Session } from "@/lib/types";
+
+const logger = getLogger("claude.session-reflection");
+const MAX_ITEMS = 8;
+const MAX_IMPROVEMENTS = 5;
+
+export interface StructuredReflection {
+  wentWell: string[];
+  didNotGoWell: string[];
+  improvements: ReflectionImprovementInput[];
+}
+
+type OneShotRunner = (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
+
+const RESPONSE_SHAPE = [
+  "Respond with ONLY a JSON object (no prose, no code fence) of this shape:",
+  "{",
+  '  "wentWell": ["specific thing that went well", "..."],',
+  '  "didNotGoWell": ["specific problem, mistake, or friction", "..."],',
+  '  "improvements": [',
+  "    {",
+  '      "type": "scaffolding_update" | "application_update",',
+  '      "description": "one-line summary of the improvement",',
+  '      "proposedChange": "concrete change to make"',
+  "    }",
+  "  ]",
+  "}",
+  'Use "scaffolding_update" for changes to the agent\'s prompt/instructions/tools, and "application_update" for code changes to the Recursive Factory application itself.',
+  "Only list improvements that are actionable; an empty array is fine."
+].join("\n");
+
+/** Spec 4.1.2: the predefined Session End reflection prompt. */
+export function buildReflectionPrompt(session: Pick<Session, "status" | "initialPrompt" | "plan">, hasExecutionContext: boolean): string {
+  const outcome = session.status === "failed" ? "FAILED" : "COMPLETED";
+  const failure = session.plan
+    .split("\n")
+    .filter((line) => line.startsWith("Failure:"))
+    .map((line) => line.slice("Failure:".length).trim())
+    .join("; ");
+
+  const sections = [
+    `The development session has ${outcome}. Reflect on it honestly.`,
+    "What went well? What didn't? What would you improve?",
+    "Do NOT modify any files; this is a reflection only."
+  ];
+  if (!hasExecutionContext) {
+    sections.push(
+      "",
+      "You do not have the execution transcript. Reflect using the details below and, if useful, by reading the repository.",
+      "",
+      "## Original request",
+      session.initialPrompt.trim(),
+      "",
+      "## Plan",
+      session.plan.trim() || "(no plan recorded)"
+    );
+  }
+  if (failure) {
+    sections.push("", "## Recorded failure", failure);
+  }
+  sections.push("", RESPONSE_SHAPE);
+  return sections.join("\n");
+}
+
+function extractJsonObject(text: string): unknown {
+  const trimmed = text.trim();
+  const candidates = [trimmed];
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) {
+    candidates.push(fenced[1].trim());
+  }
+  const first = trimmed.indexOf("{");
+  const last = trimmed.lastIndexOf("}");
+  if (first !== -1 && last > first) {
+    candidates.push(trimmed.slice(first, last + 1));
+  }
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // try the next candidate
+    }
+  }
+  return undefined;
+}
+
+function toStringList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter(Boolean)
+        .slice(0, MAX_ITEMS)
+    : [];
+}
+
+export function parseReflectionResponse(text: string): StructuredReflection | undefined {
+  const parsed = extractJsonObject(text);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return undefined;
+  }
+  const raw = parsed as Record<string, unknown>;
+  const wentWell = toStringList(raw.wentWell);
+  const didNotGoWell = toStringList(raw.didNotGoWell);
+
+  const improvements: ReflectionImprovementInput[] = Array.isArray(raw.improvements)
+    ? raw.improvements
+        .map((entry): ReflectionImprovementInput | undefined => {
+          if (!entry || typeof entry !== "object") {
+            return undefined;
+          }
+          const candidate = entry as Record<string, unknown>;
+          const description = typeof candidate.description === "string" ? candidate.description.trim() : "";
+          if (!description) {
+            return undefined;
+          }
+          return {
+            type: candidate.type === "scaffolding_update" ? "scaffolding_update" : "application_update",
+            description,
+            proposedChange: typeof candidate.proposedChange === "string" && candidate.proposedChange.trim() ? candidate.proposedChange.trim() : description
+          };
+        })
+        .filter((entry): entry is ReflectionImprovementInput => Boolean(entry))
+        .slice(0, MAX_IMPROVEMENTS)
+    : [];
+
+  if (!wentWell.length && !didNotGoWell.length && !improvements.length) {
+    return undefined;
+  }
+  return { wentWell, didNotGoWell, improvements };
+}
+
+export function formatReflectionText(reflection: StructuredReflection): string {
+  const section = (title: string, items: string[]) => [title, ...(items.length ? items.map((item) => `- ${item}`) : ["- (none noted)"])];
+  return [
+    ...section("What went well:", reflection.wentWell),
+    "",
+    ...section("What did not go well:", reflection.didNotGoWell),
+    "",
+    ...section(
+      "Improvements:",
+      reflection.improvements.map((improvement) => `[${improvement.type === "scaffolding_update" ? "agent prompt" : "application"}] ${improvement.description}`)
+    )
+  ].join("\n");
+}
+
+/**
+ * Runs the Session End reflection for one session and stores the result.
+ * Resumes a fork of the execution session when available so the agent reflects with full context.
+ */
+export async function runSessionReflection(sessionId: string, runner: OneShotRunner = runClaudeOneShot): Promise<void> {
+  const session = getSessionById(sessionId);
+  if (!session || (session.status !== "completed" && session.status !== "failed")) {
+    return;
+  }
+
+  updateSessionReflectionStatus(sessionId, "running");
+  const agent = getAgentById(session.agentId);
+  const resumeSessionId = session.claudeSessionId?.trim() || undefined;
+
+  const result = await runner({
+    projectId: session.projectId,
+    sessionId,
+    prompt: buildReflectionPrompt(session, Boolean(resumeSessionId)),
+    systemPrompt: agent?.systemPrompt,
+    resumeSessionId,
+    forkSession: Boolean(resumeSessionId),
+    maxTurns: 10,
+    timeoutMs: 240_000
+  });
+
+  // The session may have been resumed or re-terminated while Claude was thinking; a newer run owns the result.
+  const current = getSessionById(sessionId);
+  if (!current || current.reflectionStatus !== "running") {
+    logger.info("reflection result discarded", { sessionId, projectId: session.projectId, reflectionStatus: current?.reflectionStatus });
+    if (current?.reflectionStatus === "pending") {
+      // Re-terminated during this run; this job still holds the queue slot, so reflect again here.
+      await runSessionReflection(sessionId, runner);
+    }
+    return;
+  }
+
+  if (!result.ok) {
+    updateSessionReflectionStatus(sessionId, "failed", result.reason);
+    return;
+  }
+
+  const reflection = parseReflectionResponse(result.text);
+  if (!reflection) {
+    updateSessionReflectionStatus(sessionId, "failed", "Claude responded, but not with a reflection in the expected format.");
+    return;
+  }
+
+  const stored = recordSessionReflection(sessionId, formatReflectionText(reflection), reflection.improvements);
+  logger.info("reflection stored", { sessionId, projectId: session.projectId, improvementTasks: stored?.tasks.length ?? 0 });
+}
+
+/** Queues the reflection job for a session (deduplicated per session). */
+export function scheduleSessionReflection(sessionId: string, runner?: OneShotRunner): boolean {
+  return enqueueBackgroundJob(`reflection:${sessionId}`, () => runSessionReflection(sessionId, runner));
+}
+
+/** Re-queues reflections that were pending or running when the process stopped. */
+export function recoverPendingReflections(): number {
+  const bootTime = processBootTimeIso();
+  let count = 0;
+  // Only records untouched since before this process started can have lost their job.
+  for (const session of listSessionsAwaitingReflection().filter((candidate) => candidate.updatedAt < bootTime)) {
+    if (session.reflectionStatus === "running") {
+      updateSessionReflectionStatus(session.id, "pending");
+    }
+    if (scheduleSessionReflection(session.id)) {
+      count += 1;
+    }
+  }
+  return count;
+}

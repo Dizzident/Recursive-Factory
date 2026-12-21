@@ -14,8 +14,9 @@ _Last reviewed: 2026-12-21_
 - Claude-generated session plans (read-only one-shot run in the project checkout); the approved plan is handed to execution.
 - Live Claude sessions: `stream-json` runtime sessions with resume, tool-permission prompts, and on-disk session persistence.
 - Project-scoped Claude Max login terminal (xterm + node-pty) running `claude auth login` under the project's Unix identity.
+- Session End hook: Claude reflects on each completed/failed session in the background (resuming a fork of the execution session) and queues categorized improvement tasks.
 - Improvement pipeline with filters, detail pane, and approve/reject/deploy transitions.
-- Investigations (query + scope, results view, markdown export).
+- Investigations run by Claude against the project's parent checkout (project + scope selection, background run, findings linked to GitHub, markdown export).
 - Agent management (create, edit, draft, version notes, test-suite run).
 - Admin dashboard (users, invite, role edit, deactivate, system settings).
 - Documentation wiki split view with markdown rendering.
@@ -30,12 +31,10 @@ _Last reviewed: 2026-12-21_
 
 ### Quality
 - `npm run typecheck` passes.
-- `npm test`: 30 test files / 139 tests passing.
+- `npm test`: 33 test files / 167 tests passing.
 - `npm audit`: 0 known vulnerabilities (as of 2026-12-21).
 
 ## Still Simulated (UI complete, backend logic deterministic/placeholder)
-- Session reflection: `buildReflection()` in `lib/mock-db.ts` returns fixed text, so generated improvement tasks are also fixed.
-- Investigations: `runInvestigation()` in `lib/mock-db.ts` returns hard-coded snippets instead of searching project repositories.
 - Project initialization chat writes placeholder `CLAUDE.md` / `AGENTS.md` / `implementation_plan.md` content.
 - Agent test-suite runs are simulated.
 
@@ -43,6 +42,10 @@ _Last reviewed: 2026-12-21_
 - Route-to-screen parity matrix (section 9).
 - Visual regression snapshots, desktop + mobile (section 9).
 - Replace remaining simulated features with real Claude-backed logic (section 20).
+
+## Operational Notes
+- Reflections and investigations run as in-process background jobs (max 2 concurrent). On restart, pending reflections are re-queued and running investigations are marked failed.
+- Both need the project to be signed in to Claude (project Claude login) or `ANTHROPIC_API_KEY`; otherwise they fail with a visible reason.
 
 ## Known Technical Debt
 - `lib/mock-db.ts` is the real SQLite data layer (~3,250 lines) despite its name; most domain records are stored as JSON in a generic `records` table.

@@ -26,9 +26,9 @@ import {
   getSessionById,
   getSystemSettings,
   hasProjectAccess,
-  transitionSessionStatus,
   updateSessionClaudeRuntime
 } from "@/lib/mock-db";
+import { transitionSession } from "@/lib/session-lifecycle";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -186,7 +186,7 @@ export async function GET(request: Request) {
   if (!runtimeSession.started) {
     markRuntimeSessionStarted(runtimeSession.runtimeSessionId);
     if (appSession.status !== "completed" && appSession.status !== "failed") {
-      transitionSessionStatus(appSessionId, "executing");
+      transitionSession(appSessionId, "executing");
     }
     // A fresh run starts from the approved plan; a resumed Claude session already has it.
     const initialPrompt = runtimeSession.claudeSessionId ? "" : buildExecutionPrompt(appSession);
@@ -230,7 +230,7 @@ export async function GET(request: Request) {
 
           // Keep successful sessions open for follow-up turns.
           if (event.subtype && event.subtype !== "success") {
-            transitionSessionStatus(appSessionId, "failed", {
+            transitionSession(appSessionId, "failed", {
               errorSummary: event.result || "Claude reported a non-success result."
             });
           }
