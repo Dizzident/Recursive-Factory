@@ -266,6 +266,6 @@
 - [x] vitest 4 -> 5; better-sqlite3 12 -> 13 (N-API) and `@types/better-sqlite3` 9
 - [x] TypeScript 5.9 -> 7.1 (`baseUrl` removed; confirmed `next build` still fails on type errors)
 - [x] Tailwind 3 -> 4 via the official upgrade tool, verified by full-page screenshot diffs of 16 screens against the v3 build
-  - Kept v3 button pointer cursor and default border color via compatibility rules
+  - No v3 compatibility shims: added a `border` theme color for the `border-border` class (it never existed under v3 and only showed the default gray); buttons keep a pointer cursor as an explicit design rule
   - Accepted differences: no phantom gap above forms that start with a hidden input (matches the mockups), 2px shorter session table rows (v4 relative line heights)
 - [x] Run verification: typecheck, `npm test`, `npm run build`, `npm run docker:build`, `npm run docker:test`, deploy container

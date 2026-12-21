@@ -13,26 +13,26 @@
   --color-success: #22c55e;
   --color-warning: #f59e0b;
   --color-danger: #ef4444;
+  --color-border: #e5e7eb;
 }
 
-/*
-  The default border color has changed to `currentcolor` in Tailwind CSS v4,
-  so we've added these compatibility styles to make sure everything still
-  looks the same as it did with Tailwind CSS v3.
-
-  If we ever want to remove these styles, we need to add an explicit border
-  color utility to any element that depends on these defaults.
-*/
 @layer base {
-  *,
-  ::after,
-  ::before,
-  ::backdrop,
-  ::file-selector-button {
-    border-color: var(--color-gray-200, currentcolor);
+  :root {
+    color-scheme: dark;
   }
 
-  /* Tailwind v4 no longer gives buttons a pointer cursor; keep the v3 behavior. */
+  body {
+    @apply bg-bg text-text antialiased;
+    font-family:
+      'JetBrains Mono', 'Courier New', ui-monospace, SFMono-Regular, Menlo,
+      Monaco, Consolas, monospace;
+  }
+
+  a {
+    @apply text-accent;
+  }
+
+  /* Clickable controls show a pointer (Tailwind v4 leaves the browser default). */
   button:not(:disabled),
   [role="button"]:not(:disabled) {
     cursor: pointer;
@@ -76,21 +76,4 @@
 
 @utility rf-input {
   @apply w-full border border-accent bg-black px-3 py-2 text-sm text-text placeholder:text-muted focus:border-cyan-300 focus:outline-hidden;
-}
-
-@layer utilities {
-  :root {
-    color-scheme: dark;
-  }
-
-  body {
-    @apply bg-bg text-text antialiased;
-    font-family:
-      'JetBrains Mono', 'Courier New', ui-monospace, SFMono-Regular, Menlo,
-      Monaco, Consolas, monospace;
-  }
-
-  a {
-    @apply text-accent;
-  }
 }
