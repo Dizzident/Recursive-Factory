@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
 import { getProjectById, isProjectInitializationRequired, listAgents, listServiceRepositories, listSessionsForProject } from "@/lib/mock-db";
+import { sessionStatusLabel } from "@/lib/session-status";
 import { startSessionAction } from "./actions";
 
 export default async function SessionCreatorPage({
@@ -106,7 +107,7 @@ export default async function SessionCreatorPage({
                         <label key={session.id} className="flex items-center gap-2">
                           <input type="checkbox" name="linkedSessionIds" value={session.id} />
                           <span>{session.id}</span>
-                          <span className="text-xs text-muted">({session.status})</span>
+                          <span className="text-xs text-muted">({sessionStatusLabel(session.status)})</span>
                         </label>
                       ))
                     ) : (
