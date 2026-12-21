@@ -1,6 +1,7 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { ALL_PROJECTS, emitDispatchEvent } from "@/lib/dispatch/events";
 import {
   addOrSyncSubmodule,
   cloneOrUpdateParentRepository,
@@ -112,7 +113,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "10";
+export const CURRENT_DATA_SCHEMA_VERSION = "11";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1325,6 +1326,28 @@ function applyUpgradeToV10(): void {
   }
 }
 
+/**
+ * v11: event-driven dispatch. The new task and session fields are optional. Sessions whose dispatched plan was rejected
+ * earlier were left `refining` and kept holding their predicted areas: they are closed here. A rejected plan's tasks no
+ * longer point back to the session, which is how they are recognised. No reflection is queued for them.
+ */
+function applyUpgradeToV11(): void {
+  const owned = new Set(listRecords<ImprovementTask>(TYPE_IMPROVEMENT_TASK).map((task) => task.dispatchSessionId).filter(Boolean));
+  for (const session of listRecords<Session>(TYPE_SESSION)) {
+    if (session.status !== "refining" || !session.dispatchedTaskIds?.length || owned.has(session.id)) {
+      continue;
+    }
+    upsertRecord(TYPE_SESSION, session.id, {
+      ...session,
+      status: "failed",
+      plan: `${session.plan}\nFailure: Its plan was rejected and the tasks went back to the queue.`.trim(),
+      autoStart: false,
+      waitReason: undefined,
+      updatedAt: new Date().toISOString()
+    } satisfies Session);
+  }
+}
+
 /** New and migrated projects start at 2; the factory's own project is seeded with 3. */
 export function defaultMaxParallelSessionsFor(projectId: string): number {
   return projectId === TEMPLATE_PROJECT_ID ? 3 : DEFAULT_MAX_PARALLEL_SESSIONS;
@@ -1383,6 +1406,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 9) {
     applyUpgradeToV10();
+    return;
+  }
+  if (fromVersion === 10) {
+    applyUpgradeToV11();
     return;
   }
 
@@ -3336,6 +3363,9 @@ export function recordSessionReflection(
     upsertRecord(TYPE_IMPROVEMENT_TASK, task.id, task);
     tasks.push(task);
   }
+  if (tasks.length) {
+    emitDispatchEvent(session.projectId, "tasks_queued");
+  }
 
   return { session: updated, tasks };
 }
@@ -3456,7 +3486,7 @@ export function pushSessionWork(
 export function transitionSessionStatus(
   sessionId: string,
   status: "refining" | "approved" | "executing" | "completed" | "failed",
-  options?: { errorSummary?: string }
+  options?: { errorSummary?: string; skipReflection?: boolean }
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
@@ -3475,7 +3505,7 @@ export function transitionSessionStatus(
     updatedAt: new Date().toISOString()
   };
 
-  if (status === "completed" || status === "failed") {
+  if ((status === "completed" || status === "failed") && !options?.skipReflection) {
     // Session End hook: the reflection itself runs in the background (lib/session-lifecycle.ts).
     updated.reflectionStatus = "pending";
     updated.reflectionData = undefined;
@@ -3483,6 +3513,9 @@ export function transitionSessionStatus(
   }
 
   upsertRecord(TYPE_SESSION, sessionId, updated);
+  if ((status === "completed" || status === "failed") && session.status !== status) {
+    emitDispatchEvent(session.projectId, "session_ended");
+  }
   return updated;
 }
 
@@ -3692,6 +3725,7 @@ export function updateSystemSettings(input: {
   backgroundJobCap?: number;
   planLaneSize?: number;
 }): SystemSettings {
+  const previousGlobalCap = getSystemSettings().globalMaxParallelSessions;
   const updated = normalizeSystemSettings({
     defaultAiModel: input.defaultAiModel,
     storagePath: input.storagePath,
@@ -3712,6 +3746,9 @@ export function updateSystemSettings(input: {
   });
 
   upsertRecord(TYPE_SYSTEM_SETTINGS, "default", updated);
+  if (updated.globalMaxParallelSessions !== previousGlobalCap) {
+    emitDispatchEvent(ALL_PROJECTS, "settings_changed");
+  }
   return updated;
 }
 
@@ -3749,7 +3786,18 @@ export function updateImprovementTaskStatus(
   };
 
   upsertRecord(TYPE_IMPROVEMENT_TASK, taskId, updated);
+  announceRequeued(task, updated);
   return updated;
+}
+
+/** A task that goes back to the queue is work the dispatcher should look at. */
+function announceRequeued(before: ImprovementTask, after: ImprovementTask): void {
+  if (before.status !== "queued" && after.status === "queued") {
+    const projectId = improvementTaskProjectId(after);
+    if (projectId) {
+      emitDispatchEvent(projectId, "tasks_queued");
+    }
+  }
 }
 
 export function listServiceRepositories(projectId: string): ServiceRepository[] {
@@ -4388,6 +4436,7 @@ export function createImprovementTaskFromPlaybook(input: {
     updatedAt: timestamp
   };
   upsertRecord(TYPE_IMPROVEMENT_TASK, task.id, task);
+  emitDispatchEvent(input.projectId, "tasks_queued");
   return task;
 }
 
@@ -4428,6 +4477,7 @@ export function createDocumentationTask(input: {
     updatedAt: timestamp
   };
   upsertRecord(TYPE_IMPROVEMENT_TASK, task.id, task);
+  emitDispatchEvent(input.projectId, "tasks_queued");
   return task;
 }
 
@@ -4569,6 +4619,7 @@ export function createPlaybookProposal(input: {
   };
   upsertRecord(TYPE_IMPROVEMENT_TASK, task.id, task);
   upsertRecord(TYPE_PLAYBOOK_PROPOSAL, proposal.id, proposal);
+  emitDispatchEvent(playbook.projectId, "tasks_queued");
   return { proposal, task };
 }
 
@@ -4705,6 +4756,7 @@ export function getInterventionPolicy(projectId: string): InterventionPolicy | u
 export function saveInterventionPolicy(policy: InterventionPolicy): InterventionPolicy {
   const saved: InterventionPolicy = { ...policy, updatedAt: new Date().toISOString() };
   upsertRecord(TYPE_INTERVENTION_POLICY, saved.projectId, saved);
+  emitDispatchEvent(saved.projectId, "settings_changed");
   return saved;
 }
 
@@ -4862,12 +4914,15 @@ export function setProjectMaxParallelSessions(projectId: string, value: number):
   }
   const updated: Project = { ...project, maxParallelSessions: normalizeLimit(value, defaultMaxParallelSessionsFor(projectId)), updatedAt: new Date().toISOString() };
   upsertRecord(TYPE_PROJECT, projectId, updated);
+  if (updated.maxParallelSessions !== project.maxParallelSessions) {
+    emitDispatchEvent(projectId, "settings_changed");
+  }
   return updated;
 }
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
@@ -4880,7 +4935,7 @@ export function patchSession(
 
 export function patchImprovementTask(
   taskId: string,
-  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState">>
+  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "spendApprovedAt">>
 ): ImprovementTask | undefined {
   const task = getImprovementTask(taskId);
   if (!task) {
@@ -4888,6 +4943,7 @@ export function patchImprovementTask(
   }
   const updated: ImprovementTask = { ...task, ...patch, updatedAt: new Date().toISOString() };
   upsertRecord(TYPE_IMPROVEMENT_TASK, taskId, updated);
+  announceRequeued(task, updated);
   return updated;
 }
 

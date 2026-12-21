@@ -93,7 +93,12 @@ async function doPrepare(sessionId: string, deps: WorkspaceDeps): Promise<Sessio
       logger.warn("session worktree unavailable", { projectId: session.projectId, sessionId, errorDescription: result.errorDescription });
       return { ok: false, reason: `Could not prepare the session's own checkout: ${result.errorDescription}` };
     }
-    patchSession(sessionId, { worktreePath: result.path, baseBranch: result.baseBranch, branchName: result.branch });
+    patchSession(sessionId, {
+      worktreePath: result.path,
+      baseBranch: result.baseBranch,
+      branchName: result.branch,
+      ...(result.baseCommit ? { baseCommit: result.baseCommit } : {})
+    });
     return { ok: true, cwd: result.path, worktree: true, branch: result.branch };
   } catch (error) {
     logger.error("session worktree creation threw", { projectId: session.projectId, sessionId, error: serializeError(error) });

@@ -15,8 +15,27 @@ export function releaseSlot(sessionId: string): void {
   reserved.delete(sessionId);
 }
 
+export function isSlotReserved(sessionId: string): boolean {
+  return reserved.has(sessionId);
+}
+
+// Planning a batch is async too and no session exists yet: its slot is counted here until the session is created.
+const globalPlanning = globalThis as typeof globalThis & { __rfPlanningSlots?: Map<string, number> };
+const planning = (globalPlanning.__rfPlanningSlots ??= new Map<string, number>());
+
+export function reservePlanning(projectId: string): void {
+  planning.set(projectId, (planning.get(projectId) ?? 0) + 1);
+}
+
+export function releasePlanning(projectId: string): void {
+  const left = (planning.get(projectId) ?? 0) - 1;
+  if (left > 0) planning.set(projectId, left);
+  else planning.delete(projectId);
+}
+
 export function resetReservedSlotsForTests(): void {
   reserved.clear();
+  planning.clear();
 }
 
 /** A session holds a slot while its agent works, or while its start is in progress. */
@@ -72,8 +91,9 @@ export function sessionCapacity(projectId: string, exceptSessionId?: string): Ca
 /** Slots for planning new batches: like sessionCapacity but counting planned-and-waiting sessions as taken. */
 export function planningSlots(projectId: string): number {
   const globalCap = getSystemSettings().globalMaxParallelSessions;
-  const inFlight = inFlightSessions(projectId).length;
-  const globalInFlight = listAllProjects().reduce((total, project) => total + inFlightSessions(project.id).length, 0);
+  const inFlight = inFlightSessions(projectId).length + (planning.get(projectId) ?? 0);
+  const globalPlanned = [...planning.values()].reduce((total, count) => total + count, 0);
+  const globalInFlight = listAllProjects().reduce((total, project) => total + inFlightSessions(project.id).length, 0) + globalPlanned;
   return Math.max(0, Math.min(effectiveSessionLimit(projectId) - inFlight, globalCap - globalInFlight));
 }
 

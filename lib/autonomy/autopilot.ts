@@ -1,5 +1,5 @@
 import { reconcileHost } from "@/lib/agent-host/reconcile";
-import { runDispatcherOnce, startWaitingSessions } from "@/lib/autonomy/dispatcher";
+import { startWaitingSessions } from "@/lib/autonomy/dispatcher";
 import { scanFinishedSessions } from "@/lib/autonomy/finished-work";
 import { routePendingProposals } from "@/lib/autonomy/proposals";
 import { recoverInterruptedSessions } from "@/lib/autonomy/recovery";
@@ -9,7 +9,8 @@ import { sweepFinishedWorktrees } from "@/lib/session-workspace";
 
 const logger = getLogger("autonomy.autopilot");
 
-/** One autopilot executor per process: boot recovery, the periodic scan and the dispatcher never overlap. */
+/** One autopilot executor per process: boot recovery and the periodic scan never overlap. New work is
+ * started by lib/dispatch/controller.ts, which shares a per-project lock with the scan's starts. */
 const globalAutopilot = globalThis as typeof globalThis & { __rfAutopilotBusy?: boolean };
 
 async function exclusive<T>(label: string, work: () => Promise<T>): Promise<T | undefined> {
@@ -60,16 +61,5 @@ export function runAutopilotScan(): Promise<ScanSummary | undefined> {
       logger.info("autopilot scan", summary);
     }
     return summary;
-  });
-}
-
-/** Slower pass: turn queued improvement tasks into work. */
-export function runAutopilotDispatch() {
-  return exclusive("dispatch", async () => {
-    const results = await runDispatcherOnce();
-    if (Object.keys(results).length) {
-      logger.info("autopilot dispatch", { projects: Object.fromEntries(Object.entries(results).map(([id, result]) => [id, result.status])) });
-    }
-    return results;
   });
 }

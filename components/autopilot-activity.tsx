@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import { EmptyState } from "@/components/empty-state";
 import { describeRule } from "@/lib/autonomy/labels";
 import type { AutopilotAuditEntry } from "@/lib/types";
@@ -11,12 +13,15 @@ const KIND_LABEL: Record<AutopilotAuditEntry["kind"], string> = {
 };
 
 /** Recent automatic actions and decisions of the project's autopilot: who or which rule decided, when, and the outcome. */
-export function AutopilotActivity({ entries, users }: { entries: AutopilotAuditEntry[]; users: Map<string, string> }) {
+export function AutopilotActivity({ entries, users, checkButton }: { entries: AutopilotAuditEntry[]; users: Map<string, string>; checkButton?: ReactNode }) {
   return (
     <article className="rf-panel p-5" id="autopilot">
       <div className="flex items-center justify-between">
         <h2 className="text-lg uppercase tracking-wider text-accent">Autopilot activity</h2>
-        <span className="text-xs uppercase tracking-wider text-muted">{entries.length} recent</span>
+        <div className="flex items-center gap-3">
+          <span className="text-xs uppercase tracking-wider text-muted">{entries.length} recent</span>
+          {checkButton}
+        </div>
       </div>
       {entries.length === 0 ? (
         <EmptyState title="Nothing yet" description="Automatic actions and decisions about this project are listed here." />
