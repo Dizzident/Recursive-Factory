@@ -1,4 +1,7 @@
-import { createAttentionItem, createImprovementTaskFromPlaybook } from "@/lib/mock-db";
+import { createAttentionItem, createImprovementTaskFromPlaybook, getFeedback, updateFeedbackStatus } from "@/lib/mock-db";
+import { applyReviewerGrades, reviewTargetsOf } from "@/lib/playbooks/grading";
+import { createProposalsFromReport } from "@/lib/playbooks/proposals";
+import { redactText } from "@/lib/playbooks/text";
 import type { AttentionItem, Playbook, PlaybookReport, PlaybookRun } from "@/lib/types";
 
 const MAX_ATTENTION_ITEMS_PER_RUN = 10;
@@ -21,6 +24,9 @@ const HEALTH_SEVERITY: Record<PlaybookReport["health"], AttentionItem["severity"
 export interface AppliedOutput {
   attentionItems: number;
   improvementTasks: number;
+  gradesApplied?: number;
+  proposalsCreated?: number;
+  feedbackTriaged?: number;
 }
 
 /**
@@ -82,6 +88,29 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
     if (task) {
       applied.improvementTasks += 1;
     }
+  }
+
+  // Reviewer output: only playbooks that have the review collector may grade runs or propose changes.
+  if (playbook.collectors.includes("playbook_review")) {
+    const allowed = new Set(reviewTargetsOf(playbook).map((target) => target.id));
+    if (report.grades?.length) {
+      applied.gradesApplied = applyReviewerGrades(run, report.grades, allowed).applied;
+    }
+    if (report.proposals?.length) {
+      applied.proposalsCreated = createProposalsFromReport(run, report.proposals, allowed).created.length;
+    }
+  }
+  // Triage output: mark the project's new application feedback as triaged with its theme.
+  if (playbook.collectors.includes("feedback") && report.triage?.length) {
+    let triaged = 0;
+    for (const item of report.triage) {
+      const feedback = getFeedback(item.feedbackId);
+      if (feedback && feedback.projectId === playbook.projectId && feedback.status === "new" && feedback.subjectType !== "playbook_run") {
+        updateFeedbackStatus(feedback.id, "triaged", redactText(item.theme).slice(0, 120));
+        triaged += 1;
+      }
+    }
+    applied.feedbackTriaged = triaged;
   }
   return applied;
 }

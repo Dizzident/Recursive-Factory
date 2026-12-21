@@ -1,7 +1,19 @@
 import { requireRole } from "@/lib/auth";
 import { EmptyState } from "@/components/empty-state";
-import { getImprovementTask, listImprovementTasks } from "@/lib/mock-db";
-import { updateTaskStatusAction } from "./actions";
+import { ProposalCard } from "@/components/playbook-loop-panels";
+import { getImprovementTask, getPlaybook, getPlaybookProposal, listImprovementTasks } from "@/lib/mock-db";
+import { compareProposalOutcome } from "@/lib/playbooks/proposals";
+import { computeRunSignals } from "@/lib/playbooks/signals";
+import type { ImprovementTask } from "@/lib/types";
+import { approvePlaybookProposalAction, rejectPlaybookProposalAction, updateTaskStatusAction } from "./actions";
+
+/** Pending playbook updates first, highest priority first; everything else keeps its order. */
+function sortTasks(tasks: ImprovementTask[]): ImprovementTask[] {
+  const priority = (task: ImprovementTask) => (task.type === "playbook_update" && task.status === "queued" ? (getPlaybookProposal(task.proposalId ?? "")?.grade.priority ?? 0) : -1);
+  return [...tasks].sort((a, b) => priority(b) - priority(a));
+}
+
+const TYPE_LABELS: Record<ImprovementTask["type"], string> = { scaffolding_update: "Scaffolding", application_update: "Code", playbook_update: "Playbook" };
 
 export default async function ImprovementPipelinePage({
   searchParams
@@ -16,7 +28,7 @@ export default async function ImprovementPipelinePage({
   await requireRole(["power_user", "admin"]);
   const params = await searchParams;
   const filter = params.filter ?? "all";
-  const tasks = listImprovementTasks(filter);
+  const tasks = sortTasks(listImprovementTasks(filter));
   const selectedTask = params.taskId ? getImprovementTask(params.taskId) : tasks[0];
 
   return (
@@ -32,7 +44,9 @@ export default async function ImprovementPipelinePage({
         </p>
       ) : null}
       {params.error ? (
-        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Unable to apply task update.</p>
+        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
+          {params.error === "use_proposal_actions" ? "Playbook updates are approved or rejected through their proposal." : params.error === "invalid_update" ? "Unable to apply task update." : params.error}
+        </p>
       ) : null}
 
       <div className="flex flex-wrap gap-2 border border-accent bg-panel p-2">
@@ -72,7 +86,8 @@ export default async function ImprovementPipelinePage({
                     }`}
                   >
                     <p className="font-semibold">
-                      {task.sourceSessionId} • {task.type === "scaffolding_update" ? "Scaffolding" : "Code"}
+                      {task.sourceSessionId} • {TYPE_LABELS[task.type]}
+                      {task.type === "playbook_update" && task.status === "queued" ? ` • priority ${getPlaybookProposal(task.proposalId ?? "")?.grade.priority ?? "—"}` : ""}
                     </p>
                     <p className="mt-1 text-muted">{task.description}</p>
                     <p className="mt-1 text-xs uppercase text-muted">{task.status}</p>
@@ -99,8 +114,9 @@ export default async function ImprovementPipelinePage({
                   {selectedTask.proposedChange}
                 </p>
               </div>
+              {selectedTask.type === "playbook_update" ? <PlaybookUpdateDetail task={selectedTask} /> : null}
               <div className="flex flex-wrap gap-2">
-                {selectedTask.autoVerified ? (
+                {selectedTask.type === "playbook_update" ? null : selectedTask.autoVerified ? (
                   <p className="rounded-md bg-emerald-100 px-3 py-2 text-xs font-semibold text-emerald-700">
                     Auto-Verified Task: moved to deployed automatically.
                   </p>
@@ -128,5 +144,38 @@ export default async function ImprovementPipelinePage({
         </div>
       </div>
     </section>
+  );
+}
+
+function PlaybookUpdateDetail({ task }: { task: ImprovementTask }) {
+  const proposal = task.proposalId ? getPlaybookProposal(task.proposalId) : undefined;
+  const playbook = proposal ? getPlaybook(proposal.playbookId) : undefined;
+  if (!proposal || !playbook) {
+    return <p className="text-xs text-muted">The playbook or its proposal no longer exists.</p>;
+  }
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-muted">
+        Playbook <a href={`/playbooks/${playbook.id}#proposals`} className="text-accent">{playbook.name}</a>. Nothing changes until a human approves: approving creates a new playbook version authored by this proposal.
+      </p>
+      <ProposalCard proposal={proposal} outcome={compareProposalOutcome(proposal, (run) => computeRunSignals(run, playbook))} />
+      {proposal.status === "pending" ? (
+        <div className="space-y-2">
+          <form action={approvePlaybookProposalAction}>
+            <input type="hidden" name="proposalId" value={proposal.id} />
+            <button type="submit" className="rf-button-primary">
+              Approve and apply as a new version
+            </button>
+          </form>
+          <form action={rejectPlaybookProposalAction} className="flex gap-2">
+            <input type="hidden" name="proposalId" value={proposal.id} />
+            <input name="reason" required maxLength={1000} placeholder="Why reject? The reviewer reads this" className="rf-input" />
+            <button type="submit" className="border border-danger px-3 py-2 text-xs font-semibold uppercase tracking-wider text-danger hover:bg-danger hover:text-black">
+              Reject
+            </button>
+          </form>
+        </div>
+      ) : null}
+    </div>
   );
 }

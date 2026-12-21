@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { AutoRefresh } from "@/components/auto-refresh";
 import { EmptyState } from "@/components/empty-state";
+import { FeedbackSlot, isRecent } from "@/components/feedback-slot";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { requireSessionUser } from "@/lib/auth";
 import { getInvestigation, hasProjectAccess, listInvestigations, listProjectsForUser } from "@/lib/mock-db";
@@ -78,6 +79,16 @@ export default async function InvestigationsPage({
         ) : null}
         {params.id && !investigation ? (
           <p className="mt-4 border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Investigation not found.</p>
+        ) : null}
+        {investigation ? (
+          <div className="mt-4">
+            <FeedbackSlot
+              subjectType="investigation"
+              subjectId={investigation.id}
+              pagePath="/investigations"
+              promptKey={investigation.status !== "running" && isRecent(investigation.updatedAt) ? investigation.status : undefined}
+            />
+          </div>
         ) : null}
 
         {projects.length === 0 ? (

@@ -311,4 +311,39 @@ See `docs/PLAYBOOKS.md`. Not part of `SPEC.md`.
 - [ ] Next: playbooks that start sessions or change code automatically (needs the host-safety list from section 23)
 - [ ] Next: email / Slack notifications for attention items (in-app only for now)
 - [ ] Next: DevOps actions beyond read-only checks (restart, rollback, cleanup)
-- [ ] Next: playbook version history (prompt/budget changes with notes, like agent versions)
+- [x] Playbook version history: done in section 26
+
+## 25) Improvement queue (2026-12-21)
+
+- [x] it-503: test suite is hermetic (global setup points RF_* paths at a per-run temp dir; Docker/CI values kept)
+- [x] it-504: AGENTS.md section "Working in a Recursive Factory session"
+- [x] it-505: execution prompt tells the agent to check for already-finished work before starting
+- [x] it-507: session environment notes (no RF_* / secrets, npm ci, git identity, verify CLI flags) in AGENTS.md
+- [x] it-508: re-submitted tasks are reported as done when the work and passing tests already exist
+- [x] it-511: redactText hardened against a shared corpus (tests/fixtures/redaction-corpus.ts), patterns shared with the logger (lib/logging/redaction-patterns.ts), app_logs collector passes structured summaries only
+- [x] it-510: real CLI results recorded with Claude Code 2.1.353 in tests/fixtures/claude-cli/ (normal, --json-schema, budget-stopped) drive the one-shot parsing tests; they showed a budget-stopped run reports zero tokens in `usage`, so token counts now come from `modelUsage`. Recorded by the operator: the `claude` command an agent runs inside a session has no login
+- [x] it-509: no-browser render tests for /playbooks, /playbooks/new, /playbooks/[id] and the attention panel (tests/playbooks-pages.test.tsx)
+
+### 26) Playbook self-improvement loop (2026-12-21)
+Not part of `SPEC.md`; see `docs/PLAYBOOKS.md` ("The self-improvement loop"). Branch `rf/playbook-self-improvement`, built on `rf/it-510-cli-fixtures`.
+- [x] Data schema v6 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): playbook versions (v1 seeded for existing playbooks, runs stamped), feedback settings, `meta` category, `playbook_update` task type, new records
+- [x] Playbook versions: snapshot on every config edit, author and note, restore creates a new version, line diff of prompt fields, each run records its version
+- [x] Run grades (rubric 1–5 x5, overall, one-line justification, grader), human set/override on the run page
+- [x] Objective signals computed in code: finished/stopped/failed, cost share of budget, turns, duration, findings, acknowledged vs dismissed attention items, duplicates, linked feedback
+- [x] Proposal grade (impact, evidence, risk, effort, derived priority), priority-sorted pipeline view, outcome check (helped / no change / worse, restore recommendation)
+- [x] Collectors `playbook_review` (target selector: all / category / ids; redacted, size-capped) and `feedback`
+- [x] Playbook Reviewer template (meta, 06:30 UTC, ~$1, enabled) and Feedback Triage template (meta, 06:00 UTC, disabled); the original six templates unchanged
+- [x] Reviewer output: grades for ungraded runs, at most 3 proposals per run, none for a playbook with a pending proposal, none repeating a rejected change; reviews itself and the orchestrator
+- [x] Proposals become `playbook_update` Improvement Pipeline tasks with diff and grade; approve applies a new version (`proposal:<id>`), reject records a reason the reviewer sees; nothing applied without a human; orchestrator context lists pending proposals
+- [x] Reference examples (good/bad with note, max 5 per playbook, newest first), given to the reviewer; optional per-playbook sample in the prompt (off by default, 3000 characters)
+- [x] Feedback check-in: sampled non-blocking prompt (client sampling + localStorage; server-side cooldown and never-twice; admin settings), "Report a problem" links, `Feedback` records with in-action authorization and redacted comments, admin Feedback tab with filters
+- [x] Feedback Triage output handling: themes, `triaged` status, urgent attention items, de-duplicated `application_update` tasks; playbook-run feedback left to the reviewer
+- [x] Early detection: review queued after two failed/stopped runs in a row or bad feedback on a run, debounced to one per playbook per 6 hours
+- [x] Tests: versioning and restore, signals, grade validation, proposal → task → apply/reject, outcome comparison, sampling/cooldown and action authorization, review collector redaction and caps, trigger debounce, seeding, schema-version equality
+- [x] Verification: `npm run typecheck`, `npm test`
+- [ ] Not done: no production build, Docker build or deploy from this session (the operator deploys after review); the Playbook Reviewer is seeded enabled, so the first real run happens at 06:30 UTC after deploy and its cost/quality is unverified against the real CLI
+- [ ] Not done: the `--json-schema` shapes for `grades` / `proposals` / `triage` have only been unit-tested, not exercised with the real CLI (a long `value` string for a full prompt may need a higher turn/budget limit)
+- [ ] Not done: the feedback prompt's browser behaviour (localStorage, dismiss, text box) is covered by logic tests and server-rendered markup only; no browser test was run
+- [ ] Next: the outcome check is computed by the app and shown to the reviewer; the reviewer's findings about it are not persisted separately
+- [ ] Next: "Report a problem" is on session, investigation and playbook run pages only (the form accepts `page` subjects for other pages)
+- [ ] Next: auto-applying low-risk proposals (needs the host-safety list from section 23 and a track record of outcome checks)

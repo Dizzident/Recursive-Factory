@@ -84,6 +84,16 @@ export async function saveSettingsAction(formData: FormData) {
     const claudeAutoUpdateEnabled = String(formData.get("claudeAutoUpdateEnabled") || "") === "on";
     const githubAppSettings = String(formData.get("githubAppSettings") || "").trim();
     const sessionPermissionMode = formData.get("sessionPermissionMode") === "manual" ? "manual" : "auto";
+    const sampleRaw = String(formData.get("feedbackSampleRate") ?? "").trim();
+    const cooldownRaw = String(formData.get("feedbackCooldownMinutes") ?? "").trim();
+    const feedbackSampleRate = sampleRaw === "" ? undefined : Number(sampleRaw);
+    const feedbackCooldownMinutes = cooldownRaw === "" ? undefined : Number(cooldownRaw);
+    if (
+      (feedbackSampleRate !== undefined && !(feedbackSampleRate >= 0 && feedbackSampleRate <= 1)) ||
+      (feedbackCooldownMinutes !== undefined && !(Number.isFinite(feedbackCooldownMinutes) && feedbackCooldownMinutes >= 0 && feedbackCooldownMinutes <= 1440))
+    ) {
+      redirect("/admin?tab=systemSettings&error=invalid_settings");
+    }
 
     if (!defaultAiModel || !sourceCodeRoot || !runtimeDataRoot || !userHomeRoot || !schedulerTimezone || !githubAppSettings) {
       redirect("/admin?tab=systemSettings&error=invalid_settings");
@@ -99,7 +109,9 @@ export async function saveSettingsAction(formData: FormData) {
       schedulerEnabled,
       claudeAutoUpdateEnabled,
       sessionPermissionMode,
-      githubAppSettings
+      githubAppSettings,
+      feedbackSampleRate,
+      feedbackCooldownMinutes
     });
     redirect("/admin?tab=systemSettings&toast=settings_saved");
   });

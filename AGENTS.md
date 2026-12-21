@@ -73,3 +73,10 @@ Continue implementation according to the plan:
 - Error logs must include sanitized error details via `serializeError(error)` and operation context.
 - Never log secrets or credentials. Fields containing `token`, `password`, `secret`, `authorization`, `cookie`, or API keys must be redacted.
 - Logging changes require tests covering rotation settings, redaction behavior, and stable error serialization.
+
+## Working in a Recursive Factory session
+
+- Sessions run as a per-project Unix user. The environment holds only `HOME`, `PATH` and the Claude login: no `RF_*` settings and no app secrets (see `withProjectEnv` in `lib/project-user-runtime.ts`). The app's data and logs under `/srv/recursive-factory` are not readable, on purpose.
+- If `node_modules` is missing, run `npm ci` (dev dependencies included).
+- A git identity is already configured for the agent. Never set git config or use the user's identity.
+- Before relying on an external CLI flag or JSON field, confirm it with `--help` or one small real call instead of assuming.

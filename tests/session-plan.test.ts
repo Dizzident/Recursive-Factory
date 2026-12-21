@@ -127,6 +127,15 @@ describe("buildExecutionPrompt", () => {
     expect(prompt).not.toContain("## Approved plan");
     expect(prompt).toContain("## Working rules");
   });
+
+  it("tells the agent to look for finished work before repeating it", () => {
+    const prompt = buildExecutionPrompt({ initialPrompt: "Do it", plan: "Steps:\n1. Do it" });
+    const rules = prompt.slice(prompt.indexOf("## Working rules"));
+    expect(rules).toContain("`git status`");
+    expect(rules).toContain("current branch");
+    expect(rules).toContain("`git log`");
+    expect(rules).toContain("report it as done instead of repeating it");
+  });
 });
 
 describe("initialExecutionPrompt", () => {

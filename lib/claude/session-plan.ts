@@ -276,7 +276,8 @@ export function buildExecutionPrompt(session: Pick<Session, "initialPrompt" | "p
     `- Work on a new git branch (for example ${branch}); never commit to the default branch.`,
     "- Commit your finished work on that branch and leave the working tree clean.",
     "- Do not push: you have no GitHub credentials. When the session is completed, Recursive Factory pushes your branch for review.",
-    "- Do not change the repository's git config or hooks."
+    "- Do not change the repository's git config or hooks.",
+    "- Before starting, check `git status`, the current branch and `git log` for work that already matches the plan. If it is there and the tests pass, report it as done instead of repeating it (the task may have been re-submitted)."
   ];
 
   if (!approvedPlan) {
