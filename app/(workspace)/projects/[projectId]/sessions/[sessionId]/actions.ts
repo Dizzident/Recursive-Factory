@@ -4,11 +4,13 @@ import { notFound, redirect } from "next/navigation";
 
 import { requireProjectAccess } from "@/lib/access-control";
 import { runLoggedAction } from "@/lib/actions/run-action";
+import { hasLiveRuntimeForProject } from "@/lib/claude/runtime-session-service";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
 import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
 import type { SessionPlanResult } from "@/lib/claude/session-plan";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
+  checkoutProjectRepositories,
   getAgentById,
   getProjectById,
   getSessionById,
@@ -62,6 +64,12 @@ export async function proposePlanAction(formData: FormData) {
         setMeta({ rejected: "invalid_status", sessionStatus: session.status });
         redirect(basePath);
       }
+
+      // Plan (and then execute) against the latest default branch, not whatever branch the previous session
+      // left checked out. The refresh keeps local work (stash / rf/rescued-*) and is skipped while an agent is live.
+      const liveAgent = hasLiveRuntimeForProject(projectId);
+      const refreshed = checkoutProjectRepositories({ projectId, userId: user.id, skipRemoteRefresh: liveAgent });
+      setMeta({ checkoutRefreshed: Boolean(refreshed) && !liveAgent });
 
       const repositories = listRepositoriesForProject(projectId);
       const linkedRepositoryNames = (session.context?.linkedRepositoryIds ?? [])
