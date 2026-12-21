@@ -213,6 +213,16 @@ describe("output mapping", () => {
     expect(digestTitle(now)).toBe("Daily digest — 2026-12-21");
   });
 
+  it("keeps the orchestrator's queue advice in the report instead of creating tasks about tasks", () => {
+    const playbook = makePlaybook({ category: "orchestrator", name: "Orchestrator" });
+    const report: PlaybookReport = {
+      summary: "s",
+      health: "ok",
+      findings: [{ severity: "info", title: "Approve it-503 next", detail: "d", recommendation: "r", kind: "improvement" }]
+    };
+    expect(applyPlaybookReport(playbook, { id: "pr-9" } as never, report, now)).toEqual({ attentionItems: 1, improvementTasks: 0 });
+  });
+
   it("generates a fallback digest when the orchestrator forgot one, and refreshes it for the same day", () => {
     const playbook = makePlaybook({ category: "orchestrator", name: "Orchestrator" });
     applyPlaybookReport(playbook, { id: "pr-1" } as never, { summary: "Looks rough", health: "failing", findings: [] }, now);

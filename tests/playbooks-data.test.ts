@@ -138,15 +138,19 @@ describe("template seeding", () => {
 });
 
 describe("attention inbox", () => {
-  it("de-duplicates open items by playbook and title, and refreshes them", () => {
+  it("de-duplicates open items by title across the project's playbooks, and refreshes them", () => {
     const first = createAttentionItem({ projectId: "p-recursive-core", severity: "warning", title: "Disk filling", detail: "80%", sourcePlaybookId: "pb-1" });
     const again = createAttentionItem({ projectId: "p-recursive-core", severity: "critical", title: "disk FILLING", detail: "95%", sourcePlaybookId: "pb-1" });
     expect(first.created).toBe(true);
     expect(again.created).toBe(false);
     expect(again.item).toMatchObject({ id: first.item.id, severity: "critical", detail: "95%" });
 
-    // A different playbook, or a resolved item, gets a new entry.
-    expect(createAttentionItem({ projectId: "p-recursive-core", severity: "info", title: "Disk filling", detail: "x", sourcePlaybookId: "pb-2" }).created).toBe(true);
+    // Another playbook re-raising it (e.g. the orchestrator) refreshes the same item and never lowers its severity.
+    const reraised = createAttentionItem({ projectId: "p-recursive-core", severity: "info", title: "Disk filling", detail: "x", sourcePlaybookId: "pb-2" });
+    expect(reraised.created).toBe(false);
+    expect(reraised.item).toMatchObject({ id: first.item.id, severity: "critical", detail: "x" });
+    // Another project, or a resolved item, gets a new entry.
+    expect(createAttentionItem({ projectId: "p-security-audit", severity: "info", title: "Disk filling", detail: "x", sourcePlaybookId: "pb-2" }).created).toBe(true);
     resolveAttentionItem(first.item.id, "acknowledged", "u-admin");
     expect(createAttentionItem({ projectId: "p-recursive-core", severity: "info", title: "Disk filling", detail: "x", sourcePlaybookId: "pb-1" }).created).toBe(true);
   });

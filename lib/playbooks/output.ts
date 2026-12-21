@@ -69,7 +69,9 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
     applied.attentionItems += 1;
   }
 
-  for (const finding of report.findings.filter((candidate) => candidate.kind === "improvement")) {
+  // The orchestrator advises on the queue ("approve X next"); its suggestions belong in the digest, not as new
+  // tasks about tasks. Other playbooks' improvement findings become queued tasks.
+  for (const finding of report.findings.filter((candidate) => candidate.kind === "improvement" && !isOrchestrator)) {
     const task = createImprovementTaskFromPlaybook({
       projectId: playbook.projectId,
       runId: run.id,

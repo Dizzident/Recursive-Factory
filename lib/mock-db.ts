@@ -3951,17 +3951,16 @@ export function createAttentionItem(input: {
 }): { item: AttentionItem; created: boolean } {
   const timestamp = new Date().toISOString();
   const title = input.title.trim().slice(0, 200);
+  // One open item per title and project: the orchestrator re-raising what another playbook already flagged
+  // refreshes that item instead of nagging twice.
   const duplicate = listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).find(
-    (item) =>
-      item.status === "open" &&
-      item.projectId === input.projectId &&
-      item.sourcePlaybookId === input.sourcePlaybookId &&
-      item.title.toLowerCase() === title.toLowerCase()
+    (item) => item.status === "open" && item.projectId === input.projectId && item.title.toLowerCase() === title.toLowerCase()
   );
   if (duplicate) {
+    const severityRank: Record<AttentionItem["severity"], number> = { info: 0, warning: 1, critical: 2 };
     const refreshed: AttentionItem = {
       ...duplicate,
-      severity: input.severity,
+      severity: severityRank[input.severity] > severityRank[duplicate.severity] ? input.severity : duplicate.severity,
       detail: input.detail,
       recommendation: input.recommendation,
       link: input.link ?? duplicate.link,
