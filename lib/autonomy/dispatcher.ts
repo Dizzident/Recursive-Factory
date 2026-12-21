@@ -34,7 +34,7 @@ const logger = getLogger("autonomy.dispatcher");
 
 export const MAX_BATCH_SIZE = 3;
 const DEFAULT_PRIORITY = 50;
-const SESSION_TASK_TYPES: ReadonlySet<ImprovementTask["type"]> = new Set(["application_update", "scaffolding_update"]);
+const SESSION_TASK_TYPES: ReadonlySet<ImprovementTask["type"]> = new Set(["application_update", "scaffolding_update", "documentation_update"]);
 
 /** Task priority 0-100: a playbook proposal carries its grade; other tasks have no grade and rank in the middle. */
 export function taskPriority(task: ImprovementTask): number {
@@ -376,7 +376,7 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
       decisionIds.push(item.id);
       continue;
     }
-    const gate = decideTaskDispatch(policy.rules, { type: task.type, priority: taskPriority(task) });
+    const gate = decideTaskDispatch(policy.rules, { type: task.type, priority: taskPriority(task), ownerApproved: task.ownerApproved }, { hardStops: task.ownerApproved ? detectHardStops(`${task.description}\n${task.proposedChange}`) : undefined });
     (gate.outcome === "auto" ? ready : asked).push(task);
   }
 

@@ -1,4 +1,5 @@
 import { validateCron } from "@/lib/cron";
+import { parsePatterns } from "@/lib/playbooks/ownership";
 import {
   PLAYBOOK_CATEGORIES,
   PLAYBOOK_COLLECTOR_IDS,
@@ -82,6 +83,15 @@ export function validatePlaybookInput(input: PlaybookInput): string[] {
     } else if (targets.mode !== "all" && targets.mode !== "category" && targets.mode !== "ids") {
       errors.push("Unknown review target selector.");
     }
+  }
+  const owned = parsePatterns("Owned paths", input.ownedPaths);
+  const watched = parsePatterns("Review paths", input.reviewPaths);
+  errors.push(...owned.errors, ...watched.errors);
+  if ((owned.patterns.length || watched.patterns.length) && input.owner !== true) {
+    errors.push("Owned and review paths need the owner option.");
+  }
+  if (input.owner === true && !owned.patterns.length && !watched.patterns.length) {
+    errors.push("An owner playbook needs owned paths or review paths.");
   }
   if (input.effort !== undefined && !(PLAYBOOK_EFFORTS as readonly string[]).includes(input.effort)) {
     errors.push("Unknown effort level.");

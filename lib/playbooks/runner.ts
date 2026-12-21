@@ -159,7 +159,7 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
       return;
     }
 
-    const report = parsePlaybookReport(result.text);
+    const report = parsePlaybookReport(result.text, playbook);
     if (!report) {
       fail("failed", "Claude finished, but the answer was not a valid playbook report.", {
         costUsd: result.costUsd,

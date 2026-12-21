@@ -4,7 +4,7 @@ import { processBootTimeIso } from "@/lib/claude/background-jobs";
 import { failInterruptedInvestigations } from "@/lib/claude/investigation";
 import { recoverPendingReflections } from "@/lib/claude/session-reflection";
 import { getLogger } from "@/lib/logging/logger";
-import { failOrphanedPlaybookRuns, seedPlaybookTemplates } from "@/lib/mock-db";
+import { failOrphanedPlaybookRuns, installOwnerTemplatesForAllProjects, seedPlaybookTemplates } from "@/lib/mock-db";
 import { syncPlaybookSchedules } from "@/lib/playbooks/schedule";
 import { ensureSchedulerStarted, registerJob } from "@/lib/scheduler";
 import { reconcileAllWorktrees } from "@/lib/session-workspace";
@@ -53,7 +53,7 @@ export function ensureApplicationRuntimeStarted(): void {
     }
   });
   // Playbook templates exist once the Recursive Factory project does; each enabled cron playbook is a scheduler job.
-  const seededPlaybooks = seedPlaybookTemplates();
+  const seededPlaybooks = seedPlaybookTemplates() + installOwnerTemplatesForAllProjects();
   const orphanedPlaybookRuns = failOrphanedPlaybookRuns(processBootTimeIso());
   const playbookJobs = syncPlaybookSchedules();
   if (seededPlaybooks || orphanedPlaybookRuns) {

@@ -13,7 +13,7 @@ function sortTasks(tasks: ImprovementTask[]): ImprovementTask[] {
   return [...tasks].sort((a, b) => priority(b) - priority(a));
 }
 
-const TYPE_LABELS: Record<ImprovementTask["type"], string> = { scaffolding_update: "Scaffolding", application_update: "Code", playbook_update: "Playbook" };
+const TYPE_LABELS: Record<ImprovementTask["type"], string> = { scaffolding_update: "Scaffolding", application_update: "Code", playbook_update: "Playbook", documentation_update: "Docs" };
 
 export default async function ImprovementPipelinePage({
   searchParams

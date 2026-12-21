@@ -132,8 +132,8 @@ describe("per-project and global settings", () => {
     expect(effectiveSessionLimit(projectId)).toBe(6);
   });
 
-  it("is part of schema v8 in the app", () => {
-    expect(CURRENT_DATA_SCHEMA_VERSION).toBe("8");
+  it("is part of schema v9 in the app", () => {
+    expect(CURRENT_DATA_SCHEMA_VERSION).toBe("9");
   });
 });
 

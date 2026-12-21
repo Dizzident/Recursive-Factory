@@ -335,8 +335,15 @@ export interface Investigation {
 export interface ImprovementTask {
   id: string;
   sourceSessionId: string;
-  type: "scaffolding_update" | "application_update" | "playbook_update";
+  type: "scaffolding_update" | "application_update" | "playbook_update" | "documentation_update";
   description: string;
+  /** Approved by the playbook that owns the area (owner playbooks); the dispatcher needs no further approval. */
+  ownerApproved?: boolean;
+  ownerPlaybookId?: string;
+  /** Free labels, e.g. "security". */
+  labels?: string[];
+  /** For "documentation_update": the owner's proposed change to its own documents. */
+  docChange?: ProposedDocChange;
   /** Agent whose prompt the change targets (scaffolding updates). */
   targetAgentId?: string;
   reflectionText: string;
@@ -385,6 +392,7 @@ export const PLAYBOOK_CATEGORIES = ["orchestrator", "monitoring", "devops", "imp
 export type PlaybookCategory = (typeof PLAYBOOK_CATEGORIES)[number];
 
 export const PLAYBOOK_COLLECTOR_IDS = [
+  "owned_documents",
   "app_logs",
   "sessions",
   "costs",
@@ -392,7 +400,14 @@ export const PLAYBOOK_COLLECTOR_IDS = [
   "playbook_runs",
   "deployment",
   "playbook_review",
-  "feedback"
+  "feedback",
+  "npm_audit",
+  "secrets_scan",
+  "authz_scan",
+  "container_config",
+  "isolation_check",
+  "claude_permissions",
+  "host_safety"
 ] as const;
 export type PlaybookCollectorId = (typeof PLAYBOOK_COLLECTOR_IDS)[number];
 
@@ -441,6 +456,12 @@ export interface Playbook {
   reviewTargets?: PlaybookReviewTargets;
   /** Adds the best "good" reference example to the prompt as {{reference_example}} (off by default). */
   includeReferenceExample?: boolean;
+  /** Owner playbook: owns repository paths, can be consulted and reviews changes in its area. */
+  owner?: boolean;
+  /** Glob patterns (CODEOWNERS style) of repository paths this playbook owns. No two playbooks of a project may own the same path. */
+  ownedPaths?: string[];
+  /** Glob patterns of paths this playbook must review when work changes them. */
+  reviewPaths?: string[];
   /** Set by the seeder so templates can be recognised (and never re-created after deletion edits). */
   templateKey?: string;
   createdAt: string;
@@ -527,6 +548,8 @@ export interface PlaybookReport {
   proposals?: ReportedProposal[];
   /** Feedback Triage only. */
   triage?: ReportedTriageItem[];
+  /** Owner playbooks: a change to their own documents (applied as an owner-approved documentation task). */
+  proposedDocChange?: ProposedDocChange;
 }
 
 export interface ClaudeTokenUsage {
@@ -536,10 +559,49 @@ export interface ClaudeTokenUsage {
   cacheReadTokens: number;
 }
 
+/** A change to the owner's own documents: per file either the full new content or a unified diff. */
+export interface ProposedDocChange {
+  files: Array<{ path: string; content?: string; unifiedDiff?: string }>;
+  reason: string;
+}
+
+export interface ConsultAsker {
+  type: "user" | "dispatcher" | "planner" | "playbook" | "system";
+  id?: string;
+}
+
+export interface ConsultAnswer {
+  answer: string;
+  sources: Array<{ kind: "document" | "code"; path: string }>;
+  confidence: "low" | "medium" | "high";
+  proposedDocChange?: ProposedDocChange;
+}
+
+export type OwnerVerdict =
+  | { decision: "approve"; summary: string }
+  | { decision: "request_changes"; summary: string; reasons: string[] }
+  | { decision: "escalate"; summary: string; recommendation: string };
+
+export interface OwnerRunRecord {
+  kind: "consult" | "review" | "plan_review";
+  /** The question (consult) or what was reviewed (session id, plan). */
+  question?: string;
+  asker?: ConsultAsker;
+  answer?: ConsultAnswer;
+  verdict?: OwnerVerdict;
+  sessionId?: string;
+  files?: string[];
+  documentationTaskId?: string;
+  /** Proposed document paths dropped because they are outside the owner's ownedPaths. */
+  rejectedPaths?: string[];
+}
+
 export interface PlaybookRun {
   id: string;
   playbookId: string;
   projectId: string;
+  /** Owner one-shots (consult, review) carry their question and outcome here instead of a report. */
+  owner?: OwnerRunRecord;
   trigger: "schedule" | "manual" | "event";
   status: PlaybookRunStatus;
   startedByUserId?: string;

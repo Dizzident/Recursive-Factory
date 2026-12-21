@@ -1,3 +1,4 @@
+import { DOC_CHANGE_SCHEMA, parseDocChange } from "@/lib/playbooks/doc-change";
 import { parseProposalChange } from "@/lib/playbooks/proposals";
 import { GRADE_CRITERIA, PROPOSAL_CHANGE_FIELDS } from "@/lib/types";
 import type { Playbook, PlaybookFinding, PlaybookReport, ReportedProposal, ReportedRunGrade, ReportedTriageItem } from "@/lib/types";
@@ -86,7 +87,7 @@ const TRIAGE_SCHEMA = {
 };
 
 /** The output schema for a playbook: the fixed report, plus grades/proposals for reviewers and triage for the feedback collector. */
-export function reportSchemaFor(playbook: Pick<Playbook, "collectors">): typeof PLAYBOOK_REPORT_SCHEMA {
+export function reportSchemaFor(playbook: Pick<Playbook, "collectors"> & Partial<Pick<Playbook, "owner">>): typeof PLAYBOOK_REPORT_SCHEMA {
   const properties: Record<string, unknown> = { ...PLAYBOOK_REPORT_SCHEMA.properties };
   if (playbook.collectors.includes("playbook_review")) {
     properties.grades = GRADES_SCHEMA;
@@ -94,6 +95,9 @@ export function reportSchemaFor(playbook: Pick<Playbook, "collectors">): typeof 
   }
   if (playbook.collectors.includes("feedback")) {
     properties.triage = TRIAGE_SCHEMA;
+  }
+  if (playbook.owner) {
+    properties.proposedDocChange = DOC_CHANGE_SCHEMA;
   }
   return { ...PLAYBOOK_REPORT_SCHEMA, properties } as typeof PLAYBOOK_REPORT_SCHEMA;
 }
@@ -156,7 +160,7 @@ function text(value: unknown, max: number): string {
 }
 
 /** Validates the run output; returns undefined when it is not a usable report. */
-export function parsePlaybookReport(raw: string): PlaybookReport | undefined {
+export function parsePlaybookReport(raw: string, owner?: Pick<Playbook, "ownedPaths">): PlaybookReport | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw.trim());
@@ -205,5 +209,9 @@ export function parsePlaybookReport(raw: string): PlaybookReport | undefined {
   if (grades) report.grades = grades;
   if (proposals) report.proposals = proposals;
   if (triage) report.triage = triage;
+  if (owner) {
+    const change = parseDocChange(obj.proposedDocChange, owner).change;
+    if (change) report.proposedDocChange = change;
+  }
   return report;
 }

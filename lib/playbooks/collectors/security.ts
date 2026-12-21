@@ -1,0 +1,310 @@
+import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
+
+import { SECRET_KEY_SOURCE, TOKEN_SHAPE_PATTERNS } from "@/lib/logging/redaction-patterns";
+import { getLogDirectory } from "@/lib/logging/logger";
+import { readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
+import { runAllowlistedCommand } from "@/lib/scheduler";
+import { capText, oneLine } from "@/lib/playbooks/text";
+import { listRepoFiles, readTextFile, repoRootFor } from "./repo-files";
+import type { CollectorContext } from "./types";
+
+/**
+ * Security audit collectors. They hand the Security owner FACTS about the deployment and the code, never secret
+ * values: secrets are reported as present / length / age, findings as file:line and pattern name only.
+ */
+
+export const SECRET_ENV_NAMES = ["SESSION_SECRET", "APP_ENCRYPTION_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] as const;
+
+const SECRET_NAME = new RegExp(`^${SECRET_KEY_SOURCE}$`, "i");
+export function isSecretName(name: string): boolean {
+  return SECRET_NAME.test(name);
+}
+
+/** Presence, length and first-seen age of a secret environment variable. The value is never read into the output. */
+export function describeSecret(name: string, value: string | undefined, now: Date, persist = true): string {
+  if (!value) return `${name}: NOT SET`;
+  const marker = `secret_seen:${name}`;
+  const stored = readMetadataValue(marker);
+  let since = now.toISOString();
+  const [seenLength, seenAt] = (stored ?? "").split("|");
+  if (stored && Number(seenLength) === value.length && seenAt) {
+    since = seenAt;
+  } else if (persist) {
+    writeMetadataValue(marker, `${value.length}|${since}`);
+  }
+  const days = Math.max(0, Math.floor((now.getTime() - new Date(since).getTime()) / 86_400_000));
+  return `${name}: set, ${value.length} characters, unchanged for ${days} day${days === 1 ? "" : "s"} (first seen ${since.slice(0, 10)})`;
+}
+
+// --- npm audit ---
+
+interface AuditJson {
+  metadata?: { vulnerabilities?: Record<string, number> };
+  vulnerabilities?: Record<string, { severity?: string; isDirect?: boolean; via?: Array<string | { title?: string; url?: string }>; fixAvailable?: unknown }>;
+}
+
+export async function collectNpmAudit(context: CollectorContext): Promise<string> {
+  const root = repoRootFor(context);
+  if (!existsSync(join(root, "package-lock.json"))) {
+    return "(no package-lock.json in the repository: nothing to audit)";
+  }
+  const run = context.runCommand ?? ((command, args, cwd) => runAllowlistedCommand({ command, args, timeoutMs: 90_000 }));
+  let result;
+  try {
+    result = await run("npm", ["audit", "--json", "--prefix", root], root);
+  } catch (error) {
+    return `(npm audit could not run: ${oneLine(error instanceof Error ? error.message : String(error), 200)}. Treat as unknown, not as clean.)`;
+  }
+  let parsed: AuditJson;
+  try {
+    parsed = JSON.parse(result.stdout) as AuditJson;
+  } catch {
+    return `(npm audit gave no usable output, probably offline: ${oneLine(result.stderr || result.stdout, 200)}. Treat as unknown, not as clean.)`;
+  }
+  const counts = parsed.metadata?.vulnerabilities ?? {};
+  const total = Object.entries(counts).filter(([key]) => key !== "total").reduce((sum, [, n]) => sum + n, 0);
+  const lines = [`Vulnerabilities: ${Object.entries(counts).filter(([k]) => k !== "total").map(([k, n]) => `${k}=${n}`).join(", ") || "none"} (total ${total})`];
+  const order = ["critical", "high", "moderate", "low", "info"];
+  const entries = Object.entries(parsed.vulnerabilities ?? {}).sort(([, a], [, b]) => order.indexOf(a.severity ?? "info") - order.indexOf(b.severity ?? "info"));
+  for (const [name, entry] of entries.slice(0, 25)) {
+    const titles = (entry.via ?? []).filter((via): via is { title?: string } => typeof via === "object").map((via) => via.title).filter(Boolean).slice(0, 2);
+    lines.push(`- ${name} [${entry.severity}] ${entry.isDirect ? "direct" : "indirect"}${entry.fixAvailable ? ", fix available" : ", no fix"}${titles.length ? `: ${titles.join("; ")}` : ""}`);
+  }
+  return lines.join("\n");
+}
+
+// --- secrets and redaction scan ---
+
+const SCAN_EXTENSIONS = /\.(ts|tsx|js|mjs|cjs|json|ya?ml|md|sh|env|txt|toml|conf)$/i;
+const SKIP_FILES = /(^|\/)(package-lock\.json|tests?\/|.*\.test\.[tj]sx?$|.*\.example$)/;
+const NAMED_LITERAL = new RegExp(`${SECRET_KEY_SOURCE}["']?\\s*[:=]\\s*["']([A-Za-z0-9+/_\\-=.]{16,})["']`, "i");
+
+const SHAPE_NAMES = ["Anthropic API key", "API key (sk-)", "GitHub token", "GitHub fine-grained token", "Slack token", "AWS access key", "private key block", "JWT", "URL with credentials", "database URL with credentials"];
+
+export interface SecretFinding {
+  file: string;
+  line: number;
+  pattern: string;
+}
+
+export function scanTextForSecrets(file: string, text: string): SecretFinding[] {
+  const findings: SecretFinding[] = [];
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.length > 2000) continue;
+    let matched: string | undefined;
+    TOKEN_SHAPE_PATTERNS.forEach(([pattern], index) => {
+      if (matched) return;
+      pattern.lastIndex = 0;
+      if (pattern.test(line)) matched = SHAPE_NAMES[index] ?? "token shape";
+      pattern.lastIndex = 0;
+    });
+    if (!matched) {
+      const named = NAMED_LITERAL.exec(line);
+      // Placeholders and references are not secrets.
+      if (named && !/^(\$\{|process\.env|your[-_]|example|changeme|xxx|<)/i.test(named[1]) && !/^[A-Z_]+$/.test(named[1])) matched = "secret-named key with a literal value";
+    }
+    if (matched) findings.push({ file, line: i + 1, pattern: matched });
+  }
+  return findings;
+}
+
+export function collectSecretsScan(context: CollectorContext): string {
+  const root = repoRootFor(context);
+  const files = listRepoFiles(root, (path) => (SCAN_EXTENSIONS.test(path) || /(^|\/)\.env/.test(path)) && !SKIP_FILES.test(path));
+  const findings: SecretFinding[] = [];
+  const trackedEnv = files.filter((file) => /(^|\/)\.env($|\.)/.test(file) && !/\.example$/.test(file));
+  for (const file of files) {
+    const text = readTextFile(root, file, 300_000);
+    if (text) findings.push(...scanTextForSecrets(file, text));
+  }
+  const logDir = context.repoRoot ? undefined : getLogDirectory();
+  const logFindings: SecretFinding[] = [];
+  if (logDir && existsSync(logDir)) {
+    for (const name of listRepoFiles(logDir, (path) => /^app-.*\.log$/.test(path)).slice(-2)) {
+      const text = readTextFile(logDir, name, 20_000_000);
+      if (text) logFindings.push(...scanTextForSecrets(`logs/${name}`, text.slice(-2_000_000)));
+    }
+  }
+  const lines = [`Scanned ${files.length} repository files${logDir ? " and the two newest log files" : ""} for token shapes and secret-named literals.`];
+  if (trackedEnv.length) lines.push(`WARNING: environment files present in the repository: ${trackedEnv.join(", ")} (contents not read into this report).`);
+  const all = [...findings, ...logFindings];
+  lines.push(all.length ? `Findings (${all.length}), location and pattern only:` : "No findings.");
+  for (const finding of all.slice(0, 40)) lines.push(`- ${finding.file}:${finding.line} ${finding.pattern}`);
+  if (all.length > 40) lines.push(`- … ${all.length - 40} more`);
+  return lines.join("\n");
+}
+
+// --- authorization on server actions and routes ---
+
+const AUTH_CALL = /\b(requireRole|requireSessionUser|requireProjectAccess|requireClaudeLoginApiAccess|getSessionUser|getCurrentUser|canAccess\w*|canManage\w*|canAnswerDecision|isAdmin|authorize\w*|assertAccess\w*|requireAdmin|answerDecision|verify\w*Auth\w*)\s*\(/;
+const PUBLIC_OK = /(login|logout|oauth|callback|health|signin|register)/i;
+
+export interface AuthzFinding {
+  file: string;
+  exportName: string;
+  line: number;
+}
+
+/** Heuristic: exported server actions and route handlers whose body shows no authorization call. */
+export function scanAuthz(file: string, text: string): AuthzFinding[] {
+  const out: AuthzFinding[] = [];
+  const isRoute = /(^|\/)route\.ts$/.test(file);
+  const isActions = /(^|\/)actions\.tsx?$/.test(file) || /^\s*["']use server["']/m.test(text);
+  if (!isRoute && !isActions) return out;
+  const pattern = isRoute
+    ? /export\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE)\b/g
+    : /export\s+async\s+function\s+(\w+)/g;
+  const starts: Array<{ name: string; index: number }> = [];
+  for (let m = pattern.exec(text); m; m = pattern.exec(text)) starts.push({ name: m[1], index: m.index });
+  starts.forEach((start, i) => {
+    const body = text.slice(start.index, starts[i + 1]?.index ?? text.length);
+    if (!AUTH_CALL.test(body) && !PUBLIC_OK.test(`${file} ${start.name}`)) {
+      out.push({ file, exportName: start.name, line: text.slice(0, start.index).split("\n").length });
+    }
+  });
+  return out;
+}
+
+export function collectAuthzScan(context: CollectorContext): string {
+  const root = repoRootFor(context);
+  const files = listRepoFiles(root, (path) => /^(app|lib)\//.test(path) && /\.(ts|tsx)$/.test(path) && (/(^|\/)(actions\.tsx?|route\.ts)$/.test(path) || /actions\//.test(path)));
+  const findings: AuthzFinding[] = [];
+  let scanned = 0;
+  for (const file of files) {
+    const text = readTextFile(root, file, 300_000);
+    if (!text) continue;
+    scanned += 1;
+    findings.push(...scanAuthz(file, text));
+  }
+  const lines = [`Scanned ${scanned} server-action and route files (static heuristic: looks for a require*/can*/authorize call in each exported handler).`];
+  lines.push(findings.length ? `Handlers with no visible authorization (${findings.length}); verify each, it may check access in a helper:` : "Every exported handler shows an authorization call.");
+  for (const f of findings.slice(0, 40)) lines.push(`- ${f.file}:${f.line} ${f.exportName}`);
+  return lines.join("\n");
+}
+
+// --- container and compose ---
+
+export function collectContainerConfig(context: CollectorContext): string {
+  const root = repoRootFor(context);
+  const env = context.env ?? process.env;
+  const lines: string[] = [];
+  const compose = readTextFile(root, "docker-compose.yml", 100_000);
+  const dockerfile = readTextFile(root, "Dockerfile", 100_000);
+  if (!compose && !dockerfile) return "(no docker-compose.yml or Dockerfile in the repository)";
+  if (compose) {
+    const required: string[] = [];
+    const optional: string[] = [];
+    const literal: string[] = [];
+    const ports: string[] = [];
+    let inPorts = false;
+    for (const raw of compose.split("\n")) {
+      const line = raw.trim();
+      const kv = /^([A-Z][A-Z0-9_]*):\s*(.*)$/.exec(line);
+      if (kv && isSecretName(kv[1])) {
+        if (/\$\{[^}]*:\?/.test(kv[2])) required.push(kv[1]);
+        else if (/\$\{/.test(kv[2]) || kv[2] === "") optional.push(kv[1]);
+        else literal.push(kv[1]);
+      }
+      if (/^ports:/.test(line)) inPorts = true;
+      else if (inPorts && line.startsWith("-")) ports.push(line.replace(/^-\s*/, "").replace(/["']/g, ""));
+      else if (inPorts && !line.startsWith("-")) inPorts = false;
+    }
+    lines.push(`Compose secret variables that must be set (\`\${VAR:?}\`): ${required.join(", ") || "none"}`);
+    if (optional.length) lines.push(`Compose secret variables that are optional: ${optional.join(", ")}`);
+    if (literal.length) lines.push(`WARNING: secret-named variables with a literal value in docker-compose.yml: ${literal.join(", ")} (values not shown)`);
+    lines.push(`Published ports: ${ports.join(", ") || "none"}${ports.some((p) => /^(?:\$\{[^}]*\}|\d+):\d+/.test(p) && !/^127\.0\.0\.1:/.test(p)) ? " (bound to all interfaces; put a proxy or firewall in front)" : ""}`);
+    lines.push(`privileged mode: ${/privileged:\s*true/.test(compose) ? "YES" : "no"}; docker socket mounted: ${/docker\.sock/.test(compose) ? "YES" : "no"}; compose user: ${/^\s*user:/m.test(compose) ? "set" : "not set"}; RF_APP_USER: ${/RF_APP_USER:\s*(\S+)/.exec(compose)?.[1] ?? "not set"}`);
+  }
+  if (dockerfile) {
+    const user = [...dockerfile.matchAll(/^USER\s+(\S+)/gm)].map((m) => m[1]);
+    lines.push(`Dockerfile USER: ${user.length ? user.join(", ") : "none (runs as root; the app switches to per-project users itself)"}`);
+    lines.push(`Dockerfile secrets baked in: ${/^(ENV|ARG)\s+\w*(SECRET|TOKEN|PASSWORD|KEY)\w*\s*=?\s*\S+/im.test(dockerfile) ? "POSSIBLE, check ENV/ARG lines" : "none seen"}`);
+  }
+  lines.push("Running deployment secrets (presence, length, age only):");
+  for (const name of SECRET_ENV_NAMES) lines.push(`- ${describeSecret(name, env[name], context.now, !context.env)}`);
+  return lines.join("\n");
+}
+
+// --- per-project Unix user isolation ---
+
+export function collectIsolationCheck(context: CollectorContext): string {
+  const env = context.env ?? process.env;
+  const lines = [
+    `RF_STRICT_PROJECT_USERS: ${env.RF_STRICT_PROJECT_USERS ?? "not set"} (must be 1 so a missing user is an error, not a fallback to the app user)`,
+    `RF_APP_USER: ${env.RF_APP_USER ?? "not set"}`,
+    `Project uid range: ${env.RF_PROJECT_UID_MIN ?? "default"} + ${env.RF_PROJECT_UID_RANGE ?? "default"}`
+  ];
+  const root = context.repoRoot ? undefined : repoRootFor(context);
+  if (root && existsSync(root)) {
+    try {
+      const stat = statSync(root);
+      lines.push(`Project checkout owner uid ${stat.uid}, mode ${(stat.mode & 0o777).toString(8)}${stat.mode & 0o007 ? " (WORLD ACCESSIBLE)" : ""}`);
+      if (stat.uid === 0) lines.push("WARNING: the project checkout is owned by root, not a per-project user");
+    } catch {
+      lines.push("(checkout permissions unreadable)");
+    }
+  } else if (root) {
+    lines.push("(project checkout not present on this host)");
+  }
+  lines.push(`Agents' environment is stripped of app secrets by withProjectEnv (lib/project-user-runtime.ts): ${SECRET_ENV_NAMES.map((name) => `${name} ${env[name] ? "present in the app" : "absent"}`).join("; ")}`);
+  return lines.join("\n");
+}
+
+// --- Claude Code permission settings and host safety list ---
+
+interface ClaudeSettings {
+  permissions?: { allow?: string[]; deny?: string[]; ask?: string[]; defaultMode?: string };
+}
+
+function readClaudeSettings(root: string): { files: string[]; allow: string[]; deny: string[]; modes: string[] } {
+  const out = { files: [] as string[], allow: [] as string[], deny: [] as string[], modes: [] as string[] };
+  for (const file of [".claude/settings.json", ".claude/settings.local.json"]) {
+    const text = readTextFile(root, file, 100_000);
+    if (!text) continue;
+    try {
+      const parsed = JSON.parse(text) as ClaudeSettings;
+      out.files.push(file);
+      out.allow.push(...(parsed.permissions?.allow ?? []));
+      out.deny.push(...(parsed.permissions?.deny ?? []));
+      if (parsed.permissions?.defaultMode) out.modes.push(parsed.permissions.defaultMode);
+    } catch {
+      out.files.push(`${file} (invalid JSON)`);
+    }
+  }
+  return out;
+}
+
+export function collectClaudePermissions(context: CollectorContext): string {
+  const settings = readClaudeSettings(repoRootFor(context));
+  const lines = [`Settings files: ${settings.files.join(", ") || "none in the repository"}`];
+  lines.push(`defaultMode: ${settings.modes.join(", ") || "not set"}${settings.modes.includes("bypassPermissions") ? " (WIDE: bypasses every permission prompt)" : ""}`);
+  lines.push(`Deny rules (${settings.deny.length}): ${settings.deny.slice(0, 30).join("; ") || "none"}`);
+  const broad = settings.allow.filter((rule) => /^(Bash(\(\*\))?|Bash\(\*\)|\*)$/.test(rule.trim()));
+  lines.push(`Allow rules (${settings.allow.length}): ${settings.allow.slice(0, 30).join("; ") || "none"}${broad.length ? " (WIDE: allows every shell command)" : ""}`);
+  lines.push("One-shot playbook runs are limited to the read-only tools Read, Grep and Glob (lib/claude/one-shot.ts).");
+  return lines.join("\n");
+}
+
+/** Entries of docs/security/host-safety-list.md: lines starting with "- ", with the backticked command or path. */
+export function parseHostSafetyList(text: string): string[] {
+  return text.split("\n").map((line) => /^\s*[-*]\s+(.*\S)/.exec(line)?.[1]).filter((entry): entry is string => Boolean(entry)).slice(0, 100);
+}
+
+export function collectHostSafety(context: CollectorContext): string {
+  const root = repoRootFor(context);
+  const text = readTextFile(root, "docs/security/host-safety-list.md", 100_000);
+  if (!text) return "No host safety list exists yet (docs/security/host-safety-list.md). Bootstrap it: what agents running in auto mode must never touch on the host.";
+  const entries = parseHostSafetyList(text);
+  const settings = readClaudeSettings(root);
+  const denyText = settings.deny.join("\n").toLowerCase();
+  const lines = [`${entries.length} host safety list entries. "enforced" means a Claude Code deny rule mentions a command or path of the entry; "documented only" means the app cannot enforce it.`];
+  for (const entry of entries) {
+    const tokens = [...entry.matchAll(/`([^`]+)`/g)].map((m) => m[1].toLowerCase().split(/\s+/)[0]).filter(Boolean);
+    const enforced = tokens.length > 0 && tokens.some((token) => denyText.includes(token));
+    lines.push(`- ${oneLine(entry, 160)}: ${enforced ? "enforced by a deny rule" : "documented only"}`);
+  }
+  return capText(lines.join("\n"), 5000, "host safety list");
+}

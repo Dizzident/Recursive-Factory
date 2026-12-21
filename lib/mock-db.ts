@@ -31,6 +31,8 @@ import {
   DEFAULT_PLAN_LANE_SIZE,
   normalizeLimit
 } from "@/lib/parallel/limits";
+import { OWNER_TEMPLATES } from "@/lib/playbooks/owner-templates";
+import { detectOwnershipOverlap, parsePatterns } from "@/lib/playbooks/ownership";
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type {
   Agent,
@@ -110,7 +112,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "8";
+export const CURRENT_DATA_SCHEMA_VERSION = "9";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1303,6 +1305,16 @@ export function defaultMaxParallelSessionsFor(projectId: string): number {
   return projectId === TEMPLATE_PROJECT_ID ? 3 : DEFAULT_MAX_PARALLEL_SESSIONS;
 }
 
+/**
+ * v9: owner playbooks. Self-contained and shape-only: ownership fields (`owner`, `ownedPaths`, `reviewPaths`), owner run
+ * records and the `documentation_update` task type are all optional, so no stored record changes. Existing projects get the
+ * owner templates (schedules disabled, still consultable) from `installOwnerTemplatesForAllProjects` at start-up, which is
+ * idempotent and needs an agent to exist; doing it there keeps the upgrade independent of seed data.
+ */
+function applyUpgradeToV9(): void {
+  // Nothing to rewrite.
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1338,6 +1350,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 7) {
     applyUpgradeToV8();
+    return;
+  }
+  if (fromVersion === 8) {
+    applyUpgradeToV9();
     return;
   }
 
@@ -1902,6 +1918,7 @@ export async function importProjectFromGithub(input: {
         defaultBranch: remote.value.defaultBranch
       }
     });
+    installOwnerTemplatesForProject(createdProject.id, { enableSchedules: true });
     const settings = getSystemSettings();
     const checkoutResult = cloneOrUpdateParentRepository({
       storagePath: settings.sourceCodeRoot,
@@ -2068,6 +2085,7 @@ export async function initializeProjectWithGithub(input: {
       githubOrg: input.githubOrg,
       createdByUserId: input.createdByUserId
     });
+    installOwnerTemplatesForProject(createdProject.id, { enableSchedules: true });
 
     const parentRepository = getParentRepositoryByProjectId(createdProject.id);
     if (!parentRepository) {
@@ -3866,7 +3884,7 @@ export function getGithubAppSettingsSummary(): {
 
 export type PlaybookValidation = { ok: true; value: Playbook } | { ok: false; errors: string[] };
 
-function validatePlaybookReferences(input: PlaybookInput): string[] {
+function validatePlaybookReferences(input: PlaybookInput, selfId?: string): string[] {
   const errors: string[] = [];
   if (!getProjectById(input.projectId)) {
     errors.push("Project does not exist.");
@@ -3874,6 +3892,13 @@ function validatePlaybookReferences(input: PlaybookInput): string[] {
   const agent = getAgentById(input.agentId);
   if (!agent || !agent.isActive) {
     errors.push("Agent does not exist or is inactive.");
+  }
+  if (input.ownedPaths?.length) {
+    const others = listPlaybooks({ projectIds: [input.projectId] });
+    const probe = { id: selfId ?? "(new)", name: input.name, projectId: input.projectId, ownedPaths: input.ownedPaths };
+    for (const clash of detectOwnershipOverlap(probe, others)) {
+      errors.push(`"${clash.pattern}" overlaps ${clash.otherPattern}, which "${clash.playbookName}" already owns. Only one playbook may own a path.`);
+    }
   }
   return errors;
 }
@@ -3891,7 +3916,10 @@ function normalizePlaybookInput(input: PlaybookInput): PlaybookInput {
     effort: input.effort || undefined,
     requiresInput: input.requiresInput ? true : undefined,
     reviewTargets: normalizeReviewTargets(input.reviewTargets),
-    includeReferenceExample: input.includeReferenceExample ? true : undefined
+    includeReferenceExample: input.includeReferenceExample ? true : undefined,
+    owner: input.owner ? true : undefined,
+    ownedPaths: input.ownedPaths?.length ? parsePatterns("Owned paths", input.ownedPaths).patterns : undefined,
+    reviewPaths: input.reviewPaths?.length ? parsePatterns("Review paths", input.reviewPaths).patterns : undefined
   };
 }
 
@@ -3918,14 +3946,15 @@ export function getPlaybook(playbookId: string): Playbook | undefined {
 
 export function createPlaybook(input: PlaybookInput, options?: { id?: string; templateKey?: string; author?: string }): PlaybookValidation {
   const normalized = normalizePlaybookInput(input);
-  const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized)];
+  const id = options?.id ?? `pb-${randomBytes(6).toString("hex")}`;
+  const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized, id)];
   if (errors.length) {
     return { ok: false, errors };
   }
   const timestamp = new Date().toISOString();
   const playbook: Playbook = {
     ...normalized,
-    id: options?.id ?? `pb-${randomBytes(6).toString("hex")}`,
+    id,
     templateKey: options?.templateKey,
     createdAt: timestamp,
     updatedAt: timestamp
@@ -3946,7 +3975,7 @@ export function updatePlaybook(
     return undefined;
   }
   const normalized = normalizePlaybookInput({ ...input, projectId: existing.projectId });
-  const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized)];
+  const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized, playbookId)];
   if (errors.length) {
     return { ok: false, errors };
   }
@@ -4037,7 +4066,8 @@ export function getLatestPlaybookRun(playbookId: string): PlaybookRun | undefine
 }
 
 export function hasActivePlaybookRun(playbookId: string): boolean {
-  return listPlaybookRuns(playbookId).some((run) => ACTIVE_RUN_STATUSES.includes(run.status));
+  // Owner one-shots (consult, review) run beside the scheduled run and never block it.
+  return listPlaybookRuns(playbookId).some((run) => !run.owner && ACTIVE_RUN_STATUSES.includes(run.status));
 }
 
 /** Creates a queued run; returns undefined when the playbook already has a queued or running run. */
@@ -4046,9 +4076,11 @@ export function createPlaybookRun(input: {
   trigger: PlaybookRun["trigger"];
   startedByUserId?: string;
   input?: string;
+  /** Owner one-shot (consult / review): allowed while another run of the playbook is active. */
+  owner?: PlaybookRun["owner"];
 }): PlaybookRun | undefined {
   const playbook = getPlaybook(input.playbookId);
-  if (!playbook || hasActivePlaybookRun(input.playbookId)) {
+  if (!playbook || (!input.owner && hasActivePlaybookRun(input.playbookId))) {
     return undefined;
   }
   const timestamp = new Date().toISOString();
@@ -4061,6 +4093,7 @@ export function createPlaybookRun(input: {
     versionNumber: getCurrentPlaybookVersionNumber(playbook.id),
     startedByUserId: input.startedByUserId,
     input: input.input?.trim() ? input.input.trim().slice(0, 8000) : undefined,
+    owner: input.owner,
     queuedAt: timestamp,
     createdAt: timestamp,
     updatedAt: timestamp
@@ -4142,6 +4175,49 @@ export function seedPlaybookTemplates(): number {
     }
   }
   return created;
+}
+
+/**
+ * Installs the owner playbooks (Architect, Security) for a project, once per template: new projects get them enabled,
+ * existing projects with schedules disabled (still consultable). Never overwrites an edited playbook, resurrects a
+ * deleted one, or creates one whose owned paths overlap another playbook's (that template is skipped and logged).
+ */
+export function installOwnerTemplatesForProject(projectId: string, options: { enableSchedules: boolean }): number {
+  const project = getProjectById(projectId);
+  if (!project) {
+    return 0;
+  }
+  const agentId =
+    projectId === TEMPLATE_PROJECT_ID && getAgentById(TEMPLATE_AGENT_ID)?.isActive ? TEMPLATE_AGENT_ID : listAgents().find((agent) => agent.isActive && !agent.draft)?.id;
+  if (!agentId) {
+    return 0; // retried at the next start, once an agent exists
+  }
+  let created = 0;
+  for (const template of OWNER_TEMPLATES) {
+    const marker = `owner_template_installed:${projectId}:${template.templateKey}`;
+    if (getMetadata(marker)) {
+      continue;
+    }
+    const { templateKey, ...fields } = template;
+    const id = projectId === TEMPLATE_PROJECT_ID ? `pb-${templateKey}` : `pb-${templateKey}-${projectId.replace(/^p-/, "")}`;
+    if (getPlaybook(id)) {
+      setMetadata(marker, new Date().toISOString());
+      continue;
+    }
+    const result = createPlaybook({ ...fields, enabled: options.enableSchedules, projectId, agentId }, { id, templateKey });
+    setMetadata(marker, new Date().toISOString());
+    if (result.ok) {
+      created += 1;
+    } else {
+      logger.warn("owner template not installed", { projectId, templateKey, errors: result.errors });
+    }
+  }
+  return created;
+}
+
+/** Start-up retry for projects created before an agent existed, and for projects added by other paths. */
+export function installOwnerTemplatesForAllProjects(): number {
+  return listAllProjects().reduce((sum, project) => sum + installOwnerTemplatesForProject(project.id, { enableSchedules: false }), 0);
 }
 
 // --- Attention inbox ---
@@ -4256,6 +4332,9 @@ export function createImprovementTaskFromPlaybook(input: {
   title: string;
   detail: string;
   recommendation: string;
+  /** Raised by an owner playbook: approved for dispatch by the owner, with labels such as "security". */
+  ownerPlaybookId?: string;
+  labels?: string[];
 }): ImprovementTask | undefined {
   const title = input.title.trim();
   const duplicate = listOpenImprovementTasksForProject(input.projectId).some((task) => task.description.trim().toLowerCase() === title.toLowerCase());
@@ -4272,6 +4351,48 @@ export function createImprovementTaskFromPlaybook(input: {
     description: title,
     reflectionText: input.detail,
     proposedChange: input.recommendation || title,
+    ...(input.ownerPlaybookId ? { ownerApproved: true, ownerPlaybookId: input.ownerPlaybookId } : {}),
+    ...(input.labels?.length ? { labels: input.labels } : {}),
+    status: "queued",
+    autoVerified: false,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_IMPROVEMENT_TASK, task.id, task);
+  return task;
+}
+
+/**
+ * Queues a documentation task for an owner's own change. The owner proposed it, so it is owner-approved: the dispatcher
+ * runs it like any other task and the resulting diff goes back through the owner's review before it is accepted.
+ */
+export function createDocumentationTask(input: {
+  projectId: string;
+  ownerPlaybookId: string;
+  runId: string;
+  title: string;
+  proposedChange: string;
+  docChange: NonNullable<ImprovementTask["docChange"]>;
+  labels?: string[];
+}): ImprovementTask | undefined {
+  const title = input.title.trim().slice(0, 200);
+  if (listOpenImprovementTasksForProject(input.projectId).some((task) => task.type === "documentation_update" && task.description.trim().toLowerCase() === title.toLowerCase())) {
+    return undefined;
+  }
+  const timestamp = new Date().toISOString();
+  const task: ImprovementTask = {
+    id: nextImprovementTaskId(),
+    sourceSessionId: `playbook-run:${input.runId}`,
+    sourcePlaybookRunId: input.runId,
+    projectId: input.projectId,
+    type: "documentation_update",
+    description: title,
+    reflectionText: input.docChange.reason,
+    proposedChange: input.proposedChange,
+    ownerApproved: true,
+    ownerPlaybookId: input.ownerPlaybookId,
+    docChange: input.docChange,
+    labels: input.labels,
     status: "queued",
     autoVerified: false,
     createdAt: timestamp,

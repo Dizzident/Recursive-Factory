@@ -58,7 +58,7 @@ describe("data upgrades", () => {
 
     runDataUpgrades();
 
-    expect(getDataSchemaVersionForTests()).toBe("8");
+    expect(getDataSchemaVersionForTests()).toBe("9");
     for (const project of listAllProjects()) {
       expect(getProjectById(project.id)?.maxParallelSessions).toBe(project.id === "p-recursive-factory" ? 3 : 2);
       expect(getProjectMaxParallelSessions(project.id)).toBe(project.id === "p-recursive-factory" ? 3 : 2);
