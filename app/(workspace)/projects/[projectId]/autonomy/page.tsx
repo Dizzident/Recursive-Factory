@@ -12,8 +12,9 @@ import {
   TASK_DISPATCH_TYPES
 } from "@/lib/autonomy/policy";
 import { canChangePolicy, isPolicyPreset, loadPolicy } from "@/lib/autonomy/policy-store";
-import { getProjectById } from "@/lib/mock-db";
-import { savePolicyAction } from "./actions";
+import { getProjectById, getProjectMaxParallelSessions, getSystemSettings } from "@/lib/mock-db";
+import { PARALLEL_SESSIONS_NOTE } from "@/lib/parallel/limits";
+import { savePolicyAction, saveParallelSessionsAction } from "./actions";
 
 const SELECT = "rf-input";
 
@@ -22,7 +23,7 @@ export default async function AutonomyPage({
   searchParams
 }: {
   params: Promise<{ projectId: string }>;
-  searchParams: Promise<{ preview?: string; saved?: string; requested?: string; error?: string }>;
+  searchParams: Promise<{ preview?: string; saved?: string; requested?: string; error?: string; parallelSaved?: string }>;
 }) {
   const { projectId } = await params;
   const user = await requireProjectAccess(projectId);
@@ -52,7 +53,12 @@ export default async function AutonomyPage({
           Changing this is something only an administrator can approve. Your request was sent to them as a decision.
         </p>
       ) : null}
-      {query.error ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">That setting was not valid.</p> : null}
+      {query.parallelSaved ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Parallel sessions saved.</p> : null}
+      {query.error === "parallel_forbidden" ? (
+        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Only an administrator or power user of this project can change parallel sessions.</p>
+      ) : query.error ? (
+        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">That setting was not valid. Parallel sessions must be a whole number from 1 to 32.</p>
+      ) : null}
 
       <div className="rf-panel p-6">
         <h1 className="text-3xl font-bold uppercase tracking-wider">Autonomy</h1>
@@ -64,6 +70,35 @@ export default async function AutonomyPage({
           <p className="mt-3 text-xs text-warning">You can look at these settings. Changing them is sent to an administrator for approval.</p>
         ) : null}
       </div>
+
+      <form action={saveParallelSessionsAction} className="rf-panel space-y-3 p-5" id="parallel-sessions">
+        <input type="hidden" name="projectId" value={projectId} />
+        <h2 className="text-lg uppercase tracking-wider text-accent">Parallel sessions</h2>
+        <p className="max-w-3xl text-sm text-muted">{PARALLEL_SESSIONS_NOTE}</p>
+        <label className="block max-w-xs text-xs uppercase tracking-wider text-accent">
+          Sessions of this project at once
+          <input
+            name="maxParallelSessions"
+            type="number"
+            min="1"
+            max="32"
+            step="1"
+            defaultValue={getProjectMaxParallelSessions(projectId)}
+            disabled={!mayChange}
+            className="rf-input mt-2"
+          />
+        </label>
+        <p className="text-xs text-muted">
+          All projects together never run more than {getSystemSettings().globalMaxParallelSessions} (set by an administrator); this project's number is held to that.
+        </p>
+        {mayChange ? (
+          <button type="submit" className="rf-button-primary">
+            Save
+          </button>
+        ) : (
+          <p className="text-xs text-warning">Only an administrator or power user of this project can change this.</p>
+        )}
+      </form>
 
       <div className="grid gap-4 lg:grid-cols-3">
         {POLICY_PRESETS.map((preset) => {

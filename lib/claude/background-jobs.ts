@@ -1,46 +1,115 @@
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { getSystemSettings } from "@/lib/mock-db";
+import { DEFAULT_BACKGROUND_JOB_CAP, DEFAULT_PLAN_LANE_SIZE } from "@/lib/parallel/limits";
 
 const logger = getLogger("claude.background-jobs");
 
-/** Claude runs are heavy; cap how many run at once in this process. */
-const MAX_CONCURRENT_JOBS = 2;
+/**
+ * Two lanes. The general lane runs reflections, playbook runs and investigations (cap: the admin setting
+ * `backgroundJobCap`). The plan lane is for plan proposals of dispatched sessions: it has its own small capacity
+ * (`planLaneSize`), so a plan never waits behind long playbook runs. Within a lane a higher priority runs first.
+ */
+export type JobLane = "general" | "plan";
+
+export interface EnqueueOptions {
+  lane?: JobLane;
+  /** Higher runs first within its lane; same priority keeps arrival order. Default 0. */
+  priority?: number;
+}
 
 interface QueuedJob {
   key: string;
+  lane: JobLane;
+  priority: number;
   run: () => Promise<void>;
 }
 
 interface JobState {
   queue: QueuedJob[];
-  activeKeys: Set<string>;
+  activeKeys: Map<string, JobLane>;
   queuedKeys: Set<string>;
 }
 
+export interface JobCaps {
+  general: number;
+  plan: number;
+}
+
 // Next.js may instantiate this module once per route bundle; keep one queue per process.
-const globalState = globalThis as typeof globalThis & { __rfBackgroundJobs?: JobState };
-const state = (globalState.__rfBackgroundJobs ??= { queue: [], activeKeys: new Set(), queuedKeys: new Set() });
+const globalState = globalThis as typeof globalThis & { __rfBackgroundJobs?: JobState; __rfBackgroundJobCaps?: () => JobCaps };
+const initialState: JobState = { queue: [], activeKeys: new Map(), queuedKeys: new Set() };
+const state = (globalState.__rfBackgroundJobs ??= initialState);
 const { queue, activeKeys, queuedKeys } = state;
+
+function fallbackCaps(): JobCaps {
+  return { general: DEFAULT_BACKGROUND_JOB_CAP, plan: DEFAULT_PLAN_LANE_SIZE };
+}
+
+/** The admin settings, read on every pump so a change applies to the next job that starts. */
+function defaultCaps(): JobCaps {
+  const settings = getSystemSettings();
+  return { general: settings.backgroundJobCap, plan: settings.planLaneSize };
+}
+
+/** Overrides where the caps come from (default: the admin settings). For tests. */
+export function setBackgroundJobCapsProvider(provider: (() => JobCaps) | undefined): void {
+  globalState.__rfBackgroundJobCaps = provider;
+}
+
+function currentCaps(): JobCaps {
+  try {
+    const caps = (globalState.__rfBackgroundJobCaps ?? defaultCaps)();
+    return { general: Math.max(1, Math.floor(caps.general)), plan: Math.max(1, Math.floor(caps.plan)) };
+  } catch {
+    return fallbackCaps();
+  }
+}
+
+function activeIn(lane: JobLane): number {
+  let count = 0;
+  for (const activeLane of activeKeys.values()) {
+    if (activeLane === lane) {
+      count += 1;
+    }
+  }
+  return count;
+}
 
 /** When this process started; identical across module instances. Records last touched before this were orphaned by a restart. */
 export function processBootTimeIso(): string {
   return new Date(Date.now() - process.uptime() * 1000).toISOString();
 }
 
+function nextRunnable(): QueuedJob | undefined {
+  const caps = currentCaps();
+  let best: QueuedJob | undefined;
+  for (const job of queue) {
+    if (activeIn(job.lane) >= (job.lane === "plan" ? caps.plan : caps.general)) {
+      continue;
+    }
+    // Strictly greater: among equal priorities the earliest queued job wins.
+    if (!best || job.priority > best.priority) {
+      best = job;
+    }
+  }
+  return best;
+}
+
 function pump(): void {
-  while (activeKeys.size < MAX_CONCURRENT_JOBS && queue.length > 0) {
-    const job = queue.shift()!;
+  for (let job = nextRunnable(); job; job = nextRunnable()) {
+    queue.splice(queue.indexOf(job), 1);
     queuedKeys.delete(job.key);
-    activeKeys.add(job.key);
-    logger.info("job start", { jobKey: job.key, active: activeKeys.size, queued: queue.length });
+    activeKeys.set(job.key, job.lane);
+    logger.info("job start", { jobKey: job.key, lane: job.lane, active: activeKeys.size, queued: queue.length });
 
     void job
       .run()
       .catch((error) => {
-        logger.error("job failed", { jobKey: job.key, error: serializeError(error) });
+        logger.error("job failed", { jobKey: job.key, lane: job.lane, error: serializeError(error) });
       })
       .finally(() => {
         activeKeys.delete(job.key);
-        logger.info("job end", { jobKey: job.key, active: activeKeys.size, queued: queue.length });
+        logger.info("job end", { jobKey: job.key, lane: job.lane, active: activeKeys.size, queued: queue.length });
         pump();
       });
   }
@@ -51,14 +120,34 @@ function pump(): void {
  * Jobs live in this process only: callers must persist enough state to recover after a restart.
  * Returns false when the job was deduplicated.
  */
-export function enqueueBackgroundJob(key: string, run: () => Promise<void>): boolean {
+export function enqueueBackgroundJob(key: string, run: () => Promise<void>, options: EnqueueOptions = {}): boolean {
   if (activeKeys.has(key) || queuedKeys.has(key)) {
     return false;
   }
   queuedKeys.add(key);
-  queue.push({ key, run });
+  queue.push({ key, lane: options.lane ?? "general", priority: options.priority ?? 0, run });
   pump();
   return true;
+}
+
+/** Runs `work` in the plan lane and resolves with its result (a duplicate key resolves to undefined without running). */
+export function runInPlanLane<T>(key: string, work: () => Promise<T>): Promise<T | undefined> {
+  return new Promise<T | undefined>((resolve, reject) => {
+    const queued = enqueueBackgroundJob(
+      key,
+      async () => {
+        try {
+          resolve(await work());
+        } catch (error) {
+          reject(error);
+        }
+      },
+      { lane: "plan", priority: 100 }
+    );
+    if (!queued) {
+      resolve(undefined);
+    }
+  });
 }
 
 /** Resolves once every queued and running job has finished. For tests. */
@@ -72,4 +161,5 @@ export function resetBackgroundJobsForTests(): void {
   queue.length = 0;
   queuedKeys.clear();
   activeKeys.clear();
+  globalState.__rfBackgroundJobCaps = undefined;
 }

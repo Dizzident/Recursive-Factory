@@ -30,6 +30,8 @@ export interface Project {
   initializationRepositoryId?: string;
   initializedAt?: string;
   initializedByUserId?: string;
+  /** How many execution sessions of this project may run at once (each in its own git worktree). Absent = default. */
+  maxParallelSessions?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -95,10 +97,30 @@ export interface Session {
   dispatchedTaskIds?: string[];
   /** The plan is approved and the autopilot starts the agent as soon as no other session of the project is executing. */
   autoStart?: boolean;
+  /** The session's own git worktree (absolute path), set when the agent first starts. Absent on legacy sessions (shared checkout). */
+  worktreePath?: string;
+  /** Branch the worktree was created from (default: the project's default branch). */
+  baseBranch?: string;
+  /** The branch the session works on (rf/session-<id> unless the brief names one). */
+  branchName?: string;
+  /** Where the session's accepted branch is in the integration flow. */
+  integrationState?: IntegrationState;
   context?: SessionContext;
   logFilePath: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface IntegrationState {
+  status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "escalated";
+  /** Merge attempts that were sent back to the session (conflict or failing checks). */
+  attempts: number;
+  queuedAt: string;
+  updatedAt: string;
+  /** Plain-language detail: what conflicted or which check failed. */
+  message?: string;
+  /** Commit on rf/integration after a clean merge. */
+  mergedCommit?: string;
 }
 
 export interface AgentTurnState {
@@ -249,6 +271,12 @@ export interface SystemSettings {
   feedbackSampleRate: number;
   /** Minimum minutes between two feedback prompts for the same user. */
   feedbackCooldownMinutes: number;
+  /** Execution sessions that may run at once across all projects (they share one Claude subscription). */
+  globalMaxParallelSessions: number;
+  /** Claude background jobs (reflections, playbook runs, investigations) that may run at once. */
+  backgroundJobCap: number;
+  /** Plan proposals for dispatched sessions that may run at once, outside the background job cap. */
+  planLaneSize: number;
   updatedAt: string;
 }
 
