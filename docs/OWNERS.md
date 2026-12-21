@@ -1,0 +1,55 @@
+# Owner playbooks
+
+Not part of `SPEC.md`. An **owner** is a playbook that owns part of the project's specification and documentation **in the project's repository**, answers questions from those documents plus the code, approves changes to what it owns, and reviews other work that touches its area. The goal: someone who cannot develop describes what they want and gets it, and is only asked about things the app cannot resolve itself. Owners take decisions off the user's plate inside their area and keep the design and security deliberate while many agents change the project in parallel.
+
+Code: `lib/playbooks/ownership.ts` (globs, owners, overlap), `owner-run.ts` (the one-shot core), `consult.ts`, `owner-review.ts` (review gate, plan review), `policy-diff.ts` (tighten vs weaken), `owner-templates.ts`, `owner-guidance.ts` (what agents are told), `collectors/owned-documents.ts` and `collectors/security.ts`. Hooks: `lib/autonomy/finished-work.ts` (review gate), `lib/autonomy/dispatcher.ts` (plan review, owner-approved tasks), `lib/mock-db.ts` (installation, documentation tasks). UI: project page → **Owners**.
+
+## Ownership
+
+A playbook with `owner: true` can set `ownedPaths` and `reviewPaths`: repository-relative glob patterns, CODEOWNERS style (`*` within a segment, `**` across segments, `?`, a plain directory owns everything below it). They are validated like every other playbook field (intake, edit, approving a proposal): no `..`, no absolute paths, no empty patterns, at most 50. **No two playbooks of a project may own the same path** (overlapping `ownedPaths` are refused; `reviewPaths` may overlap anything). Owned documents live in the repository, so session agents read them and they are versioned with the code.
+
+Every session's execution prompt lists the project's owners and tells the agent to read the owner documents that relate to its change before touching code, and that changing an owned document needs the owner's approval (the review gate below). `AGENTS.md` says the same.
+
+## Consult: ask an owner
+
+"Ask the architect" / "Ask security" on the project page (any member of the project; the dispatcher, planner and other playbooks call `askOwner(projectId, ownerId, question, asker)` and get structured data back). A consult run:
+
+1. loads the owner's documents first with the `owned_documents` collector (redacted, capped at 40,000 characters; says so when none exist), before anything else;
+2. investigates the code read-only (Read, Grep, Glob);
+3. answers `{ answer, sources[] (documents and code), confidence, proposedDocChange? }`.
+
+The answer is stored on the run (`run.owner.answer`) and shown on the project page. A `proposedDocChange` (per file the full new content or a unified diff, plus a reason) may only touch the owner's `ownedPaths`; other paths are dropped and listed (`rejectedPaths`). The rest becomes a **documentation task** (`type: documentation_update`, `ownerApproved: true`): the dispatcher runs it like any other task, and its diff goes through the owner's review before it is accepted. The user is not asked, except where a hard stop applies.
+
+Consults never block, and are never blocked by, the playbook's own scheduled run.
+
+## Review: owners gate changes in their area
+
+When finished work (finished-work detection, after its checks pass) changes files under an owner's `ownedPaths` or `reviewPaths`, each matching owner reviews the diff one after the other with its documents as context. **All of them must approve.** Verdicts:
+
+- `approve`;
+- `request_changes` with reasons: the work goes back to its session like an integration conflict hand-back (`startAgentInBackground` with a message), not to the user; capped by the policy's failure limit, then a decision;
+- `escalate`: a decision request in plain language carrying the owner's summary and recommendation.
+
+A review that cannot run (Claude down, bad output) is never an approval: it escalates. **Plan review**: when the policy's risky-plan detection fires, the owners of the plan's area (paths the plan names; the Security owner for sign-in/secrets/git/sandbox, the Architect for migrations and large changes) review the plan first. Under **Balanced** their approval replaces asking the user. Under Guided ("ask every plan") the user decides anyway. An owner-approved documentation-only plan also runs without asking.
+
+**Hard stops are unchanged** (credentials, payments, deletions, access changes, force pushes, changes to the intervention policy or the host safety list): the owner still reviews first, then the user is asked and the decision carries "What the owners said". A diff touching `docs/security/host-safety-list.md` or the policy engine is always such a stop.
+
+**Tightening vs weakening** (`policy-diff.ts`): owners may tighten their own policies without the user. A change to the owner's security documents that removes a host safety list entry, removes a rule line ("never", "must not", ...) or adds an exception/relaxation is classified as weakening and is **escalated whatever the owner says**; when the classifier cannot tell, it says weakens. `classifyRulesChange` does the same for intervention policy rules (more automatic, higher limits = weaker).
+
+Every owner decision is an entry in the autopilot audit list (`ruleId: owner_review`) and a run in the owner's history (`run.owner.verdict`).
+
+## Templates
+
+Installed for **every** project: new projects when created (schedules enabled), existing projects at start-up after the v9 upgrade (schedules **disabled**, still consultable). Idempotent, never overwrites an edited playbook, never resurrects a deleted one, skips a template whose paths overlap another playbook (logged).
+
+**Architect** (`architect-owner`). Owns `docs/architecture/**` (overview and component map, data model, key flows, conventions) and `docs/decisions/**` (decision records). Reviews: `package.json`, `lib/mock-db.ts`, `lib/scheduler.ts`, `lib/startup.ts`, `lib/claude/**`, `scripts/run-data-upgrades.mjs`, `SPEC.md`, `IMPLEMENTATION_PLAN.md`. Bootstrap: when its documents do not exist the collector says so and its first run (consult or the weekly check, Mondays 05:00 UTC) proposes them from the code as a documentation task, short and linked. The weekly check compares documents with the code and recent sessions: stale document → documentation task; code that broke the design → improvement task.
+
+**Security** (`security-owner`). Owns `docs/security/**`: `policy.md`, `threat-model.md`, `host-safety-list.md` (what agents in auto mode must never touch on the host), `change-log.md`. Reviews auth, sessions, OAuth, access control, secrets and encryption, `lib/project-user-runtime.ts`, `lib/git-runtime.ts`, server actions and API routes, logging and redaction, `Dockerfile`, `docker-compose.yml`, `scripts/**`, `package.json`, `package-lock.json`. Daily audit (03:30 UTC, Haiku) with collectors: `npm_audit`, `secrets_scan`, `authz_scan`, `container_config`, `isolation_check`, `claude_permissions`, `host_safety`. Findings become attention items or improvement tasks labelled `security` and owner-approved for dispatch. When accepted work passed its review, the owner records it in `docs/security/change-log.md` through a documentation task.
+
+## What the Security collectors see
+
+They report facts, never secret values. Secrets (`SESSION_SECRET`, `APP_ENCRYPTION_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`) are "present, N characters, unchanged for D days" (first-seen date kept per length, so a rotation resets the age). The secrets scan reports `file:line` and the pattern name only, over repository files and the two newest log files, and the final collector pass redacts everything again. `npm audit` offline is reported as unknown, never as clean. The host safety list is checked against the Claude Code deny rules: "enforced by a deny rule" or "documented only" (what the app cannot enforce stays policy).
+
+## Limits
+
+Owner runs are read-only one-shots; only documentation tasks (sessions) write files. Agents never get GitHub credentials, app secrets, the database or logs; pushes stay branch-only. See `IMPLEMENTATION_PLAN.md` section 30 for what is not done.
