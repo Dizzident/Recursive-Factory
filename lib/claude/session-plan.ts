@@ -235,6 +235,8 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     projectId: input.projectId,
     prompt: buildPlanPrompt(input),
     jsonSchema: PLAN_SCHEMA,
+    usageSource: "plan",
+    usageRefId: input.sessionId,
     systemPrompt: input.agent?.systemPrompt,
     requestId: input.requestId,
     sessionId: input.sessionId

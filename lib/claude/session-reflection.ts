@@ -199,6 +199,8 @@ export async function runSessionReflection(sessionId: string, runner: OneShotRun
     resumeSessionId,
     forkSession: Boolean(resumeSessionId),
     jsonSchema: REFLECTION_SCHEMA,
+    usageSource: "reflection",
+    usageRefId: sessionId,
     maxTurns: 10,
     timeoutMs: 240_000
   });
