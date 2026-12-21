@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { AttentionPanel } from "@/components/attention-panel";
+import { DecisionPanel } from "@/components/decision-panel";
 import { requireSessionUser } from "@/lib/auth";
 import { hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
 import {
@@ -15,7 +16,7 @@ import {
 export default async function DashboardPage({
   searchParams
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; decision?: string; decisionError?: string }>;
 }) {
   const user = await requireSessionUser();
   const projects = listProjectsForUser(user.id);
@@ -30,7 +31,9 @@ export default async function DashboardPage({
   const queuedImprovements = user.role === "admin" || user.role === "power_user" ? listImprovementTasks("queued").length : 0;
   const pendingApprovals = plansAwaitingApproval + queuedImprovements;
   const projectNames = new Map(projects.map((project) => [project.id, project.name]));
-  const attentionItems = listAttentionItemsForUser(user.id, "open");
+  const openItems = listAttentionItemsForUser(user.id, "open");
+  const decisions = openItems.filter((item) => item.kind === "decision");
+  const attentionItems = openItems.filter((item) => item.kind !== "decision");
   const recentInvestigations = listInvestigations({ projectIds: projects.map((project) => project.id) }).slice(0, 5);
 
   return (
@@ -38,6 +41,17 @@ export default async function DashboardPage({
       {params.error === "access_denied" ? (
         <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
           Access denied for that route.
+        </p>
+      ) : null}
+
+      {params.decision ? (
+        <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">
+          {params.decision === "already_answered" ? "That question was already answered." : "Thanks. Your answer was recorded and the work continues."}
+        </p>
+      ) : null}
+      {params.decisionError ? (
+        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
+          That answer could not be used ({params.decisionError.replace(/_/g, " ")}).
         </p>
       ) : null}
 
@@ -65,7 +79,9 @@ export default async function DashboardPage({
         </article>
       </div>
 
-      <AttentionPanel items={attentionItems} projectNames={projectNames} />
+      <DecisionPanel items={decisions} projectNames={projectNames} />
+
+      <AttentionPanel items={attentionItems} projectNames={projectNames} title="For your information" />
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="rf-panel rf-clip p-6 lg:col-span-2">
@@ -88,7 +104,7 @@ export default async function DashboardPage({
                     </p>
                   </div>
                   {session.stalled ? (
-                    <span className="text-xs uppercase text-warning" title="No Claude process is running for this session. Open it to resume.">
+                    <span className="text-xs uppercase text-warning" title="No Claude process is running for this session. The autopilot resumes it shortly; opening it also resumes it.">
                       Stalled
                     </span>
                   ) : (

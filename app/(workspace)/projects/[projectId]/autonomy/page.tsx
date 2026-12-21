@@ -1,0 +1,282 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+
+import { ProjectSubNav } from "@/components/project-sub-nav";
+import { requireProjectAccess } from "@/lib/access-control";
+import {
+  HARD_STOPS,
+  POLICY_PRESETS,
+  PRESET_DESCRIPTIONS,
+  previewAsked,
+  presetRules,
+  TASK_DISPATCH_TYPES
+} from "@/lib/autonomy/policy";
+import { canChangePolicy, isPolicyPreset, loadPolicy } from "@/lib/autonomy/policy-store";
+import { getProjectById } from "@/lib/mock-db";
+import { savePolicyAction } from "./actions";
+
+const SELECT = "rf-input";
+
+export default async function AutonomyPage({
+  params,
+  searchParams
+}: {
+  params: Promise<{ projectId: string }>;
+  searchParams: Promise<{ preview?: string; saved?: string; requested?: string; error?: string }>;
+}) {
+  const { projectId } = await params;
+  const user = await requireProjectAccess(projectId);
+  const query = await searchParams;
+  const project = getProjectById(projectId);
+  if (!project) {
+    notFound();
+  }
+
+  const policy = loadPolicy(projectId);
+  const mayChange = canChangePolicy(user, projectId);
+  const previewPreset = isPolicyPreset(query.preview) ? query.preview : undefined;
+  const shownRules = previewPreset ? presetRules(previewPreset) : policy.rules;
+  const rules = policy.rules;
+  const currentLabel = policy.label === "custom" ? "Custom" : PRESET_DESCRIPTIONS[policy.label].name;
+
+  return (
+    <section className="space-y-6">
+      <div className="text-xs uppercase tracking-wider text-muted">
+        <Link href="/dashboard">Dashboard</Link> / <Link href="/projects">Projects</Link> / <Link href={`/projects/${projectId}`}>{project.name}</Link> / Autonomy
+      </div>
+      <ProjectSubNav projectId={projectId} active="autonomy" />
+
+      {query.saved ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Autonomy settings saved.</p> : null}
+      {query.requested ? (
+        <p className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">
+          Changing this is something only an administrator can approve. Your request was sent to them as a decision.
+        </p>
+      ) : null}
+      {query.error ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">That setting was not valid.</p> : null}
+
+      <div className="rf-panel p-6">
+        <h1 className="text-3xl font-bold uppercase tracking-wider">Autonomy</h1>
+        <p className="mt-2 max-w-3xl text-sm text-muted">
+          Choose how much {project.name} does on its own. The app handles everything it can and only asks you when it truly cannot proceed. Right now: <strong className="text-accent">{currentLabel}</strong>
+          {policy.label === "custom" ? ` (based on ${PRESET_DESCRIPTIONS[policy.basePreset].name})` : ""}.
+        </p>
+        {!mayChange ? (
+          <p className="mt-3 text-xs text-warning">You can look at these settings. Changing them is sent to an administrator for approval.</p>
+        ) : null}
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-3">
+        {POLICY_PRESETS.map((preset) => {
+          const description = PRESET_DESCRIPTIONS[preset];
+          const active = policy.label === preset;
+          return (
+            <article key={preset} className={`rf-panel p-5 ${active ? "border-accent" : ""}`}>
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg uppercase tracking-wider text-accent">{description.name}</h2>
+                {active ? <span className="bg-success px-2 py-1 text-[10px] font-bold uppercase text-black">Current</span> : null}
+              </div>
+              <p className="mt-2 text-sm text-muted">{description.tagline}</p>
+              <p className="mt-4 text-[10px] uppercase tracking-wider text-muted">You will be asked about</p>
+              <ul className="mt-1 list-disc space-y-1 pl-5 text-sm">
+                {description.askedAbout.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+              <p className="mt-4 text-[10px] uppercase tracking-wider text-muted">The app handles</p>
+              <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-muted">
+                {description.handledForYou.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+              <div className="mt-5 flex flex-wrap gap-2">
+                <form action={savePolicyAction}>
+                  <input type="hidden" name="projectId" value={projectId} />
+                  <input type="hidden" name="preset" value={preset} />
+                  <input type="hidden" name="mode" value="preset" />
+                  <button type="submit" className="rf-button-primary" disabled={active}>
+                    {active ? "In use" : `Use ${description.name}`}
+                  </button>
+                </form>
+                <Link href={`/projects/${projectId}/autonomy?preview=${preset}`} className="rf-button-secondary">
+                  Preview
+                </Link>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+
+      <article className="rf-panel p-5" id="preview">
+        <h2 className="text-lg uppercase tracking-wider text-accent">
+          What you will be asked about{previewPreset ? ` with ${PRESET_DESCRIPTIONS[previewPreset].name}` : ` now (${currentLabel})`}
+        </h2>
+        <ul className="mt-3 list-disc space-y-1 pl-5 text-sm">
+          {previewAsked(shownRules).map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+        {previewPreset ? (
+          <Link href={`/projects/${projectId}/autonomy`} className="mt-3 inline-block text-xs uppercase tracking-wider text-muted hover:text-accent">
+            Back to current settings
+          </Link>
+        ) : null}
+      </article>
+
+      <form action={savePolicyAction} className="rf-panel space-y-5 p-5">
+        <input type="hidden" name="projectId" value={projectId} />
+        <input type="hidden" name="preset" value={policy.basePreset} />
+        <input type="hidden" name="mode" value="custom" />
+        <div>
+          <h2 className="text-lg uppercase tracking-wider text-accent">Rule table</h2>
+          <p className="text-sm text-muted">Fine-tune single rules. Anything different from {PRESET_DESCRIPTIONS[policy.basePreset].name} makes this project Custom.</p>
+        </div>
+
+        <table className="w-full text-left text-sm">
+          <thead className="text-[10px] uppercase tracking-wider text-muted">
+            <tr>
+              <th className="py-2 pr-4">Rule</th>
+              <th className="py-2 pr-4">Setting</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-neutral-900">
+            <tr>
+              <td className="py-2 pr-4">Approving a plan</td>
+              <td className="py-2">
+                <select name="planApproval" defaultValue={rules.planApproval} className={SELECT} disabled={false}>
+                  <option value="ask">Ask me every time</option>
+                  <option value="ask_when_risky">Ask me only when it looks risky</option>
+                  <option value="auto">Approve automatically</option>
+                </select>
+              </td>
+            </tr>
+            <tr>
+              <td className="py-2 pr-4">Accepting finished work</td>
+              <td className="py-2">
+                <select name="sessionAcceptance" defaultValue={rules.sessionAcceptance} className={SELECT}>
+                  <option value="ask">Ask me every time</option>
+                  <option value="auto">Accept when it is saved, clean and the checks pass</option>
+                </select>
+              </td>
+            </tr>
+            {TASK_DISPATCH_TYPES.map((type) => (
+              <tr key={type}>
+                <td className="py-2 pr-4">Starting work from {type.replace("_", " ")} tasks</td>
+                <td className="py-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select name={`dispatch_${type}_mode`} defaultValue={rules.taskDispatch[type].mode} className={SELECT}>
+                      <option value="ask">Ask me</option>
+                      <option value="auto">Automatically</option>
+                    </select>
+                    <label className="text-xs text-muted">
+                      only at priority ≥{" "}
+                      <input name={`dispatch_${type}_min`} type="number" min={0} max={100} defaultValue={rules.taskDispatch[type].minPriority} className="rf-input w-20" />
+                    </label>
+                  </div>
+                </td>
+              </tr>
+            ))}
+            <tr>
+              <td className="py-2 pr-4">Applying playbook improvements</td>
+              <td className="py-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <select name="proposalMode" defaultValue={rules.playbookProposalApply.mode} className={SELECT}>
+                    <option value="ask">Ask me</option>
+                    <option value="auto">Automatically</option>
+                  </select>
+                  <label className="text-xs text-muted">
+                    only at grade ≥{" "}
+                    <input name="proposalMinGrade" type="number" min={0} max={100} defaultValue={rules.playbookProposalApply.minGrade} className="rf-input w-20" />
+                  </label>
+                  <span className="text-xs text-muted">Never automatic when it raises a budget or schedule.</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td className="py-2 pr-4">Merging to the main branch</td>
+              <td className="py-2">
+                <select name="mergeToDefaultBranch" defaultValue={rules.mergeToDefaultBranch} className={SELECT}>
+                  <option value="ask">Ask me</option>
+                  <option value="auto">Automatically</option>
+                </select>
+                <span className="ml-2 text-xs text-muted">Saved only; the app does not merge yet.</span>
+              </td>
+            </tr>
+            <tr>
+              <td className="py-2 pr-4">Deploying</td>
+              <td className="py-2">
+                <select name="deploy" defaultValue={rules.deploy} className={SELECT}>
+                  <option value="ask">Ask me</option>
+                  <option value="auto">Automatically</option>
+                </select>
+                <span className="ml-2 text-xs text-muted">Saved only; the app does not deploy yet.</span>
+              </td>
+            </tr>
+            <tr>
+              <td className="py-2 pr-4">Claude budget (USD)</td>
+              <td className="py-2">
+                <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
+                  <label>
+                    per day <input name="dailyUsd" type="number" min={0} step="1" defaultValue={rules.spend.dailyUsd} className="rf-input w-24" />
+                  </label>
+                  <label>
+                    per month <input name="monthlyUsd" type="number" min={0} step="1" defaultValue={rules.spend.monthlyUsd} className="rf-input w-24" />
+                  </label>
+                  <span>Anything that would go over asks you.</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td className="py-2 pr-4">Stop retrying after</td>
+              <td className="py-2">
+                <label className="text-xs text-muted">
+                  <input name="maxFailures" type="number" min={1} max={20} defaultValue={rules.escalation.maxFailures} className="rf-input w-20" /> failures in a row
+                </label>
+              </td>
+            </tr>
+            <tr>
+              <td className="py-2 pr-4">A plan counts as large from</td>
+              <td className="py-2">
+                <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
+                  <label>
+                    <input name="maxFiles" type="number" min={1} defaultValue={rules.risk.maxFiles} className="rf-input w-24" /> files
+                  </label>
+                  <label>
+                    <input name="maxLines" type="number" min={1} defaultValue={rules.risk.maxLines} className="rf-input w-24" /> lines
+                  </label>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td className="py-2 pr-4">How questions reach you</td>
+              <td className="py-2">
+                <div className="flex flex-wrap items-center gap-3">
+                  <select name="delivery" defaultValue={rules.notifications.delivery} className={SELECT}>
+                    <option value="digest">Grouped (one batch per day)</option>
+                    <option value="immediate">Each one on its own</option>
+                  </select>
+                  <label className="text-xs text-muted">
+                    <input name="feedbackCheckins" type="checkbox" defaultChecked={rules.notifications.feedbackCheckins} /> Show feedback check-ins
+                  </label>
+                  <span className="text-xs text-muted">In the app for now.</span>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div>
+          <p className="text-[10px] uppercase tracking-wider text-muted">Always asks you, whatever you choose</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-muted">
+            {Object.values(HARD_STOPS).map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </div>
+
+        <button type="submit" className="rf-button-primary">
+          {mayChange ? "Save rules" : "Ask an administrator to save these rules"}
+        </button>
+      </form>
+    </section>
+  );
+}

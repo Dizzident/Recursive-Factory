@@ -1,0 +1,574 @@
+import { nextCronRun } from "@/lib/cron";
+import type {
+  InterventionPolicy,
+  PlaybookChange,
+  PlaybookTrigger,
+  PolicyOverrides,
+  PolicyPreset,
+  PolicyRules,
+  TaskDispatchType
+} from "@/lib/types";
+
+/**
+ * The intervention policy engine. Everything here is pure: a policy (preset + overrides) resolves to rules, and each
+ * gate turns the rules plus a description of the situation into "auto" or "ask". Hard stops are applied last, after
+ * presets and overrides, so nothing configurable can switch them off.
+ */
+
+export const POLICY_PRESETS: readonly PolicyPreset[] = ["guided", "balanced", "autonomous"];
+export const TASK_DISPATCH_TYPES: readonly TaskDispatchType[] = ["application_update", "scaffolding_update", "playbook_update"];
+
+export type GateId =
+  | "plan_approval"
+  | "session_acceptance"
+  | "task_dispatch"
+  | "playbook_proposal_apply"
+  | "merge_to_default_branch"
+  | "deploy"
+  | "spend"
+  | "escalation";
+
+export const GATE_LABELS: Record<GateId, string> = {
+  plan_approval: "Approving a plan",
+  session_acceptance: "Accepting finished work",
+  task_dispatch: "Starting work from queued tasks",
+  playbook_proposal_apply: "Applying playbook improvements",
+  merge_to_default_branch: "Merging to the main branch",
+  deploy: "Deploying",
+  spend: "Going over the Claude budget",
+  escalation: "Repeated failures"
+};
+
+const baseRules = (): PolicyRules => ({
+  planApproval: "ask",
+  sessionAcceptance: "ask",
+  taskDispatch: {
+    application_update: { mode: "ask", minPriority: 0 },
+    scaffolding_update: { mode: "ask", minPriority: 0 },
+    playbook_update: { mode: "ask", minPriority: 0 }
+  },
+  playbookProposalApply: { mode: "ask", minGrade: 100 },
+  mergeToDefaultBranch: "ask",
+  deploy: "ask",
+  spend: { dailyUsd: 10, monthlyUsd: 100 },
+  escalation: { maxFailures: 2 },
+  risk: { maxFiles: 15, maxLines: 800 },
+  notifications: { delivery: "immediate", feedbackCheckins: true }
+});
+
+export function presetRules(preset: PolicyPreset): PolicyRules {
+  const rules = baseRules();
+  if (preset === "guided") {
+    return rules;
+  }
+  if (preset === "balanced") {
+    return {
+      ...rules,
+      planApproval: "ask_when_risky",
+      sessionAcceptance: "auto",
+      taskDispatch: {
+        application_update: { mode: "auto", minPriority: 40 },
+        scaffolding_update: { mode: "auto", minPriority: 50 },
+        playbook_update: { mode: "auto", minPriority: 60 }
+      },
+      playbookProposalApply: { mode: "auto", minGrade: 60 },
+      spend: { dailyUsd: 20, monthlyUsd: 200 },
+      escalation: { maxFailures: 3 },
+      notifications: { delivery: "digest", feedbackCheckins: true }
+    };
+  }
+  return {
+    ...rules,
+    planApproval: "auto",
+    sessionAcceptance: "auto",
+    taskDispatch: {
+      application_update: { mode: "auto", minPriority: 0 },
+      scaffolding_update: { mode: "auto", minPriority: 0 },
+      playbook_update: { mode: "auto", minPriority: 0 }
+    },
+    playbookProposalApply: { mode: "auto", minGrade: 0 },
+    mergeToDefaultBranch: "auto",
+    deploy: "auto",
+    spend: { dailyUsd: 50, monthlyUsd: 500 },
+    escalation: { maxFailures: 5 },
+    notifications: { delivery: "digest", feedbackCheckins: true }
+  };
+}
+
+export interface PresetDescription {
+  preset: PolicyPreset;
+  name: string;
+  tagline: string;
+  /** Plain-language "You will be asked about" list for someone who does not write software. */
+  askedAbout: string[];
+  handledForYou: string[];
+}
+
+export const PRESET_DESCRIPTIONS: Record<PolicyPreset, PresetDescription> = {
+  guided: {
+    preset: "guided",
+    name: "Guided",
+    tagline: "You stay in the loop. Nothing important happens without your say-so.",
+    askedAbout: [
+      "Every plan before work on it starts",
+      "Every time an agent says it has finished, before the work is accepted",
+      "Before queued improvement tasks are turned into work",
+      "Before a playbook change is applied",
+      "Before work is merged or deployed",
+      "Anything that would go over the budget, and repeated failures"
+    ],
+    handledForYou: ["Noticing that an agent has finished and checking its work", "Restarting work that an app restart interrupted"]
+  },
+  balanced: {
+    preset: "balanced",
+    name: "Balanced",
+    tagline: "The app handles the routine work and only asks when it is a real judgement call.",
+    askedAbout: [
+      "Plans that look risky: a new repository, a very large change, or anything touching sign-in, secrets, the sandbox or data migrations",
+      "Finished work whose checks did not pass (no commits, unsaved changes, or failing tests)",
+      "Before work is merged or deployed",
+      "Anything that would go over the budget, and work that keeps failing",
+      "Anything involving credentials, payments, deleting things or who has access"
+    ],
+    handledForYou: [
+      "Approving ordinary plans",
+      "Accepting finished work when the code is committed and the checks pass",
+      "Turning good queued improvement tasks into work, one at a time",
+      "Applying well-graded playbook improvements"
+    ]
+  },
+  autonomous: {
+    preset: "autonomous",
+    name: "Autonomous",
+    tagline: "The app runs on its own and only stops for the things nobody should skip.",
+    askedAbout: [
+      "Anything involving credentials, payments, deleting things or who has access",
+      "Finished work whose checks did not pass",
+      "Anything that would go over the budget, and work that keeps failing",
+      "Anything an agent says needs a human decision"
+    ],
+    handledForYou: ["Plans, finished work, queued tasks, playbook improvements, and (when they exist) merging and deploying"]
+  }
+};
+
+export type HardStopCategory =
+  | "credentials"
+  | "payments"
+  | "deletion"
+  | "access"
+  | "history_rewrite"
+  | "policy_change"
+  | "agent_requested";
+
+export const HARD_STOPS: Record<HardStopCategory, string> = {
+  credentials: "Credentials, secrets or tokens",
+  payments: "Payments or plan and billing changes",
+  deletion: "Deleting repositories, projects or data",
+  access: "Changing user access or roles",
+  history_rewrite: "Force pushes or rewriting history",
+  policy_change: "Changing the intervention policy or the host safety list",
+  agent_requested: "An agent said it needs a human decision"
+};
+
+const HARD_STOP_PATTERNS: Array<{ category: HardStopCategory; pattern: RegExp }> = [
+  {
+    category: "credentials",
+    pattern:
+      /\b(api[- ]?keys?|secrets?|credentials?|passwords?|access tokens?|oauth tokens?|private keys?|token rotation|rotate (the )?(key|token|secret)s?|\.env\b)/i
+  },
+  { category: "payments", pattern: /\b(payments?|billing|invoices?|subscriptions?|credit cards?|pricing plan|upgrade (the )?plan|stripe)\b/i },
+  {
+    category: "deletion",
+    pattern: /\b(delete|drop|remove|destroy|wipe|purge)\b[^.\n]{0,40}\b(repositor(y|ies)|repos?|projects?|databases?|tables?|data|backups?|branches)\b/i
+  },
+  { category: "access", pattern: /\b(user (access|roles?|permissions?)|grant (access|admin)|change (a |the )?(user'?s? )?roles?|promote .{0,20}admin|project users?)\b/i },
+  { category: "history_rewrite", pattern: /(force[- ]push|push --force|--force-with-lease|rewrit(e|ing) (git )?history|git filter-branch|filter-repo|reset --hard origin)/i },
+  { category: "policy_change", pattern: /\b(intervention polic(y|ies)|autonomy (level|polic)|host safety list|safety list)\b/i },
+  {
+    category: "agent_requested",
+    pattern:
+      /\b(needs? (a |your )?(human|manual) (decision|input|approval|review)|requires? (a )?human|waiting (for|on) (a |your )?(human|decision|approval)|need your (decision|approval|permission)|i (am|\'m) blocked|cannot proceed without)\b/i
+  }
+];
+
+/**
+ * Hard-stop categories a piece of text (a plan, an agent's message) touches. The match is deliberately broad: a false
+ * positive costs the user one question, a false negative lets the app decide something it must never decide.
+ */
+export function detectHardStops(text: string): HardStopCategory[] {
+  const found = new Set<HardStopCategory>();
+  for (const { category, pattern } of HARD_STOP_PATTERNS) {
+    if (pattern.test(text)) {
+      found.add(category);
+    }
+  }
+  return [...found];
+}
+
+// --- Policy resolution ---
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function mergeRules<T>(base: T, overrides: unknown): T {
+  if (!isPlainObject(base) || !isPlainObject(overrides)) {
+    return overrides === undefined ? base : (overrides as T);
+  }
+  const merged: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined || !(key in base)) {
+      continue;
+    }
+    merged[key] = mergeRules((base as Record<string, unknown>)[key], value);
+  }
+  return merged as T;
+}
+
+/** Drops overrides that equal the preset, so "Custom" only shows for real differences. */
+export function normalizeOverrides(preset: PolicyPreset, overrides: PolicyOverrides | undefined): PolicyOverrides {
+  const base = presetRules(preset);
+  const prune = (baseValue: unknown, value: unknown): unknown => {
+    if (isPlainObject(baseValue) && isPlainObject(value)) {
+      const kept: Record<string, unknown> = {};
+      for (const [key, inner] of Object.entries(value)) {
+        if (!(key in baseValue)) {
+          continue;
+        }
+        const pruned = prune(baseValue[key], inner);
+        if (pruned !== undefined) {
+          kept[key] = pruned;
+        }
+      }
+      return Object.keys(kept).length ? kept : undefined;
+    }
+    return value === baseValue ? undefined : value;
+  };
+  return (prune(base, overrides ?? {}) as PolicyOverrides | undefined) ?? {};
+}
+
+export interface ResolvedPolicy {
+  /** What the project shows: the preset, or "custom" once any rule is overridden. */
+  label: PolicyPreset | "custom";
+  basePreset: PolicyPreset;
+  rules: PolicyRules;
+  overrides: PolicyOverrides;
+}
+
+export function resolvePolicy(policy: Pick<InterventionPolicy, "preset" | "overrides">): ResolvedPolicy {
+  const preset = POLICY_PRESETS.includes(policy.preset) ? policy.preset : "balanced";
+  const overrides = normalizeOverrides(preset, policy.overrides);
+  const rules = sanitizeRules(mergeRules(presetRules(preset), overrides));
+  return { label: Object.keys(overrides).length ? "custom" : preset, basePreset: preset, rules, overrides };
+}
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  const numeric = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(numeric) ? Math.min(max, Math.max(min, numeric)) : fallback;
+}
+
+/** Keeps stored or submitted values inside sane bounds; unknown enum values fall back to the safest choice (ask). */
+export function sanitizeRules(rules: PolicyRules): PolicyRules {
+  const askOrAuto = (value: unknown): "auto" | "ask" => (value === "auto" ? "auto" : "ask");
+  const fallback = baseRules();
+  const taskDispatch = {} as PolicyRules["taskDispatch"];
+  for (const type of TASK_DISPATCH_TYPES) {
+    const rule = rules.taskDispatch?.[type];
+    taskDispatch[type] = {
+      mode: askOrAuto(rule?.mode),
+      minPriority: Math.round(clampNumber(rule?.minPriority, 0, 100, fallback.taskDispatch[type].minPriority))
+    };
+  }
+  return {
+    planApproval: rules.planApproval === "auto" || rules.planApproval === "ask_when_risky" ? rules.planApproval : "ask",
+    sessionAcceptance: askOrAuto(rules.sessionAcceptance),
+    taskDispatch,
+    playbookProposalApply: {
+      mode: askOrAuto(rules.playbookProposalApply?.mode),
+      minGrade: Math.round(clampNumber(rules.playbookProposalApply?.minGrade, 0, 100, 100))
+    },
+    mergeToDefaultBranch: askOrAuto(rules.mergeToDefaultBranch),
+    deploy: askOrAuto(rules.deploy),
+    spend: {
+      dailyUsd: clampNumber(rules.spend?.dailyUsd, 0, 100_000, fallback.spend.dailyUsd),
+      monthlyUsd: clampNumber(rules.spend?.monthlyUsd, 0, 1_000_000, fallback.spend.monthlyUsd)
+    },
+    escalation: { maxFailures: Math.round(clampNumber(rules.escalation?.maxFailures, 1, 20, fallback.escalation.maxFailures)) },
+    risk: {
+      maxFiles: Math.round(clampNumber(rules.risk?.maxFiles, 1, 10_000, fallback.risk.maxFiles)),
+      maxLines: Math.round(clampNumber(rules.risk?.maxLines, 1, 1_000_000, fallback.risk.maxLines))
+    },
+    notifications: {
+      delivery: rules.notifications?.delivery === "immediate" ? "immediate" : "digest",
+      feedbackCheckins: rules.notifications?.feedbackCheckins !== false
+    }
+  };
+}
+
+// --- Gate outcomes ---
+
+export interface GateOutcome {
+  outcome: "auto" | "ask";
+  ruleId: string;
+  /** Plain-language reason, shown to the user when asking and written to the audit list. */
+  reason: string;
+  hardStops?: HardStopCategory[];
+}
+
+export interface GateContext {
+  /** Hard-stop categories the action touches (from detectHardStops or the caller's knowledge). */
+  hardStops?: HardStopCategory[];
+}
+
+const ask = (ruleId: string, reason: string, hardStops?: HardStopCategory[]): GateOutcome => ({ outcome: "ask", ruleId, reason, hardStops });
+const auto = (ruleId: string, reason: string): GateOutcome => ({ outcome: "auto", ruleId, reason });
+
+/**
+ * Applied after the gate-specific rule: a hard stop always asks, whatever the preset or any override says.
+ */
+export function applyHardStops(outcome: GateOutcome, context: GateContext | undefined): GateOutcome {
+  const stops = context?.hardStops ?? [];
+  if (!stops.length) {
+    return outcome;
+  }
+  const labels = stops.map((category) => HARD_STOPS[category].toLowerCase()).join("; ");
+  return ask(`hard_stop:${stops[0]}`, `This involves ${labels}, which always needs a person.`, stops);
+}
+
+export interface PlanRiskInput {
+  /** Number of new repositories the plan proposes. */
+  newRepositories: number;
+  filesToModify: number;
+  /** Estimated changed lines, when known. */
+  estimatedLines?: number;
+  /** Plan steps, assumptions and anything else describing the work. */
+  text: string;
+}
+
+export interface PlanRisk {
+  risky: boolean;
+  reasons: string[];
+}
+
+const SENSITIVE_AREAS: Array<{ label: string; pattern: RegExp }> = [
+  { label: "sign-in and authorization", pattern: /\b(auth|authentication|authorization|login|log-in|session cookie|oauth|passwords?|access[- ]control|permissions?)\b/i },
+  { label: "secrets and encryption", pattern: /\b(secrets?|encrypt\w*|decrypt\w*|crypto\w*|api[- ]?keys?|tokens?|credentials?|app_encryption_key)\b/i },
+  { label: "the git runtime", pattern: /(git-runtime|git runtime|push(es|ing)? (to )?(github|origin)|submodules?|git config|git hooks?)/i },
+  { label: "project users and the sandbox", pattern: /(project[- ]user|project-user-runtime|sandbox|unix (user|identity)|\buid\b|isolation)/i },
+  { label: "data migrations", pattern: /\b(migrations?|schema (version|change|bump)|data[- ]upgrades?|alter table|backfill)\b/i }
+];
+
+/** A plan is risky when it creates a repository, is large, or touches a security-sensitive area. */
+export function assessPlanRisk(input: PlanRiskInput, limits: PolicyRules["risk"]): PlanRisk {
+  const reasons: string[] = [];
+  if (input.newRepositories > 0) {
+    reasons.push(`it creates ${input.newRepositories} new repositor${input.newRepositories === 1 ? "y" : "ies"}`);
+  }
+  if (input.filesToModify >= limits.maxFiles) {
+    reasons.push(`it changes about ${input.filesToModify} files (the limit is ${limits.maxFiles})`);
+  }
+  if ((input.estimatedLines ?? 0) >= limits.maxLines) {
+    reasons.push(`it changes about ${input.estimatedLines} lines (the limit is ${limits.maxLines})`);
+  }
+  for (const area of SENSITIVE_AREAS) {
+    if (area.pattern.test(input.text)) {
+      reasons.push(`it touches ${area.label}`);
+    }
+  }
+  return { risky: reasons.length > 0, reasons };
+}
+
+export function decidePlanApproval(rules: PolicyRules, risk: PlanRisk, context?: GateContext): GateOutcome {
+  let outcome: GateOutcome;
+  if (rules.planApproval === "auto") {
+    outcome = auto("plan_approval", "Your policy approves plans automatically.");
+  } else if (rules.planApproval === "ask") {
+    outcome = ask("plan_approval", "Your policy asks you to approve every plan.");
+  } else if (risk.risky) {
+    outcome = ask("plan_approval", `This plan looks risky: ${risk.reasons.join("; ")}.`);
+  } else {
+    outcome = auto("plan_approval", "The plan is routine, so it was approved automatically.");
+  }
+  return applyHardStops(outcome, context);
+}
+
+export interface AcceptanceChecks {
+  /** Commits on the session's branch ahead of the default branch. */
+  commitsAhead: number;
+  clean: boolean;
+  /** Not "passed" means we cannot vouch for the work. */
+  typecheck: "passed" | "failed" | "unavailable";
+  tests: "passed" | "failed" | "unavailable";
+  onDefaultBranch?: boolean;
+}
+
+export function describeAcceptanceProblems(checks: AcceptanceChecks): string[] {
+  const problems: string[] = [];
+  if (checks.commitsAhead <= 0) {
+    problems.push(checks.onDefaultBranch ? "the work was not put on its own branch" : "there are no saved changes (commits) yet");
+  }
+  if (!checks.clean) {
+    problems.push("some changes are not saved (the working copy is not clean)");
+  }
+  // Nothing to verify until the work is saved on a branch.
+  if (checks.commitsAhead > 0 && checks.clean) {
+    if (checks.typecheck === "failed") problems.push("the type check failed");
+    if (checks.typecheck === "unavailable") problems.push("the type check could not be run");
+    if (checks.tests === "failed") problems.push("the tests failed");
+    if (checks.tests === "unavailable") problems.push("the tests could not be run");
+  }
+  return problems;
+}
+
+export function decideSessionAcceptance(rules: PolicyRules, checks: AcceptanceChecks, context?: GateContext): GateOutcome {
+  const problems = describeAcceptanceProblems(checks);
+  let outcome: GateOutcome;
+  if (rules.sessionAcceptance === "ask") {
+    outcome = ask("session_acceptance", "Your policy asks you to accept finished work yourself.");
+  } else if (problems.length) {
+    outcome = ask("session_acceptance", `The app cannot accept this work on its own: ${problems.join("; ")}.`);
+  } else {
+    outcome = auto("session_acceptance", "The work is committed and the type check and tests pass.");
+  }
+  return applyHardStops(outcome, context);
+}
+
+export function decideTaskDispatch(rules: PolicyRules, input: { type: TaskDispatchType; priority: number }, context?: GateContext): GateOutcome {
+  const rule = rules.taskDispatch[input.type];
+  let outcome: GateOutcome;
+  if (rule.mode === "ask") {
+    outcome = ask("task_dispatch", "Your policy asks you before this kind of task is turned into work.");
+  } else if (input.priority < rule.minPriority) {
+    outcome = ask("task_dispatch", `The task's priority (${input.priority}) is below your automatic threshold (${rule.minPriority}).`);
+  } else {
+    outcome = auto("task_dispatch", "Your policy turns tasks like this into work automatically.");
+  }
+  return applyHardStops(outcome, context);
+}
+
+function runsInWeek(trigger: PlaybookTrigger): number {
+  if (trigger.kind !== "cron" || !trigger.cron) {
+    return 0;
+  }
+  const start = new Date("2026-01-05T00:00:00Z");
+  const end = start.getTime() + 7 * 24 * 60 * 60 * 1000;
+  let count = 0;
+  let cursor = new Date(start.getTime() - 60_000);
+  try {
+    while (count < 20_000) {
+      cursor = nextCronRun(trigger.cron, cursor);
+      if (cursor.getTime() >= end) {
+        break;
+      }
+      count += 1;
+    }
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+  return count;
+}
+
+/** True when a proposed change would make a playbook cost more: a larger budget, or a schedule that runs more often. */
+export function proposalRaisesSpend(change: PlaybookChange, current: { budgetMaxUsd: number; maxTurns: number; timeoutMinutes: number; trigger: PlaybookTrigger }): boolean {
+  if (change.field === "budget") {
+    return (
+      change.value.maxBudgetUsd > current.budgetMaxUsd || change.value.maxTurns > current.maxTurns || change.value.timeoutMinutes > current.timeoutMinutes
+    );
+  }
+  if (change.field === "schedule") {
+    return runsInWeek(change.value) > runsInWeek(current.trigger);
+  }
+  return false;
+}
+
+export function decideProposalApply(
+  rules: PolicyRules,
+  input: { priority: number; raisesSpend: boolean },
+  context?: GateContext
+): GateOutcome {
+  const rule = rules.playbookProposalApply;
+  let outcome: GateOutcome;
+  if (input.raisesSpend) {
+    outcome = ask("playbook_proposal_apply", "This change would raise what the playbook costs, which is never applied automatically.");
+  } else if (rule.mode === "ask") {
+    outcome = ask("playbook_proposal_apply", "Your policy asks you before a playbook is changed.");
+  } else if (input.priority < rule.minGrade) {
+    outcome = ask("playbook_proposal_apply", `The proposal's grade (${input.priority}) is below your automatic threshold (${rule.minGrade}).`);
+  } else {
+    outcome = auto("playbook_proposal_apply", "The proposal is well graded and does not raise spending.");
+  }
+  return applyHardStops(outcome, context);
+}
+
+export function decideMergeOrDeploy(rules: PolicyRules, gate: "merge_to_default_branch" | "deploy", context?: GateContext): GateOutcome {
+  const value = gate === "deploy" ? rules.deploy : rules.mergeToDefaultBranch;
+  const noun = gate === "deploy" ? "deploying" : "merging to the main branch";
+  return applyHardStops(
+    value === "auto" ? auto(gate, `Your policy allows ${noun} automatically.`) : ask(gate, `Your policy asks you before ${noun}.`),
+    context
+  );
+}
+
+export interface SpendSnapshot {
+  todayUsd: number;
+  monthUsd: number;
+}
+
+/** Asks when today's or this month's spend plus the estimated cost of the action would go over a limit. */
+export function decideSpend(rules: PolicyRules, spent: SpendSnapshot, estimateUsd: number): GateOutcome {
+  const dailyAfter = spent.todayUsd + estimateUsd;
+  const monthlyAfter = spent.monthUsd + estimateUsd;
+  if (dailyAfter > rules.spend.dailyUsd) {
+    return ask(
+      "spend",
+      `Claude has cost $${spent.todayUsd.toFixed(2)} today and this would add about $${estimateUsd.toFixed(2)}, over your $${rules.spend.dailyUsd.toFixed(2)} daily limit.`
+    );
+  }
+  if (monthlyAfter > rules.spend.monthlyUsd) {
+    return ask(
+      "spend",
+      `Claude has cost $${spent.monthUsd.toFixed(2)} this month and this would add about $${estimateUsd.toFixed(2)}, over your $${rules.spend.monthlyUsd.toFixed(2)} monthly limit.`
+    );
+  }
+  return auto("spend", "Within the daily and monthly budget.");
+}
+
+export function decideEscalation(rules: PolicyRules, consecutiveFailures: number): GateOutcome {
+  if (consecutiveFailures >= rules.escalation.maxFailures) {
+    return ask("escalation", `It failed ${consecutiveFailures} times in a row (your limit is ${rules.escalation.maxFailures}), so the app stopped retrying.`);
+  }
+  return auto("escalation", "Below the retry limit.");
+}
+
+/** Everything a changed policy would newly ask or stop asking, in plain words, for the "what you will be asked about" preview. */
+export function previewAsked(rules: PolicyRules): string[] {
+  const lines: string[] = [];
+  lines.push(
+    rules.planApproval === "ask"
+      ? "Every plan, before work starts"
+      : rules.planApproval === "ask_when_risky"
+        ? `Risky plans (new repository, more than ${rules.risk.maxFiles} files or ${rules.risk.maxLines} lines, or security-sensitive areas)`
+        : "Plans are approved without asking (except hard stops)"
+  );
+  lines.push(rules.sessionAcceptance === "ask" ? "Every piece of finished work" : "Finished work only when its checks fail or cannot run");
+  const dispatch = TASK_DISPATCH_TYPES.map((type) => ({ type, rule: rules.taskDispatch[type] }));
+  const asked = dispatch.filter(({ rule }) => rule.mode === "ask").map(({ type }) => type.replace("_", " "));
+  if (asked.length) {
+    lines.push(`Starting work from queued tasks of type: ${asked.join(", ")}`);
+  }
+  const lowBar = dispatch.filter(({ rule }) => rule.mode === "auto" && rule.minPriority > 0);
+  if (lowBar.length) {
+    lines.push(`Queued tasks below their priority bar (${lowBar.map(({ type, rule }) => `${type.replace("_", " ")} < ${rule.minPriority}`).join(", ")})`);
+  }
+  lines.push(
+    rules.playbookProposalApply.mode === "ask"
+      ? "Every playbook improvement"
+      : `Playbook improvements graded below ${rules.playbookProposalApply.minGrade}, and any that raise spending`
+  );
+  if (rules.mergeToDefaultBranch === "ask") lines.push("Merging to the main branch (recorded only for now)");
+  if (rules.deploy === "ask") lines.push("Deploying (recorded only for now)");
+  lines.push(`Spending over $${rules.spend.dailyUsd}/day or $${rules.spend.monthlyUsd}/month`);
+  lines.push(`Work that fails ${rules.escalation.maxFailures} times in a row`);
+  lines.push("Always: " + Object.values(HARD_STOPS).join("; "));
+  return lines;
+}

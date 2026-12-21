@@ -1,0 +1,64 @@
+import { runDispatcherOnce, startWaitingSessions } from "@/lib/autonomy/dispatcher";
+import { scanFinishedSessions } from "@/lib/autonomy/finished-work";
+import { routePendingProposals } from "@/lib/autonomy/proposals";
+import { recoverInterruptedSessions } from "@/lib/autonomy/recovery";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+
+const logger = getLogger("autonomy.autopilot");
+
+/** One autopilot executor per process: boot recovery, the periodic scan and the dispatcher never overlap. */
+const globalAutopilot = globalThis as typeof globalThis & { __rfAutopilotBusy?: boolean };
+
+async function exclusive<T>(label: string, work: () => Promise<T>): Promise<T | undefined> {
+  if (globalAutopilot.__rfAutopilotBusy) {
+    logger.info("autopilot busy, skipping", { label });
+    return undefined;
+  }
+  globalAutopilot.__rfAutopilotBusy = true;
+  try {
+    return await work();
+  } catch (error) {
+    logger.error("autopilot pass failed", { label, error: serializeError(error) });
+    return undefined;
+  } finally {
+    globalAutopilot.__rfAutopilotBusy = false;
+  }
+}
+
+export interface ScanSummary {
+  resumed: number;
+  finishedChecked: number;
+  proposalsRouted: number;
+  started: number;
+}
+
+/** Frequent pass: resume interrupted sessions, look at finished work, route playbook proposals, start waiting sessions. */
+export function runAutopilotScan(): Promise<ScanSummary | undefined> {
+  return exclusive("scan", async () => {
+    const recovered = await recoverInterruptedSessions();
+    const finished = await scanFinishedSessions();
+    const proposals = routePendingProposals();
+    const started = await startWaitingSessions();
+    const summary = {
+      resumed: recovered.filter((entry) => entry.outcome === "resumed").length,
+      finishedChecked: finished.length,
+      proposalsRouted: Object.keys(proposals).length,
+      started: started.length
+    };
+    if (summary.resumed || summary.finishedChecked || summary.proposalsRouted || summary.started) {
+      logger.info("autopilot scan", summary);
+    }
+    return summary;
+  });
+}
+
+/** Slower pass: turn queued improvement tasks into work. */
+export function runAutopilotDispatch() {
+  return exclusive("dispatch", async () => {
+    const results = await runDispatcherOnce();
+    if (Object.keys(results).length) {
+      logger.info("autopilot dispatch", { projects: Object.fromEntries(Object.entries(results).map(([id, result]) => [id, result.status])) });
+    }
+    return results;
+  });
+}

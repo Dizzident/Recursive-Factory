@@ -29,6 +29,7 @@ import {
   upsertPermissionRequest,
   upsertRuntimeSessionByComposite
 } from "@/lib/claude/runtime-session-repo";
+import { noteAgentWorking } from "@/lib/autonomy/turns";
 import { listSessionsForProject, recordClaudeUsage } from "@/lib/mock-db";
 import type { ClaudeRuntimeSessionStatus } from "@/lib/claude/runtime-session-repo";
 import type { ClaudeSessionManager } from "@/lib/claude/claude-session";
@@ -112,6 +113,14 @@ function runMaintenance(): void {
 /** True when a Claude process is currently running for the app session (any tab, any user). */
 export function hasLiveRuntimeForAppSession(appSessionId: string): boolean {
   return listRuntimeSessionsForAppSession(appSessionId).some((row) => isRuntimeManagerLive(row.runtimeSessionId));
+}
+
+/**
+ * Tab of the live Claude process of an app session, if any. A browser that opens the session attaches to that process
+ * (for example one the autopilot started in the background) instead of starting a second one in the same checkout.
+ */
+export function findLiveRuntimeTabForAppSession(appSessionId: string, userId: string): string | undefined {
+  return listRuntimeSessionsForAppSession(appSessionId).find((row) => row.userId === userId && isRuntimeManagerLive(row.runtimeSessionId))?.tabId;
 }
 
 /**
@@ -338,6 +347,10 @@ export function persistStdinPayload(runtimeSessionId: string, payload: Record<st
   }
   appendRuntimeStdin(row.snapshotDir, payload);
   touchRuntimeSession(runtimeSessionId);
+  if (payload.type === "user") {
+    // A message went to the agent: it is working again until its next result.
+    noteAgentWorking(row.appSessionId);
+  }
 }
 
 export function persistStdoutLine(runtimeSessionId: string, rawLine: string): void {

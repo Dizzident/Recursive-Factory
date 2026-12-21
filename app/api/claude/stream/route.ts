@@ -9,17 +9,15 @@ import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-ru
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { logRequestEnd, logRequestError, logRequestStart } from "@/lib/logging/request-log";
+import { attachRuntimeRecorder } from "@/lib/claude/runtime-recorder";
 import {
-  clearAllPermissionRequestsForRuntime,
   ensureRuntimeSession,
+  findLiveRuntimeTabForAppSession,
   markRuntimeSessionStarted,
   markRuntimeSessionStopped,
-  persistPermissionRequest,
-  persistRuntimeEvent,
   persistStdinPayload,
   persistStdoutLine,
-  touchRuntimeSessionActivity,
-  updateRuntimeClaudeSessionId
+  touchRuntimeSessionActivity
 } from "@/lib/claude/runtime-session-service";
 import type { ClaudeEvent, ClaudeSseFrame } from "@/lib/claude/types";
 import {
@@ -80,7 +78,9 @@ export async function GET(request: Request) {
       headers: { "Content-Type": "application/json" }
     });
   }
-  const tabId = url.searchParams.get("tabId")?.trim() || "";
+  const requestedTabId = url.searchParams.get("tabId")?.trim() || "";
+  // Attach to the session's live process (maybe started by the autopilot) rather than starting a second one.
+  const tabId = (requestedTabId && findLiveRuntimeTabForAppSession(appSessionId, user.id)) || requestedTabId;
   const scopedRequestLogger = logger.withRequestContext({
     requestId: requestLog.requestId,
     userId: user.id,
@@ -187,6 +187,8 @@ export async function GET(request: Request) {
     authMode: runtimeSession.auth.mode
   });
 
+  attachRuntimeRecorder({ manager: runtimeSession.manager, runtimeSessionId: runtimeSession.runtimeSessionId, appSessionId, projectId });
+
   if (!runtimeSession.started) {
     markRuntimeSessionStarted(runtimeSession.runtimeSessionId);
     if (appSession.status !== "completed" && appSession.status !== "failed") {
@@ -212,42 +214,8 @@ export async function GET(request: Request) {
         if (closed) {
           return;
         }
+        // Recording (event log, conversation id, cost, turn state) is done by the runtime recorder on the manager.
         touchRuntimeSessionActivity(runtimeSession.runtimeSessionId);
-        persistRuntimeEvent(runtimeSession.runtimeSessionId, event);
-
-        if (event.type === "permission_request") {
-          persistPermissionRequest(runtimeSession.runtimeSessionId, {
-            toolUseId: event.toolUseId,
-            toolName: event.toolName,
-            input: event.input
-          });
-        }
-
-        if (event.type === "result") {
-          clearAllPermissionRequestsForRuntime(runtimeSession.runtimeSessionId);
-          updateRuntimeClaudeSessionId(runtimeSession.runtimeSessionId, event.claudeSessionId || runtimeSession.manager.getClaudeSessionId());
-          updateSessionClaudeRuntime({
-            sessionId: appSessionId,
-            claudeSessionId: event.claudeSessionId || runtimeSession.manager.getClaudeSessionId()
-          });
-
-          // Keep successful sessions open for follow-up turns.
-          if (event.subtype && event.subtype !== "success") {
-            transitionSession(appSessionId, "failed", {
-              errorSummary: event.result || "Claude reported a non-success result."
-            });
-          }
-        }
-
-        if (event.type === "init") {
-          updateRuntimeClaudeSessionId(runtimeSession.runtimeSessionId, event.claudeSessionId);
-          updateSessionClaudeRuntime({
-            sessionId: appSessionId,
-            claudeSessionId: event.claudeSessionId,
-            authMode: event.auth.mode,
-            runtimeSessionId: runtimeSession.runtimeSessionId
-          });
-        }
 
         const frame: ClaudeSseFrame = {
           runtimeSessionId: runtimeSession.runtimeSessionId,

@@ -1,4 +1,5 @@
 import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
+import { onSessionAccepted, onSessionFailed } from "@/lib/autonomy/dispatcher";
 import { pushSessionWork, transitionSessionStatus } from "@/lib/mock-db";
 import type { Session } from "@/lib/types";
 
@@ -19,6 +20,12 @@ export function transitionSession(
   }
   if (updated && (status === "completed" || status === "failed")) {
     scheduleSessionReflection(sessionId);
+  }
+  // Improvement tasks the autopilot dispatched to this session follow its outcome.
+  if (updated && status === "completed") {
+    onSessionAccepted(sessionId);
+  } else if (updated && status === "failed") {
+    onSessionFailed(sessionId);
   }
   return updated;
 }

@@ -347,3 +347,27 @@ Not part of `SPEC.md`; see `docs/PLAYBOOKS.md` ("The self-improvement loop"). Br
 - [ ] Next: the outcome check is computed by the app and shown to the reviewer; the reviewer's findings about it are not persisted separately
 - [ ] Next: "Report a problem" is on session, investigation and playbook run pages only (the form accepts `page` subjects for other pages)
 - [ ] Next: auto-applying low-risk proposals (needs the host-safety list from section 23 and a track record of outcome checks)
+
+### 27) Intervention policies and autopilot (2026-12-21)
+Not part of `SPEC.md`; see `docs/AUTONOMY.md`. Branch `rf/autonomy-autopilot`, built on `rf/base-for-autonomy`.
+- [x] Data schema v7 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): intervention policy per project (existing projects get Balanced, new projects too), autopilot audit, failure counters, decision attention items, session turn state / dispatch fields
+- [x] Policy engine (`lib/autonomy/policy.ts`, pure): presets Guided / Balanced / Autonomous with plain-language descriptions, per-rule overrides ("Custom"), gates for plan approval, acceptance, task dispatch, proposals, merge/deploy, spend, escalation, notifications; hard stops applied after overrides; risky-plan detection
+- [x] Seeding: Balanced by default; `p-recursive-factory` Balanced with merge and deploy asking
+- [x] Decision requests (`lib/autonomy/decisions.ts`): dedupe keys, batching, idempotent in-function-authorized answers that continue the flow, redacted free text, audit list
+- [x] Guards: spend (Claude cost ledger) and escalation (consecutive failures per session / playbook / task)
+- [x] Agent without a browser: runtime recorder on every Claude manager, background start/resume (`lib/claude/background-runtime.ts`), the stream route attaches to a live process
+- [x] Finished-work detection: inspect the checkout as the project user (branch, commits ahead, clean, typecheck + tests), apply `session_acceptance`, plain-language decision for an agent question or blocker
+- [x] Interrupted-session recovery at boot (~30 s after) and every 5 minutes, with the escalation limit and a decision when it cannot resume
+- [x] Task dispatcher every 30 minutes and after acceptance: grouping, brief, plan, plan gate, one executing session per project, tasks testing/deployed
+- [x] Playbook proposals routed through `playbook_proposal_apply` (never auto for budget or schedule increases)
+- [x] UI: project "Autonomy" tab (preset cards, rule table, preview), dashboard "Needs your decision" before "For your information", "Autopilot activity" on the project page; non-members/standard users' policy changes become decisions
+- [x] Tests: policy per preset and override, hard stops, risky plans, finished-work detection with mocked checkout, dispatcher grouping and one-session rule, decisions (create, answer, idempotence, authorization), guards, recovery and the background runtime with a fake process, proposals, action authorization, seeding, schema equality
+- [x] Verification: `npm run typecheck`, `npm test`, `npm run build` (no Docker build or deploy from the session; the operator deploys after review)
+- [ ] Not done: nothing here was run against the real `claude` CLI (no login inside a session): plan generation by the dispatcher, background start/resume, the restart message and the agent-question detection are covered with fakes only
+- [ ] Not done: in manual permission mode an agent that asks for a tool permission with no browser attached just waits; the autopilot does not raise a decision for it
+- [ ] Not done: the policy's "feedback check-ins" switch is stored and shown but the check-in prompt still follows the admin-wide rate (section 26)
+- [ ] Not done: merge and deploy are recorded in the audit list only; decisions are in-app only (no email/Slack); the spend guard checks dispatches, not resumes or plan generation
+- [ ] Not done: finished-work checks need `typecheck` and `test` npm scripts in the project; without them the app asks. Per-project check commands are a follow-up
+- [ ] Not done: deleting a project does not remove its policy, audit and counter records
+- [ ] Next: the default Balanced limits ($20/day, $200/month, 3 failures) are guesses; confirm them after watching real spend
+

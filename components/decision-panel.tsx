@@ -1,0 +1,89 @@
+import Link from "next/link";
+
+import { answerDecisionAction } from "@/app/(workspace)/autonomy/actions";
+import { EmptyState } from "@/components/empty-state";
+import { describeRule } from "@/lib/autonomy/labels";
+import type { AttentionItem } from "@/lib/types";
+
+/** Groups decisions of a project that were batched together, newest batch first. */
+export function groupDecisionBatches(items: AttentionItem[]): Array<{ batchId: string; projectId: string; items: AttentionItem[] }> {
+  const batches = new Map<string, { batchId: string; projectId: string; items: AttentionItem[] }>();
+  for (const item of items) {
+    const batchId = item.decision?.batchId ?? item.projectId;
+    const batch = batches.get(batchId) ?? { batchId, projectId: item.projectId, items: [] };
+    batch.items.push(item);
+    batches.set(batchId, batch);
+  }
+  return [...batches.values()].sort((a, b) => (b.items[0]?.createdAt ?? "").localeCompare(a.items[0]?.createdAt ?? ""));
+}
+
+/**
+ * "Needs your decision": the only place the app asks the user for something. Each decision says what happened, why the
+ * app could not decide, what each option does and which policy rule asked, with answer controls.
+ */
+export function DecisionPanel({
+  items,
+  projectNames,
+  returnTo = "/dashboard"
+}: {
+  items: AttentionItem[];
+  projectNames: Map<string, string>;
+  returnTo?: string;
+}) {
+  const batches = groupDecisionBatches(items);
+  return (
+    <div className="rf-panel rf-clip border-warning p-6" id="decisions">
+      <div className="mb-5 flex items-center justify-between">
+        <h2 className="text-lg uppercase tracking-wider text-warning">Needs your decision</h2>
+        <span className="text-xs uppercase tracking-wider text-muted">{items.length} waiting</span>
+      </div>
+      {items.length === 0 ? (
+        <EmptyState title="Nothing needs you" description="The app is handling everything it can. It will ask here when it cannot proceed." />
+      ) : (
+        <div className="space-y-6">
+          {batches.map((batch) => (
+            <section key={batch.batchId} className="space-y-3">
+              <p className="text-[10px] uppercase tracking-wider text-muted">
+                {projectNames.get(batch.projectId) ?? batch.projectId} • {batch.items.length} question{batch.items.length === 1 ? "" : "s"}
+              </p>
+              <ul className="space-y-3 text-sm">
+                {batch.items.map((item) => (
+                  <li key={item.id} className="border border-warning/60 bg-black p-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-semibold text-text">{item.title}</p>
+                      <span className="ml-auto text-[10px] uppercase text-muted">{item.createdAt.slice(0, 16).replace("T", " ")}</span>
+                    </div>
+                    <p className="mt-2 font-medium text-text">{item.decision?.question}</p>
+                    <p className="mt-2 whitespace-pre-line text-muted">{item.detail.slice((item.decision?.question ?? "").length).trim()}</p>
+                    <p className="mt-2 text-[10px] uppercase tracking-wider text-muted">Asked because: {describeRule(item.decision?.ruleId ?? "")}</p>
+                    <div className="mt-3 space-y-2">
+                      {item.decision?.options.map((option) => (
+                        <form key={option.id} action={answerDecisionAction} className="flex flex-wrap items-center gap-2">
+                          <input type="hidden" name="itemId" value={item.id} />
+                          <input type="hidden" name="optionId" value={option.id} />
+                          <input type="hidden" name="returnTo" value={returnTo} />
+                          {option.needsText ? (
+                            <input name="text" required placeholder={option.description} aria-label={option.label} className="rf-input min-w-[16rem] flex-1" />
+                          ) : null}
+                          <button type="submit" className={option.id === "approve" || option.id === "accept" ? "rf-button-primary" : "rf-button-secondary"} title={option.description}>
+                            {option.label}
+                          </button>
+                          {!option.needsText ? <span className="text-xs text-muted">{option.description}</span> : null}
+                        </form>
+                      ))}
+                    </div>
+                    {item.link ? (
+                      <Link href={item.link} className="mt-3 inline-block text-xs uppercase tracking-wider text-muted hover:text-accent">
+                        Open details
+                      </Link>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

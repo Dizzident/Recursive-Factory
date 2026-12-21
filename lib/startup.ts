@@ -1,3 +1,4 @@
+import { runAutopilotDispatch, runAutopilotScan } from "@/lib/autonomy/autopilot";
 import { runClaudeAutoUpdateJob } from "@/lib/claude/auto-update-job";
 import { processBootTimeIso } from "@/lib/claude/background-jobs";
 import { failInterruptedInvestigations } from "@/lib/claude/investigation";
@@ -28,6 +29,28 @@ export function ensureApplicationRuntimeStarted(): void {
     isEnabled: (settings) => settings.claudeAutoUpdateEnabled,
     run: () => runClaudeAutoUpdateJob()
   });
+  // Autopilot: enforces each project's intervention policy (finished work, interrupted sessions, queued tasks,
+  // playbook proposals). The scan runs often and cheaply; the dispatcher starts new work every 30 minutes.
+  registerJob({
+    key: "autopilot_scan",
+    scheduleKind: "cron",
+    cronExpression: "*/5 * * * *",
+    isEnabled: () => true,
+    run: async () => {
+      await runAutopilotScan();
+      return { status: "success" };
+    }
+  });
+  registerJob({
+    key: "autopilot_dispatch",
+    scheduleKind: "cron",
+    cronExpression: "*/30 * * * *",
+    isEnabled: () => true,
+    run: async () => {
+      await runAutopilotDispatch();
+      return { status: "success" };
+    }
+  });
   // Playbook templates exist once the Recursive Factory project does; each enabled cron playbook is a scheduler job.
   const seededPlaybooks = seedPlaybookTemplates();
   const orphanedPlaybookRuns = failOrphanedPlaybookRuns(processBootTimeIso());
@@ -43,4 +66,11 @@ export function ensureApplicationRuntimeStarted(): void {
   if (requeuedReflections || interruptedInvestigations) {
     logger.info("background jobs recovered", { requeuedReflections, interruptedInvestigations });
   }
+
+  // Pick up what the restart interrupted without waiting for the first scheduled scan or a browser. The delay lets
+  // the server finish booting and lets the grace period of a person who is reopening a session pass.
+  const bootRecovery = setTimeout(() => {
+    void runAutopilotScan();
+  }, Number(process.env.RF_AUTOPILOT_BOOT_DELAY_MS || "30000"));
+  bootRecovery.unref();
 }
