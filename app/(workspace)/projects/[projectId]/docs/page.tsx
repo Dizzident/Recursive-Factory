@@ -69,7 +69,7 @@ export default async function ProjectDocsPage({
         <Link href={`/projects/${projectId}`}>{project?.name ?? projectId}</Link> / Documentation
       </div>
       <ProjectSubNav projectId={projectId} active="docs" />
-      <div className="grid gap-4 lg:grid-cols-[320px,1fr]">
+      <div className="grid gap-4 lg:grid-cols-[320px_1fr]">
         <aside className="rf-panel p-4">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-accent">Documentation Tree</h2>
           <ul className="mt-3 space-y-2 text-sm">

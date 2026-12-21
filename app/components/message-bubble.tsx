@@ -15,7 +15,7 @@ export function MessageBubble({ message }: { message: ClaudeChatMessage }) {
   return (
     <div className={`border bg-black/70 p-3 text-sm ${toneClass}`}>
       <p className="mb-1 text-xs uppercase tracking-wider opacity-70">{message.toolName || message.role}</p>
-      <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed">{message.text}</pre>
+      <pre className="whitespace-pre-wrap wrap-break-word font-mono text-xs leading-relaxed">{message.text}</pre>
     </div>
   );
 }

@@ -51,7 +51,7 @@ export default async function AgentsPage({
         <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Please check required fields and retry.</p>
       ) : null}
 
-      <div className="grid gap-4 lg:grid-cols-[1fr,2fr]">
+      <div className="grid gap-4 lg:grid-cols-[1fr_2fr]">
         <aside className="rf-panel p-4">
           <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-accent">Agents</h2>
           <ul className="space-y-2">

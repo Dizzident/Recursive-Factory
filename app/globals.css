@@ -1,53 +1,96 @@
-@import "@xterm/xterm/css/xterm.css";
+@import '@xterm/xterm/css/xterm.css' layer(base);
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
 
-:root {
-  color-scheme: dark;
+@theme {
+  --color-bg: #000000;
+  --color-panel: #111111;
+  --color-panelSoft: #171717;
+  --color-text: #f5f5f5;
+  --color-muted: #a3a3a3;
+  --color-accent: #00e5ff;
+  --color-accentAlt: #38bdf8;
+  --color-success: #22c55e;
+  --color-warning: #f59e0b;
+  --color-danger: #ef4444;
 }
 
-body {
-  @apply bg-bg text-text antialiased;
-  font-family: "JetBrains Mono", "Courier New", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+/*
+  The default border color has changed to `currentcolor` in Tailwind CSS v4,
+  so we've added these compatibility styles to make sure everything still
+  looks the same as it did with Tailwind CSS v3.
+
+  If we ever want to remove these styles, we need to add an explicit border
+  color utility to any element that depends on these defaults.
+*/
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentcolor);
+  }
+
+  /* Tailwind v4 no longer gives buttons a pointer cursor; keep the v3 behavior. */
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
 }
 
-a {
-  @apply text-accent;
+@utility rf-shell {
+  @apply min-h-screen bg-bg text-text;
+  background-image:
+    linear-gradient(rgba(0, 229, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 229, 255, 0.08) 1px, transparent 1px);
+  background-size: 36px 36px;
 }
 
-@layer components {
-  .rf-shell {
-    @apply min-h-screen bg-bg text-text;
-    background-image:
-      linear-gradient(rgba(0, 229, 255, 0.08) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(0, 229, 255, 0.08) 1px, transparent 1px);
-    background-size: 36px 36px;
+@utility rf-panel {
+  @apply border border-accent bg-panel;
+}
+
+@utility rf-clip {
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% calc(100% - 10px),
+    calc(100% - 10px) 100%,
+    0 100%
+  );
+}
+
+@utility rf-button-primary {
+  @apply inline-flex items-center justify-center bg-accent px-4 py-2 text-xs font-bold uppercase tracking-wider text-black transition hover:opacity-90;
+}
+
+@utility rf-button-critical {
+  @apply inline-flex items-center justify-center border border-accent bg-accent px-6 py-3 text-sm font-bold uppercase tracking-wider text-black transition hover:brightness-110;
+  box-shadow: 0 0 20px rgba(0, 229, 255, 0.45);
+}
+
+@utility rf-button-secondary {
+  @apply inline-flex items-center justify-center border border-accent px-4 py-2 text-xs font-bold uppercase tracking-wider text-text transition hover:bg-accent hover:text-black;
+}
+
+@utility rf-input {
+  @apply w-full border border-accent bg-black px-3 py-2 text-sm text-text placeholder:text-muted focus:border-cyan-300 focus:outline-hidden;
+}
+
+@layer utilities {
+  :root {
+    color-scheme: dark;
   }
 
-  .rf-panel {
-    @apply border border-accent bg-panel;
+  body {
+    @apply bg-bg text-text antialiased;
+    font-family:
+      'JetBrains Mono', 'Courier New', ui-monospace, SFMono-Regular, Menlo,
+      Monaco, Consolas, monospace;
   }
 
-  .rf-clip {
-    clip-path: polygon(0 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%);
-  }
-
-  .rf-button-primary {
-    @apply inline-flex items-center justify-center bg-accent px-4 py-2 text-xs font-bold uppercase tracking-wider text-black transition hover:opacity-90;
-  }
-
-  .rf-button-critical {
-    @apply inline-flex items-center justify-center border border-accent bg-accent px-6 py-3 text-sm font-bold uppercase tracking-wider text-black transition hover:brightness-110;
-    box-shadow: 0 0 20px rgba(0, 229, 255, 0.45);
-  }
-
-  .rf-button-secondary {
-    @apply inline-flex items-center justify-center border border-accent px-4 py-2 text-xs font-bold uppercase tracking-wider text-text transition hover:bg-accent hover:text-black;
-  }
-
-  .rf-input {
-    @apply w-full border border-accent bg-black px-3 py-2 text-sm text-text placeholder:text-muted focus:border-cyan-300 focus:outline-none;
+  a {
+    @apply text-accent;
   }
 }

@@ -20,7 +20,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   return (
     <div className="rf-shell flex min-h-screen flex-col">
       <header className="border-b border-accent bg-black">
-        <div className="mx-auto flex h-16 w-full max-w-[96rem] items-center justify-between gap-4 px-6">
+        <div className="mx-auto flex h-16 w-full max-w-384 items-center justify-between gap-4 px-6">
           <div className="flex items-center gap-8">
             <Link href="/dashboard" className="whitespace-nowrap text-lg font-bold tracking-tight text-accent">
               RECURSIVE_FACTORY
@@ -49,10 +49,10 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-[96rem] flex-1 px-6 py-8">{children}</main>
+      <main className="mx-auto w-full max-w-384 flex-1 px-6 py-8">{children}</main>
 
       <footer className="border-t border-accent bg-panel">
-        <div className="mx-auto flex h-8 max-w-[96rem] items-center justify-between px-4 text-[10px] uppercase tracking-wider">
+        <div className="mx-auto flex h-8 max-w-384 items-center justify-between px-4 text-[10px] uppercase tracking-wider">
           <div className="flex items-center text-success">
             <span className="mr-2 h-2 w-2 rounded-full bg-success" />
             FACTORY::ONLINE

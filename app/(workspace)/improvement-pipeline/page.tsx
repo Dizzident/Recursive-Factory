@@ -54,7 +54,7 @@ export default async function ImprovementPipelinePage({
         ))}
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[1.2fr,1fr]">
+      <div className="grid gap-4 lg:grid-cols-[1.2fr_1fr]">
         <div className="rf-panel p-5">
           <h2 className="mb-3 text-lg font-semibold uppercase tracking-wider text-accent">Improvement Tasks</h2>
           <ul className="space-y-2">

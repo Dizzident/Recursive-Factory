@@ -145,7 +145,7 @@ export default async function ProjectsPage({
                   ))}
                 </select>
               </label>
-              <div className="rounded border border-border bg-panel/70 p-3 text-xs">
+              <div className="rounded-sm border border-border bg-panel/70 p-3 text-xs">
                 <p className="font-semibold text-text">GitHub Connection</p>
                 <p className="mt-1 text-muted">Connect GitHub first to fetch your organizations. Authorization is stored for future repo operations.</p>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -187,7 +187,7 @@ export default async function ProjectsPage({
               </Link>
             </div>
             <div className="space-y-4">
-              <div className="rounded border border-border bg-panel/70 p-3 text-xs text-muted">
+              <div className="rounded-sm border border-border bg-panel/70 p-3 text-xs text-muted">
                 <p>Status: {githubSettingsSummary.configured ? "Configured" : "Not configured"}</p>
                 <p>Client ID: {githubSettingsSummary.clientIdMasked || "not set"}</p>
                 <p>Callback URL: {githubSettingsSummary.callbackUrl || "not set"}</p>
