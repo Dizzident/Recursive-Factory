@@ -43,6 +43,18 @@ describe("ClaudeSessionManager", () => {
     expect(argsFor()).not.toContain("--permission-mode");
   });
 
+  it("spawns with exactly the env it was given, never the app's own environment", () => {
+    vi.stubEnv("SESSION_SECRET", "app-secret");
+    try {
+      const spawnImpl = vi.fn((..._args: unknown[]) => createFakeChild() as never);
+      new ClaudeSessionManager({ cwd: process.cwd(), env: { PATH: "/usr/bin", HOME: "/h" } as unknown as NodeJS.ProcessEnv }, { mode: "api_key" }, spawnImpl).start("Go");
+      const options = spawnImpl.mock.calls[0][2] as { env: NodeJS.ProcessEnv };
+      expect(options.env).toEqual({ PATH: "/usr/bin", HOME: "/h" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("parses chunked stream-json lines and emits normalized events", () => {
     const fakeChild = createFakeChild();
     const spawnImpl = vi.fn(() => fakeChild as never);

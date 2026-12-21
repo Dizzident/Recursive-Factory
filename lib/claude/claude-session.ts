@@ -59,10 +59,9 @@ export class ClaudeSessionManager extends EventEmitter {
 
     const binary = this.options.claudeBinary || "claude";
     const args = this.buildArgs();
-    const env = {
-      ...process.env,
-      ...(this.options.env || {})
-    };
+    // The caller's env is complete (withProjectEnv): merging process.env back in would hand the app's secrets
+    // and runtime config to the project process.
+    const env = this.options.env ?? process.env;
 
     this.child = this.spawnProcess(binary, args, {
       cwd: this.options.cwd,

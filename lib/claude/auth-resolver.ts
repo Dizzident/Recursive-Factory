@@ -211,10 +211,8 @@ interface ResolveClaudeAuthOptions {
 }
 
 export async function resolveClaudeRuntimeAuth(options?: ResolveClaudeAuthOptions): Promise<ResolveClaudeAuthResult> {
-  const mergedEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...(options?.env || {})
-  };
+  // Probed as the project user: a provided env (withProjectEnv) is used as-is, never re-merged with the app's.
+  const mergedEnv: NodeJS.ProcessEnv = { ...(options?.env ?? process.env) };
 
   const probe = options?.probeCliLogin ?? probeClaudeCliLogin;
   const hasCliLogin = await probe({

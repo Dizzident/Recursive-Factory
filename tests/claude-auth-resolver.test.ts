@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 
@@ -11,6 +11,24 @@ describe("resolveClaudeRuntimeAuth", () => {
 
     expect(resolved.mode).toBe("cli_login");
     expect(resolved.info.mode).toBe("cli_login");
+  });
+
+  it("probes and returns exactly the env it was given, never the app's own environment", async () => {
+    vi.stubEnv("SESSION_SECRET", "app-secret");
+    try {
+      let probedEnv: NodeJS.ProcessEnv | undefined;
+      const resolved = await resolveClaudeRuntimeAuth({
+        env: { PATH: "/usr/bin" } as unknown as NodeJS.ProcessEnv,
+        probeCliLogin: async (options) => {
+          probedEnv = options?.env;
+          return true;
+        }
+      });
+      expect(probedEnv).toEqual({ PATH: "/usr/bin" });
+      expect(resolved.env).toEqual({ PATH: "/usr/bin" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("falls back to api_key when CLI auth is unavailable", async () => {
