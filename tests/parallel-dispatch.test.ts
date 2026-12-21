@@ -58,11 +58,11 @@ describe("area prediction", () => {
     expect(isExclusive(["lib/a"])).toBe(false);
   });
 
-  it("finds overlaps between related areas and treats unknown as overlapping everything", () => {
+  it("finds overlaps between related areas; unknown only collides with unknown", () => {
     expect(firstOverlap(["lib/autonomy"], ["lib/playbooks"])).toBeUndefined();
     expect(firstOverlap(["lib/autonomy", "docs/X"], ["lib/autonomy"])).toBe("lib/autonomy");
     expect(areasOverlap(["app/(workspace)/projects"], ["app/(workspace)/projects/x"])).toBe(true);
-    expect(areasOverlap(["unknown"], ["lib/a"])).toBe(true);
+    expect(areasOverlap(["unknown"], ["lib/a"])).toBe(false);
     expect(areasOverlap(["unknown"], ["unknown"])).toBe(true);
     expect(areasOverlap(["lib/a"], ["lib/ab"])).toBe(false);
   });
@@ -151,14 +151,33 @@ describe("keeping parallel sessions on unrelated areas", () => {
     expect(waiting[0].areas).toEqual(["lib/git-runtime"]);
   });
 
-  it("runs a batch with unknown areas on its own", async () => {
+  it("runs an unknown-area batch beside a known one", async () => {
     setProjectMaxParallelSessions(PROJECT, 3);
     task("Be nicer to people", "Make it better");
     task("Tidy lib/aaa/one.ts");
     await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
-    expect(startAgent).toHaveBeenCalledTimes(1);
-    expect(getWaitingBatches(PROJECT)).toHaveLength(1);
+    expect(startAgent).toHaveBeenCalledTimes(2);
+    expect(getWaitingBatches(PROJECT)).toHaveLength(0);
+  });
+
+  it("keeps an unknown-area batch waiting while another unknown-area session runs", async () => {
+    setProjectMaxParallelSessions(PROJECT, 3);
+    const running = executingSession({ idle: false });
+    patchSession(running.id, { areas: ["unknown"] });
+    task("Be nicer to people", "Make it better");
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    expect(startAgent).not.toHaveBeenCalled();
     expect(getWaitingBatches(PROJECT)[0].reason).toMatch(/one after the other|Changes/);
+  });
+
+  it("does not hold work back because tasks mention shared documents", async () => {
+    setProjectMaxParallelSessions(PROJECT, 3);
+    task("Guidance in AGENTS.md", "Add a line to AGENTS.md about scratch files and tick IMPLEMENTATION_PLAN.md");
+    task("Tidy lib/aaa/one.ts", "Fix lib/aaa/one.ts; read AGENTS.md first and update IMPLEMENTATION_PLAN.md");
+    task("Tidy lib/bbb/two.ts", "Fix lib/bbb/two.ts; read AGENTS.md first");
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    expect(startAgent).toHaveBeenCalledTimes(3);
+    expect(getWaitingBatches(PROJECT)).toHaveLength(0);
   });
 
   it("keeps a batch waiting while a running session works on the same area", async () => {
@@ -167,7 +186,7 @@ describe("keeping parallel sessions on unrelated areas", () => {
     patchSession(running.id, { areas: ["lib/aaa"] });
     task("Tidy lib/aaa/one.ts");
     const result = await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
-    expect(result).toMatchObject({ status: "idle" });
+    expect(result).toMatchObject({ status: "waiting", code: "area_conflict" });
     expect(startAgent).not.toHaveBeenCalled();
     expect(getWaitingBatches(PROJECT)[0].reason).toContain(`"${running.id}"`.replace(/"/g, "")) ;
   });

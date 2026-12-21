@@ -7,8 +7,18 @@ import { resolveAgentHostSocketPath } from "@/lib/agent-host/paths";
 import { FrameSplitter, PROTOCOL_VERSION, buildRequest, decodeFrame } from "@/lib/agent-host/protocol";
 import type { HostErrorCode, HostInfo, HostRequest, HostSessionInfo } from "@/lib/agent-host/protocol";
 
+// Next.js loads separate copies of a module for the boot-time runtime (instrumentation: scheduler, autopilot) and for
+// route bundles, so an error made by one copy's class failed `instanceof` against the other copy's class. Each class
+// therefore recognises its errors by name and shape, which keeps every `instanceof` check working across copies.
+function isNamedError(value: unknown, name: string, field: string): boolean {
+  return value instanceof Error && value.name === name && field in value;
+}
+
 /** The app cannot reach the host (not running, socket missing, no permission, timed out). Retryable. */
 export class HostUnreachable extends Error {
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return isNamedError(value, "HostUnreachable", "code");
+  }
   readonly code = "agent_host_unreachable" as const;
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
@@ -18,6 +28,9 @@ export class HostUnreachable extends Error {
 
 /** The host speaks another protocol version. Not retryable until one side is updated. */
 export class ProtocolMismatch extends Error {
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return isNamedError(value, "ProtocolMismatch", "code");
+  }
   readonly code = "agent_host_protocol_mismatch" as const;
   readonly hostProtocol?: number;
   constructor(message: string, hostProtocol?: number) {
@@ -29,6 +42,9 @@ export class ProtocolMismatch extends Error {
 
 /** The host understood the request and refused it (unknown conversation, draining, ...). */
 export class HostRequestError extends Error {
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return isNamedError(value, "HostRequestError", "hostCode");
+  }
   readonly hostCode: HostErrorCode;
   constructor(hostCode: HostErrorCode, message: string) {
     super(message);

@@ -1,13 +1,14 @@
 import { startHostReconcileLoop } from "@/lib/agent-host/reconcile";
-import { runAutopilotDispatch, runAutopilotScan } from "@/lib/autonomy/autopilot";
+import { runAutopilotScan } from "@/lib/autonomy/autopilot";
 import { runClaudeAutoUpdateJob } from "@/lib/claude/auto-update-job";
 import { processBootTimeIso } from "@/lib/claude/background-jobs";
 import { failInterruptedInvestigations } from "@/lib/claude/investigation";
 import { recoverPendingReflections } from "@/lib/claude/session-reflection";
+import { getDispatchController } from "@/lib/dispatch/controller";
 import { getLogger } from "@/lib/logging/logger";
 import { failOrphanedPlaybookRuns, installOwnerTemplatesForAllProjects, seedPlaybookTemplates } from "@/lib/mock-db";
 import { syncPlaybookSchedules } from "@/lib/playbooks/schedule";
-import { ensureSchedulerStarted, registerJob } from "@/lib/scheduler";
+import { ensureSchedulerStarted, registerJob, unregisterJob } from "@/lib/scheduler";
 import { reconcileAllWorktrees } from "@/lib/session-workspace";
 
 // Shared across module copies: the instrumentation hook starts the runtime at boot, pages and routes call it again.
@@ -32,7 +33,7 @@ export function ensureApplicationRuntimeStarted(): void {
     run: () => runClaudeAutoUpdateJob()
   });
   // Autopilot: enforces each project's intervention policy (finished work, interrupted sessions, queued tasks,
-  // playbook proposals). The scan runs often and cheaply; the dispatcher starts new work every 30 minutes.
+  // playbook proposals). The scan runs often and cheaply; new work is started by the dispatch controller below.
   registerJob({
     key: "autopilot_scan",
     scheduleKind: "cron",
@@ -43,16 +44,8 @@ export function ensureApplicationRuntimeStarted(): void {
       return { status: "success" };
     }
   });
-  registerJob({
-    key: "autopilot_dispatch",
-    scheduleKind: "cron",
-    cronExpression: "*/30 * * * *",
-    isEnabled: () => true,
-    run: async () => {
-      await runAutopilotDispatch();
-      return { status: "success" };
-    }
-  });
+  // The fixed 30-minute dispatcher job was replaced by events and per-project timers: drop its stored schedule.
+  unregisterJob("autopilot_dispatch");
   // Playbook templates exist once the Recursive Factory project does; each enabled cron playbook is a scheduler job.
   const seededPlaybooks = seedPlaybookTemplates() + installOwnerTemplatesForAllProjects();
   const orphanedPlaybookRuns = failOrphanedPlaybookRuns(processBootTimeIso());
@@ -81,8 +74,11 @@ export function ensureApplicationRuntimeStarted(): void {
 
   // Pick up what the restart interrupted without waiting for the first scheduled scan or a browser. The delay lets
   // the server finish booting and lets the grace period of a person who is reopening a session pass.
+  const bootDelayMs = Number(process.env.RF_AUTOPILOT_BOOT_DELAY_MS || "30000");
   const bootRecovery = setTimeout(() => {
     void runAutopilotScan();
-  }, Number(process.env.RF_AUTOPILOT_BOOT_DELAY_MS || "30000"));
+  }, bootDelayMs);
   bootRecovery.unref();
+  // Queued work: dispatched when something changes, with an adaptive fallback check (docs/AUTONOMY.md).
+  getDispatchController().start(bootDelayMs);
 }

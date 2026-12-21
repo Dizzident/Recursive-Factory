@@ -105,6 +105,8 @@ export interface Session {
   branchName?: string;
   /** Parts of the code the session is predicted to touch (parallel sessions avoid overlapping areas). */
   areas?: string[];
+  /** The commit the session's branch was created from: its own work is what comes after it. */
+  baseCommit?: string;
   /** Why an approved session has not started yet (no free slot, or an area conflict with a running session). */
   waitReason?: string;
   /** Where the session's accepted branch is in the integration flow. */
@@ -357,6 +359,11 @@ export interface ImprovementTask {
   dispatchSessionId?: string;
   dispatchAttempts?: number;
   dispatchState?: "declined" | "blocked";
+  /** The dispatcher leaves the task alone until this time (rejected plan, budget "not now", backoff after a failure). */
+  holdUntil?: string;
+  holdReason?: "rejected_plan" | "spend" | "failure";
+  /** A person allowed going over the budget once for this task; cleared when a session is created for it. */
+  spendApprovedAt?: string;
   status: "queued" | "testing" | "approved" | "deployed" | "rejected";
   autoVerified: boolean;
   createdAt: string;

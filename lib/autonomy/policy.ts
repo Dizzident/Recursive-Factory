@@ -1,3 +1,4 @@
+import { mentionsWithIntent } from "@/lib/autonomy/hard-stops";
 import { nextCronRun } from "@/lib/cron";
 import type {
   InterventionPolicy,
@@ -182,7 +183,7 @@ const HARD_STOP_PATTERNS: Array<{ category: HardStopCategory; pattern: RegExp }>
   { category: "payments", pattern: /\b(payments?|billing|invoices?|subscriptions?|credit cards?|pricing plan|upgrade (the )?plan|stripe)\b/i },
   {
     category: "deletion",
-    pattern: /\b(delete|drop|remove|destroy|wipe|purge)\b[^.\n]{0,40}\b(repositor(y|ies)|repos?|projects?|databases?|tables?|data|backups?|branches)\b/i
+    pattern: /\b(delete|drop|remove|destroy|wipe|purge)\b[^.\n]{0,40}?\b(repositor(y|ies)|repos?|projects?|databases?|tables?|data|backups?|branches)\b/i
   },
   { category: "access", pattern: /\b(user (access|roles?|permissions?)|grant (access|admin)|change (a |the )?(user'?s? )?roles?|promote .{0,20}admin|project users?)\b/i },
   { category: "history_rewrite", pattern: /(force[- ]push|push --force|--force-with-lease|rewrit(e|ing) (git )?history|git filter-branch|filter-repo|reset --hard origin)/i },
@@ -196,12 +197,14 @@ const HARD_STOP_PATTERNS: Array<{ category: HardStopCategory; pattern: RegExp }>
 
 /**
  * Hard-stop categories a piece of text (a plan, an agent's message) touches. The match is deliberately broad: a false
- * positive costs the user one question, a false negative lets the app decide something it must never decide.
+ * positive costs the user one question, a false negative lets the app decide something it must never decide. Only
+ * clearly negated or protective mentions are set aside (lib/autonomy/hard-stops.ts); what an agent says it needs is
+ * read as written ("cannot proceed without" is a request, not a negation).
  */
 export function detectHardStops(text: string): HardStopCategory[] {
   const found = new Set<HardStopCategory>();
   for (const { category, pattern } of HARD_STOP_PATTERNS) {
-    if (pattern.test(text)) {
+    if (category === "agent_requested" ? pattern.test(text) : mentionsWithIntent(text, pattern)) {
       found.add(category);
     }
   }
@@ -374,7 +377,7 @@ export function assessPlanRisk(input: PlanRiskInput, limits: PolicyRules["risk"]
     reasons.push(`it changes about ${input.estimatedLines} lines (the limit is ${limits.maxLines})`);
   }
   for (const area of SENSITIVE_AREAS) {
-    if (area.pattern.test(input.text)) {
+    if (mentionsWithIntent(input.text, area.pattern)) {
       reasons.push(`it touches ${area.label}`);
     }
   }

@@ -1,0 +1,25 @@
+Summary: Add integration/wait-state display and a retry action on the session page, clean up worktrees and the integration worktree on project deletion (with squash-merge-aware integration reset), and record/surface worktree `npm ci` duration and outcome.
+
+Steps:
+1. Baseline: read lib/git-runtime.ts, lib/mock-db.ts (deleteProjectWithOptions ~L2104), lib/types.ts, lib/session-lifecycle.ts, lib/claude/background-jobs.ts, lib/project-user-runtime.ts, the session [sessionId]/page.tsx + actions.ts, the project page, and the existing tests (project-deletion, github-integration, logger) to find where worktree/integration logic lives and which patterns (runLoggedAction, in-action authorization, getLogger) to follow.
+2. Task 1 types/data: ensure Session has integrationState, waitReason, integrationRetryCount (and integrationRetryCap if exists) in lib/types.ts and the mock-db/SQLite schema/row mapping, with a migration/default for existing rows.
+3. Task 1 server action: add retryIntegrationAction in sessions/[sessionId]/actions.ts using in-action authorization (project member/owner check), wrapped in runLoggedAction with requestId/userId/projectId/sessionId context. It allows retry only when the state is escalated/failed, resets the retry count, clears waitReason, and calls enqueueIntegration. It redirects and revalidates the page.
+4. Task 1 UI: on sessions/[sessionId]/page.tsx show an integration state badge and the waitReason text, matching the existing screen styling. Show a 'Retry integration' form button only when the state is an escalation.
+5. Task 1 tests: action tests for unauthorized and wrong-state rejection, retry count reset, enqueueIntegration called once and logged. Add a page render test for state/reason display and button visibility.
+6. Task 2 deletion cleanup: in the project deletion flow (deleteProjectWithOptions / API route) call reconcileProjectWorktrees with an empty session set and remove code/<projectId>/integration (git worktree remove --force plus prune, then rmdir), using the hardened git helpers. Failures are logged via getLogger and serializeError and don't block deletion.
+7. Task 2 squash handling: in prepareIntegrationWorktree compare tree content, not only ancestry, against the default branch. If rf/integration is already an ancestor, or its tree equals the default branch tree or all its changes are already present (squash-merged), reset the branch to the default branch. Otherwise keep it. Never force push.
+8. Task 2 tests: real-git temp-dir tests for the squash-merge reset, the non-merged branch being preserved, and project deletion removing the session worktrees and the integration worktree. Extend tests/project-deletion.test.ts.
+9. Task 3 measurement: wrap the worktree creation `npm ci --prefer-offline` step with timing. Log install.start/install.end with durationMs, outcome and exit code via getLogger, and persist installDurationMs, installOutcome and installError (truncated and redacted) on the session record, with schema migration.
+10. Task 3 UI: show the install step (duration and outcome) on the session page. Surface a failed install on the project page (e.g. a warning row linking to the session). Write up the hard-link/shared node_modules option as a documented follow-up rather than implementing it.
+11. Task 3 tests: install runner stub for success, failure and timeout, checking that the duration/outcome are persisted and logged and that secrets are redacted. Add a project page test for the failed-install warning.
+12. Run typecheck, lint and the full vitest suite. Update IMPLEMENTATION_PLAN.md/README notes. Per AGENTS.md, if a production build is run, build the Docker container and redeploy. Make one focused commit per task.
+
+New repositories: none
+
+Assumptions / open questions:
+- A grep of the checked-out main branch found no reconcileProjectWorktrees, prepareIntegrationWorktree, enqueueIntegration, integrationState or waitReason symbols. The worktree/integration work from session s-1212 may live on another branch or not be merged. I assume it will be merged before this work, or that I need to locate it. Please confirm which branch to build on.
+- Retry is allowed only for sessions in an escalated/failed integration state, and only for users authorized on the project.
+- Squash detection means the tree (or net diff) of rf/integration is already contained in the default branch. In that case the branch is reset to the default branch, never force-pushed.
+- Worktree cleanup failures on project deletion are logged but don't block deleting the project.
+- The hard-link / shared node_modules optimisation is out of scope for now; only measurement and visibility are delivered.
+- The 'agent prompt' improvement for scratch files is not part of these three tasks and is excluded.

@@ -110,7 +110,7 @@ describe("applying session_acceptance to finished work", () => {
     const first = await evaluateFinishedSession(session.id, deps);
     const second = await evaluateFinishedSession(session.id, deps);
     expect(first).toMatchObject({ action: "asked", created: true });
-    expect(second).toMatchObject({ action: "asked", created: false });
+    expect(second).toMatchObject({ action: "skipped", reason: "already decided for this turn" });
     expect(listAttentionItems().filter((item) => item.kind === "decision")).toHaveLength(1);
   });
 

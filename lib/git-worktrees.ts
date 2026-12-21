@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 
-import { githubRepoUrl, resolveGitMode, runGit, SAFE_BRANCH_NAME } from "@/lib/git-runtime";
+import { baseRefCandidates, resolveRef, resolveSessionBase } from "@/lib/git-base";
+import { resolveGitMode, runGit, SAFE_BRANCH_NAME } from "@/lib/git-runtime";
 import type { GitRuntimeMode, RuntimeFailure } from "@/lib/git-runtime";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { runAsProjectUser, runAsProjectUserAsync } from "@/lib/project-user-runtime";
@@ -53,7 +54,10 @@ export interface WorktreeInput {
   sessionId: string;
   sourceCodeRoot: string;
   defaultBranch: string;
-  /** Branch to start from (default: the default branch). A local-only branch works when it is not on origin. */
+  /**
+   * Branch to start from. Without one: the integration branch when it is ahead of the default branch, else the default
+   * branch (lib/git-base.ts). A local-only branch works when it is not on origin.
+   */
   baseBranch?: string;
   /** Session branch (default: rf/session-<id>). */
   branchName?: string;
@@ -72,6 +76,8 @@ export type WorktreeResult =
       path: string;
       branch: string;
       baseBranch: string;
+      /** The commit the session's work starts after; only set when this call started the branch or moved it up. */
+      baseCommit?: string;
       /** False when an existing worktree was reused. */
       created: boolean;
       fetched: boolean;
@@ -131,15 +137,15 @@ export async function createSessionWorktree(input: WorktreeInput): Promise<Workt
     return fail(error instanceof Error ? error.message : "Unsafe session id.");
   }
   const branch = input.branchName ?? defaultSessionBranch(input.sessionId);
-  const baseBranch = input.baseBranch ?? input.defaultBranch;
-  if (!SAFE_BRANCH_NAME.test(branch) || branch === input.defaultBranch || !SAFE_BRANCH_NAME.test(baseBranch)) {
-    return fail(`Refusing to use branch "${branch}" (base "${baseBranch}") for a session worktree.`);
+  const requestedBase = input.baseBranch;
+  if (!SAFE_BRANCH_NAME.test(branch) || branch === input.defaultBranch || (requestedBase !== undefined && !SAFE_BRANCH_NAME.test(requestedBase))) {
+    return fail(`Refusing to use branch "${branch}" (base "${requestedBase ?? input.defaultBranch}") for a session worktree.`);
   }
   const { sharedRepoPath, worktreesRoot } = projectCheckoutPaths(input.sourceCodeRoot, input.projectId);
 
   if (mode === "mock") {
     mkdirSync(path, { recursive: true });
-    return { ok: true, path, branch, baseBranch, created: true, fetched: false, dependencies: "skipped" };
+    return { ok: true, path, branch, baseBranch: requestedBase ?? input.defaultBranch, created: true, fetched: false, dependencies: "skipped" };
   }
   if (!existsSync(join(sharedRepoPath, ".git"))) {
     return fail("The project has no shared checkout yet, so a session worktree cannot be created.");
@@ -157,12 +163,16 @@ export async function createSessionWorktree(input: WorktreeInput): Promise<Workt
       // Same session id but another branch: ids are never reused, yet never hand an agent somebody else's work.
       return fail(`The worktree ${path} is on ${checkedOut.value.stdout.trim()}, not ${branch}.`);
     }
-    fastForwardIfBehind(input.projectId, path, `origin/${baseBranch}`, mode);
+    // A worktree whose base was never recorded keeps the default branch, as it was created.
+    const baseBranch = requestedBase ?? input.defaultBranch;
+    const baseRef = baseRefCandidates(baseBranch).find((ref) => resolveRef(input.projectId, path, ref, mode));
+    const moved = Boolean(baseRef) && fastForwardIfBehind(input.projectId, path, baseRef!, mode);
     return {
       ok: true,
       path,
       branch,
       baseBranch,
+      baseCommit: moved ? resolveRef(input.projectId, path, "HEAD", mode) : undefined,
       created: false,
       fetched: false,
       dependencies: await installDependencies(input, path)
@@ -179,17 +189,19 @@ export async function createSessionWorktree(input: WorktreeInput): Promise<Workt
   }
   git(sharedRepoPath, ["worktree", "prune"]);
 
-  let fetched = false;
-  if (input.accessToken && input.githubOrg && input.githubRepoName) {
-    const fetch = git(sharedRepoPath, ["fetch", githubRepoUrl(input.githubOrg, input.githubRepoName), `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`]);
-    fetched = fetch.ok;
-    if (!fetch.ok) {
-      logger.warn("worktree base fetch failed; using local refs", { projectId: input.projectId, sessionId: input.sessionId, errorDescription: fetch.errorDescription });
-    }
-  }
-
-  const base = [`origin/${baseBranch}`, baseBranch].find((ref) => refExists(input.projectId, sharedRepoPath, ref, mode));
+  const chosen = resolveSessionBase({
+    projectId: input.projectId,
+    sharedRepoPath,
+    defaultBranch: input.defaultBranch,
+    requestedBase,
+    accessToken: input.accessToken,
+    githubOrg: input.githubOrg,
+    githubRepoName: input.githubRepoName,
+    mode
+  });
+  const { baseBranch, fetched, ref: base } = chosen;
   let add: ReturnType<typeof git>;
+  let baseCommit: string | undefined;
   const rescued = findRescueBranch(input.projectId, sharedRepoPath, input.sessionId, mode);
   if (refExists(input.projectId, sharedRepoPath, `refs/heads/${branch}`, mode)) {
     // A rescue branch that extends the session branch carries the uncommitted work saved when the worktree was removed.
@@ -203,13 +215,17 @@ export async function createSessionWorktree(input: WorktreeInput): Promise<Workt
     if (!start) {
       return fail(`Neither origin/${baseBranch} nor ${baseBranch} exists in the shared checkout.`);
     }
+    // A branch recreated from a rescue or a pushed copy already has its own commits: its base stays what was recorded.
+    if (start === base) {
+      baseCommit = resolveRef(input.projectId, sharedRepoPath, start, mode);
+    }
     add = git(sharedRepoPath, ["worktree", "add", "-b", branch, path, start]);
   }
   if (!add.ok) {
     return add;
   }
   logger.info("session worktree created", { projectId: input.projectId, sessionId: input.sessionId, branch, baseBranch, path, fetched });
-  return { ok: true, path, branch, baseBranch, created: true, fetched, dependencies: await installDependencies(input, path) };
+  return { ok: true, path, branch, baseBranch, baseCommit, created: true, fetched, dependencies: await installDependencies(input, path) };
 }
 
 /** Fast-forwards a clean worktree that is strictly behind `ref`. Anything else (dirty, ahead, diverged) is left alone. */

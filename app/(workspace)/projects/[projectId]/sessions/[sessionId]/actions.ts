@@ -3,12 +3,15 @@
 import { notFound, redirect } from "next/navigation";
 
 import { requireProjectAccess } from "@/lib/access-control";
+import { releaseRejectedSession } from "@/lib/autonomy/dispatcher";
 import { runLoggedAction } from "@/lib/actions/run-action";
 import { sharedCheckoutInUse } from "@/lib/session-workspace";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
 import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
 import type { SessionPlanResult } from "@/lib/claude/session-plan";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { preparePlanCheckout } from "@/lib/plan-checkout";
+import type { PlanCheckout } from "@/lib/plan-checkout";
 import {
   checkoutProjectRepositories,
   getAgentById,
@@ -80,9 +83,13 @@ export async function proposePlanAction(formData: FormData) {
         .filter((linked): linked is Session => Boolean(linked) && linked?.projectId === projectId)
         .map((linked) => ({ id: linked.id, prompt: linked.initialPrompt }));
 
+      let checkout: PlanCheckout | undefined;
       let result: SessionPlanResult;
       try {
-        result = await generateSessionPlan({
+        // The plan reads the code the session will start from, not whatever the shared checkout has checked out.
+        checkout = preparePlanCheckout({ projectId, userId: user.id, brief: session.initialPrompt, baseBranch: session.baseBranch });
+        result = !checkout.ok ? { ok: false, reason: checkout.reason, authUnavailable: false } : await generateSessionPlan({
+          checkout,
           projectId,
           projectName: project.name,
           prompt: session.initialPrompt,
@@ -98,6 +105,8 @@ export async function proposePlanAction(formData: FormData) {
       } catch (error) {
         logger.error("plan generation threw", { requestId: requestLog.requestId, projectId, sessionId, error: serializeError(error) });
         result = { ok: false, reason: "Plan generation failed unexpectedly.", authUnavailable: false };
+      } finally {
+        if (checkout?.ok) checkout.release();
       }
 
       if (!result.ok) {
@@ -140,6 +149,13 @@ export async function setStatusAction(formData: FormData) {
         redirect(basePath);
       }
 
+      // "Reject" on a plan the autopilot dispatched closes the session, so it stops holding its part of the code.
+      // Checked above: the user is a member of projectId and the session belongs to it. The release only acts on
+      // sessions the dispatcher started (false for every other, which takes the ordinary path below).
+      if (status === "refining" && releaseRejectedSession(sessionId, user.id)) {
+        setMeta({ releasedRejectedPlan: true });
+        redirect(basePath);
+      }
       transitionSession(sessionId, status as SettableStatus, { errorSummary, actorUserId: user.id });
       redirect(basePath);
     }

@@ -64,6 +64,27 @@ describe("owner review gate on finished work", () => {
     expect(run.owner).toMatchObject({ sessionId: b.id, verdict: { decision: "approve" } });
   });
 
+  it("shows an owner the whole change, its own files first, so new helpers are not reported as missing", async () => {
+    owners();
+    const session = executingSession();
+    const seen: ClaudeOneShotInput[] = [];
+    await evaluateFinishedSession(session.id, {
+      runner: fakeRunner().runner,
+      hasScript,
+      owner: {
+        change: change(["Dockerfile", "lib/dispatch/controller.ts"], { Dockerfile: "+RUN node scripts/x.mjs", "lib/dispatch/controller.ts": "+export function newHelper() {}" }),
+        oneShot: verdictsBy({ Security: APPROVE }, seen),
+        repoRoot: "/nonexistent"
+      }
+    });
+    expect(seen).toHaveLength(1);
+    const prompt = seen[0].prompt;
+    expect(prompt).toContain("lib/dispatch/controller.ts");
+    expect(prompt).toContain("export function newHelper");
+    expect(prompt).toContain("do not report them as missing");
+    expect(prompt.indexOf("### Dockerfile (in your area)")).toBeLessThan(prompt.indexOf("### lib/dispatch/controller.ts"));
+  });
+
   it("records accepted security changes in the security change log through an owner-approved documentation task", async () => {
     const { security } = owners();
     const session = executingSession();
@@ -92,6 +113,22 @@ describe("owner review gate on finished work", () => {
     expect(message).toContain("Architect");
     expect(getSessionById(session.id)?.status).toBe("executing");
     expect(listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision")).toHaveLength(0);
+  });
+
+  it("reviews a finished turn once: while its decision is open, later scans do not run the owners again", async () => {
+    owners();
+    const session = executingSession();
+    const seen: ClaudeOneShotInput[] = [];
+    const deps = {
+      runner: fakeRunner().runner,
+      hasScript,
+      owner: { change: change(["lib/mock-db.ts"]), oneShot: verdictsBy({ Architect: { decision: "escalate", summary: "A person must choose.", recommendation: "Pick one." } }, seen) }
+    };
+    expect((await evaluateFinishedSession(session.id, deps)).action).toBe("asked");
+    const reviews = seen.length;
+    expect(reviews).toBeGreaterThan(0);
+    expect(await evaluateFinishedSession(session.id, deps)).toMatchObject({ action: "skipped", reason: "already decided for this turn" });
+    expect(seen).toHaveLength(reviews);
   });
 
   it("requires every matching owner: one request_changes beats an approval, reviewed one after the other", async () => {

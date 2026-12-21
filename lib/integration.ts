@@ -6,6 +6,7 @@ import { defaultCheckoutRunner, summarizeCheckOutput } from "@/lib/autonomy/fini
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
+import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
@@ -325,6 +326,7 @@ async function integrateOne(projectId: string, session: Session, path: string, d
     refs: { sessionId: session.id }
   });
   logger.info("session merged into the integration branch", { ...context, mergedCommit });
+  emitDispatchEvent(projectId, "integrated");
   return { sessionId: session.id, result: "merged" };
 }
 

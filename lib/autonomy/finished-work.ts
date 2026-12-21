@@ -12,7 +12,7 @@ import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, r
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { getParentRepositoryByProjectId, getSessionById, listSessionsForProject } from "@/lib/mock-db";
+import { findDecisionByKey, getParentRepositoryByProjectId, getSessionById, listSessionsForProject } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
 import { runAsProjectUserAsync } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
@@ -105,7 +105,10 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
 
   const head = await git(["rev-parse", "--abbrev-ref", "HEAD"]);
   const branch = head.status === 0 ? head.stdout.trim() : "";
-  const remoteAhead = await git(["rev-list", "--count", `origin/${defaultBranch}..HEAD`]);
+  // A session's own work is what came after the commit its branch started from: it may have started from the integration
+  // branch, whose commits are ahead of the default branch without being this session's. Older sessions have no record.
+  const sinceStart = session?.baseCommit ? await git(["rev-list", "--count", `${session.baseCommit}..HEAD`]) : undefined;
+  const remoteAhead = sinceStart?.status === 0 ? sinceStart : await git(["rev-list", "--count", `origin/${defaultBranch}..HEAD`]);
   const localAhead = remoteAhead.status === 0 ? remoteAhead : await git(["rev-list", "--count", `${defaultBranch}..HEAD`]);
   const commitsAhead = localAhead.status === 0 ? Number(localAhead.stdout.trim()) || 0 : 0;
   const status = await git(["status", "--porcelain"]);
@@ -204,6 +207,14 @@ export async function evaluateFinishedSession(sessionId: string, deps: FinishedW
   }
   if (evaluating.has(sessionId)) {
     return { action: "skipped", reason: "already being checked" };
+  }
+  // A turn that already led to a decision has been evaluated: re-evaluating it on every scan re-ran the owners'
+  // reviews every five minutes while the decision waited (38 reviews of one session).
+  if (
+    findDecisionByKey(session.projectId, `accept:${sessionId}:${turn.endedAt}`) ||
+    findDecisionByKey(session.projectId, `agent_question:${sessionId}:${turn.endedAt}`)
+  ) {
+    return { action: "skipped", reason: "already decided for this turn" };
   }
   evaluating.add(sessionId);
   const projectId = session.projectId;

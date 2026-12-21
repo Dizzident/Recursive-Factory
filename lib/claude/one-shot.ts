@@ -22,6 +22,8 @@ const DEFAULT_TIMEOUT_MS = 180_000;
 export interface ClaudeOneShotInput {
   projectId: string;
   prompt: string;
+  /** Read this directory instead of the project's shared checkout (plans read the code their session starts from). */
+  cwd?: string;
   systemPrompt?: string;
   maxTurns?: number;
   timeoutMs?: number;
@@ -288,6 +290,10 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
       code: "auth_unavailable",
       reason: runtime.auth.reason || "Claude authentication is unavailable."
     };
+  }
+
+  if (input.cwd) {
+    runtime = { ...runtime, cwd: input.cwd };
   }
 
   const spawnProcess = deps.spawnImpl ?? (spawn as SpawnFn);

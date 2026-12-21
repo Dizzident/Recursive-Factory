@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { canChangePolicy, loadPolicy } from "@/lib/autonomy/policy-store";
+import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { getLogger } from "@/lib/logging/logger";
 import {
   answerDecisionItem,
@@ -155,6 +156,7 @@ export async function answerDecision(input: {
     });
   }
   setDecisionOutcome(item.id, outcome);
+  emitDispatchEvent(item.projectId, "decision_answered");
   recordAutopilotEvent({
     projectId: item.projectId,
     actor: input.user.id,

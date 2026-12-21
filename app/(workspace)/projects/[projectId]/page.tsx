@@ -2,11 +2,15 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { AutopilotActivity } from "@/components/autopilot-activity";
+import { CheckQueueButton } from "@/components/check-queue-button";
+import { DispatcherStatusPanel } from "@/components/dispatcher-status-panel";
 import { OwnersPanel } from "@/components/owners-panel";
 import { ParallelSessionsPanel } from "@/components/parallel-sessions-panel";
 import { ProjectDeleteDialog } from "@/components/project-delete-dialog";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
+import { canChangePolicy } from "@/lib/autonomy/policy-store";
+import { buildDispatcherSummary } from "@/lib/dispatch/summary";
 import {
   getProjectById,
   getProjectSettings,
@@ -22,7 +26,7 @@ import { listConsultableOwners, listConsults, listOwnerReviews } from "@/lib/pla
 import { buildParallelSummary } from "@/lib/parallel/summary";
 import { computeSessionSuccessRate, formatSessionSuccessRate } from "@/lib/session-metrics";
 import { sessionStatusLabel } from "@/lib/session-status";
-import { updateProjectSettingsAction } from "./actions";
+import { checkQueueNowAction, updateProjectSettingsAction } from "./actions";
 
 export default async function ProjectOverviewPage({
   params,
@@ -50,6 +54,7 @@ export default async function ProjectOverviewPage({
   const requiresInitialization = isProjectInitializationRequired(projectId);
   const audit = listAutopilotAudit(projectId, 15);
   const userNames = new Map(listUsers().map((entry) => [entry.id, entry.username]));
+  const checkButton = canChangePolicy(user, projectId) ? <CheckQueueButton projectId={projectId} action={checkQueueNowAction} /> : undefined;
 
   return (
     <section className="space-y-6">
@@ -59,6 +64,8 @@ export default async function ProjectOverviewPage({
 
       <ProjectSubNav projectId={projectId} active="overview" />
 
+      {query.saved === "queue_check" ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Checking the queue now. Reload in a moment to see the result.</p> : null}
+      {query.error === "check_queue_forbidden" ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Only administrators and this project&apos;s power users can check the queue.</p> : null}
       {query.saved === "question" ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Question sent. The answer appears below when the owner has looked at the documents and the code.</p> : null}
       {query.error?.startsWith("ask_") ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">The question could not be sent ({query.error.slice(4).replace("_", " ")}).</p> : null}
       {query.saved === "settings" ? (
@@ -139,11 +146,13 @@ export default async function ProjectOverviewPage({
         </div>
       </div>
 
+      <DispatcherStatusPanel summary={buildDispatcherSummary(projectId)} checkButton={checkButton} />
+
       <ParallelSessionsPanel projectId={projectId} summary={buildParallelSummary(projectId)} />
 
       <OwnersPanel projectId={projectId} owners={listConsultableOwners(projectId)} consults={listConsults(projectId, 10)} decisions={listOwnerReviews(projectId, 10)} />
 
-      <AutopilotActivity entries={audit} users={userNames} />
+      <AutopilotActivity entries={audit} users={userNames} checkButton={checkButton} />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <article className="rf-panel p-5">

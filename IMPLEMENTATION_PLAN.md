@@ -501,6 +501,25 @@ Remaining
 - [x] Schema numbering: the agent-host session took v10 (`applyUpgradeToV10`) after this merge; this session keeps v9
 - [ ] Not done: no production build, Docker build or deploy from this session
 
-### 31) Agent session rules (it-512, it-513)
+### 31) Event-driven dispatch (2026-12-21)
+Not part of `SPEC.md`; see `docs/AUTONOMY.md` and `docs/PARALLEL_SESSIONS.md`. Branch `rf/event-dispatch`.
+
+- [x] Data schema v11: task holds and one-time spend approval, `baseCommit` on sessions, stuck rejected sessions closed
+- [x] A rejected plan closes its session and returns its tasks (held 24 hours); budget answers keep or start the work
+- [x] Hard stops and plan risk ignore clearly negated or protective mentions
+- [x] New work and plans start from the latest accepted code (`rf/integration` when ahead)
+- [x] Dispatch on events (debounced, one pass per project) with an adaptive fallback check; usage-limit waits and backoff
+- [x] "Check the queue now" and the dispatcher status on the project page
+- [x] Docs
+
+Remaining (what was not done or not verified)
+- [ ] Not verified with the real thing: no real Claude call ran. The wording of usage-limit errors in `lib/dispatch/usage-limit.ts` is assumed; unrecognised ones count as ordinary failures with backoff
+- [ ] Not done: no production build, Docker build or deploy from this session; the project page was checked by rendering in tests, not in a browser
+- [ ] Known limit: hard-stop reading is rule-based and errs towards asking; a plan that quotes an agent-requested phrase ("cannot proceed without") still asks
+- [ ] Known limit: a usage limit that ends an agent's turn inside a running session is not detected by the dispatcher (only failed plans, starts and failed sessions)
+- [ ] Known limit: answering a decision that starts work waits for a pass of the same project that is already planning
+- [ ] Known limit (unchanged): if the work of an approved "Start work on queued improvements" question fails to plan, the same question is not asked again
+
+### 31b) Agent session rules (it-512, it-513)
 - [x] it-512: AGENTS.md session section asks for `npm run typecheck` and `npm test` before committing and no test artifacts left behind
 - [x] it-513: AGENTS.md session section says `rm` and `sudo` are denied; a test keeps this in step with `DEFAULT_DISALLOWED_TOOLS`

@@ -4,6 +4,8 @@ import { notFound, redirect } from "next/navigation";
 
 import { requireProjectAccess } from "@/lib/access-control";
 import { runLoggedAction } from "@/lib/actions/run-action";
+import { canChangePolicy } from "@/lib/autonomy/policy-store";
+import { getDispatchController } from "@/lib/dispatch/controller";
 import { getLogger } from "@/lib/logging/logger";
 import { getProjectById, updateProjectSettings } from "@/lib/mock-db";
 import { startConsult } from "@/lib/playbooks/consult";
@@ -31,6 +33,25 @@ export async function updateProjectSettingsAction(formData: FormData) {
     updateProjectSettings({ projectId, apiKey, docsSyncEnabled, externalApiAccessEnabled });
     setMeta({ docsSyncEnabled, externalApiAccessEnabled });
     redirect(`${projectPath}?saved=settings`);
+  });
+}
+
+/** "Check the queue now": starts a dispatcher pass in the background. Administrators and the project's power users. */
+export async function checkQueueNowAction(formData: FormData) {
+  const projectId = String(formData.get("projectId") || "");
+  await runLoggedAction(logger, { route: "/projects/[projectId]#checkQueueNow", projectId }, async (_log, setMeta) => {
+    const actor = await requireProjectAccess(projectId);
+    setMeta({ userId: actor.id });
+    if (!getProjectById(projectId)) {
+      notFound();
+    }
+    const projectPath = `/projects/${encodeURIComponent(projectId)}`;
+    if (!canChangePolicy(actor, projectId)) {
+      setMeta({ rejected: "forbidden" });
+      redirect(`${projectPath}?error=check_queue_forbidden`);
+    }
+    getDispatchController().runNow(projectId);
+    redirect(`${projectPath}?saved=queue_check`);
   });
 }
 
