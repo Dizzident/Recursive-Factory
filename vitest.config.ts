@@ -9,7 +9,8 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    setupFiles: ["./tests/setup.ts"],
+    globalSetup: ["./tests/global-setup.ts"],
+    setupFiles: ["./tests/env-setup.ts", "./tests/setup.ts"],
     fileParallelism: false
   }
 });
