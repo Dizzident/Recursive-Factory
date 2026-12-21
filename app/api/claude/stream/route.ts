@@ -58,6 +58,9 @@ function buildSingleEventStream(payload: ClaudeSseFrame): Response {
   return new Response(stream, { headers: sseHeaders() });
 }
 
+// Each tool call is a turn: 50 stopped real features partway (the first self-hosted feature needed far more).
+const EXECUTION_MAX_TURNS = 300;
+
 export async function GET(request: Request) {
   ensureApplicationRuntimeStarted();
   const url = new URL(request.url);
@@ -164,7 +167,7 @@ export async function GET(request: Request) {
           uid: projectIdentity.uid,
           gid: projectIdentity.gid,
           env: withProjectEnv(projectId, auth.env),
-          maxTurns: 50,
+          maxTurns: EXECUTION_MAX_TURNS,
           permissionMode: settings.sessionPermissionMode,
           resumeSessionId: resumeSessionId || appSession.claudeSessionId,
           onStdinWrite: (payload) => {
