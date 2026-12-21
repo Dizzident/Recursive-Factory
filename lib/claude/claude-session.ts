@@ -11,7 +11,7 @@ import type {
 } from "@/lib/claude/types";
 
 const DEFAULT_ALLOWED_TOOLS = ["Read", "Grep", "Glob"];
-const DEFAULT_DISALLOWED_TOOLS = ["Bash(rm *)", "Bash(sudo *)"];
+export const DEFAULT_DISALLOWED_TOOLS = ["Bash(rm *)", "Bash(sudo *)"];
 
 interface SpawnFn {
   (
