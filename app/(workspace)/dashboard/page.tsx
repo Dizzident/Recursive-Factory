@@ -12,6 +12,7 @@ import {
   listRecentRunningSessionViews,
   listSessionsForUserProjects
 } from "@/lib/mock-db";
+import { sessionStatusLabel } from "@/lib/session-status";
 
 export default async function DashboardPage({
   searchParams
@@ -108,7 +109,7 @@ export default async function DashboardPage({
                       Stalled
                     </span>
                   ) : (
-                    <span className="text-xs uppercase text-success">{session.status}</span>
+                    <span className="text-xs uppercase text-success">{sessionStatusLabel(session.status === "pending" ? "pending_input" : session.status)}</span>
                   )}
                 </li>
               ))
