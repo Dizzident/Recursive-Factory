@@ -13,6 +13,7 @@ import {
   listRepositoriesForProject,
   listSessionsForProject
 } from "@/lib/mock-db";
+import { computeSessionSuccessRate, formatSessionSuccessRate } from "@/lib/session-metrics";
 import { updateProjectSettingsAction } from "./actions";
 
 export default async function ProjectOverviewPage({
@@ -32,6 +33,7 @@ export default async function ProjectOverviewPage({
   }
 
   const sessions = listSessionsForProject(projectId);
+  const successRate = computeSessionSuccessRate(sessions);
   const repositories = listRepositoriesForProject(projectId);
   const recentSessions = sessions.slice(0, 5);
   const recentDocumentationNodes = listDocumentationNodes(projectId).slice(0, 5);
@@ -93,8 +95,10 @@ export default async function ProjectOverviewPage({
             <p className="text-2xl font-semibold text-accent">{activeAgentCount}</p>
           </div>
           <div className="rf-panel p-4">
-            <p className="text-[10px] uppercase tracking-wider text-muted">Uptime</p>
-            <p className="text-2xl font-semibold text-success">99.9%</p>
+            <p className="text-[10px] uppercase tracking-wider text-muted">Success Rate</p>
+            <p className={`text-2xl font-semibold ${successRate === null ? "text-muted" : "text-success"}`}>
+              {formatSessionSuccessRate(successRate)}
+            </p>
           </div>
         </div>
 

@@ -1,0 +1,17 @@
+import type { Session } from "./types";
+
+/** Success rate (0-100) = completed / (completed + failed); null if no session has finished. */
+export function computeSessionSuccessRate(sessions: Pick<Session, "status">[]): number | null {
+  let completed = 0;
+  let failed = 0;
+  for (const session of sessions) {
+    if (session.status === "completed") completed += 1;
+    else if (session.status === "failed") failed += 1;
+  }
+  const finished = completed + failed;
+  return finished === 0 ? null : (completed / finished) * 100;
+}
+
+export function formatSessionSuccessRate(rate: number | null): string {
+  return rate === null ? "—" : `${Math.round(rate)}%`;
+}
