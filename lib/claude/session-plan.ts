@@ -297,3 +297,18 @@ export function buildExecutionPrompt(session: Pick<Session, "initialPrompt" | "p
   );
   return sections.join("\n");
 }
+
+/**
+ * What to send when a runtime process starts. Only a session that has never had a Claude conversation gets the
+ * execution prompt: a new runtime record (after an app restart, or from another tab) still resumes the session's
+ * existing conversation, and re-sending the prompt there made the agent redo finished work.
+ */
+export function initialExecutionPrompt(
+  session: Pick<Session, "initialPrompt" | "plan" | "refinement" | "claudeSessionId"> & { id?: string },
+  runtimeClaudeSessionId?: string
+): string {
+  if (runtimeClaudeSessionId?.trim() || session.claudeSessionId?.trim()) {
+    return "";
+  }
+  return buildExecutionPrompt(session);
+}

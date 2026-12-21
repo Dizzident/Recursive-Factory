@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { getSessionUser } from "@/lib/auth";
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import { ClaudeSessionManager } from "@/lib/claude/claude-session";
-import { buildExecutionPrompt } from "@/lib/claude/session-plan";
+import { initialExecutionPrompt } from "@/lib/claude/session-plan";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -192,8 +192,7 @@ export async function GET(request: Request) {
     if (appSession.status !== "completed" && appSession.status !== "failed") {
       transitionSession(appSessionId, "executing");
     }
-    // A fresh run starts from the approved plan; a resumed Claude session already has it.
-    const initialPrompt = runtimeSession.claudeSessionId ? "" : buildExecutionPrompt(appSession);
+    const initialPrompt = initialExecutionPrompt(appSession, runtimeSession.claudeSessionId);
     runtimeSession.manager.start(initialPrompt);
   }
 

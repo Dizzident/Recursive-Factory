@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   buildExecutionPrompt,
+  initialExecutionPrompt,
   buildPlanPrompt,
   formatPlanText,
   generateSessionPlan,
@@ -125,6 +126,19 @@ describe("buildExecutionPrompt", () => {
     expect(prompt.startsWith("Just do it\n")).toBe(true);
     expect(prompt).not.toContain("## Approved plan");
     expect(prompt).toContain("## Working rules");
+  });
+});
+
+describe("initialExecutionPrompt", () => {
+  const session = { id: "s-1", initialPrompt: "Build it", plan: "Steps:\n1. Build" };
+
+  it("sends the execution prompt only for a session that never had a Claude conversation", () => {
+    expect(initialExecutionPrompt(session)).toContain("## Approved plan");
+  });
+
+  it("sends nothing when the process resumes an existing conversation, even from a new runtime record", () => {
+    expect(initialExecutionPrompt({ ...session, claudeSessionId: "c-1" })).toBe("");
+    expect(initialExecutionPrompt(session, "c-1")).toBe("");
   });
 });
 
