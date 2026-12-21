@@ -7,7 +7,7 @@ import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { classifyDiffPolicyChange, classifyRulesChange } from "@/lib/playbooks/policy-diff";
 import { presetRules } from "@/lib/autonomy/policy";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
-import { createImprovementTaskFromPlaybook, getSessionById, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listPlaybookRuns, listPlaybooks } from "@/lib/mock-db";
+import { listImprovementTasks, createImprovementTaskFromPlaybook, getSessionById, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listPlaybookRuns, listPlaybooks } from "@/lib/mock-db";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { ownersForPlan, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
@@ -62,6 +62,17 @@ describe("owner review gate on finished work", () => {
     expect(listAutopilotAudit(PROJECT).some((e) => e.ruleId === "owner_review" && e.summary.includes("Security") && e.summary.includes("approve"))).toBe(true);
     const run = listPlaybookRuns(security.id).find((r) => r.owner?.kind === "review")!;
     expect(run.owner).toMatchObject({ sessionId: b.id, verdict: { decision: "approve" } });
+  });
+
+  it("records accepted security changes in the security change log through an owner-approved documentation task", async () => {
+    const { security } = owners();
+    const session = executingSession();
+    const result = await evaluateFinishedSession(session.id, { runner: fakeRunner().runner, hasScript, owner: { change: change(["Dockerfile"]), oneShot: verdictsBy({ Security: APPROVE }) } });
+    expect(result.action).toBe("accepted");
+    const tasks = listImprovementTasks().filter((task) => task.type === "documentation_update");
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ ownerApproved: true, ownerPlaybookId: security.id, labels: ["security"], status: "queued" });
+    expect(tasks[0].proposedChange).toContain("docs/security/change-log.md");
   });
 
   it("sends work back to its session on request_changes without asking the user", async () => {

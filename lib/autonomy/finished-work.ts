@@ -8,7 +8,8 @@ import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy"
 import type { AcceptanceChecks, GateOutcome } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
-import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, reviewFinishedWork } from "@/lib/playbooks/owner-review";
+import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, recordSecurityChanges, reviewFinishedWork } from "@/lib/playbooks/owner-review";
+import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getParentRepositoryByProjectId, getSessionById, listSessionsForProject } from "@/lib/mock-db";
@@ -278,10 +279,12 @@ export async function evaluateFinishedSession(sessionId: string, deps: FinishedW
     // Owners of the areas this work touches review the diff before it is accepted (only work that passes its checks).
     let ownerNote = "";
     let ownerHardStop = false;
+    let ownerDecisions: OwnerDecisionSummary[] = [];
     if (inspection.commitsAhead > 0 && inspection.clean && inspection.typecheck === "passed" && inspection.tests === "passed") {
       const review = await reviewFinishedWork(sessionId, deps.runner ?? defaultCheckoutRunner, deps.owner);
       if (review.status !== "none") {
         ownerNote = describeOwnerDecisions(review.decisions);
+        ownerDecisions = review.decisions;
         ownerHardStop = diffHardStopPaths(review.files ?? []).length > 0;
       }
       if (review.status === "changes_requested") {
@@ -324,6 +327,7 @@ export async function evaluateFinishedSession(sessionId: string, deps: FinishedW
       });
       log.info("finished work accepted automatically", { branch: inspection.branch, commits: inspection.commitsAhead });
       recordMergeDeployDecisions(sessionId);
+      recordSecurityChanges(sessionId, ownerDecisions);
       return { action: "accepted", sessionId, gate, inspection };
     }
 

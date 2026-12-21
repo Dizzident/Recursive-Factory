@@ -1,6 +1,6 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { getParentRepositoryByProjectId, getSessionById, listPlaybooks } from "@/lib/mock-db";
+import { createDocumentationTask, getParentRepositoryByProjectId, getPlaybook, getSessionById, listPlaybooks } from "@/lib/mock-db";
 import { createOwnerRun, executeOwnerRun } from "@/lib/playbooks/owner-run";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { findOwnersForPaths, isOwnerPlaybook, matchesAny } from "@/lib/playbooks/ownership";
@@ -35,6 +35,8 @@ export interface OwnerDecisionSummary {
   reasons?: string[];
   recommendation?: string;
   runId?: string;
+  /** Files of the change this owner looked at. */
+  files?: string[];
   /** Set when the owner approved a change that weakens a security policy and the gate escalated it. */
   weakens?: string[];
 }
@@ -173,6 +175,7 @@ export async function reviewFinishedWork(sessionId: string, runner: GitRunner, d
       },
       deps
     );
+    decision.files = files;
     // Weakening a security policy is never the owner's decision to wave through.
     if (decision.decision === "approve") {
       const weakens: string[] = [];
@@ -274,4 +277,38 @@ export function describeOwnerDecisions(decisions: readonly OwnerDecisionSummary[
   return `\n\nWhat the owners said:\n${decisions
     .map((d) => `- ${d.ownerName} (${d.decision.replace("_", " ")}): ${d.summary}${d.reasons?.length ? ` Concerns: ${d.reasons.join("; ")}` : ""}${d.recommendation ? ` Recommendation: ${d.recommendation}` : ""}`)
     .join("\n")}`;
+}
+
+/**
+ * After work was accepted: the Security owner records the accepted security changes in its change log, as an owner-approved
+ * documentation task (the log is its own document; the task runs as a session and comes back to it for review).
+ */
+export function recordSecurityChanges(sessionId: string, decisions: readonly OwnerDecisionSummary[]): string[] {
+  const session = getSessionById(sessionId);
+  if (!session) return [];
+  const created: string[] = [];
+  for (const decision of decisions) {
+    const owner = getPlaybook(decision.ownerId);
+    if (!owner || decision.decision !== "approve" || owner.templateKey !== "security-owner" || !decision.files?.length) continue;
+    // Edits of the log itself are not a security change to be logged.
+    const files = decision.files.filter((file) => !/^docs\/security\/change-log\.md$/i.test(file));
+    if (!files.length) continue;
+    const task = createDocumentationTask({
+      projectId: session.projectId,
+      ownerPlaybookId: owner.id,
+      runId: decision.runId ?? sessionId,
+      title: `Record security change from ${sessionId} in the security change log`,
+      proposedChange: [
+        "Documentation change approved by the Security owner.",
+        "Add ONE line at the top of the list in docs/security/change-log.md (create the file with a short heading if it does not exist): date, session id, what changed in plain words, why it is acceptable.",
+        `Session ${sessionId} changed: ${files.slice(0, 15).join(", ")}.`,
+        `Security's review: ${decision.summary}`,
+        "Change only that file. Commit when done."
+      ].join("\n"),
+      docChange: { files: [{ path: "docs/security/change-log.md", unifiedDiff: "(append one entry at the top of the list)" }], reason: `Accepted security change from ${sessionId}` },
+      labels: ["security"]
+    });
+    if (task) created.push(task.id);
+  }
+  return created;
 }
