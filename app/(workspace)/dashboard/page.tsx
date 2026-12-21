@@ -1,8 +1,10 @@
 import Link from "next/link";
 
+import { AttentionPanel } from "@/components/attention-panel";
 import { requireSessionUser } from "@/lib/auth";
 import { hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
 import {
+  listAttentionItemsForUser,
   listImprovementTasks,
   listInvestigations,
   listProjectsForUser,
@@ -28,6 +30,7 @@ export default async function DashboardPage({
   const queuedImprovements = user.role === "admin" || user.role === "power_user" ? listImprovementTasks("queued").length : 0;
   const pendingApprovals = plansAwaitingApproval + queuedImprovements;
   const projectNames = new Map(projects.map((project) => [project.id, project.name]));
+  const attentionItems = listAttentionItemsForUser(user.id, "open");
   const recentInvestigations = listInvestigations({ projectIds: projects.map((project) => project.id) }).slice(0, 5);
 
   return (
@@ -61,6 +64,8 @@ export default async function DashboardPage({
           <p className="mt-2 truncate text-base font-semibold text-accent">{user.email}</p>
         </article>
       </div>
+
+      <AttentionPanel items={attentionItems} projectNames={projectNames} />
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="rf-panel rf-clip p-6 lg:col-span-2">

@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { getDb } from "@/lib/db/connection";
 import { getSystemSettings, updateSystemSettings } from "@/lib/mock-db";
-import { computeNextRunAt, reconcileMissedRun, registerJob, runDueJobsOnce } from "@/lib/scheduler";
+import { computeNextRunAt, getScheduledJobNextRun, listRegisteredJobKeys, reconcileMissedRun, registerJob, runDueJobsOnce, unregisterJob } from "@/lib/scheduler";
 
 describe("scheduler", () => {
   it("computes next midnight run in configured timezone", () => {
@@ -142,5 +142,97 @@ describe("scheduler", () => {
 
     expect(row.timezone).toBe("America/New_York");
     expect(row.next_run_at).toMatch(/T00:00:00\.000Z$/);
+  });
+});
+
+describe("cron jobs", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const cronJob = (key: string, cron: string, onRun: () => void) =>
+    registerJob({
+      key,
+      scheduleKind: "cron",
+      cronExpression: cron,
+      isEnabled: () => true,
+      run: async () => {
+        onRun();
+        return { status: "success", output: "ok" };
+      }
+    });
+
+  it("computes cron next runs in UTC regardless of the display timezone", () => {
+    const now = new Date("2026-12-21T06:30:00.000Z");
+    expect(computeNextRunAt({ schedule_kind: "cron", cron_expression: "0 7 * * *" }, now, "America/New_York")).toBe("2026-12-21T07:00:00.000Z");
+    expect(computeNextRunAt({ schedule_kind: "cron", cron_expression: "0 */6 * * *" }, now, "Asia/Tokyo")).toBe("2026-12-21T12:00:00.000Z");
+    expect(() => computeNextRunAt({ schedule_kind: "cron" }, now, "UTC")).toThrow();
+    expect(() => registerJob({ key: "bad", scheduleKind: "cron", isEnabled: () => true, run: async () => ({ status: "success" }) })).toThrow();
+  });
+
+  it("seeds the next run, fires when due and moves to the next future slot", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-21T06:00:00.000Z"));
+    let runs = 0;
+    cronJob("cron_a", "0 7 * * *", () => (runs += 1));
+
+    await runDueJobsOnce();
+    expect(runs).toBe(0);
+    expect(getScheduledJobNextRun("cron_a")).toBe("2026-12-21T07:00:00.000Z");
+    const row = getDb().prepare("SELECT schedule_kind, cron_expression FROM scheduled_jobs WHERE job_key = ?").get("cron_a");
+    expect(row).toEqual({ schedule_kind: "cron", cron_expression: "0 7 * * *" });
+
+    vi.setSystemTime(new Date("2026-12-21T07:00:30.000Z"));
+    await runDueJobsOnce();
+    expect(runs).toBe(1);
+    expect(getScheduledJobNextRun("cron_a")).toBe("2026-12-22T07:00:00.000Z");
+
+    await runDueJobsOnce();
+    expect(runs).toBe(1);
+  });
+
+  it("runs a missed schedule once after downtime, not once per missed slot", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-21T06:00:00.000Z"));
+    let runs = 0;
+    cronJob("cron_missed", "0 */4 * * *", () => (runs += 1));
+    await runDueJobsOnce();
+    expect(getScheduledJobNextRun("cron_missed")).toBe("2026-12-21T08:00:00.000Z");
+
+    // The app was down for two days: 12 slots were missed.
+    vi.setSystemTime(new Date("2026-12-23T09:10:00.000Z"));
+    await runDueJobsOnce();
+    expect(runs).toBe(1);
+    expect(getScheduledJobNextRun("cron_missed")).toBe("2026-12-23T12:00:00.000Z");
+    await runDueJobsOnce();
+    expect(runs).toBe(1);
+  });
+
+  it("recomputes the next run when the cron expression changes and forgets unregistered jobs", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-21T06:00:00.000Z"));
+    cronJob("cron_edit", "0 7 * * *", () => undefined);
+    await runDueJobsOnce();
+    expect(getScheduledJobNextRun("cron_edit")).toBe("2026-12-21T07:00:00.000Z");
+
+    cronJob("cron_edit", "30 18 * * *", () => undefined);
+    await runDueJobsOnce();
+    expect(getScheduledJobNextRun("cron_edit")).toBe("2026-12-21T18:30:00.000Z");
+
+    unregisterJob("cron_edit");
+    expect(listRegisteredJobKeys()).not.toContain("cron_edit");
+    expect(getScheduledJobNextRun("cron_edit")).toBeNull();
+  });
+
+  it("keeps daily_midnight jobs (the Claude auto-update job) working next to cron jobs", async () => {
+    let midnight = 0;
+    let cron = 0;
+    registerJob({ key: "mid", scheduleKind: "daily_midnight", isEnabled: () => true, run: async () => { midnight += 1; return { status: "success" }; } });
+    cronJob("cron_b", "* * * * *", () => (cron += 1));
+    await runDueJobsOnce();
+    getDb().prepare("UPDATE scheduled_jobs SET next_run_at = ?").run(new Date(Date.now() - 1000).toISOString());
+    await runDueJobsOnce();
+    expect(midnight).toBe(1);
+    expect(cron).toBe(1);
   });
 });

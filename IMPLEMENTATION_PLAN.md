@@ -288,3 +288,24 @@
 - [ ] Goal after validation: sessions update the live application directly instead of publishing branches for review (needs the safety list, a deploy pipeline with rollback, and a test gate)
 - [ ] Improvement tasks queued by s-1206's reflection (agent instructions: pre-flight `git status`, sandbox setup notes)
 
+
+### 24) Playbooks (phase 1) (2026-12-21)
+See `docs/PLAYBOOKS.md`. Not part of `SPEC.md`.
+- [x] Data model as generic records: Playbook, PlaybookRun, AttentionItem, Claude cost ledger; validation (cron, budget bounds, collectors, project, agent); guarded `cron_expression` column on `scheduled_jobs` (schema v4)
+- [x] Dependency-free UTC 5-field cron parser (`lib/cron.ts`) with tests for rollover, leap day, DOM/DOW rule and invalid input
+- [x] Scheduler generalized: one job per enabled cron playbook, edits/toggles/deletes synced, missed runs fire once, auto-update job unchanged
+- [x] `runClaudeOneShot`: `--max-budget-usd`, `--model`, `--effort`, token usage, budget/turn/timeout stop reasons, partial cost on failure
+- [x] Cost ledger for plans, investigations, reflections, playbook runs and execution sessions
+- [x] Collectors: app_logs, sessions, costs, improvement_queue, playbook_runs, deployment (redacted, size-capped, failure-isolated; GitHub Actions skipped without a connection)
+- [x] Runner on the background job queue (one run per playbook, global cap of 2), fixed report schema, stop-reason mapping, orphan recovery at boot
+- [x] Output mapping: attention items (de-duplicated), improvement tasks (de-duplicated by title), daily digest, failure items
+- [x] Inbox: nav badge, dashboard "Needs your attention" panel, acknowledge/dismiss (any project member)
+- [x] `/playbooks` list, create and detail/edit pages with run history, report, findings, cost, tokens and stop reason
+- [x] Server actions with in-action authorization; tests per role, project access and validation
+- [x] Six seeded templates for `p-recursive-factory` (only the orchestrator enabled)
+- [x] Verification: typecheck, `npm test`, `npm run build` (no Docker build or deploy from the session; the operator deploys after review)
+- [ ] Verify against a real Claude run after deploy: `--max-budget-usd` / `--effort` behaviour and the `usage` block of the installed CLI
+- [ ] Next: playbooks that start sessions or change code automatically (needs the host-safety list from section 23)
+- [ ] Next: email / Slack notifications for attention items (in-app only for now)
+- [ ] Next: DevOps actions beyond read-only checks (restart, rollback, cleanup)
+- [ ] Next: playbook version history (prompt/budget changes with notes, like agent versions)

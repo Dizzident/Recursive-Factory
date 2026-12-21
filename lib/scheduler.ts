@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 
+import { nextCronRun } from "@/lib/cron";
 import { getDb } from "@/lib/db/connection";
 import { getLogger } from "@/lib/logging/logger";
 import { getSystemSettings } from "@/lib/mock-db";
@@ -16,6 +17,8 @@ let tickInProgress = false;
 let schedulerTimer: NodeJS.Timeout | null = null;
 const ownerId = randomUUID();
 
+export type ScheduleKind = "daily_midnight" | "cron";
+
 export interface JobResult {
   status: "success" | "failed";
   output?: string;
@@ -24,7 +27,9 @@ export interface JobResult {
 
 export interface JobDefinition {
   key: string;
-  scheduleKind: "daily_midnight";
+  scheduleKind: ScheduleKind;
+  /** 5-field UTC cron expression; required when scheduleKind is "cron". */
+  cronExpression?: string;
   isEnabled: (settings: SystemSettings) => boolean;
   run: () => Promise<JobResult>;
 }
@@ -32,7 +37,8 @@ export interface JobDefinition {
 interface ScheduledJobRow {
   job_key: string;
   enabled: number;
-  schedule_kind: "daily_midnight";
+  schedule_kind: ScheduleKind;
+  cron_expression: string | null;
   timezone: string;
   last_run_at: string | null;
   next_run_at: string | null;
@@ -107,8 +113,19 @@ function nextLocalDay(year: number, month: number, day: number): { year: number;
   };
 }
 
-export function computeNextRunAt(job: Pick<ScheduledJobRow, "schedule_kind">, now: Date, timezone: string): string {
+export function computeNextRunAt(
+  job: Pick<ScheduledJobRow, "schedule_kind"> & { cron_expression?: string | null },
+  now: Date,
+  timezone: string
+): string {
   const validTimezone = validateTimezone(timezone);
+  if (job.schedule_kind === "cron") {
+    // Cron schedules are always evaluated in UTC, independent of the display timezone.
+    if (!job.cron_expression) {
+      throw new Error("Cron job without a cron expression.");
+    }
+    return nextCronRun(job.cron_expression, now).toISOString();
+  }
   if (job.schedule_kind !== "daily_midnight") {
     throw new Error(`Unsupported schedule kind: ${job.schedule_kind}`);
   }
@@ -168,7 +185,8 @@ function getScheduledJobRow(jobKey: string): ScheduledJobRow | undefined {
 function upsertScheduledJob(input: {
   jobKey: string;
   enabled: boolean;
-  scheduleKind: "daily_midnight";
+  scheduleKind: ScheduleKind;
+  cronExpression?: string | null;
   timezone: string;
   nextRunAt: string;
   lastRunAt?: string;
@@ -179,12 +197,13 @@ function upsertScheduledJob(input: {
     .prepare(
       `
       INSERT INTO scheduled_jobs (
-        job_key, enabled, schedule_kind, timezone, last_run_at, next_run_at, last_status, last_error, updated_at
+        job_key, enabled, schedule_kind, cron_expression, timezone, last_run_at, next_run_at, last_status, last_error, updated_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(job_key) DO UPDATE SET
         enabled = excluded.enabled,
         schedule_kind = excluded.schedule_kind,
+        cron_expression = excluded.cron_expression,
         timezone = excluded.timezone,
         last_run_at = COALESCE(excluded.last_run_at, scheduled_jobs.last_run_at),
         next_run_at = excluded.next_run_at,
@@ -197,6 +216,7 @@ function upsertScheduledJob(input: {
       input.jobKey,
       input.enabled ? 1 : 0,
       input.scheduleKind,
+      input.cronExpression ?? null,
       validateTimezone(input.timezone),
       input.lastRunAt ?? null,
       input.nextRunAt,
@@ -241,23 +261,32 @@ function ensureJobSeeded(job: JobDefinition, settings: SystemSettings, now: Date
   const timezone = validateTimezone(settings.schedulerTimezone);
   const enabled = settings.schedulerEnabled && job.isEnabled(settings);
 
+  const cronExpression = job.scheduleKind === "cron" ? (job.cronExpression ?? null) : null;
+
   if (!existing) {
-    const nextRunAt = computeNextRunAt({ schedule_kind: job.scheduleKind }, now, EXECUTION_TIMEZONE);
+    const nextRunAt = computeNextRunAt({ schedule_kind: job.scheduleKind, cron_expression: cronExpression }, now, EXECUTION_TIMEZONE);
     upsertScheduledJob({
       jobKey: job.key,
       enabled,
       scheduleKind: job.scheduleKind,
+      cronExpression,
       timezone,
       nextRunAt
     });
     return getScheduledJobRow(job.key) as ScheduledJobRow;
   }
 
-  const nextRunAt = existing.next_run_at || computeNextRunAt(existing, now, EXECUTION_TIMEZONE);
+  // A changed schedule invalidates the stored next run.
+  const scheduleChanged = existing.schedule_kind !== job.scheduleKind || (existing.cron_expression ?? null) !== cronExpression;
+  const nextRunAt =
+    !scheduleChanged && existing.next_run_at
+      ? existing.next_run_at
+      : computeNextRunAt({ schedule_kind: job.scheduleKind, cron_expression: cronExpression }, now, EXECUTION_TIMEZONE);
   upsertScheduledJob({
     jobKey: job.key,
     enabled,
     scheduleKind: job.scheduleKind,
+    cronExpression,
     timezone,
     nextRunAt,
     lastRunAt: existing.last_run_at ?? undefined,
@@ -268,7 +297,49 @@ function ensureJobSeeded(job: JobDefinition, settings: SystemSettings, now: Date
 }
 
 export function registerJob(definition: JobDefinition): void {
+  if (definition.scheduleKind === "cron" && !definition.cronExpression) {
+    throw new Error(`Cron job ${definition.key} needs a cron expression.`);
+  }
   jobRegistry.set(definition.key, definition);
+}
+
+/** Removes a job from the registry and forgets its stored schedule (run history is kept). */
+export function unregisterJob(key: string): void {
+  jobRegistry.delete(key);
+  getDb().prepare("DELETE FROM scheduled_jobs WHERE job_key = ?").run(key);
+}
+
+export function listRegisteredJobKeys(): string[] {
+  return [...jobRegistry.keys()];
+}
+
+export interface ScheduledJobStatus {
+  jobKey: string;
+  enabled: boolean;
+  scheduleKind: string;
+  cronExpression: string | null;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  lastStatus: string | null;
+  lastError: string | null;
+}
+
+export function listScheduledJobStatuses(): ScheduledJobStatus[] {
+  const rows = getDb().prepare("SELECT * FROM scheduled_jobs ORDER BY job_key").all() as ScheduledJobRow[];
+  return rows.map((row) => ({
+    jobKey: row.job_key,
+    enabled: row.enabled === 1,
+    scheduleKind: row.schedule_kind,
+    cronExpression: row.cron_expression,
+    lastRunAt: row.last_run_at,
+    nextRunAt: row.next_run_at,
+    lastStatus: row.last_status,
+    lastError: row.last_error
+  }));
+}
+
+export function getScheduledJobNextRun(jobKey: string): string | null {
+  return getScheduledJobRow(jobKey)?.next_run_at ?? null;
 }
 
 export async function runDueJobsOnce(): Promise<void> {
@@ -318,6 +389,7 @@ export async function runDueJobsOnce(): Promise<void> {
           jobKey: job.key,
           enabled: true,
           scheduleKind: row.schedule_kind,
+          cronExpression: row.cron_expression,
           timezone: row.timezone,
           lastRunAt: startedAt,
           lastStatus: result.status,
@@ -335,6 +407,7 @@ export async function runDueJobsOnce(): Promise<void> {
           jobKey: job.key,
           enabled: true,
           scheduleKind: row.schedule_kind,
+          cronExpression: row.cron_expression,
           timezone: row.timezone,
           lastRunAt: startedAt,
           lastStatus: "failed",
@@ -384,6 +457,9 @@ export function resetSchedulerForTests(): void {
   tickInProgress = false;
   jobRegistry.clear();
   getDb().prepare("DELETE FROM scheduler_locks WHERE lock_key = ?").run(LOCK_KEY);
+  // Stored schedules would otherwise leak from one test (or test run) into the next.
+  getDb().prepare("DELETE FROM scheduled_jobs").run();
+  getDb().prepare("DELETE FROM job_runs").run();
 }
 
 interface RunCommandInput {

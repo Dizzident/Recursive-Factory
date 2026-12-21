@@ -1,0 +1,100 @@
+import { createAttentionItem, createImprovementTaskFromPlaybook } from "@/lib/mock-db";
+import type { AttentionItem, Playbook, PlaybookReport, PlaybookRun } from "@/lib/types";
+
+const MAX_ATTENTION_ITEMS_PER_RUN = 10;
+const DIGEST_PREFIX = "Daily digest";
+
+export function digestTitle(date: Date): string {
+  return `${DIGEST_PREFIX} — ${date.toISOString().slice(0, 10)}`;
+}
+
+function runLink(playbook: Pick<Playbook, "id">, run: Pick<PlaybookRun, "id">): string {
+  return `/playbooks/${playbook.id}?run=${run.id}`;
+}
+
+const HEALTH_SEVERITY: Record<PlaybookReport["health"], AttentionItem["severity"]> = {
+  ok: "info",
+  degraded: "warning",
+  failing: "critical"
+};
+
+export interface AppliedOutput {
+  attentionItems: number;
+  improvementTasks: number;
+}
+
+/**
+ * Maps a validated report to its side effects: "attention" findings become de-duplicated attention items,
+ * "improvement" findings become queued improvement tasks (de-duplicated by title against open tasks),
+ * "info" stays in the stored report. The orchestrator always yields one dated "Daily digest" item.
+ */
+export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report: PlaybookReport, now: Date = new Date()): AppliedOutput {
+  const applied: AppliedOutput = { attentionItems: 0, improvementTasks: 0 };
+  const isOrchestrator = playbook.category === "orchestrator";
+  const link = runLink(playbook, run);
+  let digestWritten = false;
+
+  const attentionFindings = report.findings.filter((finding) => finding.kind === "attention");
+  for (const finding of attentionFindings.slice(0, MAX_ATTENTION_ITEMS_PER_RUN)) {
+    const isDigest = isOrchestrator && finding.title.trim().toLowerCase().startsWith(DIGEST_PREFIX.toLowerCase());
+    if (isDigest && digestWritten) {
+      continue;
+    }
+    createAttentionItem({
+      projectId: playbook.projectId,
+      severity: finding.severity,
+      title: isDigest ? digestTitle(now) : finding.title,
+      detail: finding.detail,
+      recommendation: finding.recommendation,
+      link,
+      sourceRunId: run.id,
+      sourcePlaybookId: playbook.id
+    });
+    digestWritten ||= isDigest;
+    applied.attentionItems += 1;
+  }
+
+  if (isOrchestrator && !digestWritten) {
+    const counts = report.findings.reduce<Record<string, number>>((acc, finding) => ({ ...acc, [finding.kind]: (acc[finding.kind] ?? 0) + 1 }), {});
+    createAttentionItem({
+      projectId: playbook.projectId,
+      severity: HEALTH_SEVERITY[report.health],
+      title: digestTitle(now),
+      detail: `${report.summary}\n\nHealth: ${report.health}. Findings: ${counts.attention ?? 0} need attention, ${counts.improvement ?? 0} improvements, ${counts.info ?? 0} informational.`,
+      recommendation: "Open the run report for the details.",
+      link,
+      sourceRunId: run.id,
+      sourcePlaybookId: playbook.id
+    });
+    applied.attentionItems += 1;
+  }
+
+  for (const finding of report.findings.filter((candidate) => candidate.kind === "improvement")) {
+    const task = createImprovementTaskFromPlaybook({
+      projectId: playbook.projectId,
+      runId: run.id,
+      title: finding.title,
+      detail: finding.detail,
+      recommendation: finding.recommendation
+    });
+    if (task) {
+      applied.improvementTasks += 1;
+    }
+  }
+  return applied;
+}
+
+/** A failed or stopped run must not go unnoticed: raise one attention item (the orchestrator's takes the digest's place). */
+export function raiseRunFailure(playbook: Playbook, run: PlaybookRun, message: string, now: Date = new Date()): void {
+  const isOrchestrator = playbook.category === "orchestrator";
+  createAttentionItem({
+    projectId: playbook.projectId,
+    severity: "warning",
+    title: isOrchestrator ? digestTitle(now) : `Playbook run did not finish: ${playbook.name}`,
+    detail: isOrchestrator ? `The daily orchestrator did not produce a digest. ${message}` : message,
+    recommendation: "Open the run to see what happened; raise the budget or timeout if it was cut off.",
+    link: runLink(playbook, run),
+    sourceRunId: run.id,
+    sourcePlaybookId: playbook.id
+  });
+}

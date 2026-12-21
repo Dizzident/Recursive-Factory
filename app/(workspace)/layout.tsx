@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 
 import { MainNav } from "@/components/main-nav";
 import { requireSessionUser, signOut } from "@/lib/auth";
-import { listActiveUsersWithDefaultPasswords } from "@/lib/mock-db";
+import { countOpenAttentionForUser, listActiveUsersWithDefaultPasswords } from "@/lib/mock-db";
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
 
 async function signOutAction() {
@@ -28,7 +28,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
             <Link href="/dashboard" className="whitespace-nowrap text-lg font-bold tracking-tight text-accent">
               RECURSIVE_FACTORY
             </Link>
-            <MainNav role={user.role} />
+            <MainNav role={user.role} attentionCount={countOpenAttentionForUser(user.id)} />
           </div>
           <div className="flex items-center gap-4">
             <div className="hidden items-center gap-2 border border-accent bg-panel px-3 py-1 text-[10px] uppercase text-accent sm:flex">

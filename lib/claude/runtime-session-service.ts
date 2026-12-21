@@ -29,7 +29,7 @@ import {
   upsertPermissionRequest,
   upsertRuntimeSessionByComposite
 } from "@/lib/claude/runtime-session-repo";
-import { listSessionsForProject } from "@/lib/mock-db";
+import { listSessionsForProject, recordClaudeUsage } from "@/lib/mock-db";
 import type { ClaudeRuntimeSessionStatus } from "@/lib/claude/runtime-session-repo";
 import type { ClaudeSessionManager } from "@/lib/claude/claude-session";
 import type { ClaudeEvent, ClaudePermissionRequest, ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
@@ -356,6 +356,16 @@ export function persistRuntimeEvent(runtimeSessionId: string, event: ClaudeEvent
   }
   appendRuntimeEvent(row.snapshotDir, event);
   touchRuntimeSession(runtimeSessionId);
+  if (event.type === "result" && typeof event.totalCostUsd === "number" && event.totalCostUsd > 0) {
+    // The CLI reports cumulative spend for the process; keep one ledger entry per runtime session, updated in place.
+    recordClaudeUsage({
+      id: `usage-rs-${runtimeSessionId}`,
+      projectId: row.projectId,
+      source: "session",
+      costUsd: event.totalCostUsd,
+      refId: row.appSessionId
+    });
+  }
 }
 
 export function updateRuntimeClaudeSessionId(runtimeSessionId: string, claudeSessionId?: string): void {

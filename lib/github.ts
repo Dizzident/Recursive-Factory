@@ -329,3 +329,61 @@ export async function deleteGithubRepositoryRemote(input: {
     errorDescription: message
   };
 }
+
+export interface GithubWorkflowRunSummary {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  branch: string;
+  event: string;
+  createdAt: string;
+  url: string;
+}
+
+/** Latest GitHub Actions runs of a branch (read-only). Never throws; failures are returned as a message. */
+export async function fetchGithubWorkflowRuns(input: {
+  accessToken: string;
+  owner: string;
+  name: string;
+  branch?: string;
+  limit?: number;
+}): Promise<{ ok: true; runs: GithubWorkflowRunSummary[] } | { ok: false; reason: string }> {
+  const query = new URLSearchParams({ per_page: String(input.limit ?? 5) });
+  if (input.branch) {
+    query.set("branch", input.branch);
+  }
+  try {
+    const response = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.name)}/actions/runs?${query.toString()}`,
+      { headers: githubApiHeaders(input.accessToken), signal: AbortSignal.timeout(10_000) }
+    );
+    if (!response.ok) {
+      return { ok: false, reason: `GitHub responded with status ${response.status}.` };
+    }
+    const payload = (await response.json().catch(() => ({}))) as {
+      workflow_runs?: Array<{
+        name?: string;
+        status?: string;
+        conclusion?: string | null;
+        head_branch?: string;
+        event?: string;
+        created_at?: string;
+        html_url?: string;
+      }>;
+    };
+    return {
+      ok: true,
+      runs: (payload.workflow_runs ?? []).map((run) => ({
+        name: run.name ?? "workflow",
+        status: run.status ?? "unknown",
+        conclusion: run.conclusion ?? null,
+        branch: run.head_branch ?? "",
+        event: run.event ?? "",
+        createdAt: run.created_at ?? "",
+        url: run.html_url ?? ""
+      }))
+    };
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : "GitHub request failed." };
+  }
+}

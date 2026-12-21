@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import type { ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { getSystemSettings } from "@/lib/mock-db";
+import { getSystemSettings, recordClaudeUsage } from "@/lib/mock-db";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
+import type { ClaudeTokenUsage, ClaudeUsageSource } from "@/lib/types";
 
 const logger = getLogger("claude.one-shot");
 
@@ -33,15 +34,37 @@ export interface ClaudeOneShotInput {
    * `structured_output`; free-form JSON in prose was sometimes malformed (a reflection once closed its object early).
    */
   jsonSchema?: Record<string, unknown>;
+  /** Hard spend cap for the run (`claude --max-budget-usd`). */
+  maxBudgetUsd?: number;
+  /** Model alias or id (`claude --model`), e.g. "sonnet" or "haiku". */
+  model?: string;
+  /** Reasoning effort (`claude --effort`). */
+  effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  /** Where the spend is booked in the cost ledger. Defaults to "other". */
+  usageSource?: ClaudeUsageSource;
+  /** Id of the record the run belongs to (playbook run, investigation, ...), stored with the ledger entry. */
+  usageRefId?: string;
   requestId?: string;
   sessionId?: string;
 }
 
 export type ClaudeOneShotFailureCode = "auth_unavailable" | "timeout" | "process_error" | "claude_error" | "invalid_output";
 
+/** Why a run was cut short: spend cap, turn limit or wall-clock timeout. */
+export type ClaudeOneShotStopReason = "budget" | "turns" | "timeout";
+
 export type ClaudeOneShotResult =
-  | { ok: true; text: string; claudeSessionId?: string; costUsd?: number }
-  | { ok: false; code: ClaudeOneShotFailureCode; reason: string };
+  | { ok: true; text: string; claudeSessionId?: string; costUsd?: number; usage?: ClaudeTokenUsage }
+  | {
+      ok: false;
+      code: ClaudeOneShotFailureCode;
+      reason: string;
+      stopReason?: ClaudeOneShotStopReason;
+      /** Partial spend and tokens, reported even when the run did not finish. */
+      costUsd?: number;
+      usage?: ClaudeTokenUsage;
+      claudeSessionId?: string;
+    };
 
 export interface ClaudeOneShotRuntime {
   cwd: string;
@@ -85,7 +108,10 @@ async function resolveProjectRuntime(projectId: string): Promise<ClaudeOneShotRu
 }
 
 export function buildOneShotArgs(
-  input: Pick<ClaudeOneShotInput, "systemPrompt" | "maxTurns" | "resumeSessionId" | "forkSession" | "jsonSchema">
+  input: Pick<
+    ClaudeOneShotInput,
+    "systemPrompt" | "maxTurns" | "resumeSessionId" | "forkSession" | "jsonSchema" | "maxBudgetUsd" | "model" | "effort"
+  >
 ): string[] {
   const args = [
     "-p",
@@ -104,6 +130,15 @@ export function buildOneShotArgs(
   if (input.jsonSchema) {
     args.push("--json-schema", JSON.stringify(input.jsonSchema));
   }
+  if (typeof input.maxBudgetUsd === "number" && Number.isFinite(input.maxBudgetUsd) && input.maxBudgetUsd > 0) {
+    args.push("--max-budget-usd", String(input.maxBudgetUsd));
+  }
+  if (input.model?.trim()) {
+    args.push("--model", input.model.trim());
+  }
+  if (input.effort) {
+    args.push("--effort", input.effort);
+  }
   if (input.resumeSessionId?.trim()) {
     args.push("--resume", input.resumeSessionId.trim());
     if (input.forkSession) {
@@ -121,6 +156,35 @@ interface CliResultPayload {
   structured_output?: unknown;
   session_id?: unknown;
   total_cost_usd?: unknown;
+  usage?: unknown;
+}
+
+function numberOrZero(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+/** Reads the CLI result's `usage` block (snake_case token counters). */
+export function parseTokenUsage(raw: unknown): ClaudeTokenUsage | undefined {
+  if (!raw || typeof raw !== "object") {
+    return undefined;
+  }
+  const usage = raw as Record<string, unknown>;
+  return {
+    inputTokens: numberOrZero(usage.input_tokens),
+    outputTokens: numberOrZero(usage.output_tokens),
+    cacheCreationTokens: numberOrZero(usage.cache_creation_input_tokens),
+    cacheReadTokens: numberOrZero(usage.cache_read_input_tokens)
+  };
+}
+
+function stopReasonForSubtype(subtype: unknown): ClaudeOneShotStopReason | undefined {
+  if (subtype === "error_max_budget_usd") {
+    return "budget";
+  }
+  if (subtype === "error_max_turns") {
+    return "turns";
+  }
+  return undefined;
 }
 
 /** Parses `claude -p --output-format json` stdout (a single result object, or an event array in verbose mode). */
@@ -143,8 +207,23 @@ export function parseOneShotOutput(stdout: string): ClaudeOneShotResult {
 
   const text = typeof result.result === "string" ? result.result : "";
   if (result.is_error === true || (typeof result.subtype === "string" && result.subtype !== "success")) {
-    const detail = text || (typeof result.subtype === "string" ? result.subtype : "unknown error");
-    return { ok: false, code: "claude_error", reason: `Claude did not finish successfully: ${detail}` };
+    const subtype = typeof result.subtype === "string" ? result.subtype : undefined;
+    const stopReason = stopReasonForSubtype(subtype);
+    const detail =
+      stopReason === "budget"
+        ? "the run hit its spend limit (error_max_budget_usd)"
+        : stopReason === "turns"
+          ? "the run hit its turn limit (error_max_turns)"
+          : text || subtype || "unknown error";
+    return {
+      ok: false,
+      code: "claude_error",
+      reason: `Claude did not finish successfully: ${detail}`,
+      stopReason,
+      costUsd: typeof result.total_cost_usd === "number" ? result.total_cost_usd : undefined,
+      usage: parseTokenUsage(result.usage),
+      claudeSessionId: typeof result.session_id === "string" ? result.session_id : undefined
+    };
   }
 
   // With --json-schema the validated object is authoritative; hand it to the callers' parsers as JSON text.
@@ -153,7 +232,8 @@ export function parseOneShotOutput(stdout: string): ClaudeOneShotResult {
     ok: true,
     text: structured !== undefined && structured !== null && typeof structured === "object" ? JSON.stringify(structured) : text,
     claudeSessionId: typeof result.session_id === "string" ? result.session_id : undefined,
-    costUsd: typeof result.total_cost_usd === "number" ? result.total_cost_usd : undefined
+    costUsd: typeof result.total_cost_usd === "number" ? result.total_cost_usd : undefined,
+    usage: parseTokenUsage(result.usage)
   };
 }
 
@@ -186,7 +266,14 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
   const args = buildOneShotArgs(input);
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
-  logger.info("one-shot start", { ...context, authMode: runtime.auth.mode, maxTurns: input.maxTurns ?? DEFAULT_MAX_TURNS, timeoutMs });
+  logger.info("one-shot start", {
+    ...context,
+    authMode: runtime.auth.mode,
+    maxTurns: input.maxTurns ?? DEFAULT_MAX_TURNS,
+    timeoutMs,
+    maxBudgetUsd: input.maxBudgetUsd,
+    model: input.model
+  });
 
   return new Promise<ClaudeOneShotResult>((resolve) => {
     let settled = false;
@@ -200,6 +287,19 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
       settled = true;
       clearTimeout(timer);
       const durationMs = Date.now() - startedAt;
+      if (typeof result.costUsd === "number" && result.costUsd > 0) {
+        try {
+          recordClaudeUsage({
+            projectId: input.projectId,
+            source: input.usageSource ?? "other",
+            costUsd: result.costUsd,
+            usage: result.usage,
+            refId: input.usageRefId
+          });
+        } catch (error) {
+          logger.warn("usage record failed", { ...context, error: serializeError(error) });
+        }
+      }
       if (result.ok) {
         logger.info("one-shot end", { ...context, durationMs, costUsd: result.costUsd, claudeSessionId: result.claudeSessionId });
       } else {
@@ -225,7 +325,12 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
 
     const timer = setTimeout(() => {
       // Settle before killing so the close handler cannot report the kill as a crash.
-      finish({ ok: false, code: "timeout", reason: `Claude did not respond within ${Math.round(timeoutMs / 1000)} seconds.` });
+      finish({
+        ok: false,
+        code: "timeout",
+        stopReason: "timeout",
+        reason: `Claude did not respond within ${Math.round(timeoutMs / 1000)} seconds.`
+      });
       child.kill("SIGTERM");
     }, timeoutMs);
 

@@ -1,0 +1,72 @@
+import Link from "next/link";
+
+import { acknowledgeAttentionAction, dismissAttentionAction } from "@/app/(workspace)/playbooks/actions";
+import { EmptyState } from "@/components/empty-state";
+import type { AttentionItem } from "@/lib/types";
+
+const SEVERITY_STYLES: Record<AttentionItem["severity"], string> = {
+  info: "border border-accent bg-accent/10 text-accent",
+  warning: "border border-warning bg-warning/20 text-warning",
+  critical: "border border-danger bg-danger/20 text-danger"
+};
+
+/** "Needs your attention" inbox: items raised by playbook runs, with acknowledge and dismiss. */
+export function AttentionPanel({
+  items,
+  projectNames,
+  returnTo = "/dashboard"
+}: {
+  items: AttentionItem[];
+  projectNames: Map<string, string>;
+  returnTo?: string;
+}) {
+  return (
+    <div className="rf-panel rf-clip p-6" id="attention">
+      <div className="mb-5 flex items-center justify-between">
+        <h2 className="text-lg uppercase tracking-wider text-accent">Needs your attention</h2>
+        <span className="text-xs uppercase tracking-wider text-muted">{items.length} open</span>
+      </div>
+      {items.length === 0 ? (
+        <EmptyState title="All clear" description="No playbook has raised anything for you." />
+      ) : (
+        <ul className="space-y-3 text-sm">
+          {items.slice(0, 10).map((item) => (
+            <li key={item.id} className="border border-neutral-900 bg-black p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${SEVERITY_STYLES[item.severity]}`}>{item.severity}</span>
+                <p className="font-semibold text-text">{item.title}</p>
+                <span className="ml-auto text-[10px] uppercase text-muted">
+                  {projectNames.get(item.projectId) ?? item.projectId} • {item.createdAt.slice(0, 16).replace("T", " ")}
+                </span>
+              </div>
+              <p className="mt-2 whitespace-pre-line text-muted">{item.detail}</p>
+              {item.recommendation ? <p className="mt-1 text-xs text-text">Next: {item.recommendation}</p> : null}
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <form action={acknowledgeAttentionAction}>
+                  <input type="hidden" name="itemId" value={item.id} />
+                  <input type="hidden" name="returnTo" value={returnTo} />
+                  <button type="submit" className="rf-button-secondary">
+                    Acknowledge
+                  </button>
+                </form>
+                <form action={dismissAttentionAction}>
+                  <input type="hidden" name="itemId" value={item.id} />
+                  <input type="hidden" name="returnTo" value={returnTo} />
+                  <button type="submit" className="rf-button-secondary">
+                    Dismiss
+                  </button>
+                </form>
+                {item.link ? (
+                  <Link href={item.link} className="text-xs uppercase tracking-wider text-muted hover:text-accent">
+                    View report
+                  </Link>
+                ) : null}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {items.length > 10 ? <p className="mt-3 text-xs text-muted">{items.length - 10} more open items.</p> : null}
+    </div>
+  );
+}

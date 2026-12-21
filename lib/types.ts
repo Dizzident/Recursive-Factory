@@ -276,6 +276,9 @@ export interface ImprovementTask {
   targetAgentId?: string;
   reflectionText: string;
   proposedChange: string;
+  /** Set for tasks raised by a playbook run (sourceSessionId is then "playbook-run:<runId>"). */
+  projectId?: string;
+  sourcePlaybookRunId?: string;
   status: "queued" | "testing" | "approved" | "deployed" | "rejected";
   autoVerified: boolean;
   createdAt: string;
@@ -299,4 +302,141 @@ export interface SessionBranchPushRecord {
   /** Plain-language outcome shown on the session page. */
   message: string;
   at: string;
+}
+
+// ---------------------------------------------------------------------------
+// Playbooks
+// ---------------------------------------------------------------------------
+
+export const PLAYBOOK_CATEGORIES = ["orchestrator", "monitoring", "devops", "improvement", "feature"] as const;
+export type PlaybookCategory = (typeof PLAYBOOK_CATEGORIES)[number];
+
+export const PLAYBOOK_COLLECTOR_IDS = [
+  "app_logs",
+  "sessions",
+  "costs",
+  "improvement_queue",
+  "playbook_runs",
+  "deployment"
+] as const;
+export type PlaybookCollectorId = (typeof PLAYBOOK_COLLECTOR_IDS)[number];
+
+export interface PlaybookTrigger {
+  kind: "cron" | "manual";
+  /** 5-field cron expression, evaluated in UTC. Required when kind is "cron". */
+  cron?: string;
+}
+
+export interface PlaybookBudget {
+  maxBudgetUsd: number;
+  maxTurns: number;
+  timeoutMinutes: number;
+}
+
+export const PLAYBOOK_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type PlaybookEffort = (typeof PLAYBOOK_EFFORTS)[number];
+
+export interface Playbook {
+  id: string;
+  name: string;
+  description: string;
+  category: PlaybookCategory;
+  projectId: string;
+  enabled: boolean;
+  trigger: PlaybookTrigger;
+  agentId: string;
+  /** Playbook-specific instructions appended after the agent's system prompt. */
+  instructions: string;
+  /** Prompt with {{variables}}; collector output is available as {{collector_id}} plus {{now}}, {{project_name}}, {{window_hours}}, {{input}}. */
+  promptTemplate: string;
+  collectors: PlaybookCollectorId[];
+  /** Look-back window used by time-based collectors. */
+  windowHours: number;
+  budget: PlaybookBudget;
+  model?: string;
+  effort?: PlaybookEffort;
+  /** When true the run form asks for a free-text input exposed as {{input}} (e.g. a feature request). */
+  requiresInput?: boolean;
+  /** Set by the seeder so templates can be recognised (and never re-created after deletion edits). */
+  templateKey?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PlaybookRunStatus = "queued" | "running" | "completed" | "failed" | "stopped_budget" | "stopped_timeout";
+
+export const PLAYBOOK_FINDING_KINDS = ["attention", "improvement", "info"] as const;
+export type PlaybookFindingKind = (typeof PLAYBOOK_FINDING_KINDS)[number];
+export type AttentionSeverity = "info" | "warning" | "critical";
+
+export interface PlaybookFinding {
+  severity: AttentionSeverity;
+  title: string;
+  detail: string;
+  recommendation: string;
+  kind: PlaybookFindingKind;
+}
+
+export interface PlaybookReport {
+  summary: string;
+  health: "ok" | "degraded" | "failing";
+  findings: PlaybookFinding[];
+}
+
+export interface ClaudeTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheCreationTokens: number;
+  cacheReadTokens: number;
+}
+
+export interface PlaybookRun {
+  id: string;
+  playbookId: string;
+  projectId: string;
+  trigger: "schedule" | "manual";
+  status: PlaybookRunStatus;
+  startedByUserId?: string;
+  /** Free-text input given to a manual run. */
+  input?: string;
+  queuedAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  costUsd?: number;
+  usage?: ClaudeTokenUsage;
+  report?: PlaybookReport;
+  error?: string;
+  claudeSessionId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AttentionItem {
+  id: string;
+  projectId: string;
+  severity: AttentionSeverity;
+  title: string;
+  detail: string;
+  recommendation?: string;
+  link?: string;
+  sourceRunId?: string;
+  sourcePlaybookId?: string;
+  status: "open" | "acknowledged" | "dismissed";
+  acknowledgedByUserId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** One Claude spend event; the costs collector aggregates these by day and source. */
+export type ClaudeUsageSource = "playbook" | "session" | "plan" | "investigation" | "reflection" | "other";
+
+export interface ClaudeUsageRecord {
+  id: string;
+  projectId: string;
+  source: ClaudeUsageSource;
+  costUsd: number;
+  usage?: ClaudeTokenUsage;
+  refId?: string;
+  createdAt: string;
+  updatedAt: string;
 }

@@ -239,6 +239,8 @@ export async function runInvestigation(investigationId: string, deps: Investigat
     projectId: project.id,
     prompt: buildInvestigationPrompt({ projectName: project.name, query: investigation.query, scope: investigation.scope, repositories }),
     jsonSchema: INVESTIGATION_SCHEMA,
+    usageSource: "investigation",
+    usageRefId: investigationId,
     maxTurns: 30,
     timeoutMs: 300_000
   });

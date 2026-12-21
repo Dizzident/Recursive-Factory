@@ -19,9 +19,19 @@ import { applyProjectOwnership } from "@/lib/project-user-runtime";
 import { deploymentPathOverrides, resolveRuntimeDataRoot, resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 import { decryptSecret, encryptSecret } from "@/lib/security/secrets";
 import { getLogger } from "@/lib/logging/logger";
+import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
+import type { PlaybookInput } from "@/lib/playbooks/validation";
+import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type {
   Agent,
   AgentVersionNote,
+  AttentionItem,
+  ClaudeUsageRecord,
+  ClaudeUsageSource,
+  ClaudeTokenUsage,
+  Playbook,
+  PlaybookRun,
+  PlaybookRunStatus,
   DocumentationNode,
   GithubAuthorization,
   ImprovementTask,
@@ -65,9 +75,13 @@ const TYPE_GITHUB_REMOTE_REPO = "github_remote_repo";
 const TYPE_SYSTEM_SETTINGS = "system_settings";
 const TYPE_REPOSITORY_GENERATED_FILE = "repository_generated_file";
 const TYPE_INVESTIGATION = "investigation";
+const TYPE_PLAYBOOK = "playbook";
+const TYPE_PLAYBOOK_RUN = "playbook_run";
+const TYPE_ATTENTION_ITEM = "attention_item";
+const TYPE_CLAUDE_USAGE = "claude_usage";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "3";
+export const CURRENT_DATA_SCHEMA_VERSION = "4";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -237,6 +251,7 @@ function initializeSchema(): void {
       last_error TEXT,
       updated_at TEXT NOT NULL
     );
+    -- cron_expression is added by ensureScheduledJobColumns() so existing databases get it too.
 
     CREATE TABLE IF NOT EXISTS job_runs (
       id TEXT PRIMARY KEY,
@@ -258,6 +273,14 @@ function initializeSchema(): void {
       updated_at TEXT NOT NULL
     );
   `);
+}
+
+/** Guarded migration: scheduled_jobs gained a cron expression for playbook jobs. */
+function ensureScheduledJobColumns(): void {
+  const columns = db().prepare("PRAGMA table_info(scheduled_jobs)").all() as Array<{ name: string }>;
+  if (!columns.some((column) => column.name === "cron_expression")) {
+    db().exec("ALTER TABLE scheduled_jobs ADD COLUMN cron_expression TEXT");
+  }
 }
 
 function ensureMetadataTableExists(): void {
@@ -1144,6 +1167,11 @@ function applyUpgradeToV3(): void {
   }
 }
 
+function applyUpgradeToV4(): void {
+  initializeSchema();
+  ensureScheduledJobColumns();
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1159,6 +1187,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 2) {
     applyUpgradeToV3();
+    return;
+  }
+  if (fromVersion === 3) {
+    applyUpgradeToV4();
     return;
   }
 
@@ -1532,6 +1564,27 @@ export function connectGithubForUserOrg(input: {
   return { ...authorization };
 }
 
+/** A stored GitHub connection that can read the project's repository (initializer first, then members). Read-only use only. */
+export function findGithubAuthorizationForProject(projectId: string): GithubAuthorization | undefined {
+  const project = getProjectById(projectId);
+  if (!project) {
+    return undefined;
+  }
+  const candidates = [
+    ...(project.initializedByUserId ? [project.initializedByUserId] : []),
+    ...listRecords<ProjectMember>(TYPE_PROJECT_MEMBER)
+      .filter((member) => member.projectId === projectId)
+      .map((member) => member.userId)
+  ];
+  for (const userId of candidates) {
+    const authorization = getGithubAuthorization(userId, project.githubOrg);
+    if (authorization?.accessToken) {
+      return authorization;
+    }
+  }
+  return undefined;
+}
+
 export function getGithubAuthorization(userId: string, githubOrg: string): GithubAuthorization | undefined {
   return getRecord<GithubAuthorization>(TYPE_GITHUB_AUTH, githubAuthorizationKey(userId, githubOrg));
 }
@@ -1753,6 +1806,7 @@ function rollbackProjectCreation(projectId: string): void {
   }
 
   deleteRecord(TYPE_PROJECT_SETTINGS, projectId);
+  deletePlaybookDataForProject(projectId);
 }
 
 export async function initializeProjectWithGithub(input: {
@@ -2133,6 +2187,7 @@ export async function deleteProjectWithOptions(input: {
       }
 
       deleteRecord(TYPE_PROJECT_SETTINGS, input.projectId);
+      deletePlaybookDataForProject(input.projectId);
       deleteRepositoriesForProject(input.projectId);
       deleteRecord(TYPE_PROJECT, input.projectId);
     });
@@ -3603,6 +3658,426 @@ export function getGithubAppSettingsSummary(): {
     callbackUrl: creds.callbackUrl,
     hasClientSecret: creds.clientSecret.length > 0
   };
+}
+
+// ---------------------------------------------------------------------------
+// Playbooks, runs, attention inbox and the Claude cost ledger (all stored as generic records)
+// ---------------------------------------------------------------------------
+
+export type PlaybookValidation = { ok: true; value: Playbook } | { ok: false; errors: string[] };
+
+function validatePlaybookReferences(input: PlaybookInput): string[] {
+  const errors: string[] = [];
+  if (!getProjectById(input.projectId)) {
+    errors.push("Project does not exist.");
+  }
+  const agent = getAgentById(input.agentId);
+  if (!agent || !agent.isActive) {
+    errors.push("Agent does not exist or is inactive.");
+  }
+  return errors;
+}
+
+function normalizePlaybookInput(input: PlaybookInput): PlaybookInput {
+  return {
+    ...input,
+    name: input.name.trim(),
+    description: (input.description ?? "").trim(),
+    instructions: (input.instructions ?? "").trim(),
+    promptTemplate: input.promptTemplate.trim(),
+    collectors: normalizeCollectors(input.collectors ?? []),
+    trigger: input.trigger.kind === "cron" ? { kind: "cron", cron: (input.trigger.cron ?? "").trim().replace(/\s+/g, " ") } : { kind: "manual" },
+    model: input.model?.trim() || undefined,
+    effort: input.effort || undefined,
+    requiresInput: input.requiresInput ? true : undefined
+  };
+}
+
+export function listPlaybooks(filter?: { projectIds?: string[] }): Playbook[] {
+  const projectIds = filter?.projectIds ? new Set(filter.projectIds) : undefined;
+  return listRecords<Playbook>(TYPE_PLAYBOOK)
+    .filter((playbook) => !projectIds || projectIds.has(playbook.projectId))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+}
+
+export function getPlaybook(playbookId: string): Playbook | undefined {
+  return getRecord<Playbook>(TYPE_PLAYBOOK, playbookId);
+}
+
+export function createPlaybook(input: PlaybookInput, options?: { id?: string; templateKey?: string }): PlaybookValidation {
+  const normalized = normalizePlaybookInput(input);
+  const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized)];
+  if (errors.length) {
+    return { ok: false, errors };
+  }
+  const timestamp = new Date().toISOString();
+  const playbook: Playbook = {
+    ...normalized,
+    id: options?.id ?? `pb-${randomBytes(6).toString("hex")}`,
+    templateKey: options?.templateKey,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_PLAYBOOK, playbook.id, playbook);
+  return { ok: true, value: playbook };
+}
+
+/** Updates editable fields. The owning project cannot change. */
+export function updatePlaybook(playbookId: string, input: Omit<PlaybookInput, "projectId">): PlaybookValidation | undefined {
+  const existing = getPlaybook(playbookId);
+  if (!existing) {
+    return undefined;
+  }
+  const normalized = normalizePlaybookInput({ ...input, projectId: existing.projectId });
+  const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized)];
+  if (errors.length) {
+    return { ok: false, errors };
+  }
+  const updated: Playbook = { ...existing, ...normalized, updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_PLAYBOOK, playbookId, updated);
+  return { ok: true, value: updated };
+}
+
+export function setPlaybookEnabled(playbookId: string, enabled: boolean): Playbook | undefined {
+  const existing = getPlaybook(playbookId);
+  if (!existing) {
+    return undefined;
+  }
+  const updated: Playbook = { ...existing, enabled, updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_PLAYBOOK, playbookId, updated);
+  return updated;
+}
+
+/** Deletes a playbook with its run history; attention items stay (they may still need a human). */
+export function deletePlaybook(playbookId: string): boolean {
+  if (!getPlaybook(playbookId)) {
+    return false;
+  }
+  for (const run of listPlaybookRuns(playbookId)) {
+    deleteRecord(TYPE_PLAYBOOK_RUN, run.id);
+  }
+  deleteRecord(TYPE_PLAYBOOK, playbookId);
+  return true;
+}
+
+function deletePlaybookDataForProject(projectId: string): void {
+  for (const playbook of listPlaybooks({ projectIds: [projectId] })) {
+    deletePlaybook(playbook.id);
+  }
+  for (const item of listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).filter((row) => row.projectId === projectId)) {
+    deleteRecord(TYPE_ATTENTION_ITEM, item.id);
+  }
+  for (const usage of listRecords<ClaudeUsageRecord>(TYPE_CLAUDE_USAGE).filter((row) => row.projectId === projectId)) {
+    deleteRecord(TYPE_CLAUDE_USAGE, usage.id);
+  }
+}
+
+const ACTIVE_RUN_STATUSES: PlaybookRunStatus[] = ["queued", "running"];
+let playbookRunSequence = 0;
+
+/** Run ids sort by creation order (time, then a per-process counter), so history order is stable within a millisecond. */
+function nextPlaybookRunId(): string {
+  playbookRunSequence = (playbookRunSequence + 1) % 46_656;
+  return `pr-${Date.now().toString(36).padStart(9, "0")}${playbookRunSequence.toString(36).padStart(3, "0")}${randomBytes(2).toString("hex")}`;
+}
+
+export function getPlaybookRun(runId: string): PlaybookRun | undefined {
+  return getRecord<PlaybookRun>(TYPE_PLAYBOOK_RUN, runId);
+}
+
+/** Newest first. */
+export function listPlaybookRuns(playbookId: string, limit?: number): PlaybookRun[] {
+  const runs = listRecords<PlaybookRun>(TYPE_PLAYBOOK_RUN)
+    .filter((run) => run.playbookId === playbookId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+  return limit ? runs.slice(0, limit) : runs;
+}
+
+export function listPlaybookRunsForProject(projectId: string, sinceIso?: string): PlaybookRun[] {
+  return listRecords<PlaybookRun>(TYPE_PLAYBOOK_RUN)
+    .filter((run) => run.projectId === projectId && (!sinceIso || run.createdAt >= sinceIso))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+}
+
+export function getLatestPlaybookRun(playbookId: string): PlaybookRun | undefined {
+  return listPlaybookRuns(playbookId, 1)[0];
+}
+
+export function hasActivePlaybookRun(playbookId: string): boolean {
+  return listPlaybookRuns(playbookId).some((run) => ACTIVE_RUN_STATUSES.includes(run.status));
+}
+
+/** Creates a queued run; returns undefined when the playbook already has a queued or running run. */
+export function createPlaybookRun(input: {
+  playbookId: string;
+  trigger: PlaybookRun["trigger"];
+  startedByUserId?: string;
+  input?: string;
+}): PlaybookRun | undefined {
+  const playbook = getPlaybook(input.playbookId);
+  if (!playbook || hasActivePlaybookRun(input.playbookId)) {
+    return undefined;
+  }
+  const timestamp = new Date().toISOString();
+  const run: PlaybookRun = {
+    id: nextPlaybookRunId(),
+    playbookId: playbook.id,
+    projectId: playbook.projectId,
+    trigger: input.trigger,
+    status: "queued",
+    startedByUserId: input.startedByUserId,
+    input: input.input?.trim() ? input.input.trim().slice(0, 8000) : undefined,
+    queuedAt: timestamp,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_PLAYBOOK_RUN, run.id, run);
+  return run;
+}
+
+export function updatePlaybookRun(runId: string, patch: Partial<Omit<PlaybookRun, "id" | "playbookId" | "projectId" | "createdAt">>): PlaybookRun | undefined {
+  const run = getPlaybookRun(runId);
+  if (!run) {
+    return undefined;
+  }
+  const updated: PlaybookRun = { ...run, ...patch, updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_PLAYBOOK_RUN, runId, updated);
+  return updated;
+}
+
+/** Marks runs that were queued or running when the process stopped as failed. Returns how many were recovered. */
+export function failOrphanedPlaybookRuns(bootTimeIso: string): number {
+  let count = 0;
+  for (const run of listRecords<PlaybookRun>(TYPE_PLAYBOOK_RUN)) {
+    if (ACTIVE_RUN_STATUSES.includes(run.status) && run.updatedAt < bootTimeIso) {
+      updatePlaybookRun(run.id, {
+        status: "failed",
+        finishedAt: new Date().toISOString(),
+        error: "The application restarted while this run was in progress."
+      });
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export interface PlaybookSummary {
+  playbook: Playbook;
+  lastRun?: PlaybookRun;
+  costLast30DaysUsd: number;
+  runningRun?: PlaybookRun;
+}
+
+export function listPlaybookSummaries(filter?: { projectIds?: string[] }): PlaybookSummary[] {
+  const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const runs = listRecords<PlaybookRun>(TYPE_PLAYBOOK_RUN);
+  return listPlaybooks(filter).map((playbook) => {
+    const own = runs
+      .filter((run) => run.playbookId === playbook.id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+    return {
+      playbook,
+      lastRun: own[0],
+      runningRun: own.find((run) => ACTIVE_RUN_STATUSES.includes(run.status)),
+      costLast30DaysUsd: own.filter((run) => run.createdAt >= since).reduce((sum, run) => sum + (run.costUsd ?? 0), 0)
+    };
+  });
+}
+
+/** Creates the six standard playbooks for the Recursive Factory project, once per template. Never overwrites edits or resurrects deleted ones. */
+export function seedPlaybookTemplates(): number {
+  if (!getProjectById(TEMPLATE_PROJECT_ID) || !getAgentById(TEMPLATE_AGENT_ID)) {
+    return 0;
+  }
+  let created = 0;
+  for (const template of PLAYBOOK_TEMPLATES) {
+    const marker = `playbook_template_seeded:${TEMPLATE_PROJECT_ID}:${template.templateKey}`;
+    if (getMetadata(marker)) {
+      continue;
+    }
+    const { templateKey, ...fields } = template;
+    const result = createPlaybook(
+      { ...fields, projectId: TEMPLATE_PROJECT_ID, agentId: TEMPLATE_AGENT_ID },
+      { id: `pb-${templateKey}`, templateKey }
+    );
+    if (result.ok) {
+      setMetadata(marker, new Date().toISOString());
+      created += 1;
+    } else {
+      logger.warn("playbook template invalid", { templateKey, errors: result.errors });
+    }
+  }
+  return created;
+}
+
+// --- Attention inbox ---
+
+export function getAttentionItem(itemId: string): AttentionItem | undefined {
+  return getRecord<AttentionItem>(TYPE_ATTENTION_ITEM, itemId);
+}
+
+export function listAttentionItems(filter?: { projectIds?: string[]; status?: AttentionItem["status"] }): AttentionItem[] {
+  const projectIds = filter?.projectIds ? new Set(filter.projectIds) : undefined;
+  const severityRank = { critical: 0, warning: 1, info: 2 } as const;
+  return listRecords<AttentionItem>(TYPE_ATTENTION_ITEM)
+    .filter((item) => (!filter?.status || item.status === filter.status) && (!projectIds || projectIds.has(item.projectId)))
+    .sort((a, b) => severityRank[a.severity] - severityRank[b.severity] || b.createdAt.localeCompare(a.createdAt));
+}
+
+/** Attention items visible to a user: admins see every project, others the projects they are a member of. */
+export function listAttentionItemsForUser(userId: string, status?: AttentionItem["status"]): AttentionItem[] {
+  const user = getUserById(userId);
+  if (!user) {
+    return [];
+  }
+  const projectIds = user.role === "admin" ? undefined : listProjectsForUser(userId).map((project) => project.id);
+  return listAttentionItems({ projectIds, status });
+}
+
+export function countOpenAttentionForUser(userId: string): number {
+  return listAttentionItemsForUser(userId, "open").length;
+}
+
+/** Creates an item, or refreshes the open item with the same project, source playbook and title instead of piling up duplicates. */
+export function createAttentionItem(input: {
+  projectId: string;
+  severity: AttentionItem["severity"];
+  title: string;
+  detail: string;
+  recommendation?: string;
+  link?: string;
+  sourceRunId?: string;
+  sourcePlaybookId?: string;
+}): { item: AttentionItem; created: boolean } {
+  const timestamp = new Date().toISOString();
+  const title = input.title.trim().slice(0, 200);
+  const duplicate = listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).find(
+    (item) =>
+      item.status === "open" &&
+      item.projectId === input.projectId &&
+      item.sourcePlaybookId === input.sourcePlaybookId &&
+      item.title.toLowerCase() === title.toLowerCase()
+  );
+  if (duplicate) {
+    const refreshed: AttentionItem = {
+      ...duplicate,
+      severity: input.severity,
+      detail: input.detail,
+      recommendation: input.recommendation,
+      link: input.link ?? duplicate.link,
+      sourceRunId: input.sourceRunId ?? duplicate.sourceRunId,
+      updatedAt: timestamp
+    };
+    upsertRecord(TYPE_ATTENTION_ITEM, refreshed.id, refreshed);
+    return { item: refreshed, created: false };
+  }
+  const item: AttentionItem = {
+    id: `at-${randomBytes(6).toString("hex")}`,
+    projectId: input.projectId,
+    severity: input.severity,
+    title,
+    detail: input.detail,
+    recommendation: input.recommendation,
+    link: input.link,
+    sourceRunId: input.sourceRunId,
+    sourcePlaybookId: input.sourcePlaybookId,
+    status: "open",
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_ATTENTION_ITEM, item.id, item);
+  return { item, created: true };
+}
+
+export function resolveAttentionItem(itemId: string, status: "acknowledged" | "dismissed", userId: string): AttentionItem | undefined {
+  const item = getAttentionItem(itemId);
+  if (!item) {
+    return undefined;
+  }
+  const updated: AttentionItem = { ...item, status, acknowledgedByUserId: userId, updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_ATTENTION_ITEM, itemId, updated);
+  return updated;
+}
+
+// --- Improvement tasks raised by playbooks ---
+
+/** Project an improvement task belongs to (legacy tasks only know their source session). */
+export function improvementTaskProjectId(task: ImprovementTask): string | undefined {
+  return task.projectId ?? getSessionById(task.sourceSessionId)?.projectId;
+}
+
+const OPEN_TASK_STATUSES: ImprovementTask["status"][] = ["queued", "testing", "approved"];
+
+/** Improvement tasks that are not finished (queued, testing or approved) for one project, oldest first. */
+export function listOpenImprovementTasksForProject(projectId: string): ImprovementTask[] {
+  return listRecords<ImprovementTask>(TYPE_IMPROVEMENT_TASK)
+    .filter((task) => OPEN_TASK_STATUSES.includes(task.status) && improvementTaskProjectId(task) === projectId)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+/** Queues an improvement task from a playbook finding. Returns undefined when an open task with the same title exists. */
+export function createImprovementTaskFromPlaybook(input: {
+  projectId: string;
+  runId: string;
+  title: string;
+  detail: string;
+  recommendation: string;
+}): ImprovementTask | undefined {
+  const title = input.title.trim();
+  const duplicate = listOpenImprovementTasksForProject(input.projectId).some((task) => task.description.trim().toLowerCase() === title.toLowerCase());
+  if (duplicate) {
+    return undefined;
+  }
+  const timestamp = new Date().toISOString();
+  const task: ImprovementTask = {
+    id: nextImprovementTaskId(),
+    sourceSessionId: `playbook-run:${input.runId}`,
+    sourcePlaybookRunId: input.runId,
+    projectId: input.projectId,
+    type: "application_update",
+    description: title,
+    reflectionText: input.detail,
+    proposedChange: input.recommendation || title,
+    status: "queued",
+    autoVerified: false,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_IMPROVEMENT_TASK, task.id, task);
+  return task;
+}
+
+// --- Claude cost ledger ---
+
+export function recordClaudeUsage(input: {
+  id?: string;
+  projectId: string;
+  source: ClaudeUsageSource;
+  costUsd: number;
+  usage?: ClaudeTokenUsage;
+  refId?: string;
+}): ClaudeUsageRecord {
+  const timestamp = new Date().toISOString();
+  const existing = input.id ? getRecord<ClaudeUsageRecord>(TYPE_CLAUDE_USAGE, input.id) : undefined;
+  const record: ClaudeUsageRecord = {
+    id: input.id ?? `usage-${randomBytes(6).toString("hex")}`,
+    projectId: input.projectId,
+    source: input.source,
+    costUsd: input.costUsd,
+    usage: input.usage,
+    refId: input.refId,
+    // Updated entries (cumulative session spend) stay on the day they began.
+    createdAt: existing?.createdAt ?? timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_CLAUDE_USAGE, record.id, record);
+  return record;
+}
+
+export function listClaudeUsage(projectId: string, sinceIso: string): ClaudeUsageRecord[] {
+  return listRecords<ClaudeUsageRecord>(TYPE_CLAUDE_USAGE)
+    .filter((record) => record.projectId === projectId && record.createdAt >= sinceIso)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
 export function resetDatabaseForTests(): void {

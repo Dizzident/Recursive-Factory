@@ -5,7 +5,7 @@ export function canAccessRoute(pathname: string, role: UserRole): boolean {
     return role === "admin";
   }
 
-  if (pathname.startsWith("/agents") || pathname.startsWith("/improvement-pipeline")) {
+  if (pathname.startsWith("/agents") || pathname.startsWith("/improvement-pipeline") || pathname.startsWith("/playbooks")) {
     return role === "power_user" || role === "admin";
   }
 

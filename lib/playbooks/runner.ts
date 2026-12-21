@@ -1,0 +1,177 @@
+import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
+import { runClaudeOneShot } from "@/lib/claude/one-shot";
+import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import {
+  createPlaybookRun,
+  getAgentById,
+  getPlaybook,
+  getPlaybookRun,
+  getProjectById,
+  updatePlaybookRun
+} from "@/lib/mock-db";
+import { runCollectors } from "@/lib/playbooks/collectors";
+import type { CollectorFn } from "@/lib/playbooks/collectors/types";
+import { applyPlaybookReport, raiseRunFailure } from "@/lib/playbooks/output";
+import { PLAYBOOK_REPORT_SCHEMA, parsePlaybookReport } from "@/lib/playbooks/schema";
+import { redactText } from "@/lib/playbooks/text";
+import type { Playbook, PlaybookCollectorId, PlaybookRun, PlaybookRunStatus } from "@/lib/types";
+
+const logger = getLogger("playbooks.runner");
+const MAX_INPUT_CHARS = 8000;
+
+export interface PlaybookRunnerDeps {
+  oneShot?: (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
+  collectors?: Partial<Record<PlaybookCollectorId, CollectorFn>>;
+  now?: () => Date;
+}
+
+/** Replaces {{name}} placeholders in one pass (values are never re-expanded); unknown names are flagged, not silently dropped. */
+export function renderPromptTemplate(template: string, variables: Record<string, string>): string {
+  return template.replace(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g, (_match, name: string) =>
+    Object.prototype.hasOwnProperty.call(variables, name) ? variables[name] : `(no data: ${name} is not provided to this playbook)`
+  );
+}
+
+export function buildPlaybookSystemPrompt(agentPrompt: string, playbook: Pick<Playbook, "instructions">): string {
+  return [
+    agentPrompt.trim(),
+    playbook.instructions.trim(),
+    "Respond with the structured report only: { summary, health, findings[] } as defined by the output schema."
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+/** Maps how a one-shot run ended onto the run status. */
+export function statusForFailure(result: Extract<ClaudeOneShotResult, { ok: false }>): PlaybookRunStatus {
+  if (result.stopReason === "budget") {
+    return "stopped_budget";
+  }
+  if (result.stopReason === "turns" || result.stopReason === "timeout" || result.code === "timeout") {
+    return "stopped_timeout";
+  }
+  return "failed";
+}
+
+export type StartPlaybookRunResult =
+  | { ok: true; run: PlaybookRun }
+  | { ok: false; reason: "not_found" | "already_running" | "input_required" | "project_missing" };
+
+/** Creates a queued run and hands it to the background job queue (one run per playbook at a time). */
+export function startPlaybookRun(
+  playbookId: string,
+  options: { trigger: PlaybookRun["trigger"]; userId?: string; input?: string },
+  deps: PlaybookRunnerDeps = {}
+): StartPlaybookRunResult {
+  const playbook = getPlaybook(playbookId);
+  if (!playbook) {
+    return { ok: false, reason: "not_found" };
+  }
+  if (!getProjectById(playbook.projectId)) {
+    return { ok: false, reason: "project_missing" };
+  }
+  const input = options.input?.trim().slice(0, MAX_INPUT_CHARS);
+  if (playbook.requiresInput && !input) {
+    return { ok: false, reason: "input_required" };
+  }
+  const run = createPlaybookRun({ playbookId, trigger: options.trigger, startedByUserId: options.userId, input });
+  if (!run) {
+    return { ok: false, reason: "already_running" };
+  }
+  const queued = enqueueBackgroundJob(`playbook:${playbookId}`, () => executePlaybookRun(run.id, deps));
+  if (!queued) {
+    updatePlaybookRun(run.id, { status: "failed", finishedAt: new Date().toISOString(), error: "Another run of this playbook is already queued." });
+    return { ok: false, reason: "already_running" };
+  }
+  logger.info("playbook run queued", { playbookId, runId: run.id, projectId: playbook.projectId, trigger: options.trigger, userId: options.userId });
+  return { ok: true, run };
+}
+
+/** Executes one queued run: collect context, run Claude within its budget, store the outcome and apply side effects. */
+export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps = {}): Promise<void> {
+  const run = getPlaybookRun(runId);
+  const playbook = run ? getPlaybook(run.playbookId) : undefined;
+  if (!run || !playbook) {
+    return;
+  }
+  const clock = deps.now ?? (() => new Date());
+  const context = { runId, playbookId: playbook.id, projectId: playbook.projectId };
+  const startedAt = clock();
+  updatePlaybookRun(runId, { status: "running", startedAt: startedAt.toISOString() });
+  logger.info("playbook run start", context);
+
+  const fail = (status: PlaybookRunStatus, error: string, extra: Partial<PlaybookRun> = {}) => {
+    const message = redactText(error).slice(0, 2000);
+    const finished = updatePlaybookRun(runId, { status, error: message, finishedAt: clock().toISOString(), ...extra });
+    logger.warn("playbook run ended without a report", { ...context, status, error: message });
+    try {
+      raiseRunFailure(playbook, finished ?? run, message, clock());
+    } catch (raiseError) {
+      logger.error("raising run failure failed", { ...context, error: serializeError(raiseError) });
+    }
+  };
+
+  try {
+    const project = getProjectById(playbook.projectId);
+    const agent = getAgentById(playbook.agentId);
+    if (!project || !agent) {
+      fail("failed", !project ? "The project no longer exists." : "The playbook's agent no longer exists.");
+      return;
+    }
+
+    const collected = await runCollectors(playbook.collectors, { project, playbook, now: startedAt }, deps.collectors);
+    const prompt = renderPromptTemplate(playbook.promptTemplate, {
+      ...collected,
+      now: startedAt.toISOString(),
+      project_name: project.name,
+      window_hours: String(playbook.windowHours),
+      input: run.input ? redactText(run.input) : "(no input given)"
+    });
+
+    const result = await (deps.oneShot ?? runClaudeOneShot)({
+      projectId: playbook.projectId,
+      prompt,
+      systemPrompt: buildPlaybookSystemPrompt(agent.systemPrompt, playbook),
+      jsonSchema: PLAYBOOK_REPORT_SCHEMA,
+      maxTurns: playbook.budget.maxTurns,
+      maxBudgetUsd: playbook.budget.maxBudgetUsd,
+      timeoutMs: playbook.budget.timeoutMinutes * 60_000,
+      model: playbook.model,
+      effort: playbook.effort,
+      usageSource: "playbook",
+      usageRefId: runId,
+      requestId: runId
+    });
+
+    if (!result.ok) {
+      fail(statusForFailure(result), result.reason, { costUsd: result.costUsd, usage: result.usage, claudeSessionId: result.claudeSessionId });
+      return;
+    }
+
+    const report = parsePlaybookReport(result.text);
+    if (!report) {
+      fail("failed", "Claude finished, but the answer was not a valid playbook report.", {
+        costUsd: result.costUsd,
+        usage: result.usage,
+        claudeSessionId: result.claudeSessionId
+      });
+      return;
+    }
+
+    const finished = updatePlaybookRun(runId, {
+      status: "completed",
+      report,
+      costUsd: result.costUsd,
+      usage: result.usage,
+      claudeSessionId: result.claudeSessionId,
+      finishedAt: clock().toISOString(),
+      error: undefined
+    });
+    const applied = applyPlaybookReport(playbook, finished ?? run, report, clock());
+    logger.info("playbook run end", { ...context, health: report.health, findings: report.findings.length, costUsd: result.costUsd, ...applied });
+  } catch (error) {
+    logger.error("playbook run crashed", { ...context, error: serializeError(error) });
+    fail("failed", error instanceof Error ? error.message : "The playbook run crashed.");
+  }
+}

@@ -3,7 +3,8 @@ import { PassThrough } from "node:stream";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { buildOneShotArgs, parseOneShotOutput, runClaudeOneShot } from "@/lib/claude/one-shot";
+import { buildOneShotArgs, parseOneShotOutput, parseTokenUsage, runClaudeOneShot } from "@/lib/claude/one-shot";
+import { listClaudeUsage } from "@/lib/mock-db";
 import type { ClaudeOneShotRuntime } from "@/lib/claude/one-shot";
 
 function createFakeChild() {
@@ -47,6 +48,85 @@ describe("buildOneShotArgs", () => {
     const schema = { type: "object", properties: { a: { type: "string" } }, required: ["a"] };
     const args = buildOneShotArgs({ jsonSchema: schema });
     expect(JSON.parse(args[args.indexOf("--json-schema") + 1])).toEqual(schema);
+  });
+});
+
+describe("buildOneShotArgs budget, model and effort", () => {
+  it("passes the spend cap, model and effort to the CLI", () => {
+    const args = buildOneShotArgs({ maxBudgetUsd: 0.75, model: " haiku ", effort: "low" });
+    expect(args[args.indexOf("--max-budget-usd") + 1]).toBe("0.75");
+    expect(args[args.indexOf("--model") + 1]).toBe("haiku");
+    expect(args[args.indexOf("--effort") + 1]).toBe("low");
+  });
+
+  it("omits them when unset or invalid so existing callers are unchanged", () => {
+    for (const input of [{}, { maxBudgetUsd: 0 }, { maxBudgetUsd: Number.NaN }, { model: "  " }]) {
+      const args = buildOneShotArgs(input);
+      expect(args).not.toContain("--max-budget-usd");
+      expect(args).not.toContain("--model");
+      expect(args).not.toContain("--effort");
+    }
+  });
+});
+
+describe("one-shot usage and stop reasons", () => {
+  it("reads token usage from the result", () => {
+    const result = parseOneShotOutput(
+      JSON.stringify({
+        type: "result",
+        subtype: "success",
+        result: "ok",
+        total_cost_usd: 0.1,
+        usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 30, cache_read_input_tokens: 40 }
+      })
+    );
+    expect(result).toMatchObject({ ok: true, usage: { inputTokens: 10, outputTokens: 20, cacheCreationTokens: 30, cacheReadTokens: 40 } });
+    expect(parseTokenUsage(undefined)).toBeUndefined();
+    expect(parseTokenUsage({ input_tokens: "x" })).toEqual({ inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 });
+  });
+
+  it("maps the budget stop to a distinct reason and keeps the partial cost", () => {
+    const result = parseOneShotOutput(
+      JSON.stringify({
+        type: "result",
+        subtype: "error_max_budget_usd",
+        is_error: true,
+        total_cost_usd: 0.51,
+        session_id: "c-9",
+        usage: { input_tokens: 5, output_tokens: 6 }
+      })
+    );
+    expect(result).toMatchObject({ ok: false, stopReason: "budget", costUsd: 0.51, claudeSessionId: "c-9", usage: { inputTokens: 5, outputTokens: 6 } });
+  });
+
+  it("maps the turn limit to the turns stop reason", () => {
+    const result = parseOneShotOutput(JSON.stringify({ type: "result", subtype: "error_max_turns", is_error: true, total_cost_usd: 0.2 }));
+    expect(result).toMatchObject({ ok: false, code: "claude_error", stopReason: "turns", costUsd: 0.2 });
+  });
+
+  it("reports timeouts with the timeout stop reason", async () => {
+    const child = createFakeChild();
+    const result = await runClaudeOneShot(
+      { projectId: "p-1", prompt: "x", timeoutMs: 10 },
+      { spawnImpl: () => child as never, resolveRuntime: runtime() }
+    );
+    expect(result).toMatchObject({ ok: false, code: "timeout", stopReason: "timeout" });
+  });
+
+  it("books the spend in the cost ledger, even for failed runs", async () => {
+    const child = createFakeChild();
+    const pending = runClaudeOneShot(
+      { projectId: "p-recursive-core", prompt: "x", usageSource: "plan", usageRefId: "s-1" },
+      { spawnImpl: () => child as never, resolveRuntime: runtime() }
+    );
+    await vi.waitFor(() => expect(child.listenerCount("close")).toBeGreaterThan(0));
+    child.stdout.write(JSON.stringify({ type: "result", subtype: "error_max_budget_usd", is_error: true, total_cost_usd: 0.3 }));
+    child.emit("close", 1, null);
+    await pending;
+
+    const usage = listClaudeUsage("p-recursive-core", "2000-01-01T00:00:00.000Z");
+    expect(usage).toHaveLength(1);
+    expect(usage[0]).toMatchObject({ source: "plan", refId: "s-1", costUsd: 0.3 });
   });
 });
 
