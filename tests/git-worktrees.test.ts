@@ -1,0 +1,285 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { findUnsafeGitConfigKeys, pushSessionBranch, runGit } from "@/lib/git-runtime";
+import {
+  createSessionWorktree,
+  defaultSessionBranch,
+  findRescueBranch,
+  parseBriefBranches,
+  projectCheckoutPaths,
+  reconcileProjectWorktrees,
+  removeSessionWorktree,
+  sessionWorktreePath
+} from "@/lib/git-worktrees";
+import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
+
+describe("worktree naming and brief parsing", () => {
+  it("keys the worktree by session id and rejects unsafe ids", () => {
+    expect(sessionWorktreePath("/srv/code", "p-1", "s-12")).toBe("/srv/code/p-1/worktrees/s-12");
+    expect(defaultSessionBranch("s-12")).toBe("rf/session-s-12");
+    for (const bad of ["../x", "a/b", "", "-rf", "a b", "s-1;rm"]) {
+      expect(() => sessionWorktreePath("/srv/code", "p-1", bad)).toThrow();
+    }
+    expect(projectCheckoutPaths("/srv/code", "p-1")).toEqual({ sharedRepoPath: "/srv/code/p-1/repo", worktreesRoot: "/srv/code/p-1/worktrees" });
+  });
+
+  it("reads the branch and base branch a brief names", () => {
+    const brief = "- Work on a new git branch\nBase branch: create your branch rf/parallel-sessions from the local branch rf/base-for-parallel (it is here).";
+    expect(parseBriefBranches(brief)).toEqual({ branch: "rf/parallel-sessions", base: "rf/base-for-parallel" });
+    expect(parseBriefBranches("Create the branch `rf/feature-x` from the local branch `rf/base`.")).toEqual({ branch: "rf/feature-x", base: "rf/base" });
+    expect(parseBriefBranches("nothing to see")).toEqual({});
+    expect(parseBriefBranches("create branch `rf/../evil` from branch `-x`")).toEqual({});
+  });
+
+  it("flags per-worktree config as unsafe for authenticated commands", () => {
+    expect(findUnsafeGitConfigKeys("core.bare=false\nextensions.worktreeconfig=true")).toEqual(["extensions.worktreeconfig"]);
+  });
+});
+
+// Real git against local repositories (no network). As root the project user could not read the temp dir.
+describe.skipIf(process.getuid?.() === 0)("session worktrees with real git", () => {
+  const roots: string[] = [];
+  afterEach(() => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  });
+
+  function setup() {
+    const root = mkdtempSync(join(tmpdir(), "rf-wt-"));
+    roots.push(root);
+    const projectId = `p-wt-${roots.length}-${Date.now()}`;
+    const sourceCodeRoot = join(root, "code");
+    const { sharedRepoPath } = projectCheckoutPaths(sourceCodeRoot, projectId);
+    const remote = join(root, "remote.git");
+    execFileSync("git", ["init", "--bare", "-q", "-b", "main", remote]);
+    mkdirSync(join(sourceCodeRoot, projectId), { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main", sharedRepoPath]);
+    writeDefaultGitIdentity(ensureProjectUnixIdentity(projectId));
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { cwd, encoding: "utf8" }).trim();
+    writeFileSync(join(sharedRepoPath, "a.txt"), "one\n");
+    git(sharedRepoPath, "add", "-A");
+    git(sharedRepoPath, "commit", "-q", "-m", "base");
+    git(sharedRepoPath, "remote", "add", "origin", remote);
+    git(sharedRepoPath, "push", "-q", "origin", "main");
+    git(sharedRepoPath, "fetch", "-q", "origin");
+    const create = (sessionId: string, extra: Partial<Parameters<typeof createSessionWorktree>[0]> = {}) =>
+      createSessionWorktree({ projectId, sessionId, sourceCodeRoot, defaultBranch: "main", mode: "real", skipInstall: true, ...extra });
+    const remove = (sessionId: string) => removeSessionWorktree({ projectId, sessionId, sourceCodeRoot, mode: "real" });
+    return { root, projectId, sourceCodeRoot, sharedRepoPath, remote, git, create, remove };
+  }
+
+  it("creates a worktree on the session branch from the default branch, and reuses it", async () => {
+    const { sharedRepoPath, git, create, sourceCodeRoot, projectId } = setup();
+    const first = await create("s-1");
+    expect(first).toMatchObject({ ok: true, created: true, branch: "rf/session-s-1", baseBranch: "main", dependencies: "skipped" });
+    const path = sessionWorktreePath(sourceCodeRoot, projectId, "s-1");
+    expect(first.ok && first.path).toBe(path);
+    expect(git(path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("rf/session-s-1");
+    expect(git(path, "rev-parse", "HEAD")).toBe(git(sharedRepoPath, "rev-parse", "origin/main"));
+    expect(git(sharedRepoPath, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+
+    writeFileSync(join(path, "work.txt"), "in progress\n");
+    const again = await create("s-1");
+    expect(again).toMatchObject({ ok: true, created: false, path });
+    expect(readFileSync(join(path, "work.txt"), "utf8")).toBe("in progress\n");
+  });
+
+  it("starts from a local-only base branch and names the branch the brief asks for", async () => {
+    const { sharedRepoPath, git, create } = setup();
+    git(sharedRepoPath, "branch", "rf/base-for-parallel");
+    git(sharedRepoPath, "checkout", "-q", "rf/base-for-parallel");
+    writeFileSync(join(sharedRepoPath, "b.txt"), "base work\n");
+    git(sharedRepoPath, "add", "-A");
+    git(sharedRepoPath, "commit", "-q", "-m", "base work");
+    git(sharedRepoPath, "checkout", "-q", "main");
+    const result = await create("s-2", { baseBranch: "rf/base-for-parallel", branchName: "rf/parallel-sessions" });
+    expect(result).toMatchObject({ ok: true, branch: "rf/parallel-sessions", baseBranch: "rf/base-for-parallel" });
+    expect(result.ok && existsSync(join(result.path, "b.txt"))).toBe(true);
+  });
+
+  it("gives parallel sessions separate worktrees that do not affect each other or the shared checkout", async () => {
+    const { sharedRepoPath, git, create } = setup();
+    const a = await create("s-a");
+    const b = await create("s-b");
+    expect(a.ok && b.ok).toBe(true);
+    if (!a.ok || !b.ok) return;
+    writeFileSync(join(a.path, "only-a.txt"), "a\n");
+    git(a.path, "add", "-A");
+    git(a.path, "commit", "-q", "-m", "a work");
+    expect(existsSync(join(b.path, "only-a.txt"))).toBe(false);
+    expect(existsSync(join(sharedRepoPath, "only-a.txt"))).toBe(false);
+    expect(git(b.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("rf/session-s-b");
+    expect(git(sharedRepoPath, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(3);
+  });
+
+  it("only fast-forwards the session's own clean worktree and never moves another session's", async () => {
+    const { sharedRepoPath, git, create, remote, root } = setup();
+    const a = await create("s-a");
+    const b = await create("s-b");
+    const c = await create("s-c");
+    if (!a.ok || !b.ok || !c.ok) throw new Error("worktrees");
+    // The default branch advances on the remote and the shared checkout fetches it (what the plan-time refresh does).
+    const other = join(root, "other");
+    execFileSync("git", ["clone", "-q", remote, other]);
+    writeFileSync(join(other, "new.txt"), "new\n");
+    git(other, "add", "-A");
+    git(other, "commit", "-q", "-m", "advance");
+    git(other, "push", "-q", "origin", "main");
+    git(sharedRepoPath, "fetch", "-q", "origin");
+    const advanced = git(sharedRepoPath, "rev-parse", "origin/main");
+
+    // b has its own commit, c has uncommitted changes.
+    writeFileSync(join(b.path, "b.txt"), "b\n");
+    git(b.path, "add", "-A");
+    git(b.path, "commit", "-q", "-m", "b work");
+    const bHead = git(b.path, "rev-parse", "HEAD");
+    writeFileSync(join(c.path, "a.txt"), "edited\n");
+    const cHead = git(c.path, "rev-parse", "HEAD");
+
+    expect(await create("s-a")).toMatchObject({ ok: true, created: false });
+    expect(git(a.path, "rev-parse", "HEAD")).toBe(advanced);
+    expect(git(b.path, "rev-parse", "HEAD")).toBe(bHead);
+    expect(git(c.path, "rev-parse", "HEAD")).toBe(cHead);
+    expect(readFileSync(join(c.path, "a.txt"), "utf8")).toBe("edited\n");
+    // Reusing b's and c's worktrees leaves them alone too (b is ahead, c is dirty).
+    await create("s-b");
+    await create("s-c");
+    expect(git(b.path, "rev-parse", "HEAD")).toBe(bHead);
+    expect(git(c.path, "rev-parse", "HEAD")).toBe(cHead);
+    expect(git(sharedRepoPath, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+  });
+
+  it("refuses the default branch, unsafe branch names and a directory that is not a worktree", async () => {
+    const { create, sourceCodeRoot, projectId } = setup();
+    expect(await create("s-1", { branchName: "main" })).toMatchObject({ ok: false });
+    expect(await create("s-1", { branchName: "rf/../x" })).toMatchObject({ ok: false });
+    expect(await create("../x")).toMatchObject({ ok: false });
+    const stray = sessionWorktreePath(sourceCodeRoot, projectId, "s-9");
+    mkdirSync(stray, { recursive: true });
+    writeFileSync(join(stray, "keep.txt"), "mine\n");
+    const result = await create("s-9");
+    expect(result.ok).toBe(false);
+    expect(readFileSync(join(stray, "keep.txt"), "utf8")).toBe("mine\n");
+  });
+
+  it("removes a clean worktree and keeps its branch", async () => {
+    const { sharedRepoPath, git, create, remove } = setup();
+    const made = await create("s-1");
+    if (!made.ok) throw new Error("worktree");
+    writeFileSync(join(made.path, "done.txt"), "done\n");
+    git(made.path, "add", "-A");
+    git(made.path, "commit", "-q", "-m", "done");
+    expect(remove("s-1")).toEqual({ ok: true, removed: true, rescueBranch: undefined });
+    expect(existsSync(made.path)).toBe(false);
+    expect(git(sharedRepoPath, "branch", "--list", "rf/session-s-1")).toContain("rf/session-s-1");
+    expect(git(sharedRepoPath, "worktree", "list", "--porcelain")).not.toContain("s-1");
+    expect(remove("s-1")).toEqual({ ok: true, removed: false });
+  });
+
+  it("commits uncommitted and untracked changes to a rescue branch before removing, and recreates from it", async () => {
+    const { sharedRepoPath, git, create, remove, projectId } = setup();
+    const made = await create("s-1");
+    if (!made.ok) throw new Error("worktree");
+    writeFileSync(join(made.path, "a.txt"), "edited\n");
+    writeFileSync(join(made.path, "untracked.txt"), "new file\n");
+
+    const removed = remove("s-1");
+    expect(removed.ok && removed.removed).toBe(true);
+    const rescue = removed.ok ? removed.rescueBranch : undefined;
+    expect(rescue).toMatch(/^rf\/rescued-session-s-1-\d{8}T\d{6}$/);
+    expect(existsSync(made.path)).toBe(false);
+    expect(git(sharedRepoPath, "show", `${rescue}:a.txt`)).toBe("edited");
+    expect(git(sharedRepoPath, "show", `${rescue}:untracked.txt`)).toBe("new file");
+    expect(findRescueBranch(projectId, sharedRepoPath, "s-1", "real")).toBe(rescue);
+
+    const again = await create("s-1");
+    expect(again).toMatchObject({ ok: true, created: true });
+    expect(again.ok && readFileSync(join(again.path, "untracked.txt"), "utf8")).toBe("new file\n");
+    expect(git(sharedRepoPath, "rev-parse", "refs/heads/rf/session-s-1")).toBe(git(sharedRepoPath, "rev-parse", `refs/heads/${rescue}`));
+  });
+
+  it("recreates a removed worktree from the committed branch", async () => {
+    const { git, create, remove } = setup();
+    const made = await create("s-1");
+    if (!made.ok) throw new Error("worktree");
+    writeFileSync(join(made.path, "c.txt"), "c\n");
+    git(made.path, "add", "-A");
+    git(made.path, "commit", "-q", "-m", "c");
+    remove("s-1");
+    const again = await create("s-1");
+    expect(again.ok && readFileSync(join(again.path, "c.txt"), "utf8")).toBe("c\n");
+  });
+
+  it("reconciles at boot: removes worktrees of sessions that no longer exist, never those of existing ones", async () => {
+    const { sharedRepoPath, git, create, projectId, sourceCodeRoot } = setup();
+    const keep = await create("s-keep");
+    const gone = await create("s-gone");
+    if (!keep.ok || !gone.ok) throw new Error("worktrees");
+    writeFileSync(join(gone.path, "unsaved.txt"), "do not lose\n");
+    writeFileSync(join(keep.path, "unsaved.txt"), "mine\n");
+
+    const outcome = reconcileProjectWorktrees({ projectId, sourceCodeRoot, existingSessionIds: new Set(["s-keep"]), mode: "real" });
+    expect(outcome).toEqual({ removed: ["s-gone"], kept: ["s-keep"], failed: [] });
+    expect(existsSync(gone.path)).toBe(false);
+    expect(readFileSync(join(keep.path, "unsaved.txt"), "utf8")).toBe("mine\n");
+    const rescue = findRescueBranch(projectId, sharedRepoPath, "s-gone", "real");
+    expect(git(sharedRepoPath, "show", `${rescue}:unsaved.txt`)).toBe("do not lose");
+  });
+
+  it("redacts the access token from git errors", () => {
+    const { sharedRepoPath, projectId } = setup();
+    const result = runGit({ projectId, cwd: sharedRepoPath, args: ["checkout", "no-such-branch-tok-123"], accessToken: "tok-123", mode: "real" });
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.errorDescription).not.toContain("tok-123");
+    expect(!result.ok && result.errorDescription).toContain("[REDACTED]");
+  });
+
+  describe("pushing a session's branch", () => {
+    const pushFrom = (path: string, projectId: string, extra: { branch?: string } = {}) =>
+      pushSessionBranch({
+        projectId,
+        parentRepositoryPath: path,
+        githubOrg: "o",
+        githubRepoName: "r",
+        defaultBranch: "main",
+        fallbackBranch: "rf/session-fallback",
+        accessToken: "secret-token",
+        mode: "real",
+        ...extra
+      });
+
+    it("looks at the worktree's own branch, not the shared checkout's", async () => {
+      const { sharedRepoPath, git, create, projectId } = setup();
+      const made = await create("s-1");
+      if (!made.ok) throw new Error("worktree");
+      expect(pushFrom(made.path, projectId)).toEqual({ ok: true, value: { pushed: false, branch: "rf/session-s-1", reason: "nothing_to_push" } });
+      writeFileSync(join(made.path, "w.txt"), "w\n");
+      git(made.path, "add", "-A");
+      git(made.path, "commit", "-q", "-m", "w");
+      // The shared checkout stays on main with nothing to push; the worktree's commit is what would be pushed.
+      expect(pushFrom(sharedRepoPath, projectId)).toEqual({ ok: true, value: { pushed: false, branch: "main", reason: "nothing_to_push" } });
+      git(made.path, "config", "http.proxy", "http://127.0.0.1:9");
+      const result = pushFrom(made.path, projectId);
+      expect(!result.ok && result.errorDescription).toContain("http.proxy"); // reached the push stage, stopped by the config guard
+    });
+
+    it("pushes a named branch from the shared checkout once its worktree is gone, never the default branch", async () => {
+      const { sharedRepoPath, git, create, remove, projectId } = setup();
+      const made = await create("s-1");
+      if (!made.ok) throw new Error("worktree");
+      writeFileSync(join(made.path, "w.txt"), "w\n");
+      git(made.path, "add", "-A");
+      git(made.path, "commit", "-q", "-m", "w");
+      remove("s-1");
+      expect(pushFrom(sharedRepoPath, projectId, { branch: "main" })).toMatchObject({ ok: false });
+      expect(pushFrom(sharedRepoPath, projectId, { branch: "-bad" })).toMatchObject({ ok: false });
+      git(sharedRepoPath, "config", "http.proxy", "http://127.0.0.1:9");
+      const result = pushFrom(sharedRepoPath, projectId, { branch: "rf/session-s-1" });
+      expect(!result.ok && result.errorDescription).toContain("http.proxy");
+    });
+  });
+});

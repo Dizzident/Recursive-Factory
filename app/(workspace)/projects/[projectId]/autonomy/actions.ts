@@ -9,7 +9,8 @@ import { parsePolicyForm } from "@/lib/autonomy/form";
 import { applyPolicyChange, canChangePolicy } from "@/lib/autonomy/policy-store";
 import { resolvePolicy } from "@/lib/autonomy/policy";
 import { getLogger } from "@/lib/logging/logger";
-import { getProjectById } from "@/lib/mock-db";
+import { getProjectById, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { parseLimitInput } from "@/lib/parallel/limits";
 
 const logger = getLogger("action.autonomy-policy");
 
@@ -53,5 +54,27 @@ export async function savePolicyAction(formData: FormData) {
     });
     setMeta({ applied: false, requested: true });
     redirect(`${basePath}?requested=1`);
+  });
+}
+
+/** Saves how many execution sessions of the project may run at once. Administrators and power users of the project only. */
+export async function saveParallelSessionsAction(formData: FormData) {
+  const projectId = String(formData.get("projectId") || "");
+  const basePath = `/projects/${encodeURIComponent(projectId)}/autonomy`;
+  await runLoggedAction(logger, { route: "/projects/[projectId]/autonomy#saveParallelSessions", projectId }, async (_log, setMeta) => {
+    const actor = await requireProjectAccess(projectId);
+    setMeta({ userId: actor.id });
+    if (!canChangePolicy(actor, projectId)) {
+      setMeta({ rejected: "forbidden" });
+      redirect(`${basePath}?error=parallel_forbidden`);
+    }
+    const value = parseLimitInput(formData.get("maxParallelSessions"));
+    if (!getProjectById(projectId) || value === undefined) {
+      setMeta({ rejected: "invalid_limit" });
+      redirect(`${basePath}?error=invalid_parallel`);
+    }
+    setProjectMaxParallelSessions(projectId, value);
+    setMeta({ maxParallelSessions: value });
+    redirect(`${basePath}?parallelSaved=1`);
   });
 }

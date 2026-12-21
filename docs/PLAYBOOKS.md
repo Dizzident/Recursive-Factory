@@ -37,7 +37,7 @@ Everything is stored as records in the generic `records` table through `lib/mock
 1. `startPlaybookRun` creates a `queued` run (refused while the playbook already has a queued or running run) and
    queues a background job with key `playbook:<id>` (the global cap of 2 concurrent background jobs applies).
 2. The collectors run in-process. Their output is redacted, capped and substituted into the prompt template.
-3. `runClaudeOneShot` (read-only tools, as the project's Unix user, in its checkout) runs with `--max-budget-usd`,
+3. `runClaudeOneShot` (read-only tools, as the project's Unix user, in the project's shared checkout, which sessions do not work in: each has its own worktree, see `docs/PARALLEL_SESSIONS.md`) runs with `--max-budget-usd`,
    `--max-turns`, `--model`, `--effort`, a wall-clock timeout, and `--json-schema` for the fixed report shape.
 4. The result is validated (`lib/playbooks/schema.ts`) and stored with cost, tokens, session id and stop reason.
 5. `lib/playbooks/output.ts` maps findings to side effects.
@@ -89,7 +89,7 @@ characters with a visible truncation marker. The output is available as `{{colle
 | `playbook_runs` | latest run of every other playbook of the project and unacknowledged attention items |
 | `playbook_review` | for the reviewer's target playbooks: current version, recent runs with objective signals, grades, reports, linked feedback, attention outcomes, reference examples, pending/rejected proposals, outcome checks (redacted; own 24000-character cap, split per playbook) |
 | `feedback` | new application-level user feedback with the session / investigation it concerns (playbook-run feedback is left to the reviewer) |
-| `deployment` | process uptime, Node and Claude CLI versions, scheduler jobs, database/log size, disk usage of the data/code/log roots, the checkout's HEAD (read from `.git` files, no git process), latest GitHub Actions runs of the default branch (read-only, stored connection; skipped without one) |
+| `deployment` | process uptime, Node and Claude CLI versions, scheduler jobs, database/log size, disk usage of the data/code/log roots, the shared checkout's HEAD (read from `.git` files, no git process), latest GitHub Actions runs of the default branch (read-only, stored connection; skipped without one) |
 
 Other variables: `{{now}}`, `{{project_name}}`, `{{window_hours}}`, `{{input}}`.
 

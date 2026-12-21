@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { runLoggedAction } from "@/lib/actions/run-action";
 import { requireRole } from "@/lib/auth";
 import { getLogger } from "@/lib/logging/logger";
+import { parseLimitInput } from "@/lib/parallel/limits";
 import { deactivateUser, inviteUser, updateSystemSettings, updateUserRole } from "@/lib/mock-db";
 import type { UserRole } from "@/lib/types";
 
@@ -95,6 +96,21 @@ export async function saveSettingsAction(formData: FormData) {
       redirect("/admin?tab=systemSettings&error=invalid_settings");
     }
 
+    // Parallel-session limits: blank keeps the current value; anything else must be a whole number from 1 to 32.
+    const limitFields = ["globalMaxParallelSessions", "backgroundJobCap", "planLaneSize"] as const;
+    const limits: Partial<Record<(typeof limitFields)[number], number>> = {};
+    for (const field of limitFields) {
+      const raw = String(formData.get(field) ?? "").trim();
+      if (raw === "") {
+        continue;
+      }
+      const parsed = parseLimitInput(raw);
+      if (parsed === undefined) {
+        redirect("/admin?tab=systemSettings&error=invalid_settings");
+      }
+      limits[field] = parsed;
+    }
+
     if (!defaultAiModel || !sourceCodeRoot || !runtimeDataRoot || !userHomeRoot || !schedulerTimezone || !githubAppSettings) {
       redirect("/admin?tab=systemSettings&error=invalid_settings");
     }
@@ -111,7 +127,8 @@ export async function saveSettingsAction(formData: FormData) {
       sessionPermissionMode,
       githubAppSettings,
       feedbackSampleRate,
-      feedbackCooldownMinutes
+      feedbackCooldownMinutes,
+      ...limits
     });
     redirect("/admin?tab=systemSettings&toast=settings_saved");
   });

@@ -1,0 +1,87 @@
+import Link from "next/link";
+
+import type { ParallelSummary } from "@/lib/parallel/summary";
+
+const INTEGRATION_LABEL: Record<ParallelSummary["integration"]["status"], string> = {
+  empty: "Nothing merged yet",
+  merging: "Merging and checking",
+  ready: "Ready",
+  attention: "Needs attention"
+};
+
+/** Sessions running now against the limit, what is waiting and why, and the state of the integration branch. */
+export function ParallelSessionsPanel({ projectId, summary }: { projectId: string; summary: ParallelSummary }) {
+  const { integration } = summary;
+  return (
+    <article className="rf-panel space-y-4 p-5" id="parallel-sessions">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-lg uppercase tracking-wider text-accent">Parallel sessions</h2>
+        <span className="text-xs uppercase tracking-wider text-muted">
+          {summary.running.length} of {summary.limit} running
+          {summary.projectLimit > summary.limit ? ` (project limit ${summary.projectLimit}, held to the global cap of ${summary.globalCap})` : ""}
+        </span>
+      </div>
+
+      {summary.running.length === 0 ? (
+        <p className="text-sm text-muted">No session is working right now.</p>
+      ) : (
+        <ul className="space-y-1 text-sm">
+          {summary.running.map((session) => (
+            <li key={session.id}>
+              <Link href={`/projects/${projectId}/sessions/${session.id}`} className="text-accent">
+                {session.id}
+              </Link>{" "}
+              <span className="text-muted">
+                {session.branchName ?? "shared checkout"}
+                {session.areas?.length ? ` • ${session.areas.join(", ")}` : ""}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div>
+        <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Waiting</h3>
+        {summary.waitingSessions.length === 0 && summary.waitingBatches.length === 0 ? (
+          <p className="mt-1 text-sm text-muted">Nothing is waiting.</p>
+        ) : (
+          <ul className="mt-1 space-y-1 text-sm">
+            {summary.waitingSessions.map((session) => (
+              <li key={session.id}>
+                <Link href={`/projects/${projectId}/sessions/${session.id}`} className="text-accent">
+                  {session.title}
+                </Link>{" "}
+                <span className="text-muted">— {session.reason}</span>
+              </li>
+            ))}
+            {summary.waitingBatches.map((batch) => (
+              <li key={batch.taskIds.join(",")}>
+                {batch.title} <span className="text-muted">({batch.taskIds.join(", ")}) — {batch.reason}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div>
+        <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Integration branch ({integration.branch})</h3>
+        <p className="mt-1 text-sm">
+          <span className={integration.status === "attention" ? "text-warning" : integration.status === "ready" ? "text-success" : "text-text"}>{INTEGRATION_LABEL[integration.status]}</span>
+          {integration.mergedSessionIds.length ? <span className="text-muted"> • merged: {integration.mergedSessionIds.join(", ")}</span> : null}
+          {integration.queuedSessionIds.length ? <span className="text-muted"> • queued: {integration.queuedSessionIds.join(", ")}</span> : null}
+        </p>
+        {integration.note ? <p className="mt-1 text-xs text-muted">{integration.note}</p> : null}
+        {summary.integrationSessions.length ? (
+          <ul className="mt-2 space-y-1 text-xs text-muted">
+            {summary.integrationSessions.map((session) => (
+              <li key={session.id}>
+                {session.id}: {session.status.replace("_", " ")}
+                {session.message ? ` — ${session.message}` : ""}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    </article>
+  );
+}

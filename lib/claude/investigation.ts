@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { enqueueBackgroundJob, processBootTimeIso } from "@/lib/claude/background-jobs";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
-import { hasLiveRuntimeForProject } from "@/lib/claude/runtime-session-service";
+import { sharedCheckoutInUse } from "@/lib/session-workspace";
 import { getLogger } from "@/lib/logging/logger";
 import {
   checkoutProjectRepositories,
@@ -205,7 +205,7 @@ function defaultHasCheckoutContent(projectId: string): boolean {
 function defaultCheckout(input: { projectId: string; userId: string }): boolean {
   // Never switch branches or stash files under a session that is working in the checkout.
   return Boolean(
-    checkoutProjectRepositories({ projectId: input.projectId, userId: input.userId, skipRemoteRefresh: hasLiveRuntimeForProject(input.projectId) })
+    checkoutProjectRepositories({ projectId: input.projectId, userId: input.userId, skipRemoteRefresh: sharedCheckoutInUse(input.projectId) })
   );
 }
 

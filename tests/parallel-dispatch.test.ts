@@ -1,0 +1,216 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+
+import { dispatchProject, getWaitingBatches, groupTasks, startOrQueueSession, startWaitingSessions } from "@/lib/autonomy/dispatcher";
+import { enqueueBackgroundJob, waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
+import { areaOfPath, areasOverlap, firstOverlap, isExclusive, predictAreas, predictAreasFromText } from "@/lib/dispatch/areas";
+import {
+  createImprovementTaskFromPlaybook,
+  createSession,
+  getSessionById,
+  listSessionsForProject,
+  patchSession,
+  setProjectMaxParallelSessions,
+  setSessionPlan,
+  transitionSessionStatus,
+  updateSystemSettings,
+  getSystemSettings
+} from "@/lib/mock-db";
+import { planningSlots, sessionCapacity } from "@/lib/parallel/capacity";
+import { transitionSession } from "@/lib/session-lifecycle";
+import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession } from "./autonomy-helpers";
+
+function task(title: string, proposedChange = title) {
+  const created = createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: `r-${title.length}-${title.slice(0, 6)}`, title, detail: `Reflection for ${title}`, recommendation: proposedChange });
+  if (!created) throw new Error("duplicate task");
+  return created;
+}
+
+const plan = () => async () =>
+  ({ ok: true, text: JSON.stringify({ summary: "Do it", steps: ["Make the change"], newRepositories: [], filesToModify: 2, testSuites: 1, assumptions: [] }) }) as never;
+const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "rs-1", alreadyRunning: false }));
+
+function setGlobalCap(globalMaxParallelSessions: number) {
+  const current = getSystemSettings();
+  updateSystemSettings({ defaultAiModel: current.defaultAiModel, storagePath: current.sourceCodeRoot, githubAppSettings: current.githubAppSettings, globalMaxParallelSessions });
+}
+
+beforeEach(() => {
+  clearBusyProject();
+  clearQueuedTasks();
+  startAgent.mockClear();
+});
+
+describe("area prediction", () => {
+  it("reads areas from paths in the text", () => {
+    expect(predictAreasFromText("Update lib/autonomy/dispatcher.ts and lib/autonomy/recovery.ts")).toEqual(["lib/autonomy"]);
+    expect(predictAreasFromText("Change app/(workspace)/projects/[projectId]/page.tsx")).toEqual(["app/(workspace)/projects"]);
+    expect(predictAreasFromText("Edit lib/mock-db.ts and package.json")).toEqual(["lib/mock-db", "package.json"]);
+    expect(areaOfPath("tests/parallel-dispatch.test.ts")).toBe("tests/parallel-dispatch");
+    expect(areaOfPath("docs/AUTONOMY.md")).toBe("docs/AUTONOMY");
+  });
+
+  it("falls back to keywords, then to unknown (exclusive)", () => {
+    expect(predictAreas("Make the playbook runner retry")).toEqual(["lib/playbooks"]);
+    expect(predictAreas("Be nicer to people")).toEqual(["unknown"]);
+    expect(isExclusive(predictAreas(""))).toBe(true);
+    expect(isExclusive(["lib/a"])).toBe(false);
+  });
+
+  it("finds overlaps between related areas and treats unknown as overlapping everything", () => {
+    expect(firstOverlap(["lib/autonomy"], ["lib/playbooks"])).toBeUndefined();
+    expect(firstOverlap(["lib/autonomy", "docs/X"], ["lib/autonomy"])).toBe("lib/autonomy");
+    expect(areasOverlap(["app/(workspace)/projects"], ["app/(workspace)/projects/x"])).toBe(true);
+    expect(areasOverlap(["unknown"], ["lib/a"])).toBe(true);
+    expect(areasOverlap(["unknown"], ["unknown"])).toBe(true);
+    expect(areasOverlap(["lib/a"], ["lib/ab"])).toBe(false);
+  });
+
+  it("gives a batch the union of its tasks' areas, and one unknown task makes it exclusive", () => {
+    const batches = groupTasks([task("One in lib/aaa/x.ts", "Edit lib/aaa/x.ts and docs/FOO.md")]);
+    expect(batches[0].areas).toEqual(["docs/FOO", "lib/aaa"]);
+    const mixed = groupTasks([task("Vague thing", "Make it better")]);
+    expect(mixed[0].areas).toEqual(["unknown"]);
+  });
+});
+
+describe("how many sessions run at once", () => {
+  it("starts up to the project's limit in one pass and leaves the rest waiting with a reason", async () => {
+    setProjectMaxParallelSessions(PROJECT, 2);
+    task("Tidy lib/aaa/one.ts");
+    task("Tidy lib/bbb/two.ts");
+    task("Tidy lib/ccc/three.ts");
+    const result = await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    expect(result).toMatchObject({ status: "dispatched" });
+    expect(startAgent).toHaveBeenCalledTimes(2);
+    const waiting = getWaitingBatches(PROJECT);
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0].reason).toContain("No free session slot");
+
+    // Nothing more is planned while the project is at its limit.
+    const again = await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    expect(again).toMatchObject({ status: "waiting" });
+    expect(startAgent).toHaveBeenCalledTimes(2);
+    expect(getWaitingBatches(PROJECT)[0].reason).toContain("No free session slot");
+  });
+
+  it("holds the project's limit to the global cap at dispatch time", async () => {
+    setProjectMaxParallelSessions(PROJECT, 3);
+    setGlobalCap(1);
+    task("Tidy lib/aaa/one.ts");
+    task("Tidy lib/bbb/two.ts");
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    expect(startAgent).toHaveBeenCalledTimes(1);
+    expect(planningSlots(PROJECT)).toBe(0);
+  });
+
+  it("counts running sessions of other projects against the global cap", () => {
+    setProjectMaxParallelSessions(PROJECT, 3);
+    setGlobalCap(2);
+    executingSession({ idle: false });
+    expect(sessionCapacity(PROJECT)).toMatchObject({ projectLimit: 2, projectRunning: 1, available: 1 });
+    executingSession({ idle: false, projectId: "p-security-audit" });
+    expect(sessionCapacity(PROJECT)).toMatchObject({ globalRunning: 2, available: 0 });
+    expect(sessionCapacity("p-security-audit").available).toBe(0);
+  });
+
+  it("does not let two simultaneous starts take the last slot", async () => {
+    setProjectMaxParallelSessions(PROJECT, 1);
+    const a = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Change lib/aaa/x.ts" });
+    const b = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Change lib/bbb/y.ts" });
+    for (const session of [a, b]) {
+      setSessionPlan(session.id, "Steps:\n1. Do it");
+    }
+    const slowStart = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      transitionSessionStatus(sessionId, "executing");
+      return { ok: true as const, runtimeSessionId: "rs", alreadyRunning: false };
+    });
+    const outcomes = await Promise.all([startOrQueueSession(a.id, { startAgent: slowStart as never }), startOrQueueSession(b.id, { startAgent: slowStart as never })]);
+    expect(outcomes.sort()).toEqual(["started", "waiting"]);
+    expect(slowStart).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("keeping parallel sessions on unrelated areas", () => {
+  it("does not run two batches that touch the same area, and records why", async () => {
+    setProjectMaxParallelSessions(PROJECT, 3);
+    // Four tasks in one area become two batches (3 + 1) with the same area: only one may run.
+    for (const name of ["one", "two", "three", "four"]) {
+      task(`Fix ${name} in lib/git-runtime.ts`);
+    }
+    task("Tidy lib/other/area.ts");
+    const result = await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    // Two sessions are planned (the git-runtime plan is risky, so it waits for approval); the second git-runtime batch waits.
+    expect(result).toMatchObject({ status: "dispatched" });
+    expect(listSessionsForProject(PROJECT).filter((session) => session.dispatchedTaskIds?.length)).toHaveLength(2);
+    const waiting = getWaitingBatches(PROJECT);
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0].reason).toMatch(/lib\/git-runtime/);
+    expect(waiting[0].areas).toEqual(["lib/git-runtime"]);
+  });
+
+  it("runs a batch with unknown areas on its own", async () => {
+    setProjectMaxParallelSessions(PROJECT, 3);
+    task("Be nicer to people", "Make it better");
+    task("Tidy lib/aaa/one.ts");
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    expect(startAgent).toHaveBeenCalledTimes(1);
+    expect(getWaitingBatches(PROJECT)).toHaveLength(1);
+    expect(getWaitingBatches(PROJECT)[0].reason).toMatch(/one after the other|Changes/);
+  });
+
+  it("keeps a batch waiting while a running session works on the same area", async () => {
+    setProjectMaxParallelSessions(PROJECT, 3);
+    const running = executingSession({ idle: false });
+    patchSession(running.id, { areas: ["lib/aaa"] });
+    task("Tidy lib/aaa/one.ts");
+    const result = await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    expect(result).toMatchObject({ status: "idle" });
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(getWaitingBatches(PROJECT)[0].reason).toContain(`"${running.id}"`.replace(/"/g, "")) ;
+  });
+
+  it("starts a waiting session once the conflicting one has finished", async () => {
+    setProjectMaxParallelSessions(PROJECT, 3);
+    const running = executingSession({ idle: false });
+    patchSession(running.id, { areas: ["lib/aaa"] });
+    const waiting = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Change lib/aaa/x.ts" });
+    setSessionPlan(waiting.id, "Steps:\n1. Do it");
+    patchSession(waiting.id, { areas: ["lib/aaa"] });
+    expect(await startOrQueueSession(waiting.id, { startAgent })).toBe("waiting");
+    expect(getSessionById(waiting.id)).toMatchObject({ autoStart: true });
+    expect(getSessionById(waiting.id)?.waitReason).toContain(`Waiting for ${running.id}: both change lib/aaa`);
+    expect(await startWaitingSessions({ startAgent })).toEqual([]);
+
+    transitionSession(running.id, "completed");
+    expect(await startWaitingSessions({ startAgent })).toEqual([waiting.id]);
+    expect(getSessionById(waiting.id)?.waitReason).toBeUndefined();
+  });
+
+  it("starts an unrelated session beside a running one", async () => {
+    setProjectMaxParallelSessions(PROJECT, 2);
+    const running = executingSession({ idle: false });
+    patchSession(running.id, { areas: ["lib/aaa"] });
+    const other = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Change lib/bbb/x.ts" });
+    setSessionPlan(other.id, "Steps:\n1. Do it");
+    expect(await startOrQueueSession(other.id, { startAgent })).toBe("started");
+  });
+});
+
+describe("plan proposals while playbooks run", () => {
+  it("plans a dispatched batch even when every general background slot is busy", async () => {
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    enqueueBackgroundJob("playbook:long-1", () => hold);
+    enqueueBackgroundJob("playbook:long-2", () => hold);
+    task("Tidy lib/aaa/one.ts");
+    const result = await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    expect(result).toMatchObject({ status: "dispatched", plan: "approved" });
+    release();
+    await waitForBackgroundJobsForTests();
+  });
+});

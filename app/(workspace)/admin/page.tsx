@@ -315,6 +315,23 @@ export default async function AdminPage({
                 <input name="feedbackCooldownMinutes" type="number" min="0" max="1440" step="1" defaultValue={settings.feedbackCooldownMinutes} className="rf-input mt-2" />
               </label>
             </div>
+            <div className="grid gap-4 md:grid-cols-3">
+              <label className="block text-xs uppercase tracking-wider text-accent">
+                Parallel sessions across all projects
+                <input name="globalMaxParallelSessions" type="number" min="1" max="32" step="1" defaultValue={settings.globalMaxParallelSessions} className="rf-input mt-2" />
+                <span className="mt-1 block normal-case tracking-normal text-muted">All agents share one Claude subscription; no project can start more than this in total.</span>
+              </label>
+              <label className="block text-xs uppercase tracking-wider text-accent">
+                Background Claude jobs at once
+                <input name="backgroundJobCap" type="number" min="1" max="32" step="1" defaultValue={settings.backgroundJobCap} className="rf-input mt-2" />
+                <span className="mt-1 block normal-case tracking-normal text-muted">Reflections, playbook runs and investigations.</span>
+              </label>
+              <label className="block text-xs uppercase tracking-wider text-accent">
+                Plan proposals at once (own lane)
+                <input name="planLaneSize" type="number" min="1" max="32" step="1" defaultValue={settings.planLaneSize} className="rf-input mt-2" />
+                <span className="mt-1 block normal-case tracking-normal text-muted">Plans for dispatched sessions never wait behind playbook runs.</span>
+              </label>
+            </div>
             <label className="block text-xs uppercase tracking-wider text-accent">
               GitHub App Settings
               <input

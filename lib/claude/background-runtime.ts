@@ -1,5 +1,4 @@
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
 
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import type { ResolveClaudeAuthResult } from "@/lib/claude/auth-resolver";
@@ -16,6 +15,7 @@ import { initialExecutionPrompt } from "@/lib/claude/session-plan";
 import { getLogger } from "@/lib/logging/logger";
 import { getSessionById, getSystemSettings, updateSessionClaudeRuntime } from "@/lib/mock-db";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
+import { prepareSessionWorkspace } from "@/lib/session-workspace";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { noteAgentWorking } from "@/lib/autonomy/turns";
 
@@ -32,6 +32,7 @@ export type BackgroundStart =
 export interface BackgroundRuntimeDeps {
   resolveAuth?: typeof resolveClaudeRuntimeAuth;
   spawn?: ConstructorParameters<typeof ClaudeSessionManager>[2];
+  workspace?: Parameters<typeof prepareSessionWorkspace>[1];
 }
 
 /**
@@ -52,7 +53,13 @@ export async function startAgentInBackground(
 
   const liveTab = findLiveRuntimeTabForAppSession(session.id, session.userId);
   const settings = getSystemSettings();
-  const workingDirectory = join(settings.sourceCodeRoot, session.projectId, "repo");
+  // Each session works in its own git worktree (created on the first start, reused on every resume).
+  const workspace = await prepareSessionWorkspace(session.id, deps.workspace);
+  if (!workspace.ok) {
+    logger.warn("background start refused: no workspace", { ...context, reason: workspace.reason });
+    return { ok: false, reason: workspace.reason };
+  }
+  const workingDirectory = workspace.cwd;
   const identity = ensureProjectUnixIdentity(session.projectId);
   mkdirSync(workingDirectory, { recursive: true });
   const resolveAuth = deps.resolveAuth ?? resolveClaudeRuntimeAuth;
@@ -114,7 +121,8 @@ export async function startAgentInBackground(
 
   markRuntimeSessionStarted(runtimeSession.runtimeSessionId);
   transitionSession(session.id, "executing");
-  const execution = initialExecutionPrompt(session, runtimeSession.claudeSessionId);
+  // Re-read: preparing the workspace recorded the worktree and branch the prompt names.
+  const execution = initialExecutionPrompt(getSessionById(session.id) ?? session, runtimeSession.claudeSessionId);
   const firstMessage = [execution, message].filter(Boolean).join("\n\n");
   runtimeSession.manager.start(firstMessage);
   noteAgentWorking(session.id);

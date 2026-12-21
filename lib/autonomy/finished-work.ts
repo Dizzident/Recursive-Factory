@@ -8,10 +8,11 @@ import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy"
 import type { AcceptanceChecks, GateOutcome } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { getParentRepositoryByProjectId, getSessionById, getSystemSettings, listSessionsForProject } from "@/lib/mock-db";
+import { getParentRepositoryByProjectId, getSessionById, listSessionsForProject } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
 import { runAsProjectUserAsync } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
+import { sessionWorkingDirectory, sharedCheckoutPath } from "@/lib/session-workspace";
 import { transitionSession } from "@/lib/session-lifecycle";
 import type { Session } from "@/lib/types";
 
@@ -83,13 +84,15 @@ function tail(output: string): string {
 }
 
 /**
- * Looks at the project's checkout the way a reviewer would: which branch, how many commits ahead of the default branch,
+ * Looks at the session's checkout (its own worktree) the way a reviewer would: which branch, how many commits ahead of the default branch,
  * whether anything is unsaved, and whether the type check and tests pass. Runs as the project user.
  */
-export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps = {}): Promise<CheckoutInspection> {
+export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps = {}, sessionId?: string): Promise<CheckoutInspection> {
   const runner = deps.runner ?? defaultCheckoutRunner;
   const hasScript = deps.hasScript ?? defaultHasScript;
-  const cwd = join(getSystemSettings().sourceCodeRoot, projectId, "repo");
+  // A session is inspected in its own worktree; the shared checkout only for legacy sessions or when no session is named.
+  const session = sessionId ? getSessionById(sessionId) : undefined;
+  const cwd = session ? sessionWorkingDirectory(session) : sharedCheckoutPath(projectId);
   const defaultBranch = getParentRepositoryByProjectId(projectId)?.defaultBranch ?? "main";
   const git = (args: string[]) => runner({ projectId, cwd, command: "git", args, timeoutMs: GIT_TIMEOUT_MS });
 
@@ -227,7 +230,7 @@ export async function evaluateFinishedSession(sessionId: string, deps: FinishedW
     const policy = loadPolicy(projectId);
     let inspection: CheckoutInspection;
     try {
-      inspection = await inspectCheckout(projectId, deps);
+      inspection = await inspectCheckout(projectId, deps, sessionId);
     } catch (error) {
       log.error("checkout inspection failed", { error: serializeError(error) });
       const { item, created } = requestDecision({

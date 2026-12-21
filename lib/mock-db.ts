@@ -23,6 +23,14 @@ import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/vali
 import type { PlaybookInput } from "@/lib/playbooks/validation";
 import { changedConfigFields, sameConfig, snapshotPlaybook } from "@/lib/playbooks/snapshot";
 import { presetRules } from "@/lib/autonomy/policy";
+import { defaultSessionBranch } from "@/lib/git-worktrees";
+import {
+  DEFAULT_BACKGROUND_JOB_CAP,
+  DEFAULT_GLOBAL_MAX_PARALLEL_SESSIONS,
+  DEFAULT_MAX_PARALLEL_SESSIONS,
+  DEFAULT_PLAN_LANE_SIZE,
+  normalizeLimit
+} from "@/lib/parallel/limits";
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type {
   Agent,
@@ -102,7 +110,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "7";
+export const CURRENT_DATA_SCHEMA_VERSION = "8";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -165,6 +173,9 @@ function normalizeSystemSettings(settings: Partial<SystemSettings> | undefined):
     githubAppSettings: settings?.githubAppSettings || "recursive-factory-app",
     feedbackSampleRate: clampNumber(settings?.feedbackSampleRate, 0, 1, 0.25),
     feedbackCooldownMinutes: clampNumber(settings?.feedbackCooldownMinutes, 0, 24 * 60, 30),
+    globalMaxParallelSessions: normalizeLimit(settings?.globalMaxParallelSessions, DEFAULT_GLOBAL_MAX_PARALLEL_SESSIONS),
+    backgroundJobCap: normalizeLimit(settings?.backgroundJobCap, DEFAULT_BACKGROUND_JOB_CAP),
+    planLaneSize: normalizeLimit(settings?.planLaneSize, DEFAULT_PLAN_LANE_SIZE),
     updatedAt: settings?.updatedAt || new Date().toISOString()
   };
 }
@@ -1270,6 +1281,28 @@ function applyUpgradeToV7(): void {
   }
 }
 
+/**
+ * v8: parallel sessions. Every existing project gets maxParallelSessions (2; the factory's own project 3), system
+ * settings gain the global cap, the background job cap and the plan lane. Sessions need no changes (worktree fields are
+ * optional: a session without a worktree keeps using the shared checkout).
+ */
+function applyUpgradeToV8(): void {
+  const settings = getRecord<SystemSettings>(TYPE_SYSTEM_SETTINGS, "default");
+  if (settings) {
+    upsertRecord(TYPE_SYSTEM_SETTINGS, "default", normalizeSystemSettings(settings));
+  }
+  for (const project of listAllProjects()) {
+    if (project.maxParallelSessions === undefined) {
+      upsertRecord(TYPE_PROJECT, project.id, { ...project, maxParallelSessions: defaultMaxParallelSessionsFor(project.id) });
+    }
+  }
+}
+
+/** New and migrated projects start at 2; the factory's own project is seeded with 3. */
+export function defaultMaxParallelSessionsFor(projectId: string): number {
+  return projectId === TEMPLATE_PROJECT_ID ? 3 : DEFAULT_MAX_PARALLEL_SESSIONS;
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1301,6 +1334,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 6) {
     applyUpgradeToV7();
+    return;
+  }
+  if (fromVersion === 7) {
+    applyUpgradeToV8();
     return;
   }
 
@@ -2130,6 +2167,7 @@ export function createProject(input: {
     status: "active",
     lastActivityAt: timestamp,
     repositorySource: input.existingRepository ? "imported" : "created",
+    maxParallelSessions: defaultMaxParallelSessionsFor(id),
     createdAt: timestamp,
     updatedAt: timestamp
   };
@@ -3321,14 +3359,21 @@ export function pushSessionWork(
     logger.info("session branch push skipped", { ...context, reason: "no_github_connection" });
     return recordSessionBranchPush(sessionId, {
       status: "skipped",
+      reason: "no_github_connection",
       message: `Not pushed: your account has no GitHub connection for ${parentRepository.githubOrg}.`
     });
   }
 
-  const parentRepositoryPath = join(getSystemSettings().sourceCodeRoot, project.id, "repo");
+  // A session with its own worktree pushes from there; if the worktree was already removed, its branch (which lives in
+  // the shared checkout's object store) is pushed from the shared checkout by name. Never whatever the shared HEAD is.
+  const sharedRepositoryPath = join(getSystemSettings().sourceCodeRoot, project.id, "repo");
+  const worktreeLive = Boolean(session.worktreePath) && existsSync(session.worktreePath!);
+  const parentRepositoryPath = worktreeLive ? session.worktreePath! : sharedRepositoryPath;
+  const explicitBranch = session.worktreePath && !worktreeLive ? session.branchName ?? defaultSessionBranch(session.id) : undefined;
   const result = push({
     projectId: project.id,
     parentRepositoryPath,
+    branch: explicitBranch,
     githubOrg: parentRepository.githubOrg,
     githubRepoName: parentRepository.githubRepoName,
     defaultBranch: parentRepository.defaultBranch,
@@ -3344,6 +3389,7 @@ export function pushSessionWork(
     logger.info("session branch push skipped", { ...context, reason: result.value.reason, branch: result.value.branch });
     return recordSessionBranchPush(sessionId, {
       status: "skipped",
+      reason: result.value.reason,
       branch: result.value.branch,
       message:
         result.value.reason === "detached_head"
@@ -3595,6 +3641,9 @@ export function updateSystemSettings(input: {
   githubAppSettings: string;
   feedbackSampleRate?: number;
   feedbackCooldownMinutes?: number;
+  globalMaxParallelSessions?: number;
+  backgroundJobCap?: number;
+  planLaneSize?: number;
 }): SystemSettings {
   const updated = normalizeSystemSettings({
     defaultAiModel: input.defaultAiModel,
@@ -3609,6 +3658,9 @@ export function updateSystemSettings(input: {
     githubAppSettings: input.githubAppSettings,
     feedbackSampleRate: input.feedbackSampleRate ?? getSystemSettings().feedbackSampleRate,
     feedbackCooldownMinutes: input.feedbackCooldownMinutes ?? getSystemSettings().feedbackCooldownMinutes,
+    globalMaxParallelSessions: input.globalMaxParallelSessions ?? getSystemSettings().globalMaxParallelSessions,
+    backgroundJobCap: input.backgroundJobCap ?? getSystemSettings().backgroundJobCap,
+    planLaneSize: input.planLaneSize ?? getSystemSettings().planLaneSize,
     updatedAt: new Date().toISOString()
   });
 
@@ -4648,7 +4700,25 @@ export function recordAgentTurn(sessionId: string, turn: Omit<AgentTurnState, "u
   return updated;
 }
 
-export function patchSession(sessionId: string, patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type">>): Session | undefined {
+/** The project's own limit on parallel execution sessions (before the global cap is applied). */
+export function getProjectMaxParallelSessions(projectId: string): number {
+  return normalizeLimit(getProjectById(projectId)?.maxParallelSessions, defaultMaxParallelSessionsFor(projectId));
+}
+
+export function setProjectMaxParallelSessions(projectId: string, value: number): Project | undefined {
+  const project = getProjectById(projectId);
+  if (!project) {
+    return undefined;
+  }
+  const updated: Project = { ...project, maxParallelSessions: normalizeLimit(value, defaultMaxParallelSessionsFor(projectId)), updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_PROJECT, projectId, updated);
+  return updated;
+}
+
+export function patchSession(
+  sessionId: string,
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason">>
+): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
     return undefined;

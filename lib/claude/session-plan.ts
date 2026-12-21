@@ -262,18 +262,23 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
  * Builds the first message for the execution run. Execution starts from the
  * approved plan rather than the raw initial prompt.
  */
-export function buildExecutionPrompt(session: Pick<Session, "initialPrompt" | "plan" | "refinement"> & { id?: string }): string {
+export function buildExecutionPrompt(
+  session: Pick<Session, "initialPrompt" | "plan" | "refinement"> & { id?: string; worktreePath?: string; branchName?: string; baseBranch?: string }
+): string {
   const approvedPlan = session.plan
     .split("\n")
     .filter((line) => !line.startsWith("Failure:"))
     .join("\n")
     .trim();
 
-  const branch = session.id ? `rf/session-${session.id}` : "rf/<short-description>";
+  const branch = session.branchName ?? (session.id ? `rf/session-${session.id}` : "rf/<short-description>");
+  const branchRule = session.worktreePath
+    ? `- Your working directory is a git worktree of your own, already on branch ${branch}${session.baseBranch ? ` (created from ${session.baseBranch})` : ""}. Commit on that branch; do not switch branches or create worktrees, never commit to the default branch, and stay inside this directory: other sessions work in their own worktrees on the same project.`
+    : `- Work on a new git branch (for example ${branch}); never commit to the default branch.`;
   const workingRules = [
     "",
     "## Working rules",
-    `- Work on a new git branch (for example ${branch}); never commit to the default branch.`,
+    branchRule,
     "- Commit your finished work on that branch and leave the working tree clean.",
     "- Do not push: you have no GitHub credentials. When the session is completed, Recursive Factory pushes your branch for review.",
     "- Do not change the repository's git config or hooks.",
@@ -305,7 +310,7 @@ export function buildExecutionPrompt(session: Pick<Session, "initialPrompt" | "p
  * existing conversation, and re-sending the prompt there made the agent redo finished work.
  */
 export function initialExecutionPrompt(
-  session: Pick<Session, "initialPrompt" | "plan" | "refinement" | "claudeSessionId"> & { id?: string },
+  session: Pick<Session, "initialPrompt" | "plan" | "refinement" | "claudeSessionId"> & { id?: string; worktreePath?: string; branchName?: string; baseBranch?: string },
   runtimeClaudeSessionId?: string
 ): string {
   if (runtimeClaudeSessionId?.trim() || session.claudeSessionId?.trim()) {

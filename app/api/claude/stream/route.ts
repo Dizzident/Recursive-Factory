@@ -1,5 +1,4 @@
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
 
 import { getSessionUser } from "@/lib/auth";
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
@@ -26,6 +25,7 @@ import {
   hasProjectAccess,
   updateSessionClaudeRuntime
 } from "@/lib/mock-db";
+import { prepareSessionWorkspace } from "@/lib/session-workspace";
 import { transitionSession } from "@/lib/session-lifecycle";
 
 export const runtime = "nodejs";
@@ -122,7 +122,19 @@ export async function GET(request: Request) {
   }
 
   const settings = getSystemSettings();
-  const workingDirectory = join(settings.sourceCodeRoot, projectId, "repo");
+  // Each session works in its own git worktree (created on the first start, reused afterwards).
+  const workspace = await prepareSessionWorkspace(appSessionId);
+  if (!workspace.ok) {
+    scopedRequestLogger.error("workspace unavailable", { userId: user.id, projectId, appSessionId, reason: workspace.reason });
+    logRequestEnd(logger, requestLog, 200, { userId: user.id, streamEvent: "fatal_workspace_unavailable" });
+    return buildSingleEventStream({
+      runtimeSessionId: "",
+      appSessionId,
+      projectId,
+      event: { type: "error", message: workspace.reason, fatal: true }
+    });
+  }
+  const workingDirectory = workspace.cwd;
   const projectIdentity = ensureProjectUnixIdentity(projectId);
   mkdirSync(workingDirectory, { recursive: true });
   const auth = await resolveClaudeRuntimeAuth({
@@ -194,7 +206,7 @@ export async function GET(request: Request) {
     if (appSession.status !== "completed" && appSession.status !== "failed") {
       transitionSession(appSessionId, "executing");
     }
-    const initialPrompt = initialExecutionPrompt(appSession, runtimeSession.claudeSessionId);
+    const initialPrompt = initialExecutionPrompt(getSessionById(appSessionId) ?? appSession, runtimeSession.claudeSessionId);
     runtimeSession.manager.start(initialPrompt);
   }
 
