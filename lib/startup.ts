@@ -1,3 +1,4 @@
+import { startHostReconcileLoop } from "@/lib/agent-host/reconcile";
 import { runAutopilotDispatch, runAutopilotScan } from "@/lib/autonomy/autopilot";
 import { runClaudeAutoUpdateJob } from "@/lib/claude/auto-update-job";
 import { processBootTimeIso } from "@/lib/claude/background-jobs";
@@ -73,6 +74,10 @@ export function ensureApplicationRuntimeStarted(): void {
   if (worktrees.removed.length || worktrees.failed.length) {
     logger.info("worktrees reconciled", worktrees);
   }
+
+  // The agent host owns the conversations and keeps them running across restarts of this server: follow them again
+  // (the recorder resumes from each conversation's stored cursor) and resume what a host update paused.
+  startHostReconcileLoop();
 
   // Pick up what the restart interrupted without waiting for the first scheduled scan or a browser. The delay lets
   // the server finish booting and lets the grace period of a person who is reopening a session pass.

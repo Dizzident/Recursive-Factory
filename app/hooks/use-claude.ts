@@ -42,6 +42,8 @@ export interface UseClaudeReturn {
   totalCost: number | null;
   authMode: ClaudeAuthMode | null;
   error: string | null;
+  /** The app cannot reach the agent host right now; the conversation is safe and this page reconnects by itself. */
+  hostStatus: "ok" | "unreachable" | "protocol_mismatch";
   restartSession: () => void;
 }
 const logger = createClientLogger("claude.stream.client");
@@ -62,6 +64,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
   const [totalCost, setTotalCost] = useState<number | null>(null);
   const [authMode, setAuthMode] = useState<ClaudeAuthMode | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [hostStatus, setHostStatus] = useState<"ok" | "unreachable" | "protocol_mismatch">("ok");
   const [connectionNonce, setConnectionNonce] = useState(0);
 
   const tabIdRef = useRef<string>(createClientTabId());
@@ -79,6 +82,8 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
 
     setIsStreaming(true);
     setError(null);
+    // A new connection replays the whole conversation from the host's log.
+    setMessages([]);
     terminalEventReceivedRef.current = false;
 
     const url = new URL("/api/claude/stream", window.location.origin);
@@ -103,6 +108,16 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
       if (event.type === "heartbeat") {
         return;
       }
+      if (event.type === "error" && (event.code === "agent_host_unreachable" || event.code === "agent_host_protocol_mismatch")) {
+        // The agent host is away (restarting or being updated): nothing is lost, the browser reconnects and the
+        // stream replays from where this page stopped.
+        setHostStatus(event.code === "agent_host_protocol_mismatch" ? "protocol_mismatch" : "unreachable");
+        setIsStreaming(false);
+        return;
+      }
+      setHostStatus("ok");
+      // Only the last frame of a stream ends it; an exit in the middle of a replay is an earlier process of the conversation.
+      const isFinal = frame.final === true;
 
       if (event.type === "init") {
         setClaudeSessionId(event.claudeSessionId || null);
@@ -110,7 +125,21 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
         return;
       }
 
+      if (event.type === "user_message") {
+        if (!event.hidden && event.text.trim()) {
+          setIsStreaming(true);
+          setMessages((prev) => [...prev, { id: nextMessageId(), role: "user", text: event.text }]);
+        }
+        return;
+      }
+
+      if (event.type === "notice") {
+        setMessages((prev) => [...prev, { id: nextMessageId(), role: "system", text: event.message }]);
+        return;
+      }
+
       if (event.type === "assistant_text") {
+        setIsStreaming(true);
         setMessages((prev) => {
           const last = prev[prev.length - 1];
           if (last && last.role === "assistant") {
@@ -122,6 +151,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
       }
 
       if (event.type === "tool_use") {
+        setIsStreaming(true);
         setMessages((prev) => [
           ...prev,
           {
@@ -135,6 +165,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
       }
 
       if (event.type === "tool_result") {
+        setPendingPermission((current) => (current && current.toolUseId === event.toolUseId ? null : current));
         setMessages((prev) => [
           ...prev,
           {
@@ -157,6 +188,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
       }
 
       if (event.type === "result") {
+        setPendingPermission(null);
         if (typeof event.result === "string" && event.result.trim()) {
           setMessages((prev) => [...prev, { id: nextMessageId(), role: "assistant", text: event.result as string }]);
         }
@@ -189,7 +221,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
             message: event.message
           });
         }
-        if (event.fatal) {
+        if (event.fatal && isFinal) {
           terminalEventReceivedRef.current = true;
           setIsStreaming(false);
           source.close();
@@ -197,7 +229,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
         return;
       }
 
-      if (event.type === "exit") {
+      if (event.type === "exit" && isFinal) {
         terminalEventReceivedRef.current = true;
         setIsStreaming(false);
         source.close();
@@ -229,7 +261,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
         return;
       }
 
-      setMessages((prev) => [...prev, { id: nextMessageId(), role: "user", text: trimmed }]);
+      // The host echoes the message as an event, which adds it to the conversation (for every open tab, and on replay).
       const response = await fetch("/api/claude/message", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -244,6 +276,10 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
         }
         if (payload.error === "session_expired") {
           setError("Claude runtime session expired. Restart the runtime session.");
+          return;
+        }
+        if (payload.error === "agent_host_unreachable" || payload.error === "agent_host_protocol_mismatch" || payload.error === "agent_host_draining") {
+          setError(payload.error_description || "The agent host is not available. Try again in a moment.");
           return;
         }
         setError(payload.error_description || "Failed to send message.");
@@ -339,8 +375,9 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
       totalCost,
       authMode,
       error,
+      hostStatus,
       restartSession
     }),
-    [messages, isStreaming, pendingPermission, sendMessage, approvePermission, denyPermission, runtimeSessionId, claudeSessionId, totalCost, authMode, error, restartSession]
+    [messages, isStreaming, pendingPermission, sendMessage, approvePermission, denyPermission, runtimeSessionId, claudeSessionId, totalCost, authMode, error, hostStatus, restartSession]
   );
 }

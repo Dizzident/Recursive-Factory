@@ -1,3 +1,4 @@
+import { releaseHostConversations } from "@/lib/agent-host/release";
 import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
 import { onSessionAccepted, onSessionFailed } from "@/lib/autonomy/dispatcher";
 import { pushSessionWork, transitionSessionStatus } from "@/lib/mock-db";
@@ -22,6 +23,7 @@ export function transitionSession(
   }
   if (updated && (status === "completed" || status === "failed")) {
     scheduleSessionReflection(sessionId);
+    releaseHostConversations(sessionId);
     // The branch is kept; the session's own checkout goes once its work is published (or the session failed).
     cleanupSessionWorktree(sessionId);
   }

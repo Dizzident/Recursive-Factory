@@ -1,4 +1,3 @@
-import type { ClaudeSessionManager } from "@/lib/claude/claude-session";
 import {
   clearAllPermissionRequestsForRuntime,
   markRuntimeSessionStopped,
@@ -11,16 +10,23 @@ import { updateSessionClaudeRuntime } from "@/lib/mock-db";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { noteAgentTurnEnded, noteAgentWorking } from "@/lib/autonomy/turns";
 
-const recorded = new WeakSet<ClaudeSessionManager>();
+/** What the recorder needs from a conversation handle (the host link; tests use small fakes). */
+export interface RecordableManager {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  on(event: string, listener: (...args: any[]) => void): unknown;
+  getClaudeSessionId(): string | undefined;
+}
+
+const recorded = new WeakSet<object>();
 
 /**
- * Records everything a Claude process does (event log, permission requests, conversation id, cost, turn state) on the
+ * Records what the app keeps about a conversation (activity, permission requests, conversation id, cost, turn state) on the
  * manager itself, so it keeps being recorded when no browser is attached and exactly once when several are. The stream
  * route only forwards frames; the background runner (autopilot) relies on this recorder alone.
  * Attach before `manager.start()` so the first events are not missed. Idempotent per manager.
  */
 export function attachRuntimeRecorder(input: {
-  manager: ClaudeSessionManager;
+  manager: RecordableManager;
   runtimeSessionId: string;
   appSessionId: string;
   projectId: string;
@@ -42,6 +48,7 @@ export function attachRuntimeRecorder(input: {
         persistPermissionRequest(runtimeSessionId, { toolUseId: event.toolUseId, toolName: event.toolName, input: event.input });
         noteAgentWorking(appSessionId);
         break;
+      case "user_message":
       case "assistant_text":
       case "tool_use":
       case "tool_result":

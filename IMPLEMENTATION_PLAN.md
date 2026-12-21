@@ -414,6 +414,45 @@ Remaining (nothing in sections 1-3 of the brief was dropped; these are what was 
 - [ ] Next: show the integration state and waiting reason on the session page, and a "retry integration" button after an escalation
 
 
+### 29) Agent host (2026-12-21)
+Not part of `SPEC.md`; see `docs/AGENT_HOST.md`. Branch `rf/agent-host`, built on `rf/base-for-lanes`. Order: A (host, client, stream, web-restart survival), B (pause/resume, drain), C (deploy scripts, health).
+
+Phase A: host, client, stream
+- [x] Protocol (`lib/agent-host/protocol.ts`): versioned JSON lines, request ids, typed ops (hello, start, send, permission, interrupt, stop, pause, resume, status, subscribe, unsubscribe, drain, undrain), stream framer (partial lines, size limit, malformed / unknown-version frames rejected)
+- [x] Host core (`lib/agent-host/host.ts`, `scripts/agent-host.mjs`): root-only socket (dir 0700, socket 0600, verified at start), spawns Claude as the project user in the session worktree with `withProjectEnv`, persists every output line and event with monotonic offsets, tracks state (starting, running, idle, paused, exited) and cost, state file on the data volume
+- [x] Client (`lib/agent-host/client.ts`): connect, timeouts, backoff, typed errors (`HostUnreachable`, `ProtocolMismatch`), subscribe from an offset
+- [x] App rewired: session start, follow-ups, permission answers, Mark Completed and the stream route go through the host; the in-process manager is a host-backed link; stream route replays from an offset (SSE `id` / `Last-Event-ID`) and then tails
+- [x] "Agent host unreachable" state in the stream and the session screen; autopilot recovery treats an unreachable host as retryable with backoff
+- [x] Compose service `agent-host` (same image, shared data/code/homes/run volumes, no app secrets), entrypoint role, app startup never signals host-owned children
+- [x] Tests: protocol, framer, socket permissions, start/send/subscribe/replay with a mock CLI, web-restart survival, host unreachable
+
+Phase B: pause, resume, drain
+- [x] `pause` at a turn boundary (interrupt after a timeout), Claude session id and state recorded, process stopped
+- [x] `resume` with `claude --resume <id>` in the same worktree and a short continuation message; the execution prompt is never re-sent
+- [x] `drain`: refuse new work, pause everything, persist the pause set; app orchestrator (`lib/agent-host/update.ts`) resumes when the host is back; admin action "Update agent host", CLI `scripts/agent-host-ctl.mjs`
+- [x] Section 27 recovery does not resume conversations the host owns (running or paused)
+- [x] Tests: turn boundary, interrupt after timeout, resume without the execution prompt, drain-and-update with a host restart, no double resume, pause state across a host crash
+
+Phase C: deploy and health
+- [x] `scripts/deploy-web.sh` and `scripts/deploy-agent-host.sh` (operator only)
+- [x] Deployment collector and Deployment Check playbook report host version, protocol, uptime, running / paused counts, socket reachability; admin deployment UI shows it
+- [x] Data schema v10 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): runtime session columns `host_owned`, `host_state`, `host_last_offset`, `paused_at` (the Claude session id column already existed), additive and idempotent, with a migration test
+- [x] `docs/AGENT_HOST.md`; `docs/AUTONOMY.md`, `docs/PARALLEL_SESSIONS.md`, `AGENTS.md` updated
+
+Remaining (what was not done or not verified)
+- [ ] Not verified with the real thing: no real Claude CLI ran (no login in a session). The `interrupt` control request (`{"type":"control_request","request":{"subtype":"interrupt"}}`) is the one the Claude SDK uses but was not tried against the CLI; if it is ignored, `pause` falls back to stopping the process after the grace period (the running turn is lost, the conversation resumes from its last saved state)
+- [ ] Not verified: the compose service, the entrypoint role, the healthcheck and both deploy scripts were never run against a real Docker stack (agents cannot; the operator runs them). Project user creation inside the host container and the `rf_run` volume's permissions (the host's start check refuses a wrong mode or owner) are untested in Docker
+- [ ] Not verified: the check that a non-root project user cannot connect to the socket runs only when the test suite runs as root (`it.skipIf(!root)`); here the mode/owner checks stand in for it
+- [ ] Not done: no production build (`npm run build`), Docker build or deploy from this session (the operator deploys after review)
+- [ ] Decision for the user: the "Update agent host" button only drains (pauses every conversation); the host cannot restart its own container, so the operator runs `scripts/deploy-agent-host.sh` (the conversations resume by themselves once a host is up and not draining)
+- [ ] Decision for the user: the host runs the app's TypeScript through Node's type stripping (`--experimental-transform-types`, loader in `scripts/ts-loader.mjs`) instead of a compiled bundle, because no bundler is installed; a compiled entry would start faster and avoid the flag
+- [ ] Known limit: the host does not use the database: the app records everything from the host's event stream (at-least-once, idempotent), so the app's records lag while the app is down and catch up from the stored cursor
+- [ ] Known limit: the host's own crash loses running conversations' processes (state `exited`, reason `host_restarted`); section 27 recovery resumes those sessions through the host
+- [ ] Known limit: a conversation paused for a drain is resumed only if its session is still `executing`; otherwise it is stopped
+- [ ] Known limit: the 30-minute idle expiry now stops the idle process through the host (best effort; an unreachable host keeps it until the next maintenance pass)
+- [ ] Known limit: replay reads the whole `events.ndjson` of a conversation on every (re)connect from offset 0; very long conversations will want an index or paging
+- [ ] Next: show a paused/resuming notice and the host health on the project and session pages beyond the stream banner; alert (attention item) when conversations stay paused longer than a few minutes
+
 ### 30) Owner playbooks (2026-12-21)
 Not part of `SPEC.md`; see `docs/OWNERS.md`. Branch `rf/owner-playbooks`, built on `rf/base-for-lanes`. Order: ownership and data, consult, templates, review gate, audits and installation, docs.
 
@@ -455,5 +494,5 @@ Remaining
 - [ ] Not done: the Architect weekly check sees recent work through the `sessions` collector only (no merge/commit log collector); the `npm audit` collector needs network from the app container
 - [ ] Not done: the container check reads the repository's compose file, not the live container; Claude Code permission settings are read from the repository's `.claude/settings*.json`, not from the project users' homes
 - [ ] Known limit: `request_changes` hand-backs count against the policy's failure limit, then a person is asked; ownership of a path by one playbook is exclusive per project but `reviewPaths` of the templates are fixed defaults (editable per project)
-- [ ] Known limit: the schema bump may need renumbering when merged with the agent-host session's bump (the v9 step is self-contained)
+- [x] Schema numbering: the agent-host session took v10 (`applyUpgradeToV10`) after this merge; this session keeps v9
 - [ ] Not done: no production build, Docker build or deploy from this session

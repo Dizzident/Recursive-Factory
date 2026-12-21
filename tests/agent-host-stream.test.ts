@@ -1,0 +1,131 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+vi.mock("@/lib/auth", () => ({ getSessionUser: vi.fn() }));
+vi.mock("@/lib/claude/auth-resolver", () => ({
+  resolveClaudeRuntimeAuth: vi.fn(async () => ({ mode: "api_key", env: { ANTHROPIC_API_KEY: "sk-test" }, info: { mode: "api_key" } }))
+}));
+vi.mock("@/lib/session-workspace", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/session-workspace")>()),
+  prepareSessionWorkspace: vi.fn(async () => ({ ok: true, cwd: mkdtempSync(join(tmpdir(), "rf-stream-")) }))
+}));
+
+import { GET } from "@/app/api/claude/stream/route";
+import { HostClient, setHostClientForTests } from "@/lib/agent-host/client";
+import { resolveStartOffset } from "@/lib/agent-host/stream-offset";
+import { getSessionUser } from "@/lib/auth";
+import { resetClaudeSessionStoreForTests } from "@/lib/claude/session-store";
+import type { ClaudeSseFrame } from "@/lib/claude/types";
+import { clearBusyProject, executingSession } from "./autonomy-helpers";
+import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
+
+const admin = { id: "u-admin", username: "admin", email: "admin@recursive.factory", passwordHash: "", role: "admin", active: true, createdAt: "", updatedAt: "" } as never;
+
+interface Parsed {
+  id?: number;
+  frame: ClaudeSseFrame;
+  retry?: number;
+}
+
+function parseSse(text: string): Parsed[] {
+  return text
+    .split("\n\n")
+    .filter((block) => block.includes("data: "))
+    .map((block) => {
+      const id = block.match(/^id: (\d+)$/m)?.[1];
+      const retry = block.match(/^retry: (\d+)$/m)?.[1];
+      return { id: id === undefined ? undefined : Number(id), retry: retry === undefined ? undefined : Number(retry), frame: JSON.parse(block.match(/^data: (.*)$/m)![1]!) as ClaudeSseFrame };
+    });
+}
+
+/** Reads the stream until `done` is satisfied by the frames so far, then cancels it (like a browser closing the page). */
+async function readStream(response: Response, done: (frames: Parsed[]) => boolean, timeoutMs = 5000): Promise<Parsed[]> {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const chunk = await Promise.race([reader.read(), new Promise<{ done: true; value: undefined }>((resolve) => setTimeout(() => resolve({ done: true, value: undefined }), 200))]);
+    if (chunk.value) {
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    if (done(parseSse(text))) {
+      break;
+    }
+    if (chunk.done && !chunk.value && done(parseSse(text))) {
+      break;
+    }
+  }
+  await reader.cancel();
+  return parseSse(text);
+}
+
+function get(sessionId: string, headers: Record<string, string> = {}, query = "") {
+  const url = `http://localhost/api/claude/stream?projectId=p-recursive-core&sessionId=${sessionId}&tabId=tab-1${query}`;
+  return GET(new Request(url, { headers }));
+}
+
+const hasResult = (frames: Parsed[]) => frames.some((entry) => entry.frame.event.type === "result");
+
+describe("GET /api/claude/stream (host-backed)", () => {
+  it("starts the conversation in the host, replays it from offset 0 on reconnect and continues after Last-Event-ID", async () => {
+    clearBusyProject();
+    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, ...(env ?? {}) }) as NodeJS.ProcessEnv });
+    const session = executingSession({ idle: false });
+    vi.mocked(getSessionUser).mockResolvedValue(admin);
+    // The conversation's process is the mock (the route starts it with the default binary: point the host at the mock).
+    process.env.PATH = `${join(__dirname, "fixtures", "bin")}:${process.env.PATH}`;
+
+    const first = await readStream(await get(session.id), hasResult);
+    expect(first.some((entry) => entry.frame.event.type === "init")).toBe(true);
+    expect(hasResult(first)).toBe(true);
+    const ids = first.filter((entry) => entry.id !== undefined).map((entry) => entry.id!);
+    expect(ids).toEqual(ids.map((_, index) => index));
+    expect(first[0]!.frame.runtimeSessionId).toBeTruthy();
+
+    // A reload (no Last-Event-ID) replays everything, in order, with the same offsets.
+    const replay = await readStream(await get(session.id), (frames) => frames.filter((entry) => entry.id !== undefined).length >= ids.length);
+    expect(replay.filter((entry) => entry.id !== undefined).map((entry) => entry.id)).toEqual(ids);
+
+    // Web restart: the in-memory links are gone; the browser reconnects with Last-Event-ID and gets only what is new.
+    resetClaudeSessionStoreForTests();
+    const lastSeen = ids[ids.length - 1]!;
+    const runtimeSessionId = first[0]!.frame.runtimeSessionId;
+    await host.client.request({ op: "send", runtimeSessionId, text: "more work" });
+    const resumed = await readStream(await get(session.id, { "Last-Event-ID": String(lastSeen) }), (frames) => hasResult(frames));
+    const resumedIds = resumed.filter((entry) => entry.id !== undefined).map((entry) => entry.id!);
+    expect(resumedIds[0]).toBe(lastSeen + 1);
+    expect(resumed.some((entry) => entry.frame.event.type === "user_message" && entry.frame.event.text === "more work")).toBe(true);
+    await waitUntil(async () => (await host.client.status(runtimeSessionId)).sessions[0]!.state === "idle", 3000, "idle");
+  });
+
+  it("tells the browser the agent host is unreachable, asks it to retry, and is not fatal", async () => {
+    clearBusyProject();
+    setHostClientForTests(new HostClient({ socketPath: join(mkdtempSync(join(tmpdir(), "rf-nohost-")), "none.sock"), connectTimeoutMs: 300 }));
+    const session = executingSession({ idle: false });
+    vi.mocked(getSessionUser).mockResolvedValue(admin);
+    const response = await get(session.id);
+    const frames = await readStream(response, (list) => list.length > 0);
+    expect(frames).toHaveLength(1);
+    expect(frames[0]!.retry).toBe(5000);
+    expect(frames[0]!.frame.event).toMatchObject({ type: "error", code: "agent_host_unreachable", message: expect.stringContaining("agent host") });
+    expect(frames[0]!.frame.event).not.toMatchObject({ fatal: true });
+    expect(frames[0]!.frame.final).toBeFalsy();
+  });
+});
+
+describe("resolveStartOffset", () => {
+  const request = (headers: Record<string, string> = {}, query = "") => new Request(`http://localhost/x${query}`, { headers });
+
+  it("starts at 0 without a hint, after Last-Event-ID with one, at ?from= when given", () => {
+    expect(resolveStartOffset(request())).toBe(0);
+    expect(resolveStartOffset(request({ "last-event-id": "41" }))).toBe(42);
+    expect(resolveStartOffset(request({}, "?from=7"))).toBe(7);
+    expect(resolveStartOffset(request({ "last-event-id": "nonsense" }))).toBe(0);
+    expect(resolveStartOffset(request({ "last-event-id": "-3" }))).toBe(0);
+  });
+});

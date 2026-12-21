@@ -102,6 +102,7 @@ Optional runtime environment variables:
 - `RF_DB_PATH` override default app DB path (`<runtimeDataRoot>/recursive-factory.sqlite`)
 - `RF_TEST_DB_PATH` override default test DB path (`<runtimeDataRoot>/recursive-factory.test.sqlite`)
 - `RF_HOST_PORT` host port docker compose publishes the app on (default `3000`; e.g. `RF_HOST_PORT=3100 docker compose up -d app`)
+- `RF_RUN_DIR` / `RF_AGENT_HOST_SOCKET` / `RF_AGENT_HOST_STATE` where the agent host's control socket and state live (defaults `/srv/recursive-factory/run`, `<run>/agent-host.sock`, `<data>/agent-host/state.json`)
 - `RF_SOURCE_CODE_ROOT` project source checkout root (when set, overrides the Admin setting)
 - `RF_RUNTIME_DATA_ROOT` app/runtime data root (when set, overrides the Admin setting)
 - `RF_USER_HOME_ROOT` per-project user home root (when set, overrides the Admin setting)
@@ -141,11 +142,19 @@ Run:
 npm run docker:up
 ```
 
-The compose setup uses three persistent volumes:
+The compose setup runs two services from one image: `app` (the web application) and `agent-host` (owns the agents' Claude
+processes, so conversations survive restarts and redeploys of the app; see `docs/AGENT_HOST.md`). `npm run docker:up` starts both.
+It uses four persistent volumes:
 
 - `rf_code` -> `/srv/recursive-factory/code` (project source checkouts)
-- `rf_data` -> `/srv/recursive-factory/data` (SQLite, runtime snapshots, app state)
+- `rf_data` -> `/srv/recursive-factory/data` (SQLite, runtime snapshots, app state, agent host state)
 - `rf_homes` -> `/srv/recursive-factory/homes` (per-project user homes, Claude auth/settings)
+- `rf_run` -> `/srv/recursive-factory/run` (the agent host's root-only control socket, shared by both containers)
+
+Deploying (run by the operator on the server, never by an agent):
+
+- `scripts/deploy-web.sh` recreates only the app container; running agents are not interrupted.
+- `scripts/deploy-agent-host.sh` updates the agent host: pauses every conversation at a turn boundary, recreates the host, resumes them.
 
 Application logs are persisted outside the container with host bind mounts:
 

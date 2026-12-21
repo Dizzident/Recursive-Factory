@@ -3,10 +3,11 @@ import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { getLogger } from "@/lib/logging/logger";
 import { logRequestEnd, logRequestStart } from "@/lib/logging/request-log";
+import { HostRequestError, HostUnreachable, ProtocolMismatch } from "@/lib/agent-host/client";
+import { ensureLinkForRow } from "@/lib/agent-host/links";
 import { getRuntimeSessionById } from "@/lib/claude/runtime-session-repo";
 import {
   clearPermissionRequestForRuntime,
-  getRuntimeSessionForMessage,
   touchRuntimeSessionActivity
 } from "@/lib/claude/runtime-session-service";
 import { hasProjectAccess } from "@/lib/mock-db";
@@ -57,25 +58,17 @@ export async function POST(request: Request) {
     );
   }
 
-  const runtimeSession = getRuntimeSessionForMessage(runtimeSessionId);
+  const runtimeSession = getRuntimeSessionById(runtimeSessionId);
   if (!runtimeSession) {
-    const persisted = getRuntimeSessionById(runtimeSessionId);
-    if (persisted?.status === "expired") {
-      logRequestEnd(logger, requestLog, 409, { userId: user.id, runtimeSessionId, reason: "session_expired" });
-      return NextResponse.json(
-        { error: "session_expired", error_description: "Runtime session expired due to inactivity." },
-        { status: 409 }
-      );
-    }
-    if (persisted?.status === "detached") {
-      logRequestEnd(logger, requestLog, 409, { userId: user.id, runtimeSessionId, reason: "session_detached" });
-      return NextResponse.json(
-        { error: "session_detached_reconnect_required", error_description: "Runtime session is detached. Reconnect stream first." },
-        { status: 409 }
-      );
-    }
     logRequestEnd(logger, requestLog, 404, { userId: user.id, runtimeSessionId, reason: "session_not_found" });
     return NextResponse.json({ error: "session_not_found", error_description: "Runtime session not found." }, { status: 404 });
+  }
+  if (runtimeSession.status === "expired") {
+    logRequestEnd(logger, requestLog, 409, { userId: user.id, runtimeSessionId, reason: "session_expired" });
+    return NextResponse.json(
+      { error: "session_expired", error_description: "Runtime session expired due to inactivity." },
+      { status: 409 }
+    );
   }
 
   if (runtimeSession.userId !== user.id) {
@@ -88,22 +81,54 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "forbidden", error_description: "Project access denied." }, { status: 403 });
   }
 
-  if (action === "message") {
-    if (!runtimeSession.manager.isRunning()) {
-      logRequestEnd(logger, requestLog, 409, { userId: user.id, runtimeSessionId, reason: "session_inactive" });
+  if (!runtimeSession.hostOwned) {
+    logRequestEnd(logger, requestLog, 409, { userId: user.id, runtimeSessionId, reason: "session_detached" });
+    return NextResponse.json(
+      { error: "session_detached_reconnect_required", error_description: "Runtime session is detached. Reconnect stream first." },
+      { status: 409 }
+    );
+  }
+
+  // The conversation's process lives in the agent host; this server only relays. After a restart of this server the
+  // link is created on demand and continues from the stored event cursor.
+  const link = ensureLinkForRow(runtimeSession);
+  const failure = (error: unknown) => {
+    if (error instanceof HostUnreachable || error instanceof ProtocolMismatch) {
+      logRequestEnd(logger, requestLog, 503, { userId: user.id, runtimeSessionId, reason: "agent_host_unreachable" });
       return NextResponse.json(
-        { error: "session_inactive", error_description: "Claude runtime is no longer running for this session." },
+        {
+          error: error instanceof ProtocolMismatch ? "agent_host_protocol_mismatch" : "agent_host_unreachable",
+          error_description: `${error.message} Nothing was lost: try again in a moment.`
+        },
+        { status: 503 }
+      );
+    }
+    if (error instanceof HostRequestError) {
+      const draining = error.hostCode === "draining";
+      logRequestEnd(logger, requestLog, 409, { userId: user.id, runtimeSessionId, reason: error.hostCode });
+      return NextResponse.json(
+        {
+          error: draining ? "agent_host_draining" : error.hostCode === "not_running" || error.hostCode === "not_found" ? "session_inactive" : error.hostCode,
+          error_description: draining ? "The agent host is being updated; the conversation resumes on its own. Send the message after it resumes." : error.message
+        },
         { status: 409 }
       );
     }
+    throw error;
+  };
 
+  if (action === "message") {
     const text = typeof body.text === "string" ? body.text.trim() : "";
     if (!text) {
       logRequestEnd(logger, requestLog, 400, { userId: user.id, runtimeSessionId, reason: "missing_text" });
       return NextResponse.json({ error: "invalid_request", error_description: "text is required for action=message." }, { status: 400 });
     }
 
-    runtimeSession.manager.sendMessage(text);
+    try {
+      await link.sendMessage(text);
+    } catch (error) {
+      return failure(error);
+    }
     transitionSession(runtimeSession.appSessionId, "executing");
     touchRuntimeSessionActivity(runtimeSessionId);
     logRequestEnd(logger, requestLog, 200, { userId: user.id, runtimeSessionId, action });
@@ -125,15 +150,11 @@ export async function POST(request: Request) {
     );
   }
 
-  if (!runtimeSession.manager.isRunning()) {
-    logRequestEnd(logger, requestLog, 409, { userId: user.id, runtimeSessionId, reason: "session_inactive" });
-    return NextResponse.json(
-      { error: "session_inactive", error_description: "Claude runtime is no longer running for this session." },
-      { status: 409 }
-    );
+  try {
+    await link.respondToPermission(toolUseId, granted, message);
+  } catch (error) {
+    return failure(error);
   }
-
-  runtimeSession.manager.respondToPermission(toolUseId, granted, message);
   clearPermissionRequestForRuntime(runtimeSessionId, toolUseId);
   touchRuntimeSessionActivity(runtimeSessionId);
   logRequestEnd(logger, requestLog, 200, { userId: user.id, runtimeSessionId, action, toolUseId, granted });

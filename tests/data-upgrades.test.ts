@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { getRuntimeSessionById, upsertRuntimeSessionByComposite } from "@/lib/claude/runtime-session-repo";
 import { CURRENT_DATA_SCHEMA_VERSION, getDataSchemaVersionForTests, runDataUpgrades } from "@/lib/mock-db";
 import { getDb } from "@/lib/db/connection";
 import { getProjectById, getProjectMaxParallelSessions, getSystemSettings, listAllProjects } from "@/lib/mock-db";
@@ -58,11 +59,43 @@ describe("data upgrades", () => {
 
     runDataUpgrades();
 
-    expect(getDataSchemaVersionForTests()).toBe("9");
+    expect(getDataSchemaVersionForTests()).toBe(CURRENT_DATA_SCHEMA_VERSION);
     for (const project of listAllProjects()) {
       expect(getProjectById(project.id)?.maxParallelSessions).toBe(project.id === "p-recursive-factory" ? 3 : 2);
       expect(getProjectMaxParallelSessions(project.id)).toBe(project.id === "p-recursive-factory" ? 3 : 2);
     }
     expect(getSystemSettings()).toMatchObject({ globalMaxParallelSessions: 4, backgroundJobCap: 2, planLaneSize: 1 });
+  });
+
+  it("v10 adds the agent host columns to runtime sessions without touching existing rows", () => {
+    const db = getDb();
+    upsertRuntimeSessionByComposite({
+      runtimeSessionId: "rt-v9",
+      userId: "u-admin",
+      projectId: "p-recursive-core",
+      appSessionId: "s-1201",
+      tabId: "tab",
+      cwd: "/tmp/x",
+      snapshotDir: "/tmp/x/rt-v9",
+      status: "active",
+      started: true,
+      claudeSessionId: "claude-1"
+    });
+    // Put the table back as a v9 one.
+    for (const column of ["host_owned", "host_state", "host_last_offset", "paused_at"]) {
+      db.exec(`ALTER TABLE claude_runtime_sessions DROP COLUMN ${column}`);
+    }
+    db.prepare("INSERT INTO metadata (key, value) VALUES ('data_schema_version', '9') ON CONFLICT(key) DO UPDATE SET value = '9'").run();
+
+    runDataUpgrades();
+
+    expect(getDataSchemaVersionForTests()).toBe(CURRENT_DATA_SCHEMA_VERSION);
+    const row = getRuntimeSessionById("rt-v9");
+    expect(row).toMatchObject({ claudeSessionId: "claude-1", status: "active", started: true, hostOwned: false, hostLastOffset: 0 });
+    expect(row?.hostState).toBeUndefined();
+    expect(row?.pausedAt).toBeUndefined();
+    // Running the upgrade again changes nothing (fresh databases already have the columns).
+    db.prepare("INSERT INTO metadata (key, value) VALUES ('data_schema_version', '9') ON CONFLICT(key) DO UPDATE SET value = '9'").run();
+    expect(() => runDataUpgrades()).not.toThrow();
   });
 });

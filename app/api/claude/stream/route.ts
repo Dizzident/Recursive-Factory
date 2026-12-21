@@ -2,7 +2,11 @@ import { mkdirSync } from "node:fs";
 
 import { getSessionUser } from "@/lib/auth";
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
-import { ClaudeSessionManager } from "@/lib/claude/claude-session";
+import { HostUnreachable, ProtocolMismatch, getHostClient } from "@/lib/agent-host/client";
+import type { HostSubscription } from "@/lib/agent-host/client";
+import { HostSessionLink, credentialEnvOnly } from "@/lib/agent-host/session-link";
+import { resolveStartOffset } from "@/lib/agent-host/stream-offset";
+import { noteHostReachable, noteHostUnreachable } from "@/lib/agent-host/backoff";
 import { initialExecutionPrompt } from "@/lib/claude/session-plan";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
@@ -13,9 +17,6 @@ import {
   ensureRuntimeSession,
   findLiveRuntimeTabForAppSession,
   markRuntimeSessionStarted,
-  markRuntimeSessionStopped,
-  persistStdinPayload,
-  persistStdoutLine,
   touchRuntimeSessionActivity
 } from "@/lib/claude/runtime-session-service";
 import type { ClaudeEvent, ClaudeSseFrame } from "@/lib/claude/types";
@@ -32,8 +33,9 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 const logger = getLogger("api.claude.stream");
 
-function buildSseFrame(payload: ClaudeSseFrame): string {
-  return `data: ${JSON.stringify(payload)}\n\n`;
+/** `id` is the event's offset in the conversation log: a reconnecting browser sends it back as Last-Event-ID. */
+function buildSseFrame(payload: ClaudeSseFrame, id?: number): string {
+  return `${id === undefined ? "" : `id: ${id}\n`}data: ${JSON.stringify(payload)}\n\n`;
 }
 
 function sseHeaders(): HeadersInit {
@@ -44,11 +46,12 @@ function sseHeaders(): HeadersInit {
   };
 }
 
-function buildSingleEventStream(payload: ClaudeSseFrame): Response {
+function buildSingleEventStream(payload: ClaudeSseFrame, retry = false): Response {
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
-      controller.enqueue(encoder.encode(buildSseFrame(payload)));
+      // `retry` asks the browser to reconnect in 5 s (the agent host may be back by then).
+      controller.enqueue(encoder.encode(`${retry ? "retry: 5000\n" : ""}${buildSseFrame(payload)}`));
       controller.close();
     }
   });
@@ -172,45 +175,73 @@ export async function GET(request: Request) {
     storagePath: settings.runtimeDataRoot,
     cwd: workingDirectory,
     auth: auth.info,
-    createManager: ({ resumeSessionId }) =>
-      new ClaudeSessionManager(
-        {
-          cwd: workingDirectory,
-          uid: projectIdentity.uid,
-          gid: projectIdentity.gid,
-          env: withProjectEnv(projectId, auth.env),
-          maxTurns: EXECUTION_MAX_TURNS,
-          permissionMode: settings.sessionPermissionMode,
-          resumeSessionId: resumeSessionId || appSession.claudeSessionId,
-          onStdinWrite: (payload) => {
-            persistStdinPayload(runtimeSession.runtimeSessionId, payload as unknown as Record<string, unknown>);
-          },
-          onStdoutLine: (line) => {
-            persistStdoutLine(runtimeSession.runtimeSessionId, line);
-          }
-        },
-        auth.info
-      )
+    createManager: ({ runtimeSessionId, snapshotDir }) => new HostSessionLink({ runtimeSessionId, appSessionId, projectId, snapshotDir })
   });
+  const runtimeSessionId = runtimeSession.runtimeSessionId;
 
   updateSessionClaudeRuntime({
     sessionId: appSessionId,
-    runtimeSessionId: runtimeSession.runtimeSessionId,
+    runtimeSessionId,
     authMode: runtimeSession.auth.mode
   });
 
-  attachRuntimeRecorder({ manager: runtimeSession.manager, runtimeSessionId: runtimeSession.runtimeSessionId, appSessionId, projectId });
+  attachRuntimeRecorder({ manager: runtimeSession.manager, runtimeSessionId, appSessionId, projectId });
 
-  if (!runtimeSession.started) {
-    markRuntimeSessionStarted(runtimeSession.runtimeSessionId);
+  // The conversation lives in the agent host: attach to its process (a restart of this server did not touch it), or
+  // start one. A paused conversation (host update) stays paused and is resumed by the host's update flow.
+  const initialPrompt = initialExecutionPrompt(getSessionById(appSessionId) ?? appSession, runtimeSession.claudeSessionId);
+  let mode: "attached" | "started" | "paused";
+  try {
+    mode = await runtimeSession.manager.attachOrStart({
+      appSessionId,
+      projectId,
+      cwd: workingDirectory,
+      snapshotDir: runtimeSession.snapshotDir,
+      env: credentialEnvOnly(auth.env),
+      options: {
+        maxTurns: EXECUTION_MAX_TURNS,
+        permissionMode: settings.sessionPermissionMode,
+        resumeSessionId: runtimeSession.claudeSessionId || appSession.claudeSessionId
+      },
+      message: initialPrompt || undefined,
+      messageKind: initialPrompt ? "execution" : "continuation"
+    });
+    noteHostReachable();
+  } catch (error) {
+    const unreachable = error instanceof HostUnreachable || error instanceof ProtocolMismatch;
+    if (unreachable) {
+      noteHostUnreachable();
+    }
+    const message = error instanceof Error ? error.message : "The agent host could not start the conversation.";
+    scopedRequestLogger.error("agent host request failed", { runtimeSessionId, error: serializeError(error), unreachable });
+    logRequestEnd(logger, requestLog, 200, { userId: user.id, streamEvent: unreachable ? "agent_host_unreachable" : "agent_host_error" });
+    // Not fatal for the conversation (nothing is lost): the browser keeps its place and reconnects on its own.
+    return buildSingleEventStream({
+      runtimeSessionId,
+      appSessionId,
+      projectId,
+      event: {
+        type: "error",
+        message,
+        fatal: !unreachable,
+        code: error instanceof ProtocolMismatch ? "agent_host_protocol_mismatch" : unreachable ? "agent_host_unreachable" : undefined,
+        auth: runtimeSession.auth
+      },
+      final: !unreachable
+    }, unreachable);
+  }
+
+  if (mode === "started") {
+    markRuntimeSessionStarted(runtimeSessionId);
     if (appSession.status !== "completed" && appSession.status !== "failed") {
       transitionSession(appSessionId, "executing");
     }
-    const initialPrompt = initialExecutionPrompt(getSessionById(appSessionId) ?? appSession, runtimeSession.claudeSessionId);
-    runtimeSession.manager.start(initialPrompt);
   }
 
+  const startOffset = resolveStartOffset(request);
   const encoder = new TextEncoder();
+  let subscription: HostSubscription | undefined;
+  let cleanupStream: (() => void) | undefined;
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       let closed = false;
@@ -219,85 +250,70 @@ export async function GET(request: Request) {
           return;
         }
         closed = true;
+        cleanupStream?.();
         controller.close();
       };
 
-      const emit = (event: ClaudeEvent) => {
+      const emit = (event: ClaudeEvent, offset?: number, final?: boolean) => {
         if (closed) {
           return;
         }
-        // Recording (event log, conversation id, cost, turn state) is done by the runtime recorder on the manager.
-        touchRuntimeSessionActivity(runtimeSession.runtimeSessionId);
-
         const frame: ClaudeSseFrame = {
-          runtimeSessionId: runtimeSession.runtimeSessionId,
+          runtimeSessionId,
           appSessionId,
           projectId,
           event,
-          recovered: runtimeSession.recovered || undefined
+          recovered: runtimeSession.recovered || undefined,
+          offset,
+          final: final || undefined
         };
-        controller.enqueue(encoder.encode(buildSseFrame(frame)));
+        controller.enqueue(encoder.encode(buildSseFrame(frame, offset)));
       };
-
-      const onEvent = (event: ClaudeEvent) => {
-        emit(event);
-      };
-      const onError = (error: unknown) => {
-        const message = error instanceof Error ? error.message : "Claude runtime failed.";
-        scopedRequestLogger.error("runtime manager error", {
-          runtimeSessionId: runtimeSession.runtimeSessionId,
-          projectId,
-          appSessionId,
-          error: serializeError(error),
-          message
-        });
-        logRequestError(logger, requestLog, error, { userId: user.id, runtimeSessionId: runtimeSession.runtimeSessionId });
-        emit({
-          type: "error",
-          message,
-          fatal: true,
-          auth: runtimeSession.auth
-        });
-      };
-      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
-        markRuntimeSessionStopped(runtimeSession.runtimeSessionId);
-        logRequestEnd(logger, requestLog, 200, {
-          userId: user.id,
-          runtimeSessionId: runtimeSession.runtimeSessionId,
-          exitCode: code,
-          signal
-        });
-        emit({ type: "exit", code, signal });
-        closeStream();
-      };
-
-      runtimeSession.manager.on("event", onEvent);
-      runtimeSession.manager.on("error", onError);
-      runtimeSession.manager.on("exit", onExit);
 
       const heartbeatTimer = setInterval(() => {
-        emit({
-          type: "heartbeat",
-          at: new Date().toISOString()
-        });
+        touchRuntimeSessionActivity(runtimeSessionId);
+        emit({ type: "heartbeat", at: new Date().toISOString() });
       }, 15000);
 
-      const cleanup = () => {
+      cleanupStream = () => {
         clearInterval(heartbeatTimer);
-        runtimeSession.manager.off("event", onEvent);
-        runtimeSession.manager.off("error", onError);
-        runtimeSession.manager.off("exit", onExit);
+        subscription?.close();
       };
 
+      // Replays the logged events from the browser's offset, then follows live ones: a reload, a dropped connection
+      // or a restart of this server shows the whole conversation again.
+      subscription = getHostClient().subscribe(runtimeSessionId, startOffset, {
+        onEvent: (offset, _at, event) => emit(event, offset),
+        onState: (info) => {
+          if (info.state === "exited") {
+            emit({ type: "exit", code: info.exitCode ?? null, signal: null }, undefined, true);
+            logRequestEnd(logger, requestLog, 200, { userId: user.id, runtimeSessionId, exitCode: info.exitCode ?? null });
+            closeStream();
+          }
+        },
+        onClose: (error) => {
+          if (closed || !error) {
+            return;
+          }
+          const unreachable = error instanceof HostUnreachable || error instanceof ProtocolMismatch;
+          scopedRequestLogger.warn("agent host subscription lost", { runtimeSessionId, error: serializeError(error) });
+          emit({
+            type: "error",
+            message: error.message,
+            code: error instanceof ProtocolMismatch ? "agent_host_protocol_mismatch" : unreachable ? "agent_host_unreachable" : undefined,
+            auth: runtimeSession.auth
+          });
+          closeStream();
+        }
+      });
+
       request.signal.addEventListener("abort", () => {
-        cleanup();
-        logRequestEnd(logger, requestLog, 499, {
-          userId: user.id,
-          runtimeSessionId: runtimeSession.runtimeSessionId,
-          aborted: true
-        });
+        logRequestEnd(logger, requestLog, 499, { userId: user.id, runtimeSessionId, aborted: true });
         closeStream();
       });
+    },
+    cancel() {
+      cleanupStream?.();
     }
   });
 

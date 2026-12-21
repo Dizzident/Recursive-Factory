@@ -1,0 +1,3 @@
+#!/usr/bin/env node
+// `claude` on PATH for tests of the stream route: behaves like the mock CLI.
+import "../mock-claude.mjs";

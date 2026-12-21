@@ -3,7 +3,8 @@ import { requestDecision } from "@/lib/autonomy/decisions";
 import { checkEscalation, failureCount, recordFailure } from "@/lib/autonomy/guards";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
-import { hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
+import { mayAttemptHostWork } from "@/lib/agent-host/backoff";
+import { hasHostOwnedRuntimeForAppSession, hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { listAllProjects, listSessionsForProject } from "@/lib/mock-db";
 import type { Session } from "@/lib/types";
@@ -19,12 +20,16 @@ export const RESTART_MESSAGE =
 /** A session that went quiet this recently may be a person opening it right now; leave it alone for a moment. */
 const RESUME_GRACE_MS = Number(process.env.RF_AUTOPILOT_RESUME_GRACE_MS || "60000");
 
-/** Executing sessions whose agent was interrupted: no live process, and not sitting idle after a finished turn. */
+/**
+ * Executing sessions whose agent was interrupted: no live process, and not sitting idle after a finished turn.
+ * Conversations the agent host owns are never interrupted by an app restart, and one it paused for an update is
+ * resumed by the update flow: neither is recovered here (that would resume the same conversation twice).
+ */
 export function findInterruptedSessions(now: Date = new Date()): Session[] {
   const interrupted: Session[] = [];
   for (const project of listAllProjects()) {
     for (const session of listSessionsForProject(project.id)) {
-      if (session.status !== "executing" || hasLiveRuntimeForAppSession(session.id)) {
+      if (session.status !== "executing" || hasLiveRuntimeForAppSession(session.id) || hasHostOwnedRuntimeForAppSession(session.id)) {
         continue;
       }
       // An idle agent whose process went away (idle timeout) finished its turn: that is finished work, not an interruption.
@@ -55,6 +60,11 @@ export interface RecoveryDeps {
 export async function recoverInterruptedSessions(deps: RecoveryDeps = {}): Promise<Array<{ sessionId: string; outcome: RecoveryOutcome }>> {
   const start = deps.start ?? startAgentInBackground;
   const results: Array<{ sessionId: string; outcome: RecoveryOutcome }> = [];
+  // The agent host was unreachable a moment ago: wait out the backoff instead of trying (and counting failures) again.
+  if (!mayAttemptHostWork(deps.now?.getTime())) {
+    logger.info("recovery waits for the agent host (backoff)");
+    return results;
+  }
   for (const session of findInterruptedSessions(deps.now)) {
     const rules = loadPolicy(session.projectId).rules;
     const context = { projectId: session.projectId, sessionId: session.id };
@@ -85,9 +95,15 @@ export async function recoverInterruptedSessions(deps: RecoveryDeps = {}): Promi
       continue;
     }
 
-    recordFailure("resume", session.id);
     try {
       const started = await start({ sessionId: session.id, message: RESTART_MESSAGE });
+      if (!started.ok && started.hostUnreachable) {
+        // Not the session's fault and nothing is lost: the attempt does not count, and the rest wait for the host too.
+        logger.warn("agent host unreachable, recovery postponed", { ...context, reason: started.reason });
+        results.push({ sessionId: session.id, outcome: "skipped" });
+        break;
+      }
+      recordFailure("resume", session.id);
       if (started.ok) {
         recordAutopilotEvent({
           projectId: session.projectId,

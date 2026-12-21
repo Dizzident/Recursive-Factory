@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 
+import { getAgentHostHealth } from "@/lib/agent-host/update";
 import { fetchGithubWorkflowRuns } from "@/lib/github";
 import { getDefaultDbPath } from "@/lib/db/connection";
 import { getLogDirectory } from "@/lib/logging/logger";
@@ -75,6 +76,27 @@ async function claudeVersion(): Promise<string> {
   }
 }
 
+/** The agent host (it owns the agents' conversations) as the Deployment Check reads it: reachable or not, versions, load. */
+export async function describeAgentHost(): Promise<string[]> {
+  const health = await getAgentHostHealth();
+  const lines: string[] = [];
+  if (!health.reachable) {
+    lines.push(`Agent host: UNREACHABLE at ${health.socketPath} (${oneLine(health.error ?? "no answer", 200)}); conversations keep running in it if it is up, the app retries with backoff (${health.retryFailures} consecutive failures)`);
+    return lines;
+  }
+  if (health.state === "protocol_mismatch") {
+    lines.push(`Agent host: PROTOCOL MISMATCH (app speaks ${health.appProtocol}, host ${health.hostProtocol ?? "unknown"}); update the older side`);
+    return lines;
+  }
+  lines.push(
+    `Agent host: reachable, version ${health.hostVersion}, protocol ${health.hostProtocol} (app ${health.appProtocol}), up ${((health.uptimeSec ?? 0) / 3600).toFixed(1)} h; conversations running ${health.running}, idle ${health.idle}, paused ${health.paused}${health.draining ? "; DRAINING" : ""}`
+  );
+  for (const warning of health.warnings) {
+    lines.push(`  warning: ${warning}`);
+  }
+  return lines;
+}
+
 /** Process, host, scheduler, storage, checkout and CI facts for a DevOps sanity check. */
 export async function collectDeployment(context: CollectorContext): Promise<string> {
   const settings = getSystemSettings();
@@ -86,6 +108,7 @@ export async function collectDeployment(context: CollectorContext): Promise<stri
     diskUsage("Data volume", settings.runtimeDataRoot),
     diskUsage("Code volume", settings.sourceCodeRoot),
     diskUsage("Log volume", getLogDirectory()),
+    ...(await describeAgentHost()),
     `Scheduler: ${settings.schedulerEnabled ? "enabled" : "DISABLED"}, display timezone ${settings.schedulerTimezone}; Claude auto-update ${settings.claudeAutoUpdateEnabled ? "on" : "off"}`
   ];
 

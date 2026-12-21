@@ -1,14 +1,23 @@
-import { beforeEach } from "vitest";
+import { afterEach, beforeEach } from "vitest";
 
 import { resetAuthTerminalStoreForTests } from "@/lib/claude/auth-terminal-store";
 import { resetBackgroundJobsForTests } from "@/lib/claude/background-jobs";
 import { resetReservedSlotsForTests } from "@/lib/parallel/capacity";
+import { resetHostBackoffForTests } from "@/lib/agent-host/backoff";
 import { resetClaudeSessionStoreForTests } from "@/lib/claude/session-store";
 import { resetDatabaseForTests } from "@/lib/mock-db";
 import { resetOAuthStateForTests } from "@/lib/oauth";
 import { resetSchedulerForTests } from "@/lib/scheduler";
 
+afterEach(async () => {
+  // Hosts started by a test (in-process) are stopped here; the dynamic import keeps tests that do not use one light.
+  const { closeTestHosts } = await import("./agent-host-harness");
+  resetClaudeSessionStoreForTests();
+  await closeTestHosts();
+});
+
 beforeEach(() => {
+  resetHostBackoffForTests();
   resetAuthTerminalStoreForTests();
   resetBackgroundJobsForTests();
   resetReservedSlotsForTests();

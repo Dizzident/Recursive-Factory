@@ -75,6 +75,8 @@ export type ClaudeEvent =
       fatal?: boolean;
       raw?: Record<string, unknown>;
       auth?: ClaudeRuntimeAuthInfo;
+      /** Set when the app could not reach the agent host (the conversation itself is not affected). */
+      code?: "agent_host_unreachable" | "agent_host_protocol_mismatch";
     }
   | {
       type: "exit";
@@ -84,6 +86,19 @@ export type ClaudeEvent =
   | {
       type: "heartbeat";
       at: string;
+    }
+  | {
+      /** A message the user (or the app, for example a continuation after a pause) sent into the conversation. */
+      type: "user_message";
+      text: string;
+      /** The execution prompt: logged, but not shown in the conversation. */
+      hidden?: boolean;
+    }
+  | {
+      /** Something the agent host did to the conversation (paused, resumed, process lost). Not output of Claude. */
+      type: "notice";
+      code: "paused" | "resumed" | "host_restarted" | "interrupted" | "stopped";
+      message: string;
     };
 
 export interface ClaudeMessageInput {
@@ -107,4 +122,8 @@ export interface ClaudeSseFrame {
   projectId: string;
   event: ClaudeEvent;
   recovered?: boolean;
+  /** Position of the event in the conversation log; a reconnecting browser asks to continue after it. */
+  offset?: number;
+  /** Last frame of the stream (the conversation ended or cannot continue): the browser must not reconnect. */
+  final?: boolean;
 }

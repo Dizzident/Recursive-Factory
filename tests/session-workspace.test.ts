@@ -1,3 +1,4 @@
+import { startTestHost } from "./agent-host-harness";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -37,6 +38,18 @@ import {
   usesSharedCheckout
 } from "@/lib/session-workspace";
 import { PROJECT, clearBusyProject, fakeRunner } from "./autonomy-helpers";
+
+const hostClients = new Map<unknown, import("@/lib/agent-host/client").HostClient>();
+/** An in-process agent host whose Claude processes are made by `spawn` (the fake child); one host per spawn function. */
+async function hostFor(spawn: unknown) {
+  const known = hostClients.get(spawn);
+  if (known) {
+    return known;
+  }
+  const started = await startTestHost({ spawnImpl: spawn as never });
+  hostClients.set(spawn, started.client);
+  return started.client;
+}
 
 const authOk = async () => ({ mode: "api_key" as const, env: {} as NodeJS.ProcessEnv, info: { mode: "api_key" as const } });
 const later = new Date(Date.now() + 10 * 60_000);
@@ -121,7 +134,7 @@ describe("session commands run in the worktree", () => {
     const session = newSession();
     const child = fakeChild();
     const spawn = vi.fn(() => child as never);
-    const started = await startAgentInBackground({ sessionId: session.id }, { resolveAuth: authOk, spawn });
+    const started = await startAgentInBackground({ sessionId: session.id }, { resolveAuth: authOk, client: await hostFor(spawn) });
     expect(started).toMatchObject({ ok: true });
     const options = (spawn.mock.calls[0] as unknown as [string, string[], { cwd: string }])[2];
     const expected = sessionWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT, session.id);
@@ -134,7 +147,7 @@ describe("session commands run in the worktree", () => {
     const spawn = vi.fn();
     const result = await startAgentInBackground(
       { sessionId: session.id },
-      { resolveAuth: authOk, spawn: spawn as never, workspace: { createWorktree: async () => ({ ok: false, error: "git_failure", errorDescription: "no space" }) } }
+      { resolveAuth: authOk, client: await hostFor(spawn), workspace: { createWorktree: async () => ({ ok: false, error: "git_failure", errorDescription: "no space" }) } }
     );
     expect(result).toMatchObject({ ok: false });
     expect(spawn).not.toHaveBeenCalled();
@@ -157,11 +170,11 @@ describe("session commands run in the worktree", () => {
   it("only treats a live legacy session as using the shared checkout", async () => {
     const worktreeSession = newSession();
     const child = fakeChild();
-    await startAgentInBackground({ sessionId: worktreeSession.id }, { resolveAuth: authOk, spawn: vi.fn(() => child as never) });
+    await startAgentInBackground({ sessionId: worktreeSession.id }, { resolveAuth: authOk, client: await hostFor(vi.fn(() => child as never)) });
     expect(sharedCheckoutInUse(PROJECT)).toBe(false);
     const legacy = newSession();
     updateSessionClaudeRuntime({ sessionId: legacy.id, claudeSessionId: "claude-old" });
-    await startAgentInBackground({ sessionId: legacy.id, message: "go" }, { resolveAuth: authOk, spawn: vi.fn(() => fakeChild() as never) });
+    await startAgentInBackground({ sessionId: legacy.id, message: "go" }, { resolveAuth: authOk, client: await hostFor(vi.fn(() => fakeChild() as never)) });
     expect(sharedCheckoutInUse(PROJECT)).toBe(true);
   });
 });
@@ -242,7 +255,7 @@ describe.skipIf(process.getuid?.() === 0)("worktree lifecycle of sessions with r
     const spawn = vi.fn(() => fakeChild() as never);
     const results = await recoverInterruptedSessions({
       now: later,
-      start: (input) => startAgentInBackground(input, { resolveAuth: authOk, spawn, workspace: real })
+      start: async (input) => startAgentInBackground(input, { resolveAuth: authOk, client: await hostFor(spawn), workspace: real })
     });
     expect(results).toContainEqual({ sessionId: session.id, outcome: "resumed" });
     const options = (spawn.mock.calls[0] as unknown as [string, string[], { cwd: string }])[2];

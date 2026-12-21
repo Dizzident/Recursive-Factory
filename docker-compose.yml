@@ -9,6 +9,7 @@ services:
       RF_RUNTIME_DATA_ROOT: /srv/recursive-factory/data
       RF_SOURCE_CODE_ROOT: /srv/recursive-factory/code
       RF_USER_HOME_ROOT: /srv/recursive-factory/homes
+      RF_RUN_DIR: /srv/recursive-factory/run
       RF_LOG_DIR: /srv/recursive-factory/logs
       RF_LOG_LEVEL: info
       RF_LOG_RETENTION_DAYS: "14"
@@ -30,9 +31,56 @@ services:
       - rf_code:/srv/recursive-factory/code
       - rf_data:/srv/recursive-factory/data
       - rf_homes:/srv/recursive-factory/homes
+      # The agent host's control socket (root-only, 0600 in a 0700 folder). Both containers run as root.
+      - rf_run:/srv/recursive-factory/run
       - ./.data/logs:/srv/recursive-factory/logs
     ports:
       - "${RF_HOST_PORT:-3000}:3000"
+    restart: unless-stopped
+  # Owns the Claude CLI processes of the agents' conversations, so they survive restarts and redeploys of `app`.
+  # Same image; no database, no app secrets, no GitHub credentials. See docs/AGENT_HOST.md.
+  agent-host:
+    image: recursive-factory:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command:
+      - node
+      - --experimental-transform-types
+      - --disable-warning=ExperimentalWarning
+      - --disable-warning=MODULE_TYPELESS_PACKAGE_JSON
+      - --import
+      - ./scripts/ts-register.mjs
+      - scripts/agent-host.mjs
+    environment:
+      RF_ROLE: agent-host
+      RF_RUNTIME_DATA_ROOT: /srv/recursive-factory/data
+      RF_SOURCE_CODE_ROOT: /srv/recursive-factory/code
+      RF_USER_HOME_ROOT: /srv/recursive-factory/homes
+      RF_RUN_DIR: /srv/recursive-factory/run
+      RF_LOG_DIR: /srv/recursive-factory/logs
+      RF_LOG_LEVEL: info
+      RF_LOG_RETENTION_DAYS: "14"
+      RF_LOG_ENABLE_CONSOLE: "1"
+      RF_LOG_ENABLE_FILE: "1"
+      RF_STRICT_PROJECT_USERS: "1"
+      RF_APP_USER: root
+      RF_PROJECT_UID_MIN: "20000"
+      RF_PROJECT_UID_RANGE: "40000"
+      RF_BUILD_ID: ${RF_BUILD_ID:-local}
+    volumes:
+      - rf_code:/srv/recursive-factory/code
+      - rf_data:/srv/recursive-factory/data
+      - rf_homes:/srv/recursive-factory/homes
+      - rf_run:/srv/recursive-factory/run
+      - ./.data/logs:/srv/recursive-factory/logs
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect('/srv/recursive-factory/run/agent-host.sock').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 30s
     restart: unless-stopped
   test:
     image: recursive-factory:local
@@ -68,3 +116,4 @@ volumes:
   rf_data:
   rf_test_data:
   rf_homes:
+  rf_run:

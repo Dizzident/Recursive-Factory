@@ -17,6 +17,13 @@ export interface ClaudeRuntimeSessionRow {
   createdAt: string;
   updatedAt: string;
   lastActivityAt: string;
+  /** The agent host owns this conversation's process (it survives restarts of the app). */
+  hostOwned: boolean;
+  /** Last state the host reported: starting, running, idle, paused or exited. */
+  hostState?: string;
+  /** Number of the host's events for this conversation the app has already processed. */
+  hostLastOffset: number;
+  pausedAt?: string;
 }
 
 export interface ClaudePermissionRequestRow {
@@ -42,6 +49,10 @@ interface RuntimeSessionDbRow {
   created_at: string;
   updated_at: string;
   last_activity_at: string;
+  host_owned: number;
+  host_state: string | null;
+  host_last_offset: number;
+  paused_at: string | null;
 }
 
 interface PermissionDbRow {
@@ -67,7 +78,11 @@ function toRuntimeRow(row: RuntimeSessionDbRow): ClaudeRuntimeSessionRow {
     snapshotDir: row.snapshot_dir,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    lastActivityAt: row.last_activity_at
+    lastActivityAt: row.last_activity_at,
+    hostOwned: row.host_owned === 1,
+    hostState: row.host_state ?? undefined,
+    hostLastOffset: row.host_last_offset ?? 0,
+    pausedAt: row.paused_at ?? undefined
   };
 }
 
@@ -209,6 +224,10 @@ export function updateRuntimeSession(
     cwd: string;
     snapshotDir: string;
     lastActivityAt: string;
+    hostOwned: boolean;
+    hostState: string | null;
+    hostLastOffset: number;
+    pausedAt: string | null;
   }>
 ): ClaudeRuntimeSessionRow | undefined {
   const current = getRuntimeSessionById(runtimeSessionId);
@@ -230,7 +249,11 @@ export function updateRuntimeSession(
           cwd = ?,
           snapshot_dir = ?,
           updated_at = ?,
-          last_activity_at = ?
+          last_activity_at = ?,
+          host_owned = ?,
+          host_state = ?,
+          host_last_offset = ?,
+          paused_at = ?
       WHERE runtime_session_id = ?
     `
     )
@@ -243,6 +266,10 @@ export function updateRuntimeSession(
       patch.snapshotDir ?? current.snapshotDir,
       nextUpdatedAt,
       nextLastActivity,
+      (patch.hostOwned ?? current.hostOwned) ? 1 : 0,
+      patch.hostState === undefined ? (current.hostState ?? null) : patch.hostState,
+      patch.hostLastOffset ?? current.hostLastOffset,
+      patch.pausedAt === undefined ? (current.pausedAt ?? null) : patch.pausedAt,
       runtimeSessionId
     );
 
@@ -360,4 +387,12 @@ export function deleteRuntimeSession(runtimeSessionId: string): void {
     database.prepare("DELETE FROM claude_runtime_sessions WHERE runtime_session_id = ?").run(id);
   });
   tx(runtimeSessionId);
+}
+
+/** Runtime sessions the host owns and has not finished with (running, idle or paused), for reconciling after a restart. */
+export function listHostOwnedRuntimeSessions(): ClaudeRuntimeSessionRow[] {
+  const rows = getDb()
+    .prepare("SELECT * FROM claude_runtime_sessions WHERE host_owned = 1 AND host_state IS NOT NULL AND host_state != 'exited'")
+    .all() as RuntimeSessionDbRow[];
+  return rows.map(toRuntimeRow);
 }

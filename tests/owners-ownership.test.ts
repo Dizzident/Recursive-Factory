@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { getDataSchemaVersionForTests, installOwnerTemplatesForAllProjects, installOwnerTemplatesForProject, listAllProjects, listPlaybooks, createPlaybook, updatePlaybook, deletePlaybook, getPlaybook } from "@/lib/mock-db";
+import { CURRENT_DATA_SCHEMA_VERSION, getDataSchemaVersionForTests, installOwnerTemplatesForAllProjects, installOwnerTemplatesForProject, listAllProjects, listPlaybooks, createPlaybook, updatePlaybook, deletePlaybook, getPlaybook } from "@/lib/mock-db";
 import { detectOwnershipOverlap, findOwnersForPaths, matchesPattern, normalizePattern, normalizeRepoPath, parsePatterns, patternsOverlap } from "@/lib/playbooks/ownership";
 import { OWNER_TEMPLATES } from "@/lib/playbooks/owner-templates";
 import { makeFactoryProject, makePlaybook, playbookInput } from "./playbooks-helpers";
@@ -110,7 +110,7 @@ describe("owner templates", () => {
   });
 
   it("reach existing projects at start-up (upgrade to schema v9), disabled", () => {
-    expect(getDataSchemaVersionForTests()).toBe("9");
+    expect(getDataSchemaVersionForTests()).toBe(CURRENT_DATA_SCHEMA_VERSION);
     const count = installOwnerTemplatesForAllProjects();
     expect(count).toBeGreaterThan(0);
     for (const project of listAllProjects()) {

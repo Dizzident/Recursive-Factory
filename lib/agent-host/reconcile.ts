@@ -1,0 +1,152 @@
+import { HostRequestError, HostUnreachable, ProtocolMismatch, getHostClient } from "@/lib/agent-host/client";
+import type { HostClient } from "@/lib/agent-host/client";
+import { ensureLinkForRow } from "@/lib/agent-host/links";
+import { noteHostReachable, noteHostUnreachable } from "@/lib/agent-host/backoff";
+import { credentialEnvOnly } from "@/lib/agent-host/session-link";
+import { isLiveState } from "@/lib/agent-host/protocol";
+import type { HostInfo, HostSessionInfo } from "@/lib/agent-host/protocol";
+import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
+import { getRuntimeSessionById, listHostOwnedRuntimeSessions, updateRuntimeSession } from "@/lib/claude/runtime-session-repo";
+import { markRuntimeSessionStopped } from "@/lib/claude/runtime-session-service";
+import { destroyRuntimeManager } from "@/lib/claude/session-store";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import { getSessionById } from "@/lib/mock-db";
+import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
+
+const logger = getLogger("agent-host.reconcile");
+
+export interface ReconcileResult {
+  reachable: boolean;
+  protocolMismatch?: boolean;
+  error?: string;
+  host?: HostInfo;
+  followed: number;
+  /** Conversations the app thought were running that the host does not know or reports as exited. */
+  markedExited: string[];
+  /** Conversations resumed after a host update. */
+  resumed: string[];
+  resumeFailed: Array<{ runtimeSessionId: string; reason: string }>;
+}
+
+export interface ReconcileDeps {
+  client?: HostClient;
+  /** Credentials for a resumed conversation (default: the project's Claude login, like a normal start). */
+  resolveEnv?: (info: HostSessionInfo) => Promise<Record<string, string> | undefined>;
+}
+
+let inFlight: Promise<ReconcileResult> | undefined;
+
+async function defaultResolveEnv(info: HostSessionInfo): Promise<Record<string, string> | undefined> {
+  const identity = ensureProjectUnixIdentity(info.projectId);
+  const auth = await resolveClaudeRuntimeAuth({ env: withProjectEnv(info.projectId), uid: identity.uid, gid: identity.gid, cwd: info.cwd });
+  if (auth.mode === "unavailable") {
+    throw new Error(auth.info.reason || "Claude authentication is unavailable.");
+  }
+  return credentialEnvOnly(auth.env);
+}
+
+/**
+ * Brings the app's view in line with the agent host and finishes what a host update paused:
+ *   1. follows every conversation the host still owns (the recorder keeps working without a browser);
+ *   2. marks conversations the host no longer knows or reports exited (a host crash) so recovery can resume them;
+ *   3. when the host is not draining, resumes the conversations it paused for a drain, each exactly once.
+ * One run at a time per process; safe to call as often as wanted.
+ */
+export function reconcileHost(deps: ReconcileDeps = {}): Promise<ReconcileResult> {
+  if (inFlight) {
+    return inFlight;
+  }
+  inFlight = runReconcile(deps).finally(() => {
+    inFlight = undefined;
+  });
+  return inFlight;
+}
+
+async function runReconcile(deps: ReconcileDeps): Promise<ReconcileResult> {
+  const client = deps.client ?? getHostClient();
+  const result: ReconcileResult = { reachable: false, followed: 0, markedExited: [], resumed: [], resumeFailed: [] };
+  let status: Awaited<ReturnType<HostClient["status"]>>;
+  try {
+    status = await client.status();
+  } catch (error) {
+    if (error instanceof HostUnreachable || error instanceof ProtocolMismatch) {
+      noteHostUnreachable();
+      result.error = error.message;
+      result.protocolMismatch = error instanceof ProtocolMismatch;
+      return result;
+    }
+    throw error;
+  }
+  noteHostReachable();
+  result.reachable = true;
+  result.host = status.host;
+  const byId = new Map(status.sessions.map((info) => [info.runtimeSessionId, info]));
+
+  for (const row of listHostOwnedRuntimeSessions()) {
+    const info = byId.get(row.runtimeSessionId);
+    if (!info || info.state === "exited") {
+      updateRuntimeSession(row.runtimeSessionId, { hostState: "exited", pausedAt: null });
+      markRuntimeSessionStopped(row.runtimeSessionId);
+      // The link of the lost conversation stops following it; a restart creates a fresh one.
+      destroyRuntimeManager(row.runtimeSessionId);
+      result.markedExited.push(row.runtimeSessionId);
+      continue;
+    }
+    updateRuntimeSession(row.runtimeSessionId, { hostState: info.state, pausedAt: info.state === "paused" ? (info.pausedAt ?? null) : null });
+    ensureLinkForRow(getRuntimeSessionById(row.runtimeSessionId) ?? row, client).follow();
+    result.followed += 1;
+  }
+
+  if (status.host.draining) {
+    return result;
+  }
+  for (const info of status.sessions) {
+    if (info.state !== "paused" || info.pauseReason !== "drain") {
+      continue;
+    }
+    const session = getSessionById(info.appSessionId);
+    if (!session || session.status !== "executing") {
+      // The session was finished or removed while paused: nothing to continue.
+      await client.request({ op: "stop", runtimeSessionId: info.runtimeSessionId }).catch(() => undefined);
+      continue;
+    }
+    try {
+      const env = await (deps.resolveEnv ?? defaultResolveEnv)(info);
+      await client.request({ op: "resume", runtimeSessionId: info.runtimeSessionId, env });
+      result.resumed.push(info.runtimeSessionId);
+      logger.info("conversation resumed after a host update", { runtimeSessionId: info.runtimeSessionId, sessionId: info.appSessionId, projectId: info.projectId });
+    } catch (error) {
+      if (error instanceof HostRequestError && error.hostCode === "already_running") {
+        continue;
+      }
+      result.resumeFailed.push({ runtimeSessionId: info.runtimeSessionId, reason: error instanceof Error ? error.message : "resume failed" });
+      logger.warn("could not resume a conversation", { runtimeSessionId: info.runtimeSessionId, error: serializeError(error) });
+    }
+  }
+  return result;
+}
+
+const globalLoop = globalThis as typeof globalThis & { __rfHostReconcileTimer?: NodeJS.Timeout };
+
+/** Starts the periodic reconcile (every 15 s) and an early first pass. Idempotent. */
+export function startHostReconcileLoop(intervalMs = 15_000): void {
+  if (globalLoop.__rfHostReconcileTimer) {
+    return;
+  }
+  const tick = () => {
+    reconcileHost().catch((error) => logger.error("reconcile failed", { error: serializeError(error) }));
+  };
+  globalLoop.__rfHostReconcileTimer = setInterval(tick, intervalMs);
+  globalLoop.__rfHostReconcileTimer.unref();
+  const first = setTimeout(tick, 2000);
+  first.unref();
+}
+
+export function stopHostReconcileLoopForTests(): void {
+  if (globalLoop.__rfHostReconcileTimer) {
+    clearInterval(globalLoop.__rfHostReconcileTimer);
+    globalLoop.__rfHostReconcileTimer = undefined;
+  }
+}
+
+export { isLiveState };

@@ -1,0 +1,251 @@
+# Agent host
+
+Not part of `SPEC.md`. Plan section 29. Branch `rf/agent-host`.
+
+## Why
+
+The agents' conversations used to be Claude CLI processes owned by the Next.js server: every restart or deploy of the
+web app killed every running agent (section 27 then resumed them, so a restart was a pause). The **agent host** is a
+separate, long-lived process that owns those CLI processes. The web app is a client of it:
+
+- restarting or redeploying the **web app** does not touch a conversation at all;
+- updating the **host** itself is a controlled pause and resume (`claude --resume`), not a kill.
+
+```
+ browser ──SSE──▶  app container (Next.js, root)          agent-host container (node, root)
+                     │  HostSessionLink / HostClient        │  AgentHost
+                     │  runtime recorder (DB, cost, turns)  │  ClaudeSessionManager ──spawn as project user──▶ claude
+                     └────── JSON lines over /run/agent-host.sock (0600 root) ──────┘
+                           shared volumes: data, code, homes, run
+```
+
+## What owns what
+
+| | Agent host | Web app |
+|---|---|---|
+| Claude CLI processes (stdin/stdout) | yes, as the project's Unix user, in the session's worktree | no |
+| Conversation log (`events.ndjson`, `stdout.ndjson`, `stdin.ndjson` under `<data>/runtime-sessions/<id>/`) | writes it; every event has a monotonically increasing offset (its line number in `events.ndjson`) | reads it (replay) through the host |
+| State (starting, running, idle, paused, exited), Claude session id, cumulative cost | tracks it, persists it in `<data>/agent-host/state.json` | mirrors it in `claude_runtime_sessions` (`host_owned`, `host_state`, `paused_at`) |
+| Database, app secrets, GitHub tokens, logs of the app | **none** (no `RF_DB_PATH`, `SESSION_SECRET`, `APP_ENCRYPTION_KEY`, GitHub credentials) | yes |
+| Session status, turn state, cost ledger, autopilot | no | yes: the *runtime recorder* applies the host's events to the database |
+| Pause set during an update | yes (state file) | resumes it (`lib/agent-host/reconcile.ts`) |
+
+The host does not use the SQLite database at all. It writes files; the app turns the host's events into database
+records. This keeps one writer per store and avoids sharing SQLite WAL files between containers.
+
+### The app's cursor
+
+Each runtime session row has `host_last_offset`: how many of the host's events for that conversation the app has
+processed. A `HostSessionLink` (`lib/agent-host/session-link.ts`) subscribes from that cursor, hands each event to the
+runtime recorder and advances the cursor. After a web restart a new link continues from the stored cursor, so nothing
+the host did meanwhile is missed (processing is at-least-once and idempotent: the cost ledger entry is updated in place,
+turn state follows the last event).
+
+## Processes and environment
+
+The host runs `scripts/agent-host.mjs` as root in its own compose service (`agent-host`, same image). It runs the app's
+TypeScript directly (`--experimental-transform-types`, loader in `scripts/ts-loader.mjs` resolves `@/`), so the host
+shares `ClaudeSessionManager`, `runtime-session-log` and `withProjectEnv` with the app instead of duplicating them.
+
+- **Same environment rules as before.** The host builds each conversation's environment with `withProjectEnv`: no
+  `SESSION_SECRET`, `APP_ENCRYPTION_KEY`, `GITHUB_*`, `NODE_ENV`, `npm_*` or `RF_*`. The host container does not even
+  receive them.
+- **Credentials travel per request.** The app sends only Claude credentials (`CLAUDE_CODE_OAUTH_TOKEN`,
+  `ANTHROPIC_*`) in `start`/`resume`, filtered by `credentialEnvOnly`; the host never writes them to its state file or
+  logs. A project's own stored login is read from its home directory (the homes volume is shared).
+- **Project Unix users** are created where processes are spawned (`ensureProjectUnixIdentity`, deterministic uid), in
+  the host container as in the app container.
+- **Working directory and log folder are checked**: `cwd` must be inside the source code root, `snapshotDir` inside
+  `<data>/runtime-sessions`.
+- **Closing the app never signals the host's children.** The app owns no Claude process. The only thing that stops a
+  conversation is an explicit `stop` (Mark Completed / failed, the 30-minute idle expiry) or `pause`.
+
+## Protocol (version 1)
+
+`lib/agent-host/protocol.ts`. JSON lines (one object per line, max 8 MiB) over the Unix socket. Every frame carries
+`v` (the protocol version) and `id`.
+
+```
+request   { "v":1, "id":"…", "op":"send", "runtimeSessionId":"…", "text":"…" }
+response  { "v":1, "id":"…", "ok":true, "result":{…} }  |  { …, "ok":false, "error":{ "code":"not_found", "message":"…", "hostProtocol":1 } }
+push      { "v":1, "id":"<subscribe id>", "push":"event", "offset":12, "at":"…", "event":{…} }
+          { …, "push":"state", "state":{…} }   { …, "push":"end", "reason":"…" }
+```
+
+| op | what it does |
+|---|---|
+| `hello` | host info: protocol, version (`package.json` version `+RF_BUILD_ID`), boot id, pid, start time, uptime, draining, conversation counts |
+| `start` | start (or restart) a conversation's process: runtime session id, app session id, project, cwd, log folder, spawn options, optional first message (`messageKind` `execution` or `continuation`), credentials |
+| `send` | a message into the running conversation (echoed to the log as a `user_message` event) |
+| `permission` | answer a tool permission request |
+| `interrupt` | ask the CLI to stop the current turn (a `control_request` interrupt; the process keeps running) |
+| `stop` | end the process (state `exited`) |
+| `pause` | wait for the end of the current turn (interrupt after `timeoutMs`), record the Claude session id, stop the process (state `paused`) |
+| `resume` | `claude --resume <id>` in the same worktree, with only a short continuation message |
+| `status` | host info and the state of one or all conversations |
+| `subscribe` | replay the log from `fromOffset`, then push live events and state changes on the same connection |
+| `unsubscribe` | end a subscription |
+| `drain` / `undrain` | refuse new work and pause everything / cancel that |
+
+Errors have a `code` (`not_found`, `already_running`, `not_running`, `draining`, `execution_prompt_refused`,
+`pause_failed`, `invalid_request`, `protocol_mismatch`, …); the client maps them to `HostRequestError`.
+
+### Versioning
+
+- Bump `PROTOCOL_VERSION` for any change an older peer would misread. Additive changes that old peers ignore (a new
+  optional field, a new event type the UI treats as unknown) need no bump.
+- The peers do not negotiate down: a frame with another `v` is refused. The host answers with a `protocol_mismatch`
+  error carrying its own version and closes the connection; the client raises `ProtocolMismatch` (not
+  `HostUnreachable`), the stream shows "Agent host needs an update", health reports `protocol_mismatch`.
+- Deploy order for an incompatible change: drain and update the host first (it only talks to its own version after
+  the update), then the app; with a bump both must be deployed together (`deploy-agent-host.sh` then `deploy-web.sh`).
+
+### Replay and offsets
+
+The log is the truth. `subscribe(fromOffset)` pushes every event from the offset, then registers the subscriber in the
+same synchronous step, so no event falls between replay and live tail. Offsets never go backwards, also across
+pause/resume and across a host restart (the host recounts `events.ndjson` on start).
+
+The stream route (`/api/claude/stream`) turns this into SSE: each event frame has `id: <offset>`; a browser reconnecting
+sends `Last-Event-ID` and continues after it; a fresh page load replays from 0, so the whole conversation is visible
+after a web restart. Replayed `exit` events are informational: only the frame with `final: true` ends the stream.
+
+## Socket security
+
+The socket can start a process as any project user, so it is reachable by root only.
+
+- The folder (`/srv/recursive-factory/run`, a named volume mounted in both containers) is `0700 root:root`; the socket
+  is created under `umask 0177` and `chmod 0600`, owned by root.
+- On start the host verifies the folder and socket modes and owner (`checkSocketPermissions`) and **refuses to start**
+  when they are wrong. The entrypoint also keeps the folder at 0700 in both containers.
+- Project users (and agents, which run as them) cannot traverse the folder, and could not connect to a 0600 socket
+  anyway: connecting needs write permission on it. Agents also do not see `RF_*`, so they do not know where it is.
+- The host publishes no TCP port. The app and the host are the only containers with the volume; agent processes run
+  inside the host and app containers as unprivileged users.
+
+Tested in `tests/agent-host-socket.test.ts`: folder 0700, socket 0600, owner, no group/other bits, detection of loosened
+modes or a wrong owner, refusal to start with wrong permissions, stale socket removal, the real entry script. The check
+that a project user's connect fails with `EACCES` needs root (`it.skipIf(!root)`): it runs only when the suite runs as
+root (for example `npm run docker:test`); elsewhere the mode and owner checks stand in for it.
+
+## Pause, resume, drain
+
+**pause(conversation)**: if a turn is running, wait for its `result` (up to `pauseTimeoutMs`, default 10 minutes, or the
+request's `timeoutMs`); then send an interrupt and wait a grace period (15 s); then stop the process (SIGTERM, SIGKILL
+after 5 s). New `send`s are refused meanwhile (`draining`). A conversation without a Claude session id (it never got its
+`init`) cannot be resumed: pause fails with `pause_failed` and it becomes `exited`. Otherwise a `paused` notice event is
+logged, the state is `paused` with `pausedAt` and `pauseReason` (`drain` or `manual`).
+
+**resume(conversation)**: `claude --resume <claudeSessionId>` in the same worktree and sends a **short continuation
+message** (`CONTINUATION_MESSAGE`: check `git status`, the branch and `git log`, continue the approved plan, do not redo
+committed work). The execution prompt is never re-sent: the host refuses `start` with `messageKind: "execution"` for
+any conversation that already has a Claude session id (`execution_prompt_refused`), and the app only builds the
+execution prompt for a session with no conversation (`initialExecutionPrompt`, commit cc648bd).
+
+**Cost** is the sum over all processes of the conversation (the CLI reports a total per process); the host rewrites
+`totalCostUsd` of `result` events to the cumulative value, so the app's ledger entry stays correct across resumes.
+
+### Updating the host (drain)
+
+1. `drain`: the host stops accepting `start`/`resume`, pauses every live conversation at a turn boundary in parallel
+   (reason `drain`), writes the pause set to the state file and answers with what it paused and what failed.
+2. The host container is replaced (new image). Its children were already stopped; the pause set is on the data volume.
+3. The new host starts **not draining**, loads the state file (paused conversations stay paused; conversations that were
+   running when a host crashed become `exited`, reason `host_restarted`).
+4. The app's reconcile loop (`reconcileHost`, every 15 s and before each autopilot scan; or `resume-all` from the deploy
+   script) resumes every conversation paused with reason `drain`, once (a pass in flight is shared, the host rejects a
+   second resume), if its session is still executing. A session finished meanwhile is stopped instead of resumed. A
+   host that is still draining resumes nothing.
+
+If the operator drains and walks away, nothing resumes until the host is replaced or the drain is cancelled
+("Resume paused conversations" in the admin page, or `agent-host-ctl.mjs resume-all`, which also sends `undrain`).
+
+`lib/agent-host/update.ts` has the orchestration functions (`drainAgentHost`, `resumeAfterUpdate`,
+`getAgentHostHealth`); the admin page (System Settings) has the buttons "Update agent host (pause conversations)" and
+"Resume paused conversations" (admin only, logged as request lifecycle, server actions `drainAgentHostAction` /
+`resumeAgentHostAction`); `scripts/agent-host-ctl.mjs` is the CLI path for the deploy scripts.
+
+The host cannot restart its own container (no Docker socket): the button pauses, the operator replaces. That is why the
+deploy script exists.
+
+## Deploys without an outage
+
+Both scripts are run by the **operator** on the server, never by an agent (agents have no Docker access).
+
+**Web only** — `scripts/deploy-web.sh`: build, `docker compose up -d --no-deps --force-recreate app`, wait for the port,
+print the host status as the new app sees it. The host and every conversation keep running; the new app reconnects to
+the socket, follows each conversation from its cursor, and browsers reconnect with `Last-Event-ID`. `RF_HOST_PORT`
+behaviour is unchanged.
+
+**Agent host** — `scripts/deploy-agent-host.sh`: build; `agent-host-ctl drain` (stops on failure, host untouched);
+`up -d --no-deps --force-recreate agent-host`; `agent-host-ctl wait-ready`; `agent-host-ctl resume-all`; final status.
+Each step has its own failure message with the recovery command; `DRAIN_TURN_TIMEOUT` (default 600 s per turn) and
+`READY_TIMEOUT` (120 s) are tunable. If a step fails after the drain, the pause set is still on the data volume and the
+app resumes it by itself once a host is up.
+
+`agent-host-ctl.mjs` runs inside the app container (it needs the socket and the database):
+`docker compose exec app node --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/ts-register.mjs scripts/agent-host-ctl.mjs status|drain|resume-all|wait-ready`.
+
+First deployment of this change: the app and host come up together (`docker compose up -d --build`); a conversation that
+was running in the old (in-process) app is interrupted by that one restart as before and is resumed by section 27
+recovery through the host.
+
+## When the host is unreachable
+
+- The browser gets a non-fatal stream frame (`code: agent_host_unreachable`, `retry: 5000`) and the session page shows
+  an "Agent host unreachable" banner; it reconnects by itself and replays from where it stopped. Follow-up messages
+  answer 503 `agent_host_unreachable` ("nothing was lost, try again"). Nothing is dropped: output is in the host's log,
+  input is not accepted until the host is back.
+- Links resubscribe with exponential backoff (1 s … 30 s).
+- The autopilot (recovery, dispatcher) keeps its work queued: after an unreachable result it waits an exponential
+  backoff (1, 2, 4 … 15 minutes; `lib/agent-host/backoff.ts`), and the attempt is not counted as a failed resume.
+- The scheduler and the rest of the app are unaffected.
+
+## Interplay with interrupted-session recovery (section 27)
+
+`findInterruptedSessions` skips sessions the host owns (running, idle or paused): an app restart no longer interrupts
+anything, and a conversation paused for a host update is resumed by the update flow, so recovery never resumes it twice.
+Recovery still applies to conversations the host does not have: a host crash with a lost state file, a conversation
+that exited, a session started before the host existed. `reconcileHost` first marks conversations the host no longer
+knows (or reports `exited`) as exited in the database, so recovery sees them.
+
+## Health
+
+`getAgentHostHealth()` → `ok | draining | unreachable | protocol_mismatch` with host version, protocol (app and host),
+boot time/uptime, running/idle/paused/exited counts and warnings. It feeds:
+
+- the **deployment collector** (`Agent host: reachable, version …, protocol 1 (app 1), up … h; conversations running …,
+  idle …, paused …` / `Agent host: UNREACHABLE …` / `PROTOCOL MISMATCH`) and so the **Deployment Check** playbook, whose
+  instructions now name an unreachable host, a mismatch, a host stuck draining and conversations that stay paused;
+- the admin page, System Settings tab (status, version, protocol, uptime, counts, warnings, the update buttons);
+- `agent-host-ctl.mjs status` (exit code 2 when unreachable or mismatched) and the compose healthcheck of the host.
+
+## Troubleshooting
+
+| Symptom | Look at |
+|---|---|
+| "Agent host unreachable" banner | `docker compose ps agent-host`, `docker compose logs --tail=100 agent-host`; the socket `ls -l` in the `rf_run` volume must be `srw------- root` in a `drwx------` folder |
+| Host exits at start: "Refusing to start: the control socket is not private" | the run folder or socket has the wrong mode/owner (a volume with other permissions); fix and restart |
+| Host exits: "must run as root" | the container user was changed; the host starts processes as project users and needs root |
+| Protocol mismatch | the app and the host run different versions: run `deploy-agent-host.sh` (host) / `deploy-web.sh` (app) so both match |
+| Conversations stay paused | the host is still draining (`status`: `draining: true`) → "Resume paused conversations"; or Claude login unavailable (reconcile logs `could not resume a conversation`) |
+| A conversation shows `exited` / "host restarted" | the host crashed or its container was replaced without a drain; recovery resumes the session through the host within a few minutes |
+| Events missing in a session after a web restart | `host_last_offset` of the runtime session row vs the host's `nextOffset` (`status`); the app catches up on its own once it can reach the host |
+
+Logs: `getLogger("agent-host")` (host: request lifecycle per operation, state, drain), `agent-host.link`,
+`agent-host.reconcile`, `agent-host.update`, `agent-host.release` (app). Rotation and redaction are the same as for the
+app (daily files `app-%DATE%.log`, 14 days; the host's `./.data/logs` mount is shared). Credentials are never logged:
+request logs carry ids and outcomes only.
+
+## Claude CLI version
+
+The app's daily auto-update job updates the `claude` binary of the app container; the host runs the CLI of its own
+image. Rebuild the image and run `deploy-agent-host.sh` to move the host to a newer CLI (the conversation resumes on
+the new CLI).
+
+## Not verified against the real thing
+
+No real Claude CLI ran (a session has no login): the tests use a mock CLI that speaks the stream-json protocol. Not
+verified: the `interrupt` control request against a real CLI (if the CLI ignores it, `pause` falls back to stopping the
+process after the grace period; the turn is then lost but the conversation resumes from its last saved state), the
+compose service and the deploy scripts against a real Docker stack, and project user creation inside the host container.

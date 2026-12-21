@@ -1,12 +1,13 @@
 import Link from "next/link";
 
+import { getAgentHostHealth } from "@/lib/agent-host/update";
 import { requireRole } from "@/lib/auth";
 import { getSystemSettings, listAllProjects, listFeedback, listUsers } from "@/lib/mock-db";
 import { FEEDBACK_STATUSES, FEEDBACK_SUBJECT_TYPES } from "@/lib/types";
 import type { Feedback } from "@/lib/types";
 import { deploymentPathOverrides } from "@/lib/runtime-paths";
 import { updateFeedbackStatusAction } from "../feedback/actions";
-import { inviteUserAction, editUserRoleAction, deactivateUserAction, saveSettingsAction } from "./actions";
+import { inviteUserAction, editUserRoleAction, deactivateUserAction, saveSettingsAction, drainAgentHostAction, resumeAgentHostAction } from "./actions";
 
 export default async function AdminPage({
   searchParams
@@ -21,6 +22,9 @@ export default async function AdminPage({
     editUserId?: string;
     toast?: string;
     error?: string;
+    paused?: string;
+    resumed?: string;
+    failed?: string;
   }>;
 }) {
   await requireRole(["admin"]);
@@ -30,6 +34,7 @@ export default async function AdminPage({
   const params = await searchParams;
 
   const tab = params.tab ?? "userManagement";
+  const agentHost = tab === "systemSettings" ? await getAgentHostHealth() : undefined;
   const feedbackRows =
     tab === "feedback"
       ? listFeedback({
@@ -224,6 +229,85 @@ export default async function AdminPage({
       {tab === "systemSettings" ? (
         <div className="rf-panel p-6">
           <h2 className="text-xl font-semibold">System Settings</h2>
+          {agentHost ? (
+            <section aria-label="Agent host" className="mt-4 space-y-3 border border-accentAlt bg-black p-4 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h3 className="font-semibold uppercase tracking-wider text-accentAlt">Agent host</h3>
+                <p
+                  className={`text-xs font-semibold uppercase tracking-wider ${agentHost.state === "ok" ? "text-accentAlt" : "text-danger"}`}
+                >
+                  {agentHost.state === "ok"
+                    ? "Reachable"
+                    : agentHost.state === "draining"
+                      ? "Draining"
+                      : agentHost.state === "protocol_mismatch"
+                        ? "Protocol mismatch"
+                        : "Unreachable"}
+                </p>
+              </div>
+              {agentHost.reachable && agentHost.state !== "protocol_mismatch" ? (
+                <dl className="grid gap-2 text-xs md:grid-cols-4">
+                  <div>
+                    <dt className="uppercase tracking-wider text-muted">Version</dt>
+                    <dd>{agentHost.hostVersion}</dd>
+                  </div>
+                  <div>
+                    <dt className="uppercase tracking-wider text-muted">Protocol</dt>
+                    <dd>
+                      {agentHost.hostProtocol} (app {agentHost.appProtocol})
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="uppercase tracking-wider text-muted">Uptime</dt>
+                    <dd>{((agentHost.uptimeSec ?? 0) / 3600).toFixed(1)} h</dd>
+                  </div>
+                  <div>
+                    <dt className="uppercase tracking-wider text-muted">Conversations</dt>
+                    <dd>
+                      {agentHost.running} running, {agentHost.idle} idle, {agentHost.paused} paused
+                    </dd>
+                  </div>
+                </dl>
+              ) : (
+                <p className="text-xs text-danger">
+                  {agentHost.error} The agents' conversations are not affected by this page; the app reconnects by itself.
+                </p>
+              )}
+              {agentHost.warnings.map((warning) => (
+                <p key={warning} className="text-xs text-accent">
+                  {warning}
+                </p>
+              ))}
+              {params.toast === "agent_host_drained" ? (
+                <p className="text-xs text-accentAlt">
+                  Drained: {params.paused ?? "0"} conversation(s) paused{params.failed && params.failed !== "0" ? `, ${params.failed} could not be paused` : ""}. Replace the host now
+                  (scripts/deploy-agent-host.sh); the conversations resume by themselves once the new host is up.
+                </p>
+              ) : null}
+              {params.toast === "agent_host_resumed" ? (
+                <p className="text-xs text-accentAlt">
+                  Resumed {params.resumed ?? "0"} conversation(s){params.failed && params.failed !== "0" ? `, ${params.failed} could not be resumed` : ""}.
+                </p>
+              ) : null}
+              {params.error === "agent_host_unreachable" ? <p className="text-xs text-danger">The agent host did not answer. Nothing was changed.</p> : null}
+              <div className="flex flex-wrap gap-3">
+                <form action={drainAgentHostAction}>
+                  <button type="submit" className="rf-button-secondary" disabled={!agentHost.reachable || agentHost.state === "protocol_mismatch"}>
+                    Update agent host (pause conversations)
+                  </button>
+                </form>
+                <form action={resumeAgentHostAction}>
+                  <button type="submit" className="rf-button-secondary" disabled={!agentHost.reachable || agentHost.state === "protocol_mismatch"}>
+                    Resume paused conversations
+                  </button>
+                </form>
+              </div>
+              <p className="text-xs text-muted">
+                "Update agent host" stops new work and pauses every conversation at the end of its turn. Then run <code>scripts/deploy-agent-host.sh</code> on the server (it does
+                all the steps); paused conversations resume by themselves when the new host is up.
+              </p>
+            </section>
+          ) : null}
           <form action={saveSettingsAction} className="mt-4 space-y-4">
             <label className="block text-xs uppercase tracking-wider text-accent">
               Default AI Model
