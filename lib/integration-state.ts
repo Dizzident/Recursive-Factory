@@ -21,3 +21,16 @@ export function saveProjectIntegrationState(projectId: string, state: Omit<Integ
   writeMetadataValue(`integration_state:${projectId}`, JSON.stringify(saved));
   return saved;
 }
+
+/** What a session is told when its accepted branch must be updated onto the integration branch. */
+export function buildHandBackMessage(kind: "conflict" | "checks_failed", detail: string): string {
+  return [
+    kind === "conflict"
+      ? `Your accepted branch no longer merges cleanly into ${INTEGRATION_BRANCH}, where the other accepted sessions' work is combined.`
+      : `Your branch merges into ${INTEGRATION_BRANCH}, but the checks fail once it is combined with the other accepted work.`,
+    detail,
+    "",
+    `Update your branch onto the latest ${INTEGRATION_BRANCH}: run \`git merge ${INTEGRATION_BRANCH}\` in your worktree (the branch is in this repository; there is no network), resolve every conflict keeping both sides' intent, then run \`npm run typecheck\` and \`npm test\` until they pass, and commit.`,
+    "Do not push and do not switch branches. When you are done, say so; do not ask for a decision unless you truly cannot decide."
+  ].join("\n");
+}

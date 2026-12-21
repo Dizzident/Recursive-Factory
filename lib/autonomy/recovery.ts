@@ -7,6 +7,7 @@ import { mayAttemptHostWork } from "@/lib/agent-host/backoff";
 import { hasHostOwnedRuntimeForAppSession, hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { listAllProjects, listSessionsForProject } from "@/lib/mock-db";
+import { buildHandBackMessage } from "@/lib/integration-state";
 import type { Session } from "@/lib/types";
 
 const logger = getLogger("autonomy.recovery");
@@ -16,6 +17,18 @@ export const RESTART_MESSAGE =
   "The Recursive Factory app restarted while you were working, so your process was interrupted. " +
   "Run `git status`, check the current branch and `git log`, then continue the approved plan from where it stopped. " +
   "Do not redo work that is already committed.";
+
+/**
+ * The restart message, plus the outstanding instruction when the session was sent back to update its branch: a generic
+ * "continue the approved plan" made an agent report the plan as done and drop the conflict it had been handed.
+ */
+export function buildRestartMessage(session: Session): string {
+  const handedBack = session.integrationState?.status;
+  if (handedBack === "conflict" || handedBack === "checks_failed") {
+    return `${RESTART_MESSAGE}\n\nThe approved plan itself is finished; what you were doing when the app restarted is this:\n\n${buildHandBackMessage(handedBack, session.integrationState?.message ?? "")}`;
+  }
+  return RESTART_MESSAGE;
+}
 
 /** A session that went quiet this recently may be a person opening it right now; leave it alone for a moment. */
 const RESUME_GRACE_MS = Number(process.env.RF_AUTOPILOT_RESUME_GRACE_MS || "60000");
@@ -96,7 +109,7 @@ export async function recoverInterruptedSessions(deps: RecoveryDeps = {}): Promi
     }
 
     try {
-      const started = await start({ sessionId: session.id, message: RESTART_MESSAGE });
+      const started = await start({ sessionId: session.id, message: buildRestartMessage(session) });
       if (!started.ok && started.hostUnreachable) {
         // Not the session's fault and nothing is lost: the attempt does not count, and the rest wait for the host too.
         logger.warn("agent host unreachable, recovery postponed", { ...context, reason: started.reason });

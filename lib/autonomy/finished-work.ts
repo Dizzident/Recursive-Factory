@@ -8,6 +8,7 @@ import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy"
 import type { AcceptanceChecks, GateOutcome } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
+import { buildHandBackMessage, INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, recordSecurityChanges, reviewFinishedWork } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps } from "@/lib/playbooks/owner-review";
@@ -186,7 +187,8 @@ export type FinishedWorkResult =
   | { action: "skipped"; reason: string }
   | { action: "accepted"; sessionId: string; gate: GateOutcome; inspection: CheckoutInspection }
   | { action: "asked"; sessionId: string; decisionId: string; created: boolean; gate?: GateOutcome; inspection?: CheckoutInspection }
-  | { action: "owner_changes_requested"; sessionId: string; reasons: string[] };
+  | { action: "owner_changes_requested"; sessionId: string; reasons: string[] }
+  | { action: "integration_update_requested"; sessionId: string };
 
 const evaluating = new Set<string>();
 
@@ -247,6 +249,57 @@ export async function evaluateFinishedSession(sessionId: string, deps: FinishedW
     }
 
     const policy = loadPolicy(projectId);
+
+    // Work sent back because it conflicted with (or broke) the integration branch is only done once the branch contains
+    // that branch. Without this check an agent that answered something else (e.g. a restart's "continue the plan") went
+    // straight to the owners' review and was accepted with the conflict still there.
+    const handedBack = session.integrationState?.status;
+    if (handedBack === "conflict" || handedBack === "checks_failed") {
+      const runner = deps.runner ?? defaultCheckoutRunner;
+      const contains = await runner({
+        projectId,
+        cwd: sessionWorkingDirectory(session),
+        command: "git",
+        args: ["merge-base", "--is-ancestor", INTEGRATION_BRANCH, "HEAD"],
+        timeoutMs: GIT_TIMEOUT_MS
+      });
+      if (contains.status !== 0) {
+        const attempts = recordFailure("integration_update", sessionId);
+        const detail = session.integrationState?.message ?? "";
+        if (attempts <= policy.rules.escalation.maxFailures) {
+          const started = await (deps.startAgent ?? startAgentInBackground)({
+            sessionId,
+            message: `Your branch does not contain the latest ${INTEGRATION_BRANCH} yet, so this is not finished.\n\n${buildHandBackMessage(handedBack, detail)}`
+          });
+          if (started.ok) {
+            recordAutopilotEvent({
+              projectId,
+              ruleId: "session_acceptance",
+              kind: "automatic",
+              summary: `Asked ${sessionId} again to update onto ${INTEGRATION_BRANCH}`,
+              outcome: "The agent finished without merging the integration branch it was sent back for.",
+              refs: { sessionId }
+            });
+            return { action: "integration_update_requested", sessionId };
+          }
+          log.warn("could not hand work back to update onto the integration branch", { reason: started.reason });
+        }
+        const { item, created } = requestDecision({
+          projectId,
+          dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
+          title: `Review finished work: ${title}`,
+          question: "The agent says it has finished, but its branch still does not include the other accepted work it conflicted with. What should happen?",
+          context: `It was asked ${attempts} time${attempts === 1 ? "" : "s"} to merge ${INTEGRATION_BRANCH} into its branch.\n\n${detail}`,
+          options: acceptOptions(),
+          ruleId: "session_acceptance",
+          link,
+          action: { type: "accept_work", sessionId }
+        });
+        return { action: "asked", sessionId, decisionId: item.id, created };
+      }
+      clearFailures("integration_update", sessionId);
+    }
+
     let inspection: CheckoutInspection;
     try {
       inspection = await inspectCheckout(projectId, deps, sessionId);

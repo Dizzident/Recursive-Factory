@@ -11,7 +11,8 @@ import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { defaultSessionBranch, projectCheckoutPaths } from "@/lib/git-worktrees";
-import { getProjectIntegrationState, INTEGRATION_BRANCH, saveProjectIntegrationState } from "@/lib/integration-state";
+import { buildHandBackMessage, getProjectIntegrationState, INTEGRATION_BRANCH, saveProjectIntegrationState } from "@/lib/integration-state";
+export { buildHandBackMessage } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   createAttentionItem,
@@ -331,17 +332,6 @@ async function integrateOne(projectId: string, session: Session, path: string, d
 }
 
 /** Message sent into the session's own conversation. */
-export function buildHandBackMessage(kind: "conflict" | "checks_failed", detail: string): string {
-  return [
-    kind === "conflict"
-      ? `Your accepted branch no longer merges cleanly into ${INTEGRATION_BRANCH}, where the other accepted sessions' work is combined.`
-      : `Your branch merges into ${INTEGRATION_BRANCH}, but the checks fail once it is combined with the other accepted work.`,
-    detail,
-    "",
-    `Update your branch onto the latest ${INTEGRATION_BRANCH}: run \`git merge ${INTEGRATION_BRANCH}\` in your worktree (the branch is in this repository; there is no network), resolve every conflict keeping both sides' intent, then run \`npm run typecheck\` and \`npm test\` until they pass, and commit.`,
-    "Do not push and do not switch branches. When you are done, say so; do not ask for a decision unless you truly cannot decide."
-  ].join("\n");
-}
 
 async function handBack(session: Session, kind: "conflict" | "checks_failed", detail: string, deps: IntegrationDeps): Promise<IntegrationOutcome> {
   const projectId = session.projectId;
