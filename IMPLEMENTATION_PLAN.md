@@ -320,3 +320,4 @@ See `docs/PLAYBOOKS.md`. Not part of `SPEC.md`.
 - [x] it-505: execution prompt tells the agent to check for already-finished work before starting
 - [x] it-507: session environment notes (no RF_* / secrets, npm ci, git identity, verify CLI flags) in AGENTS.md
 - [x] it-508: re-submitted tasks are reported as done when the work and passing tests already exist
+- [x] it-511: redactText hardened against a shared corpus (tests/fixtures/redaction-corpus.ts), patterns shared with the logger (lib/logging/redaction-patterns.ts), app_logs collector passes structured summaries only

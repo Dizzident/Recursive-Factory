@@ -1,30 +1,21 @@
-const REDACTED = "[REDACTED]";
-
-const SECRET_KEY = "(?:[\\w.-]*(?:token|password|passwd|secret|authorization|cookie|api[-_ ]?key)[\\w.-]*)";
+import { REDACTED, SECRET_KEY_SOURCE, TOKEN_SHAPE_PATTERNS } from "@/lib/logging/redaction-patterns";
 
 const PATTERNS: Array<[RegExp, string]> = [
-  // Authorization headers / bearer tokens
+  // Private key blocks first so nothing inside them is half-matched
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, REDACTED],
+  // Authorization headers: "Authorization: Bearer x" as a whole, then bare Bearer/Basic tokens
+  [/\b(authorization["']?\s*[:=]\s*["']?)(?:Bearer|Basic|Token)?\s*[^\s"',;}]+(?:\s+[A-Za-z0-9._~+/=-]{8,})?/gi, `$1${REDACTED}`],
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REDACTED}`],
   // key=value, key: value and "key":"value" for secret-looking keys
-  [new RegExp(`(["']?${SECRET_KEY}["']?\\s*[:=]\\s*)(?:"[^"]*"|'[^']*'|[^\\s,;}]+)`, "gi"), `$1${REDACTED}`],
-  // Well-known token shapes
-  [/\bsk-ant-[A-Za-z0-9_-]{8,}/g, REDACTED],
-  [/\bsk-[A-Za-z0-9_-]{20,}/g, REDACTED],
-  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g, REDACTED],
-  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, REDACTED],
-  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, REDACTED],
-  [/\bAKIA[0-9A-Z]{16}\b/g, REDACTED],
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, REDACTED],
-  // URLs with embedded credentials
-  [/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, `$1${REDACTED}@`],
-  // JWTs
-  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, REDACTED]
+  [new RegExp(`(["']?${SECRET_KEY_SOURCE}["']?\\s*[:=]\\s*)(?:"[^"]*"|'[^']*'|[^\\s,;}]+)`, "gi"), `$1${REDACTED}`],
+  // Email addresses
+  [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g, REDACTED]
 ];
 
 /** Removes secrets from free text before it is placed in a prompt. Defence in depth: logs are already redacted by key. */
 export function redactText(text: string): string {
   let result = text;
-  for (const [pattern, replacement] of PATTERNS) {
+  for (const [pattern, replacement] of [...TOKEN_SHAPE_PATTERNS, ...PATTERNS]) {
     result = result.replace(pattern, replacement);
   }
   return result;

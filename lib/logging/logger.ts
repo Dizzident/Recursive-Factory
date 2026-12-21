@@ -5,6 +5,8 @@ import { join } from "node:path";
 import winston from "winston";
 import DailyRotateFile from "winston-daily-rotate-file";
 
+import { REDACTED, isSecretKey, redactTokenShapes } from "./redaction-patterns";
+
 export type LogMeta = Record<string, unknown>;
 
 export interface AppLogger {
@@ -15,12 +17,6 @@ export interface AppLogger {
   withRequestContext: (context: LogMeta) => AppLogger;
 }
 
-const REDACTED = "[REDACTED]";
-const SECRET_KEY_PATTERNS = [/token/i, /password/i, /secret/i, /authorization/i, /cookie/i, /api[-_]?key/i];
-
-function isSecretKey(key: string): boolean {
-  return SECRET_KEY_PATTERNS.some((pattern) => pattern.test(key));
-}
 
 function redactValue(value: unknown, keyHint?: string, seen: WeakSet<object> = new WeakSet()): unknown {
   if (keyHint && isSecretKey(keyHint)) {
@@ -31,7 +27,11 @@ function redactValue(value: unknown, keyHint?: string, seen: WeakSet<object> = n
     return value;
   }
 
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+  if (typeof value === "string") {
+    return redactTokenShapes(value);
+  }
+
+  if (typeof value === "number" || typeof value === "boolean") {
     return value;
   }
 
