@@ -10,6 +10,7 @@ import { generateSessionPlan } from "@/lib/claude/session-plan";
 import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
 import type { SessionPlanResult } from "@/lib/claude/session-plan";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { preparePlanCheckout } from "@/lib/plan-checkout";
 import {
   checkoutProjectRepositories,
   getAgentById,
@@ -81,9 +82,12 @@ export async function proposePlanAction(formData: FormData) {
         .filter((linked): linked is Session => Boolean(linked) && linked?.projectId === projectId)
         .map((linked) => ({ id: linked.id, prompt: linked.initialPrompt }));
 
+      // The plan reads the code the session will start from, not whatever the shared checkout has checked out.
+      const checkout = preparePlanCheckout({ projectId, userId: user.id, brief: session.initialPrompt, baseBranch: session.baseBranch });
       let result: SessionPlanResult;
       try {
-        result = await generateSessionPlan({
+        result = !checkout.ok ? { ok: false, reason: checkout.reason, authUnavailable: false } : await generateSessionPlan({
+          checkout,
           projectId,
           projectName: project.name,
           prompt: session.initialPrompt,
@@ -99,6 +103,8 @@ export async function proposePlanAction(formData: FormData) {
       } catch (error) {
         logger.error("plan generation threw", { requestId: requestLog.requestId, projectId, sessionId, error: serializeError(error) });
         result = { ok: false, reason: "Plan generation failed unexpectedly.", authUnavailable: false };
+      } finally {
+        if (checkout.ok) checkout.release();
       }
 
       if (!result.ok) {

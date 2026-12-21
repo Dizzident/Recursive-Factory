@@ -105,7 +105,10 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
 
   const head = await git(["rev-parse", "--abbrev-ref", "HEAD"]);
   const branch = head.status === 0 ? head.stdout.trim() : "";
-  const remoteAhead = await git(["rev-list", "--count", `origin/${defaultBranch}..HEAD`]);
+  // A session's own work is what came after the commit its branch started from: it may have started from the integration
+  // branch, whose commits are ahead of the default branch without being this session's. Older sessions have no record.
+  const sinceStart = session?.baseCommit ? await git(["rev-list", "--count", `${session.baseCommit}..HEAD`]) : undefined;
+  const remoteAhead = sinceStart?.status === 0 ? sinceStart : await git(["rev-list", "--count", `origin/${defaultBranch}..HEAD`]);
   const localAhead = remoteAhead.status === 0 ? remoteAhead : await git(["rev-list", "--count", `${defaultBranch}..HEAD`]);
   const commitsAhead = localAhead.status === 0 ? Number(localAhead.stdout.trim()) || 0 : 0;
   const status = await git(["status", "--porcelain"]);

@@ -11,6 +11,8 @@ import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { runInPlanLane } from "@/lib/claude/background-jobs";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
 import type { OneShotRunner, SessionPlanResult } from "@/lib/claude/session-plan";
+import type { GitRuntimeMode } from "@/lib/git-runtime";
+import { preparePlanCheckout } from "@/lib/plan-checkout";
 import { firstOverlap, predictAreas } from "@/lib/dispatch/areas";
 import type { ReasonCode } from "@/lib/dispatch/cadence";
 import { isProjectLocked, withProjectLock } from "@/lib/dispatch/lock";
@@ -154,6 +156,8 @@ export function sessionAreas(session: Session): string[] {
 export interface DispatchDeps {
   planRunner?: OneShotRunner;
   startAgent?: typeof startAgentInBackground;
+  /** Git mode of the plan checkout (tests use real git). */
+  gitMode?: GitRuntimeMode;
   /** Owner plan review: fakes for the one-shot and collectors. */
   owner?: OwnerRunDeps;
 }
@@ -330,9 +334,18 @@ export async function launchBatch(
 
   const brief = buildSessionBrief(tasks);
   // Plans run in their own lane of the background job queue, so they never wait behind long playbook runs.
-  const planned = await runInPlanLane(`plan:${projectId}:${taskIds.join(",")}`, () =>
-    generateSessionPlan({ projectId, projectName: project.name, prompt: brief, refinement: "", agent: getAgentById(agentId) }, deps.planRunner)
-  ).catch((error): SessionPlanResult => ({ ok: false, reason: `Plan generation failed: ${error instanceof Error ? error.message : "unexpected error"}`, authUnavailable: false }));
+  const planned = await runInPlanLane(`plan:${projectId}:${taskIds.join(",")}`, async (): Promise<SessionPlanResult> => {
+    // Prepared when the plan's turn comes, so it reads the latest accepted work.
+    const checkout = preparePlanCheckout({ projectId, userId: actor, brief, mode: deps.gitMode });
+    if (!checkout.ok) {
+      return { ok: false, reason: checkout.reason, authUnavailable: false };
+    }
+    try {
+      return await generateSessionPlan({ projectId, projectName: project.name, prompt: brief, refinement: "", agent: getAgentById(agentId), checkout }, deps.planRunner);
+    } finally {
+      checkout.release();
+    }
+  }).catch((error): SessionPlanResult => ({ ok: false, reason: `Plan generation failed: ${error instanceof Error ? error.message : "unexpected error"}`, authUnavailable: false }));
   const planResult: SessionPlanResult = planned ?? { ok: false, reason: "These tasks are already being planned.", authUnavailable: false };
   if (!planResult.ok) {
     const limit = noteUsageLimit(planResult.reason);

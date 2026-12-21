@@ -32,6 +32,8 @@ export interface SessionPlanInput {
   rejectedPlan?: string;
   requestId?: string;
   sessionId?: string;
+  /** The read-only copy of the code the session will start from (lib/plan-checkout.ts). */
+  checkout?: { cwd: string; baseBranch: string; baseCommit?: string };
 }
 
 export type SessionPlanResult =
@@ -83,7 +85,9 @@ export function buildPlanPrompt(input: SessionPlanInput): string {
   sections.push(
     "",
     "## Instructions",
-    "The current working directory is the project's parent repository; service repositories are git submodules inside it.",
+    input.checkout
+      ? `The current working directory is a read-only copy of the project's parent repository at the code this session will start from: branch ${input.checkout.baseBranch}${input.checkout.baseCommit ? ` (commit ${input.checkout.baseCommit.slice(0, 12)})` : ""}. Plan against what is here; service repository submodules are not checked out in this copy.`
+      : "The current working directory is the project's parent repository; service repositories are git submodules inside it.",
     "Inspect the code as needed, then respond with ONLY a JSON object (no prose, no code fence) of this shape:",
     "{",
     '  "summary": "one sentence describing the outcome",',
@@ -235,6 +239,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
   const result = await runner({
     projectId: input.projectId,
     prompt: buildPlanPrompt(input),
+    cwd: input.checkout?.cwd,
     jsonSchema: PLAN_SCHEMA,
     usageSource: "plan",
     usageRefId: input.sessionId,

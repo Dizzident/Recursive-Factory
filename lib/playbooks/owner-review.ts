@@ -59,8 +59,13 @@ export async function readSessionChange(sessionId: string, runner: GitRunner): P
   const cwd = sessionWorkingDirectory(session);
   const defaultBranch = getParentRepositoryByProjectId(projectId)?.defaultBranch ?? "main";
   const git = (args: string[]) => runner({ projectId, cwd, command: "git", args, timeoutMs: GIT_TIMEOUT_MS });
-  let base = `origin/${defaultBranch}`;
+  // The session's own starting commit when known (it may be ahead of the default branch), else the default branch.
+  let base = session.baseCommit ?? `origin/${defaultBranch}`;
   let names = await git(["diff", "--name-only", `${base}...HEAD`]);
+  if (names.status !== 0 && session.baseCommit) {
+    base = `origin/${defaultBranch}`;
+    names = await git(["diff", "--name-only", `${base}...HEAD`]);
+  }
   if (names.status !== 0) {
     base = defaultBranch;
     names = await git(["diff", "--name-only", `${base}...HEAD`]);
