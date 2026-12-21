@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { getDefaultDbPath, getDefaultTestDbPath, resolveDatabasePath } from "@/lib/db/connection";
 import { getDb } from "@/lib/db/connection";
@@ -50,5 +50,17 @@ describe("sqlite path isolation and secure settings", () => {
     const summary = getGithubAppSettingsSummary();
     expect(summary.hasClientSecret).toBe(true);
     expect(summary.clientIdMasked).not.toBe("abc-client-id");
+  });
+
+  it("treats credentials encrypted with a previous APP_ENCRYPTION_KEY as not configured", () => {
+    vi.stubEnv("APP_ENCRYPTION_KEY", "old-key");
+    try {
+      upsertGithubAppCredentials({ clientId: "id", clientSecret: "secret", callbackUrl: "http://localhost/cb" });
+      vi.stubEnv("APP_ENCRYPTION_KEY", "rotated-key");
+      expect(getGithubAppCredentials()).toBeUndefined();
+      expect(getGithubAppSettingsSummary().hasClientSecret).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

@@ -18,7 +18,7 @@ import { getDb } from "@/lib/db/connection";
 import { applyProjectOwnership } from "@/lib/project-user-runtime";
 import { deploymentPathOverrides, resolveRuntimeDataRoot, resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 import { decryptSecret, encryptSecret } from "@/lib/security/secrets";
-import { getLogger } from "@/lib/logging/logger";
+import { getLogger, serializeError } from "@/lib/logging/logger";
 import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
@@ -733,12 +733,19 @@ function getSecret(settingKey: string): string | undefined {
     return undefined;
   }
 
-  return decryptSecret({
-    ciphertext: row.ciphertext,
-    iv: row.iv,
-    authTag: row.auth_tag,
-    version: row.version
-  });
+  try {
+    return decryptSecret({
+      ciphertext: row.ciphertext,
+      iv: row.iv,
+      authTag: row.auth_tag,
+      version: row.version
+    });
+  } catch (error) {
+    // Encrypted with another APP_ENCRYPTION_KEY (it was rotated): treat as not configured so the settings page
+    // asks for it again instead of every page that reads it failing.
+    logger.warn("stored secret unreadable with the current APP_ENCRYPTION_KEY; re-enter it", { settingKey, error: serializeError(error) });
+    return undefined;
+  }
 }
 
 function syncParentRepository(project: Project): void {
