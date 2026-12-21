@@ -114,9 +114,13 @@ export function hasLiveRuntimeForAppSession(appSessionId: string): boolean {
   return listRuntimeSessionsForAppSession(appSessionId).some((row) => isRuntimeManagerLive(row.runtimeSessionId));
 }
 
-/** True while any session of the project has a live Claude process working in its checkout. */
+/**
+ * True while an executing session of the project has a live Claude process working in its checkout.
+ * Completed/failed sessions are ignored: opening one resumes an idle process that does nothing until a
+ * follow-up message, and sending one moves the session back to executing.
+ */
 export function hasLiveRuntimeForProject(projectId: string): boolean {
-  return listSessionsForProject(projectId).some((session) => hasLiveRuntimeForAppSession(session.id));
+  return listSessionsForProject(projectId).some((session) => session.status === "executing" && hasLiveRuntimeForAppSession(session.id));
 }
 
 export function ensureRuntimeSessionMaintenance(): void {
