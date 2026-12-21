@@ -1,4 +1,5 @@
-import { getLatestPlaybookRun, listAttentionItems, listPlaybooks } from "@/lib/mock-db";
+import { getLatestPlaybookRun, getPlaybook, listAttentionItems, listPlaybookProposals, listPlaybooks } from "@/lib/mock-db";
+import { describeChange } from "@/lib/playbooks/proposals";
 import { capText, oneLine } from "@/lib/playbooks/text";
 import { COLLECTOR_MAX_CHARS } from "./types";
 import type { CollectorContext } from "./types";
@@ -26,6 +27,13 @@ export function collectPlaybookRuns(context: CollectorContext): string {
     for (const finding of run.report?.findings.filter((candidate) => candidate.kind !== "info").slice(0, 4) ?? []) {
       lines.push(`    * [${finding.severity}/${finding.kind}] ${oneLine(finding.title, 150)}`);
     }
+  }
+
+  const pending = listPlaybookProposals({ projectId: context.project.id, status: "pending" });
+  lines.push(`Pending playbook-update proposals awaiting a human decision (Improvement Pipeline): ${pending.length}`);
+  for (const proposal of pending.slice(0, 8)) {
+    const name = getPlaybook(proposal.playbookId)?.name ?? proposal.playbookId;
+    lines.push(`  - ${proposal.taskId}: ${oneLine(name, 60)} — ${describeChange(proposal.change)}, priority ${proposal.grade.priority}/100: ${oneLine(proposal.rationale, 200)}`);
   }
 
   const open = listAttentionItems({ projectIds: [context.project.id], status: "open" });

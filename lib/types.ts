@@ -228,6 +228,10 @@ export interface SystemSettings {
    */
   sessionPermissionMode: SessionPermissionMode;
   githubAppSettings: string;
+  /** Share of completions (0-1) that may show the "How is this going?" prompt. */
+  feedbackSampleRate: number;
+  /** Minimum minutes between two feedback prompts for the same user. */
+  feedbackCooldownMinutes: number;
   updatedAt: string;
 }
 
@@ -270,7 +274,7 @@ export interface Investigation {
 export interface ImprovementTask {
   id: string;
   sourceSessionId: string;
-  type: "scaffolding_update" | "application_update";
+  type: "scaffolding_update" | "application_update" | "playbook_update";
   description: string;
   /** Agent whose prompt the change targets (scaffolding updates). */
   targetAgentId?: string;
@@ -279,6 +283,8 @@ export interface ImprovementTask {
   /** Set for tasks raised by a playbook run (sourceSessionId is then "playbook-run:<runId>"). */
   projectId?: string;
   sourcePlaybookRunId?: string;
+  /** Set for "playbook_update" tasks: the structured proposal this task applies when approved. */
+  proposalId?: string;
   status: "queued" | "testing" | "approved" | "deployed" | "rejected";
   autoVerified: boolean;
   createdAt: string;
@@ -308,7 +314,7 @@ export interface SessionBranchPushRecord {
 // Playbooks
 // ---------------------------------------------------------------------------
 
-export const PLAYBOOK_CATEGORIES = ["orchestrator", "monitoring", "devops", "improvement", "feature"] as const;
+export const PLAYBOOK_CATEGORIES = ["orchestrator", "monitoring", "devops", "improvement", "feature", "meta"] as const;
 export type PlaybookCategory = (typeof PLAYBOOK_CATEGORIES)[number];
 
 export const PLAYBOOK_COLLECTOR_IDS = [
@@ -317,7 +323,9 @@ export const PLAYBOOK_COLLECTOR_IDS = [
   "costs",
   "improvement_queue",
   "playbook_runs",
-  "deployment"
+  "deployment",
+  "playbook_review",
+  "feedback"
 ] as const;
 export type PlaybookCollectorId = (typeof PLAYBOOK_COLLECTOR_IDS)[number];
 
@@ -335,6 +343,11 @@ export interface PlaybookBudget {
 
 export const PLAYBOOK_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type PlaybookEffort = (typeof PLAYBOOK_EFFORTS)[number];
+
+export type PlaybookReviewTargets =
+  | { mode: "all" }
+  | { mode: "category"; category: PlaybookCategory }
+  | { mode: "ids"; ids: string[] };
 
 export interface Playbook {
   id: string;
@@ -357,6 +370,10 @@ export interface Playbook {
   effort?: PlaybookEffort;
   /** When true the run form asks for a free-text input exposed as {{input}} (e.g. a feature request). */
   requiresInput?: boolean;
+  /** Which playbooks the playbook_review collector looks at (default: all playbooks of the project). */
+  reviewTargets?: PlaybookReviewTargets;
+  /** Adds the best "good" reference example to the prompt as {{reference_example}} (off by default). */
+  includeReferenceExample?: boolean;
   /** Set by the seeder so templates can be recognised (and never re-created after deletion edits). */
   templateKey?: string;
   createdAt: string;
@@ -377,10 +394,72 @@ export interface PlaybookFinding {
   kind: PlaybookFindingKind;
 }
 
+export const GRADE_CRITERIA = ["groundedness", "actionability", "signalToNoise", "completeness", "costEfficiency"] as const;
+export type GradeCriterion = (typeof GRADE_CRITERIA)[number];
+
+/** Rubric grade of one run: five 1-5 scores, an overall 1-5 score and a one-line justification. */
+export interface RunGrade {
+  scores: Record<GradeCriterion, number>;
+  overall: number;
+  justification: string;
+  /** "reviewer:<reviewerRunId>" or "user:<userId>". A human grade replaces the reviewer's. */
+  gradedBy: string;
+  gradedAt: string;
+}
+
+export const PROPOSAL_CHANGE_FIELDS = ["promptTemplate", "instructions", "budget", "schedule", "model", "effort", "collectors"] as const;
+export type ProposalChangeField = (typeof PROPOSAL_CHANGE_FIELDS)[number];
+
+/** A reviewer's proposal for one playbook: one field and its full new value. */
+export type PlaybookChange =
+  | { field: "promptTemplate" | "instructions"; value: string }
+  | { field: "budget"; value: PlaybookBudget }
+  | { field: "schedule"; value: PlaybookTrigger }
+  | { field: "model"; value: string | null }
+  | { field: "effort"; value: PlaybookEffort | null }
+  | { field: "collectors"; value: PlaybookCollectorId[] };
+
+export interface ProposalGrade {
+  impact: number;
+  evidence: number;
+  risk: number;
+  effort: number;
+  /** Derived: higher impact and evidence raise it, higher risk and effort lower it. */
+  priority: number;
+}
+
+export interface ReportedRunGrade {
+  runId: string;
+  scores: Record<GradeCriterion, number>;
+  overall: number;
+  justification: string;
+}
+
+export interface ReportedProposal {
+  playbookId: string;
+  change: PlaybookChange;
+  rationale: string;
+  impact: number;
+  evidence: number;
+  risk: number;
+  effort: number;
+}
+
+export interface ReportedTriageItem {
+  feedbackId: string;
+  theme: string;
+  concerns: string;
+}
+
 export interface PlaybookReport {
   summary: string;
   health: "ok" | "degraded" | "failing";
   findings: PlaybookFinding[];
+  /** Playbook Reviewer only. */
+  grades?: ReportedRunGrade[];
+  proposals?: ReportedProposal[];
+  /** Feedback Triage only. */
+  triage?: ReportedTriageItem[];
 }
 
 export interface ClaudeTokenUsage {
@@ -394,7 +473,7 @@ export interface PlaybookRun {
   id: string;
   playbookId: string;
   projectId: string;
-  trigger: "schedule" | "manual";
+  trigger: "schedule" | "manual" | "event";
   status: PlaybookRunStatus;
   startedByUserId?: string;
   /** Free-text input given to a manual run. */
@@ -407,6 +486,91 @@ export interface PlaybookRun {
   report?: PlaybookReport;
   error?: string;
   claudeSessionId?: string;
+  /** Playbook version the run executed with. */
+  versionNumber?: number;
+  /** Turns the CLI reported (objective signal). */
+  turnsUsed?: number;
+  grade?: RunGrade;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** The editable configuration of a playbook, as captured by each version. */
+export interface PlaybookConfigSnapshot {
+  instructions: string;
+  promptTemplate: string;
+  budget: PlaybookBudget;
+  trigger: PlaybookTrigger;
+  model?: string;
+  effort?: PlaybookEffort;
+  collectors: PlaybookCollectorId[];
+  windowHours: number;
+  reviewTargets?: PlaybookReviewTargets;
+  includeReferenceExample?: boolean;
+}
+
+export interface PlaybookVersion {
+  id: string;
+  playbookId: string;
+  number: number;
+  config: PlaybookConfigSnapshot;
+  note: string;
+  /** A user id, "proposal:<id>" for an approved reviewer proposal, or "system" (seed and migration). */
+  author: string;
+  createdAt: string;
+}
+
+export type ProposalStatus = "pending" | "approved" | "rejected";
+
+export interface PlaybookProposal {
+  id: string;
+  projectId: string;
+  playbookId: string;
+  /** Improvement Pipeline task (type playbook_update) carrying this proposal. */
+  taskId: string;
+  sourceRunId: string;
+  baseVersion: number;
+  change: PlaybookChange;
+  rationale: string;
+  grade: ProposalGrade;
+  status: ProposalStatus;
+  rejectionReason?: string;
+  /** Version created when the proposal was approved. */
+  appliedVersion?: number;
+  appliedAt?: string;
+  decidedByUserId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReferenceExample {
+  id: string;
+  playbookId: string;
+  runId: string;
+  kind: "good" | "bad";
+  note: string;
+  createdByUserId: string;
+  createdAt: string;
+}
+
+export const FEEDBACK_SUBJECT_TYPES = ["session", "playbook_run", "investigation", "plan", "page"] as const;
+export type FeedbackSubjectType = (typeof FEEDBACK_SUBJECT_TYPES)[number];
+export const FEEDBACK_STATUSES = ["new", "triaged", "resolved"] as const;
+export type FeedbackStatus = (typeof FEEDBACK_STATUSES)[number];
+
+export interface Feedback {
+  id: string;
+  userId: string;
+  projectId?: string;
+  subjectType: FeedbackSubjectType;
+  subjectId: string;
+  rating: "good" | "bad";
+  /** Stored redacted. */
+  comment: string;
+  pagePath: string;
+  status: FeedbackStatus;
+  /** Set by Feedback Triage. */
+  theme?: string;
   createdAt: string;
   updatedAt: string;
 }

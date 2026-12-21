@@ -21,6 +21,7 @@ import { decryptSecret, encryptSecret, type EncryptedSecret } from "@/lib/securi
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
+import { changedConfigFields, sameConfig, snapshotPlaybook } from "@/lib/playbooks/snapshot";
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type {
   Agent,
@@ -29,7 +30,15 @@ import type {
   ClaudeUsageRecord,
   ClaudeUsageSource,
   ClaudeTokenUsage,
+  Feedback,
+  FeedbackStatus,
   Playbook,
+  PlaybookChange,
+  PlaybookConfigSnapshot,
+  PlaybookProposal,
+  PlaybookVersion,
+  ProposalGrade,
+  ReferenceExample,
   PlaybookRun,
   PlaybookRunStatus,
   DocumentationNode,
@@ -79,9 +88,13 @@ const TYPE_PLAYBOOK = "playbook";
 const TYPE_PLAYBOOK_RUN = "playbook_run";
 const TYPE_ATTENTION_ITEM = "attention_item";
 const TYPE_CLAUDE_USAGE = "claude_usage";
+const TYPE_PLAYBOOK_VERSION = "playbook_version";
+const TYPE_PLAYBOOK_PROPOSAL = "playbook_proposal";
+const TYPE_REFERENCE_EXAMPLE = "reference_example";
+const TYPE_FEEDBACK = "feedback";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "5";
+export const CURRENT_DATA_SCHEMA_VERSION = "6";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -142,8 +155,14 @@ function normalizeSystemSettings(settings: Partial<SystemSettings> | undefined):
     claudeAutoUpdateSchedule: "daily_midnight",
     sessionPermissionMode: settings?.sessionPermissionMode === "manual" ? "manual" : "auto",
     githubAppSettings: settings?.githubAppSettings || "recursive-factory-app",
+    feedbackSampleRate: clampNumber(settings?.feedbackSampleRate, 0, 1, 0.25),
+    feedbackCooldownMinutes: clampNumber(settings?.feedbackCooldownMinutes, 0, 24 * 60, 30),
     updatedAt: settings?.updatedAt || new Date().toISOString()
   };
+}
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
 }
 
 function db() {
@@ -456,6 +475,15 @@ function setMetadata(key: string, value: string): void {
 function getMetadata(key: string): string | undefined {
   const row = db().prepare("SELECT value FROM metadata WHERE key = ?").get(key) as { value: string } | undefined;
   return row?.value;
+}
+
+/** Small key/value state for debouncing and bookkeeping that is not a record. */
+export function readMetadataValue(key: string): string | undefined {
+  return getMetadata(key);
+}
+
+export function writeMetadataValue(key: string, value: string): void {
+  setMetadata(key, value);
 }
 
 function upsertRecord(type: string, id: string, value: unknown): void {
@@ -1191,6 +1219,24 @@ function applyUpgradeToV5(): void {
   }
 }
 
+/** v6: playbook versions. Every existing playbook gets version 1 and its runs are stamped with it; settings gain feedback defaults. */
+function applyUpgradeToV6(): void {
+  const settings = getRecord<SystemSettings>(TYPE_SYSTEM_SETTINGS, "default");
+  if (settings) {
+    upsertRecord(TYPE_SYSTEM_SETTINGS, "default", normalizeSystemSettings(settings));
+  }
+  for (const playbook of listRecords<Playbook>(TYPE_PLAYBOOK)) {
+    if (!listPlaybookVersions(playbook.id).length) {
+      recordPlaybookVersion(playbook.id, snapshotPlaybook(playbook), { number: 1, note: "Initial version (migrated).", author: "system" });
+    }
+  }
+  for (const run of listRecords<PlaybookRun>(TYPE_PLAYBOOK_RUN)) {
+    if (run.versionNumber === undefined) {
+      upsertRecord(TYPE_PLAYBOOK_RUN, run.id, { ...run, versionNumber: 1 });
+    }
+  }
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1214,6 +1260,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 4) {
     applyUpgradeToV5();
+    return;
+  }
+  if (fromVersion === 5) {
+    applyUpgradeToV6();
     return;
   }
 
@@ -3507,6 +3557,8 @@ export function updateSystemSettings(input: {
   claudeAutoUpdateEnabled?: boolean;
   sessionPermissionMode?: SystemSettings["sessionPermissionMode"];
   githubAppSettings: string;
+  feedbackSampleRate?: number;
+  feedbackCooldownMinutes?: number;
 }): SystemSettings {
   const updated = normalizeSystemSettings({
     defaultAiModel: input.defaultAiModel,
@@ -3519,6 +3571,8 @@ export function updateSystemSettings(input: {
     claudeAutoUpdateEnabled: input.claudeAutoUpdateEnabled,
     sessionPermissionMode: input.sessionPermissionMode ?? getSystemSettings().sessionPermissionMode,
     githubAppSettings: input.githubAppSettings,
+    feedbackSampleRate: input.feedbackSampleRate ?? getSystemSettings().feedbackSampleRate,
+    feedbackCooldownMinutes: input.feedbackCooldownMinutes ?? getSystemSettings().feedbackCooldownMinutes,
     updatedAt: new Date().toISOString()
   });
 
@@ -3747,8 +3801,20 @@ function normalizePlaybookInput(input: PlaybookInput): PlaybookInput {
     trigger: input.trigger.kind === "cron" ? { kind: "cron", cron: (input.trigger.cron ?? "").trim().replace(/\s+/g, " ") } : { kind: "manual" },
     model: input.model?.trim() || undefined,
     effort: input.effort || undefined,
-    requiresInput: input.requiresInput ? true : undefined
+    requiresInput: input.requiresInput ? true : undefined,
+    reviewTargets: normalizeReviewTargets(input.reviewTargets),
+    includeReferenceExample: input.includeReferenceExample ? true : undefined
   };
+}
+
+function normalizeReviewTargets(targets: Playbook["reviewTargets"]): Playbook["reviewTargets"] {
+  if (!targets) {
+    return undefined;
+  }
+  if (targets.mode === "ids") {
+    return { mode: "ids", ids: [...new Set(targets.ids.map((id) => id.trim()).filter(Boolean))].slice(0, 50) };
+  }
+  return targets.mode === "category" ? { mode: "category", category: targets.category } : { mode: "all" };
 }
 
 export function listPlaybooks(filter?: { projectIds?: string[] }): Playbook[] {
@@ -3762,7 +3828,7 @@ export function getPlaybook(playbookId: string): Playbook | undefined {
   return getRecord<Playbook>(TYPE_PLAYBOOK, playbookId);
 }
 
-export function createPlaybook(input: PlaybookInput, options?: { id?: string; templateKey?: string }): PlaybookValidation {
+export function createPlaybook(input: PlaybookInput, options?: { id?: string; templateKey?: string; author?: string }): PlaybookValidation {
   const normalized = normalizePlaybookInput(input);
   const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized)];
   if (errors.length) {
@@ -3777,11 +3843,16 @@ export function createPlaybook(input: PlaybookInput, options?: { id?: string; te
     updatedAt: timestamp
   };
   upsertRecord(TYPE_PLAYBOOK, playbook.id, playbook);
+  recordPlaybookVersion(playbook.id, snapshotPlaybook(playbook), { number: 1, note: "Initial version.", author: options?.author ?? "system" });
   return { ok: true, value: playbook };
 }
 
 /** Updates editable fields. The owning project cannot change. */
-export function updatePlaybook(playbookId: string, input: Omit<PlaybookInput, "projectId">): PlaybookValidation | undefined {
+export function updatePlaybook(
+  playbookId: string,
+  input: Omit<PlaybookInput, "projectId">,
+  options?: { author?: string; note?: string }
+): PlaybookValidation | undefined {
   const existing = getPlaybook(playbookId);
   if (!existing) {
     return undefined;
@@ -3793,6 +3864,13 @@ export function updatePlaybook(playbookId: string, input: Omit<PlaybookInput, "p
   }
   const updated: Playbook = { ...existing, ...normalized, updatedAt: new Date().toISOString() };
   upsertRecord(TYPE_PLAYBOOK, playbookId, updated);
+  // Every edit of the versioned configuration is recorded; renames and other metadata edits are not.
+  const before = snapshotPlaybook(existing);
+  const after = snapshotPlaybook(updated);
+  if (!sameConfig(before, after)) {
+    const changed = changedConfigFields(before, after).join(", ");
+    recordPlaybookVersion(playbookId, after, { note: options?.note?.trim() || `Changed ${changed}.`, author: options?.author ?? "system" });
+  }
   return { ok: true, value: updated };
 }
 
@@ -3813,6 +3891,15 @@ export function deletePlaybook(playbookId: string): boolean {
   }
   for (const run of listPlaybookRuns(playbookId)) {
     deleteRecord(TYPE_PLAYBOOK_RUN, run.id);
+  }
+  for (const version of listPlaybookVersions(playbookId)) {
+    deleteRecord(TYPE_PLAYBOOK_VERSION, version.id);
+  }
+  for (const example of listReferenceExamples(playbookId)) {
+    deleteRecord(TYPE_REFERENCE_EXAMPLE, example.id);
+  }
+  for (const proposal of listPlaybookProposals({ playbookId })) {
+    deleteRecord(TYPE_PLAYBOOK_PROPOSAL, proposal.id);
   }
   deleteRecord(TYPE_PLAYBOOK, playbookId);
   return true;
@@ -3883,6 +3970,7 @@ export function createPlaybookRun(input: {
     projectId: playbook.projectId,
     trigger: input.trigger,
     status: "queued",
+    versionNumber: getCurrentPlaybookVersionNumber(playbook.id),
     startedByUserId: input.startedByUserId,
     input: input.input?.trim() ? input.input.trim().slice(0, 8000) : undefined,
     queuedAt: timestamp,
@@ -4135,6 +4223,238 @@ export function listClaudeUsage(projectId: string, sinceIso: string): ClaudeUsag
   return listRecords<ClaudeUsageRecord>(TYPE_CLAUDE_USAGE)
     .filter((record) => record.projectId === projectId && record.createdAt >= sinceIso)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+// --- Playbook versions ---
+
+export function listPlaybookVersions(playbookId: string): PlaybookVersion[] {
+  return listRecords<PlaybookVersion>(TYPE_PLAYBOOK_VERSION)
+    .filter((version) => version.playbookId === playbookId)
+    .sort((a, b) => b.number - a.number);
+}
+
+export function getPlaybookVersion(playbookId: string, number: number): PlaybookVersion | undefined {
+  return getRecord<PlaybookVersion>(TYPE_PLAYBOOK_VERSION, playbookVersionId(playbookId, number));
+}
+
+function playbookVersionId(playbookId: string, number: number): string {
+  return `pv-${playbookId}-${number}`;
+}
+
+/** Highest recorded version number (1 for playbooks that predate versions). */
+export function getCurrentPlaybookVersionNumber(playbookId: string): number {
+  return listPlaybookVersions(playbookId)[0]?.number ?? 1;
+}
+
+/** Appends a version (the next number unless one is given). Versions are immutable once written. */
+export function recordPlaybookVersion(
+  playbookId: string,
+  config: PlaybookConfigSnapshot,
+  input: { number?: number; note: string; author: string }
+): PlaybookVersion {
+  const number = input.number ?? (listPlaybookVersions(playbookId)[0]?.number ?? 0) + 1;
+  const version: PlaybookVersion = {
+    id: playbookVersionId(playbookId, number),
+    playbookId,
+    number,
+    config: snapshotPlaybook(config),
+    note: input.note.slice(0, 500),
+    author: input.author,
+    createdAt: new Date().toISOString()
+  };
+  upsertRecord(TYPE_PLAYBOOK_VERSION, version.id, version);
+  return version;
+}
+
+// --- Playbook proposals (reviewer output; each is carried by an Improvement Pipeline task of type playbook_update) ---
+
+export function getPlaybookProposal(proposalId: string): PlaybookProposal | undefined {
+  return getRecord<PlaybookProposal>(TYPE_PLAYBOOK_PROPOSAL, proposalId);
+}
+
+export function listPlaybookProposals(filter?: { playbookId?: string; projectId?: string; status?: PlaybookProposal["status"] }): PlaybookProposal[] {
+  return listRecords<PlaybookProposal>(TYPE_PLAYBOOK_PROPOSAL)
+    .filter(
+      (proposal) =>
+        (!filter?.playbookId || proposal.playbookId === filter.playbookId) &&
+        (!filter?.projectId || proposal.projectId === filter.projectId) &&
+        (!filter?.status || proposal.status === filter.status)
+    )
+    .sort((a, b) => b.grade.priority - a.grade.priority || a.createdAt.localeCompare(b.createdAt));
+}
+
+/** Stores a proposal and the playbook_update task that carries it. The caller has validated the change and grade. */
+export function createPlaybookProposal(input: {
+  playbookId: string;
+  sourceRunId: string;
+  change: PlaybookChange;
+  rationale: string;
+  grade: ProposalGrade;
+  description: string;
+  proposedChange: string;
+}): { proposal: PlaybookProposal; task: ImprovementTask } | undefined {
+  const playbook = getPlaybook(input.playbookId);
+  if (!playbook) {
+    return undefined;
+  }
+  const timestamp = new Date().toISOString();
+  const proposalId = `pp-${randomBytes(6).toString("hex")}`;
+  const task: ImprovementTask = {
+    id: nextImprovementTaskId(),
+    sourceSessionId: `playbook-run:${input.sourceRunId}`,
+    sourcePlaybookRunId: input.sourceRunId,
+    projectId: playbook.projectId,
+    proposalId,
+    type: "playbook_update",
+    description: input.description,
+    reflectionText: input.rationale,
+    proposedChange: input.proposedChange,
+    status: "queued",
+    autoVerified: false,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  const proposal: PlaybookProposal = {
+    id: proposalId,
+    projectId: playbook.projectId,
+    playbookId: playbook.id,
+    taskId: task.id,
+    sourceRunId: input.sourceRunId,
+    baseVersion: getCurrentPlaybookVersionNumber(playbook.id),
+    change: input.change,
+    rationale: input.rationale,
+    grade: input.grade,
+    status: "pending",
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_IMPROVEMENT_TASK, task.id, task);
+  upsertRecord(TYPE_PLAYBOOK_PROPOSAL, proposal.id, proposal);
+  return { proposal, task };
+}
+
+export function updatePlaybookProposal(proposalId: string, patch: Partial<Omit<PlaybookProposal, "id" | "createdAt">>): PlaybookProposal | undefined {
+  const existing = getPlaybookProposal(proposalId);
+  if (!existing) {
+    return undefined;
+  }
+  const updated: PlaybookProposal = { ...existing, ...patch, updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_PLAYBOOK_PROPOSAL, proposalId, updated);
+  return updated;
+}
+
+// --- Reference examples ---
+
+export const MAX_REFERENCE_EXAMPLES_PER_PLAYBOOK = 5;
+
+/** Newest first. */
+export function listReferenceExamples(playbookId: string): ReferenceExample[] {
+  return listRecords<ReferenceExample>(TYPE_REFERENCE_EXAMPLE)
+    .filter((example) => example.playbookId === playbookId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+}
+
+/** Marks a run as a good or bad example (one mark per run; marking again replaces it). Keeps the newest few per playbook. */
+export function markReferenceExample(input: { runId: string; kind: "good" | "bad"; note: string; userId: string }): ReferenceExample | undefined {
+  const run = getPlaybookRun(input.runId);
+  if (!run) {
+    return undefined;
+  }
+  const existing = listReferenceExamples(run.playbookId).find((example) => example.runId === run.id);
+  if (existing) {
+    deleteRecord(TYPE_REFERENCE_EXAMPLE, existing.id);
+  }
+  const example: ReferenceExample = {
+    id: `rx-${randomBytes(6).toString("hex")}`,
+    playbookId: run.playbookId,
+    runId: run.id,
+    kind: input.kind,
+    note: input.note.trim().slice(0, 1000),
+    createdByUserId: input.userId,
+    createdAt: new Date().toISOString()
+  };
+  upsertRecord(TYPE_REFERENCE_EXAMPLE, example.id, example);
+  for (const surplus of listReferenceExamples(run.playbookId).slice(MAX_REFERENCE_EXAMPLES_PER_PLAYBOOK)) {
+    deleteRecord(TYPE_REFERENCE_EXAMPLE, surplus.id);
+  }
+  return example;
+}
+
+export function removeReferenceExample(exampleId: string): boolean {
+  const existing = getRecord<ReferenceExample>(TYPE_REFERENCE_EXAMPLE, exampleId);
+  if (!existing) {
+    return false;
+  }
+  deleteRecord(TYPE_REFERENCE_EXAMPLE, exampleId);
+  return true;
+}
+
+// --- Feedback ---
+
+export function createFeedbackRecord(input: Omit<Feedback, "id" | "status" | "createdAt" | "updatedAt">): Feedback {
+  const timestamp = new Date().toISOString();
+  const feedback: Feedback = {
+    ...input,
+    id: `fb-${Date.now().toString(36)}${randomBytes(3).toString("hex")}`,
+    status: "new",
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_FEEDBACK, feedback.id, feedback);
+  return feedback;
+}
+
+export function getFeedback(feedbackId: string): Feedback | undefined {
+  return getRecord<Feedback>(TYPE_FEEDBACK, feedbackId);
+}
+
+export function listFeedback(filter?: {
+  projectId?: string;
+  projectIds?: string[];
+  status?: FeedbackStatus;
+  rating?: Feedback["rating"];
+  subjectType?: Feedback["subjectType"];
+  subjectId?: string;
+  userId?: string;
+  sinceIso?: string;
+}): Feedback[] {
+  return listRecords<Feedback>(TYPE_FEEDBACK)
+    .filter(
+      (row) =>
+        (!filter?.projectId || row.projectId === filter.projectId) &&
+        (!filter?.projectIds || (row.projectId !== undefined && filter.projectIds.includes(row.projectId))) &&
+        (!filter?.status || row.status === filter.status) &&
+        (!filter?.rating || row.rating === filter.rating) &&
+        (!filter?.subjectType || row.subjectType === filter.subjectType) &&
+        (!filter?.subjectId || row.subjectId === filter.subjectId) &&
+        (!filter?.userId || row.userId === filter.userId) &&
+        (!filter?.sinceIso || row.createdAt >= filter.sinceIso)
+    )
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+}
+
+export function updateFeedbackStatus(feedbackId: string, status: FeedbackStatus, theme?: string): Feedback | undefined {
+  const existing = getFeedback(feedbackId);
+  if (!existing) {
+    return undefined;
+  }
+  const updated: Feedback = { ...existing, status, theme: theme ?? existing.theme, updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_FEEDBACK, feedbackId, updated);
+  return updated;
+}
+
+/** Per-user bookkeeping for the check-in prompt: when one was last shown and for which items. */
+export interface FeedbackPromptState {
+  lastShownAt?: string;
+  shownItems: string[];
+}
+
+export function getFeedbackPromptState(userId: string): FeedbackPromptState {
+  return getRecord<FeedbackPromptState & { createdAt?: string }>("feedback_prompt_state", userId) ?? { shownItems: [] };
+}
+
+export function saveFeedbackPromptState(userId: string, state: FeedbackPromptState): void {
+  upsertRecord("feedback_prompt_state", userId, { ...state, shownItems: state.shownItems.slice(-500) });
 }
 
 export function resetDatabaseForTests(): void {

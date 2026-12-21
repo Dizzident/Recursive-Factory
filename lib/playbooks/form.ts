@@ -42,7 +42,8 @@ export const CATEGORY_LABELS: Record<PlaybookCategory, string> = {
   monitoring: "Monitoring",
   devops: "DevOps",
   improvement: "Improvement",
-  feature: "Feature"
+  feature: "Feature",
+  meta: "Meta (reviews other playbooks)"
 };
 
 export { PLAYBOOK_CATEGORIES };

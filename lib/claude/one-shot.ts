@@ -54,7 +54,7 @@ export type ClaudeOneShotFailureCode = "auth_unavailable" | "timeout" | "process
 export type ClaudeOneShotStopReason = "budget" | "turns" | "timeout";
 
 export type ClaudeOneShotResult =
-  | { ok: true; text: string; claudeSessionId?: string; costUsd?: number; usage?: ClaudeTokenUsage }
+  | { ok: true; text: string; claudeSessionId?: string; costUsd?: number; usage?: ClaudeTokenUsage; numTurns?: number }
   | {
       ok: false;
       code: ClaudeOneShotFailureCode;
@@ -64,6 +64,7 @@ export type ClaudeOneShotResult =
       costUsd?: number;
       usage?: ClaudeTokenUsage;
       claudeSessionId?: string;
+      numTurns?: number;
     };
 
 export interface ClaudeOneShotRuntime {
@@ -158,6 +159,7 @@ interface CliResultPayload {
   total_cost_usd?: unknown;
   usage?: unknown;
   modelUsage?: unknown;
+  num_turns?: unknown;
 }
 
 function numberOrZero(value: unknown): number {
@@ -246,7 +248,8 @@ export function parseOneShotOutput(stdout: string): ClaudeOneShotResult {
       stopReason,
       costUsd: typeof result.total_cost_usd === "number" ? result.total_cost_usd : undefined,
       usage: parseResultUsage(result),
-      claudeSessionId: typeof result.session_id === "string" ? result.session_id : undefined
+      claudeSessionId: typeof result.session_id === "string" ? result.session_id : undefined,
+      numTurns: typeof result.num_turns === "number" ? result.num_turns : undefined
     };
   }
 
@@ -257,7 +260,8 @@ export function parseOneShotOutput(stdout: string): ClaudeOneShotResult {
     text: structured !== undefined && structured !== null && typeof structured === "object" ? JSON.stringify(structured) : text,
     claudeSessionId: typeof result.session_id === "string" ? result.session_id : undefined,
     costUsd: typeof result.total_cost_usd === "number" ? result.total_cost_usd : undefined,
-    usage: parseResultUsage(result)
+    usage: parseResultUsage(result),
+    numTurns: typeof result.num_turns === "number" ? result.num_turns : undefined
   };
 }
 

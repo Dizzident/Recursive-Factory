@@ -247,6 +247,6 @@ describe("runCollectors", () => {
   });
 
   it("has a collector for every id", () => {
-    expect(Object.keys(COLLECTORS).sort()).toEqual(["app_logs", "costs", "deployment", "improvement_queue", "playbook_runs", "sessions"]);
+    expect(Object.keys(COLLECTORS).sort()).toEqual(["app_logs", "costs", "deployment", "feedback", "improvement_queue", "playbook_review", "playbook_runs", "sessions"]);
   });
 });

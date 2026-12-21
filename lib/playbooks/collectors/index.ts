@@ -5,9 +5,11 @@ import { collectAppLogs } from "./app-logs";
 import { collectCosts } from "./costs";
 import { collectDeployment } from "./deployment";
 import { collectImprovementQueue } from "./improvement-queue";
+import { collectFeedback } from "./feedback";
+import { collectPlaybookReview } from "./playbook-review";
 import { collectPlaybookRuns } from "./playbook-runs";
 import { collectSessions } from "./sessions";
-import { COLLECTOR_MAX_CHARS } from "./types";
+import { COLLECTOR_MAX_CHARS, COLLECTOR_MAX_CHARS_BY_ID } from "./types";
 import type { CollectorContext, CollectorFn } from "./types";
 
 const logger = getLogger("playbooks.collectors");
@@ -18,7 +20,9 @@ export const COLLECTORS: Record<PlaybookCollectorId, CollectorFn> = {
   costs: collectCosts,
   improvement_queue: collectImprovementQueue,
   playbook_runs: collectPlaybookRuns,
-  deployment: collectDeployment
+  deployment: collectDeployment,
+  playbook_review: collectPlaybookReview,
+  feedback: collectFeedback
 };
 
 export const COLLECTOR_DESCRIPTIONS: Record<PlaybookCollectorId, string> = {
@@ -27,7 +31,9 @@ export const COLLECTOR_DESCRIPTIONS: Record<PlaybookCollectorId, string> = {
   costs: "Claude spend by day, source and playbook",
   improvement_queue: "Open improvement tasks and their age",
   playbook_runs: "Latest run of every other playbook and unacknowledged attention items",
-  deployment: "Uptime, versions, scheduler jobs, database/disk size, checkout commit, GitHub Actions"
+  deployment: "Uptime, versions, scheduler jobs, database/disk size, checkout commit, GitHub Actions",
+  playbook_review: "For the target playbooks: current version, recent runs with objective signals, grades, reports, feedback, attention outcomes, reference examples, proposals and outcome checks",
+  feedback: "New user feedback (application-level), with the session / investigation it concerns"
 };
 
 /**
@@ -44,7 +50,7 @@ export async function runCollectors(
     const collector = overrides[id] ?? COLLECTORS[id];
     try {
       const text = await collector(context);
-      output[id] = capText(redactText(text), COLLECTOR_MAX_CHARS, `${id} data`);
+      output[id] = capText(redactText(text), COLLECTOR_MAX_CHARS_BY_ID[id] ?? COLLECTOR_MAX_CHARS, `${id} data`);
     } catch (error) {
       logger.warn("collector failed", { collector: id, projectId: context.project.id, playbookId: context.playbook.id, error: serializeError(error) });
       output[id] = `(the ${id} collector failed and its data is unavailable: ${redactText(error instanceof Error ? error.message : String(error)).slice(0, 200)})`;
