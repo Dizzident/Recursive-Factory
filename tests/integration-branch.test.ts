@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
 import { loadPolicy } from "@/lib/autonomy/policy-store";
+import { onDispatchEvent } from "@/lib/dispatch/events";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { buildHandBackMessage, enqueueIntegration, integrationEnabled, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
 import { getProjectIntegrationState } from "@/lib/integration-state";
@@ -142,7 +143,12 @@ describe.skipIf(process.getuid?.() === 0)("merging with real git", () => {
     patchSession(a, { integrationState: { ...getSessionById(a)!.integrationState!, queuedAt: "2030-01-01T00:00:01.000Z" } });
 
     const { runner, calls } = fakeRunner();
+    const events: string[] = [];
+    const unsubscribe = onDispatchEvent((event) => events.push(event.kind));
     const outcomes = await runIntegration(PROJECT, deps({ runner }));
+    unsubscribe();
+    // Each merge tells the dispatcher that new work has more accepted code to build on.
+    expect(events.filter((kind) => kind === "integrated")).toHaveLength(2);
     expect(outcomes).toEqual([
       { sessionId: a, result: "merged" },
       { sessionId: b, result: "merged" }
