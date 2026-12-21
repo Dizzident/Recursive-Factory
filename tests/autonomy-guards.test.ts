@@ -100,6 +100,13 @@ describe("playbook proposals through playbook_proposal_apply", () => {
     expect(getPlaybook(schedule.playbook.id)?.trigger.cron).toBe("0 6 * * *");
   });
 
+  it("also needs the task_dispatch rule for playbook updates to allow it", () => {
+    setPolicy("balanced", { taskDispatch: { playbook_update: { mode: "ask" } } });
+    const { proposal } = propose({ field: "instructions", value: "Sharper." });
+    expect(routeProposal(proposal)).toBe("asked");
+    expect(getPlaybookProposal(proposal.id)?.status).toBe("pending");
+  });
+
   it("asks for everything in Guided mode and routes every pending proposal in a scan", () => {
     setPolicy("guided");
     const { proposal } = propose({ field: "instructions", value: "Better." });

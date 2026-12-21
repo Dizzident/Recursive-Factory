@@ -1,6 +1,6 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision } from "@/lib/autonomy/decisions";
-import { decideProposalApply, proposalRaisesSpend } from "@/lib/autonomy/policy";
+import { decideProposalApply, decideTaskDispatch, proposalRaisesSpend } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, listAutopilotProjectIds, loadPolicy } from "@/lib/autonomy/policy-store";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getPlaybook, listPlaybookProposals } from "@/lib/mock-db";
@@ -28,7 +28,10 @@ export function routeProposal(proposal: PlaybookProposal): ProposalOutcome {
     timeoutMinutes: playbook.budget.timeoutMinutes,
     trigger: playbook.trigger
   });
-  const gate = decideProposalApply(rules, { priority: proposal.grade.priority, raisesSpend });
+  // A proposal travels as a playbook_update task: the task_dispatch rule for that type and the proposal rule must both allow it.
+  const dispatchGate = decideTaskDispatch(rules, { type: "playbook_update", priority: proposal.grade.priority });
+  const proposalGate = decideProposalApply(rules, { priority: proposal.grade.priority, raisesSpend });
+  const gate = proposalGate.outcome === "ask" ? proposalGate : dispatchGate.outcome === "ask" ? dispatchGate : proposalGate;
   const summary = `${playbook.name}: ${describeChange(proposal.change)}`;
 
   if (gate.outcome === "auto") {

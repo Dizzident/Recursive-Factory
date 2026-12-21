@@ -1,0 +1,68 @@
+# Intervention policies and the autopilot
+
+Not part of `SPEC.md`. The goal: someone who cannot develop software describes what they want, the app does everything it can resolve itself, and it only asks when it truly cannot proceed. Each project has an **intervention policy** that says what the app may decide, and an **autopilot** that enforces it in the existing flows (plans, sessions, improvement tasks, playbook proposals).
+
+Code: `lib/autonomy/*` (policy engine, decisions, guards, finished-work detection, dispatcher, recovery, proposal routing), `lib/claude/background-runtime.ts` and `lib/claude/runtime-recorder.ts` (the agent without a browser). UI: project page → **Autonomy** tab, dashboard "Needs your decision", project page "Autopilot activity".
+
+## The gates
+
+Each gate resolves to `auto` or `ask` (`lib/autonomy/policy.ts`, pure and unit-tested).
+
+| Gate | Values | Meaning |
+|---|---|---|
+| `plan_approval` | `auto` / `ask` / `ask_when_risky` | Risky = a new repository, a large change (default 15 files / 800 lines), or a plan touching auth, secrets/encryption, the git runtime, project users/sandbox or data migrations |
+| `session_acceptance` | `auto` / `ask` | `auto` accepts finished work only when the branch has commits, the tree is clean and typecheck + tests pass in the checkout; otherwise asks |
+| `task_dispatch` | per type (`application_update`, `scaffolding_update`, `playbook_update`): `auto`/`ask` + minimum priority | Queued improvement tasks become work. A `playbook_update` also needs the proposal rule |
+| `playbook_proposal_apply` | `auto` above a grade (0-100) / `ask` | Never automatic for a budget increase or a schedule that runs more often |
+| `merge_to_default_branch`, `deploy` | `ask` / `auto` | Stored and recorded in the audit list only; the app does not merge or deploy yet |
+| `spend` | daily and monthly USD | Anything that would exceed it asks (sum of the Claude cost ledger plus an estimate for the action) |
+| `escalation` | N failures in a row | Stop retrying the same session / playbook / task and ask |
+| notifications | `digest` or `immediate`, feedback check-ins | In-app only. Digest batches a project's decisions per day |
+
+A policy is a **preset plus per-rule overrides**. Overrides equal to the preset are dropped, so the label is the preset until a rule really differs; then it shows **Custom** (and "based on Balanced"). Out-of-range numbers are clamped and unknown values fall back to `ask`.
+
+## Presets
+
+Each is described to the user as "You will be asked about…" (`PRESET_DESCRIPTIONS`).
+
+- **Guided**: asks at every gate (the old behaviour). Finished work still raises a decision rather than sitting unnoticed.
+- **Balanced** (default for new projects and the v7 upgrade): plan approval only when risky; acceptance, dispatch (priority ≥ 40/50/60) and playbook proposals (grade ≥ 60) automatic when checks pass; merge/deploy ask; $20/day, $200/month; stop after 3 failures; digest. `p-recursive-factory` is Balanced with merge and deploy asking (Balanced already asks for both).
+- **Autonomous**: everything automatic except hard stops, failed checks and spend/escalation limits; $50/day, $500/month; stop after 5 failures.
+
+## Hard stops
+
+Always ask, whatever the preset or override (`applyHardStops` runs after the gate rule; there is a test per gate):
+
+credentials, secrets or tokens · payments or plan/billing changes · deleting repositories, projects or data · changing user access or roles · force pushes or rewriting history · changing the intervention policy or the host safety list · anything an agent explicitly says needs a human decision.
+
+Detection is keyword-based and deliberately broad (a false positive costs one question). It runs over the plan text of dispatched work and over the agent's final message (only the "agent says it needs a human" category, so an agent that merely mentions "secrets" in a summary does not stop acceptance). Changing the policy is itself a hard stop: administrators and power users of the project change it directly; anyone else's change becomes a decision for someone who may approve it (the requester cannot approve their own).
+
+## Decision requests
+
+The only way the app interrupts the user. An attention item of kind `decision` holds the question, what happened and why the app cannot decide, explicit options (some take free text), the rule that required it, a link and an action describing what answering continues.
+
+- **Never twice**: each has a dedupe key (for example `accept:<session>:<turn end time>`); an open or answered decision with the key is returned instead of a new one.
+- **Answering** (`answerDecision`): authorization is inside the function (project member or administrator; policy changes need policy rights). First answer wins (compare-and-set), a repeat returns it without repeating the side effect. Free text is redacted before it goes to an agent or a log.
+- **Continuations** (`lib/autonomy/continuations.ts`): approve a plan → the agent starts in the background (or waits for the checkout); accept work → session completed and the branch pushed as before; "keep going" / free-text answer → sent to the agent; apply proposal; start tasks; retry a resume; policy change.
+- **Batching**: decisions carry a batch id (project and day for digests, unique for immediate) and the dashboard groups them by batch. They never go through the acknowledge/dismiss buttons of informational items.
+- **Audit**: every automatic action and human decision is an `AutopilotAuditEntry` (who or which rule, when, outcome), listed on the project page.
+
+## Autopilot
+
+Runs in the app process, one executor at a time (`globalThis.__rfAutopilotBusy`). Scheduler jobs: `autopilot_scan` every 5 minutes and `autopilot_dispatch` every 30 minutes; one scan also runs ~30 s after boot (`RF_AUTOPILOT_BOOT_DELAY_MS`).
+
+1. **Agent without a browser.** `runtime-recorder.ts` is attached to every Claude manager: it records the event log, permission requests, the conversation id, cost and the agent's turn state (`Session.agentTurn`) whether or not a browser is attached. The stream route only forwards frames and attaches to a live process instead of starting a second one. `background-runtime.ts` starts or reuses the process exactly as the stream route would (same project user and checkout); the execution prompt is only sent to a conversation that never existed.
+2. **Finished-work detection** (`finished-work.ts`). When a turn ends successfully (and on every scan), as the project user: current branch, commits ahead of the default branch, clean tree, then `npm run typecheck` and `npm test`. Apply `session_acceptance`: complete the session (which pushes the branch for review) or raise a decision with the check results. If the agent's last message asks a question or reports a blocker, a decision with that question replaces acceptance. Each idle turn is evaluated at most once.
+3. **Interrupted-session recovery** (`recovery.ts`). Executing sessions with no live process and no finished turn are resumed with a short message (check `git status`, the branch and `git log`, continue the approved plan; the execution prompt is never re-sent). Each attempt counts as a failure until the agent completes a turn; at the limit, or if it cannot resume, a decision is raised.
+4. **Task dispatcher** (`dispatcher.ts`). For queued `application_update` / `scaffolding_update` tasks the policy allows (type, minimum priority): group by type and area (paths in the task text) in batches of at most 3, write a brief from descriptions, proposed changes and source reflections, check the spend guard, plan with the project's agent, apply `plan_approval`, start. Only one executing session per project (sessions share the checkout); an approved session waits (`autoStart`) until the project is free. Tasks are `testing` while their session runs, `deployed` when it is accepted, and go back to the queue (counted for escalation) when it fails. Tasks the policy only asks about raise one question at a time.
+5. **Playbook proposals** (`proposals.ts`): pending proposals go through `playbook_proposal_apply` (and the `playbook_update` dispatch rule): applied automatically as a new version, or a decision.
+
+Agents still never get GitHub credentials, app secrets, the database or logs; pushes stay branch-only through `lib/git-runtime.ts`. The checkout checks run as the project user with the stripped project environment.
+
+## Data
+
+Schema v7 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): `intervention_policy` per project (every existing project gets Balanced), `autopilot_audit`, `autopilot_counter` (consecutive failures), decision fields on attention items, `agentTurn` / `dispatchedTaskIds` / `autoStart` on sessions, dispatch fields on improvement tasks.
+
+## Known limits
+
+See `IMPLEMENTATION_PLAN.md` section 27 for what is not done.
