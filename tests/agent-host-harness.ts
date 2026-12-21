@@ -38,7 +38,7 @@ export async function startTestHost(overrides: Partial<AgentHostOptions> & { dir
     snapshotRoot: join(resolveRuntimeDataRoot(), "runtime-sessions"),
     pauseTimeoutMs: 2000,
     interruptGraceMs: 1000,
-    buildEnv: (_projectId, env) => ({ PATH: process.env.PATH, ...(env ?? {}) }),
+    buildEnv: (_projectId, env) => ({ PATH: process.env.PATH, ...(env ?? {}) }) as NodeJS.ProcessEnv,
     resolveIdentity: () => ({ uid, gid }),
     ...overrides
   };

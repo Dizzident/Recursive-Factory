@@ -28,7 +28,7 @@ All are whole numbers from 1 to 32 (anything else is rejected in the form and cl
 - **Cleanup.** When a session is accepted (completed) and its branch was pushed or had nothing to push, or when it fails, `cleanupSessionWorktree` removes the worktree and keeps the branch. If the push could not run (no GitHub connection, a failure), the worktree stays so it can be retried; a later push of a session whose worktree is gone pushes the branch **by name** from the shared checkout (never `HEAD`, never the default branch). A worktree whose agent is still running waits for the next autopilot scan.
 - **Rescue.** Uncommitted and untracked changes are committed to `rf/rescued-session-<id>-<stamp>` before a worktree is removed; if that fails the worktree stays. Recreating the session's worktree picks the rescue commit up.
 - **Boot.** `reconcileAllWorktrees` removes worktrees of sessions that no longer exist (rescuing first) and prunes git's registry. Worktrees of existing sessions are never touched.
-- **Recovery.** An interrupted session is resumed in its own worktree, recreated from its branch (or rescue branch) when missing.
+- **Recovery.** An interrupted session is resumed in its own worktree, recreated from its branch (or rescue branch) when missing. Each conversation's Claude process runs in the agent host (`docs/AGENT_HOST.md`) in that session's worktree, one process per session; several sessions run side by side in the host, and a host update pauses and resumes all of them in their own worktrees.
 
 ## Dispatch
 

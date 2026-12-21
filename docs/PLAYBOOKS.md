@@ -118,7 +118,7 @@ enabled; the first six are the original templates, the last two are the self-imp
    approve next, anything unacknowledged from other playbooks. Always one "Daily digest" item.
 2. **Log Monitor** — monitoring, every 4 hours, $0.25, `haiku`. Error/warn patterns, new errors since the last run, likely causes.
 3. **Cost Monitor** — monitoring, daily, 7-day window. Spend by source, anomalies, budget stops, savings.
-4. **Deployment Check** — devops, every 6 hours. Disk/database growth, scheduler health, CI of the default branch,
+4. **Deployment Check** — devops, every 6 hours. Disk/database growth, scheduler health, agent host health (reachability, version/protocol mismatch, draining, paused conversations), CI of the default branch,
    Claude CLI drift, configuration problems, anything that would break the next deploy.
 5. **Improvement Runbook** — improvement, manual. Takes the oldest approved improvement task and proposes a concrete plan
    (report only).

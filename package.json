@@ -10,7 +10,7 @@
     "test": "NODE_ENV=test VITEST=1 vitest run",
     "docker:build": "docker compose build --pull app",
     "docker:test": "docker compose run --rm test",
-    "docker:up": "docker compose up --build app"
+    "docker:up": "docker compose up --build app agent-host"
   },
   "dependencies": {
     "@types/better-sqlite3": "^9.6.0",

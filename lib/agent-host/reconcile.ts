@@ -8,6 +8,7 @@ import type { HostInfo, HostSessionInfo } from "@/lib/agent-host/protocol";
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import { getRuntimeSessionById, listHostOwnedRuntimeSessions, updateRuntimeSession } from "@/lib/claude/runtime-session-repo";
 import { markRuntimeSessionStopped } from "@/lib/claude/runtime-session-service";
+import { destroyRuntimeManager } from "@/lib/claude/session-store";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSessionById } from "@/lib/mock-db";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
@@ -86,6 +87,8 @@ async function runReconcile(deps: ReconcileDeps): Promise<ReconcileResult> {
     if (!info || info.state === "exited") {
       updateRuntimeSession(row.runtimeSessionId, { hostState: "exited", pausedAt: null });
       markRuntimeSessionStopped(row.runtimeSessionId);
+      // The link of the lost conversation stops following it; a restart creates a fresh one.
+      destroyRuntimeManager(row.runtimeSessionId);
       result.markedExited.push(row.runtimeSessionId);
       continue;
     }

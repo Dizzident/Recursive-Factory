@@ -77,6 +77,11 @@ export class ClaudeSessionManager extends EventEmitter {
       this.consumeStdoutChunk(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
     });
 
+    // Writing to a process that already exited ends in an asynchronous EPIPE on stdin; without a listener it would crash the owner.
+    this.child.stdin.on("error", (error: Error) => {
+      this.emit("event", { type: "error", message: `Claude process stdin failed: ${error.message}`, raw: { stream: "stdin" } } satisfies ClaudeEvent);
+    });
+
     this.child.stderr.setEncoding("utf8");
     this.child.stderr.on("data", (chunk: string | Buffer) => {
       const text = (typeof chunk === "string" ? chunk : chunk.toString("utf8")).trim();

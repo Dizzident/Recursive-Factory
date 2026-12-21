@@ -42,7 +42,7 @@ vi.mock("@/lib/mock-db", async (importOriginal) => {
   };
 });
 
-import { deactivateUserAction, editUserRoleAction, inviteUserAction, saveSettingsAction } from "@/app/(workspace)/admin/actions";
+import { deactivateUserAction, drainAgentHostAction, editUserRoleAction, inviteUserAction, resumeAgentHostAction, saveSettingsAction } from "@/app/(workspace)/admin/actions";
 import { createAgentAction, runTestSuiteAction } from "@/app/(workspace)/agents/actions";
 import { updateTaskStatusAction } from "@/app/(workspace)/improvement-pipeline/actions";
 import { startInvestigationAction } from "@/app/(workspace)/investigations/actions";
@@ -142,6 +142,22 @@ describe("admin actions", () => {
     expect(roleOf("u-standard")).toBe("standard");
     expect(listUsers().find((user) => user.id === "u-admin")?.active).toBe(true);
     expect(listUsers().some((user) => user.email === "new@example.com")).toBe(false);
+  });
+
+  it("keep the agent host update (pause every conversation) to admins", async () => {
+    await expectRedirect(drainAgentHostAction(), "/login");
+    await expectRedirect(resumeAgentHostAction(), "/login");
+    for (const account of ["dev", "power"] as const) {
+      await signInAs(account);
+      await expectRedirect(drainAgentHostAction(), "/dashboard");
+      await expectRedirect(resumeAgentHostAction(), "/dashboard");
+    }
+  });
+
+  it("let an admin start the update, and say so when the host cannot be reached", async () => {
+    await signInAs("admin");
+    await expectRedirect(drainAgentHostAction(), "/admin");
+    await expectRedirect(resumeAgentHostAction(), "/admin");
   });
 
   it("block non-admins from changing system storage paths", async () => {

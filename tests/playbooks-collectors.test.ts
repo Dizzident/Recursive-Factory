@@ -21,6 +21,7 @@ import {
   recordClaudeUsage,
   updatePlaybookRun
 } from "@/lib/mock-db";
+import { startTestHost } from "./agent-host-harness";
 import { makePlaybook } from "./playbooks-helpers";
 
 const NOW = new Date("2026-12-21T12:00:00.000Z");
@@ -206,6 +207,27 @@ describe("deployment collector", () => {
     expect(output).toContain("Scheduled jobs");
     expect(output).toContain("Checkout:");
     expect(output.length).toBeLessThanOrEqual(COLLECTOR_MAX_CHARS + 100);
+  });
+
+  it("reports the agent host as unreachable when its socket is missing (the Deployment Check must see it)", async () => {
+    const output = await collectDeployment(context());
+    expect(output).toMatch(/Agent host: UNREACHABLE at \S+agent-host\.sock/);
+  });
+
+  it("reports the agent host's version, protocol, uptime and conversation counts when it is reachable", async () => {
+    const host = await startTestHost({ hostVersion: "9.9.9+deploy" });
+    expect(host.socketPath).toBeTruthy();
+    const output = await collectDeployment(context());
+    expect(output).toMatch(/Agent host: reachable, version 9\.9\.9\+deploy, protocol 1 \(app 1\), up [\d.]+ h; conversations running 0, idle 0, paused 0/);
+    expect(output).not.toContain("UNREACHABLE");
+  });
+
+  it("warns about draining hosts and paused conversations", async () => {
+    const host = await startTestHost();
+    await host.client.request({ op: "drain", timeoutMs: 1000 });
+    const output = await collectDeployment(context());
+    expect(output).toContain("DRAINING");
+    expect(output).toContain("warning: The host is draining");
   });
 
   it("reads the checkout HEAD without running git", () => {

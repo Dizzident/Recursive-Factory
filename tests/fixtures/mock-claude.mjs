@@ -3,7 +3,7 @@
 //   MOCK_CLAUDE_LOG        file that receives one JSON line per start ({args}) and per received message ({stdin})
 //   MOCK_CLAUDE_DELAY_MS   time a turn takes before its result (default 30)
 //   MOCK_CLAUDE_COST       cost reported per turn (default 0.01)
-// A message containing "SLOW" makes the turn last until a line "FINISH" arrives (or the process is interrupted).
+// A message containing "SLOW:<ms>" makes the turn take that long; "STUCK" makes it last until it is interrupted.
 // A control_request interrupt ends the running turn with an error_during_execution result.
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -56,17 +56,14 @@ rl.on("line", (line) => {
   }
   const text = message.message?.content?.map((block) => block.text).join("\n") ?? "";
   log({ stdin: text });
-  if (text.trim() === "FINISH") {
-    clearTimeout(turnTimer);
-    finishTurn();
-    return;
-  }
   out({ type: "assistant", message: { content: [{ type: "text", text: `Working on: ${text.slice(0, 40)}` }] } });
-  if (text.includes("SLOW")) {
+  const slow = text.match(/SLOW:(\d+)/);
+  if (text.includes("STUCK")) {
     pendingSlow = true;
     return;
   }
-  turnTimer = setTimeout(() => finishTurn(), delay);
+  pendingSlow = true;
+  turnTimer = setTimeout(() => finishTurn(), slow ? Number(slow[1]) : delay);
 });
 rl.on("close", () => process.exit(0));
 process.on("SIGTERM", () => process.exit(0));
