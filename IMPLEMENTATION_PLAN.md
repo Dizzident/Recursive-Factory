@@ -394,13 +394,21 @@ Dispatch
 - [x] Project page: sessions running vs the limit, waiting batches with the reason, integration branch state
 
 Integration
-- [ ] `lib/integration.ts`: serialized worker in a dedicated worktree, `rf/integration` recreated from the default branch when empty or stale, merge in acceptance order, typecheck and tests after each merge
-- [ ] Conflict or failing tests: abort the merge and resume the session in its worktree with an update message; capped retries, then an attention item
-- [ ] `merge_to_default_branch` stays governed by the policy: "rf/integration ready" is surfaced, never auto-merged for "ask"
+- [x] `lib/integration.ts`: serialized worker in a dedicated worktree, `rf/integration` recreated from the default branch when empty or stale, merge in acceptance order, typecheck and tests after each merge
+- [x] Conflict or failing tests: abort the merge and resume the session in its worktree with an update message; capped retries, then an attention item
+- [x] `merge_to_default_branch` stays governed by the policy: "rf/integration ready" is surfaced, never auto-merged for "ask"
 
 Docs and tests
-- [ ] `docs/PARALLEL_SESSIONS.md`; AGENTS.md, `docs/AUTONOMY.md`, `docs/PLAYBOOKS.md` updated where they assume one shared checkout
-- [ ] Tests: settings and caps, worktree lifecycle with real git, refresh never touching another worktree, commands in the worktree, dispatcher concurrency and area separation, integration order and conflict hand-back, recovery in the worktree, schema-version equality
+- [x] `docs/PARALLEL_SESSIONS.md`; AGENTS.md, `docs/AUTONOMY.md`, `docs/PLAYBOOKS.md` updated where they assume one shared checkout
+- [x] Tests: settings and caps, worktree lifecycle with real git, refresh never touching another worktree, commands in the worktree, dispatcher concurrency and area separation, integration order and conflict hand-back, recovery in the worktree, schema-version equality
 
-Remaining
-- (filled in at the end)
+Remaining (nothing in sections 1-3 of the brief was dropped; these are what was not done or not verified)
+- [ ] Not verified with the real thing: no real Claude run, no real GitHub fetch/push and no real `npm ci` (tests use real git against local repositories, fake runners for npm and fake processes for Claude). The first real parallel run will show how long `npm ci --prefer-offline` takes per worktree and how much disk the `node_modules` copies use
+- [ ] Not done: no production build, Docker build or deploy from this session (the operator deploys after review)
+- [ ] Decision for the user: the project limit governs what the autopilot starts; a person starting an approved session from the browser is not blocked (it counts as running for everything else)
+- [ ] Decision for the user: integration runs only for projects whose limit is above 1 (nothing to combine with a limit of one); tests run once per merge, which costs minutes on every acceptance
+- [ ] Decision for the user: the retry cap for hand-backs is 3 (`MAX_INTEGRATION_RETRIES`); tasks with no recognisable area run exclusively
+- [ ] Known limit: a squash merge of `rf/integration` into the default branch leaves the old commits unmerged on it, and pushing a recreated `rf/integration` over an old remote one is not a fast-forward (never forced): delete the remote branch then
+- [ ] Known limit: area prediction is heuristic (paths, keyword map); two tasks that touch the same code without naming it can still run together and meet at integration
+- [ ] Known limit: a failed session's worktree is removed after a rescue commit even if its branch was never pushed (the branch itself stays in the shared checkout); deleting a project does not remove its worktrees
+- [ ] Next: show the integration state and waiting reason on the session page, and a "retry integration" button after an escalation

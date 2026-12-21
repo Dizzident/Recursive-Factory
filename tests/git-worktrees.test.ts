@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { findUnsafeGitConfigKeys, pushSessionBranch } from "@/lib/git-runtime";
+import { findUnsafeGitConfigKeys, pushSessionBranch, runGit } from "@/lib/git-runtime";
 import {
   createSessionWorktree,
   defaultSessionBranch,
@@ -228,6 +228,14 @@ describe.skipIf(process.getuid?.() === 0)("session worktrees with real git", () 
     expect(readFileSync(join(keep.path, "unsaved.txt"), "utf8")).toBe("mine\n");
     const rescue = findRescueBranch(projectId, sharedRepoPath, "s-gone", "real");
     expect(git(sharedRepoPath, "show", `${rescue}:unsaved.txt`)).toBe("do not lose");
+  });
+
+  it("redacts the access token from git errors", () => {
+    const { sharedRepoPath, projectId } = setup();
+    const result = runGit({ projectId, cwd: sharedRepoPath, args: ["checkout", "no-such-branch-tok-123"], accessToken: "tok-123", mode: "real" });
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.errorDescription).not.toContain("tok-123");
+    expect(!result.ok && result.errorDescription).toContain("[REDACTED]");
   });
 
   describe("pushing a session's branch", () => {

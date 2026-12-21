@@ -80,3 +80,4 @@ Continue implementation according to the plan:
 - If `node_modules` is missing, run `npm ci` (dev dependencies included).
 - A git identity is already configured for the agent. Never set git config or use the user's identity.
 - Before relying on an external CLI flag or JSON field, confirm it with `--help` or one small real call instead of assuming.
+- Several sessions of one project run at once, each in its own git worktree (`code/<projectId>/worktrees/<sessionId>`, already on its branch). Work only inside your working directory, stay on your branch, and do not create or remove worktrees: other sessions are working in theirs on the same repository. A session may be sent back with a message to update onto `rf/integration` (`git merge rf/integration`; the branch is in the same repository, there is no network). See `docs/PARALLEL_SESSIONS.md`.

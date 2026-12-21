@@ -1,0 +1,60 @@
+# Parallel sessions
+
+Not part of `SPEC.md`. Several execution sessions of the same project work at once, each in its own git worktree. Built on the intervention policy and autopilot (`docs/AUTONOMY.md`). Plan: `IMPLEMENTATION_PLAN.md` section 28.
+
+## Settings and caps
+
+| Setting | Where | Default | Meaning |
+|---|---|---|---|
+| `maxParallelSessions` | Project → **Autonomy** tab → "Parallel sessions" | 2 (`p-recursive-factory`: 3) | Execution sessions of this project that may run at once |
+| `globalMaxParallelSessions` | Admin → System settings | 4 | Execution sessions across all projects (they share one Claude subscription) |
+| `backgroundJobCap` | Admin → System settings | 2 | Claude background jobs (reflections, playbook runs, investigations) at once; was a constant |
+| `planLaneSize` | Admin → System settings | 1 | Plan proposals for dispatched sessions at once, in their own lane |
+
+All are whole numbers from 1 to 32 (anything else is rejected in the form and clamped when read). The project value is held to the global cap **when the dispatcher decides** (`effectiveSessionLimit`), so lowering the global cap applies at the next pass. Changing a project's value needs an administrator or a power user of the project (the same people who may change its policy). The panel says in plain words that more agents finish the queue sooner but use the subscription's limits faster and can produce merge conflicts.
+
+**Plan lane.** `lib/claude/background-jobs.ts` has two lanes with their own caps and a priority within a lane. The dispatcher plans each batch through `runInPlanLane`, so a plan never waits behind long playbook runs.
+
+## One worktree per session
+
+- The shared checkout `code/<projectId>/repo` stays as the object store and is used for read-only one-shots (plans, investigations, playbook collectors). Sessions never work in it.
+- `lib/git-worktrees.ts` creates `code/<projectId>/worktrees/<sessionId>` with `git worktree add -b <branch> <path> origin/<base>` as the project's Unix user, through `lib/git-runtime.ts` (`runGit`: hooks, fsmonitor, askpass off; the token only for network commands). Branch: `rf/session-<id>`, or the branch the brief names ("create your branch `rf/x` from the local branch `rf/y`" sets branch and base). The base is fetched first when the session's user has a GitHub connection; otherwise the local refs are used. A local-only base branch works.
+- **Idempotent.** An existing worktree is reused; it is fast-forwarded only when it is clean and strictly behind its base. If the branch exists but the worktree is gone (removed after a push, or work rescued) it is recreated from the branch. A rescue branch that extends the session branch (see below) is applied first.
+- **Dependencies.** `npm ci --prefer-offline` runs in each new worktree as the project user; the npm cache in the project user's home is shared by all worktrees. A failed install is logged, not fatal (the agent can run `npm ci` itself).
+- **The session runs there.** `prepareSessionWorkspace` (`lib/session-workspace.ts`) records `worktreePath`, `baseBranch` and `branchName` on the session; the stream route and the background runtime start Claude with that working directory, finished-work checks (git, typecheck, tests) run there, and Mark Completed's push runs from there. The session prompt says it is in its own worktree on that branch. If the worktree cannot be made, the session does **not** start in the shared checkout.
+- **Legacy sessions.** A session that already has a Claude conversation but no worktree (started before this feature) keeps using the shared checkout; nothing moves its work.
+- **The plan-time refresh never touches a worktree.** It updates the shared checkout only, and is skipped while a legacy session works there.
+- **Keys.** Everything is keyed by session id (`SAFE_SESSION_ID` is checked before any path is built). Record ids are never reused (`nextSequentialId`), and nothing here relies on that: an existing worktree on a different branch than the session's is refused rather than handed over.
+- **Cleanup.** When a session is accepted (completed) and its branch was pushed or had nothing to push, or when it fails, `cleanupSessionWorktree` removes the worktree and keeps the branch. If the push could not run (no GitHub connection, a failure), the worktree stays so it can be retried; a later push of a session whose worktree is gone pushes the branch **by name** from the shared checkout (never `HEAD`, never the default branch). A worktree whose agent is still running waits for the next autopilot scan.
+- **Rescue.** Uncommitted and untracked changes are committed to `rf/rescued-session-<id>-<stamp>` before a worktree is removed; if that fails the worktree stays. Recreating the session's worktree picks the rescue commit up.
+- **Boot.** `reconcileAllWorktrees` removes worktrees of sessions that no longer exist (rescuing first) and prunes git's registry. Worktrees of existing sessions are never touched.
+- **Recovery.** An interrupted session is resumed in its own worktree, recreated from its branch (or rescue branch) when missing.
+
+## Dispatch
+
+The dispatcher (`lib/autonomy/dispatcher.ts`) starts up to `min(project limit, global capacity)` sessions per project in one pass. In-flight sessions (running, or planned and waiting) count against the limit, so a pass does not plan past it. Starting is guarded by a reservation, so two simultaneous starts cannot take the last slot.
+
+**Area separation** (`lib/dispatch/areas.ts`). Each batch gets predicted areas: paths named in the task text, proposed change and source reflection (`lib/autonomy` for `lib/autonomy/x.ts`, `app/(workspace)/projects` for pages, whole files for `tests/` and `docs/`), else a keyword-to-directory map; nothing recognised means `unknown`. Two batches never run together when their areas overlap (equal or one inside the other); `unknown` overlaps everything, so such a batch runs alone. The waiting batches and the reason (a slot limit, or "changes lib/x, like … which is in progress") are recorded and shown on the project page. A session approved while a conflicting one runs waits with a `waitReason` and is started by the scan when the other finishes. Hot files (`lib/mock-db`, `lib/types`, `package.json`, `IMPLEMENTATION_PLAN.md`) are areas like any other, so tasks that name them are serialised.
+
+The limit governs what the autopilot starts. A person who opens an approved session and starts it from the browser is not blocked (that session counts as running for everything else).
+
+## Integration
+
+`lib/integration.ts`, for projects whose limit is above 1 (with a limit of one there is nothing to combine).
+
+1. A session that is accepted (completed) is queued (`integrationState`), in acceptance order.
+2. One worker per project (a background job, keyed `integration:<projectId>`) uses a dedicated worktree `code/<projectId>/integration` (outside `worktrees/`, which is reconciled against sessions). `rf/integration` is created from `origin/<default>`, and recreated from it when it holds nothing the default branch lacks (empty, or already merged).
+3. Branches are merged with `git merge --no-ff`, one at a time. After each clean merge `npm run typecheck` and `npm test` run (a missing script is skipped). A clean merge that passes is recorded on the session (`merged`, with the commit) and on the project's integration state.
+4. A **conflict** (`git merge --abort`) or **failing checks** (reset to the previous head) leaves `rf/integration` exactly as it was, and the session is resumed in its own worktree with a message: update onto the latest `rf/integration` with `git merge rf/integration`, resolve, run the checks, commit. Nobody is asked. When it finishes it is accepted again and re-queued (the retry count is kept).
+5. After `MAX_INTEGRATION_RETRIES` (3) hand-backs, or when the session cannot be resumed, the state becomes `escalated` and an attention item is raised.
+6. When the queue is empty and something was merged, `rf/integration` is pushed (branch-only, no force) for review when the project's acting user has a GitHub connection, and an attention item "rf/integration is ready to merge into main" is raised with an audit entry.
+
+**What stays manual.** The app never merges into the default branch. With `merge_to_default_branch` = `ask` (p-recursive-factory) it only surfaces "ready"; with `auto` it still only surfaces it and says the operator merges. After a person merges `rf/integration` the next run notices its work is in the default branch and starts the branch again. A squash merge leaves the old commits unmerged; delete or reset `rf/integration` then.
+
+## Data
+
+Schema v8 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): `Project.maxParallelSessions` (backfilled: 2, factory 3), system settings `globalMaxParallelSessions`, `backgroundJobCap`, `planLaneSize`; optional session fields `worktreePath`, `baseBranch`, `branchName`, `areas`, `waitReason`, `integrationState`. The branch summary and the waiting batches live in metadata (`integration_state:<project>`, `dispatch_waiting:<project>`).
+
+## Security
+
+Agents still never get GitHub credentials, app secrets, the database or logs. Pushes are branch-only (never the default branch, never forced, explicit URL, no hooks). Every git command of a worktree goes through the hardened runner; `extensions.worktreeConfig` in a checkout's config now blocks authenticated commands (per-worktree config is not covered by the config check).
