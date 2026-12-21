@@ -324,6 +324,10 @@ See `docs/PLAYBOOKS.md`. Not part of `SPEC.md`.
 - [x] it-510: real CLI results recorded with Claude Code 2.1.353 in tests/fixtures/claude-cli/ (normal, --json-schema, budget-stopped) drive the one-shot parsing tests; they showed a budget-stopped run reports zero tokens in `usage`, so token counts now come from `modelUsage`. Recorded by the operator: the `claude` command an agent runs inside a session has no login
 - [x] it-509: no-browser render tests for /playbooks, /playbooks/new, /playbooks/[id] and the attention panel (tests/playbooks-pages.test.tsx)
 
+- [x] it-540: session status labels live in `lib/session-status.ts`
+  - [x] Shared label map used by the badge, sessions filter, dashboard, project page and new-session page
+  - [x] Tests: every status has a label and the displays use it (`tests/session-status.test.tsx`)
+
 ### 26) Playbook self-improvement loop (2026-12-21)
 Not part of `SPEC.md`; see `docs/PLAYBOOKS.md` ("The self-improvement loop"). Branch `rf/playbook-self-improvement`, built on `rf/it-510-cli-fixtures`.
 - [x] Data schema v6 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): playbook versions (v1 seeded for existing playbooks, runs stamped), feedback settings, `meta` category, `playbook_update` task type, new records

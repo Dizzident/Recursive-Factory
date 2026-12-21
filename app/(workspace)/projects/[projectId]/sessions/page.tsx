@@ -5,7 +5,10 @@ import { ProjectSubNav } from "@/components/project-sub-nav";
 import { SessionStatusBadge } from "@/components/status-badge";
 import { requireProjectAccess } from "@/lib/access-control";
 import { getAgentById, getProjectById, isProjectInitializationRequired, listAgents, listSessionsForProject } from "@/lib/mock-db";
+import { sessionStatusLabel } from "@/lib/session-status";
 import { applyFiltersAction } from "./actions";
+
+const STATUS_FILTER_VALUES = ["executing", "completed", "failed", "refining", "approved"] as const;
 
 export default async function ProjectSessionsPage({
   params,
@@ -69,11 +72,11 @@ export default async function ProjectSessionsPage({
               Status
               <select name="status" defaultValue={statusFilter} className="rf-input mt-2">
                 <option value="all">All</option>
-                <option value="executing">Executing</option>
-                <option value="completed">Completed</option>
-                <option value="failed">Failed</option>
-                <option value="refining">Refining</option>
-                <option value="approved">Awaiting approval</option>
+                {STATUS_FILTER_VALUES.map((status) => (
+                  <option key={status} value={status}>
+                    {sessionStatusLabel(status)}
+                  </option>
+                ))}
               </select>
             </label>
             <label className="text-xs uppercase tracking-wider text-accent">

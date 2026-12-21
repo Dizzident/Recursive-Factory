@@ -21,6 +21,7 @@ import {
 import { listConsultableOwners, listConsults, listOwnerReviews } from "@/lib/playbooks/consult";
 import { buildParallelSummary } from "@/lib/parallel/summary";
 import { computeSessionSuccessRate, formatSessionSuccessRate } from "@/lib/session-metrics";
+import { sessionStatusLabel } from "@/lib/session-status";
 import { updateProjectSettingsAction } from "./actions";
 
 export default async function ProjectOverviewPage({
@@ -159,7 +160,7 @@ export default async function ProjectOverviewPage({
                     <Link href={`/projects/${projectId}/sessions/${session.id}`} className="font-medium">
                       {session.id}
                     </Link>{" "}
-                    • {session.status} • {session.initialPrompt}
+                    • {sessionStatusLabel(session.status)} • {session.initialPrompt}
                   </li>
                 ))
               ) : (

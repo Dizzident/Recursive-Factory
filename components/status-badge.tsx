@@ -1,9 +1,5 @@
+import { sessionStatusLabel } from "@/lib/session-status";
 import type { Session } from "@/lib/types";
-
-export function sessionStatusLabel(status: Session["status"]): string {
-  if (status === "approved") return "Awaiting approval";
-  return status.replace("_", " ");
-}
 
 export function SessionStatusBadge({ status }: { status: Session["status"] }) {
   const styleMap: Record<Session["status"], string> = {
