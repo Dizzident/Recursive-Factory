@@ -499,4 +499,4 @@ Remaining
 
 ### 31) Agent session rules (it-512, it-513)
 - [x] it-512: AGENTS.md session section asks for `npm run typecheck` and `npm test` before committing and no test artifacts left behind
-- [ ] it-513: AGENTS.md session section says `rm` and `sudo` are denied; a test keeps this in step with `DEFAULT_DISALLOWED_TOOLS`
+- [x] it-513: AGENTS.md session section says `rm` and `sudo` are denied; a test keeps this in step with `DEFAULT_DISALLOWED_TOOLS`
