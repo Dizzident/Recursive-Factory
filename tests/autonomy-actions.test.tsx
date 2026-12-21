@@ -1,0 +1,233 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const cookieStore = new Map<string, string>();
+
+vi.mock("next/headers", () => ({
+  cookies: vi.fn(async () => ({
+    get(name: string) {
+      const value = cookieStore.get(name);
+      return value ? { name, value } : undefined;
+    },
+    set(name: string, value: string) {
+      cookieStore.set(name, value);
+    },
+    delete(name: string) {
+      cookieStore.delete(name);
+    }
+  }))
+}));
+
+vi.mock("next/link", () => ({
+  default: ({ href, children, ...rest }: { href: string; children: React.ReactNode } & Record<string, unknown>) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  )
+}));
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+vi.mock("@/lib/claude/background-runtime", () => ({
+  startAgentInBackground: vi.fn(async () => ({ ok: true, runtimeSessionId: "rs-1", alreadyRunning: true }))
+}));
+
+import { answerDecisionAction } from "@/app/(workspace)/autonomy/actions";
+import AutonomyPage from "@/app/(workspace)/projects/[projectId]/autonomy/page";
+import { savePolicyAction } from "@/app/(workspace)/projects/[projectId]/autonomy/actions";
+import { DecisionPanel } from "@/components/decision-panel";
+import { AutopilotActivity } from "@/components/autopilot-activity";
+import { controlFlowOutcome } from "@/lib/actions/run-action";
+import { loginWithInternalOAuth } from "@/lib/auth";
+import { requestDecision } from "@/lib/autonomy/decisions";
+import { parsePolicyForm } from "@/lib/autonomy/form";
+import { loadPolicy } from "@/lib/autonomy/policy-store";
+import { getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit } from "@/lib/mock-db";
+import { PROJECT, executingSession } from "./autonomy-helpers";
+
+async function signInAs(account: "admin" | "power" | "dev") {
+  cookieStore.clear();
+  expect(await loginWithInternalOAuth(account, account)).toBeTruthy();
+}
+
+function form(fields: Record<string, string>): FormData {
+  const data = new FormData();
+  for (const [key, value] of Object.entries(fields)) {
+    data.append(key, value);
+  }
+  return data;
+}
+
+async function redirectOf(promise: Promise<unknown>): Promise<string> {
+  const error = await promise.then(
+    () => undefined,
+    (caught: unknown) => caught
+  );
+  const outcome = controlFlowOutcome(error);
+  expect(outcome, `expected a redirect, got ${String(error)}`).toBeDefined();
+  return `${outcome!.redirectTo}`;
+}
+
+function acceptDecision() {
+  const session = executingSession({ idle: false });
+  return requestDecision({
+    projectId: PROJECT,
+    dedupeKey: `accept:${session.id}:1`,
+    title: "Review finished work",
+    question: "Accept?",
+    context: "Checks passed.",
+    options: [
+      { id: "accept", label: "Accept the work", description: "Complete it." },
+      { id: "keep_going", label: "Keep going", description: "Send a note.", needsText: true }
+    ],
+    ruleId: "session_acceptance",
+    action: { type: "accept_work", sessionId: session.id }
+  }).item;
+}
+
+beforeEach(() => {
+  cookieStore.clear();
+  process.env.SESSION_SECRET = "test-session-secret";
+});
+
+describe("answerDecisionAction", () => {
+  it("sends signed-out callers to login and changes nothing", async () => {
+    const item = acceptDecision();
+    expect(await redirectOf(answerDecisionAction(form({ itemId: item.id, optionId: "accept" })))).toBe("/login");
+    expect(getAttentionItem(item.id)?.status).toBe("open");
+  });
+
+  it("lets a project member answer and continues the flow, then ignores a repeat", async () => {
+    const item = acceptDecision();
+    await signInAs("dev");
+    expect(await redirectOf(answerDecisionAction(form({ itemId: item.id, optionId: "accept", returnTo: "/dashboard" })))).toBe("/dashboard");
+    expect(getAttentionItem(item.id)).toMatchObject({ status: "answered", decision: { answer: { answeredByUserId: "u-standard" } } });
+    expect(getSessionById((item.decision!.action as { sessionId: string }).sessionId)?.status).toBe("completed");
+    const again = await redirectOf(answerDecisionAction(form({ itemId: item.id, optionId: "accept" })));
+    expect(again).toBe("/dashboard");
+    expect(listAutopilotAudit(PROJECT).filter((entry) => entry.kind === "decision_answered")).toHaveLength(1);
+  });
+
+  it("refuses users who are not members of the project", async () => {
+    const other = executingSession({ idle: false, projectId: "p-security-audit" });
+    const { item } = { item: requestDecision({
+      projectId: "p-security-audit",
+      dedupeKey: "k",
+      title: "t",
+      question: "q",
+      context: "c",
+      options: [{ id: "stop", label: "Stop", description: "x" }],
+      ruleId: "session_acceptance",
+      action: { type: "accept_work", sessionId: other.id }
+    }).item };
+    await signInAs("dev");
+    await redirectOf(answerDecisionAction(form({ itemId: item.id, optionId: "stop" })));
+    expect(getAttentionItem(item.id)?.status).toBe("open");
+    expect(getSessionById(other.id)?.status).toBe("executing");
+  });
+
+  it("does not follow an external returnTo", async () => {
+    const item = acceptDecision();
+    await signInAs("admin");
+    expect(await redirectOf(answerDecisionAction(form({ itemId: item.id, optionId: "accept", returnTo: "//evil.example" })))).toBe("/dashboard");
+  });
+});
+
+describe("savePolicyAction", () => {
+  it("sends signed-out callers to login and changes nothing", async () => {
+    expect(await redirectOf(savePolicyAction(form({ projectId: PROJECT, preset: "autonomous", mode: "preset" })))).toBe("/login");
+    expect(loadPolicy(PROJECT).label).toBe("balanced");
+  });
+
+  it("lets a power user of the project change the policy and audits it", async () => {
+    await signInAs("power");
+    expect(await redirectOf(savePolicyAction(form({ projectId: PROJECT, preset: "guided", mode: "preset" })))).toBe(`/projects/${PROJECT}/autonomy`);
+    expect(loadPolicy(PROJECT).label).toBe("guided");
+    expect(listAutopilotAudit(PROJECT)[0]).toMatchObject({ actor: "u-power", ruleId: "hard_stop:policy_change" });
+  });
+
+  it("turns a standard user's change into a decision for someone who may approve it", async () => {
+    await signInAs("dev");
+    await redirectOf(savePolicyAction(form({ projectId: PROJECT, preset: "autonomous", mode: "preset" })));
+    expect(loadPolicy(PROJECT).label).toBe("balanced");
+    const [decision] = listAttentionItems({ status: "open" });
+    expect(decision).toMatchObject({ kind: "decision", decision: { ruleId: "hard_stop:policy_change" } });
+    expect(decision.decision?.action).toMatchObject({ type: "policy_change", requestedByUserId: "u-standard" });
+    // They cannot approve their own request either.
+    await redirectOf(answerDecisionAction(form({ itemId: decision.id, optionId: "approve" })));
+    expect(loadPolicy(PROJECT).label).toBe("balanced");
+    await signInAs("admin");
+    await redirectOf(answerDecisionAction(form({ itemId: decision.id, optionId: "approve" })));
+    expect(loadPolicy(PROJECT).label).toBe("autonomous");
+  });
+
+  it("rejects an invalid preset and a project the user cannot access", async () => {
+    await signInAs("power");
+    expect(await redirectOf(savePolicyAction(form({ projectId: PROJECT, preset: "yolo", mode: "preset" })))).toBe(`/projects/${PROJECT}/autonomy`);
+    expect(loadPolicy(PROJECT).label).toBe("balanced");
+    await signInAs("dev");
+    expect(await redirectOf(savePolicyAction(form({ projectId: "p-security-audit", preset: "guided", mode: "preset" })))).toBe("/projects");
+    expect(loadPolicy("p-security-audit").label).toBe("balanced");
+  });
+
+  it("keeps the preset when the rule table is unchanged, shows Custom for real differences", async () => {
+    await signInAs("admin");
+    const unchanged = form({ projectId: PROJECT, preset: "balanced", mode: "custom", planApproval: "ask_when_risky", dailyUsd: "20", monthlyUsd: "200", feedbackCheckins: "on", delivery: "digest" });
+    await redirectOf(savePolicyAction(unchanged));
+    expect(loadPolicy(PROJECT).label).toBe("balanced");
+    await redirectOf(savePolicyAction(form({ projectId: PROJECT, preset: "balanced", mode: "custom", planApproval: "ask", dailyUsd: "5", feedbackCheckins: "on" })));
+    const policy = loadPolicy(PROJECT);
+    expect(policy.label).toBe("custom");
+    expect(policy.rules.planApproval).toBe("ask");
+    expect(policy.rules.spend.dailyUsd).toBe(5);
+  });
+
+  it("parses the form and refuses an unknown preset", () => {
+    expect(parsePolicyForm(form({ preset: "x", mode: "preset" }))).toBeUndefined();
+    expect(parsePolicyForm(form({ preset: "autonomous", mode: "preset" }))).toEqual({ preset: "autonomous", overrides: {} });
+  });
+});
+
+describe("pages and panels", () => {
+  it("renders the Autonomy page with the preset cards, the rule table and the preview", async () => {
+    await signInAs("admin");
+    const html = renderToStaticMarkup(await AutonomyPage({ params: Promise.resolve({ projectId: PROJECT }), searchParams: Promise.resolve({}) }));
+    for (const name of ["Guided", "Balanced", "Autonomous"]) {
+      expect(html).toContain(name);
+    }
+    expect(html).toContain("You will be asked about");
+    expect(html).toContain("Rule table");
+    expect(html).toContain("What you will be asked about");
+    expect(html).toContain("Always asks you, whatever you choose");
+    const preview = renderToStaticMarkup(await AutonomyPage({ params: Promise.resolve({ projectId: PROJECT }), searchParams: Promise.resolve({ preview: "autonomous" }) }));
+    expect(preview).toContain("with Autonomous");
+  });
+
+  it("tells a standard user that changes need an administrator", async () => {
+    await signInAs("dev");
+    const html = renderToStaticMarkup(await AutonomyPage({ params: Promise.resolve({ projectId: PROJECT }), searchParams: Promise.resolve({}) }));
+    expect(html).toContain("sent to an administrator");
+  });
+
+  it("shows decisions with their question, options, rule and answer controls", () => {
+    const item = acceptDecision();
+    const html = renderToStaticMarkup(<DecisionPanel items={[item]} projectNames={new Map([[PROJECT, "Core"]])} />);
+    expect(html).toContain("Needs your decision");
+    expect(html).toContain("Accept?");
+    expect(html).toContain("Checks passed.");
+    expect(html).toContain("Accept the work");
+    expect(html).toContain("Asked because: Accepting finished work");
+    expect(html).toContain('name="text"');
+    expect(renderToStaticMarkup(<DecisionPanel items={[]} projectNames={new Map()} />)).toContain("Nothing needs you");
+  });
+
+  it("lists autopilot activity with who decided and the outcome", () => {
+    const html = renderToStaticMarkup(
+      <AutopilotActivity
+        users={new Map([["u-admin", "admin"]])}
+        entries={[{ id: "au-1", projectId: PROJECT, actor: "u-admin", ruleId: "session_acceptance", kind: "decision_answered", summary: "Accepted", outcome: "completed", createdAt: "2026-12-21T10:00:00.000Z" }]}
+      />
+    );
+    expect(html).toContain("You decided");
+    expect(html).toContain("admin");
+    expect(html).toContain("Accepting finished work");
+  });
+});

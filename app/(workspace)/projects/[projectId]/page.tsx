@@ -1,12 +1,15 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { AutopilotActivity } from "@/components/autopilot-activity";
 import { ProjectDeleteDialog } from "@/components/project-delete-dialog";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
 import {
   getProjectById,
   getProjectSettings,
+  listAutopilotAudit,
+  listUsers,
   isProjectInitializationRequired,
   listAgents,
   listDocumentationNodes,
@@ -40,6 +43,8 @@ export default async function ProjectOverviewPage({
   const activeAgentCount = listAgents().filter((agent) => agent.isActive).length;
   const settings = getProjectSettings(projectId);
   const requiresInitialization = isProjectInitializationRequired(projectId);
+  const audit = listAutopilotAudit(projectId, 15);
+  const userNames = new Map(listUsers().map((entry) => [entry.id, entry.username]));
 
   return (
     <section className="space-y-6">
@@ -126,6 +131,8 @@ export default async function ProjectOverviewPage({
           )}
         </div>
       </div>
+
+      <AutopilotActivity entries={audit} users={userNames} />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <article className="rf-panel p-5">

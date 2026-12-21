@@ -1,0 +1,14 @@
+import { GATE_LABELS, HARD_STOPS } from "@/lib/autonomy/policy";
+import type { GateId, HardStopCategory } from "@/lib/autonomy/policy";
+
+/** Plain-language name of the policy rule that required a person, for the decision panel and the audit list. */
+export function describeRule(ruleId: string): string {
+  if (ruleId.startsWith("hard_stop:")) {
+    const category = ruleId.slice("hard_stop:".length) as HardStopCategory;
+    return `Always needs a person: ${HARD_STOPS[category]?.toLowerCase() ?? category}`;
+  }
+  if (ruleId === "agent_question") {
+    return "The agent asked a question";
+  }
+  return GATE_LABELS[ruleId as GateId] ?? ruleId.replace(/_/g, " ");
+}
