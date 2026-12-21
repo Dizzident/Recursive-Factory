@@ -1,0 +1,269 @@
+import { runClaudeOneShot } from "@/lib/claude/one-shot";
+import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
+import type { Agent, PlanSummary, Session, SessionContext } from "@/lib/types";
+
+const MAX_STEPS = 30;
+const MAX_LIST_ITEMS = 10;
+
+export interface ProposedRepository {
+  name: string;
+  reason: string;
+}
+
+export interface StructuredPlan {
+  summary: string;
+  steps: string[];
+  newRepositories: ProposedRepository[];
+  filesToModify: number;
+  testSuites: number;
+  assumptions: string[];
+}
+
+export interface SessionPlanInput {
+  projectId: string;
+  projectName: string;
+  prompt: string;
+  refinement: string;
+  agent?: Pick<Agent, "name" | "systemPrompt">;
+  context?: SessionContext;
+  linkedRepositoryNames?: string[];
+  linkedSessionPrompts?: Array<{ id: string; prompt: string }>;
+  rejectedPlan?: string;
+  requestId?: string;
+  sessionId?: string;
+}
+
+export type SessionPlanResult =
+  | { ok: true; plan: StructuredPlan; planText: string; summary: PlanSummary }
+  | { ok: false; reason: string; authUnavailable: boolean };
+
+export type OneShotRunner = (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
+
+function onOff(value: boolean): string {
+  return value ? "yes" : "no";
+}
+
+export function buildPlanPrompt(input: SessionPlanInput): string {
+  const sections: string[] = [
+    `You are planning an autonomous development session for the project "${input.projectName}".`,
+    "This is the planning step only: do NOT create, modify, or delete any files. You may read the repository to ground the plan.",
+    "",
+    "## User request",
+    input.prompt.trim(),
+    "",
+    "## Refinement notes from the user",
+    input.refinement.trim() || "(none provided)"
+  ];
+
+  if (input.rejectedPlan?.trim()) {
+    sections.push("", "## Previously proposed plan (rejected by the user; revise it using the refinement notes)", input.rejectedPlan.trim());
+  }
+
+  if (input.context) {
+    sections.push(
+      "",
+      "## Session context",
+      `- Include parent repository history: ${onOff(input.context.includeParentRepositoryHistory)}`,
+      `- Analyze dependent services: ${onOff(input.context.analyzeDependentServices)}`,
+      `- Use latest documentation: ${onOff(input.context.fetchLatestDocumentation)}`,
+      `- External API access allowed during execution: ${onOff(input.context.enableExternalApiAccess)}`
+    );
+  }
+  if (input.linkedRepositoryNames?.length) {
+    sections.push(`- Linked repositories (focus here): ${input.linkedRepositoryNames.join(", ")}`);
+  }
+  if (input.linkedSessionPrompts?.length) {
+    sections.push("- Related earlier sessions:");
+    for (const linked of input.linkedSessionPrompts) {
+      sections.push(`  - ${linked.id}: ${linked.prompt}`);
+    }
+  }
+
+  sections.push(
+    "",
+    "## Instructions",
+    "The current working directory is the project's parent repository; service repositories are git submodules inside it.",
+    "Inspect the code as needed, then respond with ONLY a JSON object (no prose, no code fence) of this shape:",
+    "{",
+    '  "summary": "one sentence describing the outcome",',
+    '  "steps": ["ordered, concrete implementation step", "..."],',
+    '  "newRepositories": [{ "name": "kebab-case-name", "reason": "why this needs its own repository" }],',
+    '  "filesToModify": <integer estimate of files created or modified>,',
+    '  "testSuites": <integer number of test suites to run>,',
+    '  "assumptions": ["assumption made or question the user should confirm", "..."]',
+    "}",
+    "Propose a new repository only when the work clearly belongs in a separate service; otherwise use an empty array."
+  );
+
+  return sections.join("\n");
+}
+
+function extractJsonObject(text: string): unknown {
+  const trimmed = text.trim();
+  const candidates = [trimmed];
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) {
+    candidates.push(fenced[1].trim());
+  }
+  const first = trimmed.indexOf("{");
+  const last = trimmed.lastIndexOf("}");
+  if (first !== -1 && last > first) {
+    candidates.push(trimmed.slice(first, last + 1));
+  }
+
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // try the next candidate
+    }
+  }
+  return undefined;
+}
+
+function toCount(value: unknown): number {
+  const numeric = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  return Number.isFinite(numeric) ? Math.max(0, Math.round(numeric)) : 0;
+}
+
+function toStringList(value: unknown, limit: number): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, limit);
+}
+
+export function parsePlanResponse(text: string): StructuredPlan | undefined {
+  const parsed = extractJsonObject(text);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return undefined;
+  }
+  const raw = parsed as Record<string, unknown>;
+
+  const steps = toStringList(raw.steps, MAX_STEPS);
+  if (!steps.length) {
+    return undefined;
+  }
+
+  const newRepositories: ProposedRepository[] = Array.isArray(raw.newRepositories)
+    ? raw.newRepositories
+        .map((entry): ProposedRepository | undefined => {
+          if (typeof entry === "string" && entry.trim()) {
+            return { name: entry.trim(), reason: "" };
+          }
+          if (entry && typeof entry === "object" && typeof (entry as { name?: unknown }).name === "string") {
+            const name = (entry as { name: string }).name.trim();
+            const reason = (entry as { reason?: unknown }).reason;
+            return name ? { name, reason: typeof reason === "string" ? reason.trim() : "" } : undefined;
+          }
+          return undefined;
+        })
+        .filter((entry): entry is ProposedRepository => Boolean(entry))
+        .slice(0, MAX_LIST_ITEMS)
+    : [];
+
+  return {
+    summary: typeof raw.summary === "string" ? raw.summary.trim() : "",
+    steps,
+    newRepositories,
+    filesToModify: toCount(raw.filesToModify),
+    testSuites: toCount(raw.testSuites),
+    assumptions: toStringList(raw.assumptions, MAX_LIST_ITEMS)
+  };
+}
+
+export function summarizePlan(plan: StructuredPlan): PlanSummary {
+  return {
+    createRepos: plan.newRepositories.length,
+    modifyFiles: plan.filesToModify,
+    runTests: plan.testSuites
+  };
+}
+
+export function formatPlanText(plan: StructuredPlan): string {
+  const lines: string[] = [];
+  if (plan.summary) {
+    lines.push(`Summary: ${plan.summary}`, "");
+  }
+
+  lines.push("Steps:");
+  plan.steps.forEach((step, index) => lines.push(`${index + 1}. ${step}`));
+
+  lines.push("");
+  if (plan.newRepositories.length) {
+    lines.push("New repositories (require approval):");
+    for (const repository of plan.newRepositories) {
+      lines.push(`- ${repository.name}${repository.reason ? ` — ${repository.reason}` : ""}`);
+    }
+  } else {
+    lines.push("New repositories: none");
+  }
+
+  if (plan.assumptions.length) {
+    lines.push("", "Assumptions / open questions:");
+    for (const assumption of plan.assumptions) {
+      lines.push(`- ${assumption}`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
+/** Asks Claude (read-only, in the project's checkout) to propose a structured plan. */
+export async function generateSessionPlan(input: SessionPlanInput, runner: OneShotRunner = runClaudeOneShot): Promise<SessionPlanResult> {
+  const result = await runner({
+    projectId: input.projectId,
+    prompt: buildPlanPrompt(input),
+    systemPrompt: input.agent?.systemPrompt,
+    requestId: input.requestId,
+    sessionId: input.sessionId
+  });
+
+  if (!result.ok) {
+    return { ok: false, reason: result.reason, authUnavailable: result.code === "auth_unavailable" };
+  }
+
+  const plan = parsePlanResponse(result.text);
+  if (!plan) {
+    return {
+      ok: false,
+      reason: "Claude responded, but not with a plan in the expected format. Try proposing the plan again.",
+      authUnavailable: false
+    };
+  }
+
+  return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan) };
+}
+
+/**
+ * Builds the first message for the execution run. Execution starts from the
+ * approved plan rather than the raw initial prompt.
+ */
+export function buildExecutionPrompt(session: Pick<Session, "initialPrompt" | "plan" | "refinement">): string {
+  const approvedPlan = session.plan
+    .split("\n")
+    .filter((line) => !line.startsWith("Failure:"))
+    .join("\n")
+    .trim();
+
+  if (!approvedPlan) {
+    return session.initialPrompt;
+  }
+
+  const sections = [session.initialPrompt.trim()];
+  if (session.refinement?.trim()) {
+    sections.push("", "## Refinement notes", session.refinement.trim());
+  }
+  sections.push(
+    "",
+    "## Approved plan",
+    approvedPlan,
+    "",
+    "Carry out the approved plan step by step. If you reach a blocker that needs a human decision, stop and explain it."
+  );
+  return sections.join("\n");
+}

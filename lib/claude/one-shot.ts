@@ -1,0 +1,245 @@
+import { spawn } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
+import type { ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import { getSystemSettings } from "@/lib/mock-db";
+import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
+
+const logger = getLogger("claude.one-shot");
+
+/** Read-only tools: one-shot runs inspect the repository but never change it. */
+export const READ_ONLY_TOOLS = ["Read", "Grep", "Glob"];
+const WRITE_TOOLS = ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch"];
+
+const DEFAULT_MAX_TURNS = 15;
+const DEFAULT_TIMEOUT_MS = 180_000;
+
+export interface ClaudeOneShotInput {
+  projectId: string;
+  prompt: string;
+  systemPrompt?: string;
+  maxTurns?: number;
+  timeoutMs?: number;
+  requestId?: string;
+  sessionId?: string;
+}
+
+export type ClaudeOneShotFailureCode = "auth_unavailable" | "timeout" | "process_error" | "claude_error" | "invalid_output";
+
+export type ClaudeOneShotResult =
+  | { ok: true; text: string; claudeSessionId?: string; costUsd?: number }
+  | { ok: false; code: ClaudeOneShotFailureCode; reason: string };
+
+export interface ClaudeOneShotRuntime {
+  cwd: string;
+  uid?: number;
+  gid?: number;
+  env: NodeJS.ProcessEnv;
+  auth: ClaudeRuntimeAuthInfo;
+}
+
+type SpawnFn = (
+  command: string,
+  args: readonly string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv; stdio: "pipe"; uid?: number; gid?: number }
+) => ChildProcessWithoutNullStreams;
+
+export interface ClaudeOneShotDeps {
+  spawnImpl?: SpawnFn;
+  resolveRuntime?: (projectId: string) => Promise<ClaudeOneShotRuntime>;
+  claudeBinary?: string;
+}
+
+/** Resolves cwd, Unix identity and auth for a project exactly as the live stream route does. */
+async function resolveProjectRuntime(projectId: string): Promise<ClaudeOneShotRuntime> {
+  const settings = getSystemSettings();
+  const cwd = join(settings.sourceCodeRoot, projectId, "repo");
+  const identity = ensureProjectUnixIdentity(projectId);
+  mkdirSync(cwd, { recursive: true });
+  const auth = await resolveClaudeRuntimeAuth({
+    env: withProjectEnv(projectId),
+    uid: identity.uid,
+    gid: identity.gid,
+    cwd
+  });
+  return {
+    cwd,
+    uid: identity.uid,
+    gid: identity.gid,
+    env: withProjectEnv(projectId, auth.env),
+    auth: auth.info
+  };
+}
+
+export function buildOneShotArgs(input: Pick<ClaudeOneShotInput, "systemPrompt" | "maxTurns">): string[] {
+  const args = [
+    "-p",
+    "--output-format",
+    "json",
+    "--max-turns",
+    String(input.maxTurns ?? DEFAULT_MAX_TURNS),
+    "--allowedTools",
+    READ_ONLY_TOOLS.join(","),
+    "--disallowedTools",
+    WRITE_TOOLS.join(",")
+  ];
+  if (input.systemPrompt?.trim()) {
+    args.push("--append-system-prompt", input.systemPrompt.trim());
+  }
+  return args;
+}
+
+interface CliResultPayload {
+  type?: unknown;
+  subtype?: unknown;
+  is_error?: unknown;
+  result?: unknown;
+  session_id?: unknown;
+  total_cost_usd?: unknown;
+}
+
+/** Parses `claude -p --output-format json` stdout (a single result object, or an event array in verbose mode). */
+export function parseOneShotOutput(stdout: string): ClaudeOneShotResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout.trim());
+  } catch {
+    return { ok: false, code: "invalid_output", reason: "Claude returned output that was not valid JSON." };
+  }
+
+  const candidates = Array.isArray(parsed) ? parsed : [parsed];
+  const result = [...candidates]
+    .reverse()
+    .find((entry): entry is CliResultPayload => Boolean(entry) && typeof entry === "object" && (entry as CliResultPayload).type === "result");
+
+  if (!result) {
+    return { ok: false, code: "invalid_output", reason: "Claude output did not include a result." };
+  }
+
+  const text = typeof result.result === "string" ? result.result : "";
+  if (result.is_error === true || (typeof result.subtype === "string" && result.subtype !== "success")) {
+    const detail = text || (typeof result.subtype === "string" ? result.subtype : "unknown error");
+    return { ok: false, code: "claude_error", reason: `Claude did not finish successfully: ${detail}` };
+  }
+
+  return {
+    ok: true,
+    text,
+    claudeSessionId: typeof result.session_id === "string" ? result.session_id : undefined,
+    costUsd: typeof result.total_cost_usd === "number" ? result.total_cost_usd : undefined
+  };
+}
+
+/**
+ * Runs a single non-interactive, read-only Claude turn in the project's checkout
+ * as the project's Unix user, and returns the final result text.
+ */
+export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOneShotDeps = {}): Promise<ClaudeOneShotResult> {
+  const context = { requestId: input.requestId, projectId: input.projectId, sessionId: input.sessionId };
+  const startedAt = Date.now();
+
+  let runtime: ClaudeOneShotRuntime;
+  try {
+    runtime = await (deps.resolveRuntime ?? resolveProjectRuntime)(input.projectId);
+  } catch (error) {
+    logger.error("runtime resolution failed", { ...context, error: serializeError(error) });
+    return { ok: false, code: "process_error", reason: "Could not prepare the project runtime for Claude." };
+  }
+
+  if (runtime.auth.mode === "unavailable") {
+    logger.warn("auth unavailable", { ...context, reason: runtime.auth.reason });
+    return {
+      ok: false,
+      code: "auth_unavailable",
+      reason: runtime.auth.reason || "Claude authentication is unavailable."
+    };
+  }
+
+  const spawnProcess = deps.spawnImpl ?? (spawn as SpawnFn);
+  const args = buildOneShotArgs(input);
+  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+  logger.info("one-shot start", { ...context, authMode: runtime.auth.mode, maxTurns: input.maxTurns ?? DEFAULT_MAX_TURNS, timeoutMs });
+
+  return new Promise<ClaudeOneShotResult>((resolve) => {
+    let settled = false;
+    let stdout = "";
+    let stderr = "";
+
+    const finish = (result: ClaudeOneShotResult) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      const durationMs = Date.now() - startedAt;
+      if (result.ok) {
+        logger.info("one-shot end", { ...context, durationMs, costUsd: result.costUsd, claudeSessionId: result.claudeSessionId });
+      } else {
+        logger.warn("one-shot failed", { ...context, durationMs, code: result.code, reason: result.reason });
+      }
+      resolve(result);
+    };
+
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawnProcess(deps.claudeBinary || "claude", args, {
+        cwd: runtime.cwd,
+        env: runtime.env,
+        stdio: "pipe",
+        uid: runtime.uid,
+        gid: runtime.gid
+      });
+    } catch (error) {
+      logger.error("spawn failed", { ...context, error: serializeError(error) });
+      resolve({ ok: false, code: "process_error", reason: "Could not start the Claude CLI." });
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      // Settle before killing so the close handler cannot report the kill as a crash.
+      finish({ ok: false, code: "timeout", reason: `Claude did not respond within ${Math.round(timeoutMs / 1000)} seconds.` });
+      child.kill("SIGTERM");
+    }, timeoutMs);
+
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+
+    child.on("error", (error) => {
+      logger.error("process error", { ...context, error: serializeError(error) });
+      finish({ ok: false, code: "process_error", reason: `Claude CLI failed to run: ${error.message}` });
+    });
+
+    child.on("close", (code, signal) => {
+      if (settled) {
+        return;
+      }
+      const parsed = stdout.trim() ? parseOneShotOutput(stdout) : undefined;
+      if (parsed) {
+        finish(parsed);
+        return;
+      }
+      const detail = stderr.trim().split("\n").slice(-3).join(" ").slice(0, 500);
+      finish({
+        ok: false,
+        code: "process_error",
+        reason: `Claude CLI exited (${signal ?? `code ${String(code)}`}) without a result${detail ? `: ${detail}` : "."}`
+      });
+    });
+
+    child.stdin.on("error", () => {
+      // The process may exit before reading stdin; the close handler reports the outcome.
+    });
+    child.stdin.end(input.prompt);
+  });
+}

@@ -1,0 +1,147 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  buildExecutionPrompt,
+  buildPlanPrompt,
+  formatPlanText,
+  generateSessionPlan,
+  parsePlanResponse
+} from "@/lib/claude/session-plan";
+import type { SessionPlanInput } from "@/lib/claude/session-plan";
+import { createSession, getSessionById, setSessionPlan } from "@/lib/mock-db";
+
+const planJson = {
+  summary: "Add token refresh to the auth service.",
+  steps: ["Read the auth module", "Add refresh endpoint", "Add tests"],
+  newRepositories: [{ name: "token-service", reason: "Isolated scaling" }],
+  filesToModify: 4.6,
+  testSuites: "2",
+  assumptions: ["Existing JWT library stays"]
+};
+
+const baseInput: SessionPlanInput = {
+  projectId: "p-recursive-core",
+  projectName: "Recursive Core",
+  prompt: "Add token refresh",
+  refinement: "Use the existing JWT library."
+};
+
+describe("buildPlanPrompt", () => {
+  it("includes the request, refinement, context and rejected plan", () => {
+    const prompt = buildPlanPrompt({
+      ...baseInput,
+      rejectedPlan: "Steps:\n1. Old idea",
+      linkedRepositoryNames: ["auth-service"],
+      linkedSessionPrompts: [{ id: "s-1", prompt: "Earlier work" }],
+      context: {
+        includeParentRepositoryHistory: true,
+        analyzeDependentServices: false,
+        fetchLatestDocumentation: true,
+        enableExternalApiAccess: false,
+        linkedSessionIds: ["s-1"],
+        linkedRepositoryIds: ["r-1"]
+      }
+    });
+
+    expect(prompt).toContain("Add token refresh");
+    expect(prompt).toContain("Use the existing JWT library.");
+    expect(prompt).toContain("rejected by the user");
+    expect(prompt).toContain("1. Old idea");
+    expect(prompt).toContain("auth-service");
+    expect(prompt).toContain("s-1: Earlier work");
+    expect(prompt).toContain("do NOT create, modify, or delete any files");
+  });
+});
+
+describe("parsePlanResponse", () => {
+  it("parses plain JSON and normalizes counts", () => {
+    const plan = parsePlanResponse(JSON.stringify(planJson));
+    expect(plan).toMatchObject({ filesToModify: 5, testSuites: 2, steps: planJson.steps });
+    expect(plan?.newRepositories).toEqual([{ name: "token-service", reason: "Isolated scaling" }]);
+  });
+
+  it("extracts JSON from code fences and surrounding prose", () => {
+    expect(parsePlanResponse("```json\n" + JSON.stringify(planJson) + "\n```")?.steps).toHaveLength(3);
+    expect(parsePlanResponse(`Here is the plan:\n${JSON.stringify(planJson)}\nThanks.`)?.steps).toHaveLength(3);
+  });
+
+  it("rejects responses without steps", () => {
+    expect(parsePlanResponse(JSON.stringify({ ...planJson, steps: [] }))).toBeUndefined();
+    expect(parsePlanResponse("I could not plan this.")).toBeUndefined();
+  });
+
+  it("clamps negative and missing counts to zero", () => {
+    const plan = parsePlanResponse(JSON.stringify({ steps: ["Do it"], filesToModify: -3 }));
+    expect(plan).toMatchObject({ filesToModify: 0, testSuites: 0, newRepositories: [], assumptions: [] });
+  });
+});
+
+describe("formatPlanText", () => {
+  it("lists steps and explicitly calls out new repositories", () => {
+    const text = formatPlanText(parsePlanResponse(JSON.stringify(planJson))!);
+    expect(text).toContain("1. Read the auth module");
+    expect(text).toContain("New repositories (require approval):");
+    expect(text).toContain("- token-service — Isolated scaling");
+    expect(text).toContain("Assumptions / open questions:");
+  });
+});
+
+describe("generateSessionPlan", () => {
+  it("returns plan text and summary from Claude's response", async () => {
+    const runner = vi.fn(async () => ({ ok: true as const, text: JSON.stringify(planJson) }));
+    const result = await generateSessionPlan({ ...baseInput, agent: { name: "Fullstack", systemPrompt: "Persona" } }, runner);
+
+    expect(result).toMatchObject({ ok: true, summary: { createRepos: 1, modifyFiles: 5, runTests: 2 } });
+    expect(runner).toHaveBeenCalledWith(expect.objectContaining({ projectId: "p-recursive-core", systemPrompt: "Persona" }));
+  });
+
+  it("flags auth failures so the UI can point to Claude sign-in", async () => {
+    const runner = vi.fn(async () => ({ ok: false as const, code: "auth_unavailable" as const, reason: "Not signed in" }));
+    await expect(generateSessionPlan(baseInput, runner)).resolves.toEqual({ ok: false, reason: "Not signed in", authUnavailable: true });
+  });
+
+  it("fails clearly when Claude's response is not a plan", async () => {
+    const runner = vi.fn(async () => ({ ok: true as const, text: "Sure! I'd love to help." }));
+    const result = await generateSessionPlan(baseInput, runner);
+    expect(result).toMatchObject({ ok: false, authUnavailable: false });
+  });
+});
+
+describe("buildExecutionPrompt", () => {
+  it("hands the approved plan and refinement to execution, minus failure notes", () => {
+    const prompt = buildExecutionPrompt({
+      initialPrompt: "Add token refresh",
+      refinement: "Keep JWT",
+      plan: "Steps:\n1. Do it\nFailure: earlier crash"
+    });
+    expect(prompt).toContain("Add token refresh");
+    expect(prompt).toContain("## Refinement notes\nKeep JWT");
+    expect(prompt).toContain("## Approved plan\nSteps:\n1. Do it");
+    expect(prompt).not.toContain("earlier crash");
+  });
+
+  it("falls back to the initial prompt when there is no plan", () => {
+    expect(buildExecutionPrompt({ initialPrompt: "Just do it", plan: "" })).toBe("Just do it");
+  });
+});
+
+describe("setSessionPlan", () => {
+  it("persists the plan summary and refinement", () => {
+    const session = createSession({
+      projectId: "p-recursive-core",
+      userId: "u-admin",
+      agentId: "a-fullstack",
+      initialPrompt: "Plan persistence"
+    });
+
+    setSessionPlan(session.id, "Steps:\n1. Do it", { summary: { createRepos: 0, modifyFiles: 2, runTests: 1 }, refinement: "Notes" });
+    const stored = getSessionById(session.id);
+
+    expect(stored).toMatchObject({
+      status: "approved",
+      plan: "Steps:\n1. Do it",
+      planSummary: { createRepos: 0, modifyFiles: 2, runTests: 1 },
+      refinement: "Notes"
+    });
+  });
+});

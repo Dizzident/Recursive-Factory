@@ -224,3 +224,23 @@
 - [x] Update dependencies within declared semver ranges (Next 16.5, React 19.3, better-sqlite3 12.11, vitest 4.1) and clear `npm audit` findings
 - [x] Refresh `CURRENT_STATUS.md` and the technical stack summary
 - [x] Run verification: `npm run typecheck`, `npm test`, `npm run build`, `npm run docker:build`, `npm run docker:test`, deploy container (host port now configurable via `RF_HOST_PORT`, default 3000)
+
+
+### 20) Replace Simulated Features With Real Claude Calls
+- [x] Add reusable read-only one-shot Claude runner (`lib/claude/one-shot.ts`): project cwd + Unix identity + auth resolution, read-only tools, timeout, structured logs
+- [x] Generate session plans with Claude (`lib/claude/session-plan.ts`): JSON plan schema, tolerant parsing, explicit new-repository proposals, assumptions list
+- [x] Persist `planSummary` and `refinement` on sessions; legacy template plans still summarized via `parsePlanSummary`
+- [x] Session runner: real plan generation, pending state, error banner with Claude sign-in link on auth failure, refinement prefill after rejection; rejected plan fed back into regeneration
+- [x] Hand the approved plan + refinement notes to the execution run (`buildExecutionPrompt`)
+- [x] Authorize session-runner server actions inside the action (project access, session/project match, status allow-list) with request lifecycle logs
+- [x] Remove the unused template plan generator and sample execution logs from `lib/session-sim.ts`
+- [x] Tests for one-shot runner (args, parsing, auth gate, timeout, crash) and session planning (prompt, parsing, formatting, execution prompt, persistence)
+- [ ] Session reflection via Claude on completed/failed transition (replace `buildReflection()`), feeding real improvement tasks
+- [ ] Investigations via Claude searching the project checkout (replace hard-coded `runInvestigation()` results)
+- [ ] Project initialization kickoff chat and generated `CLAUDE.md` / `AGENTS.md` / `implementation_plan.md` via Claude
+- [ ] Agent test-suite runs via Claude
+- [ ] Pass the agent's system prompt and tool list to execution runs (stream route currently uses defaults)
+
+### 21) Server Action Authorization Hardening
+- [ ] Add in-action role/project guards to every server action (admin, agents, improvement pipeline, projects, investigations, initialize, sessions list/new) — currently only page renders are guarded
+- [ ] Add tests that unauthorized callers cannot invoke privileged actions

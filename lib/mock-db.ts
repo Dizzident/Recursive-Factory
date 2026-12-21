@@ -2843,7 +2843,11 @@ function enqueueImprovementTasksFromSession(session: Session): void {
   upsertRecord(TYPE_IMPROVEMENT_TASK, task.id, task);
 }
 
-export function setSessionPlan(sessionId: string, plan: string): Session | undefined {
+export function setSessionPlan(
+  sessionId: string,
+  plan: string,
+  options?: { summary?: Session["planSummary"]; refinement?: string }
+): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
     return undefined;
@@ -2852,6 +2856,8 @@ export function setSessionPlan(sessionId: string, plan: string): Session | undef
   const updated: Session = {
     ...session,
     plan,
+    planSummary: options?.summary ?? session.planSummary,
+    refinement: options?.refinement ?? session.refinement,
     status: "approved",
     updatedAt: new Date().toISOString()
   };

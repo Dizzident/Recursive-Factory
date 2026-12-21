@@ -76,6 +76,8 @@ export interface Session {
   status: "pending_input" | "refining" | "approved" | "executing" | "completed" | "failed";
   initialPrompt: string;
   plan: string;
+  planSummary?: PlanSummary;
+  refinement?: string;
   reflectionData?: string;
   claudeRuntimeSessionId?: string;
   claudeSessionId?: string;
@@ -84,6 +86,12 @@ export interface Session {
   logFilePath: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PlanSummary {
+  createRepos: number;
+  modifyFiles: number;
+  runTests: number;
 }
 
 export interface SessionContext {
