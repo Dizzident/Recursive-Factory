@@ -17,7 +17,7 @@ import { demoNow, seededIso } from "@/lib/demo-seed";
 import { getDb } from "@/lib/db/connection";
 import { applyProjectOwnership } from "@/lib/project-user-runtime";
 import { deploymentPathOverrides, resolveRuntimeDataRoot, resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
-import { decryptSecret, encryptSecret } from "@/lib/security/secrets";
+import { decryptSecret, encryptSecret, type EncryptedSecret } from "@/lib/security/secrets";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
@@ -81,7 +81,7 @@ const TYPE_ATTENTION_ITEM = "attention_item";
 const TYPE_CLAUDE_USAGE = "claude_usage";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "4";
+export const CURRENT_DATA_SCHEMA_VERSION = "5";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1179,6 +1179,18 @@ function applyUpgradeToV4(): void {
   ensureScheduledJobColumns();
 }
 
+/** v5: GitHub access tokens were stored in plain text; encrypt them at rest. */
+function applyUpgradeToV5(): void {
+  for (const stored of listRecords<StoredGithubAuthorization>(TYPE_GITHUB_AUTH)) {
+    if (typeof stored.accessToken === "string" && stored.accessToken) {
+      upsertRecord(TYPE_GITHUB_AUTH, githubAuthorizationKey(stored.userId, stored.githubOrg), toStoredGithubAuthorization({
+        ...stored,
+        accessToken: stored.accessToken
+      }));
+    }
+  }
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1198,6 +1210,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 3) {
     applyUpgradeToV4();
+    return;
+  }
+  if (fromVersion === 4) {
+    applyUpgradeToV5();
     return;
   }
 
@@ -1547,6 +1563,39 @@ export function getParentRepositoryByProjectId(projectId: string): ParentReposit
   };
 }
 
+/** How a GitHub authorization is stored: the token encrypted with APP_ENCRYPTION_KEY, never in plain text. */
+type StoredGithubAuthorization = Omit<GithubAuthorization, "accessToken"> & {
+  accessTokenEncrypted?: EncryptedSecret;
+  /** Plain-text tokens from before schema v5; the v5 upgrade encrypts them. */
+  accessToken?: string;
+};
+
+function toStoredGithubAuthorization(authorization: GithubAuthorization): StoredGithubAuthorization {
+  const { accessToken, ...rest } = authorization;
+  return { ...rest, accessTokenEncrypted: encryptSecret(accessToken) };
+}
+
+function fromStoredGithubAuthorization(stored: StoredGithubAuthorization | undefined): GithubAuthorization | undefined {
+  if (!stored) {
+    return undefined;
+  }
+  const { accessTokenEncrypted, accessToken: legacyToken, ...rest } = stored;
+  if (!accessTokenEncrypted) {
+    return legacyToken ? { ...rest, accessToken: legacyToken } : undefined;
+  }
+  try {
+    return { ...rest, accessToken: decryptSecret(accessTokenEncrypted) };
+  } catch (error) {
+    // Encrypted with another APP_ENCRYPTION_KEY (it was rotated): the user has to connect GitHub again.
+    logger.warn("stored GitHub token unreadable with the current APP_ENCRYPTION_KEY; reconnect GitHub", {
+      userId: stored.userId,
+      githubOrg: stored.githubOrg,
+      error: serializeError(error)
+    });
+    return undefined;
+  }
+}
+
 export function connectGithubForUserOrg(input: {
   userId: string;
   githubOrg: string;
@@ -1561,7 +1610,7 @@ export function connectGithubForUserOrg(input: {
     connectedAt: new Date().toISOString()
   };
 
-  upsertRecord(TYPE_GITHUB_AUTH, githubAuthorizationKey(input.userId, input.githubOrg), authorization);
+  upsertRecord(TYPE_GITHUB_AUTH, githubAuthorizationKey(input.userId, input.githubOrg), toStoredGithubAuthorization(authorization));
   upsertRecord(TYPE_GITHUB_ORG, githubOrganizationKey(input.userId, input.githubOrg), {
     id: githubOrganizationKey(input.userId, input.githubOrg),
     userId: input.userId,
@@ -1593,7 +1642,7 @@ export function findGithubAuthorizationForProject(projectId: string): GithubAuth
 }
 
 export function getGithubAuthorization(userId: string, githubOrg: string): GithubAuthorization | undefined {
-  return getRecord<GithubAuthorization>(TYPE_GITHUB_AUTH, githubAuthorizationKey(userId, githubOrg));
+  return fromStoredGithubAuthorization(getRecord<StoredGithubAuthorization>(TYPE_GITHUB_AUTH, githubAuthorizationKey(userId, githubOrg)));
 }
 
 export function connectGithubForUser(input: {
@@ -1629,9 +1678,11 @@ export function listGithubOrganizationsForUser(userId: string): string[] {
 
 /** Any stored GitHub authorization for the user (one OAuth token covers all of the user's accounts). */
 export function getAnyGithubAuthorizationForUser(userId: string): GithubAuthorization | undefined {
-  return listRecords<GithubAuthorization>(TYPE_GITHUB_AUTH)
+  return listRecords<StoredGithubAuthorization>(TYPE_GITHUB_AUTH)
     .filter((record) => record.userId === userId)
-    .sort((a, b) => b.connectedAt.localeCompare(a.connectedAt))[0];
+    .sort((a, b) => b.connectedAt.localeCompare(a.connectedAt))
+    .map((record) => fromStoredGithubAuthorization(record))
+    .find((authorization) => authorization !== undefined);
 }
 
 /** Parses "owner/name", "https://github.com/owner/name(.git)" or "git@github.com:owner/name.git". */

@@ -306,6 +306,7 @@ See `docs/PLAYBOOKS.md`. Not part of `SPEC.md`.
 - [x] Verification: typecheck, `npm test`, `npm run build` (no Docker build or deploy from the session; the operator deploys after review)
 - [x] Verified against the real CLI after deploy: `--max-budget-usd` exits 1 with subtype `error_max_budget_usd` and partial cost (parsed); the cap is checked between steps, so a run can overshoot it slightly; `--model` / `--effort` and the `usage` block work. First real runs: Deployment Check $0.09, Log Monitor (haiku) $0.005, Daily Orchestrator $0.07
 - [x] Fixes from the first real use: inbox items de-duplicate by title across the project's playbooks (the orchestrator re-raised Deployment Check's warning) and never lower severity; the orchestrator's queue advice stays in its digest instead of becoming tasks about tasks; nav labels no longer wrap
+- [x] GitHub access tokens encrypted at rest with APP_ENCRYPTION_KEY (schema v5 upgrade encrypts existing plain-text tokens; a token from a rotated key counts as not connected). SESSION_SECRET / APP_ENCRYPTION_KEY moved from docker-compose.yml to `.env`
 - [x] Startup check (`scripts/run-data-upgrades.mjs`) accepts schema v4; the session bumped only the app's version, so the second restart crash-looped. A test now keeps the two versions equal
 - [ ] Next: playbooks that start sessions or change code automatically (needs the host-safety list from section 23)
 - [ ] Next: email / Slack notifications for attention items (in-app only for now)
