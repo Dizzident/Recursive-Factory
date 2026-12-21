@@ -4,8 +4,10 @@ import { checkSpend, clearFailures, estimateSessionCostUsd, failureCount, record
 import { assessPlanRisk, decidePlanApproval, decideTaskDispatch, detectHardStops } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, listAutopilotProjectIds, loadPolicy } from "@/lib/autonomy/policy-store";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
+import { runInPlanLane } from "@/lib/claude/background-jobs";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
-import type { OneShotRunner } from "@/lib/claude/session-plan";
+import type { OneShotRunner, SessionPlanResult } from "@/lib/claude/session-plan";
+import { firstOverlap, predictAreas } from "@/lib/dispatch/areas";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   createSession,
@@ -20,8 +22,11 @@ import {
   listSessionsForProject,
   patchImprovementTask,
   patchSession,
-  setSessionPlan
+  readMetadataValue,
+  setSessionPlan,
+  writeMetadataValue
 } from "@/lib/mock-db";
+import { describeCapacityShortfall, planningSlots, releaseSlot, reserveSlot, runningSessions, sessionCapacity, inFlightSessions } from "@/lib/parallel/capacity";
 import { TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type { ImprovementTask, Project, Session } from "@/lib/types";
 
@@ -53,7 +58,19 @@ export function areaOf(task: Pick<ImprovementTask, "description" | "proposedChan
 export interface TaskBatch {
   type: ImprovementTask["type"];
   area: string;
+  /** Everything the batch is predicted to touch (all its tasks); "unknown" means it runs exclusively. */
+  areas: string[];
   tasks: ImprovementTask[];
+}
+
+/** Parts of the code the tasks are predicted to touch, from their text and source reflections. */
+export function batchAreas(tasks: ImprovementTask[]): string[] {
+  const union = new Set<string>();
+  for (const task of tasks) {
+    predictAreas(task.description, task.proposedChange, task.reflectionText).forEach((area) => union.add(area));
+  }
+  // One task with no recognisable area makes the whole batch exclusive.
+  return union.has("unknown") ? ["unknown"] : [...union].sort();
 }
 
 /**
@@ -69,11 +86,14 @@ export function groupTasks(tasks: ImprovementTask[], maxBatch: number = MAX_BATC
     const key = `${task.type}|${area}`;
     let batch = groups.get(key);
     if (!batch || batch.tasks.length >= maxBatch) {
-      batch = { type: task.type, area, tasks: [] };
+      batch = { type: task.type, area, areas: [], tasks: [] };
       groups.set(key, batch);
       batches.push(batch);
     }
     batch.tasks.push(task);
+  }
+  for (const batch of batches) {
+    batch.areas = batchAreas(batch.tasks);
   }
   return batches;
 }
@@ -103,11 +123,9 @@ export function defaultAgentFor(project: Pick<Project, "id">): string | undefine
   return listAgents().find((agent) => agent.isActive && !agent.draft)?.id;
 }
 
-/** Another session of the project is working in the shared checkout, or one is already waiting for its turn. */
-export function projectIsBusy(projectId: string, exceptSessionId?: string): boolean {
-  return listSessionsForProject(projectId).some(
-    (session) => session.id !== exceptSessionId && (session.status === "executing" || (session.status === "approved" && session.autoStart))
-  );
+/** Parts of the code a session is predicted to touch: what it was recorded with, else its brief and plan. */
+export function sessionAreas(session: Session): string[] {
+  return session.areas?.length ? session.areas : predictAreas(session.initialPrompt, session.plan);
 }
 
 export interface DispatchDeps {
@@ -115,56 +133,105 @@ export interface DispatchDeps {
   startAgent?: typeof startAgentInBackground;
 }
 
+/** Why a session cannot start right now: no free slot, or another running session changes the same area. */
+export function startBlocker(session: Session): string | undefined {
+  const capacity = sessionCapacity(session.projectId, session.id);
+  if (capacity.available <= 0) {
+    return describeCapacityShortfall(capacity);
+  }
+  const areas = sessionAreas(session);
+  for (const other of runningSessions(session.projectId, session.id)) {
+    const overlap = firstOverlap(areas, sessionAreas(other));
+    if (overlap) {
+      return overlap === "unknown"
+        ? `Waiting for ${other.id}: the app cannot tell which parts of the code one of them changes, so they run one after the other.`
+        : `Waiting for ${other.id}: both change ${overlap}.`;
+    }
+  }
+  return undefined;
+}
+
 /**
- * Starts an approved session now, or queues it when another session of the project is executing (sessions share the
- * project's checkout, so only one executes at a time). Returns what happened.
+ * Starts an approved session now, or queues it when the project's session limit is reached or a running session works
+ * on the same area. Returns what happened.
  */
 export async function startOrQueueSession(sessionId: string, deps: DispatchDeps = {}): Promise<"started" | "waiting" | "failed"> {
   const session = getSessionById(sessionId);
   if (!session) {
     return "failed";
   }
-  if (projectIsBusy(session.projectId, sessionId)) {
-    patchSession(sessionId, { autoStart: true });
+  const blocker = startBlocker(session);
+  if (blocker) {
+    patchSession(sessionId, { autoStart: true, waitReason: blocker });
     return "waiting";
   }
-  patchSession(sessionId, { autoStart: false });
-  const result = await (deps.startAgent ?? startAgentInBackground)({ sessionId });
-  if (!result.ok) {
-    patchSession(sessionId, { autoStart: true });
-    logger.warn("could not start an approved session", { projectId: session.projectId, sessionId, reason: result.reason });
-    return "failed";
+  // Hold the slot while the agent starts (worktree, login check): a second start must see it as taken.
+  reserveSlot(sessionId);
+  try {
+    patchSession(sessionId, { autoStart: false, waitReason: undefined });
+    const result = await (deps.startAgent ?? startAgentInBackground)({ sessionId });
+    if (!result.ok) {
+      patchSession(sessionId, { autoStart: true, waitReason: result.reason });
+      logger.warn("could not start an approved session", { projectId: session.projectId, sessionId, reason: result.reason });
+      return "failed";
+    }
+    return "started";
+  } finally {
+    releaseSlot(sessionId);
   }
-  return "started";
 }
 
-/** Starts approved sessions that were waiting for the project's checkout to be free. */
+/** Starts approved sessions that were waiting, oldest first, as far as the limits and area separation allow. */
 export async function startWaitingSessions(deps: DispatchDeps = {}): Promise<string[]> {
   const started: string[] = [];
   for (const projectId of listAutopilotProjectIds()) {
     const waiting = listSessionsForProject(projectId)
       .filter((session) => session.status === "approved" && session.autoStart)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
-    if (waiting && !projectIsBusy(projectId, waiting.id) && (await startOrQueueSession(waiting.id, deps)) === "started") {
-      started.push(waiting.id);
-      recordAutopilotEvent({
-        projectId,
-        ruleId: "task_dispatch",
-        kind: "automatic",
-        summary: `Started the waiting session ${waiting.id}`,
-        outcome: "The project's checkout was free.",
-        refs: { sessionId: waiting.id }
-      });
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    for (const session of waiting) {
+      const outcome = await startOrQueueSession(session.id, deps);
+      if (outcome === "started") {
+        started.push(session.id);
+        recordAutopilotEvent({
+          projectId,
+          ruleId: "task_dispatch",
+          kind: "automatic",
+          summary: `Started the waiting session ${session.id}`,
+          outcome: "A session slot was free and no running session works on the same area.",
+          refs: { sessionId: session.id }
+        });
+      }
     }
   }
   return started;
+}
+
+export interface WaitingBatch {
+  taskIds: string[];
+  title: string;
+  areas: string[];
+  reason: string;
+}
+
+/** What the last dispatcher pass left waiting, and why (shown on the project page). */
+export function getWaitingBatches(projectId: string): WaitingBatch[] {
+  try {
+    const parsed = JSON.parse(readMetadataValue(`dispatch_waiting:${projectId}`) ?? "[]") as WaitingBatch[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordWaitingBatches(projectId: string, waiting: WaitingBatch[]): void {
+  writeMetadataValue(`dispatch_waiting:${projectId}`, JSON.stringify(waiting.slice(0, 20)));
 }
 
 export type DispatchResult =
   | { status: "idle"; reason: string }
   | { status: "waiting"; reason: string }
   | { status: "asked"; decisionIds: string[] }
-  | { status: "dispatched"; sessionId: string; taskIds: string[]; plan: "approved" | "asked" | "waiting" }
+  | { status: "dispatched"; sessionId: string; taskIds: string[]; plan: "approved" | "asked" | "waiting"; also?: Array<{ sessionId: string; taskIds: string[]; plan: "approved" | "asked" | "waiting" }> }
   | { status: "failed"; reason: string; taskIds: string[] };
 
 function titleOfBatch(tasks: ImprovementTask[]): string {
@@ -186,10 +253,11 @@ export async function launchBatch(projectId: string, tasks: ImprovementTask[], d
   }
 
   const brief = buildSessionBrief(tasks);
-  const planResult = await generateSessionPlan(
-    { projectId, projectName: project.name, prompt: brief, refinement: "", agent: getAgentById(agentId) },
-    deps.planRunner
-  );
+  // Plans run in their own lane of the background job queue, so they never wait behind long playbook runs.
+  const planned = await runInPlanLane(`plan:${projectId}:${taskIds.join(",")}`, () =>
+    generateSessionPlan({ projectId, projectName: project.name, prompt: brief, refinement: "", agent: getAgentById(agentId) }, deps.planRunner)
+  ).catch((error): SessionPlanResult => ({ ok: false, reason: `Plan generation failed: ${error instanceof Error ? error.message : "unexpected error"}`, authUnavailable: false }));
+  const planResult: SessionPlanResult = planned ?? { ok: false, reason: "These tasks are already being planned.", authUnavailable: false };
   if (!planResult.ok) {
     for (const task of tasks) {
       patchImprovementTask(task.id, { dispatchAttempts: (task.dispatchAttempts ?? 0) + 1 });
@@ -208,7 +276,7 @@ export async function launchBatch(projectId: string, tasks: ImprovementTask[], d
 
   const session: Session = createSession({ projectId, userId: actor, agentId, initialPrompt: brief });
   setSessionPlan(session.id, planResult.planText, { summary: planResult.summary, refinement: "" });
-  patchSession(session.id, { type: "improvement", dispatchedTaskIds: taskIds });
+  patchSession(session.id, { type: "improvement", dispatchedTaskIds: taskIds, areas: predictAreas(brief, planResult.planText) });
   for (const task of tasks) {
     patchImprovementTask(task.id, { status: "testing", dispatchSessionId: session.id });
   }
@@ -251,7 +319,7 @@ export async function launchBatch(projectId: string, tasks: ImprovementTask[], d
     ruleId: gate.ruleId,
     kind: "automatic",
     summary: `Planned and approved the plan for ${titleOfBatch(tasks)}`,
-    outcome: started === "started" ? "Agent started in the background." : "Approved; waiting for the project's checkout to be free.",
+    outcome: started === "started" ? "Agent started in the background." : `Approved; waiting: ${getSessionById(session.id)?.waitReason ?? "no free session slot"}`,
     refs: { sessionId: session.id, taskIds: taskIds.join(",") }
   });
   return { status: "dispatched", sessionId: session.id, taskIds, plan: started === "started" ? "approved" : "waiting" };
@@ -263,15 +331,26 @@ function queuedTasksFor(projectId: string): ImprovementTask[] {
   );
 }
 
-/** One dispatcher pass for a project. Only one session per project at a time; the rest wait for the next pass. */
+/**
+ * One dispatcher pass for a project: starts up to min(project limit, global capacity) sessions at once. Batches are
+ * chosen so that no two running batches change the same part of the code; the rest wait, with the reason recorded.
+ */
 export async function dispatchProject(projectId: string, deps: DispatchDeps = {}): Promise<DispatchResult> {
   const policy = loadPolicy(projectId);
   const queued = queuedTasksFor(projectId);
   if (!queued.length) {
+    recordWaitingBatches(projectId, []);
     return { status: "idle", reason: "no queued tasks" };
   }
-  if (projectIsBusy(projectId)) {
-    return { status: "waiting", reason: "another session is working in this project" };
+  const slots = planningSlots(projectId);
+  if (slots <= 0) {
+    const capacity = sessionCapacity(projectId);
+    const reason = inFlightSessions(projectId).length >= capacity.projectLimit ? `this project already has ${capacity.projectLimit} session${capacity.projectLimit === 1 ? "" : "s"} in progress` : describeCapacityShortfall(capacity);
+    recordWaitingBatches(
+      projectId,
+      groupTasks(queued).map((batch) => ({ taskIds: batch.tasks.map((task) => task.id), title: titleOfBatch(batch.tasks), areas: batch.areas, reason: `No free session slot: ${reason}.` }))
+    );
+    return { status: "waiting", reason: "no free session slot for this project" };
   }
 
   const max = policy.rules.escalation.maxFailures;
@@ -302,30 +381,78 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
   }
 
   if (ready.length) {
-    const batch = groupTasks(ready)[0];
-    const spend = checkSpend(policy.rules, projectId, estimateSessionCostUsd(projectId));
-    if (spend.outcome === "ask") {
+    // Choose batches in priority order: each must be independent of what is in progress and of the batches already chosen.
+    const active = inFlightSessions(projectId).map((session) => ({ id: session.id, areas: sessionAreas(session) }));
+    const chosen: TaskBatch[] = [];
+    const waiting: WaitingBatch[] = [];
+    for (const batch of groupTasks(ready)) {
+      const conflict = [...active, ...chosen.map((other) => ({ id: titleOfBatch(other.tasks), areas: other.areas }))]
+        .map((other) => ({ other, overlap: firstOverlap(batch.areas, other.areas) }))
+        .find((entry) => entry.overlap);
+      let reason: string | undefined;
+      if (conflict) {
+        reason =
+          conflict.overlap === "unknown"
+            ? `The app cannot tell which parts of the code this or "${conflict.other.id}" changes, so they run one after the other.`
+            : `Changes ${conflict.overlap}, like "${conflict.other.id}" which is in progress.`;
+      } else if (chosen.length >= slots) {
+        reason = `No free session slot (${slots} at a time for this project).`;
+      }
+      if (reason) {
+        waiting.push({ taskIds: batch.tasks.map((task) => task.id), title: titleOfBatch(batch.tasks), areas: batch.areas, reason });
+      } else {
+        chosen.push(batch);
+      }
+    }
+    recordWaitingBatches(projectId, waiting);
+    if (waiting.length) {
+      logger.info("batches waiting", { projectId, waiting: waiting.map((entry) => ({ title: entry.title, reason: entry.reason })) });
+    }
+
+    // The spend guard looks at every batch cumulatively: the second parallel batch must fit the budget on top of the first.
+    const affordable: TaskBatch[] = [];
+    let spendAsked: DispatchResult | undefined;
+    for (const batch of chosen) {
       const ids = batch.tasks.map((task) => task.id);
-      const { item } = requestDecision({
-        projectId,
-        dedupeKey: `spend:${ids.join(",")}:${new Date().toISOString().slice(0, 10)}`,
-        title: `Over budget: ${titleOfBatch(batch.tasks)}`,
-        question: "Starting this work would go over your Claude budget. Do you want to allow it?",
-        context: `${spend.reason}\n\nTasks: ${ids.join(", ")}. Approving lets this one go ahead; your limits stay as they are.`,
-        options: [
-          { id: "approve", label: "Allow it", description: "Start the work this once." },
-          { id: "reject", label: "Not now", description: "Leave the tasks in the queue." }
-        ],
-        ruleId: spend.ruleId,
-        action: { type: "dispatch_tasks", taskIds: ids }
-      });
-      return { status: "asked", decisionIds: [...decisionIds, item.id] };
+      const spend = checkSpend(policy.rules, projectId, estimateSessionCostUsd(projectId) * (affordable.length + 1));
+      if (spend.outcome === "ask") {
+        const { item } = requestDecision({
+          projectId,
+          dedupeKey: `spend:${ids.join(",")}:${new Date().toISOString().slice(0, 10)}`,
+          title: `Over budget: ${titleOfBatch(batch.tasks)}`,
+          question: "Starting this work would go over your Claude budget. Do you want to allow it?",
+          context: `${spend.reason}\n\nTasks: ${ids.join(", ")}. Approving lets this one go ahead; your limits stay as they are.`,
+          options: [
+            { id: "approve", label: "Allow it", description: "Start the work this once." },
+            { id: "reject", label: "Not now", description: "Leave the tasks in the queue." }
+          ],
+          ruleId: spend.ruleId,
+          action: { type: "dispatch_tasks", taskIds: ids }
+        });
+        spendAsked = { status: "asked", decisionIds: [...decisionIds, item.id] };
+        break;
+      }
+      affordable.push(batch);
     }
-    const result = await launchBatch(projectId, batch.tasks, deps);
-    if (result.status === "failed") {
-      logger.warn("dispatch failed", { projectId, taskIds: result.taskIds, reason: result.reason });
+    // Plan and start the affordable batches side by side: the plan lane and the session limits do the throttling.
+    const started = await Promise.all(
+      affordable.map((batch) =>
+        launchBatch(projectId, batch.tasks, deps).catch((error): DispatchResult => {
+          logger.error("launching a batch threw", { projectId, error: serializeError(error) });
+          return { status: "failed", reason: "The batch could not be started.", taskIds: batch.tasks.map((task) => task.id) };
+        })
+      )
+    );
+    for (const result of started) {
+      if (result.status === "failed") {
+        logger.warn("dispatch failed", { projectId, taskIds: result.taskIds, reason: result.reason });
+      }
     }
-    return result;
+    const dispatched = started.filter((result): result is Extract<DispatchResult, { status: "dispatched" }> => result.status === "dispatched");
+    if (dispatched.length) {
+      return { ...dispatched[0], also: dispatched.slice(1) };
+    }
+    return started[0] ?? spendAsked ?? { status: "idle", reason: "nothing to dispatch" };
   }
 
   // Only ask about queued tasks when nothing is open already: one question at a time, not one per task.

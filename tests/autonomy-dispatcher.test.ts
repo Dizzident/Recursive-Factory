@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
 import { areaOf, buildSessionBrief, dispatchProject, groupTasks, launchBatch, MAX_BATCH_SIZE, onSessionAccepted, runDispatcherOnce, startWaitingSessions } from "@/lib/autonomy/dispatcher";
-import { recordClaudeUsage, createImprovementTaskFromPlaybook, getImprovementTask, getSessionById, listAttentionItems, listSessionsForProject } from "@/lib/mock-db";
+import { setProjectMaxParallelSessions, recordClaudeUsage, createImprovementTaskFromPlaybook, getImprovementTask, getSessionById, listAttentionItems, listSessionsForProject } from "@/lib/mock-db";
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, setPolicy } from "./autonomy-helpers";
@@ -90,7 +90,8 @@ describe("dispatching to a session", () => {
     expect(getImprovementTask(queued.id)).toMatchObject({ status: "queued" });
   });
 
-  it("starts only one executing session per project and lets the rest wait", async () => {
+  it("with a limit of one, starts only one executing session per project and lets the rest wait", async () => {
+    setProjectMaxParallelSessions(PROJECT, 1);
     const running = executingSession({ idle: false });
     task("Tidy lib/a.ts");
     expect(await dispatchProject(PROJECT, { planRunner: plan(), startAgent })).toMatchObject({ status: "waiting" });

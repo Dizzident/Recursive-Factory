@@ -4717,7 +4717,7 @@ export function setProjectMaxParallelSessions(projectId: string, value: number):
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseBranch" | "branchName" | "integrationState" | "branchPush">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {

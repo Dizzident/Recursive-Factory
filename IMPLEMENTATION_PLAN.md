@@ -389,9 +389,9 @@ Worktrees
 - [x] Cleanup when a session is accepted or failed and its branch is pushed; reconcile at boot
 
 Dispatch
-- [ ] Area predictor (`lib/dispatch/areas.ts`): paths in task text and reflections, keyword-to-directory map, unknown = exclusive
-- [ ] Dispatcher starts up to min(project limit, global capacity) sessions; batches with overlapping areas never run together, waiting reason recorded
-- [ ] Project page: sessions running vs the limit, waiting batches with the reason, integration branch state
+- [x] Area predictor (`lib/dispatch/areas.ts`): paths in task text and reflections, keyword-to-directory map, unknown = exclusive
+- [x] Dispatcher starts up to min(project limit, global capacity) sessions; batches with overlapping areas never run together, waiting reason recorded
+- [x] Project page: sessions running vs the limit, waiting batches with the reason, integration branch state
 
 Integration
 - [ ] `lib/integration.ts`: serialized worker in a dedicated worktree, `rf/integration` recreated from the default branch when empty or stale, merge in acceptance order, typecheck and tests after each merge

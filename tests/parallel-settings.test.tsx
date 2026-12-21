@@ -1,3 +1,4 @@
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const cookieStore = new Map<string, string>();
@@ -14,6 +15,9 @@ vi.mock("next/headers", () => ({
       cookieStore.delete(name);
     }
   }))
+}));
+vi.mock("next/link", () => ({
+  default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a>
 }));
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
@@ -36,9 +40,13 @@ import {
   getProjectMaxParallelSessions,
   getSystemSettings,
   listAllProjects,
+  listSessionsForProject as listSessionsFor,
   setProjectMaxParallelSessions,
   updateSystemSettings
 } from "@/lib/mock-db";
+import { ParallelSessionsPanel } from "@/components/parallel-sessions-panel";
+import { buildParallelSummary } from "@/lib/parallel/summary";
+import { createSession, patchSession, setSessionPlan, transitionSessionStatus, writeMetadataValue } from "@/lib/mock-db";
 import { clampToGlobalCap, normalizeLimit, parseLimitInput } from "@/lib/parallel/limits";
 import { effectiveSessionLimit } from "@/lib/parallel/capacity";
 
@@ -260,5 +268,32 @@ describe("background job lanes", () => {
     await expect(runInPlanLane("boom", async () => Promise.reject(new Error("plan failed")))).rejects.toThrow("plan failed");
     blocker.release();
     await waitForBackgroundJobsForTests();
+  });
+});
+
+describe("project page panel", () => {
+  it("shows running sessions against the limit, what waits and why, and the integration branch", () => {
+    const projectId = "p-recursive-core";
+    for (const session of listSessionsFor(projectId)) {
+      if (session.status === "executing") transitionSessionStatus(session.id, "completed");
+    }
+    setProjectMaxParallelSessions(projectId, 2);
+    const running = createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Add caching" });
+    setSessionPlan(running.id, "Steps:\n1. Do it");
+    transitionSessionStatus(running.id, "executing");
+    patchSession(running.id, { areas: ["lib/cache"], branchName: "rf/session-x" });
+    const waiting = createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Change the cache too" });
+    setSessionPlan(waiting.id, "Steps:\n1. Do it");
+    patchSession(waiting.id, { autoStart: true, waitReason: "Waiting for the other: both change lib/cache." });
+    writeMetadataValue(`dispatch_waiting:${projectId}`, JSON.stringify([{ taskIds: ["it-9"], title: "Fix retries", areas: ["lib/x"], reason: "No free session slot." }]));
+
+    const html = renderToStaticMarkup(<ParallelSessionsPanel projectId={projectId} summary={buildParallelSummary(projectId)} />);
+    expect(html).toContain("1 of 2 running");
+    expect(html).toContain("rf/session-x");
+    expect(html).toContain("both change lib/cache");
+    expect(html).toContain("Fix retries");
+    expect(html).toContain("No free session slot.");
+    expect(html).toContain("rf/integration");
+    expect(html).toContain("Nothing merged yet");
   });
 });

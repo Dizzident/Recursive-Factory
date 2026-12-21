@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { AutopilotActivity } from "@/components/autopilot-activity";
+import { ParallelSessionsPanel } from "@/components/parallel-sessions-panel";
 import { ProjectDeleteDialog } from "@/components/project-delete-dialog";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
@@ -16,6 +17,7 @@ import {
   listRepositoriesForProject,
   listSessionsForProject
 } from "@/lib/mock-db";
+import { buildParallelSummary } from "@/lib/parallel/summary";
 import { computeSessionSuccessRate, formatSessionSuccessRate } from "@/lib/session-metrics";
 import { updateProjectSettingsAction } from "./actions";
 
@@ -131,6 +133,8 @@ export default async function ProjectOverviewPage({
           )}
         </div>
       </div>
+
+      <ParallelSessionsPanel projectId={projectId} summary={buildParallelSummary(projectId)} />
 
       <AutopilotActivity entries={audit} users={userNames} />
 

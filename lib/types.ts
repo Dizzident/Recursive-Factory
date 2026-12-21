@@ -103,6 +103,10 @@ export interface Session {
   baseBranch?: string;
   /** The branch the session works on (rf/session-<id> unless the brief names one). */
   branchName?: string;
+  /** Parts of the code the session is predicted to touch (parallel sessions avoid overlapping areas). */
+  areas?: string[];
+  /** Why an approved session has not started yet (no free slot, or an area conflict with a running session). */
+  waitReason?: string;
   /** Where the session's accepted branch is in the integration flow. */
   integrationState?: IntegrationState;
   context?: SessionContext;
@@ -121,6 +125,18 @@ export interface IntegrationState {
   message?: string;
   /** Commit on rf/integration after a clean merge. */
   mergedCommit?: string;
+}
+
+/** The project's integration branch (rf/integration): what has been merged into it and whether it can go to the default branch. */
+export interface IntegrationBranchState {
+  branch: string;
+  /** "empty": nothing merged; "merging": a merge or its checks are running; "ready": merged and passing; "attention": needs a person. */
+  status: "empty" | "merging" | "ready" | "attention";
+  mergedSessionIds: string[];
+  queuedSessionIds: string[];
+  head?: string;
+  note?: string;
+  updatedAt: string;
 }
 
 export interface AgentTurnState {
