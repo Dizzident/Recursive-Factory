@@ -352,6 +352,8 @@ export interface RepositoryGeneratedFile {
 
 export interface SessionBranchPushRecord {
   status: "pushed" | "skipped" | "failed";
+  /** Why nothing was pushed (status "skipped"): lets the app tell "nothing to publish" from "try again later". */
+  reason?: "no_github_connection" | "nothing_to_push" | "detached_head";
   branch?: string;
   commits?: number;
   /** Plain-language outcome shown on the session page. */

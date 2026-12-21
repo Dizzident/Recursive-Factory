@@ -23,6 +23,7 @@ import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/vali
 import type { PlaybookInput } from "@/lib/playbooks/validation";
 import { changedConfigFields, sameConfig, snapshotPlaybook } from "@/lib/playbooks/snapshot";
 import { presetRules } from "@/lib/autonomy/policy";
+import { defaultSessionBranch } from "@/lib/git-worktrees";
 import {
   DEFAULT_BACKGROUND_JOB_CAP,
   DEFAULT_GLOBAL_MAX_PARALLEL_SESSIONS,
@@ -3358,14 +3359,21 @@ export function pushSessionWork(
     logger.info("session branch push skipped", { ...context, reason: "no_github_connection" });
     return recordSessionBranchPush(sessionId, {
       status: "skipped",
+      reason: "no_github_connection",
       message: `Not pushed: your account has no GitHub connection for ${parentRepository.githubOrg}.`
     });
   }
 
-  const parentRepositoryPath = join(getSystemSettings().sourceCodeRoot, project.id, "repo");
+  // A session with its own worktree pushes from there; if the worktree was already removed, its branch (which lives in
+  // the shared checkout's object store) is pushed from the shared checkout by name. Never whatever the shared HEAD is.
+  const sharedRepositoryPath = join(getSystemSettings().sourceCodeRoot, project.id, "repo");
+  const worktreeLive = Boolean(session.worktreePath) && existsSync(session.worktreePath!);
+  const parentRepositoryPath = worktreeLive ? session.worktreePath! : sharedRepositoryPath;
+  const explicitBranch = session.worktreePath && !worktreeLive ? session.branchName ?? defaultSessionBranch(session.id) : undefined;
   const result = push({
     projectId: project.id,
     parentRepositoryPath,
+    branch: explicitBranch,
     githubOrg: parentRepository.githubOrg,
     githubRepoName: parentRepository.githubRepoName,
     defaultBranch: parentRepository.defaultBranch,
@@ -3381,6 +3389,7 @@ export function pushSessionWork(
     logger.info("session branch push skipped", { ...context, reason: result.value.reason, branch: result.value.branch });
     return recordSessionBranchPush(sessionId, {
       status: "skipped",
+      reason: result.value.reason,
       branch: result.value.branch,
       message:
         result.value.reason === "detached_head"
@@ -4708,7 +4717,7 @@ export function setProjectMaxParallelSessions(projectId: string, value: number):
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseBranch" | "branchName" | "integrationState">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseBranch" | "branchName" | "integrationState" | "branchPush">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {

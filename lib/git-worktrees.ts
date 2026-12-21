@@ -1,0 +1,365 @@
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
+
+import { githubRepoUrl, resolveGitMode, runGit, SAFE_BRANCH_NAME } from "@/lib/git-runtime";
+import type { GitRuntimeMode, RuntimeFailure } from "@/lib/git-runtime";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import { runAsProjectUser, runAsProjectUserAsync } from "@/lib/project-user-runtime";
+
+const logger = getLogger("git-worktrees");
+
+const SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
+const INSTALL_TIMEOUT_MS = 10 * 60_000;
+
+/** Where a project's checkouts live: the shared checkout (`repo`, the object store) and one worktree per session. */
+export function projectCheckoutPaths(sourceCodeRoot: string, projectId: string): { sharedRepoPath: string; worktreesRoot: string } {
+  const projectRoot = join(sourceCodeRoot, projectId);
+  return { sharedRepoPath: join(projectRoot, "repo"), worktreesRoot: join(projectRoot, "worktrees") };
+}
+
+/** Worktrees are keyed by session id only. Ids are never reused, but nothing here relies on that: see `ensure`. */
+export function sessionWorktreePath(sourceCodeRoot: string, projectId: string, sessionId: string): string {
+  if (!SAFE_SESSION_ID.test(sessionId)) {
+    throw new Error(`Unsafe session id for a worktree path: ${sessionId}`);
+  }
+  return join(projectCheckoutPaths(sourceCodeRoot, projectId).worktreesRoot, sessionId);
+}
+
+export function defaultSessionBranch(sessionId: string): string {
+  return `rf/session-${sessionId}`;
+}
+
+export interface BriefBranches {
+  branch?: string;
+  base?: string;
+}
+
+/** Branch names a brief asks for ("create your branch `rf/x` from the local branch `rf/y`"). Unsafe names are ignored. */
+export function parseBriefBranches(text: string): BriefBranches {
+  const result: BriefBranches = {};
+  const branch = /\b(?:create|use|work on)\b[^\n`]{0,40}\bbranch\b[^\n`]{0,20}`(rf\/[A-Za-z0-9._\/-]+)`/i.exec(text) ?? /\bbranch\s+(rf\/[A-Za-z0-9._\/-]+)\s+from\b/i.exec(text);
+  if (branch && SAFE_BRANCH_NAME.test(branch[1])) {
+    result.branch = branch[1];
+  }
+  const base = /\bfrom\s+(?:the\s+)?(?:local\s+)?branch\s+`?([A-Za-z0-9._\/-]+)`?/i.exec(text);
+  if (base && SAFE_BRANCH_NAME.test(base[1])) {
+    result.base = base[1];
+  }
+  return result;
+}
+
+export interface WorktreeInput {
+  projectId: string;
+  sessionId: string;
+  sourceCodeRoot: string;
+  defaultBranch: string;
+  /** Branch to start from (default: the default branch). A local-only branch works when it is not on origin. */
+  baseBranch?: string;
+  /** Session branch (default: rf/session-<id>). */
+  branchName?: string;
+  /** GitHub token of the session's user, for fetching. Without one nothing is fetched and the local refs are used. */
+  accessToken?: string;
+  githubOrg?: string;
+  githubRepoName?: string;
+  mode?: GitRuntimeMode;
+  /** Skip `npm ci` (tests). */
+  skipInstall?: boolean;
+}
+
+export type WorktreeResult =
+  | {
+      ok: true;
+      path: string;
+      branch: string;
+      baseBranch: string;
+      /** False when an existing worktree was reused. */
+      created: boolean;
+      fetched: boolean;
+      dependencies: "installed" | "present" | "skipped" | "failed";
+    }
+  | RuntimeFailure;
+
+function fail(description: string): RuntimeFailure {
+  return { ok: false, error: "git_failure", errorDescription: description };
+}
+
+/** Symlink-free absolute path: git reports real paths, /tmp may be a link. */
+function canonical(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function registeredWorktrees(projectId: string, sharedRepoPath: string, mode: GitRuntimeMode): string[] | RuntimeFailure {
+  const listed = runGit({ projectId, cwd: sharedRepoPath, args: ["worktree", "list", "--porcelain"], mode });
+  if (!listed.ok) {
+    return listed;
+  }
+  return listed.value.stdout
+    .split("\n")
+    .filter((line) => line.startsWith("worktree "))
+    .map((line) => canonical(line.slice("worktree ".length).trim()));
+}
+
+function refExists(projectId: string, cwd: string, ref: string, mode: GitRuntimeMode): boolean {
+  return runGit({ projectId, cwd, args: ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], mode }).ok;
+}
+
+/** The newest rescue branch for a session (`rf/rescued-session-<id>-<stamp>`), if any. */
+export function findRescueBranch(projectId: string, sharedRepoPath: string, sessionId: string, mode?: GitRuntimeMode): string | undefined {
+  const listed = runGit({ projectId, cwd: sharedRepoPath, args: ["branch", "--list", `rf/rescued-session-${sessionId}-*`, "--format=%(refname:short)"], mode });
+  if (!listed.ok) {
+    return undefined;
+  }
+  return listed.value.stdout.split("\n").map((line) => line.trim()).filter(Boolean).sort().pop();
+}
+
+/**
+ * Gives a session its own checkout: `git worktree add` on the session's branch, started from the freshly fetched base
+ * branch. Idempotent: an existing worktree is reused (and fast-forwarded only if it is clean and strictly behind).
+ * When the session's branch exists already (the worktree was removed after a push, or work was rescued) the worktree
+ * is recreated from it. Never touches another session's worktree.
+ */
+export async function createSessionWorktree(input: WorktreeInput): Promise<WorktreeResult> {
+  const mode = resolveGitMode(input.mode);
+  let path: string;
+  try {
+    path = sessionWorktreePath(input.sourceCodeRoot, input.projectId, input.sessionId);
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : "Unsafe session id.");
+  }
+  const branch = input.branchName ?? defaultSessionBranch(input.sessionId);
+  const baseBranch = input.baseBranch ?? input.defaultBranch;
+  if (!SAFE_BRANCH_NAME.test(branch) || branch === input.defaultBranch || !SAFE_BRANCH_NAME.test(baseBranch)) {
+    return fail(`Refusing to use branch "${branch}" (base "${baseBranch}") for a session worktree.`);
+  }
+  const { sharedRepoPath, worktreesRoot } = projectCheckoutPaths(input.sourceCodeRoot, input.projectId);
+
+  if (mode === "mock") {
+    mkdirSync(path, { recursive: true });
+    return { ok: true, path, branch, baseBranch, created: true, fetched: false, dependencies: "skipped" };
+  }
+  if (!existsSync(join(sharedRepoPath, ".git"))) {
+    return fail("The project has no shared checkout yet, so a session worktree cannot be created.");
+  }
+
+  const git = (cwd: string, args: string[]) => runGit({ projectId: input.projectId, cwd, args, accessToken: input.accessToken, mode });
+  const registered = registeredWorktrees(input.projectId, sharedRepoPath, mode);
+  if (!Array.isArray(registered)) {
+    return registered;
+  }
+
+  if (existsSync(path) && registered.includes(canonical(path))) {
+    const checkedOut = git(path, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    if (checkedOut.ok && checkedOut.value.stdout.trim() !== branch) {
+      // Same session id but another branch: ids are never reused, yet never hand an agent somebody else's work.
+      return fail(`The worktree ${path} is on ${checkedOut.value.stdout.trim()}, not ${branch}.`);
+    }
+    fastForwardIfBehind(input.projectId, path, `origin/${baseBranch}`, mode);
+    return {
+      ok: true,
+      path,
+      branch,
+      baseBranch,
+      created: false,
+      fetched: false,
+      dependencies: await installDependencies(input, path)
+    };
+  }
+  if (existsSync(path) && readdirSync(path).length > 0) {
+    return fail(`${path} exists but is not a registered worktree of this project; it was left untouched.`);
+  }
+
+  // Created by the project user, so it owns everything below it (no recursive chown over other sessions' node_modules).
+  const made = runAsProjectUser({ projectId: input.projectId, command: "mkdir", args: ["-p", worktreesRoot], cwd: sharedRepoPath });
+  if (made.status !== 0) {
+    return fail(made.stderr.trim() || `Could not create ${worktreesRoot}.`);
+  }
+  git(sharedRepoPath, ["worktree", "prune"]);
+
+  let fetched = false;
+  if (input.accessToken && input.githubOrg && input.githubRepoName) {
+    const fetch = git(sharedRepoPath, ["fetch", githubRepoUrl(input.githubOrg, input.githubRepoName), `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`]);
+    fetched = fetch.ok;
+    if (!fetch.ok) {
+      logger.warn("worktree base fetch failed; using local refs", { projectId: input.projectId, sessionId: input.sessionId, errorDescription: fetch.errorDescription });
+    }
+  }
+
+  const base = [`origin/${baseBranch}`, baseBranch].find((ref) => refExists(input.projectId, sharedRepoPath, ref, mode));
+  let add: ReturnType<typeof git>;
+  const rescued = findRescueBranch(input.projectId, sharedRepoPath, input.sessionId, mode);
+  if (refExists(input.projectId, sharedRepoPath, `refs/heads/${branch}`, mode)) {
+    // A rescue branch that extends the session branch carries the uncommitted work saved when the worktree was removed.
+    if (rescued && git(sharedRepoPath, ["merge-base", "--is-ancestor", `refs/heads/${branch}`, `refs/heads/${rescued}`]).ok) {
+      git(sharedRepoPath, ["branch", "-f", branch, rescued]);
+    }
+    add = git(sharedRepoPath, ["worktree", "add", path, branch]);
+  } else {
+    const remoteBranch = refExists(input.projectId, sharedRepoPath, `refs/remotes/origin/${branch}`, mode) ? `origin/${branch}` : undefined;
+    const start = rescued ?? remoteBranch ?? base;
+    if (!start) {
+      return fail(`Neither origin/${baseBranch} nor ${baseBranch} exists in the shared checkout.`);
+    }
+    add = git(sharedRepoPath, ["worktree", "add", "-b", branch, path, start]);
+  }
+  if (!add.ok) {
+    return add;
+  }
+  logger.info("session worktree created", { projectId: input.projectId, sessionId: input.sessionId, branch, baseBranch, path, fetched });
+  return { ok: true, path, branch, baseBranch, created: true, fetched, dependencies: await installDependencies(input, path) };
+}
+
+/** Fast-forwards a clean worktree that is strictly behind `ref`. Anything else (dirty, ahead, diverged) is left alone. */
+function fastForwardIfBehind(projectId: string, worktreePath: string, ref: string, mode: GitRuntimeMode): boolean {
+  const status = runGit({ projectId, cwd: worktreePath, args: ["status", "--porcelain"], mode });
+  if (!status.ok || status.value.stdout.trim()) {
+    return false;
+  }
+  const ahead = runGit({ projectId, cwd: worktreePath, args: ["rev-list", "--count", `${ref}..HEAD`], mode });
+  if (!ahead.ok || Number(ahead.value.stdout.trim()) !== 0) {
+    return false;
+  }
+  return runGit({ projectId, cwd: worktreePath, args: ["merge", "--ff-only", ref], mode }).ok;
+}
+
+/** `npm ci --prefer-offline` as the project user: the npm cache in its home is shared by every worktree. */
+async function installDependencies(input: WorktreeInput, path: string): Promise<"installed" | "present" | "skipped" | "failed"> {
+  if (input.skipInstall || !existsSync(join(path, "package-lock.json"))) {
+    return "skipped";
+  }
+  if (existsSync(join(path, "node_modules"))) {
+    return "present";
+  }
+  try {
+    const result = await runAsProjectUserAsync({
+      projectId: input.projectId,
+      command: "npm",
+      args: ["ci", "--prefer-offline", "--no-audit", "--no-fund"],
+      cwd: path,
+      timeoutMs: INSTALL_TIMEOUT_MS
+    });
+    if (result.status === 0) {
+      return "installed";
+    }
+    logger.warn("npm ci failed in a session worktree", { projectId: input.projectId, sessionId: input.sessionId, status: result.status, timedOut: result.timedOut });
+    return "failed";
+  } catch (error) {
+    logger.warn("npm ci could not run", { projectId: input.projectId, sessionId: input.sessionId, error: serializeError(error) });
+    return "failed";
+  }
+}
+
+export type RemoveWorktreeResult =
+  | { ok: true; removed: boolean; rescueBranch?: string }
+  | RuntimeFailure;
+
+/**
+ * Removes a session's worktree and keeps its branch. Uncommitted changes (including untracked files) are committed to
+ * `rf/rescued-session-<id>-<stamp>` first; if that fails the worktree is left in place.
+ */
+export function removeSessionWorktree(input: {
+  projectId: string;
+  sessionId: string;
+  sourceCodeRoot: string;
+  mode?: GitRuntimeMode;
+}): RemoveWorktreeResult {
+  const mode = resolveGitMode(input.mode);
+  let path: string;
+  try {
+    path = sessionWorktreePath(input.sourceCodeRoot, input.projectId, input.sessionId);
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : "Unsafe session id.");
+  }
+  if (mode === "mock") {
+    return { ok: true, removed: false };
+  }
+  const { sharedRepoPath } = projectCheckoutPaths(input.sourceCodeRoot, input.projectId);
+  const git = (cwd: string, args: string[]) => runGit({ projectId: input.projectId, cwd, args, mode });
+  if (!existsSync(join(sharedRepoPath, ".git"))) {
+    return { ok: true, removed: false };
+  }
+  const registered = registeredWorktrees(input.projectId, sharedRepoPath, mode);
+  if (!Array.isArray(registered)) {
+    return registered;
+  }
+  if (!existsSync(path) || !registered.includes(canonical(path))) {
+    git(sharedRepoPath, ["worktree", "prune"]);
+    return { ok: true, removed: false };
+  }
+
+  let rescueBranch: string | undefined;
+  const status = git(path, ["status", "--porcelain"]);
+  if (!status.ok) {
+    return status;
+  }
+  if (status.value.stdout.trim()) {
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "");
+    rescueBranch = `rf/rescued-session-${input.sessionId}-${stamp}`;
+    for (const args of [
+      ["checkout", "-q", "-b", rescueBranch],
+      ["add", "-A"],
+      ["commit", "-q", "--no-verify", "-m", `rf: uncommitted changes of ${input.sessionId} saved before its worktree was removed`]
+    ]) {
+      const step = git(path, args);
+      if (!step.ok) {
+        logger.error("could not rescue uncommitted changes; the worktree was kept", { projectId: input.projectId, sessionId: input.sessionId, errorDescription: step.errorDescription });
+        return step;
+      }
+    }
+    const after = git(path, ["status", "--porcelain"]);
+    if (!after.ok || after.value.stdout.trim()) {
+      return fail(`Uncommitted changes remain in ${path} after the rescue commit; the worktree was kept.`);
+    }
+  }
+
+  const removed = git(sharedRepoPath, ["worktree", "remove", "--force", path]);
+  if (!removed.ok) {
+    return removed;
+  }
+  git(sharedRepoPath, ["worktree", "prune"]);
+  logger.info("session worktree removed", { projectId: input.projectId, sessionId: input.sessionId, rescueBranch });
+  return { ok: true, removed: true, rescueBranch };
+}
+
+/** Worktree directories of a project that have a matching name on disk (for the boot reconcile). */
+export function listWorktreeSessionIds(sourceCodeRoot: string, projectId: string): string[] {
+  const { worktreesRoot } = projectCheckoutPaths(sourceCodeRoot, projectId);
+  if (!existsSync(worktreesRoot)) {
+    return [];
+  }
+  return readdirSync(worktreesRoot).filter((name) => SAFE_SESSION_ID.test(name) && statSync(join(worktreesRoot, name)).isDirectory());
+}
+
+export function isInsideWorktreesRoot(sourceCodeRoot: string, projectId: string, candidate: string): boolean {
+  const root = resolve(projectCheckoutPaths(sourceCodeRoot, projectId).worktreesRoot) + sep;
+  return resolve(candidate).startsWith(root);
+}
+
+/**
+ * At boot: removes worktrees whose session no longer exists (rescuing uncommitted work first). Sessions are matched by
+ * id only; a worktree of an existing session is never touched, whatever its state.
+ */
+export function reconcileProjectWorktrees(input: {
+  projectId: string;
+  sourceCodeRoot: string;
+  existingSessionIds: ReadonlySet<string>;
+  mode?: GitRuntimeMode;
+}): { removed: string[]; kept: string[]; failed: string[] } {
+  const outcome = { removed: [] as string[], kept: [] as string[], failed: [] as string[] };
+  for (const sessionId of listWorktreeSessionIds(input.sourceCodeRoot, input.projectId)) {
+    if (input.existingSessionIds.has(sessionId)) {
+      outcome.kept.push(sessionId);
+      continue;
+    }
+    const result = removeSessionWorktree({ projectId: input.projectId, sessionId, sourceCodeRoot: input.sourceCodeRoot, mode: input.mode });
+    (!result.ok ? outcome.failed : result.removed ? outcome.removed : outcome.kept).push(sessionId);
+  }
+  const { sharedRepoPath } = projectCheckoutPaths(input.sourceCodeRoot, input.projectId);
+  if (existsSync(join(sharedRepoPath, ".git"))) {
+    runGit({ projectId: input.projectId, cwd: sharedRepoPath, args: ["worktree", "prune"], mode: input.mode });
+  }
+  return outcome;
+}

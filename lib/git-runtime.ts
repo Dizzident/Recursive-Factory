@@ -43,7 +43,7 @@ function authHeaderValue(accessToken: string): string {
 }
 
 function sanitizeText(input: string, accessToken: string): string {
-  return input.replaceAll(accessToken, "[REDACTED]");
+  return accessToken ? input.replaceAll(accessToken, "[REDACTED]") : input;
 }
 
 /*
@@ -84,6 +84,8 @@ const UNSAFE_CONFIG_KEY = new RegExp(
     "^uploadpack\\.",
     "^protocol\\.",
     "^core\\.(askpass|fsmonitor|hookspath|sshcommand|gitproxy|pager|editor)$",
+    // Per-worktree config (config.worktree) is not listed by `config --local`: an agent could hide a proxy there.
+    "^extensions\\.worktreeconfig$",
     "^remote\\..*\\.(pushurl|proxy|receivepack|uploadpack|vcs|mirror)$",
     "^submodule\\..*\\.update$"
   ].join("|"),
@@ -102,6 +104,27 @@ const NETWORK_COMMANDS = new Set(["clone", "fetch", "push", "ls-remote"]);
 
 function needsAuthentication(args: string[]): boolean {
   return NETWORK_COMMANDS.has(args[0]) || (args[0] === "submodule" && (args[1] === "add" || args[1] === "update"));
+}
+
+/** One hardened git command as the project user (hooks, fsmonitor, askpass off; the token only for network commands). */
+export function runGit(input: {
+  projectId: string;
+  cwd: string;
+  args: string[];
+  accessToken?: string;
+  mode?: GitRuntimeMode;
+}): RuntimeResult<{ stdout: string; stderr: string }> | RuntimeFailure {
+  return runGitCommand({ ...input, accessToken: input.accessToken ?? "" });
+}
+
+export function resolveGitMode(mode?: GitRuntimeMode): GitRuntimeMode {
+  return resolveMode(mode);
+}
+
+export const SAFE_BRANCH_NAME = /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9._\/-]{1,200}(?<![./])$/;
+
+export function githubRepoUrl(githubOrg: string, githubRepoName: string): string {
+  return sanitizedRepoUrl(githubOrg, githubRepoName);
 }
 
 function runGitCommand(input: {
@@ -396,8 +419,6 @@ function preserveLocalWork(input: {
   return { ok: true, value: null };
 }
 
-const SAFE_BRANCH_NAME = /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9._\/-]{1,200}(?<![./])$/;
-
 export type SessionBranchPush =
   | { pushed: true; branch: string; commits: number }
   | { pushed: false; branch?: string; reason: "nothing_to_push" | "detached_head" };
@@ -414,6 +435,8 @@ export function pushSessionBranch(input: {
   githubRepoName: string;
   defaultBranch: string;
   fallbackBranch: string;
+  /** Push this branch instead of whatever HEAD is (a session whose worktree is gone, run from the shared checkout). */
+  branch?: string;
   accessToken: string;
   mode?: GitRuntimeMode;
 }): RuntimeResult<SessionBranchPush> | RuntimeFailure {
@@ -424,11 +447,14 @@ export function pushSessionBranch(input: {
   const git = (args: string[]) =>
     runGitCommand({ projectId: input.projectId, cwd: input.parentRepositoryPath, args, accessToken: input.accessToken, mode });
 
-  const head = git(["rev-parse", "--abbrev-ref", "HEAD"]);
-  if (!head.ok) {
+  if (input.branch !== undefined && (input.branch === input.defaultBranch || !SAFE_BRANCH_NAME.test(input.branch))) {
+    return { ok: false, error: "git_failure", errorDescription: `Refusing to push branch "${input.branch}".` };
+  }
+  const head = input.branch ? undefined : git(["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (head && !head.ok) {
     return head;
   }
-  let branch = head.value.stdout.trim();
+  let branch = input.branch ?? head!.value.stdout.trim();
   if (branch === "HEAD") {
     return { ok: true, value: { pushed: false, reason: "detached_head" } };
   }

@@ -7,6 +7,7 @@ import { getLogger } from "@/lib/logging/logger";
 import { failOrphanedPlaybookRuns, seedPlaybookTemplates } from "@/lib/mock-db";
 import { syncPlaybookSchedules } from "@/lib/playbooks/schedule";
 import { ensureSchedulerStarted, registerJob } from "@/lib/scheduler";
+import { reconcileAllWorktrees } from "@/lib/session-workspace";
 
 // Shared across module copies: the instrumentation hook starts the runtime at boot, pages and routes call it again.
 const globalStartup = globalThis as typeof globalThis & { __rfRuntimeStarted?: boolean };
@@ -65,6 +66,12 @@ export function ensureApplicationRuntimeStarted(): void {
   const interruptedInvestigations = failInterruptedInvestigations();
   if (requeuedReflections || interruptedInvestigations) {
     logger.info("background jobs recovered", { requeuedReflections, interruptedInvestigations });
+  }
+
+  // Worktrees of sessions that no longer exist go (their uncommitted work is rescued to a branch first).
+  const worktrees = reconcileAllWorktrees();
+  if (worktrees.removed.length || worktrees.failed.length) {
+    logger.info("worktrees reconciled", worktrees);
   }
 
   // Pick up what the restart interrupted without waiting for the first scheduled scan or a browser. The delay lets

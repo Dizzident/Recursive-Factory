@@ -382,11 +382,11 @@ Settings and caps
 - [x] Background job cap read from the admin setting; separate lane for plan proposals so dispatched plans never wait behind long playbook runs
 
 Worktrees
-- [ ] `lib/git-worktrees.ts`: create (idempotent, from the freshly fetched default or base branch), per-worktree `npm ci --prefer-offline`, remove with rescue branch for uncommitted work, boot reconcile
-- [ ] Session working directory = its worktree (stream route, background runtime, finished-work checks); the prompt names the worktree's branch
-- [ ] Mark Completed's branch push runs in the session's worktree; the plan-time refresh never moves a worktree
-- [ ] Interrupted-session recovery resumes in the session's own worktree (recreated from the pushed or rescued branch when missing)
-- [ ] Cleanup when a session is accepted or failed and its branch is pushed; reconcile at boot
+- [x] `lib/git-worktrees.ts`: create (idempotent, from the freshly fetched default or base branch), per-worktree `npm ci --prefer-offline`, remove with rescue branch for uncommitted work, boot reconcile
+- [x] Session working directory = its worktree (stream route, background runtime, finished-work checks); the prompt names the worktree's branch
+- [x] Mark Completed's branch push runs in the session's worktree; the plan-time refresh never moves a worktree
+- [x] Interrupted-session recovery resumes in the session's own worktree (recreated from the pushed or rescued branch when missing)
+- [x] Cleanup when a session is accepted or failed and its branch is pushed; reconcile at boot
 
 Dispatch
 - [ ] Area predictor (`lib/dispatch/areas.ts`): paths in task text and reflections, keyword-to-directory map, unknown = exclusive
