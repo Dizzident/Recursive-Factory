@@ -218,7 +218,7 @@ export async function runInvestigation(investigationId: string, deps: Investigat
   });
 
   if (!result.ok) {
-    failInvestigation(investigationId, result.reason);
+    failInvestigation(investigationId, result.reason, result.code);
     return;
   }
   const report = parseInvestigationResponse(result.text, { projectId: project.id, repositories });

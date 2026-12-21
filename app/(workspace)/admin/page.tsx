@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { requireRole } from "@/lib/auth";
 import { getSystemSettings, listUsers } from "@/lib/mock-db";
+import { deploymentPathOverrides } from "@/lib/runtime-paths";
 import { inviteUserAction, editUserRoleAction, deactivateUserAction, saveSettingsAction } from "./actions";
 
 export default async function AdminPage({
@@ -18,6 +19,7 @@ export default async function AdminPage({
   await requireRole(["admin"]);
   const users = listUsers();
   const settings = getSystemSettings();
+  const pinnedPaths = deploymentPathOverrides();
   const params = await searchParams;
 
   const tab = params.tab ?? "userManagement";
@@ -134,27 +136,39 @@ export default async function AdminPage({
               <input
                 name="sourceCodeRoot"
                 defaultValue={settings.sourceCodeRoot}
-                className="rf-input mt-2"
+                className="rf-input mt-2 read-only:opacity-60"
                 required
+                readOnly={Boolean(pinnedPaths.sourceCodeRoot)}
               />
+              {pinnedPaths.sourceCodeRoot ? (
+                <span className="mt-1 block normal-case tracking-normal text-muted">Set by the deployment (RF_SOURCE_CODE_ROOT).</span>
+              ) : null}
             </label>
             <label className="block text-xs uppercase tracking-wider text-accent">
               Runtime Data Root
               <input
                 name="runtimeDataRoot"
                 defaultValue={settings.runtimeDataRoot}
-                className="rf-input mt-2"
+                className="rf-input mt-2 read-only:opacity-60"
                 required
+                readOnly={Boolean(pinnedPaths.runtimeDataRoot)}
               />
+              {pinnedPaths.runtimeDataRoot ? (
+                <span className="mt-1 block normal-case tracking-normal text-muted">Set by the deployment (RF_RUNTIME_DATA_ROOT).</span>
+              ) : null}
             </label>
             <label className="block text-xs uppercase tracking-wider text-accent">
               User Home Root
               <input
                 name="userHomeRoot"
                 defaultValue={settings.userHomeRoot}
-                className="rf-input mt-2"
+                className="rf-input mt-2 read-only:opacity-60"
                 required
+                readOnly={Boolean(pinnedPaths.userHomeRoot)}
               />
+              {pinnedPaths.userHomeRoot ? (
+                <span className="mt-1 block normal-case tracking-normal text-muted">Set by the deployment (RF_USER_HOME_ROOT).</span>
+              ) : null}
             </label>
             <label className="block text-xs uppercase tracking-wider text-accent">
               Scheduler Display Timezone

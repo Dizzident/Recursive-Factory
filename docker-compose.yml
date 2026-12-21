@@ -24,6 +24,8 @@ services:
       RF_SCHEDULER_ENABLED: "1"
       RF_CLAUDE_AUTO_UPDATE_ENABLED: "1"
       RF_CLAUDE_NPM_PACKAGE: "@anthropic-ai/claude-code"
+      # Optional deployment-wide Claude login for every project (create with `claude setup-token`, put it in .env).
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
     volumes:
       - rf_code:/srv/recursive-factory/code
       - rf_data:/srv/recursive-factory/data
@@ -38,14 +40,12 @@ services:
       context: .
       dockerfile: Dockerfile
     command: npm test
+    # Tests use their own /tmp paths and data volume: never the app's code or home volumes.
     environment:
       NODE_ENV: test
       VITEST: "1"
       RF_DB_PATH: /srv/recursive-factory/data/recursive-factory.sqlite
       RF_TEST_DB_PATH: /srv/recursive-factory/data/recursive-factory.test.sqlite
-      RF_RUNTIME_DATA_ROOT: /srv/recursive-factory/data
-      RF_SOURCE_CODE_ROOT: /srv/recursive-factory/code
-      RF_USER_HOME_ROOT: /srv/recursive-factory/homes
       RF_LOG_DIR: /srv/recursive-factory/logs
       RF_LOG_LEVEL: info
       RF_LOG_RETENTION_DAYS: "14"
@@ -62,9 +62,7 @@ services:
       RF_CLAUDE_AUTO_UPDATE_ENABLED: "1"
       RF_CLAUDE_NPM_PACKAGE: "@anthropic-ai/claude-code"
     volumes:
-      - rf_code:/srv/recursive-factory/code
       - rf_test_data:/srv/recursive-factory/data
-      - rf_homes:/srv/recursive-factory/homes
       - ./.data/test-logs:/srv/recursive-factory/logs
 
 volumes:

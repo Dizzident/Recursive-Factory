@@ -251,6 +251,8 @@ export interface Investigation {
   summary?: string;
   items?: InvestigationResultItem[];
   error?: string;
+  /** Machine-readable failure reason, e.g. "auth_unavailable" (drives the sign-in link). */
+  errorCode?: string;
   createdAt: string;
   updatedAt: string;
 }

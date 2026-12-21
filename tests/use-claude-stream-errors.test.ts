@@ -13,7 +13,8 @@ describe("useClaude stream error handling", () => {
   });
 
   it("preserves fatal backend error text when EventSource.onerror fires afterwards", () => {
-    const backendError = "Claude CLI login is unavailable and ANTHROPIC_API_KEY is not configured.";
+    const backendError =
+      "Claude CLI login is unavailable and ANTHROPIC_API_KEY is not configured. Sign the project in to Claude, or give the deployment a CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`).";
     let visibleError = backendError;
 
     const shouldOverwrite = shouldApplyGenericDisconnectError({

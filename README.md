@@ -40,7 +40,9 @@ Use one of these seeded accounts on `/login`:
 - `power / power` (power_user role)
 - `dev / dev` (standard role)
 
-`admin/admin` is seeded by default.
+`admin/admin` is seeded by default. Outside development these accounts are not listed on the login page
+(set `RF_SHOW_SEEDED_ACCOUNTS=1` to list them). Change their passwords on `/account`: admins see a warning
+banner while any active account still uses a default password.
 
 ## Internal OAuth 2.0 Flow
 
@@ -94,9 +96,13 @@ Optional runtime environment variables:
 - `RF_DB_PATH` override default app DB path (`<runtimeDataRoot>/recursive-factory.sqlite`)
 - `RF_TEST_DB_PATH` override default test DB path (`<runtimeDataRoot>/recursive-factory.test.sqlite`)
 - `RF_HOST_PORT` host port docker compose publishes the app on (default `3000`; e.g. `RF_HOST_PORT=3100 docker compose up -d app`)
-- `RF_SOURCE_CODE_ROOT` project source checkout root
-- `RF_RUNTIME_DATA_ROOT` app/runtime data root
-- `RF_USER_HOME_ROOT` per-project user home root
+- `RF_SOURCE_CODE_ROOT` project source checkout root (when set, overrides the Admin setting)
+- `RF_RUNTIME_DATA_ROOT` app/runtime data root (when set, overrides the Admin setting)
+- `RF_USER_HOME_ROOT` per-project user home root (when set, overrides the Admin setting)
+- `CLAUDE_CODE_OAUTH_TOKEN` deployment-wide Claude login used by every project that has not signed in to Claude itself.
+  Create it on a machine where you use Claude Code with `claude setup-token`, then put `CLAUDE_CODE_OAUTH_TOKEN=...`
+  in a `.env` file next to `docker-compose.yml` (git- and docker-ignored) and recreate the app container.
+- `RF_SHOW_SEEDED_ACCOUNTS` list the seeded demo accounts on the login page in production (`1`)
 - `RF_SCHEDULER_TIMEZONE` scheduler display/localization timezone (IANA name, e.g. `UTC`, `America/New_York`); cron execution remains UTC
 - `RF_SCHEDULER_ENABLED` global scheduler enable/disable (`1`/`0`)
 - `RF_CLAUDE_AUTO_UPDATE_ENABLED` daily Claude CLI auto-update job enable/disable (`1`/`0`)

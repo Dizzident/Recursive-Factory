@@ -252,11 +252,13 @@ export function withProjectEnv(projectId: string, baseEnv?: NodeJS.ProcessEnv): 
     LOGNAME: identity.username
   };
 
-  if (!merged.CLAUDE_CODE_OAUTH_TOKEN) {
-    const storedToken = readProjectClaudeOAuthToken(identity.homeDir);
-    if (storedToken) {
-      merged.CLAUDE_CODE_OAUTH_TOKEN = storedToken;
-    }
+  // A project's own Claude login wins; otherwise the deployment-wide CLAUDE_CODE_OAUTH_TOKEN (from
+  // `claude setup-token`) lets every project use the operator's Claude account without a per-project login.
+  const storedToken = readProjectClaudeOAuthToken(identity.homeDir);
+  if (storedToken) {
+    merged.CLAUDE_CODE_OAUTH_TOKEN = storedToken;
+  } else if (!merged.CLAUDE_CODE_OAUTH_TOKEN?.trim()) {
+    delete merged.CLAUDE_CODE_OAUTH_TOKEN;
   }
 
   return merged;

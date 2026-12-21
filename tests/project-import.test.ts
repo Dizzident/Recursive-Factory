@@ -9,6 +9,7 @@ import {
   getParentRepositoryByProjectId,
   getProjectById,
   importProjectFromGithub,
+  isProjectInitializationRequired,
   listAllProjects,
   parseGithubRepositoryReference
 } from "@/lib/mock-db";
@@ -86,6 +87,8 @@ describe("importProjectFromGithub", () => {
       githubUrl: "https://github.com/Octo-User/Recursive-Factory",
       defaultBranch: "trunk"
     });
+    // An existing codebase skips the new-project initialization flow.
+    expect(isProjectInitializationRequired(result.value.id)).toBe(false);
     // The owner is registered so later git operations find the token.
     expect(getGithubAuthorization("u-admin", "Octo-User")?.accessToken).toBe("token-a");
   });
@@ -216,5 +219,22 @@ describe("GitHub accounts", () => {
 
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(404, { message: "Not Found" })));
     expect(await fetchGithubRepository({ accessToken: "t", owner: "a", name: "b" })).toMatchObject({ ok: false, error: "repository_not_found" });
+  });
+});
+
+describe("deployment-pinned storage paths", () => {
+  it("override stale stored settings so checkouts land on the deployment's volumes", async () => {
+    const { getSystemSettings, updateSystemSettings } = await import("@/lib/mock-db");
+    // The Docker image itself sets these; start from an unpinned deployment.
+    vi.stubEnv("RF_SOURCE_CODE_ROOT", "");
+    vi.stubEnv("RF_USER_HOME_ROOT", "");
+    const current = getSystemSettings();
+    updateSystemSettings({ ...current, storagePath: "/var/lib/stale", sourceCodeRoot: "/var/lib/stale", userHomeRoot: "/var/lib/stale-homes" });
+    expect(getSystemSettings().sourceCodeRoot).toBe("/var/lib/stale");
+
+    vi.stubEnv("RF_SOURCE_CODE_ROOT", "/srv/volume/code");
+    vi.stubEnv("RF_USER_HOME_ROOT", "/srv/volume/homes");
+    expect(getSystemSettings()).toMatchObject({ sourceCodeRoot: "/srv/volume/code", storagePath: "/srv/volume/code", userHomeRoot: "/srv/volume/homes" });
+    vi.unstubAllEnvs();
   });
 });

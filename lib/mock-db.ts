@@ -15,7 +15,7 @@ import type { RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
 import { demoNow, seededIso } from "@/lib/demo-seed";
 import { getDb } from "@/lib/db/connection";
 import { applyProjectOwnership } from "@/lib/project-user-runtime";
-import { resolveRuntimeDataRoot, resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
+import { deploymentPathOverrides, resolveRuntimeDataRoot, resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 import { decryptSecret, encryptSecret } from "@/lib/security/secrets";
 import { getLogger } from "@/lib/logging/logger";
 import type {
@@ -112,13 +112,14 @@ function defaultSchedulerTimezone(): string {
 }
 
 function normalizeSystemSettings(settings: Partial<SystemSettings> | undefined): SystemSettings {
-  const sourceCodeRoot = settings?.sourceCodeRoot || settings?.storagePath || defaultStoragePath();
+  const pinned = deploymentPathOverrides();
+  const sourceCodeRoot = pinned.sourceCodeRoot || settings?.sourceCodeRoot || settings?.storagePath || defaultStoragePath();
   return {
     defaultAiModel: settings?.defaultAiModel || "claude-sonnet-4",
     storagePath: sourceCodeRoot,
     sourceCodeRoot,
-    runtimeDataRoot: settings?.runtimeDataRoot || defaultRuntimeDataRoot(),
-    userHomeRoot: settings?.userHomeRoot || defaultUserHomeRoot(),
+    runtimeDataRoot: pinned.runtimeDataRoot || settings?.runtimeDataRoot || defaultRuntimeDataRoot(),
+    userHomeRoot: pinned.userHomeRoot || settings?.userHomeRoot || defaultUserHomeRoot(),
     schedulerTimezone: settings?.schedulerTimezone || defaultSchedulerTimezone(),
     schedulerEnabled: settings?.schedulerEnabled ?? envFlag("RF_SCHEDULER_ENABLED", true),
     claudeAutoUpdateEnabled: settings?.claudeAutoUpdateEnabled ?? envFlag("RF_CLAUDE_AUTO_UPDATE_ENABLED", true),
@@ -1211,6 +1212,10 @@ export function getProjectById(projectId: string): Project | undefined {
 export function isProjectInitializationRequired(projectId: string): boolean {
   const project = getProjectById(projectId);
   if (!project) {
+    return false;
+  }
+  // Initialization scaffolds a brand-new codebase; an imported repository already has one.
+  if (project.repositorySource === "imported") {
     return false;
   }
 
@@ -3445,12 +3450,12 @@ export function completeInvestigation(
   return updated;
 }
 
-export function failInvestigation(investigationId: string, error: string): Investigation | undefined {
+export function failInvestigation(investigationId: string, error: string, errorCode?: string): Investigation | undefined {
   const investigation = getInvestigation(investigationId);
   if (!investigation) {
     return undefined;
   }
-  const updated: Investigation = { ...investigation, status: "failed", error, updatedAt: new Date().toISOString() };
+  const updated: Investigation = { ...investigation, status: "failed", error, errorCode, updatedAt: new Date().toISOString() };
   upsertRecord(TYPE_INVESTIGATION, investigationId, updated);
   return updated;
 }

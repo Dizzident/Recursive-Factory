@@ -38,6 +38,25 @@ describe("project user runtime", () => {
     }
   });
 
+  it("lets a project's own login override the deployment-wide token, which is the fallback", () => {
+    const projectId = "p-recursive-oauth-precedence";
+    const identity = resolveProjectUnixIdentity(projectId);
+    const deploymentToken = "sk-ant-oat01-DEPLOYMENT-WIDE-TOKEN-000000000000000000000000";
+    try {
+      expect(withProjectEnv(projectId, { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: deploymentToken }).CLAUDE_CODE_OAUTH_TOKEN).toBe(deploymentToken);
+      expect("CLAUDE_CODE_OAUTH_TOKEN" in withProjectEnv(projectId, { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: "  " })).toBe(false);
+
+      const tokenPath = resolveProjectClaudeOAuthTokenPath(identity.homeDir);
+      mkdirSync(tokenPath.replace(/\/[^/]+$/, ""), { recursive: true });
+      writeFileSync(tokenPath, "sk-ant-oat01-PROJECT-OWN-LOGIN-TOKEN-0000000000000000000000000\n");
+      expect(withProjectEnv(projectId, { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: deploymentToken }).CLAUDE_CODE_OAUTH_TOKEN).toBe(
+        "sk-ant-oat01-PROJECT-OWN-LOGIN-TOKEN-0000000000000000000000000"
+      );
+    } finally {
+      rmSync(identity.homeDir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects escaped project paths", () => {
     const prev = process.env.RF_SOURCE_CODE_ROOT;
     process.env.RF_SOURCE_CODE_ROOT = "/tmp/recursive-factory/code";

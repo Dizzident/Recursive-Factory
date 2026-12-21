@@ -163,7 +163,17 @@ export default async function InvestigationsPage({
           <div role="alert" className="mt-4 border-l-4 border-danger bg-panel p-4 text-sm">
             <p className="font-semibold uppercase tracking-wider text-danger">Investigation Failed</p>
             <p className="mt-1 text-danger">{investigation.error}</p>
-            <p className="mt-2 text-muted">Adjust the query if needed and start the investigation again.</p>
+            {investigation.errorCode === "auth_unavailable" ? (
+              user.role === "admin" || user.role === "power_user" ? (
+                <Link href={`/projects/${encodeURIComponent(investigation.projectId)}/claude-login`} className="mt-2 inline-block text-accent">
+                  Sign this project in to Claude, then run the investigation again →
+                </Link>
+              ) : (
+                <p className="mt-2 text-muted">Ask an admin or power user to sign this project in to Claude.</p>
+              )
+            ) : (
+              <p className="mt-2 text-muted">Adjust the query if needed and start the investigation again.</p>
+            )}
           </div>
         ) : (
           <div className="mt-4 space-y-4">

@@ -252,7 +252,8 @@ export async function resolveClaudeRuntimeAuth(options?: ResolveClaudeAuthOption
     env: mergedEnv,
     info: {
       mode: "unavailable",
-      reason: "Claude CLI login is unavailable and ANTHROPIC_API_KEY is not configured."
+      reason:
+        "Claude CLI login is unavailable and ANTHROPIC_API_KEY is not configured. Sign the project in to Claude, or give the deployment a CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`)."
     }
   };
 }

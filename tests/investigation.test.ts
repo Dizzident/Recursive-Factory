@@ -148,7 +148,7 @@ describe("runInvestigation", () => {
   it("records Claude failures", async () => {
     const id = newInvestigation();
     await runInvestigation(id, { checkout: () => true, runner: runnerReturning({ ok: false, code: "timeout", reason: "Too slow" }) });
-    expect(getInvestigation(id)).toMatchObject({ status: "failed", error: "Too slow" });
+    expect(getInvestigation(id)).toMatchObject({ status: "failed", error: "Too slow", errorCode: "timeout" });
   });
 });
 

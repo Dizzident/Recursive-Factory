@@ -8,3 +8,5 @@ yarn-error.log*
 coverage
 dist
 tmp
+.env
+.env.*

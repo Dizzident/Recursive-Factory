@@ -46,3 +46,15 @@ export function resolveUserHomeRoot(): string {
   }
   return "/srv/recursive-factory/homes";
 }
+
+/**
+ * Paths pinned by the deployment (e.g. Docker volumes). They take precedence over stored system settings:
+ * a stale stored path would silently put checkouts on the container's ephemeral filesystem.
+ */
+export function deploymentPathOverrides(): { sourceCodeRoot?: string; runtimeDataRoot?: string; userHomeRoot?: string } {
+  return {
+    sourceCodeRoot: process.env.RF_SOURCE_CODE_ROOT?.trim() || undefined,
+    runtimeDataRoot: process.env.RF_RUNTIME_DATA_ROOT?.trim() || undefined,
+    userHomeRoot: process.env.RF_USER_HOME_ROOT?.trim() || undefined
+  };
+}
