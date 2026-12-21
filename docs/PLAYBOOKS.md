@@ -9,14 +9,14 @@ Playbooks are not part of `SPEC.md`; this document and `IMPLEMENTATION_PLAN.md` 
 
 ## Concepts
 
-**Playbook** (template): id, name, description, category (`orchestrator | monitoring | devops | improvement | feature`),
+**Playbook** (template): id, name, description, category (`orchestrator | monitoring | devops | improvement | feature | meta`),
 project, enabled, trigger (`cron` with a 5-field UTC expression, or `manual`), agent (its system prompt is used, with the
 playbook's own instructions appended), a prompt template with `{{variables}}`, context collectors, a data window in
 hours, a budget (`maxBudgetUsd`, `maxTurns`, `timeoutMinutes`), optional `model` and `effort`, and an optional free-text
 input (`requiresInput`, exposed as `{{input}}`).
 
-**PlaybookRun**: trigger (`schedule | manual`), status (`queued | running | completed | failed | stopped_budget |
-stopped_timeout`), timestamps, cost, token usage (input / output / cache write / cache read), the structured report, the
+**PlaybookRun**: trigger (`schedule | manual | event`), status (`queued | running | completed | failed | stopped_budget |
+stopped_timeout`), the version number it ran with, turns used, an optional grade, timestamps, cost, token usage (input / output / cache write / cache read), the structured report, the
 error, the Claude session id. History is kept and shown on the playbook page.
 
 **AttentionItem** (the inbox): raised by runs for things a human should look at. Severity `info | warning | critical`,
@@ -37,7 +37,7 @@ Everything is stored as records in the generic `records` table through `lib/mock
 1. `startPlaybookRun` creates a `queued` run (refused while the playbook already has a queued or running run) and
    queues a background job with key `playbook:<id>` (the global cap of 2 concurrent background jobs applies).
 2. The collectors run in-process. Their output is redacted, capped and substituted into the prompt template.
-3. `runClaudeOneShot` (read-only tools, as the project's Unix user, in its checkout) runs with `--max-budget-usd`,
+3. `runClaudeOneShot` (read-only tools, as the project's Unix user, in the project's shared checkout, which sessions do not work in: each has its own worktree, see `docs/PARALLEL_SESSIONS.md`) runs with `--max-budget-usd`,
    `--max-turns`, `--model`, `--effort`, a wall-clock timeout, and `--json-schema` for the fixed report shape.
 4. The result is validated (`lib/playbooks/schema.ts`) and stored with cost, tokens, session id and stop reason.
 5. `lib/playbooks/output.ts` maps findings to side effects.
@@ -54,15 +54,21 @@ with `kind` one of `attention | improvement | info`.
 | `error_max_turns`, wall-clock timeout | `stopped_timeout` |
 | auth/process error, invalid output, crash, restart while running | `failed` |
 
+The parsing is tested against real CLI results recorded with Claude Code 2.1.353 (`tests/fixtures/claude-cli/`). A
+budget-stopped result reports zero tokens in its top-level `usage` block, so token counts are read from the per-model
+`modelUsage` totals. The CLI checks the budget between steps, so a run can overshoot its cap slightly.
+
 Any run that does not complete raises an attention item (the orchestrator's takes the place of its daily digest). Runs
 orphaned by a restart are failed at boot.
 
 ### Output mapping
 
-- `attention` findings become attention items, de-duplicated by project + playbook + title while open (a repeated
-  finding refreshes the open item instead of piling up).
+- `attention` findings become attention items, de-duplicated by project + title (case-insensitive) while open, across
+  all of the project's playbooks: a repeated finding refreshes the open item instead of piling up, and never lowers its
+  severity.
 - `improvement` findings become queued improvement tasks (the same records the reflection path creates; source session
-  `playbook-run:<runId>`), de-duplicated by title against open tasks (queued, testing, approved) of the project.
+  `playbook-run:<runId>`), de-duplicated by title against open tasks (queued, testing, approved) of the project. The
+  orchestrator's improvement findings are advice about the queue and stay in its report instead of becoming tasks.
 - `info` findings stay in the stored report.
 - The orchestrator always yields exactly one `Daily digest — YYYY-MM-DD` item: the agent's digest finding when present,
   otherwise a generated one from the summary and health.
@@ -81,7 +87,9 @@ characters with a visible truncation marker. The output is available as `{{colle
 | `costs` | Claude spend in the window from the cost ledger, per day, source and playbook |
 | `improvement_queue` | open improvement tasks (queued, testing, approved), oldest first, with age |
 | `playbook_runs` | latest run of every other playbook of the project and unacknowledged attention items |
-| `deployment` | process uptime, Node and Claude CLI versions, scheduler jobs, database/log size, disk usage of the data/code/log roots, the checkout's HEAD (read from `.git` files, no git process), latest GitHub Actions runs of the default branch (read-only, stored connection; skipped without one) |
+| `playbook_review` | for the reviewer's target playbooks: current version, recent runs with objective signals, grades, reports, linked feedback, attention outcomes, reference examples, pending/rejected proposals, outcome checks (redacted; own 24000-character cap, split per playbook) |
+| `feedback` | new application-level user feedback with the session / investigation it concerns (playbook-run feedback is left to the reviewer) |
+| `deployment` | process uptime, Node and Claude CLI versions, scheduler jobs, database/log size, disk usage of the data/code/log roots, the shared checkout's HEAD (read from `.git` files, no git process), latest GitHub Actions runs of the default branch (read-only, stored connection; skipped without one) |
 
 Other variables: `{{now}}`, `{{project_name}}`, `{{window_hours}}`, `{{input}}`.
 
@@ -99,10 +107,11 @@ and `cron` jobs; each enabled cron playbook is a job `playbook:<id>` (`lib/playb
 create/edit/toggle/delete and at startup). A schedule missed during downtime fires once and then jumps to the next
 future slot. The lock and next-run bookkeeping and the Claude auto-update job are unchanged.
 
-## The six templates
+## The templates
 
 Seeded once per template for project `p-recursive-factory` (skipped if it does not exist; edits are never overwritten and
-deleted templates are not resurrected), all using agent `a-fullstack`. Only the orchestrator is enabled.
+deleted templates are not resurrected), all using agent `a-fullstack`. Only the orchestrator and the Playbook Reviewer are
+enabled; the first six are the original templates, the last two are the self-improvement loop's meta playbooks.
 
 1. **Daily Orchestrator** — orchestrator, `0 7 * * *`, about $1. Reads every collector. Acts as the application's
    engineering manager: health, what changed since yesterday, cost trend, stuck sessions, which improvement task to
@@ -115,6 +124,90 @@ deleted templates are not resurrected), all using agent `a-fullstack`. Only the 
    (report only).
 6. **New Feature Runbook** — feature, manual, with a free-text feature request. Investigates the codebase and returns
    scope, risks, files involved and a plan (report only).
+
+7. **Playbook Reviewer** — meta, `30 6 * * *` (before the orchestrator's 07:00), about $1, enabled. See below.
+8. **Feedback Triage** — meta, `0 6 * * *`, $0.25, `haiku`, disabled. See below.
+
+## The self-improvement loop
+
+Not in `SPEC.md`; see `IMPLEMENTATION_PLAN.md` section 26. Playbooks review other playbooks' runs, grade them, collect user
+feedback and propose changes that a human approves. Nothing is ever applied automatically.
+
+```
+runs → objective signals + grades + feedback → Playbook Reviewer → proposals (playbook_update tasks)
+     → human approval → new playbook version → outcome check on the next runs → (restore if worse)
+```
+
+### Versions
+
+Every edit of instructions, prompt template, budget, schedule, model, effort or collectors (plus the window, review targets
+and reference-example setting) creates a `PlaybookVersion`: number, full config snapshot, change note, author (a user id,
+`proposal:<id>`, or `system` for seeding/migration) and time. Renames, descriptions and the enabled flag are not versioned.
+Each run records the version it started with. The playbook page shows the history with a line diff of the prompt fields and
+**Restore this version**, which creates a *new* version with the old configuration (history is never rewritten). Data schema
+v6 seeds version 1 for existing playbooks and stamps their runs.
+
+### Grades and signals
+
+- **Run grade**: integer scores 1–5 for groundedness, actionability, signal-to-noise, completeness and cost efficiency, an
+  overall 1–5 and a one-line justification, with the grader (`reviewer:<runId>` or `user:<id>`). A human can set or override
+  the grade on the run page; the reviewer only grades ungraded runs and never overwrites a grade.
+- **Objective signals** (`lib/playbooks/signals.ts`, computed in code for every run): finished / stopped (budget, turn or time
+  limit) / failed, cost as a share of the budget, turns used, duration, findings count, attention items acknowledged vs.
+  dismissed (dismissed = noise) vs. open, duplicate findings (title repeated in the report or the last ten runs) and linked
+  feedback.
+- **Proposal grade**: expected impact, evidence strength, risk and effort (1–5). Priority 0–100 =
+  `impact 35% + evidence 30% + (6 − risk) 20% + (6 − effort) 15%`, scaled; the Improvement Pipeline sorts pending playbook
+  updates by it.
+- **Outcome check**: after a proposal is applied, the finished runs on the new version (up to 5, at least 2) are compared
+  with the 5 runs before it: average grade (±0.5), completion rate (±25 points), dismissed share and cost share. The verdict
+  is `helped`, `no change`, `worse` or `pending` (not enough runs); `worse` recommends restoring the previous version. It is
+  shown on the proposal and handed to the reviewer.
+
+### Playbook Reviewer
+
+Collector `playbook_review`; target selector (`reviewTargets`): all playbooks of the project, a category, or a list of ids
+(so per-category reviewers can be made from the template). It reviews itself and the orchestrator too. Output
+(`grades`, `proposals` in the report schema, only offered to playbooks that have the collector): grades for ungraded runs and
+at most 3 proposals per run. A proposal targets one playbook and one field with its **full new value**, a rationale tied to
+run or feedback ids and its grade. The app drops proposals for a playbook with a pending proposal, one repeating a rejected
+change (the reviewer also sees rejection reasons), invalid values (same validation as the edit form), no-ops, or more than
+one per playbook per run.
+
+**Early detection**: besides the daily run, a review is queued (run trigger `event`, input names the playbook) when a
+playbook's last two finished runs both failed or were stopped, or when one of its runs gets "bad" feedback; at most one
+triggered review per playbook per 6 hours; the reviewer never triggers a review of itself.
+
+### Applying proposals
+
+Each proposal is carried by an Improvement Pipeline task of type `playbook_update` (diff against the current version, grade,
+rationale, outcome). **Approve** applies it as a new version (author `proposal:<id>`) and sets the task to `deployed`;
+**Reject** needs a reason and sets the task to `rejected`. Both are server actions that check role (admin / power user) and
+access to the playbook's project; the generic status action cannot change these tasks. The orchestrator's `playbook_runs`
+context lists the pending proposals so the digest mentions them.
+
+### Reference examples
+
+On a run page a human marks the run a good or bad example with a note (one mark per run, at most 5 per playbook, newest
+first). The reviewer receives them. Optional per-playbook setting `includeReferenceExample` (off by default): the best good
+example (highest grade, then newest) is rendered, redacted and capped at 3000 characters into `{{reference_example}}`, or
+appended as "Sample of the expected output" when the template has no placeholder.
+
+### Feedback check-in
+
+`Feedback` records: user, project (taken from the subject, never from the client), subject type/id (`session`,
+`playbook_run`, `investigation`, `plan`, `page`), rating, comment (redacted before it is stored), page path, status
+(`new | triaged | resolved`). After a completion the app sometimes shows a small non-blocking "How is this going?" prompt
+(good / bad; bad or "Tell us more" opens "What went wrong?"; dismissible): session completed/failed, plan proposed,
+investigation finished, playbook run finished while on its page (only for completions in the last 10 minutes). Sampling
+(default 1 in 4) happens in the browser with state in `localStorage`; the server enforces the per-user cooldown (default 30
+minutes) and never asking twice for the same item. Rate and cooldown are admin settings (System Settings). A permanent
+"Report a problem" link on session, investigation and playbook run pages opens the same form. Admins browse feedback under
+Admin → Feedback (filters: status, rating, subject, project). Submitting checks that the user can see the subject.
+
+**Feedback Triage** (disabled by default) groups new application feedback into themes, marks items `triaged`, raises attention
+items for urgent ones and improvement findings (de-duplicated `application_update` tasks) for application problems.
+Feedback about playbook runs is left to the Playbook Reviewer.
 
 ## UI and authorization
 
@@ -132,7 +225,12 @@ deleted templates are not resurrected), all using agent `a-fullstack`. Only the 
 - The GitHub token stays inside the app (never in prompts or logs); only workflow run names and conclusions are shown to the agent.
 - Budget (`--max-budget-usd`), turns and timeout bound the cost of every run; one run per playbook at a time.
 
+## Owner playbooks
+
+A playbook can be an **owner**: it owns repository paths (`ownedPaths`), watches others (`reviewPaths`), answers questions ("Ask the architect" / "Ask security"), approves changes to its documents and reviews other work in its area. Architect and Security ship as templates installed for every project. Owner runs (`consult`, `review`, `plan_review`) are read-only one-shots stored as playbook runs with an `owner` record; they do not block the playbook's scheduled run. New collectors: `owned_documents` (always first for owners), `npm_audit`, `secrets_scan`, `authz_scan`, `container_config`, `isolation_check`, `claude_permissions`, `host_safety`. A report of an owner playbook may carry `proposedDocChange`, which becomes an owner-approved `documentation_update` task; improvement findings of an owner become owner-approved tasks with a label. See `docs/OWNERS.md`.
+
 ## Phase 1 limits / next steps
 
 See `IMPLEMENTATION_PLAN.md` section 24: playbooks that start sessions or change code, email/Slack notifications, DevOps
-actions beyond read-only checks, playbook version history.
+actions beyond read-only checks. Playbook version history is done (section 26); what remains of the self-improvement loop is
+listed there too.

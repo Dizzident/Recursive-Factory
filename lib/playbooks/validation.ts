@@ -1,4 +1,5 @@
 import { validateCron } from "@/lib/cron";
+import { parsePatterns } from "@/lib/playbooks/ownership";
 import {
   PLAYBOOK_CATEGORIES,
   PLAYBOOK_COLLECTOR_IDS,
@@ -72,6 +73,25 @@ export function validatePlaybookInput(input: PlaybookInput): string[] {
   }
   if (!inRange(input.budget?.timeoutMinutes, PLAYBOOK_LIMITS.timeoutMinutes)) {
     errors.push(`Timeout must be between ${PLAYBOOK_LIMITS.timeoutMinutes.min} and ${PLAYBOOK_LIMITS.timeoutMinutes.max} minutes.`);
+  }
+  const targets = input.reviewTargets;
+  if (targets) {
+    if (targets.mode === "category" && !(PLAYBOOK_CATEGORIES as readonly string[]).includes(targets.category)) {
+      errors.push("Unknown review target category.");
+    } else if (targets.mode === "ids" && (!Array.isArray(targets.ids) || targets.ids.length === 0)) {
+      errors.push("Name at least one playbook id to review.");
+    } else if (targets.mode !== "all" && targets.mode !== "category" && targets.mode !== "ids") {
+      errors.push("Unknown review target selector.");
+    }
+  }
+  const owned = parsePatterns("Owned paths", input.ownedPaths);
+  const watched = parsePatterns("Review paths", input.reviewPaths);
+  errors.push(...owned.errors, ...watched.errors);
+  if ((owned.patterns.length || watched.patterns.length) && input.owner !== true) {
+    errors.push("Owned and review paths need the owner option.");
+  }
+  if (input.owner === true && !owned.patterns.length && !watched.patterns.length) {
+    errors.push("An owner playbook needs owned paths or review paths.");
   }
   if (input.effort !== undefined && !(PLAYBOOK_EFFORTS as readonly string[]).includes(input.effort)) {
     errors.push("Unknown effort level.");

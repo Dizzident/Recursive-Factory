@@ -1,0 +1,473 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { defaultCheckoutRunner, summarizeCheckOutput } from "@/lib/autonomy/finished-work";
+import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
+import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
+import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
+import { startAgentInBackground } from "@/lib/claude/background-runtime";
+import { pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
+import type { GitRuntimeMode } from "@/lib/git-runtime";
+import { defaultSessionBranch, projectCheckoutPaths } from "@/lib/git-worktrees";
+import { getProjectIntegrationState, INTEGRATION_BRANCH, saveProjectIntegrationState } from "@/lib/integration-state";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import {
+  createAttentionItem,
+  getGithubAuthorization,
+  getParentRepositoryByProjectId,
+  getProjectMaxParallelSessions,
+  getSessionById,
+  getSystemSettings,
+  listAllProjects,
+  listSessionsForProject,
+  patchSession,
+  transitionSessionStatus
+} from "@/lib/mock-db";
+import type { IntegrationState, Session } from "@/lib/types";
+
+const logger = getLogger("integration");
+
+/** Hand-backs (conflict or failing checks) a session gets before the app asks a person. */
+export const MAX_INTEGRATION_RETRIES = 3;
+const GIT_TIMEOUT_MS = 60_000;
+const INSTALL_TIMEOUT_MS = 10 * 60_000;
+const TYPECHECK_TIMEOUT_MS = 5 * 60_000;
+const TEST_TIMEOUT_MS = 10 * 60_000;
+
+export interface IntegrationDeps {
+  runner?: CheckoutRunner;
+  startAgent?: typeof startAgentInBackground;
+  push?: typeof pushSessionBranch;
+  mode?: GitRuntimeMode;
+  hasScript?: (cwd: string, name: string) => boolean;
+}
+
+/** Integration is for projects that run sessions in parallel: with a limit of one there is nothing to reconcile. */
+export function integrationEnabled(projectId: string): boolean {
+  return getProjectMaxParallelSessions(projectId) > 1;
+}
+
+export function integrationWorktreePath(sourceCodeRoot: string, projectId: string): string {
+  // Not under `worktrees/`: that folder belongs to sessions and is reconciled against the session list at boot.
+  return join(sourceCodeRoot, projectId, "integration");
+}
+
+function branchOf(session: Session): string {
+  return session.branchName ?? session.branchPush?.branch ?? defaultSessionBranch(session.id);
+}
+
+function setState(session: Session, patch: Partial<IntegrationState> & Pick<IntegrationState, "status">): Session | undefined {
+  const previous = getSessionById(session.id)?.integrationState;
+  const now = new Date().toISOString();
+  return patchSession(session.id, {
+    integrationState: {
+      attempts: previous?.attempts ?? 0,
+      queuedAt: previous?.queuedAt ?? now,
+      ...previous,
+      ...patch,
+      updatedAt: now
+    }
+  });
+}
+
+/**
+ * An accepted session's branch joins the integration queue (in acceptance order). The retry count survives a hand-back,
+ * so a branch that keeps failing is escalated instead of looping. Only sessions with a branch name are queued.
+ */
+export function enqueueIntegration(sessionId: string): boolean {
+  const session = getSessionById(sessionId);
+  if (!session || !integrationEnabled(session.projectId) || !(session.worktreePath || session.branchName || session.branchPush?.branch)) {
+    return false;
+  }
+  const now = new Date().toISOString();
+  const attempts = session.integrationState?.attempts ?? 0;
+  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now } });
+  refreshBranchState(session.projectId);
+  logger.info("session queued for integration", { projectId: session.projectId, sessionId, attempts });
+  scheduleIntegration(session.projectId);
+  return true;
+}
+
+/** Runs the integration worker in the background (never in tests: they call runIntegration directly). */
+export function scheduleIntegration(projectId: string): boolean {
+  if (process.env.NODE_ENV === "test" || process.env.VITEST) {
+    return false;
+  }
+  return enqueueBackgroundJob(`integration:${projectId}`, async () => {
+    await runIntegration(projectId);
+  });
+}
+
+function queuedSessions(projectId: string): Session[] {
+  return listSessionsForProject(projectId)
+    .filter((session) => session.integrationState?.status === "queued" || session.integrationState?.status === "merging")
+    .sort((a, b) => (a.integrationState!.queuedAt).localeCompare(b.integrationState!.queuedAt) || a.id.localeCompare(b.id));
+}
+
+/** Keeps the project's branch summary in step with its sessions. */
+function refreshBranchState(projectId: string, overrides: { status?: "empty" | "merging" | "ready" | "attention"; head?: string; note?: string } = {}) {
+  const previous = getProjectIntegrationState(projectId);
+  const sessions = listSessionsForProject(projectId);
+  const queued = queuedSessions(projectId).map((session) => session.id);
+  const merged = previous.mergedSessionIds.filter((id) => sessions.some((session) => session.id === id));
+  const status = overrides.status ?? (queued.length ? "merging" : merged.length ? (previous.status === "attention" ? "attention" : "ready") : previous.status === "attention" ? "attention" : "empty");
+  return saveProjectIntegrationState(projectId, {
+    status,
+    mergedSessionIds: merged,
+    queuedSessionIds: queued,
+    head: overrides.head ?? previous.head,
+    note: overrides.note ?? (status === previous.status ? previous.note : undefined)
+  });
+}
+
+export interface IntegrationOutcome {
+  sessionId: string;
+  result: "merged" | "conflict" | "checks_failed" | "escalated" | "failed";
+  detail?: string;
+}
+
+const globalIntegration = globalThis as typeof globalThis & { __rfIntegrationRunning?: Set<string> };
+const running = (globalIntegration.__rfIntegrationRunning ??= new Set<string>());
+
+/**
+ * The single integration worker of a project: merges queued session branches one at a time into rf/integration (in a
+ * dedicated worktree), running type check and tests after each merge. A clean, passing merge is recorded; a conflict
+ * or a failing check is undone and sent back to the session with no question to the user. Pushes stay branch-only.
+ */
+export async function runIntegration(projectId: string, deps: IntegrationDeps = {}): Promise<IntegrationOutcome[]> {
+  const outcomes: IntegrationOutcome[] = [];
+  if (running.has(projectId)) {
+    return outcomes;
+  }
+  running.add(projectId);
+  try {
+    const parent = getParentRepositoryByProjectId(projectId);
+    if (!parent) {
+      return outcomes;
+    }
+    for (let next = queuedSessions(projectId)[0]; next; next = queuedSessions(projectId)[0]) {
+      const prepared = await prepareIntegrationWorktree(projectId, parent.defaultBranch, deps);
+      if (!prepared.ok) {
+        logger.error("integration worktree unavailable", { projectId, reason: prepared.reason });
+        refreshBranchState(projectId, { status: "attention", note: `The integration branch could not be prepared: ${prepared.reason}` });
+        createAttentionItem({
+          projectId,
+          severity: "warning",
+          title: "The integration branch could not be prepared",
+          detail: `Accepted work is waiting to be combined into ${INTEGRATION_BRANCH}, but the app could not prepare it: ${prepared.reason}`,
+          recommendation: "Check the project's checkout on the server, then accept another session or ask the operator to retry."
+        });
+        return outcomes;
+      }
+      const outcome = await integrateOne(projectId, next, prepared.path, deps);
+      outcomes.push(outcome);
+      if (outcome.result === "failed" && queuedSessions(projectId)[0]?.id === next.id) {
+        break; // still queued after a failure: stop instead of looping on it
+      }
+    }
+    await finishRun(projectId, parent, deps);
+  } catch (error) {
+    logger.error("integration run failed", { projectId, error: serializeError(error) });
+  } finally {
+    running.delete(projectId);
+  }
+  return outcomes;
+}
+
+type Prepared = { ok: true; path: string } | { ok: false; reason: string };
+
+/** Creates the integration worktree if needed, and recreates rf/integration from the default branch when it holds nothing new. */
+async function prepareIntegrationWorktree(projectId: string, defaultBranch: string, deps: IntegrationDeps): Promise<Prepared> {
+  const mode = resolveGitMode(deps.mode);
+  const root = getSystemSettings().sourceCodeRoot;
+  const path = integrationWorktreePath(root, projectId);
+  if (mode === "mock") {
+    return { ok: true, path };
+  }
+  const { sharedRepoPath } = projectCheckoutPaths(root, projectId);
+  const git = (cwd: string, args: string[]) => runGit({ projectId, cwd, args, mode });
+  const base = `origin/${defaultBranch}`;
+  if (!git(sharedRepoPath, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]).ok) {
+    return { ok: false, reason: `${base} is not in the shared checkout.` };
+  }
+
+  if (!existsSync(join(path, ".git"))) {
+    git(sharedRepoPath, ["worktree", "prune"]);
+    const exists = git(sharedRepoPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${INTEGRATION_BRANCH}`]).ok;
+    const add = exists ? git(sharedRepoPath, ["worktree", "add", path, INTEGRATION_BRANCH]) : git(sharedRepoPath, ["worktree", "add", "-b", INTEGRATION_BRANCH, path, base]);
+    if (!add.ok) {
+      return { ok: false, reason: add.errorDescription };
+    }
+  }
+
+  // Whatever a previous run left half-done goes: this worktree is the app's own.
+  git(path, ["merge", "--abort"]);
+  const clean = git(path, ["reset", "--hard", "HEAD"]);
+  if (!clean.ok) {
+    return { ok: false, reason: clean.errorDescription };
+  }
+  git(path, ["clean", "-fdq"]);
+
+  const ahead = git(path, ["rev-list", "--count", `${base}..HEAD`]);
+  const sameTree = git(path, ["diff", "--quiet", base, "HEAD"]).ok;
+  const empty = ahead.ok && Number(ahead.value.stdout.trim()) === 0;
+  if (empty || sameTree) {
+    // Nothing on the branch that the default branch lacks (empty, or already merged): start again from the default branch.
+    const reset = git(path, ["reset", "--hard", base]);
+    if (!reset.ok) {
+      return { ok: false, reason: reset.errorDescription };
+    }
+    const state = getProjectIntegrationState(projectId);
+    if (state.mergedSessionIds.length) {
+      logger.info("integration branch recreated from the default branch", { projectId, previouslyMerged: state.mergedSessionIds });
+      saveProjectIntegrationState(projectId, { status: "empty", mergedSessionIds: [], queuedSessionIds: state.queuedSessionIds });
+    }
+  }
+  return { ok: true, path };
+}
+
+function hasScript(cwd: string, name: string, deps: IntegrationDeps): boolean {
+  if (deps.hasScript) {
+    return deps.hasScript(cwd, name);
+  }
+  try {
+    const scripts = (JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { scripts?: Record<string, unknown> }).scripts;
+    return typeof scripts?.[name] === "string";
+  } catch {
+    return false;
+  }
+}
+
+async function integrateOne(projectId: string, session: Session, path: string, deps: IntegrationDeps): Promise<IntegrationOutcome> {
+  const mode = resolveGitMode(deps.mode);
+  const runner = deps.runner ?? defaultCheckoutRunner;
+  const git = (args: string[]) => runGit({ projectId, cwd: path, args, mode });
+  const branch = branchOf(session);
+  const context = { projectId, sessionId: session.id, branch };
+  setState(session, { status: "merging" });
+  refreshBranchState(projectId, { status: "merging" });
+
+  if (!git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).ok && mode !== "mock") {
+    setState(session, { status: "escalated", message: `Branch ${branch} does not exist in the project's checkout.` });
+    refreshBranchState(projectId, { status: "attention", note: `Branch ${branch} of ${session.id} was not found.` });
+    createAttentionItem({
+      projectId,
+      severity: "warning",
+      title: `Cannot combine ${session.id}: its branch is missing`,
+      detail: `Session ${session.id} was accepted, but its branch ${branch} is not in the project's checkout, so it cannot be merged into ${INTEGRATION_BRANCH}.`,
+      link: `/projects/${projectId}/sessions/${session.id}`
+    });
+    return { sessionId: session.id, result: "failed", detail: "branch missing" };
+  }
+
+  const previousHead = git(["rev-parse", "HEAD"]);
+  const before = previousHead.ok ? previousHead.value.stdout.trim() : "";
+  const merge = git(["merge", "--no-ff", "--no-edit", "-m", `Integrate ${session.id} (${branch})`, `refs/heads/${branch}`]);
+  if (!merge.ok) {
+    const conflicted = git(["diff", "--name-only", "--diff-filter=U"]);
+    const files = conflicted.ok ? conflicted.value.stdout.split("\n").map((line) => line.trim()).filter(Boolean) : [];
+    git(["merge", "--abort"]);
+    if (before) {
+      git(["reset", "--hard", before]);
+    }
+    logger.warn("integration merge conflict", { ...context, files });
+    const detail = files.length ? `Conflicting files: ${files.join(", ")}.` : `The merge failed: ${merge.errorDescription.slice(0, 300)}`;
+    return handBack(session, "conflict", detail, deps);
+  }
+
+  const changed = git(["diff", "--name-only", `${before}`, "HEAD"]);
+  const lockChanged = changed.ok && changed.value.stdout.split("\n").some((line) => line.trim() === "package-lock.json");
+  if (mode !== "mock" && existsSync(join(path, "package-lock.json")) && (lockChanged || !existsSync(join(path, "node_modules")))) {
+    const install = await runner({ projectId, cwd: path, command: "npm", args: ["ci", "--prefer-offline", "--no-audit", "--no-fund"], timeoutMs: INSTALL_TIMEOUT_MS });
+    if (install.status !== 0) {
+      logger.warn("npm ci failed in the integration worktree", { ...context, status: install.status });
+    }
+  }
+
+  const checks: Array<{ label: string; script: string; args: string[]; timeoutMs: number }> = [
+    { label: "type check", script: "typecheck", args: ["run", "typecheck"], timeoutMs: TYPECHECK_TIMEOUT_MS },
+    { label: "tests", script: "test", args: ["test"], timeoutMs: TEST_TIMEOUT_MS }
+  ];
+  for (const check of checks) {
+    if (!hasScript(path, check.script, deps)) {
+      continue;
+    }
+    const result = await runner({ projectId, cwd: path, command: "npm", args: check.args, timeoutMs: check.timeoutMs });
+    if (result.timedOut || result.status !== 0) {
+      if (before) {
+        git(["reset", "--hard", before]);
+      }
+      const output = result.timedOut ? `Timed out after ${Math.round(check.timeoutMs / 60_000)} minutes.` : summarizeCheckOutput(`${result.stdout}\n${result.stderr}`.trim());
+      logger.warn("integration checks failed", { ...context, check: check.label });
+      return handBack(session, "checks_failed", `The ${check.label} failed after merging with the other accepted work.\n${output}`, deps);
+    }
+  }
+
+  const head = git(["rev-parse", "HEAD"]);
+  const mergedCommit = head.ok ? head.value.stdout.trim() : undefined;
+  setState(session, { status: "merged", mergedCommit, message: undefined });
+  const previous = getProjectIntegrationState(projectId);
+  const mergedSessionIds = previous.mergedSessionIds.includes(session.id) ? previous.mergedSessionIds : [...previous.mergedSessionIds, session.id];
+  saveProjectIntegrationState(projectId, {
+    status: "merging",
+    mergedSessionIds,
+    queuedSessionIds: queuedSessions(projectId).map((entry) => entry.id),
+    head: mergedCommit,
+    note: previous.note
+  });
+  recordAutopilotEvent({
+    projectId,
+    ruleId: "session_acceptance",
+    kind: "automatic",
+    summary: `Merged ${session.id} into ${INTEGRATION_BRANCH}`,
+    outcome: `Clean merge; type check and tests passed${mergedCommit ? ` (${mergedCommit.slice(0, 8)})` : ""}.`,
+    refs: { sessionId: session.id }
+  });
+  logger.info("session merged into the integration branch", { ...context, mergedCommit });
+  return { sessionId: session.id, result: "merged" };
+}
+
+/** Message sent into the session's own conversation. */
+export function buildHandBackMessage(kind: "conflict" | "checks_failed", detail: string): string {
+  return [
+    kind === "conflict"
+      ? `Your accepted branch no longer merges cleanly into ${INTEGRATION_BRANCH}, where the other accepted sessions' work is combined.`
+      : `Your branch merges into ${INTEGRATION_BRANCH}, but the checks fail once it is combined with the other accepted work.`,
+    detail,
+    "",
+    `Update your branch onto the latest ${INTEGRATION_BRANCH}: run \`git merge ${INTEGRATION_BRANCH}\` in your worktree (the branch is in this repository; there is no network), resolve every conflict keeping both sides' intent, then run \`npm run typecheck\` and \`npm test\` until they pass, and commit.`,
+    "Do not push and do not switch branches. When you are done, say so; do not ask for a decision unless you truly cannot decide."
+  ].join("\n");
+}
+
+async function handBack(session: Session, kind: "conflict" | "checks_failed", detail: string, deps: IntegrationDeps): Promise<IntegrationOutcome> {
+  const projectId = session.projectId;
+  const attempts = (getSessionById(session.id)?.integrationState?.attempts ?? 0) + 1;
+  const link = `/projects/${projectId}/sessions/${session.id}`;
+  if (attempts > MAX_INTEGRATION_RETRIES) {
+    setState(session, { status: "escalated", attempts, message: detail });
+    refreshBranchState(projectId, { status: "attention", note: `${session.id} could not be combined after ${MAX_INTEGRATION_RETRIES} tries.` });
+    createAttentionItem({
+      projectId,
+      severity: "warning",
+      title: `Work from ${session.id} cannot be combined with the rest`,
+      detail: `The agent was asked ${MAX_INTEGRATION_RETRIES} times to update its branch onto ${INTEGRATION_BRANCH} and it still ${kind === "conflict" ? "conflicts" : "fails the checks"}.\n\n${detail}`,
+      recommendation: "Open the session and look at the branch, or tell the agent how the two changes should fit together.",
+      link
+    });
+    recordAutopilotEvent({
+      projectId,
+      ruleId: "escalation",
+      kind: "blocked",
+      summary: `Stopped trying to integrate ${session.id}`,
+      outcome: `${MAX_INTEGRATION_RETRIES} hand-backs did not fix it.`,
+      refs: { sessionId: session.id }
+    });
+    return { sessionId: session.id, result: "escalated", detail };
+  }
+
+  setState(session, { status: kind, attempts, message: detail.split("\n")[0].slice(0, 300) });
+  refreshBranchState(projectId);
+  recordAutopilotEvent({
+    projectId,
+    ruleId: "session_acceptance",
+    kind: "automatic",
+    summary: `Sent ${session.id} back to update onto ${INTEGRATION_BRANCH}`,
+    outcome: kind === "conflict" ? "Its branch conflicts with the integration branch." : "Checks failed after combining it with the others.",
+    refs: { sessionId: session.id }
+  });
+  try {
+    // The session is "completed"; the agent works again, in its own worktree (recreated from its branch if it was removed).
+    transitionSessionStatus(session.id, "executing");
+    const started = await (deps.startAgent ?? startAgentInBackground)({ sessionId: session.id, message: buildHandBackMessage(kind, detail) });
+    if (!started.ok) {
+      logger.warn("could not resume a session to fix an integration problem", { projectId, sessionId: session.id, reason: started.reason });
+      transitionSessionStatus(session.id, "completed");
+      setState(session, { status: "escalated", attempts, message: started.reason });
+      refreshBranchState(projectId, { status: "attention", note: `${session.id} could not be resumed: ${started.reason}` });
+      createAttentionItem({
+        projectId,
+        severity: "warning",
+        title: `Work from ${session.id} needs an update but the agent could not be resumed`,
+        detail: `${detail}\n\nThe agent could not be started: ${started.reason}`,
+        link
+      });
+      return { sessionId: session.id, result: "escalated", detail: started.reason };
+    }
+  } catch (error) {
+    logger.error("hand-back failed", { projectId, sessionId: session.id, error: serializeError(error) });
+    return { sessionId: session.id, result: "failed", detail: "hand-back threw" };
+  }
+  return { sessionId: session.id, result: kind, detail };
+}
+
+/** After the queue is empty: record the state, publish the integration branch for review and surface that it is ready. */
+async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeof getParentRepositoryByProjectId>>, deps: IntegrationDeps): Promise<void> {
+  const state = getProjectIntegrationState(projectId);
+  if (queuedSessions(projectId).length || !state.mergedSessionIds.length) {
+    refreshBranchState(projectId);
+    return;
+  }
+  if (state.status === "attention") {
+    return;
+  }
+  const mode = resolveGitMode(deps.mode);
+  const path = integrationWorktreePath(getSystemSettings().sourceCodeRoot, projectId);
+  let pushNote = "";
+  const actor = autopilotActorUserId(projectId);
+  const authorization = actor ? getGithubAuthorization(actor, parent.githubOrg) : undefined;
+  if (authorization) {
+    const result = (deps.push ?? pushSessionBranch)({
+      projectId,
+      parentRepositoryPath: path,
+      githubOrg: parent.githubOrg,
+      githubRepoName: parent.githubRepoName,
+      defaultBranch: parent.defaultBranch,
+      fallbackBranch: INTEGRATION_BRANCH,
+      accessToken: authorization.accessToken,
+      mode
+    });
+    pushNote = !result.ok
+      ? ` It could not be pushed for review: ${result.errorDescription}`
+      : result.value.pushed
+        ? ` Pushed to ${INTEGRATION_BRANCH} on GitHub for review.`
+        : "";
+  } else {
+    pushNote = " It was not pushed: no GitHub connection for the project's organisation.";
+  }
+
+  const rules = loadPolicy(projectId).rules;
+  const mergePolicy = rules.mergeToDefaultBranch;
+  const sessions = state.mergedSessionIds.join(", ");
+  refreshBranchState(projectId, { status: "ready", note: `${state.mergedSessionIds.length} session${state.mergedSessionIds.length === 1 ? "" : "s"} merged; type check and tests passed.${pushNote}` });
+  createAttentionItem({
+    projectId,
+    severity: "info",
+    title: `${INTEGRATION_BRANCH} is ready to merge into ${parent.defaultBranch}`,
+    detail: `Accepted work from ${sessions} is combined in ${INTEGRATION_BRANCH}; every merge passed type check and tests.${pushNote}`,
+    recommendation:
+      mergePolicy === "ask"
+        ? `Your policy asks before anything goes to ${parent.defaultBranch}: review the branch and merge it when you are ready. The app does not merge it.`
+        : `Your policy allows merging, but the app never merges into ${parent.defaultBranch} itself: the operator does it.`,
+    link: `/projects/${projectId}`
+  });
+  recordAutopilotEvent({
+    projectId,
+    ruleId: "merge_to_default_branch",
+    kind: "recorded",
+    summary: `${INTEGRATION_BRANCH} is ready (${sessions})`,
+    outcome: mergePolicy === "ask" ? `Policy is "ask": left for a person to merge into ${parent.defaultBranch}.` : `Policy is "${mergePolicy}", but the app does not merge into ${parent.defaultBranch}.`
+  });
+}
+
+/** Autopilot scan: picks up queued work after a restart (a run interrupted mid-merge is simply started again). */
+export function resumeIntegrations(): string[] {
+  const resumed: string[] = [];
+  for (const project of listAllProjects()) {
+    if (queuedSessions(project.id).length && scheduleIntegration(project.id)) {
+      resumed.push(project.id);
+    }
+  }
+  return resumed;
+}

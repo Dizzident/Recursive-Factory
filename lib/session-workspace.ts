@@ -1,0 +1,179 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
+import { hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
+import { createSessionWorktree, defaultSessionBranch, parseBriefBranches, reconcileProjectWorktrees, removeSessionWorktree } from "@/lib/git-worktrees";
+import type { WorktreeInput, WorktreeResult } from "@/lib/git-worktrees";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import { getGithubAuthorization, getParentRepositoryByProjectId, getSessionById, getSystemSettings, listAllProjects, listSessionsForProject, patchSession } from "@/lib/mock-db";
+import type { Session } from "@/lib/types";
+
+const logger = getLogger("session-workspace");
+
+export function sharedCheckoutPath(projectId: string): string {
+  return join(getSystemSettings().sourceCodeRoot, projectId, "repo");
+}
+
+/**
+ * A session that already ran in the shared checkout before worktrees existed (it has a Claude conversation but no
+ * worktree) keeps using it: giving it a new worktree would strand the work it left there.
+ */
+export function usesSharedCheckout(session: Pick<Session, "worktreePath" | "claudeSessionId" | "claudeRuntimeSessionId">): boolean {
+  return !session.worktreePath && Boolean(session.claudeSessionId?.trim() || session.claudeRuntimeSessionId?.trim());
+}
+
+/** The directory a session's commands run in: its worktree, else the shared checkout (legacy sessions). */
+export function sessionWorkingDirectory(session: Pick<Session, "projectId" | "worktreePath">): string {
+  return session.worktreePath ?? sharedCheckoutPath(session.projectId);
+}
+
+/**
+ * True while a session that still works in the shared checkout (a legacy session, started before worktrees) has a live
+ * agent. Sessions with their own worktree never use the shared checkout, so refreshing it cannot disturb them: the
+ * refresh only ever updates the shared checkout and never a worktree.
+ */
+export function sharedCheckoutInUse(projectId: string): boolean {
+  return listSessionsForProject(projectId).some((session) => session.status === "executing" && usesSharedCheckout(session) && hasLiveRuntimeForAppSession(session.id));
+}
+
+export type SessionWorkspace = { ok: true; cwd: string; worktree: boolean; branch?: string } | { ok: false; reason: string };
+
+export interface WorkspaceDeps {
+  createWorktree?: (input: WorktreeInput) => Promise<WorktreeResult>;
+  mode?: WorktreeInput["mode"];
+  skipInstall?: boolean;
+}
+
+const preparing = new Map<string, Promise<SessionWorkspace>>();
+
+/**
+ * Makes sure a session has its own worktree (created on first start, reused on resume or after a restart) and records it
+ * on the session. Concurrent callers for the same session share one creation.
+ */
+export function prepareSessionWorkspace(sessionId: string, deps: WorkspaceDeps = {}): Promise<SessionWorkspace> {
+  const existing = preparing.get(sessionId);
+  if (existing) {
+    return existing;
+  }
+  const work = doPrepare(sessionId, deps).finally(() => preparing.delete(sessionId));
+  preparing.set(sessionId, work);
+  return work;
+}
+
+async function doPrepare(sessionId: string, deps: WorkspaceDeps): Promise<SessionWorkspace> {
+  const session = getSessionById(sessionId);
+  if (!session) {
+    return { ok: false, reason: "The session no longer exists." };
+  }
+  if (usesSharedCheckout(session)) {
+    return { ok: true, cwd: sharedCheckoutPath(session.projectId), worktree: false };
+  }
+  const parent = getParentRepositoryByProjectId(session.projectId);
+  if (!parent) {
+    return { ok: false, reason: "The project has no parent repository." };
+  }
+  const requested = parseBriefBranches(session.initialPrompt);
+  const authorization = getGithubAuthorization(session.userId, parent.githubOrg);
+  try {
+    const create = deps.createWorktree ?? createSessionWorktree;
+    const result = await create({
+      projectId: session.projectId,
+      sessionId,
+      sourceCodeRoot: getSystemSettings().sourceCodeRoot,
+      defaultBranch: parent.defaultBranch,
+      baseBranch: session.baseBranch ?? requested.base,
+      branchName: session.branchName ?? requested.branch,
+      accessToken: authorization?.accessToken,
+      githubOrg: parent.githubOrg,
+      githubRepoName: parent.githubRepoName,
+      mode: deps.mode,
+      skipInstall: deps.skipInstall
+    });
+    if (!result.ok) {
+      logger.warn("session worktree unavailable", { projectId: session.projectId, sessionId, errorDescription: result.errorDescription });
+      return { ok: false, reason: `Could not prepare the session's own checkout: ${result.errorDescription}` };
+    }
+    patchSession(sessionId, { worktreePath: result.path, baseBranch: result.baseBranch, branchName: result.branch });
+    return { ok: true, cwd: result.path, worktree: true, branch: result.branch };
+  } catch (error) {
+    logger.error("session worktree creation threw", { projectId: session.projectId, sessionId, error: serializeError(error) });
+    return { ok: false, reason: "Could not prepare the session's own checkout." };
+  }
+}
+
+export type CleanupOutcome = "removed" | "kept_agent_running" | "kept_unpublished" | "nothing_to_remove" | "failed";
+
+/**
+ * Removes a finished session's worktree (its branch stays). Accepted sessions only once the branch is published or had
+ * nothing to publish; failed sessions always (uncommitted work goes to a rescue branch first). A worktree whose agent
+ * is still running is left for the next sweep.
+ */
+export function cleanupSessionWorktree(sessionId: string, deps: { mode?: WorktreeInput["mode"] } = {}): CleanupOutcome {
+  const session = getSessionById(sessionId);
+  if (!session?.worktreePath) {
+    return "nothing_to_remove";
+  }
+  if (session.status !== "completed" && session.status !== "failed") {
+    return "kept_unpublished";
+  }
+  if (session.status === "completed" && !(session.branchPush?.status === "pushed" || session.branchPush?.reason === "nothing_to_push")) {
+    return "kept_unpublished";
+  }
+  if (hasLiveRuntimeForAppSession(sessionId)) {
+    return "kept_agent_running";
+  }
+  try {
+    const result = removeSessionWorktree({
+      projectId: session.projectId,
+      sessionId,
+      sourceCodeRoot: getSystemSettings().sourceCodeRoot,
+      mode: deps.mode
+    });
+    if (!result.ok) {
+      logger.warn("worktree cleanup failed", { projectId: session.projectId, sessionId, errorDescription: result.errorDescription });
+      return "failed";
+    }
+    // worktreePath stays on the record: it tells a later push that the branch lives in the shared checkout's object store.
+    return result.removed ? "removed" : "nothing_to_remove";
+  } catch (error) {
+    logger.error("worktree cleanup threw", { projectId: session.projectId, sessionId, error: serializeError(error) });
+    return "failed";
+  }
+}
+
+/** Cleans up every finished session whose worktree is still around (autopilot scan). */
+export function sweepFinishedWorktrees(deps: { mode?: WorktreeInput["mode"] } = {}): string[] {
+  const removed: string[] = [];
+  for (const project of listAllProjects()) {
+    for (const session of listSessionsForProject(project.id)) {
+      if (session.worktreePath && existsSync(session.worktreePath) && (session.status === "completed" || session.status === "failed") && cleanupSessionWorktree(session.id, deps) === "removed") {
+        removed.push(session.id);
+      }
+    }
+  }
+  return removed;
+}
+
+export { defaultSessionBranch };
+
+/** At boot: removes worktrees whose session no longer exists (uncommitted work is rescued to a branch first). */
+export function reconcileAllWorktrees(deps: { mode?: WorktreeInput["mode"] } = {}): { removed: string[]; kept: string[]; failed: string[] } {
+  const total = { removed: [] as string[], kept: [] as string[], failed: [] as string[] };
+  const sourceCodeRoot = getSystemSettings().sourceCodeRoot;
+  for (const project of listAllProjects()) {
+    try {
+      const result = reconcileProjectWorktrees({
+        projectId: project.id,
+        sourceCodeRoot,
+        existingSessionIds: new Set(listSessionsForProject(project.id).map((session) => session.id)),
+        mode: deps.mode
+      });
+      total.removed.push(...result.removed);
+      total.kept.push(...result.kept);
+      total.failed.push(...result.failed);
+    } catch (error) {
+      logger.error("worktree reconcile failed for a project", { projectId: project.id, error: serializeError(error) });
+    }
+  }
+  return total;
+}

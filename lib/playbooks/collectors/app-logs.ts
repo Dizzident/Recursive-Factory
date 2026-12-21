@@ -9,6 +9,22 @@ import type { CollectorContext } from "./types";
 
 const MAX_LINES_SCANNED = 300_000;
 const MAX_PATTERNS = 40;
+const MAX_MESSAGE_CHARS = 120;
+const MAX_ERROR_LABELS = 3;
+const MAX_ERROR_LABEL_CHARS = 40;
+
+/** Error identity from structured fields only (name, code), restricted to identifier-like characters. */
+function errorLabel(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") {
+    return undefined;
+  }
+  const { name, code } = error as { name?: unknown; code?: unknown };
+  const parts = [name, code]
+    .filter((value): value is string | number => typeof value === "string" || typeof value === "number")
+    .map((value) => oneLine(String(value), MAX_ERROR_LABEL_CHARS))
+    .filter((value) => /^[\w.:-]+$/.test(value) && !value.includes("[REDACTED]"));
+  return parts.length ? parts.join("/") : undefined;
+}
 
 interface Pattern {
   level: string;
@@ -17,7 +33,8 @@ interface Pattern {
   count: number;
   firstSeen: string;
   lastSeen: string;
-  sample?: string;
+  /** Error name/code values seen with this message, with counts. Structured fields only; the free-text error message is never passed on. */
+  errors: Map<string, number>;
 }
 
 /** Log files whose date could contain entries inside the window (`app-YYYY-MM-DD.log`). */
@@ -76,19 +93,19 @@ export async function collectAppLogs(context: CollectorContext, logDir: string =
       }
       matched += 1;
       const scope = typeof entry.scope === "string" ? entry.scope : "app";
-      const message = oneLine(String(entry.message ?? ""), 200);
+      const message = oneLine(String(entry.message ?? ""), MAX_MESSAGE_CHARS);
       const key = `${level}|${scope}|${message}`;
-      const errorMessage =
-        entry.error && typeof entry.error === "object" && typeof (entry.error as { message?: unknown }).message === "string"
-          ? oneLine((entry.error as { message: string }).message, 200)
-          : undefined;
-      const existing = patterns.get(key);
-      if (existing) {
-        existing.count += 1;
-        existing.lastSeen = timestamp;
-        existing.sample ??= errorMessage;
+      const label = errorLabel(entry.error);
+      let pattern = patterns.get(key);
+      if (pattern) {
+        pattern.count += 1;
+        pattern.lastSeen = timestamp;
       } else {
-        patterns.set(key, { level, scope, message, count: 1, firstSeen: timestamp, lastSeen: timestamp, sample: errorMessage });
+        pattern = { level, scope: oneLine(scope, 60), message, count: 1, firstSeen: timestamp, lastSeen: timestamp, errors: new Map() };
+        patterns.set(key, pattern);
+      }
+      if (label) {
+        pattern.errors.set(label, (pattern.errors.get(label) ?? 0) + 1);
       }
     }
     if (truncatedScan) {
@@ -104,10 +121,19 @@ export async function collectAppLogs(context: CollectorContext, logDir: string =
   const header = `${matched} warn/error entries in ${sorted.length} distinct patterns (${scanned} lines scanned${truncatedScan ? ", scan cut off at the line limit" : ""}). Most frequent first:`;
   const rows = sorted.slice(0, MAX_PATTERNS).map(
     (pattern) =>
-      `- [${pattern.level}] ${pattern.scope}: ${pattern.message} (x${pattern.count}, first ${pattern.firstSeen}, last ${pattern.lastSeen})${pattern.sample ? ` — ${pattern.sample}` : ""}`
+      `- [${pattern.level}] ${pattern.scope}: ${pattern.message} (x${pattern.count}, first ${pattern.firstSeen}, last ${pattern.lastSeen})${formatErrors(pattern.errors)}`
   );
   if (sorted.length > MAX_PATTERNS) {
     rows.push(`…and ${sorted.length - MAX_PATTERNS} less frequent patterns omitted.`);
   }
   return capText([header, ...rows].join("\n"), COLLECTOR_MAX_CHARS, "log summary");
+}
+
+function formatErrors(errors: Map<string, number>): string {
+  if (!errors.size) {
+    return "";
+  }
+  const top = [...errors.entries()].sort((a, b) => b[1] - a[1]).slice(0, MAX_ERROR_LABELS);
+  const more = errors.size - top.length;
+  return ` — errors: ${top.map(([label, count]) => `${label} x${count}`).join(", ")}${more > 0 ? `, +${more} more` : ""}`;
 }

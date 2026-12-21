@@ -73,3 +73,12 @@ Continue implementation according to the plan:
 - Error logs must include sanitized error details via `serializeError(error)` and operation context.
 - Never log secrets or credentials. Fields containing `token`, `password`, `secret`, `authorization`, `cookie`, or API keys must be redacted.
 - Logging changes require tests covering rotation settings, redaction behavior, and stable error serialization.
+
+## Working in a Recursive Factory session
+
+- Sessions run as a per-project Unix user. The environment holds only `HOME`, `PATH` and the Claude login: no `RF_*` settings and no app secrets (see `withProjectEnv` in `lib/project-user-runtime.ts`). The app's data and logs under `/srv/recursive-factory` are not readable, on purpose.
+- If `node_modules` is missing, run `npm ci` (dev dependencies included).
+- A git identity is already configured for the agent. Never set git config or use the user's identity.
+- Before relying on an external CLI flag or JSON field, confirm it with `--help` or one small real call instead of assuming.
+- Several sessions of one project run at once, each in its own git worktree (`code/<projectId>/worktrees/<sessionId>`, already on its branch). Work only inside your working directory, stay on your branch, and do not create or remove worktrees: other sessions are working in theirs on the same repository. A session may be sent back with a message to update onto `rf/integration` (`git merge rf/integration`; the branch is in the same repository, there is no network). See `docs/PARALLEL_SESSIONS.md`.
+- Owner playbooks own parts of this project's documentation in the repository (for example `docs/architecture/**`, `docs/decisions/**`, `docs/security/**`; your execution prompt lists them). Before changing code, read the owner documents that relate to your change and follow them. Changing an owned document needs that owner's approval: when you finish, the owners of the areas you touched review your diff and may send the work back with reasons (fix them) or ask a person. Keep changes to owned documents small and say why in the commit message. See `docs/OWNERS.md`.

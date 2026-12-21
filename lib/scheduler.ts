@@ -12,10 +12,27 @@ const EXECUTION_TIMEZONE = "UTC";
 const POLL_INTERVAL_MS = Number(process.env.RF_SCHEDULER_POLL_MS || "60000");
 const LOCK_TTL_MS = Number(process.env.RF_SCHEDULER_LOCK_TTL_MS || "120000");
 
-let schedulerStarted = false;
-let tickInProgress = false;
-let schedulerTimer: NodeJS.Timeout | null = null;
-const ownerId = randomUUID();
+/**
+ * Process-wide scheduler state. Next.js can load this module more than once (the instrumentation hook that starts the
+ * runtime at boot and the route bundles that edit schedules); keeping the state on globalThis makes them share one
+ * registry, one timer and one lock owner.
+ */
+interface SchedulerState {
+  started: boolean;
+  tickInProgress: boolean;
+  timer: NodeJS.Timeout | null;
+  ownerId: string;
+  registry: Map<string, JobDefinition>;
+}
+const globalScheduler = globalThis as typeof globalThis & { __rfScheduler?: SchedulerState };
+const schedulerState = (globalScheduler.__rfScheduler ??= {
+  started: false,
+  tickInProgress: false,
+  timer: null,
+  ownerId: randomUUID(),
+  registry: new Map()
+});
+const ownerId = schedulerState.ownerId;
 
 export type ScheduleKind = "daily_midnight" | "cron";
 
@@ -46,7 +63,7 @@ interface ScheduledJobRow {
   last_error: string | null;
 }
 
-const jobRegistry = new Map<string, JobDefinition>();
+const jobRegistry = schedulerState.registry;
 const logger = getLogger("scheduler");
 
 function isTestRuntime(): boolean {
@@ -343,7 +360,7 @@ export function getScheduledJobNextRun(jobKey: string): string | null {
 }
 
 export async function runDueJobsOnce(): Promise<void> {
-  if (tickInProgress || jobRegistry.size === 0) {
+  if (schedulerState.tickInProgress || jobRegistry.size === 0) {
     return;
   }
   const now = new Date();
@@ -351,7 +368,7 @@ export async function runDueJobsOnce(): Promise<void> {
     return;
   }
 
-  tickInProgress = true;
+  schedulerState.tickInProgress = true;
   try {
     const settings = getSystemSettings();
     if (!settings.schedulerEnabled) {
@@ -417,29 +434,29 @@ export async function runDueJobsOnce(): Promise<void> {
       }
     }
   } finally {
-    tickInProgress = false;
+    schedulerState.tickInProgress = false;
     releaseDispatchLock();
   }
 }
 
 function startSchedulerTimer(): void {
-  if (schedulerTimer) {
+  if (schedulerState.timer) {
     return;
   }
-  schedulerTimer = setInterval(() => {
+  schedulerState.timer = setInterval(() => {
     runDueJobsOnce().catch((error) => {
       const message = error instanceof Error ? error.message : String(error);
       logger.error("tick failed", { message });
     });
   }, POLL_INTERVAL_MS);
-  schedulerTimer.unref();
+  schedulerState.timer.unref();
 }
 
 export function ensureSchedulerStarted(): void {
-  if (schedulerStarted || isTestRuntime()) {
+  if (schedulerState.started || isTestRuntime()) {
     return;
   }
-  schedulerStarted = true;
+  schedulerState.started = true;
   startSchedulerTimer();
   // Catch up missed runs quickly on startup.
   runDueJobsOnce().catch((error) => {
@@ -449,12 +466,12 @@ export function ensureSchedulerStarted(): void {
 }
 
 export function resetSchedulerForTests(): void {
-  if (schedulerTimer) {
-    clearInterval(schedulerTimer);
-    schedulerTimer = null;
+  if (schedulerState.timer) {
+    clearInterval(schedulerState.timer);
+    schedulerState.timer = null;
   }
-  schedulerStarted = false;
-  tickInProgress = false;
+  schedulerState.started = false;
+  schedulerState.tickInProgress = false;
   jobRegistry.clear();
   getDb().prepare("DELETE FROM scheduler_locks WHERE lock_key = ?").run(LOCK_KEY);
   // Stored schedules would otherwise leak from one test (or test run) into the next.

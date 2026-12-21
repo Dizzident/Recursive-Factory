@@ -311,4 +311,149 @@ See `docs/PLAYBOOKS.md`. Not part of `SPEC.md`.
 - [ ] Next: playbooks that start sessions or change code automatically (needs the host-safety list from section 23)
 - [ ] Next: email / Slack notifications for attention items (in-app only for now)
 - [ ] Next: DevOps actions beyond read-only checks (restart, rollback, cleanup)
-- [ ] Next: playbook version history (prompt/budget changes with notes, like agent versions)
+- [x] Playbook version history: done in section 26
+
+## 25) Improvement queue (2026-12-21)
+
+- [x] it-503: test suite is hermetic (global setup points RF_* paths at a per-run temp dir; Docker/CI values kept)
+- [x] it-504: AGENTS.md section "Working in a Recursive Factory session"
+- [x] it-505: execution prompt tells the agent to check for already-finished work before starting
+- [x] it-507: session environment notes (no RF_* / secrets, npm ci, git identity, verify CLI flags) in AGENTS.md
+- [x] it-508: re-submitted tasks are reported as done when the work and passing tests already exist
+- [x] it-511: redactText hardened against a shared corpus (tests/fixtures/redaction-corpus.ts), patterns shared with the logger (lib/logging/redaction-patterns.ts), app_logs collector passes structured summaries only
+- [x] it-510: real CLI results recorded with Claude Code 2.1.353 in tests/fixtures/claude-cli/ (normal, --json-schema, budget-stopped) drive the one-shot parsing tests; they showed a budget-stopped run reports zero tokens in `usage`, so token counts now come from `modelUsage`. Recorded by the operator: the `claude` command an agent runs inside a session has no login
+- [x] it-509: no-browser render tests for /playbooks, /playbooks/new, /playbooks/[id] and the attention panel (tests/playbooks-pages.test.tsx)
+
+### 26) Playbook self-improvement loop (2026-12-21)
+Not part of `SPEC.md`; see `docs/PLAYBOOKS.md` ("The self-improvement loop"). Branch `rf/playbook-self-improvement`, built on `rf/it-510-cli-fixtures`.
+- [x] Data schema v6 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): playbook versions (v1 seeded for existing playbooks, runs stamped), feedback settings, `meta` category, `playbook_update` task type, new records
+- [x] Playbook versions: snapshot on every config edit, author and note, restore creates a new version, line diff of prompt fields, each run records its version
+- [x] Run grades (rubric 1–5 x5, overall, one-line justification, grader), human set/override on the run page
+- [x] Objective signals computed in code: finished/stopped/failed, cost share of budget, turns, duration, findings, acknowledged vs dismissed attention items, duplicates, linked feedback
+- [x] Proposal grade (impact, evidence, risk, effort, derived priority), priority-sorted pipeline view, outcome check (helped / no change / worse, restore recommendation)
+- [x] Collectors `playbook_review` (target selector: all / category / ids; redacted, size-capped) and `feedback`
+- [x] Playbook Reviewer template (meta, 06:30 UTC, ~$1, enabled) and Feedback Triage template (meta, 06:00 UTC, disabled); the original six templates unchanged
+- [x] Reviewer output: grades for ungraded runs, at most 3 proposals per run, none for a playbook with a pending proposal, none repeating a rejected change; reviews itself and the orchestrator
+- [x] Proposals become `playbook_update` Improvement Pipeline tasks with diff and grade; approve applies a new version (`proposal:<id>`), reject records a reason the reviewer sees; nothing applied without a human; orchestrator context lists pending proposals
+- [x] Reference examples (good/bad with note, max 5 per playbook, newest first), given to the reviewer; optional per-playbook sample in the prompt (off by default, 3000 characters)
+- [x] Feedback check-in: sampled non-blocking prompt (client sampling + localStorage; server-side cooldown and never-twice; admin settings), "Report a problem" links, `Feedback` records with in-action authorization and redacted comments, admin Feedback tab with filters
+- [x] Feedback Triage output handling: themes, `triaged` status, urgent attention items, de-duplicated `application_update` tasks; playbook-run feedback left to the reviewer
+- [x] Early detection: review queued after two failed/stopped runs in a row or bad feedback on a run, debounced to one per playbook per 6 hours
+- [x] Tests: versioning and restore, signals, grade validation, proposal → task → apply/reject, outcome comparison, sampling/cooldown and action authorization, review collector redaction and caps, trigger debounce, seeding, schema-version equality
+- [x] Verification: `npm run typecheck`, `npm test`
+- [ ] Not done: no production build, Docker build or deploy from this session (the operator deploys after review); the Playbook Reviewer is seeded enabled, so the first real run happens at 06:30 UTC after deploy and its cost/quality is unverified against the real CLI
+- [ ] Not done: the `--json-schema` shapes for `grades` / `proposals` / `triage` have only been unit-tested, not exercised with the real CLI (a long `value` string for a full prompt may need a higher turn/budget limit)
+- [ ] Not done: the feedback prompt's browser behaviour (localStorage, dismiss, text box) is covered by logic tests and server-rendered markup only; no browser test was run
+- [ ] Next: the outcome check is computed by the app and shown to the reviewer; the reviewer's findings about it are not persisted separately
+- [ ] Next: "Report a problem" is on session, investigation and playbook run pages only (the form accepts `page` subjects for other pages)
+- [ ] Next: auto-applying low-risk proposals (needs the host-safety list from section 23 and a track record of outcome checks)
+
+### 27) Intervention policies and autopilot (2026-12-21)
+Not part of `SPEC.md`; see `docs/AUTONOMY.md`. Branch `rf/autonomy-autopilot`, built on `rf/base-for-autonomy`.
+- [x] Data schema v7 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): intervention policy per project (existing projects get Balanced, new projects too), autopilot audit, failure counters, decision attention items, session turn state / dispatch fields
+- [x] Policy engine (`lib/autonomy/policy.ts`, pure): presets Guided / Balanced / Autonomous with plain-language descriptions, per-rule overrides ("Custom"), gates for plan approval, acceptance, task dispatch, proposals, merge/deploy, spend, escalation, notifications; hard stops applied after overrides; risky-plan detection
+- [x] Seeding: Balanced by default; `p-recursive-factory` Balanced with merge and deploy asking
+- [x] Decision requests (`lib/autonomy/decisions.ts`): dedupe keys, batching, idempotent in-function-authorized answers that continue the flow, redacted free text, audit list
+- [x] Guards: spend (Claude cost ledger) and escalation (consecutive failures per session / playbook / task)
+- [x] Agent without a browser: runtime recorder on every Claude manager, background start/resume (`lib/claude/background-runtime.ts`), the stream route attaches to a live process
+- [x] Finished-work detection: inspect the checkout as the project user (branch, commits ahead, clean, typecheck + tests), apply `session_acceptance`, plain-language decision for an agent question or blocker
+- [x] Interrupted-session recovery at boot (~30 s after) and every 5 minutes, with the escalation limit and a decision when it cannot resume
+- [x] Task dispatcher every 30 minutes and after acceptance: grouping, brief, plan, plan gate, one executing session per project, tasks testing/deployed
+- [x] Playbook proposals routed through `playbook_proposal_apply` (never auto for budget or schedule increases)
+- [x] UI: project "Autonomy" tab (preset cards, rule table, preview), dashboard "Needs your decision" before "For your information", "Autopilot activity" on the project page; non-members/standard users' policy changes become decisions
+- [x] Tests: policy per preset and override, hard stops, risky plans, finished-work detection with mocked checkout, dispatcher grouping and one-session rule, decisions (create, answer, idempotence, authorization), guards, recovery and the background runtime with a fake process, proposals, action authorization, seeding, schema equality
+- [x] Verification: `npm run typecheck`, `npm test`, `npm run build` (no Docker build or deploy from the session; the operator deploys after review)
+- [ ] Not done: nothing here was run against the real `claude` CLI (no login inside a session): plan generation by the dispatcher, background start/resume, the restart message and the agent-question detection are covered with fakes only
+- [ ] Not done: in manual permission mode an agent that asks for a tool permission with no browser attached just waits; the autopilot does not raise a decision for it
+- [ ] Not done: the policy's "feedback check-ins" switch is stored and shown but the check-in prompt still follows the admin-wide rate (section 26)
+- [ ] Not done: merge and deploy are recorded in the audit list only; decisions are in-app only (no email/Slack); the spend guard checks dispatches, not resumes or plan generation
+- [ ] Not done: finished-work checks need `typecheck` and `test` npm scripts in the project; without them the app asks. Per-project check commands are a follow-up
+- [ ] Not done: deleting a project does not remove its policy, audit and counter records
+- [ ] Next: the default Balanced limits ($20/day, $200/month, 3 failures) are guesses; confirm them after watching real spend
+
+
+### 28) Parallel sessions (2026-12-21)
+Not part of `SPEC.md`; see `docs/PARALLEL_SESSIONS.md`. Branch `rf/parallel-sessions`, built on `rf/base-for-parallel`. Priority order: settings and worktrees, then the dispatcher, then integration.
+
+Settings and caps
+- [x] Data schema v8 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a test): `maxParallelSessions` per project (default 2, `p-recursive-factory` seeded 3), admin `globalMaxParallelSessions` (4), `backgroundJobCap` (2), `planLaneSize` (1); session fields `worktreePath`, `baseBranch`, `integrationState`
+- [x] Validation and clamping (integers >= 1; project value clamped to the global cap at dispatch time)
+- [x] "Parallel sessions" panel next to the Autonomy panel (numeric input, plain-language note), global cap and background-job cap on the admin page
+- [x] Background job cap read from the admin setting; separate lane for plan proposals so dispatched plans never wait behind long playbook runs
+
+Worktrees
+- [x] `lib/git-worktrees.ts`: create (idempotent, from the freshly fetched default or base branch), per-worktree `npm ci --prefer-offline`, remove with rescue branch for uncommitted work, boot reconcile
+- [x] Session working directory = its worktree (stream route, background runtime, finished-work checks); the prompt names the worktree's branch
+- [x] Mark Completed's branch push runs in the session's worktree; the plan-time refresh never moves a worktree
+- [x] Interrupted-session recovery resumes in the session's own worktree (recreated from the pushed or rescued branch when missing)
+- [x] Cleanup when a session is accepted or failed and its branch is pushed; reconcile at boot
+
+Dispatch
+- [x] Area predictor (`lib/dispatch/areas.ts`): paths in task text and reflections, keyword-to-directory map, unknown = exclusive
+- [x] Dispatcher starts up to min(project limit, global capacity) sessions; batches with overlapping areas never run together, waiting reason recorded
+- [x] Project page: sessions running vs the limit, waiting batches with the reason, integration branch state
+
+Integration
+- [x] `lib/integration.ts`: serialized worker in a dedicated worktree, `rf/integration` recreated from the default branch when empty or stale, merge in acceptance order, typecheck and tests after each merge
+- [x] Conflict or failing tests: abort the merge and resume the session in its worktree with an update message; capped retries, then an attention item
+- [x] `merge_to_default_branch` stays governed by the policy: "rf/integration ready" is surfaced, never auto-merged for "ask"
+
+Docs and tests
+- [x] `docs/PARALLEL_SESSIONS.md`; AGENTS.md, `docs/AUTONOMY.md`, `docs/PLAYBOOKS.md` updated where they assume one shared checkout
+- [x] Tests: settings and caps, worktree lifecycle with real git, refresh never touching another worktree, commands in the worktree, dispatcher concurrency and area separation, integration order and conflict hand-back, recovery in the worktree, schema-version equality
+
+Remaining (nothing in sections 1-3 of the brief was dropped; these are what was not done or not verified)
+- [ ] Not verified with the real thing: no real Claude run, no real GitHub fetch/push and no real `npm ci` (tests use real git against local repositories, fake runners for npm and fake processes for Claude). The first real parallel run will show how long `npm ci --prefer-offline` takes per worktree and how much disk the `node_modules` copies use
+- [ ] Not done: no production build, Docker build or deploy from this session (the operator deploys after review)
+- [ ] Decision for the user: the project limit governs what the autopilot starts; a person starting an approved session from the browser is not blocked (it counts as running for everything else)
+- [ ] Decision for the user: integration runs only for projects whose limit is above 1 (nothing to combine with a limit of one); tests run once per merge, which costs minutes on every acceptance
+- [ ] Decision for the user: the retry cap for hand-backs is 3 (`MAX_INTEGRATION_RETRIES`); tasks with no recognisable area run exclusively
+- [ ] Known limit: a squash merge of `rf/integration` into the default branch leaves the old commits unmerged on it, and pushing a recreated `rf/integration` over an old remote one is not a fast-forward (never forced): delete the remote branch then
+- [ ] Known limit: area prediction is heuristic (paths, keyword map); two tasks that touch the same code without naming it can still run together and meet at integration
+- [ ] Known limit: a failed session's worktree is removed after a rescue commit even if its branch was never pushed (the branch itself stays in the shared checkout); deleting a project does not remove its worktrees
+- [ ] Next: show the integration state and waiting reason on the session page, and a "retry integration" button after an escalation
+
+
+### 30) Owner playbooks (2026-12-21)
+Not part of `SPEC.md`; see `docs/OWNERS.md`. Branch `rf/owner-playbooks`, built on `rf/base-for-lanes`. Order: ownership and data, consult, templates, review gate, audits and installation, docs.
+
+Ownership and data
+- [x] `ownedPaths` / `reviewPaths` / `owner` on playbooks; CODEOWNERS-style matcher (`lib/playbooks/ownership.ts`: `*`, `**`, `?`, normalised repo-relative paths, `..`, absolute and empty patterns refused), `findOwnersForPaths`, overlap detection
+- [x] Validation at intake, edit and approve (shared `validatePlaybookInput` + project-level overlap check); overlapping `ownedPaths` refused, `reviewPaths` may overlap; form fields on the playbook page
+- [x] Data schema v9 in `lib/mock-db.ts` and `scripts/run-data-upgrades.mjs` (kept equal by the existing test). Shape-only: all new fields optional; the upgrade step is self-contained (`applyUpgradeToV9`) so a renumber after merging with the agent-host session's bump is trivial
+- [x] New task type `documentation_update` with `ownerApproved`, `ownerPlaybookId`, `labels`, `docChange`; policy presets carry a rule for it
+
+Consult
+- [x] `owned_documents` collector (redacted, capped, first); consult run kind; structured answer (answer, sources, confidence, proposedDocChange); proposed paths outside `ownedPaths` dropped and recorded
+- [x] `askOwner` (structured, awaited, access-checked) and `startConsult` (background) in `lib/playbooks/consult.ts`; proposed change becomes an owner-approved documentation task; dispatcher runs it without asking unless a hard stop applies
+- [x] Project page: Ask the architect / Ask security, answers with sources and confidence, owner decisions
+
+Templates and agent instructions
+- [x] Architect and Security templates (`lib/playbooks/owner-templates.ts`), bootstrap from the code through a documentation task
+- [x] Session execution prompt and `AGENTS.md` tell agents to read owner documents and that owned documents need the owner's approval
+
+Review gate
+- [x] `lib/playbooks/owner-review.ts` hooked into finished-work detection: sequential reviews, all must approve; `request_changes` hands back to the session, `escalate` is a plain-language decision, unavailable review escalates
+- [x] Plan review for risky plans; under Balanced the owners' approval replaces asking; hard stops always reach the user with the owners' summary and recommendation
+- [x] Policy-diff classifier (documents and policy rules): weakening is escalated even when approved, tightening passes; host safety list / policy engine changes are hard stops
+- [x] Every owner decision in the audit list and the owner's run history
+
+Audits and installation
+- [x] Collectors `npm_audit`, `secrets_scan`, `authz_scan`, `container_config`, `isolation_check`, `claude_permissions`, `host_safety`; secrets reported as presence/length/age only; test plants secrets and asserts none reach any output
+- [x] Security daily audit (03:30 UTC, Haiku) and Architect weekly check (Mon 05:00 UTC); findings become owner-approved, `security`/`architecture`-labelled tasks; accepted security changes recorded in the change log by a documentation task
+- [x] Installed for new projects (schedules enabled) and for existing ones at start-up (disabled, consultable); idempotent, no clobbering
+
+Tests and docs
+- [x] `tests/owners-ownership|consult|review|security.test.ts`; `docs/OWNERS.md`, `docs/PLAYBOOKS.md`, `docs/AUTONOMY.md`, `AGENTS.md`
+- [x] `npm run typecheck`, `npm test`
+
+Remaining
+- [ ] Not verified with the real `claude` CLI (no login in a session): the consult / verdict `--json-schema` shapes, a real read-only investigation and the Haiku audit cost are exercised with fakes only
+- [ ] Not done: the integration step (section 28) does not run its own owner review; owners review at finished-work detection, so work that conflicts at integration is reviewed again only after the agent's update turn
+- [ ] Not done: an accept by a person (decision answer) does not record the security change log entry; only automatic acceptance does
+- [ ] Not done: the planner and dispatcher do not yet call `askOwner` themselves (the API exists and is tested); only plan review and the review gate consult owners automatically
+- [ ] Not done: the Architect weekly check sees recent work through the `sessions` collector only (no merge/commit log collector); the `npm audit` collector needs network from the app container
+- [ ] Not done: the container check reads the repository's compose file, not the live container; Claude Code permission settings are read from the repository's `.claude/settings*.json`, not from the project users' homes
+- [ ] Known limit: `request_changes` hand-backs count against the policy's failure limit, then a person is asked; ownership of a path by one playbook is exclusive per project but `reviewPaths` of the templates are fixed defaults (editable per project)
+- [ ] Known limit: the schema bump may need renumbering when merged with the agent-host session's bump (the v9 step is self-contained)
+- [ ] Not done: no production build, Docker build or deploy from this session

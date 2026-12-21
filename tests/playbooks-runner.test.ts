@@ -256,3 +256,92 @@ describe("output mapping", () => {
     expect(item.detail).toContain("claude missing");
   });
 });
+
+describe("self-improvement loop in the runner", () => {
+  const fine = { summary: "fine", health: "ok", findings: [] };
+
+  it("records the version and turns of a run and sends the reviewer schema only to reviewers", async () => {
+    const { updatePlaybook, listPlaybookVersions } = await import("@/lib/mock-db");
+    const plain = makePlaybook({ promptTemplate: "x" });
+    const reviewer = makePlaybook({ name: "Reviewer", promptTemplate: "{{playbook_review}}", collectors: ["playbook_review"] });
+    const { id: _i, createdAt: _c, updatedAt: _u, templateKey: _t, projectId: _p, ...editable } = plain;
+    updatePlaybook(plain.id, { ...editable, instructions: "v2" });
+    const inputs: ClaudeOneShotInput[] = [];
+    const oneShot = async (input: ClaudeOneShotInput): Promise<ClaudeOneShotResult> => {
+      inputs.push(input);
+      return { ...okResult(fine), numTurns: 4 } as ClaudeOneShotResult;
+    };
+    const a = startPlaybookRun(plain.id, { trigger: "manual" }, { oneShot });
+    await waitForBackgroundJobsForTests();
+    const b = startPlaybookRun(reviewer.id, { trigger: "schedule" }, { oneShot });
+    await waitForBackgroundJobsForTests();
+    expect(getPlaybookRun(a.ok ? a.run.id : "")).toMatchObject({ status: "completed", versionNumber: listPlaybookVersions(plain.id)[0].number, turnsUsed: 4 });
+    expect(listPlaybookVersions(plain.id)[0].number).toBe(2);
+    expect(getPlaybookRun(b.ok ? b.run.id : "")?.versionNumber).toBe(1);
+    expect(Object.keys((inputs[0].jsonSchema as { properties: object }).properties)).not.toContain("proposals");
+    expect(Object.keys((inputs[1].jsonSchema as { properties: object }).properties)).toEqual(expect.arrayContaining(["grades", "proposals"]));
+  });
+
+  it("includes the best good reference example only when enabled, capped and redacted", async () => {
+    const { markReferenceExample, updatePlaybookRun, createPlaybookRun } = await import("@/lib/mock-db");
+    const { setHumanGrade } = await import("@/lib/playbooks/grading");
+    const { REFERENCE_EXAMPLE_MAX_CHARS } = await import("@/lib/playbooks/examples");
+    const scores = { groundedness: 4, actionability: 4, signalToNoise: 4, completeness: 4, costEfficiency: 4 };
+    const playbook = makePlaybook({ promptTemplate: "Do it. {{reference_example}}", includeReferenceExample: true });
+    const finish = (summary: string, overall: number, kind: "good" | "bad") => {
+      const run = createPlaybookRun({ playbookId: playbook.id, trigger: "manual" })!;
+      updatePlaybookRun(run.id, { status: "completed", report: { summary, health: "ok", findings: [] } });
+      setHumanGrade(run.id, "u-admin", { scores, overall, justification: "j" });
+      markReferenceExample({ runId: run.id, kind, note: "because", userId: "u-admin" });
+    };
+    finish("OK-MEDIUM password=hunter2", 3, "good");
+    finish(`OK-BEST ${"x".repeat(5000)}`, 5, "good");
+    finish("OK-BAD", 5, "bad");
+
+    const prompts: string[] = [];
+    const oneShot = async (input: ClaudeOneShotInput) => (prompts.push(input.prompt), okResult(fine));
+    startPlaybookRun(playbook.id, { trigger: "manual" }, { oneShot });
+    await waitForBackgroundJobsForTests();
+    expect(prompts[0]).toContain("OK-BEST");
+    expect(prompts[0]).not.toContain("OK-MEDIUM");
+    expect(prompts[0]).not.toContain("OK-BAD");
+    expect(prompts[0].length).toBeLessThan(REFERENCE_EXAMPLE_MAX_CHARS + 400);
+
+    // appended as a section when the template has no placeholder; absent when the setting is off
+    const { updatePlaybook } = await import("@/lib/mock-db");
+    const { id: _i, createdAt: _c, updatedAt: _u, templateKey: _t, projectId: _p, ...editable } = (await import("@/lib/mock-db")).getPlaybook(playbook.id)!;
+    updatePlaybook(playbook.id, { ...editable, promptTemplate: "Do it." });
+    startPlaybookRun(playbook.id, { trigger: "manual" }, { oneShot });
+    await waitForBackgroundJobsForTests();
+    expect(prompts[1]).toContain("Sample of the expected output");
+    updatePlaybook(playbook.id, { ...editable, promptTemplate: "Do it.", includeReferenceExample: false });
+    startPlaybookRun(playbook.id, { trigger: "manual" }, { oneShot });
+    await waitForBackgroundJobsForTests();
+    expect(prompts[2]).toBe("Do it.");
+
+    const redacted = (await import("@/lib/playbooks/examples")).referenceExampleText;
+    const secret = makePlaybook({ name: "Secret" });
+    const run = createPlaybookRun({ playbookId: secret.id, trigger: "manual" })!;
+    updatePlaybookRun(run.id, { status: "completed", report: { summary: "password=hunter2", health: "ok", findings: [] } });
+    markReferenceExample({ runId: run.id, kind: "good", note: "n", userId: "u-admin" });
+    expect(redacted(secret.id)).not.toContain("hunter2");
+  });
+
+  it("queues a review once a playbook fails twice in a row", async () => {
+    const reviewer = makePlaybook({ name: "Reviewer", category: "meta", collectors: ["playbook_review"], promptTemplate: "{{playbook_review}}" });
+    const target = makePlaybook({ name: "Flaky", promptTemplate: "x" });
+    const fail = async (): Promise<ClaudeOneShotResult> => ({ ok: false, code: "claude_error", reason: "boom" });
+    startPlaybookRun(target.id, { trigger: "manual" }, { oneShot: fail });
+    await waitForBackgroundJobsForTests();
+    expect(listPlaybookRuns(reviewer.id)).toHaveLength(0);
+    startPlaybookRun(target.id, { trigger: "manual" }, { oneShot: fail });
+    await waitForBackgroundJobsForTests();
+    const queued = listPlaybookRuns(reviewer.id);
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toMatchObject({ trigger: "event" });
+    expect(queued[0].input).toContain(target.id);
+    // The queued review runs for real in this test; the hermetic environment has no Claude login, so it ends as failed.
+    await waitForBackgroundJobsForTests();
+    expect(getPlaybookRun(queued[0].id)?.status).toBe("failed");
+  });
+});

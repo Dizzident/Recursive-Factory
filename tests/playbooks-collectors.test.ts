@@ -1,3 +1,4 @@
+import { PLAYBOOK_COLLECTOR_IDS } from "@/lib/types";
 import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -73,7 +74,7 @@ describe("app_logs collector", () => {
     const dir = logDir({
       "app-2026-12-21.log": [
         logLine("info", "request.end", "2026-12-21T11:00:00.000Z"),
-        logLine("error", "claim failed", "2026-12-21T10:00:00.000Z", { error: { message: "boom token=abcdef123456" } }),
+        logLine("error", "claim failed", "2026-12-21T10:00:00.000Z", { error: { name: "TypeError", code: "E_CLAIM", message: "boom token=abcdef123456 jane@example.test" } }),
         logLine("error", "claim failed", "2026-12-21T11:30:00.000Z"),
         logLine("warn", "slow query", "2026-12-21T09:00:00.000Z"),
         logLine("error", "other project failure", "2026-12-21T09:00:00.000Z", { projectId: "p-other" }),
@@ -95,6 +96,8 @@ describe("app_logs collector", () => {
     expect(output).not.toContain("other project failure");
     expect(output).not.toContain("request.end");
     expect(output).not.toContain("abcdef123456");
+    expect(output).not.toContain("boom");
+    expect(output).toContain("errors: TypeError/E_CLAIM x1");
     // most frequent first
     expect(output.indexOf("claim failed")).toBeLessThan(output.indexOf("slow query"));
   });
@@ -110,6 +113,21 @@ describe("app_logs collector", () => {
     const output = await collectAppLogs(context(), logDir({ "app-2026-12-21.log": lines }));
     expect(output.length).toBeLessThanOrEqual(COLLECTOR_MAX_CHARS + 100);
     expect(output).toMatch(/truncated|omitted/);
+  });
+
+  it("never passes planted secrets through any field, and caps message and label lengths", async () => {
+    const secret = "ghp_AbCdEfGhIjKlMnOpQrSt0123456789";
+    const lines = [
+      logLine("error", `login failed for jane@example.test with ${secret} ${"y".repeat(500)}`, "2026-12-21T10:00:00.000Z", {
+        scope: `scope-${secret}`,
+        error: { name: secret, code: "password=hunter2hunter2", message: `Bearer ${secret}` }
+      })
+    ];
+    const output = await collectAppLogs(context(), logDir({ "app-2026-12-21.log": lines }));
+    expect(output).not.toContain(secret);
+    expect(output).not.toContain("jane@example.test");
+    expect(output).not.toContain("hunter2hunter2");
+    expect(output).not.toContain("y".repeat(150));
   });
 
   it("only opens log files whose date can hold entries of the window", () => {
@@ -230,6 +248,6 @@ describe("runCollectors", () => {
   });
 
   it("has a collector for every id", () => {
-    expect(Object.keys(COLLECTORS).sort()).toEqual(["app_logs", "costs", "deployment", "improvement_queue", "playbook_runs", "sessions"]);
+    expect(Object.keys(COLLECTORS).sort()).toEqual([...PLAYBOOK_COLLECTOR_IDS].sort());
   });
 });

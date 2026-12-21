@@ -14,16 +14,18 @@ const SEVERITY_STYLES: Record<AttentionItem["severity"], string> = {
 export function AttentionPanel({
   items,
   projectNames,
-  returnTo = "/dashboard"
+  returnTo = "/dashboard",
+  title = "Needs your attention"
 }: {
   items: AttentionItem[];
   projectNames: Map<string, string>;
   returnTo?: string;
+  title?: string;
 }) {
   return (
     <div className="rf-panel rf-clip p-6" id="attention">
       <div className="mb-5 flex items-center justify-between">
-        <h2 className="text-lg uppercase tracking-wider text-accent">Needs your attention</h2>
+        <h2 className="text-lg uppercase tracking-wider text-accent">{title}</h2>
         <span className="text-xs uppercase tracking-wider text-muted">{items.length} open</span>
       </div>
       {items.length === 0 ? (

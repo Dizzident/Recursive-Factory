@@ -1,15 +1,22 @@
 import Link from "next/link";
 
 import { requireRole } from "@/lib/auth";
-import { getSystemSettings, listUsers } from "@/lib/mock-db";
+import { getSystemSettings, listAllProjects, listFeedback, listUsers } from "@/lib/mock-db";
+import { FEEDBACK_STATUSES, FEEDBACK_SUBJECT_TYPES } from "@/lib/types";
+import type { Feedback } from "@/lib/types";
 import { deploymentPathOverrides } from "@/lib/runtime-paths";
+import { updateFeedbackStatusAction } from "../feedback/actions";
 import { inviteUserAction, editUserRoleAction, deactivateUserAction, saveSettingsAction } from "./actions";
 
 export default async function AdminPage({
   searchParams
 }: {
   searchParams: Promise<{
-    tab?: "userManagement" | "systemSettings";
+    tab?: "userManagement" | "systemSettings" | "feedback";
+    status?: string;
+    rating?: string;
+    subjectType?: string;
+    projectId?: string;
     modal?: "inviteUserModal" | "editUserRoleModal";
     editUserId?: string;
     toast?: string;
@@ -23,6 +30,15 @@ export default async function AdminPage({
   const params = await searchParams;
 
   const tab = params.tab ?? "userManagement";
+  const feedbackRows =
+    tab === "feedback"
+      ? listFeedback({
+          status: (FEEDBACK_STATUSES as readonly string[]).includes(params.status ?? "") ? (params.status as Feedback["status"]) : undefined,
+          rating: params.rating === "good" || params.rating === "bad" ? params.rating : undefined,
+          subjectType: (FEEDBACK_SUBJECT_TYPES as readonly string[]).includes(params.subjectType ?? "") ? (params.subjectType as Feedback["subjectType"]) : undefined,
+          projectId: params.projectId || undefined
+        }).slice(0, 200)
+      : [];
   const editingUser = params.editUserId ? users.find((u) => u.id === params.editUserId) : undefined;
 
   return (
@@ -40,6 +56,9 @@ export default async function AdminPage({
       ) : null}
       {params.toast === "user_deactivated" ? (
         <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">User Deactivated</p>
+      ) : null}
+      {params.toast === "feedback_updated" ? (
+        <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Feedback Updated</p>
       ) : null}
       {params.toast === "settings_saved" ? (
         <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Settings Saved</p>
@@ -62,7 +81,91 @@ export default async function AdminPage({
         >
           System Settings
         </Link>
+        <Link
+          href="/admin?tab=feedback"
+          className={`px-3 py-1.5 text-xs font-bold uppercase tracking-wider ${tab === "feedback" ? "bg-accent text-black" : "hover:bg-panelSoft"}`}
+        >
+          Feedback
+        </Link>
       </div>
+
+      {tab === "feedback" ? (
+        <div className="rf-panel p-6">
+          <h2 className="text-xl font-semibold">Feedback</h2>
+          <form method="get" className="mt-3 flex flex-wrap items-end gap-3 text-xs uppercase tracking-wider text-accent">
+            <input type="hidden" name="tab" value="feedback" />
+            <label>
+              Status
+              <select name="status" defaultValue={params.status ?? ""} className="rf-input mt-1">
+                <option value="">Any</option>
+                {FEEDBACK_STATUSES.map((status) => (
+                  <option key={status}>{status}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Rating
+              <select name="rating" defaultValue={params.rating ?? ""} className="rf-input mt-1">
+                <option value="">Any</option>
+                <option>good</option>
+                <option>bad</option>
+              </select>
+            </label>
+            <label>
+              About
+              <select name="subjectType" defaultValue={params.subjectType ?? ""} className="rf-input mt-1">
+                <option value="">Anything</option>
+                {FEEDBACK_SUBJECT_TYPES.map((type) => (
+                  <option key={type}>{type}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Project
+              <select name="projectId" defaultValue={params.projectId ?? ""} className="rf-input mt-1">
+                <option value="">All</option>
+                {listAllProjects().map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {project.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="submit" className="rf-button-secondary">
+              Filter
+            </button>
+          </form>
+          <ul className="mt-4 space-y-2 text-sm">
+            {feedbackRows.length === 0 ? <li className="text-muted">No feedback matches.</li> : null}
+            {feedbackRows.map((item) => (
+              <li key={item.id} className="border border-neutral-900 bg-black p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p>
+                    <span className={item.rating === "good" ? "text-success" : "text-danger"}>{item.rating}</span> • {item.subjectType}{" "}
+                    <span className="font-mono text-xs">{item.subjectId}</span>
+                    <span className="ml-2 text-xs text-muted">
+                      {item.createdAt.slice(0, 16).replace("T", " ")} • {item.userId} • {item.pagePath}
+                    </span>
+                  </p>
+                  <form action={updateFeedbackStatusAction} className="flex items-center gap-2 text-xs">
+                    <input type="hidden" name="feedbackId" value={item.id} />
+                    <select name="status" defaultValue={item.status} className="rf-input">
+                      {FEEDBACK_STATUSES.map((status) => (
+                        <option key={status}>{status}</option>
+                      ))}
+                    </select>
+                    <button type="submit" className="rf-button-secondary">
+                      Set
+                    </button>
+                  </form>
+                </div>
+                {item.comment ? <p className="mt-2 whitespace-pre-line text-muted">{item.comment}</p> : null}
+                {item.theme ? <p className="mt-1 text-xs text-accent">Theme: {item.theme}</p> : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       {tab === "userManagement" ? (
         <div className="rf-panel p-6">
@@ -202,6 +305,33 @@ export default async function AdminPage({
                 <option value="manual">Manual: approve every edit and command in the session</option>
               </select>
             </label>
+            <div className="grid gap-4 md:grid-cols-2">
+              <label className="block text-xs uppercase tracking-wider text-accent">
+                Feedback prompt: share of completions that ask (0-1)
+                <input name="feedbackSampleRate" type="number" min="0" max="1" step="0.05" defaultValue={settings.feedbackSampleRate} className="rf-input mt-2" />
+              </label>
+              <label className="block text-xs uppercase tracking-wider text-accent">
+                Feedback prompt: minutes between prompts per user
+                <input name="feedbackCooldownMinutes" type="number" min="0" max="1440" step="1" defaultValue={settings.feedbackCooldownMinutes} className="rf-input mt-2" />
+              </label>
+            </div>
+            <div className="grid gap-4 md:grid-cols-3">
+              <label className="block text-xs uppercase tracking-wider text-accent">
+                Parallel sessions across all projects
+                <input name="globalMaxParallelSessions" type="number" min="1" max="32" step="1" defaultValue={settings.globalMaxParallelSessions} className="rf-input mt-2" />
+                <span className="mt-1 block normal-case tracking-normal text-muted">All agents share one Claude subscription; no project can start more than this in total.</span>
+              </label>
+              <label className="block text-xs uppercase tracking-wider text-accent">
+                Background Claude jobs at once
+                <input name="backgroundJobCap" type="number" min="1" max="32" step="1" defaultValue={settings.backgroundJobCap} className="rf-input mt-2" />
+                <span className="mt-1 block normal-case tracking-normal text-muted">Reflections, playbook runs and investigations.</span>
+              </label>
+              <label className="block text-xs uppercase tracking-wider text-accent">
+                Plan proposals at once (own lane)
+                <input name="planLaneSize" type="number" min="1" max="32" step="1" defaultValue={settings.planLaneSize} className="rf-input mt-2" />
+                <span className="mt-1 block normal-case tracking-normal text-muted">Plans for dispatched sessions never wait behind playbook runs.</span>
+              </label>
+            </div>
             <label className="block text-xs uppercase tracking-wider text-accent">
               GitHub App Settings
               <input

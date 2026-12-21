@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { resolveProjectClaudeOAuthTokenPath } from "@/lib/claude/oauth-token-store";
-import { AGENT_GIT_NAME, enforceProjectPath, resolveProjectUnixIdentity, stripAppSecrets, withProjectEnv, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
+import { AGENT_GIT_NAME, enforceProjectPath, resolveProjectUnixIdentity, stripAppSecrets, withoutClaudeLogin, withProjectEnv, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 
 describe("project user runtime", () => {
   it("resolves deterministic identities for the same project", () => {
@@ -125,5 +125,10 @@ describe("project user runtime", () => {
         process.env.RF_SOURCE_CODE_ROOT = prev;
       }
     }
+  });
+
+  it("runs check commands without the project's Claude login", () => {
+    const env = withoutClaudeLogin({ PATH: "/usr/bin", HOME: "/h", CLAUDE_CODE_OAUTH_TOKEN: "t", ANTHROPIC_API_KEY: "k" } as unknown as NodeJS.ProcessEnv);
+    expect(env).toEqual({ PATH: "/usr/bin", HOME: "/h" });
   });
 });

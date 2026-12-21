@@ -1,0 +1,271 @@
+import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
+import { runClaudeOneShot } from "@/lib/claude/one-shot";
+import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import {
+  createDocumentationTask,
+  createPlaybookRun,
+  getAgentById,
+  getCurrentPlaybookVersionNumber,
+  getPlaybook,
+  getPlaybookRun,
+  getProjectById,
+  updatePlaybookRun
+} from "@/lib/mock-db";
+import { runCollectors } from "@/lib/playbooks/collectors";
+import type { CollectorFn } from "@/lib/playbooks/collectors/types";
+import { DOC_CHANGE_SCHEMA, describeDocChange, parseDocChange } from "@/lib/playbooks/doc-change";
+import { OWNER_TASK_LABELS } from "@/lib/playbooks/owner-templates";
+import { capText, redactText } from "@/lib/playbooks/text";
+import type { ConsultAnswer, OwnerRunRecord, OwnerVerdict, Playbook, PlaybookCollectorId, PlaybookRun } from "@/lib/types";
+
+const logger = getLogger("playbooks.owner-run");
+
+export const MAX_QUESTION_CHARS = 4000;
+export const MAX_MATERIAL_CHARS = 40_000;
+
+export interface OwnerRunDeps {
+  oneShot?: (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
+  collectors?: Partial<Record<PlaybookCollectorId, CollectorFn>>;
+  repoRoot?: string;
+  now?: () => Date;
+}
+
+/** Diff or plan text for a review run, handed over in memory (a run record only keeps what it needs to show). */
+const materials = new Map<string, string>();
+
+export function setOwnerRunMaterial(runId: string, material: string): void {
+  materials.set(runId, material);
+}
+
+export const CONSULT_SCHEMA = {
+  type: "object",
+  properties: {
+    answer: { type: "string" },
+    sources: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { kind: { type: "string", enum: ["document", "code"] }, path: { type: "string" } },
+        required: ["kind", "path"]
+      }
+    },
+    confidence: { type: "string", enum: ["low", "medium", "high"] },
+    proposedDocChange: DOC_CHANGE_SCHEMA
+  },
+  required: ["answer", "sources", "confidence"]
+};
+
+export const VERDICT_SCHEMA = {
+  type: "object",
+  properties: {
+    decision: { type: "string", enum: ["approve", "request_changes", "escalate"] },
+    summary: { type: "string", description: "Plain language, for a person who cannot read code." },
+    reasons: { type: "array", items: { type: "string" }, description: "For request_changes: what must change, concretely." },
+    recommendation: { type: "string", description: "For escalate: what you recommend the person decides." }
+  },
+  required: ["decision", "summary"]
+};
+
+function parseJson(raw: string): Record<string, unknown> | undefined {
+  const attempt = (value: string) => {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const direct = attempt(raw.trim());
+  if (direct) return direct;
+  const first = raw.indexOf("{");
+  const last = raw.lastIndexOf("}");
+  return first !== -1 && last > first ? attempt(raw.slice(first, last + 1)) : undefined;
+}
+
+const str = (value: unknown, max: number) => (typeof value === "string" ? redactText(value.trim()).slice(0, max) : "");
+
+export function parseConsultAnswer(raw: string, owner: Pick<Playbook, "ownedPaths">): { answer?: ConsultAnswer; rejectedPaths: string[] } {
+  const obj = parseJson(raw);
+  const answerText = obj ? str(obj.answer, 8000) : "";
+  if (!obj || !answerText) return { rejectedPaths: [] };
+  const sources: ConsultAnswer["sources"] = [];
+  for (const entry of Array.isArray(obj.sources) ? obj.sources.slice(0, 30) : []) {
+    const item = (entry ?? {}) as Record<string, unknown>;
+    const path = str(item.path, 300);
+    if (path) sources.push({ kind: item.kind === "code" ? "code" : "document", path });
+  }
+  const confidence = obj.confidence === "high" || obj.confidence === "medium" ? obj.confidence : "low";
+  const answer: ConsultAnswer = { answer: answerText, sources, confidence };
+  const parsed = parseDocChange(obj.proposedDocChange, owner);
+  if (parsed.change) answer.proposedDocChange = parsed.change;
+  return { answer, rejectedPaths: parsed.rejectedPaths };
+}
+
+export function parseVerdict(raw: string): OwnerVerdict | undefined {
+  const obj = parseJson(raw);
+  if (!obj) return undefined;
+  const summary = str(obj.summary, 2000);
+  if (!summary) return undefined;
+  if (obj.decision === "approve") return { decision: "approve", summary };
+  if (obj.decision === "request_changes") {
+    const reasons = (Array.isArray(obj.reasons) ? obj.reasons : []).map((reason) => str(reason, 600)).filter(Boolean).slice(0, 12);
+    return { decision: "request_changes", summary, reasons: reasons.length ? reasons : [summary] };
+  }
+  if (obj.decision === "escalate") return { decision: "escalate", summary, recommendation: str(obj.recommendation, 1000) || "Review the change and decide." };
+  return undefined;
+}
+
+export function ownerLabelsFor(playbook: Pick<Playbook, "templateKey">): string[] | undefined {
+  const label = playbook.templateKey ? OWNER_TASK_LABELS[playbook.templateKey] : undefined;
+  return label ? [label] : undefined;
+}
+
+const ROLE_SUFFIX: Record<OwnerRunRecord["kind"], string> = {
+  consult:
+    "You are being CONSULTED. Read your documents first, then investigate the code read-only (Read, Grep, Glob) to confirm or correct them. Answer the question directly. List every document and code file you relied on in `sources`, and say how confident you are. If the answer means your documents are wrong, missing or stale, set `proposedDocChange` (full new content per file, inside your owned paths) with the reason; otherwise leave it out.",
+  review:
+    "You are REVIEWING finished work in your area. Judge the diff against your documents: does it respect the design / policy, does it need your documents updated, is anything unsafe? Decide: approve; request_changes (concrete reasons the agent can act on, it will be sent back to fix them); or escalate (only when a person must decide, with a plain-language summary and your recommendation).",
+  plan_review:
+    "You are REVIEWING a plan before it runs. Judge it against your documents. Decide: approve; request_changes (concrete reasons; the plan is revised); or escalate (only when a person must decide, with a plain-language summary and your recommendation)."
+};
+
+export function buildOwnerSystemPrompt(agentPrompt: string, playbook: Pick<Playbook, "instructions">, kind: OwnerRunRecord["kind"]): string {
+  return [agentPrompt.trim(), playbook.instructions.trim(), ROLE_SUFFIX[kind], "Respond with the structured output defined by the output schema only."].filter(Boolean).join("\n\n");
+}
+
+export function buildOwnerPrompt(input: { kind: OwnerRunRecord["kind"]; documents: string; question?: string; material?: string; projectName: string; asker?: string }): string {
+  const docs = `## Your documents (read these first)\n${input.documents}`;
+  if (input.kind === "consult") {
+    return [docs, `## Question for you (from ${input.asker ?? "a user"}), project ${input.projectName}\n${input.question ?? ""}`, "Answer from your documents and the code."].join("\n\n");
+  }
+  const what = input.kind === "review" ? "Changes to review (diff of the finished work)" : "Plan to review";
+  return [docs, `## ${what}, project ${input.projectName}\n${input.question ? `${input.question}\n\n` : ""}${input.material ?? "(nothing provided)"}`].join("\n\n");
+}
+
+export interface OwnerRequest {
+  playbookId: string;
+  record: OwnerRunRecord;
+  userId?: string;
+  material?: string;
+}
+
+export type OwnerRunOutcome =
+  | { ok: true; run: PlaybookRun; answer?: ConsultAnswer; verdict?: OwnerVerdict }
+  | { ok: false; reason: string; run?: PlaybookRun };
+
+/** Creates the queued run record of an owner one-shot (they never block, and are never blocked by, the playbook's own runs). */
+export function createOwnerRun(request: OwnerRequest): PlaybookRun | undefined {
+  const run = createPlaybookRun({
+    playbookId: request.playbookId,
+    trigger: request.record.asker?.type === "user" ? "manual" : "event",
+    startedByUserId: request.userId,
+    owner: request.record
+  });
+  if (run && request.material) setOwnerRunMaterial(run.id, request.material);
+  return run;
+}
+
+/** Queues the run in the background and returns at once (the project page shows the answer when it arrives). */
+export function enqueueOwnerRun(runId: string, deps: OwnerRunDeps = {}): boolean {
+  return enqueueBackgroundJob(`owner:${runId}`, async () => {
+    await executeOwnerRun(runId, deps);
+  });
+}
+
+export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): Promise<OwnerRunOutcome> {
+  const run = getPlaybookRun(runId);
+  const playbook = run ? getPlaybook(run.playbookId) : undefined;
+  const record = run?.owner;
+  if (!run || !playbook || !record) {
+    return { ok: false, reason: "The owner run no longer exists." };
+  }
+  const clock = deps.now ?? (() => new Date());
+  const context = { runId, playbookId: playbook.id, projectId: playbook.projectId, kind: record.kind };
+  updatePlaybookRun(runId, { status: "running", startedAt: clock().toISOString(), versionNumber: getCurrentPlaybookVersionNumber(playbook.id) });
+  logger.info("owner run start", context);
+  const finishFailed = (reason: string, extra: Partial<PlaybookRun> = {}): OwnerRunOutcome => {
+    const message = redactText(reason).slice(0, 2000);
+    const failed = updatePlaybookRun(runId, { status: "failed", error: message, finishedAt: clock().toISOString(), ...extra });
+    materials.delete(runId);
+    logger.warn("owner run failed", { ...context, error: message });
+    return { ok: false, reason: message, run: failed };
+  };
+  try {
+    const project = getProjectById(playbook.projectId);
+    const agent = getAgentById(playbook.agentId);
+    if (!project || !agent) {
+      return finishFailed(!project ? "The project no longer exists." : "The playbook's agent no longer exists.");
+    }
+    // The owner's documents are always loaded first and on their own: nothing else runs before them.
+    const collected = await runCollectors(["owned_documents"], { project, playbook, now: clock(), repoRoot: deps.repoRoot }, deps.collectors);
+    const prompt = buildOwnerPrompt({
+      kind: record.kind,
+      documents: collected.owned_documents ?? "(documents unavailable)",
+      question: record.question ? redactText(record.question) : undefined,
+      material: capText(redactText(materials.get(runId) ?? ""), MAX_MATERIAL_CHARS, "material") || undefined,
+      projectName: project.name,
+      asker: record.asker ? `${record.asker.type}${record.asker.id ? ` ${record.asker.id}` : ""}` : undefined
+    });
+    const result = await (deps.oneShot ?? runClaudeOneShot)({
+      projectId: playbook.projectId,
+      prompt,
+      systemPrompt: buildOwnerSystemPrompt(agent.systemPrompt, playbook, record.kind),
+      jsonSchema: record.kind === "consult" ? CONSULT_SCHEMA : VERDICT_SCHEMA,
+      maxTurns: playbook.budget.maxTurns,
+      maxBudgetUsd: playbook.budget.maxBudgetUsd,
+      timeoutMs: playbook.budget.timeoutMinutes * 60_000,
+      model: playbook.model,
+      effort: playbook.effort,
+      usageSource: "playbook",
+      usageRefId: runId,
+      requestId: runId
+    });
+    const usage = result.ok ? { costUsd: result.costUsd, usage: result.usage, claudeSessionId: result.claudeSessionId, turnsUsed: result.numTurns } : { costUsd: result.costUsd, usage: result.usage, claudeSessionId: result.claudeSessionId, turnsUsed: result.numTurns };
+    if (!result.ok) {
+      return finishFailed(result.reason, usage);
+    }
+    if (record.kind === "consult") {
+      const parsed = parseConsultAnswer(result.text, playbook);
+      if (!parsed.answer) return finishFailed("Claude finished, but the answer was not a valid consult answer.", usage);
+      let documentationTaskId: string | undefined;
+      if (parsed.answer.proposedDocChange) {
+        documentationTaskId = createDocumentationTask({
+          projectId: playbook.projectId,
+          ownerPlaybookId: playbook.id,
+          runId,
+          title: `Update ${playbook.name} documents: ${parsed.answer.proposedDocChange.reason.split("\n")[0].slice(0, 120)}`,
+          proposedChange: describeDocChange(parsed.answer.proposedDocChange),
+          docChange: parsed.answer.proposedDocChange,
+          labels: ownerLabelsFor(playbook)
+        })?.id;
+      }
+      const finished = updatePlaybookRun(runId, {
+        status: "completed",
+        ...usage,
+        finishedAt: clock().toISOString(),
+        error: undefined,
+        report: { summary: parsed.answer.answer.slice(0, 500), health: "ok", findings: [] },
+        owner: { ...record, answer: parsed.answer, documentationTaskId, rejectedPaths: parsed.rejectedPaths.length ? parsed.rejectedPaths : undefined }
+      });
+      logger.info("owner run end", { ...context, confidence: parsed.answer.confidence, documentationTaskId, rejectedPaths: parsed.rejectedPaths.length });
+      return { ok: true, run: finished ?? run, answer: parsed.answer };
+    }
+    const verdict = parseVerdict(result.text);
+    if (!verdict) return finishFailed("Claude finished, but the answer was not a valid review verdict.", usage);
+    const finished = updatePlaybookRun(runId, {
+      status: "completed",
+      ...usage,
+      finishedAt: clock().toISOString(),
+      error: undefined,
+      report: { summary: `${verdict.decision}: ${verdict.summary}`.slice(0, 500), health: "ok", findings: [] },
+      owner: { ...record, verdict }
+    });
+    materials.delete(runId);
+    logger.info("owner run end", { ...context, decision: verdict.decision });
+    return { ok: true, run: finished ?? run, verdict };
+  } catch (error) {
+    logger.error("owner run crashed", { ...context, error: serializeError(error) });
+    return finishFailed(error instanceof Error ? error.message : "The owner run crashed.");
+  }
+}

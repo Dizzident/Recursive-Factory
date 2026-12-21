@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 
 import { ClaudeChat } from "@/app/components/claude-chat";
 import { AutoRefresh } from "@/components/auto-refresh";
+import { FeedbackSlot, isRecent } from "@/components/feedback-slot";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { SessionStatusBadge } from "@/components/status-badge";
@@ -33,6 +34,11 @@ export default async function SessionRunnerPage({
   const planSummary = session.planSummary ?? parsePlanSummary(session.plan);
   const canManageClaudeLogin = user.role === "power_user" || user.role === "admin";
   const reflectionInProgress = session.reflectionStatus === "pending" || session.reflectionStatus === "running";
+  // Feedback check-in: a just-finished session, or a plan that was just proposed.
+  const finishedNow = (session.status === "completed" || session.status === "failed") && isRecent(session.updatedAt);
+  const planProposedNow = session.status === "refining" && Boolean(session.plan) && isRecent(session.updatedAt);
+  const feedbackSubject = planProposedNow && !finishedNow ? ("plan" as const) : ("session" as const);
+  const feedbackPromptKey = finishedNow ? session.status : planProposedNow ? "proposed" : undefined;
 
   return (
     <section className="space-y-6">
@@ -42,6 +48,13 @@ export default async function SessionRunnerPage({
       </div>
 
       <ProjectSubNav projectId={projectId} active="sessions" />
+
+      <FeedbackSlot
+        subjectType={feedbackSubject}
+        subjectId={session.id}
+        pagePath={`/projects/${projectId}/sessions/${session.id}`}
+        promptKey={feedbackPromptKey}
+      />
 
       <header className="rf-panel p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">

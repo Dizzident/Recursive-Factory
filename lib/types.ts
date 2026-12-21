@@ -30,6 +30,8 @@ export interface Project {
   initializationRepositoryId?: string;
   initializedAt?: string;
   initializedByUserId?: string;
+  /** How many execution sessions of this project may run at once (each in its own git worktree). Absent = default. */
+  maxParallelSessions?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -89,9 +91,62 @@ export interface Session {
   claudeRuntimeSessionId?: string;
   claudeSessionId?: string;
   claudeAuthMode?: "cli_login" | "api_key" | "unavailable";
+  /** What the agent is doing, kept across restarts so the autopilot can tell finished work from interrupted work. */
+  agentTurn?: AgentTurnState;
+  /** Set when the autopilot started this session from queued improvement tasks. */
+  dispatchedTaskIds?: string[];
+  /** The plan is approved and the autopilot starts the agent as soon as no other session of the project is executing. */
+  autoStart?: boolean;
+  /** The session's own git worktree (absolute path), set when the agent first starts. Absent on legacy sessions (shared checkout). */
+  worktreePath?: string;
+  /** Branch the worktree was created from (default: the project's default branch). */
+  baseBranch?: string;
+  /** The branch the session works on (rf/session-<id> unless the brief names one). */
+  branchName?: string;
+  /** Parts of the code the session is predicted to touch (parallel sessions avoid overlapping areas). */
+  areas?: string[];
+  /** Why an approved session has not started yet (no free slot, or an area conflict with a running session). */
+  waitReason?: string;
+  /** Where the session's accepted branch is in the integration flow. */
+  integrationState?: IntegrationState;
   context?: SessionContext;
   logFilePath: string;
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface IntegrationState {
+  status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "escalated";
+  /** Merge attempts that were sent back to the session (conflict or failing checks). */
+  attempts: number;
+  queuedAt: string;
+  updatedAt: string;
+  /** Plain-language detail: what conflicted or which check failed. */
+  message?: string;
+  /** Commit on rf/integration after a clean merge. */
+  mergedCommit?: string;
+}
+
+/** The project's integration branch (rf/integration): what has been merged into it and whether it can go to the default branch. */
+export interface IntegrationBranchState {
+  branch: string;
+  /** "empty": nothing merged; "merging": a merge or its checks are running; "ready": merged and passing; "attention": needs a person. */
+  status: "empty" | "merging" | "ready" | "attention";
+  mergedSessionIds: string[];
+  queuedSessionIds: string[];
+  head?: string;
+  note?: string;
+  updatedAt: string;
+}
+
+export interface AgentTurnState {
+  state: "working" | "idle";
+  /** When the last turn ended (state "idle"). */
+  endedAt?: string;
+  /** "success" or the CLI's error subtype of the last result. */
+  subtype?: string;
+  /** The agent's final message of its last turn (truncated). */
+  lastText?: string;
   updatedAt: string;
 }
 
@@ -228,6 +283,16 @@ export interface SystemSettings {
    */
   sessionPermissionMode: SessionPermissionMode;
   githubAppSettings: string;
+  /** Share of completions (0-1) that may show the "How is this going?" prompt. */
+  feedbackSampleRate: number;
+  /** Minimum minutes between two feedback prompts for the same user. */
+  feedbackCooldownMinutes: number;
+  /** Execution sessions that may run at once across all projects (they share one Claude subscription). */
+  globalMaxParallelSessions: number;
+  /** Claude background jobs (reflections, playbook runs, investigations) that may run at once. */
+  backgroundJobCap: number;
+  /** Plan proposals for dispatched sessions that may run at once, outside the background job cap. */
+  planLaneSize: number;
   updatedAt: string;
 }
 
@@ -270,8 +335,15 @@ export interface Investigation {
 export interface ImprovementTask {
   id: string;
   sourceSessionId: string;
-  type: "scaffolding_update" | "application_update";
+  type: "scaffolding_update" | "application_update" | "playbook_update" | "documentation_update";
   description: string;
+  /** Approved by the playbook that owns the area (owner playbooks); the dispatcher needs no further approval. */
+  ownerApproved?: boolean;
+  ownerPlaybookId?: string;
+  /** Free labels, e.g. "security". */
+  labels?: string[];
+  /** For "documentation_update": the owner's proposed change to its own documents. */
+  docChange?: ProposedDocChange;
   /** Agent whose prompt the change targets (scaffolding updates). */
   targetAgentId?: string;
   reflectionText: string;
@@ -279,6 +351,12 @@ export interface ImprovementTask {
   /** Set for tasks raised by a playbook run (sourceSessionId is then "playbook-run:<runId>"). */
   projectId?: string;
   sourcePlaybookRunId?: string;
+  /** Set for "playbook_update" tasks: the structured proposal this task applies when approved. */
+  proposalId?: string;
+  /** Autopilot dispatch state: the session working on it, failed attempts, and whether it declined or blocked. */
+  dispatchSessionId?: string;
+  dispatchAttempts?: number;
+  dispatchState?: "declined" | "blocked";
   status: "queued" | "testing" | "approved" | "deployed" | "rejected";
   autoVerified: boolean;
   createdAt: string;
@@ -297,6 +375,8 @@ export interface RepositoryGeneratedFile {
 
 export interface SessionBranchPushRecord {
   status: "pushed" | "skipped" | "failed";
+  /** Why nothing was pushed (status "skipped"): lets the app tell "nothing to publish" from "try again later". */
+  reason?: "no_github_connection" | "nothing_to_push" | "detached_head";
   branch?: string;
   commits?: number;
   /** Plain-language outcome shown on the session page. */
@@ -308,16 +388,26 @@ export interface SessionBranchPushRecord {
 // Playbooks
 // ---------------------------------------------------------------------------
 
-export const PLAYBOOK_CATEGORIES = ["orchestrator", "monitoring", "devops", "improvement", "feature"] as const;
+export const PLAYBOOK_CATEGORIES = ["orchestrator", "monitoring", "devops", "improvement", "feature", "meta"] as const;
 export type PlaybookCategory = (typeof PLAYBOOK_CATEGORIES)[number];
 
 export const PLAYBOOK_COLLECTOR_IDS = [
+  "owned_documents",
   "app_logs",
   "sessions",
   "costs",
   "improvement_queue",
   "playbook_runs",
-  "deployment"
+  "deployment",
+  "playbook_review",
+  "feedback",
+  "npm_audit",
+  "secrets_scan",
+  "authz_scan",
+  "container_config",
+  "isolation_check",
+  "claude_permissions",
+  "host_safety"
 ] as const;
 export type PlaybookCollectorId = (typeof PLAYBOOK_COLLECTOR_IDS)[number];
 
@@ -335,6 +425,11 @@ export interface PlaybookBudget {
 
 export const PLAYBOOK_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type PlaybookEffort = (typeof PLAYBOOK_EFFORTS)[number];
+
+export type PlaybookReviewTargets =
+  | { mode: "all" }
+  | { mode: "category"; category: PlaybookCategory }
+  | { mode: "ids"; ids: string[] };
 
 export interface Playbook {
   id: string;
@@ -357,6 +452,16 @@ export interface Playbook {
   effort?: PlaybookEffort;
   /** When true the run form asks for a free-text input exposed as {{input}} (e.g. a feature request). */
   requiresInput?: boolean;
+  /** Which playbooks the playbook_review collector looks at (default: all playbooks of the project). */
+  reviewTargets?: PlaybookReviewTargets;
+  /** Adds the best "good" reference example to the prompt as {{reference_example}} (off by default). */
+  includeReferenceExample?: boolean;
+  /** Owner playbook: owns repository paths, can be consulted and reviews changes in its area. */
+  owner?: boolean;
+  /** Glob patterns (CODEOWNERS style) of repository paths this playbook owns. No two playbooks of a project may own the same path. */
+  ownedPaths?: string[];
+  /** Glob patterns of paths this playbook must review when work changes them. */
+  reviewPaths?: string[];
   /** Set by the seeder so templates can be recognised (and never re-created after deletion edits). */
   templateKey?: string;
   createdAt: string;
@@ -377,10 +482,74 @@ export interface PlaybookFinding {
   kind: PlaybookFindingKind;
 }
 
+export const GRADE_CRITERIA = ["groundedness", "actionability", "signalToNoise", "completeness", "costEfficiency"] as const;
+export type GradeCriterion = (typeof GRADE_CRITERIA)[number];
+
+/** Rubric grade of one run: five 1-5 scores, an overall 1-5 score and a one-line justification. */
+export interface RunGrade {
+  scores: Record<GradeCriterion, number>;
+  overall: number;
+  justification: string;
+  /** "reviewer:<reviewerRunId>" or "user:<userId>". A human grade replaces the reviewer's. */
+  gradedBy: string;
+  gradedAt: string;
+}
+
+export const PROPOSAL_CHANGE_FIELDS = ["promptTemplate", "instructions", "budget", "schedule", "model", "effort", "collectors"] as const;
+export type ProposalChangeField = (typeof PROPOSAL_CHANGE_FIELDS)[number];
+
+/** A reviewer's proposal for one playbook: one field and its full new value. */
+export type PlaybookChange =
+  | { field: "promptTemplate" | "instructions"; value: string }
+  | { field: "budget"; value: PlaybookBudget }
+  | { field: "schedule"; value: PlaybookTrigger }
+  | { field: "model"; value: string | null }
+  | { field: "effort"; value: PlaybookEffort | null }
+  | { field: "collectors"; value: PlaybookCollectorId[] };
+
+export interface ProposalGrade {
+  impact: number;
+  evidence: number;
+  risk: number;
+  effort: number;
+  /** Derived: higher impact and evidence raise it, higher risk and effort lower it. */
+  priority: number;
+}
+
+export interface ReportedRunGrade {
+  runId: string;
+  scores: Record<GradeCriterion, number>;
+  overall: number;
+  justification: string;
+}
+
+export interface ReportedProposal {
+  playbookId: string;
+  change: PlaybookChange;
+  rationale: string;
+  impact: number;
+  evidence: number;
+  risk: number;
+  effort: number;
+}
+
+export interface ReportedTriageItem {
+  feedbackId: string;
+  theme: string;
+  concerns: string;
+}
+
 export interface PlaybookReport {
   summary: string;
   health: "ok" | "degraded" | "failing";
   findings: PlaybookFinding[];
+  /** Playbook Reviewer only. */
+  grades?: ReportedRunGrade[];
+  proposals?: ReportedProposal[];
+  /** Feedback Triage only. */
+  triage?: ReportedTriageItem[];
+  /** Owner playbooks: a change to their own documents (applied as an owner-approved documentation task). */
+  proposedDocChange?: ProposedDocChange;
 }
 
 export interface ClaudeTokenUsage {
@@ -390,11 +559,50 @@ export interface ClaudeTokenUsage {
   cacheReadTokens: number;
 }
 
+/** A change to the owner's own documents: per file either the full new content or a unified diff. */
+export interface ProposedDocChange {
+  files: Array<{ path: string; content?: string; unifiedDiff?: string }>;
+  reason: string;
+}
+
+export interface ConsultAsker {
+  type: "user" | "dispatcher" | "planner" | "playbook" | "system";
+  id?: string;
+}
+
+export interface ConsultAnswer {
+  answer: string;
+  sources: Array<{ kind: "document" | "code"; path: string }>;
+  confidence: "low" | "medium" | "high";
+  proposedDocChange?: ProposedDocChange;
+}
+
+export type OwnerVerdict =
+  | { decision: "approve"; summary: string }
+  | { decision: "request_changes"; summary: string; reasons: string[] }
+  | { decision: "escalate"; summary: string; recommendation: string };
+
+export interface OwnerRunRecord {
+  kind: "consult" | "review" | "plan_review";
+  /** The question (consult) or what was reviewed (session id, plan). */
+  question?: string;
+  asker?: ConsultAsker;
+  answer?: ConsultAnswer;
+  verdict?: OwnerVerdict;
+  sessionId?: string;
+  files?: string[];
+  documentationTaskId?: string;
+  /** Proposed document paths dropped because they are outside the owner's ownedPaths. */
+  rejectedPaths?: string[];
+}
+
 export interface PlaybookRun {
   id: string;
   playbookId: string;
   projectId: string;
-  trigger: "schedule" | "manual";
+  /** Owner one-shots (consult, review) carry their question and outcome here instead of a report. */
+  owner?: OwnerRunRecord;
+  trigger: "schedule" | "manual" | "event";
   status: PlaybookRunStatus;
   startedByUserId?: string;
   /** Free-text input given to a manual run. */
@@ -407,12 +615,132 @@ export interface PlaybookRun {
   report?: PlaybookReport;
   error?: string;
   claudeSessionId?: string;
+  /** Playbook version the run executed with. */
+  versionNumber?: number;
+  /** Turns the CLI reported (objective signal). */
+  turnsUsed?: number;
+  grade?: RunGrade;
   createdAt: string;
   updatedAt: string;
 }
 
+/** The editable configuration of a playbook, as captured by each version. */
+export interface PlaybookConfigSnapshot {
+  instructions: string;
+  promptTemplate: string;
+  budget: PlaybookBudget;
+  trigger: PlaybookTrigger;
+  model?: string;
+  effort?: PlaybookEffort;
+  collectors: PlaybookCollectorId[];
+  windowHours: number;
+  reviewTargets?: PlaybookReviewTargets;
+  includeReferenceExample?: boolean;
+}
+
+export interface PlaybookVersion {
+  id: string;
+  playbookId: string;
+  number: number;
+  config: PlaybookConfigSnapshot;
+  note: string;
+  /** A user id, "proposal:<id>" for an approved reviewer proposal, or "system" (seed and migration). */
+  author: string;
+  createdAt: string;
+}
+
+export type ProposalStatus = "pending" | "approved" | "rejected";
+
+export interface PlaybookProposal {
+  id: string;
+  projectId: string;
+  playbookId: string;
+  /** Improvement Pipeline task (type playbook_update) carrying this proposal. */
+  taskId: string;
+  sourceRunId: string;
+  baseVersion: number;
+  change: PlaybookChange;
+  rationale: string;
+  grade: ProposalGrade;
+  status: ProposalStatus;
+  rejectionReason?: string;
+  /** Version created when the proposal was approved. */
+  appliedVersion?: number;
+  appliedAt?: string;
+  decidedByUserId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReferenceExample {
+  id: string;
+  playbookId: string;
+  runId: string;
+  kind: "good" | "bad";
+  note: string;
+  createdByUserId: string;
+  createdAt: string;
+}
+
+export const FEEDBACK_SUBJECT_TYPES = ["session", "playbook_run", "investigation", "plan", "page"] as const;
+export type FeedbackSubjectType = (typeof FEEDBACK_SUBJECT_TYPES)[number];
+export const FEEDBACK_STATUSES = ["new", "triaged", "resolved"] as const;
+export type FeedbackStatus = (typeof FEEDBACK_STATUSES)[number];
+
+export interface Feedback {
+  id: string;
+  userId: string;
+  projectId?: string;
+  subjectType: FeedbackSubjectType;
+  subjectId: string;
+  rating: "good" | "bad";
+  /** Stored redacted. */
+  comment: string;
+  pagePath: string;
+  status: FeedbackStatus;
+  /** Set by Feedback Triage. */
+  theme?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** One option a decision request offers. `needsText` options ask for a free-text note with the answer. */
+export interface DecisionOption {
+  id: string;
+  label: string;
+  description: string;
+  needsText?: boolean;
+}
+
+/** What answering a decision continues. The payload carries only ids, never secrets. */
+export type DecisionAction =
+  | { type: "approve_plan"; sessionId: string }
+  | { type: "accept_work"; sessionId: string }
+  | { type: "agent_question"; sessionId: string }
+  | { type: "resume_session"; sessionId: string }
+  | { type: "dispatch_tasks"; taskIds: string[] }
+  | { type: "apply_proposal"; proposalId: string }
+  | { type: "policy_change"; patch: Record<string, unknown>; requestedByUserId: string }
+  | { type: "record_only"; topic: "merge" | "deploy"; sessionId?: string };
+
+export interface DecisionRecord {
+  question: string;
+  options: DecisionOption[];
+  /** Policy rule that required the human, e.g. "plan_approval" or "hard_stop:credentials". */
+  ruleId: string;
+  /** One open or answered decision per key: the same question is never asked twice. */
+  dedupeKey: string;
+  /** Decisions of one project and delivery window share a batch so they are shown together. */
+  batchId: string;
+  action: DecisionAction;
+  answer?: { optionId: string; text?: string; answeredByUserId: string; answeredAt: string; outcome?: string };
+}
+
 export interface AttentionItem {
   id: string;
+  /** Absent on playbook items ("info"); "decision" items are asked of the user and answered, not acknowledged. */
+  kind?: "info" | "decision";
+  decision?: DecisionRecord;
   projectId: string;
   severity: AttentionSeverity;
   title: string;
@@ -421,7 +749,7 @@ export interface AttentionItem {
   link?: string;
   sourceRunId?: string;
   sourcePlaybookId?: string;
-  status: "open" | "acknowledged" | "dismissed";
+  status: "open" | "acknowledged" | "dismissed" | "answered";
   acknowledgedByUserId?: string;
   createdAt: string;
   updatedAt: string;
@@ -439,4 +767,67 @@ export interface ClaudeUsageRecord {
   refId?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+// --- Intervention policy and autopilot ---
+
+export type PolicyPreset = "guided" | "balanced" | "autonomous";
+export type TaskDispatchType = ImprovementTask["type"];
+
+export interface TaskDispatchRule {
+  mode: "auto" | "ask";
+  /** Tasks below this priority (0-100) are not dispatched automatically. */
+  minPriority: number;
+}
+
+/** The rules every gate reads. Presets define all of them; a project overrides single values. */
+export interface PolicyRules {
+  planApproval: "auto" | "ask" | "ask_when_risky";
+  /** "auto" accepts finished work only when the branch has commits, the tree is clean and typecheck + tests pass. */
+  sessionAcceptance: "auto" | "ask";
+  taskDispatch: Record<TaskDispatchType, TaskDispatchRule>;
+  playbookProposalApply: { mode: "auto" | "ask"; minGrade: number };
+  mergeToDefaultBranch: "auto" | "ask";
+  deploy: "auto" | "ask";
+  spend: { dailyUsd: number; monthlyUsd: number };
+  escalation: { maxFailures: number };
+  risk: { maxFiles: number; maxLines: number };
+  notifications: { delivery: "immediate" | "digest"; feedbackCheckins: boolean };
+}
+
+export interface PolicyOverrides {
+  planApproval?: PolicyRules["planApproval"];
+  sessionAcceptance?: PolicyRules["sessionAcceptance"];
+  taskDispatch?: Partial<Record<TaskDispatchType, Partial<TaskDispatchRule>>>;
+  playbookProposalApply?: Partial<PolicyRules["playbookProposalApply"]>;
+  mergeToDefaultBranch?: PolicyRules["mergeToDefaultBranch"];
+  deploy?: PolicyRules["deploy"];
+  spend?: Partial<PolicyRules["spend"]>;
+  escalation?: Partial<PolicyRules["escalation"]>;
+  risk?: Partial<PolicyRules["risk"]>;
+  notifications?: Partial<PolicyRules["notifications"]>;
+}
+
+export interface InterventionPolicy {
+  projectId: string;
+  preset: PolicyPreset;
+  overrides: PolicyOverrides;
+  /** User the autopilot acts as when it completes work (the GitHub connection used to push the branch). */
+  actingUserId?: string;
+  updatedByUserId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutopilotAuditEntry {
+  id: string;
+  projectId: string;
+  /** "autopilot", or the user id of the human who decided. */
+  actor: string;
+  ruleId: string;
+  kind: "automatic" | "decision_requested" | "decision_answered" | "blocked" | "recorded";
+  summary: string;
+  outcome: string;
+  refs?: Record<string, string>;
+  createdAt: string;
 }

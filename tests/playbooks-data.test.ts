@@ -112,13 +112,13 @@ describe("template seeding", () => {
     expect(listPlaybooks()).toHaveLength(0);
   });
 
-  it("creates the six templates once; only the orchestrator is enabled; edits and deletions persist", () => {
+  it("creates the templates once; only the orchestrator and the reviewer are enabled; edits and deletions persist", () => {
     makeFactoryProject();
     expect(seedPlaybookTemplates()).toBe(PLAYBOOK_TEMPLATES.length);
     const playbooks = listPlaybooks({ projectIds: ["p-recursive-factory"] });
-    expect(playbooks).toHaveLength(6);
+    expect(playbooks).toHaveLength(8);
     expect(playbooks.every((playbook) => playbook.agentId === "a-fullstack")).toBe(true);
-    expect(playbooks.filter((playbook) => playbook.enabled).map((playbook) => playbook.name)).toEqual(["Daily Orchestrator"]);
+    expect(playbooks.filter((playbook) => playbook.enabled).map((playbook) => playbook.name)).toEqual(["Daily Orchestrator", "Playbook Reviewer"]);
 
     const orchestrator = getPlaybook("pb-daily-orchestrator")!;
     expect(orchestrator.trigger).toEqual({ kind: "cron", cron: "0 7 * * *" });

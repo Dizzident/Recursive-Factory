@@ -1,7 +1,17 @@
-import { createAttentionItem, createImprovementTaskFromPlaybook } from "@/lib/mock-db";
+import { createAttentionItem, createDocumentationTask, createImprovementTaskFromPlaybook, getFeedback, updateFeedbackStatus } from "@/lib/mock-db";
+import { describeDocChange } from "@/lib/playbooks/doc-change";
+import { OWNER_TASK_LABELS } from "@/lib/playbooks/owner-templates";
+import { applyReviewerGrades, reviewTargetsOf } from "@/lib/playbooks/grading";
+import { createProposalsFromReport } from "@/lib/playbooks/proposals";
+import { redactText } from "@/lib/playbooks/text";
 import type { AttentionItem, Playbook, PlaybookReport, PlaybookRun } from "@/lib/types";
 
 const MAX_ATTENTION_ITEMS_PER_RUN = 10;
+
+function ownerLabels(playbook: Pick<Playbook, "templateKey">): string[] | undefined {
+  const label = playbook.templateKey ? OWNER_TASK_LABELS[playbook.templateKey] : undefined;
+  return label ? [label] : undefined;
+}
 const DIGEST_PREFIX = "Daily digest";
 
 export function digestTitle(date: Date): string {
@@ -21,6 +31,9 @@ const HEALTH_SEVERITY: Record<PlaybookReport["health"], AttentionItem["severity"
 export interface AppliedOutput {
   attentionItems: number;
   improvementTasks: number;
+  gradesApplied?: number;
+  proposalsCreated?: number;
+  feedbackTriaged?: number;
 }
 
 /**
@@ -77,11 +90,51 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
       runId: run.id,
       title: finding.title,
       detail: finding.detail,
-      recommendation: finding.recommendation
+      recommendation: finding.recommendation,
+      ...(playbook.owner ? { ownerPlaybookId: playbook.id, labels: ownerLabels(playbook) } : {})
     });
     if (task) {
       applied.improvementTasks += 1;
     }
+  }
+
+  // An owner changes its own documents through an owner-approved documentation task (reviewed by the owner afterwards).
+  if (playbook.owner && report.proposedDocChange) {
+    const task = createDocumentationTask({
+      projectId: playbook.projectId,
+      ownerPlaybookId: playbook.id,
+      runId: run.id,
+      title: `Update ${playbook.name} documents: ${report.proposedDocChange.reason.split("\n")[0].slice(0, 120)}`,
+      proposedChange: describeDocChange(report.proposedDocChange),
+      docChange: report.proposedDocChange,
+      labels: ownerLabels(playbook)
+    });
+    if (task) {
+      applied.improvementTasks += 1;
+    }
+  }
+
+  // Reviewer output: only playbooks that have the review collector may grade runs or propose changes.
+  if (playbook.collectors.includes("playbook_review")) {
+    const allowed = new Set(reviewTargetsOf(playbook).map((target) => target.id));
+    if (report.grades?.length) {
+      applied.gradesApplied = applyReviewerGrades(run, report.grades, allowed).applied;
+    }
+    if (report.proposals?.length) {
+      applied.proposalsCreated = createProposalsFromReport(run, report.proposals, allowed).created.length;
+    }
+  }
+  // Triage output: mark the project's new application feedback as triaged with its theme.
+  if (playbook.collectors.includes("feedback") && report.triage?.length) {
+    let triaged = 0;
+    for (const item of report.triage) {
+      const feedback = getFeedback(item.feedbackId);
+      if (feedback && feedback.projectId === playbook.projectId && feedback.status === "new" && feedback.subjectType !== "playbook_run") {
+        updateFeedbackStatus(feedback.id, "triaged", redactText(item.theme).slice(0, 120));
+        triaged += 1;
+      }
+    }
+    applied.feedbackTriaged = triaged;
   }
   return applied;
 }

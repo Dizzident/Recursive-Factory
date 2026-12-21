@@ -21,6 +21,18 @@ import { decryptSecret, encryptSecret, type EncryptedSecret } from "@/lib/securi
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
+import { changedConfigFields, sameConfig, snapshotPlaybook } from "@/lib/playbooks/snapshot";
+import { presetRules } from "@/lib/autonomy/policy";
+import { defaultSessionBranch } from "@/lib/git-worktrees";
+import {
+  DEFAULT_BACKGROUND_JOB_CAP,
+  DEFAULT_GLOBAL_MAX_PARALLEL_SESSIONS,
+  DEFAULT_MAX_PARALLEL_SESSIONS,
+  DEFAULT_PLAN_LANE_SIZE,
+  normalizeLimit
+} from "@/lib/parallel/limits";
+import { OWNER_TEMPLATES } from "@/lib/playbooks/owner-templates";
+import { detectOwnershipOverlap, parsePatterns } from "@/lib/playbooks/ownership";
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type {
   Agent,
@@ -29,12 +41,24 @@ import type {
   ClaudeUsageRecord,
   ClaudeUsageSource,
   ClaudeTokenUsage,
+  Feedback,
+  FeedbackStatus,
   Playbook,
+  PlaybookChange,
+  PlaybookConfigSnapshot,
+  PlaybookProposal,
+  PlaybookVersion,
+  ProposalGrade,
+  ReferenceExample,
   PlaybookRun,
   PlaybookRunStatus,
   DocumentationNode,
   GithubAuthorization,
+  AgentTurnState,
+  AutopilotAuditEntry,
+  DecisionRecord,
   ImprovementTask,
+  InterventionPolicy,
   Investigation,
   InvestigationResultItem,
   ParentRepository,
@@ -79,9 +103,16 @@ const TYPE_PLAYBOOK = "playbook";
 const TYPE_PLAYBOOK_RUN = "playbook_run";
 const TYPE_ATTENTION_ITEM = "attention_item";
 const TYPE_CLAUDE_USAGE = "claude_usage";
+const TYPE_PLAYBOOK_VERSION = "playbook_version";
+const TYPE_PLAYBOOK_PROPOSAL = "playbook_proposal";
+const TYPE_REFERENCE_EXAMPLE = "reference_example";
+const TYPE_FEEDBACK = "feedback";
+const TYPE_INTERVENTION_POLICY = "intervention_policy";
+const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
+const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "5";
+export const CURRENT_DATA_SCHEMA_VERSION = "9";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -142,8 +173,17 @@ function normalizeSystemSettings(settings: Partial<SystemSettings> | undefined):
     claudeAutoUpdateSchedule: "daily_midnight",
     sessionPermissionMode: settings?.sessionPermissionMode === "manual" ? "manual" : "auto",
     githubAppSettings: settings?.githubAppSettings || "recursive-factory-app",
+    feedbackSampleRate: clampNumber(settings?.feedbackSampleRate, 0, 1, 0.25),
+    feedbackCooldownMinutes: clampNumber(settings?.feedbackCooldownMinutes, 0, 24 * 60, 30),
+    globalMaxParallelSessions: normalizeLimit(settings?.globalMaxParallelSessions, DEFAULT_GLOBAL_MAX_PARALLEL_SESSIONS),
+    backgroundJobCap: normalizeLimit(settings?.backgroundJobCap, DEFAULT_BACKGROUND_JOB_CAP),
+    planLaneSize: normalizeLimit(settings?.planLaneSize, DEFAULT_PLAN_LANE_SIZE),
     updatedAt: settings?.updatedAt || new Date().toISOString()
   };
+}
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
 }
 
 function db() {
@@ -456,6 +496,33 @@ function setMetadata(key: string, value: string): void {
 function getMetadata(key: string): string | undefined {
   const row = db().prepare("SELECT value FROM metadata WHERE key = ?").get(key) as { value: string } | undefined;
   return row?.value;
+}
+
+/**
+ * The next id for a record type numbered `<prefix><n>`. Ids are never reused: a per-prefix counter in metadata only
+ * grows, and it starts above the highest id that exists. Counting records (the old approach) handed out an existing
+ * id again after a deletion, and the new record then overwrote that one.
+ */
+export function nextSequentialId(type: string, prefix: string, floor: number): string {
+  const counterKey = `id_counter:${prefix}`;
+  const pattern = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\d+)$`);
+  const highestExisting = (db().prepare("SELECT id FROM records WHERE type = ?").all(type) as Array<{ id: string }>).reduce((max, row) => {
+    const numeric = Number(row.id.match(pattern)?.[1] ?? 0);
+    return Number.isFinite(numeric) && numeric > max ? numeric : max;
+  }, floor);
+  const stored = Number(getMetadata(counterKey) ?? 0);
+  const next = Math.max(highestExisting, Number.isFinite(stored) ? stored : 0) + 1;
+  setMetadata(counterKey, String(next));
+  return `${prefix}${next}`;
+}
+
+/** Small key/value state for debouncing and bookkeeping that is not a record. */
+export function readMetadataValue(key: string): string | undefined {
+  return getMetadata(key);
+}
+
+export function writeMetadataValue(key: string, value: string): void {
+  setMetadata(key, value);
 }
 
 function upsertRecord(type: string, id: string, value: unknown): void {
@@ -1191,6 +1258,63 @@ function applyUpgradeToV5(): void {
   }
 }
 
+/** v6: playbook versions. Every existing playbook gets version 1 and its runs are stamped with it; settings gain feedback defaults. */
+function applyUpgradeToV6(): void {
+  const settings = getRecord<SystemSettings>(TYPE_SYSTEM_SETTINGS, "default");
+  if (settings) {
+    upsertRecord(TYPE_SYSTEM_SETTINGS, "default", normalizeSystemSettings(settings));
+  }
+  for (const playbook of listRecords<Playbook>(TYPE_PLAYBOOK)) {
+    if (!listPlaybookVersions(playbook.id).length) {
+      recordPlaybookVersion(playbook.id, snapshotPlaybook(playbook), { number: 1, note: "Initial version (migrated).", author: "system" });
+    }
+  }
+  for (const run of listRecords<PlaybookRun>(TYPE_PLAYBOOK_RUN)) {
+    if (run.versionNumber === undefined) {
+      upsertRecord(TYPE_PLAYBOOK_RUN, run.id, { ...run, versionNumber: 1 });
+    }
+  }
+}
+
+/** v7: intervention policies. Every existing project gets the Balanced preset; sessions and tasks need no changes. */
+function applyUpgradeToV7(): void {
+  for (const project of listAllProjects()) {
+    ensureInterventionPolicy(project.id);
+  }
+}
+
+/**
+ * v8: parallel sessions. Every existing project gets maxParallelSessions (2; the factory's own project 3), system
+ * settings gain the global cap, the background job cap and the plan lane. Sessions need no changes (worktree fields are
+ * optional: a session without a worktree keeps using the shared checkout).
+ */
+function applyUpgradeToV8(): void {
+  const settings = getRecord<SystemSettings>(TYPE_SYSTEM_SETTINGS, "default");
+  if (settings) {
+    upsertRecord(TYPE_SYSTEM_SETTINGS, "default", normalizeSystemSettings(settings));
+  }
+  for (const project of listAllProjects()) {
+    if (project.maxParallelSessions === undefined) {
+      upsertRecord(TYPE_PROJECT, project.id, { ...project, maxParallelSessions: defaultMaxParallelSessionsFor(project.id) });
+    }
+  }
+}
+
+/** New and migrated projects start at 2; the factory's own project is seeded with 3. */
+export function defaultMaxParallelSessionsFor(projectId: string): number {
+  return projectId === TEMPLATE_PROJECT_ID ? 3 : DEFAULT_MAX_PARALLEL_SESSIONS;
+}
+
+/**
+ * v9: owner playbooks. Self-contained and shape-only: ownership fields (`owner`, `ownedPaths`, `reviewPaths`), owner run
+ * records and the `documentation_update` task type are all optional, so no stored record changes. Existing projects get the
+ * owner templates (schedules disabled, still consultable) from `installOwnerTemplatesForAllProjects` at start-up, which is
+ * idempotent and needs an agent to exist; doing it there keeps the upgrade independent of seed data.
+ */
+function applyUpgradeToV9(): void {
+  // Nothing to rewrite.
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1214,6 +1338,22 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 4) {
     applyUpgradeToV5();
+    return;
+  }
+  if (fromVersion === 5) {
+    applyUpgradeToV6();
+    return;
+  }
+  if (fromVersion === 6) {
+    applyUpgradeToV7();
+    return;
+  }
+  if (fromVersion === 7) {
+    applyUpgradeToV8();
+    return;
+  }
+  if (fromVersion === 8) {
+    applyUpgradeToV9();
     return;
   }
 
@@ -1778,6 +1918,7 @@ export async function importProjectFromGithub(input: {
         defaultBranch: remote.value.defaultBranch
       }
     });
+    installOwnerTemplatesForProject(createdProject.id, { enableSchedules: true });
     const settings = getSystemSettings();
     const checkoutResult = cloneOrUpdateParentRepository({
       storagePath: settings.sourceCodeRoot,
@@ -1830,7 +1971,7 @@ function createGithubRepository(input: {
   }
 
   const repository: GithubRemoteRepository = {
-    id: `ghr-remote-${listRecords<GithubRemoteRepository>(TYPE_GITHUB_REMOTE_REPO).length + 1001}`,
+    id: nextSequentialId(TYPE_GITHUB_REMOTE_REPO, "ghr-remote-", 1000),
     githubOrg: input.githubOrg,
     githubRepoName: input.githubRepoName,
     githubUrl: `https://github.com/${input.githubOrg}/${input.githubRepoName}`,
@@ -1944,6 +2085,7 @@ export async function initializeProjectWithGithub(input: {
       githubOrg: input.githubOrg,
       createdByUserId: input.createdByUserId
     });
+    installOwnerTemplatesForProject(createdProject.id, { enableSchedules: true });
 
     const parentRepository = getParentRepositoryByProjectId(createdProject.id);
     if (!parentRepository) {
@@ -2043,11 +2185,13 @@ export function createProject(input: {
     status: "active",
     lastActivityAt: timestamp,
     repositorySource: input.existingRepository ? "imported" : "created",
+    maxParallelSessions: defaultMaxParallelSessionsFor(id),
     createdAt: timestamp,
     updatedAt: timestamp
   };
 
   upsertRecord(TYPE_PROJECT, project.id, project);
+  ensureInterventionPolicy(project.id, { actingUserId: input.createdByUserId });
 
   upsertRecord(TYPE_PROJECT_SETTINGS, project.id, {
     projectId: project.id,
@@ -2057,9 +2201,9 @@ export function createProject(input: {
     updatedAt: timestamp
   } satisfies ProjectSettings);
 
-  const members = listRecords<ProjectMember>(TYPE_PROJECT_MEMBER);
-  upsertRecord(TYPE_PROJECT_MEMBER, `pm-${members.length + 1}`, {
-    id: `pm-${members.length + 1}`,
+  const memberId = nextSequentialId(TYPE_PROJECT_MEMBER, "pm-", 0);
+  upsertRecord(TYPE_PROJECT_MEMBER, memberId, {
+    id: memberId,
     projectId: project.id,
     userId: input.createdByUserId
   } satisfies ProjectMember);
@@ -2982,9 +3126,9 @@ export function createAgent(input: {
   };
 
   upsertRecord(TYPE_AGENT, agent.id, agent);
-  const notes = listRecords<AgentVersionNote>(TYPE_AGENT_VERSION_NOTE);
-  upsertRecord(TYPE_AGENT_VERSION_NOTE, `av-${notes.length + 1}`, {
-    id: `av-${notes.length + 1}`,
+  const noteId = nextSequentialId(TYPE_AGENT_VERSION_NOTE, "av-", 0);
+  upsertRecord(TYPE_AGENT_VERSION_NOTE, noteId, {
+    id: noteId,
     agentId: agent.id,
     version: "1.0.0",
     note: "Initial version created.",
@@ -3035,9 +3179,9 @@ export function saveAgentVersionWithNote(input: { agentId: string; note: string 
   };
   upsertRecord(TYPE_AGENT, agent.id, updated);
 
-  const notes = listRecords<AgentVersionNote>(TYPE_AGENT_VERSION_NOTE);
-  upsertRecord(TYPE_AGENT_VERSION_NOTE, `av-${notes.length + 1}`, {
-    id: `av-${notes.length + 1}`,
+  const noteId = nextSequentialId(TYPE_AGENT_VERSION_NOTE, "av-", 0);
+  upsertRecord(TYPE_AGENT_VERSION_NOTE, noteId, {
+    id: noteId,
     agentId: updated.id,
     version: updated.version,
     note: input.note,
@@ -3066,11 +3210,10 @@ export function createSession(input: {
   context?: Session["context"];
 }): Session {
   const timestamp = new Date().toISOString();
-  const sessions = listRecords<Session>(TYPE_SESSION);
-  const numericId = 1200 + sessions.length + 1;
+  const sessionId = nextSequentialId(TYPE_SESSION, "s-", 1200);
 
   const session: Session = {
-    id: `s-${numericId}`,
+    id: sessionId,
     projectId: input.projectId,
     userId: input.userId,
     agentId: input.agentId,
@@ -3079,7 +3222,7 @@ export function createSession(input: {
     initialPrompt: input.initialPrompt,
     plan: "",
     context: input.context,
-    logFilePath: `/var/log/recursive/s-${numericId}.log`,
+    logFilePath: `/var/log/recursive/${sessionId}.log`,
     createdAt: timestamp,
     updatedAt: timestamp
   };
@@ -3234,14 +3377,21 @@ export function pushSessionWork(
     logger.info("session branch push skipped", { ...context, reason: "no_github_connection" });
     return recordSessionBranchPush(sessionId, {
       status: "skipped",
+      reason: "no_github_connection",
       message: `Not pushed: your account has no GitHub connection for ${parentRepository.githubOrg}.`
     });
   }
 
-  const parentRepositoryPath = join(getSystemSettings().sourceCodeRoot, project.id, "repo");
+  // A session with its own worktree pushes from there; if the worktree was already removed, its branch (which lives in
+  // the shared checkout's object store) is pushed from the shared checkout by name. Never whatever the shared HEAD is.
+  const sharedRepositoryPath = join(getSystemSettings().sourceCodeRoot, project.id, "repo");
+  const worktreeLive = Boolean(session.worktreePath) && existsSync(session.worktreePath!);
+  const parentRepositoryPath = worktreeLive ? session.worktreePath! : sharedRepositoryPath;
+  const explicitBranch = session.worktreePath && !worktreeLive ? session.branchName ?? defaultSessionBranch(session.id) : undefined;
   const result = push({
     projectId: project.id,
     parentRepositoryPath,
+    branch: explicitBranch,
     githubOrg: parentRepository.githubOrg,
     githubRepoName: parentRepository.githubRepoName,
     defaultBranch: parentRepository.defaultBranch,
@@ -3257,6 +3407,7 @@ export function pushSessionWork(
     logger.info("session branch push skipped", { ...context, reason: result.value.reason, branch: result.value.branch });
     return recordSessionBranchPush(sessionId, {
       status: "skipped",
+      reason: result.value.reason,
       branch: result.value.branch,
       message:
         result.value.reason === "detached_head"
@@ -3380,10 +3531,9 @@ export function inviteUser(email: string, role: UserRole): User {
     return updated;
   }
 
-  const users = listUsers();
   const timestamp = new Date().toISOString();
   const user: User = {
-    id: `u-${users.length + 1}`,
+    id: nextSequentialId(TYPE_USER, "u-", 0),
     username: buildUsernameFromEmail(email),
     email,
     passwordHash: hashPassword("changeme"),
@@ -3507,6 +3657,11 @@ export function updateSystemSettings(input: {
   claudeAutoUpdateEnabled?: boolean;
   sessionPermissionMode?: SystemSettings["sessionPermissionMode"];
   githubAppSettings: string;
+  feedbackSampleRate?: number;
+  feedbackCooldownMinutes?: number;
+  globalMaxParallelSessions?: number;
+  backgroundJobCap?: number;
+  planLaneSize?: number;
 }): SystemSettings {
   const updated = normalizeSystemSettings({
     defaultAiModel: input.defaultAiModel,
@@ -3519,6 +3674,11 @@ export function updateSystemSettings(input: {
     claudeAutoUpdateEnabled: input.claudeAutoUpdateEnabled,
     sessionPermissionMode: input.sessionPermissionMode ?? getSystemSettings().sessionPermissionMode,
     githubAppSettings: input.githubAppSettings,
+    feedbackSampleRate: input.feedbackSampleRate ?? getSystemSettings().feedbackSampleRate,
+    feedbackCooldownMinutes: input.feedbackCooldownMinutes ?? getSystemSettings().feedbackCooldownMinutes,
+    globalMaxParallelSessions: input.globalMaxParallelSessions ?? getSystemSettings().globalMaxParallelSessions,
+    backgroundJobCap: input.backgroundJobCap ?? getSystemSettings().backgroundJobCap,
+    planLaneSize: input.planLaneSize ?? getSystemSettings().planLaneSize,
     updatedAt: new Date().toISOString()
   });
 
@@ -3724,7 +3884,7 @@ export function getGithubAppSettingsSummary(): {
 
 export type PlaybookValidation = { ok: true; value: Playbook } | { ok: false; errors: string[] };
 
-function validatePlaybookReferences(input: PlaybookInput): string[] {
+function validatePlaybookReferences(input: PlaybookInput, selfId?: string): string[] {
   const errors: string[] = [];
   if (!getProjectById(input.projectId)) {
     errors.push("Project does not exist.");
@@ -3732,6 +3892,13 @@ function validatePlaybookReferences(input: PlaybookInput): string[] {
   const agent = getAgentById(input.agentId);
   if (!agent || !agent.isActive) {
     errors.push("Agent does not exist or is inactive.");
+  }
+  if (input.ownedPaths?.length) {
+    const others = listPlaybooks({ projectIds: [input.projectId] });
+    const probe = { id: selfId ?? "(new)", name: input.name, projectId: input.projectId, ownedPaths: input.ownedPaths };
+    for (const clash of detectOwnershipOverlap(probe, others)) {
+      errors.push(`"${clash.pattern}" overlaps ${clash.otherPattern}, which "${clash.playbookName}" already owns. Only one playbook may own a path.`);
+    }
   }
   return errors;
 }
@@ -3747,8 +3914,23 @@ function normalizePlaybookInput(input: PlaybookInput): PlaybookInput {
     trigger: input.trigger.kind === "cron" ? { kind: "cron", cron: (input.trigger.cron ?? "").trim().replace(/\s+/g, " ") } : { kind: "manual" },
     model: input.model?.trim() || undefined,
     effort: input.effort || undefined,
-    requiresInput: input.requiresInput ? true : undefined
+    requiresInput: input.requiresInput ? true : undefined,
+    reviewTargets: normalizeReviewTargets(input.reviewTargets),
+    includeReferenceExample: input.includeReferenceExample ? true : undefined,
+    owner: input.owner ? true : undefined,
+    ownedPaths: input.ownedPaths?.length ? parsePatterns("Owned paths", input.ownedPaths).patterns : undefined,
+    reviewPaths: input.reviewPaths?.length ? parsePatterns("Review paths", input.reviewPaths).patterns : undefined
   };
+}
+
+function normalizeReviewTargets(targets: Playbook["reviewTargets"]): Playbook["reviewTargets"] {
+  if (!targets) {
+    return undefined;
+  }
+  if (targets.mode === "ids") {
+    return { mode: "ids", ids: [...new Set(targets.ids.map((id) => id.trim()).filter(Boolean))].slice(0, 50) };
+  }
+  return targets.mode === "category" ? { mode: "category", category: targets.category } : { mode: "all" };
 }
 
 export function listPlaybooks(filter?: { projectIds?: string[] }): Playbook[] {
@@ -3762,37 +3944,50 @@ export function getPlaybook(playbookId: string): Playbook | undefined {
   return getRecord<Playbook>(TYPE_PLAYBOOK, playbookId);
 }
 
-export function createPlaybook(input: PlaybookInput, options?: { id?: string; templateKey?: string }): PlaybookValidation {
+export function createPlaybook(input: PlaybookInput, options?: { id?: string; templateKey?: string; author?: string }): PlaybookValidation {
   const normalized = normalizePlaybookInput(input);
-  const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized)];
+  const id = options?.id ?? `pb-${randomBytes(6).toString("hex")}`;
+  const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized, id)];
   if (errors.length) {
     return { ok: false, errors };
   }
   const timestamp = new Date().toISOString();
   const playbook: Playbook = {
     ...normalized,
-    id: options?.id ?? `pb-${randomBytes(6).toString("hex")}`,
+    id,
     templateKey: options?.templateKey,
     createdAt: timestamp,
     updatedAt: timestamp
   };
   upsertRecord(TYPE_PLAYBOOK, playbook.id, playbook);
+  recordPlaybookVersion(playbook.id, snapshotPlaybook(playbook), { number: 1, note: "Initial version.", author: options?.author ?? "system" });
   return { ok: true, value: playbook };
 }
 
 /** Updates editable fields. The owning project cannot change. */
-export function updatePlaybook(playbookId: string, input: Omit<PlaybookInput, "projectId">): PlaybookValidation | undefined {
+export function updatePlaybook(
+  playbookId: string,
+  input: Omit<PlaybookInput, "projectId">,
+  options?: { author?: string; note?: string }
+): PlaybookValidation | undefined {
   const existing = getPlaybook(playbookId);
   if (!existing) {
     return undefined;
   }
   const normalized = normalizePlaybookInput({ ...input, projectId: existing.projectId });
-  const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized)];
+  const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized, playbookId)];
   if (errors.length) {
     return { ok: false, errors };
   }
   const updated: Playbook = { ...existing, ...normalized, updatedAt: new Date().toISOString() };
   upsertRecord(TYPE_PLAYBOOK, playbookId, updated);
+  // Every edit of the versioned configuration is recorded; renames and other metadata edits are not.
+  const before = snapshotPlaybook(existing);
+  const after = snapshotPlaybook(updated);
+  if (!sameConfig(before, after)) {
+    const changed = changedConfigFields(before, after).join(", ");
+    recordPlaybookVersion(playbookId, after, { note: options?.note?.trim() || `Changed ${changed}.`, author: options?.author ?? "system" });
+  }
   return { ok: true, value: updated };
 }
 
@@ -3813,6 +4008,15 @@ export function deletePlaybook(playbookId: string): boolean {
   }
   for (const run of listPlaybookRuns(playbookId)) {
     deleteRecord(TYPE_PLAYBOOK_RUN, run.id);
+  }
+  for (const version of listPlaybookVersions(playbookId)) {
+    deleteRecord(TYPE_PLAYBOOK_VERSION, version.id);
+  }
+  for (const example of listReferenceExamples(playbookId)) {
+    deleteRecord(TYPE_REFERENCE_EXAMPLE, example.id);
+  }
+  for (const proposal of listPlaybookProposals({ playbookId })) {
+    deleteRecord(TYPE_PLAYBOOK_PROPOSAL, proposal.id);
   }
   deleteRecord(TYPE_PLAYBOOK, playbookId);
   return true;
@@ -3862,7 +4066,8 @@ export function getLatestPlaybookRun(playbookId: string): PlaybookRun | undefine
 }
 
 export function hasActivePlaybookRun(playbookId: string): boolean {
-  return listPlaybookRuns(playbookId).some((run) => ACTIVE_RUN_STATUSES.includes(run.status));
+  // Owner one-shots (consult, review) run beside the scheduled run and never block it.
+  return listPlaybookRuns(playbookId).some((run) => !run.owner && ACTIVE_RUN_STATUSES.includes(run.status));
 }
 
 /** Creates a queued run; returns undefined when the playbook already has a queued or running run. */
@@ -3871,9 +4076,11 @@ export function createPlaybookRun(input: {
   trigger: PlaybookRun["trigger"];
   startedByUserId?: string;
   input?: string;
+  /** Owner one-shot (consult / review): allowed while another run of the playbook is active. */
+  owner?: PlaybookRun["owner"];
 }): PlaybookRun | undefined {
   const playbook = getPlaybook(input.playbookId);
-  if (!playbook || hasActivePlaybookRun(input.playbookId)) {
+  if (!playbook || (!input.owner && hasActivePlaybookRun(input.playbookId))) {
     return undefined;
   }
   const timestamp = new Date().toISOString();
@@ -3883,8 +4090,10 @@ export function createPlaybookRun(input: {
     projectId: playbook.projectId,
     trigger: input.trigger,
     status: "queued",
+    versionNumber: getCurrentPlaybookVersionNumber(playbook.id),
     startedByUserId: input.startedByUserId,
     input: input.input?.trim() ? input.input.trim().slice(0, 8000) : undefined,
+    owner: input.owner,
     queuedAt: timestamp,
     createdAt: timestamp,
     updatedAt: timestamp
@@ -3968,6 +4177,49 @@ export function seedPlaybookTemplates(): number {
   return created;
 }
 
+/**
+ * Installs the owner playbooks (Architect, Security) for a project, once per template: new projects get them enabled,
+ * existing projects with schedules disabled (still consultable). Never overwrites an edited playbook, resurrects a
+ * deleted one, or creates one whose owned paths overlap another playbook's (that template is skipped and logged).
+ */
+export function installOwnerTemplatesForProject(projectId: string, options: { enableSchedules: boolean }): number {
+  const project = getProjectById(projectId);
+  if (!project) {
+    return 0;
+  }
+  const agentId =
+    projectId === TEMPLATE_PROJECT_ID && getAgentById(TEMPLATE_AGENT_ID)?.isActive ? TEMPLATE_AGENT_ID : listAgents().find((agent) => agent.isActive && !agent.draft)?.id;
+  if (!agentId) {
+    return 0; // retried at the next start, once an agent exists
+  }
+  let created = 0;
+  for (const template of OWNER_TEMPLATES) {
+    const marker = `owner_template_installed:${projectId}:${template.templateKey}`;
+    if (getMetadata(marker)) {
+      continue;
+    }
+    const { templateKey, ...fields } = template;
+    const id = projectId === TEMPLATE_PROJECT_ID ? `pb-${templateKey}` : `pb-${templateKey}-${projectId.replace(/^p-/, "")}`;
+    if (getPlaybook(id)) {
+      setMetadata(marker, new Date().toISOString());
+      continue;
+    }
+    const result = createPlaybook({ ...fields, enabled: options.enableSchedules, projectId, agentId }, { id, templateKey });
+    setMetadata(marker, new Date().toISOString());
+    if (result.ok) {
+      created += 1;
+    } else {
+      logger.warn("owner template not installed", { projectId, templateKey, errors: result.errors });
+    }
+  }
+  return created;
+}
+
+/** Start-up retry for projects created before an agent existed, and for projects added by other paths. */
+export function installOwnerTemplatesForAllProjects(): number {
+  return listAllProjects().reduce((sum, project) => sum + installOwnerTemplatesForProject(project.id, { enableSchedules: false }), 0);
+}
+
 // --- Attention inbox ---
 
 export function getAttentionItem(itemId: string): AttentionItem | undefined {
@@ -4048,7 +4300,8 @@ export function createAttentionItem(input: {
 
 export function resolveAttentionItem(itemId: string, status: "acknowledged" | "dismissed", userId: string): AttentionItem | undefined {
   const item = getAttentionItem(itemId);
-  if (!item) {
+  // Decision requests are answered (lib/autonomy/decisions.ts), never acknowledged or dismissed away.
+  if (!item || item.kind === "decision") {
     return undefined;
   }
   const updated: AttentionItem = { ...item, status, acknowledgedByUserId: userId, updatedAt: new Date().toISOString() };
@@ -4079,6 +4332,9 @@ export function createImprovementTaskFromPlaybook(input: {
   title: string;
   detail: string;
   recommendation: string;
+  /** Raised by an owner playbook: approved for dispatch by the owner, with labels such as "security". */
+  ownerPlaybookId?: string;
+  labels?: string[];
 }): ImprovementTask | undefined {
   const title = input.title.trim();
   const duplicate = listOpenImprovementTasksForProject(input.projectId).some((task) => task.description.trim().toLowerCase() === title.toLowerCase());
@@ -4095,6 +4351,48 @@ export function createImprovementTaskFromPlaybook(input: {
     description: title,
     reflectionText: input.detail,
     proposedChange: input.recommendation || title,
+    ...(input.ownerPlaybookId ? { ownerApproved: true, ownerPlaybookId: input.ownerPlaybookId } : {}),
+    ...(input.labels?.length ? { labels: input.labels } : {}),
+    status: "queued",
+    autoVerified: false,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_IMPROVEMENT_TASK, task.id, task);
+  return task;
+}
+
+/**
+ * Queues a documentation task for an owner's own change. The owner proposed it, so it is owner-approved: the dispatcher
+ * runs it like any other task and the resulting diff goes back through the owner's review before it is accepted.
+ */
+export function createDocumentationTask(input: {
+  projectId: string;
+  ownerPlaybookId: string;
+  runId: string;
+  title: string;
+  proposedChange: string;
+  docChange: NonNullable<ImprovementTask["docChange"]>;
+  labels?: string[];
+}): ImprovementTask | undefined {
+  const title = input.title.trim().slice(0, 200);
+  if (listOpenImprovementTasksForProject(input.projectId).some((task) => task.type === "documentation_update" && task.description.trim().toLowerCase() === title.toLowerCase())) {
+    return undefined;
+  }
+  const timestamp = new Date().toISOString();
+  const task: ImprovementTask = {
+    id: nextImprovementTaskId(),
+    sourceSessionId: `playbook-run:${input.runId}`,
+    sourcePlaybookRunId: input.runId,
+    projectId: input.projectId,
+    type: "documentation_update",
+    description: title,
+    reflectionText: input.docChange.reason,
+    proposedChange: input.proposedChange,
+    ownerApproved: true,
+    ownerPlaybookId: input.ownerPlaybookId,
+    docChange: input.docChange,
+    labels: input.labels,
     status: "queued",
     autoVerified: false,
     createdAt: timestamp,
@@ -4135,6 +4433,433 @@ export function listClaudeUsage(projectId: string, sinceIso: string): ClaudeUsag
   return listRecords<ClaudeUsageRecord>(TYPE_CLAUDE_USAGE)
     .filter((record) => record.projectId === projectId && record.createdAt >= sinceIso)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+// --- Playbook versions ---
+
+export function listPlaybookVersions(playbookId: string): PlaybookVersion[] {
+  return listRecords<PlaybookVersion>(TYPE_PLAYBOOK_VERSION)
+    .filter((version) => version.playbookId === playbookId)
+    .sort((a, b) => b.number - a.number);
+}
+
+export function getPlaybookVersion(playbookId: string, number: number): PlaybookVersion | undefined {
+  return getRecord<PlaybookVersion>(TYPE_PLAYBOOK_VERSION, playbookVersionId(playbookId, number));
+}
+
+function playbookVersionId(playbookId: string, number: number): string {
+  return `pv-${playbookId}-${number}`;
+}
+
+/** Highest recorded version number (1 for playbooks that predate versions). */
+export function getCurrentPlaybookVersionNumber(playbookId: string): number {
+  return listPlaybookVersions(playbookId)[0]?.number ?? 1;
+}
+
+/** Appends a version (the next number unless one is given). Versions are immutable once written. */
+export function recordPlaybookVersion(
+  playbookId: string,
+  config: PlaybookConfigSnapshot,
+  input: { number?: number; note: string; author: string }
+): PlaybookVersion {
+  const number = input.number ?? (listPlaybookVersions(playbookId)[0]?.number ?? 0) + 1;
+  const version: PlaybookVersion = {
+    id: playbookVersionId(playbookId, number),
+    playbookId,
+    number,
+    config: snapshotPlaybook(config),
+    note: input.note.slice(0, 500),
+    author: input.author,
+    createdAt: new Date().toISOString()
+  };
+  upsertRecord(TYPE_PLAYBOOK_VERSION, version.id, version);
+  return version;
+}
+
+// --- Playbook proposals (reviewer output; each is carried by an Improvement Pipeline task of type playbook_update) ---
+
+export function getPlaybookProposal(proposalId: string): PlaybookProposal | undefined {
+  return getRecord<PlaybookProposal>(TYPE_PLAYBOOK_PROPOSAL, proposalId);
+}
+
+export function listPlaybookProposals(filter?: { playbookId?: string; projectId?: string; status?: PlaybookProposal["status"] }): PlaybookProposal[] {
+  return listRecords<PlaybookProposal>(TYPE_PLAYBOOK_PROPOSAL)
+    .filter(
+      (proposal) =>
+        (!filter?.playbookId || proposal.playbookId === filter.playbookId) &&
+        (!filter?.projectId || proposal.projectId === filter.projectId) &&
+        (!filter?.status || proposal.status === filter.status)
+    )
+    .sort((a, b) => b.grade.priority - a.grade.priority || a.createdAt.localeCompare(b.createdAt));
+}
+
+/** Stores a proposal and the playbook_update task that carries it. The caller has validated the change and grade. */
+export function createPlaybookProposal(input: {
+  playbookId: string;
+  sourceRunId: string;
+  change: PlaybookChange;
+  rationale: string;
+  grade: ProposalGrade;
+  description: string;
+  proposedChange: string;
+}): { proposal: PlaybookProposal; task: ImprovementTask } | undefined {
+  const playbook = getPlaybook(input.playbookId);
+  if (!playbook) {
+    return undefined;
+  }
+  const timestamp = new Date().toISOString();
+  const proposalId = `pp-${randomBytes(6).toString("hex")}`;
+  const task: ImprovementTask = {
+    id: nextImprovementTaskId(),
+    sourceSessionId: `playbook-run:${input.sourceRunId}`,
+    sourcePlaybookRunId: input.sourceRunId,
+    projectId: playbook.projectId,
+    proposalId,
+    type: "playbook_update",
+    description: input.description,
+    reflectionText: input.rationale,
+    proposedChange: input.proposedChange,
+    status: "queued",
+    autoVerified: false,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  const proposal: PlaybookProposal = {
+    id: proposalId,
+    projectId: playbook.projectId,
+    playbookId: playbook.id,
+    taskId: task.id,
+    sourceRunId: input.sourceRunId,
+    baseVersion: getCurrentPlaybookVersionNumber(playbook.id),
+    change: input.change,
+    rationale: input.rationale,
+    grade: input.grade,
+    status: "pending",
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_IMPROVEMENT_TASK, task.id, task);
+  upsertRecord(TYPE_PLAYBOOK_PROPOSAL, proposal.id, proposal);
+  return { proposal, task };
+}
+
+export function updatePlaybookProposal(proposalId: string, patch: Partial<Omit<PlaybookProposal, "id" | "createdAt">>): PlaybookProposal | undefined {
+  const existing = getPlaybookProposal(proposalId);
+  if (!existing) {
+    return undefined;
+  }
+  const updated: PlaybookProposal = { ...existing, ...patch, updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_PLAYBOOK_PROPOSAL, proposalId, updated);
+  return updated;
+}
+
+// --- Reference examples ---
+
+export const MAX_REFERENCE_EXAMPLES_PER_PLAYBOOK = 5;
+
+/** Newest first. */
+export function listReferenceExamples(playbookId: string): ReferenceExample[] {
+  return listRecords<ReferenceExample>(TYPE_REFERENCE_EXAMPLE)
+    .filter((example) => example.playbookId === playbookId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+}
+
+/** Marks a run as a good or bad example (one mark per run; marking again replaces it). Keeps the newest few per playbook. */
+export function markReferenceExample(input: { runId: string; kind: "good" | "bad"; note: string; userId: string }): ReferenceExample | undefined {
+  const run = getPlaybookRun(input.runId);
+  if (!run) {
+    return undefined;
+  }
+  const existing = listReferenceExamples(run.playbookId).find((example) => example.runId === run.id);
+  if (existing) {
+    deleteRecord(TYPE_REFERENCE_EXAMPLE, existing.id);
+  }
+  const example: ReferenceExample = {
+    id: `rx-${randomBytes(6).toString("hex")}`,
+    playbookId: run.playbookId,
+    runId: run.id,
+    kind: input.kind,
+    note: input.note.trim().slice(0, 1000),
+    createdByUserId: input.userId,
+    createdAt: new Date().toISOString()
+  };
+  upsertRecord(TYPE_REFERENCE_EXAMPLE, example.id, example);
+  for (const surplus of listReferenceExamples(run.playbookId).slice(MAX_REFERENCE_EXAMPLES_PER_PLAYBOOK)) {
+    deleteRecord(TYPE_REFERENCE_EXAMPLE, surplus.id);
+  }
+  return example;
+}
+
+export function removeReferenceExample(exampleId: string): boolean {
+  const existing = getRecord<ReferenceExample>(TYPE_REFERENCE_EXAMPLE, exampleId);
+  if (!existing) {
+    return false;
+  }
+  deleteRecord(TYPE_REFERENCE_EXAMPLE, exampleId);
+  return true;
+}
+
+// --- Feedback ---
+
+export function createFeedbackRecord(input: Omit<Feedback, "id" | "status" | "createdAt" | "updatedAt">): Feedback {
+  const timestamp = new Date().toISOString();
+  const feedback: Feedback = {
+    ...input,
+    id: `fb-${Date.now().toString(36)}${randomBytes(3).toString("hex")}`,
+    status: "new",
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_FEEDBACK, feedback.id, feedback);
+  return feedback;
+}
+
+export function getFeedback(feedbackId: string): Feedback | undefined {
+  return getRecord<Feedback>(TYPE_FEEDBACK, feedbackId);
+}
+
+export function listFeedback(filter?: {
+  projectId?: string;
+  projectIds?: string[];
+  status?: FeedbackStatus;
+  rating?: Feedback["rating"];
+  subjectType?: Feedback["subjectType"];
+  subjectId?: string;
+  userId?: string;
+  sinceIso?: string;
+}): Feedback[] {
+  return listRecords<Feedback>(TYPE_FEEDBACK)
+    .filter(
+      (row) =>
+        (!filter?.projectId || row.projectId === filter.projectId) &&
+        (!filter?.projectIds || (row.projectId !== undefined && filter.projectIds.includes(row.projectId))) &&
+        (!filter?.status || row.status === filter.status) &&
+        (!filter?.rating || row.rating === filter.rating) &&
+        (!filter?.subjectType || row.subjectType === filter.subjectType) &&
+        (!filter?.subjectId || row.subjectId === filter.subjectId) &&
+        (!filter?.userId || row.userId === filter.userId) &&
+        (!filter?.sinceIso || row.createdAt >= filter.sinceIso)
+    )
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+}
+
+export function updateFeedbackStatus(feedbackId: string, status: FeedbackStatus, theme?: string): Feedback | undefined {
+  const existing = getFeedback(feedbackId);
+  if (!existing) {
+    return undefined;
+  }
+  const updated: Feedback = { ...existing, status, theme: theme ?? existing.theme, updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_FEEDBACK, feedbackId, updated);
+  return updated;
+}
+
+/** Per-user bookkeeping for the check-in prompt: when one was last shown and for which items. */
+export interface FeedbackPromptState {
+  lastShownAt?: string;
+  shownItems: string[];
+}
+
+export function getFeedbackPromptState(userId: string): FeedbackPromptState {
+  return getRecord<FeedbackPromptState & { createdAt?: string }>("feedback_prompt_state", userId) ?? { shownItems: [] };
+}
+
+export function saveFeedbackPromptState(userId: string, state: FeedbackPromptState): void {
+  upsertRecord("feedback_prompt_state", userId, { ...state, shownItems: state.shownItems.slice(-500) });
+}
+
+// --- Intervention policies, autopilot audit and counters (see lib/autonomy) ---
+
+export function getInterventionPolicy(projectId: string): InterventionPolicy | undefined {
+  return getRecord<InterventionPolicy>(TYPE_INTERVENTION_POLICY, projectId);
+}
+
+export function saveInterventionPolicy(policy: InterventionPolicy): InterventionPolicy {
+  const saved: InterventionPolicy = { ...policy, updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_INTERVENTION_POLICY, saved.projectId, saved);
+  return saved;
+}
+
+/** Creates the Balanced policy for a project that has none. Idempotent: an existing policy is returned untouched. */
+export function ensureInterventionPolicy(projectId: string, options?: { actingUserId?: string }): InterventionPolicy {
+  const existing = getInterventionPolicy(projectId);
+  if (existing) {
+    return existing;
+  }
+  const timestamp = new Date().toISOString();
+  // p-recursive-factory is still being validated: merge and deploy stay "ask". Balanced already asks for both, so
+  // this needs no override; the explicit check keeps it true if the Balanced defaults ever change.
+  const policy: InterventionPolicy = {
+    projectId,
+    preset: "balanced",
+    overrides: presetRules("balanced").mergeToDefaultBranch === "ask" && presetRules("balanced").deploy === "ask"
+      ? {}
+      : { mergeToDefaultBranch: "ask", deploy: "ask" },
+    actingUserId: options?.actingUserId,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_INTERVENTION_POLICY, projectId, policy);
+  return policy;
+}
+
+export function appendAutopilotAudit(input: Omit<AutopilotAuditEntry, "id" | "createdAt">): AutopilotAuditEntry {
+  const entry: AutopilotAuditEntry = {
+    ...input,
+    id: `au-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`,
+    createdAt: new Date().toISOString()
+  };
+  upsertRecord(TYPE_AUTOPILOT_AUDIT, entry.id, entry);
+  return entry;
+}
+
+export function listAutopilotAudit(projectId: string, limit = 50): AutopilotAuditEntry[] {
+  return listRecords<AutopilotAuditEntry>(TYPE_AUTOPILOT_AUDIT)
+    .filter((entry) => entry.projectId === projectId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+    .slice(0, limit);
+}
+
+interface AutopilotCounter {
+  key: string;
+  count: number;
+  updatedAt: string;
+}
+
+export function getAutopilotCounter(key: string): number {
+  return getRecord<AutopilotCounter>(TYPE_AUTOPILOT_COUNTER, key)?.count ?? 0;
+}
+
+export function incrementAutopilotCounter(key: string): number {
+  const count = getAutopilotCounter(key) + 1;
+  upsertRecord(TYPE_AUTOPILOT_COUNTER, key, { key, count, updatedAt: new Date().toISOString() } satisfies AutopilotCounter);
+  return count;
+}
+
+export function resetAutopilotCounter(key: string): void {
+  if (getRecord(TYPE_AUTOPILOT_COUNTER, key)) {
+    deleteRecord(TYPE_AUTOPILOT_COUNTER, key);
+  }
+}
+
+/** Open or answered decision with this key (a question is never asked twice). */
+export function findDecisionByKey(projectId: string, dedupeKey: string): AttentionItem | undefined {
+  return listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).find(
+    (item) => item.kind === "decision" && item.projectId === projectId && item.decision?.dedupeKey === dedupeKey
+  );
+}
+
+export function createDecisionItem(input: {
+  projectId: string;
+  title: string;
+  detail: string;
+  recommendation?: string;
+  severity: AttentionItem["severity"];
+  link?: string;
+  decision: DecisionRecord;
+}): AttentionItem {
+  const timestamp = new Date().toISOString();
+  const item: AttentionItem = {
+    id: `dec-${randomBytes(6).toString("hex")}`,
+    kind: "decision",
+    projectId: input.projectId,
+    severity: input.severity,
+    title: input.title.slice(0, 200),
+    detail: input.detail,
+    recommendation: input.recommendation,
+    link: input.link,
+    decision: input.decision,
+    status: "open",
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_ATTENTION_ITEM, item.id, item);
+  return item;
+}
+
+/**
+ * Compare-and-set for answering: only an open decision can be answered, and the first caller wins. better-sqlite3
+ * is synchronous, so the read and the write cannot interleave with another request in this process.
+ */
+export function answerDecisionItem(itemId: string, answer: NonNullable<DecisionRecord["answer"]>): AttentionItem | undefined {
+  const item = getAttentionItem(itemId);
+  if (!item || item.kind !== "decision" || !item.decision || item.status !== "open") {
+    return undefined;
+  }
+  const updated: AttentionItem = {
+    ...item,
+    status: "answered",
+    acknowledgedByUserId: answer.answeredByUserId,
+    decision: { ...item.decision, answer },
+    updatedAt: new Date().toISOString()
+  };
+  upsertRecord(TYPE_ATTENTION_ITEM, itemId, updated);
+  return updated;
+}
+
+export function setDecisionOutcome(itemId: string, outcome: string): void {
+  const item = getAttentionItem(itemId);
+  if (item?.decision?.answer) {
+    upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...item, decision: { ...item.decision, answer: { ...item.decision.answer, outcome } } });
+  }
+}
+
+/** Withdraws an open decision whose question no longer applies (the work was handled another way). */
+export function withdrawDecisionItem(itemId: string): void {
+  const item = getAttentionItem(itemId);
+  if (item?.kind === "decision" && item.status === "open") {
+    upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...item, status: "dismissed", updatedAt: new Date().toISOString() });
+  }
+}
+
+export function recordAgentTurn(sessionId: string, turn: Omit<AgentTurnState, "updatedAt">): Session | undefined {
+  const session = getSessionById(sessionId);
+  if (!session) {
+    return undefined;
+  }
+  const updated: Session = { ...session, agentTurn: { ...turn, updatedAt: new Date().toISOString() } };
+  upsertRecord(TYPE_SESSION, sessionId, updated);
+  return updated;
+}
+
+/** The project's own limit on parallel execution sessions (before the global cap is applied). */
+export function getProjectMaxParallelSessions(projectId: string): number {
+  return normalizeLimit(getProjectById(projectId)?.maxParallelSessions, defaultMaxParallelSessionsFor(projectId));
+}
+
+export function setProjectMaxParallelSessions(projectId: string, value: number): Project | undefined {
+  const project = getProjectById(projectId);
+  if (!project) {
+    return undefined;
+  }
+  const updated: Project = { ...project, maxParallelSessions: normalizeLimit(value, defaultMaxParallelSessionsFor(projectId)), updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_PROJECT, projectId, updated);
+  return updated;
+}
+
+export function patchSession(
+  sessionId: string,
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason">>
+): Session | undefined {
+  const session = getSessionById(sessionId);
+  if (!session) {
+    return undefined;
+  }
+  const updated: Session = { ...session, ...patch };
+  upsertRecord(TYPE_SESSION, sessionId, updated);
+  return updated;
+}
+
+export function patchImprovementTask(
+  taskId: string,
+  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState">>
+): ImprovementTask | undefined {
+  const task = getImprovementTask(taskId);
+  if (!task) {
+    return undefined;
+  }
+  const updated: ImprovementTask = { ...task, ...patch, updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_IMPROVEMENT_TASK, taskId, updated);
+  return updated;
 }
 
 export function resetDatabaseForTests(): void {

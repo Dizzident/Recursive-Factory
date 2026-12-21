@@ -1,18 +1,25 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { AutopilotActivity } from "@/components/autopilot-activity";
+import { OwnersPanel } from "@/components/owners-panel";
+import { ParallelSessionsPanel } from "@/components/parallel-sessions-panel";
 import { ProjectDeleteDialog } from "@/components/project-delete-dialog";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
 import {
   getProjectById,
   getProjectSettings,
+  listAutopilotAudit,
+  listUsers,
   isProjectInitializationRequired,
   listAgents,
   listDocumentationNodes,
   listRepositoriesForProject,
   listSessionsForProject
 } from "@/lib/mock-db";
+import { listConsultableOwners, listConsults, listOwnerReviews } from "@/lib/playbooks/consult";
+import { buildParallelSummary } from "@/lib/parallel/summary";
 import { computeSessionSuccessRate, formatSessionSuccessRate } from "@/lib/session-metrics";
 import { updateProjectSettingsAction } from "./actions";
 
@@ -40,6 +47,8 @@ export default async function ProjectOverviewPage({
   const activeAgentCount = listAgents().filter((agent) => agent.isActive).length;
   const settings = getProjectSettings(projectId);
   const requiresInitialization = isProjectInitializationRequired(projectId);
+  const audit = listAutopilotAudit(projectId, 15);
+  const userNames = new Map(listUsers().map((entry) => [entry.id, entry.username]));
 
   return (
     <section className="space-y-6">
@@ -49,6 +58,8 @@ export default async function ProjectOverviewPage({
 
       <ProjectSubNav projectId={projectId} active="overview" />
 
+      {query.saved === "question" ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Question sent. The answer appears below when the owner has looked at the documents and the code.</p> : null}
+      {query.error?.startsWith("ask_") ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">The question could not be sent ({query.error.slice(4).replace("_", " ")}).</p> : null}
       {query.saved === "settings" ? (
         <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Project settings saved.</p>
       ) : null}
@@ -126,6 +137,12 @@ export default async function ProjectOverviewPage({
           )}
         </div>
       </div>
+
+      <ParallelSessionsPanel projectId={projectId} summary={buildParallelSummary(projectId)} />
+
+      <OwnersPanel projectId={projectId} owners={listConsultableOwners(projectId)} consults={listConsults(projectId, 10)} decisions={listOwnerReviews(projectId, 10)} />
+
+      <AutopilotActivity entries={audit} users={userNames} />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <article className="rf-panel p-5">

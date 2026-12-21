@@ -1,0 +1,109 @@
+import { applyPolicyChange, isPolicyPreset } from "@/lib/autonomy/policy-store";
+import { clearFailures } from "@/lib/autonomy/guards";
+import { declineTasks, dispatchApprovedTasks, onSessionFailed, startOrQueueSession } from "@/lib/autonomy/dispatcher";
+import { RESTART_MESSAGE } from "@/lib/autonomy/recovery";
+import { startAgentInBackground } from "@/lib/claude/background-runtime";
+import { getPlaybookProposal, getSessionById, transitionSessionStatus } from "@/lib/mock-db";
+import { approveProposalAndSchedule, rejectProposal } from "@/lib/playbooks/service";
+import { transitionSession } from "@/lib/session-lifecycle";
+import type { AttentionItem, DecisionOption, PolicyOverrides, User } from "@/lib/types";
+
+/**
+ * What answering a decision does. Each branch returns a one-line, plain-language outcome that is stored with the answer
+ * and shown in the audit list. Branches never run an agent's side effect twice: answerDecision only calls this for the
+ * first answer.
+ */
+export async function runDecisionContinuation(
+  item: AttentionItem,
+  option: DecisionOption,
+  text: string | undefined,
+  user: Pick<User, "id" | "role">
+): Promise<string> {
+  const action = item.decision!.action;
+  switch (action.type) {
+    case "approve_plan": {
+      if (option.id !== "approve") {
+        transitionSessionStatus(action.sessionId, "refining");
+        releaseTasks(action.sessionId);
+        return "Plan rejected; the tasks went back in the queue.";
+      }
+      const outcome = await startOrQueueSession(action.sessionId);
+      return outcome === "started" ? "Plan approved; the agent started in the background." : outcome === "waiting" ? "Plan approved; it starts when the project's checkout is free." : "Plan approved, but the agent could not start yet. The autopilot will retry.";
+    }
+    case "accept_work": {
+      const session = getSessionById(action.sessionId);
+      if (!session || session.status !== "executing") {
+        return "The session is no longer executing; nothing to do.";
+      }
+      if (option.id === "accept") {
+        transitionSession(action.sessionId, "completed", { actorUserId: user.id });
+        return "Work accepted; the session is completed and its branch was published for review.";
+      }
+      if (option.id === "keep_going") {
+        const started = await startAgentInBackground({ sessionId: action.sessionId, message: text });
+        return started.ok ? "Your note was sent to the agent." : `Could not reach the agent: ${started.reason}`;
+      }
+      return stopSession(action.sessionId);
+    }
+    case "agent_question": {
+      if (option.id === "answer") {
+        const started = await startAgentInBackground({ sessionId: action.sessionId, message: text });
+        return started.ok ? "Your answer was sent to the agent." : `Could not reach the agent: ${started.reason}`;
+      }
+      return stopSession(action.sessionId);
+    }
+    case "resume_session": {
+      if (option.id === "retry") {
+        clearFailures("resume", action.sessionId);
+        const started = await startAgentInBackground({ sessionId: action.sessionId, message: RESTART_MESSAGE });
+        return started.ok ? "The agent was resumed." : `Could not resume the agent: ${started.reason}`;
+      }
+      return stopSession(action.sessionId);
+    }
+    case "dispatch_tasks": {
+      if (option.id !== "approve") {
+        declineTasks(action.taskIds);
+        return "Declined; the app will not ask about these tasks again.";
+      }
+      const result = await dispatchApprovedTasks(action.taskIds);
+      return result.status === "dispatched"
+        ? `Work planned as session ${result.sessionId}.`
+        : result.status === "failed"
+          ? `Could not start: ${result.reason}`
+          : "The tasks are no longer queued.";
+    }
+    case "apply_proposal": {
+      if (!getPlaybookProposal(action.proposalId)) {
+        return "The proposal no longer exists.";
+      }
+      const result =
+        option.id === "approve"
+          ? approveProposalAndSchedule(action.proposalId, user.id)
+          : rejectProposal(action.proposalId, user.id, text || "Rejected from a decision request.");
+      return result.ok ? (option.id === "approve" ? "Applied as a new playbook version." : "Rejected; the reviewer will see the reason.") : result.error;
+    }
+    case "policy_change": {
+      if (option.id !== "approve") {
+        return "Change declined; the policy stays as it was.";
+      }
+      const patch = action.patch as { preset?: unknown; overrides?: PolicyOverrides };
+      if (!isPolicyPreset(patch.preset)) {
+        return "The requested change was not valid and was not applied.";
+      }
+      applyPolicyChange(item.projectId, { preset: patch.preset, overrides: patch.overrides ?? {} }, user.id);
+      return "Policy changed.";
+    }
+    case "record_only":
+      return `Noted. The app does not ${action.topic === "merge" ? "merge" : "deploy"} yet, so nothing else happened.`;
+  }
+}
+
+function stopSession(sessionId: string): string {
+  transitionSession(sessionId, "failed", { errorSummary: "Stopped from a decision request." });
+  onSessionFailed(sessionId);
+  return "Stopped; the session is marked failed and nothing was published.";
+}
+
+function releaseTasks(sessionId: string): void {
+  onSessionFailed(sessionId);
+}

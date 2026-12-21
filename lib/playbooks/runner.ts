@@ -5,6 +5,7 @@ import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   createPlaybookRun,
   getAgentById,
+  getCurrentPlaybookVersionNumber,
   getPlaybook,
   getPlaybookRun,
   getProjectById,
@@ -13,7 +14,9 @@ import {
 import { runCollectors } from "@/lib/playbooks/collectors";
 import type { CollectorFn } from "@/lib/playbooks/collectors/types";
 import { applyPlaybookReport, raiseRunFailure } from "@/lib/playbooks/output";
-import { PLAYBOOK_REPORT_SCHEMA, parsePlaybookReport } from "@/lib/playbooks/schema";
+import { referenceExampleText } from "@/lib/playbooks/examples";
+import { onPlaybookRunFinished } from "@/lib/playbooks/review-trigger";
+import { parsePlaybookReport, reportSchemaFor } from "@/lib/playbooks/schema";
 import { redactText } from "@/lib/playbooks/text";
 import type { Playbook, PlaybookCollectorId, PlaybookRun, PlaybookRunStatus } from "@/lib/types";
 
@@ -98,13 +101,14 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
   const clock = deps.now ?? (() => new Date());
   const context = { runId, playbookId: playbook.id, projectId: playbook.projectId };
   const startedAt = clock();
-  updatePlaybookRun(runId, { status: "running", startedAt: startedAt.toISOString() });
+  updatePlaybookRun(runId, { status: "running", startedAt: startedAt.toISOString(), versionNumber: getCurrentPlaybookVersionNumber(playbook.id) });
   logger.info("playbook run start", context);
 
   const fail = (status: PlaybookRunStatus, error: string, extra: Partial<PlaybookRun> = {}) => {
     const message = redactText(error).slice(0, 2000);
     const finished = updatePlaybookRun(runId, { status, error: message, finishedAt: clock().toISOString(), ...extra });
     logger.warn("playbook run ended without a report", { ...context, status, error: message });
+    onPlaybookRunFinished(playbook.id);
     try {
       raiseRunFailure(playbook, finished ?? run, message, clock());
     } catch (raiseError) {
@@ -121,19 +125,25 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
     }
 
     const collected = await runCollectors(playbook.collectors, { project, playbook, now: startedAt }, deps.collectors);
-    const prompt = renderPromptTemplate(playbook.promptTemplate, {
+    const example = playbook.includeReferenceExample ? referenceExampleText(playbook.id) : undefined;
+    const variables = {
       ...collected,
+      reference_example: example ?? "(no reference example marked yet)",
       now: startedAt.toISOString(),
       project_name: project.name,
       window_hours: String(playbook.windowHours),
       input: run.input ? redactText(run.input) : "(no input given)"
-    });
+    };
+    let prompt = renderPromptTemplate(playbook.promptTemplate, variables);
+    if (example && !/\{\{\s*reference_example\s*\}\}/.test(playbook.promptTemplate)) {
+      prompt += `\n\n## Sample of the expected output (a past run that a human marked as good)\n${example}`;
+    }
 
     const result = await (deps.oneShot ?? runClaudeOneShot)({
       projectId: playbook.projectId,
       prompt,
       systemPrompt: buildPlaybookSystemPrompt(agent.systemPrompt, playbook),
-      jsonSchema: PLAYBOOK_REPORT_SCHEMA,
+      jsonSchema: reportSchemaFor(playbook),
       maxTurns: playbook.budget.maxTurns,
       maxBudgetUsd: playbook.budget.maxBudgetUsd,
       timeoutMs: playbook.budget.timeoutMinutes * 60_000,
@@ -145,16 +155,17 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
     });
 
     if (!result.ok) {
-      fail(statusForFailure(result), result.reason, { costUsd: result.costUsd, usage: result.usage, claudeSessionId: result.claudeSessionId });
+      fail(statusForFailure(result), result.reason, { costUsd: result.costUsd, usage: result.usage, claudeSessionId: result.claudeSessionId, turnsUsed: result.numTurns });
       return;
     }
 
-    const report = parsePlaybookReport(result.text);
+    const report = parsePlaybookReport(result.text, playbook);
     if (!report) {
       fail("failed", "Claude finished, but the answer was not a valid playbook report.", {
         costUsd: result.costUsd,
         usage: result.usage,
-        claudeSessionId: result.claudeSessionId
+        claudeSessionId: result.claudeSessionId,
+        turnsUsed: result.numTurns
       });
       return;
     }
@@ -165,6 +176,7 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
       costUsd: result.costUsd,
       usage: result.usage,
       claudeSessionId: result.claudeSessionId,
+      turnsUsed: result.numTurns,
       finishedAt: clock().toISOString(),
       error: undefined
     });

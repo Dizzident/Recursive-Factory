@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { hasLiveRuntimeForProject } from "@/lib/claude/runtime-session-service";
+import { sharedCheckoutInUse } from "@/lib/session-workspace";
 import { getSessionUser } from "@/lib/auth";
 import { getLogger } from "@/lib/logging/logger";
 import { logRequestEnd, logRequestStart } from "@/lib/logging/request-log";
@@ -43,7 +43,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
     projectId,
     destinationRoot,
     userId: user.id,
-    skipRemoteRefresh: hasLiveRuntimeForProject(projectId)
+    skipRemoteRefresh: sharedCheckoutInUse(projectId)
   });
   if (!checkout) {
     logRequestEnd(logger, requestLog, 500, { userId: user.id, reason: "checkout_failed" });

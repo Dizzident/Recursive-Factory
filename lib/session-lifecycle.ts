@@ -1,5 +1,8 @@
 import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
+import { onSessionAccepted, onSessionFailed } from "@/lib/autonomy/dispatcher";
 import { pushSessionWork, transitionSessionStatus } from "@/lib/mock-db";
+import { enqueueIntegration } from "@/lib/integration";
+import { cleanupSessionWorktree } from "@/lib/session-workspace";
 import type { Session } from "@/lib/types";
 
 /**
@@ -19,6 +22,18 @@ export function transitionSession(
   }
   if (updated && (status === "completed" || status === "failed")) {
     scheduleSessionReflection(sessionId);
+    // The branch is kept; the session's own checkout goes once its work is published (or the session failed).
+    cleanupSessionWorktree(sessionId);
+  }
+  // Accepted work is combined with the other accepted sessions' work, one branch at a time, in rf/integration.
+  if (updated && status === "completed") {
+    enqueueIntegration(sessionId);
+  }
+  // Improvement tasks the autopilot dispatched to this session follow its outcome.
+  if (updated && status === "completed") {
+    onSessionAccepted(sessionId);
+  } else if (updated && status === "failed") {
+    onSessionFailed(sessionId);
   }
   return updated;
 }

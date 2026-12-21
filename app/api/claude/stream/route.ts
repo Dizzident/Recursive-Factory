@@ -1,5 +1,4 @@
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
 
 import { getSessionUser } from "@/lib/auth";
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
@@ -9,17 +8,15 @@ import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-ru
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { logRequestEnd, logRequestError, logRequestStart } from "@/lib/logging/request-log";
+import { attachRuntimeRecorder } from "@/lib/claude/runtime-recorder";
 import {
-  clearAllPermissionRequestsForRuntime,
   ensureRuntimeSession,
+  findLiveRuntimeTabForAppSession,
   markRuntimeSessionStarted,
   markRuntimeSessionStopped,
-  persistPermissionRequest,
-  persistRuntimeEvent,
   persistStdinPayload,
   persistStdoutLine,
-  touchRuntimeSessionActivity,
-  updateRuntimeClaudeSessionId
+  touchRuntimeSessionActivity
 } from "@/lib/claude/runtime-session-service";
 import type { ClaudeEvent, ClaudeSseFrame } from "@/lib/claude/types";
 import {
@@ -28,6 +25,7 @@ import {
   hasProjectAccess,
   updateSessionClaudeRuntime
 } from "@/lib/mock-db";
+import { prepareSessionWorkspace } from "@/lib/session-workspace";
 import { transitionSession } from "@/lib/session-lifecycle";
 
 export const runtime = "nodejs";
@@ -80,7 +78,9 @@ export async function GET(request: Request) {
       headers: { "Content-Type": "application/json" }
     });
   }
-  const tabId = url.searchParams.get("tabId")?.trim() || "";
+  const requestedTabId = url.searchParams.get("tabId")?.trim() || "";
+  // Attach to the session's live process (maybe started by the autopilot) rather than starting a second one.
+  const tabId = (requestedTabId && findLiveRuntimeTabForAppSession(appSessionId, user.id)) || requestedTabId;
   const scopedRequestLogger = logger.withRequestContext({
     requestId: requestLog.requestId,
     userId: user.id,
@@ -122,7 +122,19 @@ export async function GET(request: Request) {
   }
 
   const settings = getSystemSettings();
-  const workingDirectory = join(settings.sourceCodeRoot, projectId, "repo");
+  // Each session works in its own git worktree (created on the first start, reused afterwards).
+  const workspace = await prepareSessionWorkspace(appSessionId);
+  if (!workspace.ok) {
+    scopedRequestLogger.error("workspace unavailable", { userId: user.id, projectId, appSessionId, reason: workspace.reason });
+    logRequestEnd(logger, requestLog, 200, { userId: user.id, streamEvent: "fatal_workspace_unavailable" });
+    return buildSingleEventStream({
+      runtimeSessionId: "",
+      appSessionId,
+      projectId,
+      event: { type: "error", message: workspace.reason, fatal: true }
+    });
+  }
+  const workingDirectory = workspace.cwd;
   const projectIdentity = ensureProjectUnixIdentity(projectId);
   mkdirSync(workingDirectory, { recursive: true });
   const auth = await resolveClaudeRuntimeAuth({
@@ -187,12 +199,14 @@ export async function GET(request: Request) {
     authMode: runtimeSession.auth.mode
   });
 
+  attachRuntimeRecorder({ manager: runtimeSession.manager, runtimeSessionId: runtimeSession.runtimeSessionId, appSessionId, projectId });
+
   if (!runtimeSession.started) {
     markRuntimeSessionStarted(runtimeSession.runtimeSessionId);
     if (appSession.status !== "completed" && appSession.status !== "failed") {
       transitionSession(appSessionId, "executing");
     }
-    const initialPrompt = initialExecutionPrompt(appSession, runtimeSession.claudeSessionId);
+    const initialPrompt = initialExecutionPrompt(getSessionById(appSessionId) ?? appSession, runtimeSession.claudeSessionId);
     runtimeSession.manager.start(initialPrompt);
   }
 
@@ -212,42 +226,8 @@ export async function GET(request: Request) {
         if (closed) {
           return;
         }
+        // Recording (event log, conversation id, cost, turn state) is done by the runtime recorder on the manager.
         touchRuntimeSessionActivity(runtimeSession.runtimeSessionId);
-        persistRuntimeEvent(runtimeSession.runtimeSessionId, event);
-
-        if (event.type === "permission_request") {
-          persistPermissionRequest(runtimeSession.runtimeSessionId, {
-            toolUseId: event.toolUseId,
-            toolName: event.toolName,
-            input: event.input
-          });
-        }
-
-        if (event.type === "result") {
-          clearAllPermissionRequestsForRuntime(runtimeSession.runtimeSessionId);
-          updateRuntimeClaudeSessionId(runtimeSession.runtimeSessionId, event.claudeSessionId || runtimeSession.manager.getClaudeSessionId());
-          updateSessionClaudeRuntime({
-            sessionId: appSessionId,
-            claudeSessionId: event.claudeSessionId || runtimeSession.manager.getClaudeSessionId()
-          });
-
-          // Keep successful sessions open for follow-up turns.
-          if (event.subtype && event.subtype !== "success") {
-            transitionSession(appSessionId, "failed", {
-              errorSummary: event.result || "Claude reported a non-success result."
-            });
-          }
-        }
-
-        if (event.type === "init") {
-          updateRuntimeClaudeSessionId(runtimeSession.runtimeSessionId, event.claudeSessionId);
-          updateSessionClaudeRuntime({
-            sessionId: appSessionId,
-            claudeSessionId: event.claudeSessionId,
-            authMode: event.auth.mode,
-            runtimeSessionId: runtimeSession.runtimeSessionId
-          });
-        }
 
         const frame: ClaudeSseFrame = {
           runtimeSessionId: runtimeSession.runtimeSessionId,
