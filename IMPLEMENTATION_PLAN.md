@@ -572,6 +572,8 @@ Not done or not verified:
 - [x] it-557: the running-session view returns Session status values (`pending_input`), and the dashboard no longer converts them
 - [x] it-579: the test run uses one per-run temp root (`rf-run-*`) as TMPDIR and removes it afterwards
 - [x] it-570: `AGENTS.md` says to check for test leftovers with a private TMPDIR, counted by prefix, instead of listing the shared /tmp
+- [x] it-569: a test run fails when anything is left in its per-run TMPDIR; tests create directories with `makeTempDir` (`tests/temp.ts`, removed after each test) and await the children they start
+- [x] it-571: every session's execution prompt asks for typecheck and tests before each commit, no leftover artifacts, and names the denied commands from the same list as `--disallowedTools`; `rm` and `sudo` are always denied
 
 ## it-560: see a regression-guard test fail
 

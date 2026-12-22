@@ -1,11 +1,12 @@
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildAgentHostBundle } from "./agent-host-build";
-import { waitUntil } from "./agent-host-harness";
+import { killAndWait, waitUntil } from "./agent-host-harness";
+import { makeTempDir } from "./temp";
 
 const root = resolve(__dirname, "..");
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
@@ -142,7 +143,7 @@ describe("the bundled agent host", () => {
   });
 
   it("drains, resumes and waits for a running bundled host, as the host deploy does", async () => {
-    const dir = mkdtempSync(join(bundle.dir, "live-"));
+    const dir = makeTempDir("live-", bundle.dir);
     const socketPath = join(dir, "run", "agent-host.sock");
     const env = {
       ...process.env,
@@ -164,7 +165,7 @@ describe("the bundled agent host", () => {
         expect(result.status, `${command.join(" ")}: ${result.stderr}${result.stdout}`).toBe(0);
       }
     } finally {
-      host.kill("SIGKILL");
+      await killAndWait(host);
     }
   }, 60_000);
 

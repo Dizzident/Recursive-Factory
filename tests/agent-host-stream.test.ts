@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -24,6 +24,7 @@ import type { ClaudeSseFrame } from "@/lib/claude/types";
 import { hasProjectAccess, listUsers } from "@/lib/mock-db";
 import { clearBusyProject, executingSession } from "./autonomy-helpers";
 import { MOCK_CLAUDE, startTestHost, isolateTempDir, waitUntil } from "./agent-host-harness";
+import { makeTempDir } from "./temp";
 
 isolateTempDir();
 
@@ -78,7 +79,7 @@ const hasResult = (frames: Parsed[]) => frames.some((entry) => entry.frame.event
 describe("GET /api/claude/stream (host-backed)", () => {
   it("starts the conversation in the host, replays it from offset 0 on reconnect and continues after Last-Event-ID", async () => {
     clearBusyProject();
-    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, ...(env ?? {}) }) as NodeJS.ProcessEnv });
+    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), ...(env ?? {}) }) as NodeJS.ProcessEnv });
     const session = executingSession({ idle: false });
     vi.mocked(getSessionUser).mockResolvedValue(admin);
     // The conversation's process is the mock (the route starts it with the default binary: point the host at the mock).
@@ -107,10 +108,26 @@ describe("GET /api/claude/stream (host-backed)", () => {
     await waitUntil(async () => (await host.client.status(runtimeSessionId)).sessions[0]!.state === "idle", 3000, "idle");
   });
 
+  it("starts the conversation with the deny list its execution prompt names", async () => {
+    clearBusyProject();
+    const log = join(makeTempDir("rf-stream-log-"), "claude.log");
+    await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), MOCK_CLAUDE_LOG: log, ...(env ?? {}) }) as NodeJS.ProcessEnv });
+    const session = executingSession({ idle: false });
+    vi.mocked(getSessionUser).mockResolvedValue(admin);
+    process.env.PATH = `${join(__dirname, "fixtures", "bin")}:${process.env.PATH}`;
+
+    await readStream(await get(session.id), hasResult);
+
+    const lines = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    const args: string[] = lines.find((entry) => entry.started).args;
+    expect(args[args.indexOf("--disallowedTools") + 1]).toBe("Bash(rm *),Bash(sudo *)");
+    expect(lines.find((entry) => entry.stdin).stdin).toContain("These are denied in this session: `rm`, `sudo`.");
+  });
+
   /** A conversation started by its owner through the route, idle again, with `total` logged events. */
   async function idleConversation() {
     clearBusyProject();
-    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, ...(env ?? {}) }) as NodeJS.ProcessEnv });
+    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), ...(env ?? {}) }) as NodeJS.ProcessEnv });
     const session = executingSession({ idle: false });
     vi.mocked(getSessionUser).mockResolvedValue(admin);
     process.env.PATH = `${join(__dirname, "fixtures", "bin")}:${process.env.PATH}`;
@@ -191,7 +208,7 @@ describe("GET /api/claude/stream (host-backed)", () => {
 
   it("asks the browser to retry when the host cannot say how long the conversation is", async () => {
     clearBusyProject();
-    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, ...(env ?? {}) }) as NodeJS.ProcessEnv });
+    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), ...(env ?? {}) }) as NodeJS.ProcessEnv });
     const session = executingSession({ idle: false });
     vi.mocked(getSessionUser).mockResolvedValue(admin);
     const status = vi.spyOn(host.client, "status").mockRejectedValue(new HostUnreachable("The agent host went away."));

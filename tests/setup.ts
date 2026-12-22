@@ -12,12 +12,15 @@ import { resetStartBackoffForTests } from "@/lib/dispatch/start-backoff";
 import { resetDispatchListenersForTests } from "@/lib/dispatch/events";
 import { resetProjectLocksForTests } from "@/lib/dispatch/lock";
 import { resetWorkflowListenersForTests } from "@/lib/workflows/signals";
+import { removeTempDirs } from "./temp";
 
 afterEach(async () => {
   // Hosts started by a test (in-process) are stopped here; the dynamic import keeps tests that do not use one light.
   const { closeTestHosts } = await import("./agent-host-harness");
   resetClaudeSessionStoreForTests();
   await closeTestHosts();
+  // After the hosts: their processes work in these directories.
+  removeTempDirs();
 });
 
 beforeEach(() => {

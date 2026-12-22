@@ -1,5 +1,9 @@
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+
 import { describe, expect, it, vi } from "vitest";
 
+import { ClaudeSessionManager } from "@/lib/claude/claude-session";
 import {
   buildExecutionPrompt,
   initialExecutionPrompt,
@@ -161,6 +165,43 @@ describe("buildExecutionPrompt", () => {
       expect(rules).toContain("Do not use `git stash` or `git reset --hard`");
       expect(rules).toContain("do not claim the test would catch it");
     }
+  });
+});
+
+describe("buildExecutionPrompt working rules", () => {
+  const rulesFor = (plan: string, disallowedTools?: string[]) => {
+    const prompt = buildExecutionPrompt({ initialPrompt: "Do it", plan }, disallowedTools);
+    return prompt.slice(prompt.indexOf("## Working rules"));
+  };
+  const deniedLine = (rules: string) => rules.split("\n").find((line) => line.startsWith("- These are denied"))!;
+
+  it("asks for typecheck and tests before each commit and for no leftovers, with or without a plan", () => {
+    for (const plan of ["Steps:\n1. Do it", ""]) {
+      const rules = rulesFor(plan);
+      expect(rules).toContain("Before each commit, run the project's typecheck and tests. If the project has none, or they fail, say so.");
+      expect(rules).toContain("Leave no temporary files or other artifacts behind. Report the full path of any you cannot remove.");
+      expect(deniedLine(rules)).toContain("`rm`, `sudo`. Do not work around a denial");
+    }
+  });
+
+  it("names rm and sudo whatever list it is given, and other rules as written", () => {
+    expect(deniedLine(rulesFor("", []))).toContain("`rm`, `sudo`.");
+    expect(deniedLine(rulesFor("", ["Bash(curl *)", "Bash(git push *)", "WebFetch"]))).toContain(
+      "`rm`, `sudo`, `curl`, `Bash(git push *)`, `WebFetch`."
+    );
+  });
+
+  it("names the same commands the CLI is told to deny", () => {
+    const custom = ["Bash(curl *)"];
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn() });
+    const spawnImpl = vi.fn((..._args: unknown[]) => child as never);
+    new ClaudeSessionManager({ cwd: process.cwd(), env: { ...process.env }, disallowedTools: custom }, { mode: "api_key" }, spawnImpl).start("Go");
+    const args = spawnImpl.mock.calls[0]![1] as string[];
+    const denied = args[args.indexOf("--disallowedTools") + 1]!.split(",").map((rule) => /^Bash\((\S+) \*\)$/.exec(rule)![1]);
+
+    const named = [...deniedLine(rulesFor("", custom)).split(". Do not")[0]!.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+    expect(named).toEqual(denied);
+    expect(named).toContain("curl");
   });
 });
 

@@ -6,6 +6,7 @@ import { HostUnreachable, ProtocolMismatch, HostRequestError } from "@/lib/agent
 import type { HostClient } from "@/lib/agent-host/client";
 import { HostSessionLink, credentialEnvOnly } from "@/lib/agent-host/session-link";
 import { noteHostReachable, noteHostUnreachable } from "@/lib/agent-host/backoff";
+import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { attachRuntimeRecorder } from "@/lib/claude/runtime-recorder";
 import {
   ensureRuntimeSession,
@@ -35,6 +36,8 @@ export interface BackgroundRuntimeDeps {
   /** The agent host client (tests point it at a host in the same process). */
   client?: HostClient;
   claudeBinary?: string;
+  /** Extra deny rules. They add to the default ones and cannot remove them. */
+  disallowedTools?: string[];
   workspace?: Parameters<typeof prepareSessionWorkspace>[1];
 }
 
@@ -98,7 +101,9 @@ export async function startAgentInBackground(
 
   const message = input.message?.trim();
   // Re-read: preparing the workspace recorded the worktree and branch the prompt names.
-  const execution = initialExecutionPrompt(getSessionById(session.id) ?? session, runtimeSession.claudeSessionId);
+  // One list for the prompt that names the denied commands and for the CLI that denies them.
+  const disallowedTools = resolveDisallowedTools(deps.disallowedTools);
+  const execution = initialExecutionPrompt(getSessionById(session.id) ?? session, runtimeSession.claudeSessionId, disallowedTools);
   const firstMessage = [execution, message].filter(Boolean).join("\n\n");
   let mode: Awaited<ReturnType<typeof runtimeSession.manager.attachOrStart>>;
   try {
@@ -111,6 +116,7 @@ export async function startAgentInBackground(
       options: {
         maxTurns: EXECUTION_MAX_TURNS,
         permissionMode: settings.sessionPermissionMode,
+        disallowedTools,
         resumeSessionId: runtimeSession.claudeSessionId || session.claudeSessionId,
         claudeBinary: deps.claudeBinary
       },
