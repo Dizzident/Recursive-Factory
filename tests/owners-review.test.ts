@@ -337,3 +337,32 @@ describe("owner plan review", () => {
     expect(result).toMatchObject({ plan: "asked" });
   });
 });
+
+describe("the change an owner reviews", () => {
+  it("is measured from the integration branch, so other sessions' accepted work is left out", async () => {
+    const { readSessionChange } = await import("@/lib/playbooks/owner-review");
+    const session = executingSession();
+    const bases: string[] = [];
+    const runner = async (input: { args: string[] }) => {
+      const range = input.args.find((arg) => arg.endsWith("...HEAD")) ?? "";
+      bases.push(range);
+      if (input.args[1] === "--name-only") return { status: 0, stdout: range.startsWith("rf/integration") ? "lib/own.ts\n" : "lib/own.ts\nlib/autonomy/policy.ts\n", stderr: "" };
+      return { status: 0, stdout: "diff", stderr: "" };
+    };
+    const change = await readSessionChange(session.id, runner as never);
+    expect(change?.files).toEqual(["lib/own.ts"]);
+    expect(bases[0]).toBe("rf/integration...HEAD");
+  });
+
+  it("falls back to the default branch when there is no integration branch", async () => {
+    const { readSessionChange } = await import("@/lib/playbooks/owner-review");
+    const session = executingSession();
+    const runner = async (input: { args: string[] }) => {
+      const range = input.args.find((arg) => arg.endsWith("...HEAD")) ?? "";
+      if (range.startsWith("rf/integration")) return { status: 128, stdout: "", stderr: "unknown revision" };
+      if (input.args[1] === "--name-only") return { status: 0, stdout: "lib/own.ts\n", stderr: "" };
+      return { status: 0, stdout: "diff", stderr: "" };
+    };
+    expect((await readSessionChange(session.id, runner as never))?.files).toEqual(["lib/own.ts"]);
+  });
+});

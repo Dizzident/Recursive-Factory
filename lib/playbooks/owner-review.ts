@@ -1,4 +1,5 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { createDocumentationTask, getParentRepositoryByProjectId, getPlaybook, getSessionById, listPlaybooks } from "@/lib/mock-db";
 import { createOwnerRun, executeOwnerRun } from "@/lib/playbooks/owner-run";
@@ -59,9 +60,15 @@ export async function readSessionChange(sessionId: string, runner: GitRunner): P
   const cwd = sessionWorkingDirectory(session);
   const defaultBranch = getParentRepositoryByProjectId(projectId)?.defaultBranch ?? "main";
   const git = (args: string[]) => runner({ projectId, cwd, command: "git", args, timeoutMs: GIT_TIMEOUT_MS });
-  // The session's own starting commit when known (it may be ahead of the default branch), else the default branch.
-  let base = session.baseCommit ?? `origin/${defaultBranch}`;
+  // The integration branch first: sessions merge it in, so measured from the default branch (which lags behind) a change
+  // also showed every other session's accepted work, and owners reviewed, or stopped on, files it never touched.
+  let base: string = INTEGRATION_BRANCH;
   let names = await git(["diff", "--name-only", `${base}...HEAD`]);
+  // Else the session's own starting commit when known (it may be ahead of the default branch), else the default branch.
+  if (names.status !== 0) {
+    base = session.baseCommit ?? `origin/${defaultBranch}`;
+    names = await git(["diff", "--name-only", `${base}...HEAD`]);
+  }
   if (names.status !== 0 && session.baseCommit) {
     base = `origin/${defaultBranch}`;
     names = await git(["diff", "--name-only", `${base}...HEAD`]);

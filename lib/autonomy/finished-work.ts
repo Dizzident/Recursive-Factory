@@ -159,9 +159,11 @@ const QUESTION_PATTERN = /\b(should i|shall i|do you want|would you like|which (
 async function recordChangedAreas(session: Session, inspection: CheckoutInspection, deps: FinishedWorkDeps): Promise<void> {
   if (inspection.commitsAhead <= 0) return;
   const runner = deps.runner ?? defaultCheckoutRunner;
-  const base = session.baseCommit ?? `origin/${inspection.defaultBranch}`;
+  const git = (base: string) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args: ["diff", "--name-only", `${base}...HEAD`], timeoutMs: GIT_TIMEOUT_MS });
   try {
-    const diff = await runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args: ["diff", "--name-only", `${base}...HEAD`], timeoutMs: GIT_TIMEOUT_MS });
+    // Measured from the integration branch, so other sessions' accepted work merged into this branch is not counted.
+    let diff = await git(INTEGRATION_BRANCH);
+    if (diff.status !== 0) diff = await git(session.baseCommit ?? `origin/${inspection.defaultBranch}`);
     const files = diff.status === 0 ? diff.stdout.split("\n").map((line) => line.trim()).filter(Boolean) : [];
     if (!files.length) return;
     const areas = [...new Set([...areasFromPaths(files), ...areasFromPaths(changedPathsFromPlanText(session.plan))])].sort();
