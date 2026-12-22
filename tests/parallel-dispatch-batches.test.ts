@@ -25,7 +25,7 @@ describe("one pass over a mixed queue", () => {
     expect(groupTasks(queued).map((batch) => [batch.areas, batch.tasks.length])).toEqual([
       [["lib/git-runtime"], 4],
       [["lib/git-runtime"], 1],
-      [["lib/other"], 1]
+      [["lib/other/area"], 1]
     ]);
 
     const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
@@ -33,7 +33,7 @@ describe("one pass over a mixed queue", () => {
     expect(result).toMatchObject({ status: "dispatched", also: [expect.objectContaining({ plan: "approved" })] });
 
     const sessions = listSessionsForProject(PROJECT).filter((session) => session.dispatchedTaskIds?.length);
-    expect(sessions.map((session) => session.areas)).toEqual([["lib/git-runtime"], ["lib/other"]]);
+    expect(sessions.map((session) => session.areas)).toEqual([["lib/git-runtime"], ["lib/other/area"]]);
     expect(getWaitingBatches(PROJECT)).toEqual([
       expect.objectContaining({ title: "Fix five in lib/git-runtime.ts", areas: ["lib/git-runtime"], reason: expect.stringContaining("Changes lib/git-runtime") })
     ]);
