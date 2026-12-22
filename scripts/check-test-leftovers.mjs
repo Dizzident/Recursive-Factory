@@ -32,7 +32,13 @@ function signalTests(signal) {
 
 /** Zombies do not count: they have stopped, but stay in the group until something reaps them. */
 function testsRunning() {
-  return readdirSync("/proc").some((entry) => {
+  let entries;
+  try {
+    entries = readdirSync("/proc");
+  } catch {
+    return false; // No /proc here: do not wait.
+  }
+  return entries.some((entry) => {
     if (!/^\d+$/.test(entry)) return false;
     try {
       const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
