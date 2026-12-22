@@ -520,6 +520,16 @@ Remaining (what was not done or not verified)
 - [ ] Known limit: answering a decision that starts work waits for a pass of the same project that is already planning
 - [ ] Known limit (unchanged): if the work of an approved "Start work on queued improvements" question fails to plan, the same question is not asked again
 
-### 31b) Agent session rules (it-512, it-513)
+### 31b) Agent session rules (it-512, it-513, it-543)
 - [x] it-512: AGENTS.md session section asks for `npm run typecheck` and `npm test` before committing and no test artifacts left behind
 - [x] it-513: AGENTS.md session section says `rm` and `sudo` are denied; a test keeps this in step with `DEFAULT_DISALLOWED_TOOLS`
+- [x] it-543: AGENTS.md session section says to grep `lib/mock-db.ts` for existing helpers before adding an exported one, keeping their hashing, encryption and redaction
+
+### 33b) Owner documents (2026-12-22)
+Documentation only; see `docs/OWNERS.md`. Branch `rf/owner-docs`.
+
+- [x] it-562, it-575, it-566, it-578: the Architect's and Security owner's starting documents (`docs/architecture/**`, `docs/decisions/**`, `docs/security/**`), written from the code
+
+Remaining
+- [ ] Not verified on the live host or with the real `claude` CLI: statements describe the repository's code only
+- [ ] The Architect template calls the flows document `flows.md` (`lib/playbooks/owner-templates.ts`); the document is `key-flows.md`
