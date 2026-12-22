@@ -18,6 +18,7 @@ Owner: Architect. The rules a change must follow. "Enforced by" names what catch
 | A test meant to catch a regression has been seen to fail; otherwise don't claim it would | **written only** (the execution prompt asks for it; `tests/session-plan.test.ts` checks only that the sentence is there) |
 | A change that makes a safety, hard-stop, redaction, access or authorization check ask, refuse or redact less often starts with tests of inputs that try to slip through, and gets an unanchored review pass before finishing | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
 | Assume an agent can change a path it can write between a root check and use; verify absolute security claims against the code, state remaining races or exceptions and record them as threat-model known gaps | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
+| No command waits on stdin with nothing feeding it; multi-step scripts run with `< /dev/null`; each step of a long loop has its own `timeout` | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
 
 ## Data
 
@@ -67,7 +68,7 @@ Next.js may load a module more than once (instrumentation hook, routes, pages).
 | Rule | Enforced by |
 |---|---|
 | Spawn project processes with the environment from `withProjectEnv`, never `process.env` | `tests/project-user-runtime.test.ts`; call sites reviewed by Security |
-| Maintenance commands run through `runAllowlistedCommand` (`lib/scheduler.ts`) get only an allowlisted environment, with no app secrets or Claude login; a new variable is added to the allowlist explicitly | `tests/scheduler-command-env.test.ts` |
+| Maintenance commands run through `runAllowlistedCommand` (`lib/maintenance-command.ts`) get only an allowlisted environment, with no app secrets or Claude login; a new variable is added to the allowlist explicitly | `tests/scheduler-command-env.test.ts` |
 | Git commands that carry a GitHub key run only through the git-user path (`runAsGitNetworkUser`, `lib/git-network.ts`), never as a project user and never with the key in arguments | `tests/git-network.test.ts` (records every spawn); `runGit` refuses network commands, `tests/git-worktrees.test.ts` |
 | One-shots are read-only | `lib/claude/one-shot.ts` passes allow and deny tool lists |
 | `rm`, `sudo` and the paid smoke check are denied in sessions, and `AGENTS.md` says so | `DEFAULT_DISALLOWED_TOOLS`, `tests/agents-instructions.test.ts` |

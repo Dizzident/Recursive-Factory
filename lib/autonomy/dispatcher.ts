@@ -1,5 +1,6 @@
 import { AUTOPILOT_ACTOR, recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
+import { findPriorWork } from "@/lib/autonomy/prior-work";
 import { triageQueue } from "@/lib/autonomy/queue-triage";
 import { createIntentJudge, describeIntentFinding } from "@/lib/autonomy/policy-intent";
 import type { IntentJudge } from "@/lib/autonomy/policy-intent";
@@ -18,6 +19,7 @@ import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { runInPlanLane } from "@/lib/claude/background-jobs";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
 import type { OneShotRunner, SessionPlanResult } from "@/lib/claude/session-plan";
+import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
 import { areasFromPaths, changedPathsFromPlanText, firstConflict, predictAreas, SHAREABLE_AREAS } from "@/lib/dispatch/areas";
@@ -63,7 +65,7 @@ import {
 } from "@/lib/parallel/capacity";
 import { TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import { cleanupSessionWorktree } from "@/lib/session-workspace";
-import type { ImprovementTask, Project, Session } from "@/lib/types";
+import type { ImprovementTask, PriorWorkReference, Project, Session } from "@/lib/types";
 import { launchDelivery } from "@/lib/workflows/delivery";
 
 type SessionPlanOk = Extract<SessionPlanResult, { ok: true }>;
@@ -391,6 +393,29 @@ function planFacts(plan: SessionPlanOk, owners?: PlanningOwners): PlanFacts {
 interface MadePlan {
   result: SessionPlanResult;
   owners?: PlanningOwners;
+  priorWork?: PriorWorkReference[];
+}
+
+/** Earlier work that looks like the queued tasks. A source that cannot be read is left out: planning goes on. */
+function lookUpPriorWork(projectId: string, tasks: ImprovementTask[], checkout: { cwd: string; baseCommit?: string }, mode?: GitRuntimeMode): PriorWorkReference[] {
+  try {
+    const git = (args: string[]) => {
+      const result = checkout.baseCommit ? runGit({ projectId, cwd: checkout.cwd, args, mode }) : undefined;
+      return result?.ok ? result.value.stdout : "";
+    };
+    const commits = git(["log", "-n", "200", "--no-show-signature", "--format=%H%x09%s", `${checkout.baseCommit}`])
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => ({ sha: line.slice(0, line.indexOf("\t")), subject: line.slice(line.indexOf("\t") + 1) }));
+    return findPriorWork(tasks, {
+      deployed: listImprovementTasks("deployed").filter((task) => improvementTaskProjectId(task) === projectId),
+      planText: git(["show", `${checkout.baseCommit}:IMPLEMENTATION_PLAN.md`]),
+      commits
+    });
+  } catch (error) {
+    logger.warn("could not compare queued tasks with earlier work", { projectId, error: serializeError(error) });
+    return [];
+  }
 }
 
 /** Writes one plan. The first one consults the owners; a revision reuses what they said then. */
@@ -399,7 +424,7 @@ function makePlan(
   tasks: ImprovementTask[],
   brief: string,
   deps: DispatchDeps,
-  revision?: { refinement: string; rejectedPlan: string; ownerAdvice?: string }
+  revision?: { refinement: string; rejectedPlan: string; ownerAdvice?: string; priorWork?: PriorWorkReference[] }
 ): Promise<MadePlan> {
   const project = getProjectById(projectId)!;
   const actor = autopilotActorUserId(projectId)!;
@@ -424,8 +449,11 @@ function makePlan(
           : { advice: "", unavailable: [] };
         owners = { ...consult, weakens: plannedSecurityWeakening(tasks, checkout.cwd) };
       }
+      // Looked up for the first plan; a revision reuses what was saved on the session.
+      const priorWork = revision ? revision.priorWork : lookUpPriorWork(projectId, tasks, checkout, deps.gitMode);
       const result = await generateSessionPlan(
         {
+          priorWork,
           projectId,
           projectName: project.name,
           prompt: brief,
@@ -437,7 +465,7 @@ function makePlan(
         },
         deps.planRunner
       );
-      return { result, owners };
+      return { result, owners, priorWork };
     } finally {
       checkout.release();
     }
@@ -448,13 +476,28 @@ function makePlan(
 
 export type PlanBatchResult = { ok: false; result: DispatchResult & { status: "failed" } } | { ok: true; session: Session; facts: PlanFacts };
 
+/** One audit entry per task that looks done, so a person can check it. Nothing else changes. */
+function recordPriorWork(projectId: string, sessionId: string, priorWork: readonly PriorWorkReference[]): void {
+  for (const taskId of new Set(priorWork.map((entry) => entry.taskId))) {
+    const matches = priorWork.filter((entry) => entry.taskId === taskId);
+    recordAutopilotEvent({
+      projectId,
+      ruleId: "task_dispatch",
+      kind: "recorded",
+      summary: `${taskId} may already be done (${matches.map((entry) => entry.ref).join(", ")})`,
+      outcome: `${sessionId} is asked to check first; nothing was closed or skipped. ${matches.map((entry) => `${entry.ref}: "${entry.excerpt}"`).join(" | ")}`,
+      refs: { sessionId, taskIds: taskId }
+    });
+  }
+}
+
 /** Phase 1: write the plan and create the session that carries it. */
 export async function planBatch(projectId: string, tasks: ImprovementTask[], deps: DispatchDeps = {}, hooks: { onSessionCreated?: () => void } = {}): Promise<PlanBatchResult> {
   const taskIds = tasks.map((task) => task.id);
   const actor = autopilotActorUserId(projectId)!;
   const agentId = defaultAgentFor(getProjectById(projectId)!)!;
   const brief = buildSessionBrief(tasks);
-  const { result: planResult, owners } = await makePlan(projectId, tasks, brief, deps);
+  const { result: planResult, owners, priorWork } = await makePlan(projectId, tasks, brief, deps);
   if (!planResult.ok) {
     const limit = noteUsageLimit(planResult.reason);
     // A used-up subscription is not the task's fault: it waits, and nothing counts against its retry limit.
@@ -476,7 +519,8 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
 
   const session: Session = createSession({ projectId, userId: actor, agentId, initialPrompt: brief });
   setSessionPlan(session.id, planResult.planText, { summary: planResult.summary, refinement: "", planCommit: planResult.planCommit });
-  patchSession(session.id, { type: "improvement", dispatchedTaskIds: taskIds, areas: planAreas(brief, planResult) });
+  patchSession(session.id, { type: "improvement", dispatchedTaskIds: taskIds, areas: planAreas(brief, planResult), priorWork: priorWork?.length ? priorWork : undefined });
+  recordPriorWork(projectId, session.id, priorWork ?? []);
   for (const task of tasks) {
     patchImprovementTask(task.id, { status: "testing", dispatchSessionId: session.id, holdUntil: undefined, holdReason: undefined, spendApprovedAt: undefined });
   }
@@ -639,7 +683,8 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
         ...review.reasons.map((reason) => `- ${reason}`)
       ].join("\n"),
       rejectedPlan: facts.planText,
-      ownerAdvice: facts.owners?.advice
+      ownerAdvice: facts.owners?.advice,
+      priorWork: session.priorWork
     });
     if (!revised.ok) {
       logger.warn("could not revise a plan after owner review", context);
