@@ -664,3 +664,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## it-664: progress notes at set points
 
 - [x] it-664: the execution prompt asks for a one-line status message after each commit and before any full test run, replacing the request before long tool runs. Instruction wording only; not tried in a real Claude run, and not live until the operator redeploys
+
+## Improvement tasks from s-1249: planning prompt and testing note
+
+- [x] it-641: the planning prompt asks a change that limits who sees an item to list every read and write path, who is allowed for each, and a refusal test for acting on it (`tests/session-plan.test.ts`). Instruction wording only; nothing checks the returned plan, and not tried in a real Claude run
+- [x] it-642: `AGENTS.md` says the test database is reset in `beforeEach`, what page render tests mock, and to run the tests that import a changed shared page (`tests/agents-instructions.test.ts`). A written rule only
