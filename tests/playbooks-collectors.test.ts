@@ -20,8 +20,10 @@ import {
   createPlaybookRun,
   createSession,
   getProjectById,
+  patchImprovementTask,
   patchSession,
   recordClaudeUsage,
+  recordSessionReflection,
   transitionSessionStatus,
   updatePlaybookRun
 } from "@/lib/mock-db";
@@ -193,6 +195,28 @@ describe("data collectors", () => {
     expect(output).toContain("reflection: $0.0500");
     expect(output).toContain("Cost watcher: $0.5000 over 1 runs, 1 stopped by budget");
     expect(output).not.toContain("99");
+  });
+
+  it("compares what reflection cost with what became of the tasks reflections filed", () => {
+    const session = createSession({ projectId: "p-recursive-core", userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+    const filed = recordSessionReflection(
+      session.id,
+      "r",
+      ["Ship it", "Drop it", "Duplicate it", "Already there", "Still open"].map((description) => ({ type: "application_update" as const, description, proposedChange: "c" }))
+    )!.tasks;
+    patchImprovementTask(filed[0].id, { status: "deployed" });
+    patchImprovementTask(filed[1].id, { status: "rejected" });
+    patchImprovementTask(filed[2].id, { status: "rejected", mergedIntoTaskId: filed[0].id });
+    patchImprovementTask(filed[3].id, { status: "rejected", closedAsFixedByTaskId: filed[0].id });
+    // A playbook's task is not reflection output.
+    createImprovementTaskFromPlaybook({ projectId: "p-recursive-core", runId: "pr-9", title: "From a playbook", detail: "d", recommendation: "r" });
+    recordClaudeUsage({ projectId: "p-recursive-core", source: "reflection", costUsd: 0.4, refId: session.id });
+    recordClaudeUsage({ projectId: "p-recursive-core", source: "reflection", costUsd: 0.2, refId: "s-other" });
+
+    const output = collectCosts({ ...context(1), now: new Date(Date.now() + 1000) });
+    expect(output).toContain("runs: 2, spend: $0.6000");
+    expect(output).toContain("tasks filed: 5 (deployed 1, rejected 1, merged as duplicates 1, closed as already fixed 1, open 1)");
+    expect(output).toContain("spend per deployed task: $0.6000");
   });
 
   it("lists open improvement tasks oldest first with age, including legacy session tasks", () => {
