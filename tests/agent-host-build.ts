@@ -1,0 +1,23 @@
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const root = resolve(__dirname, "..");
+
+/**
+ * Builds the agent host bundles into a temp copy of the image's layout (`dist/` next to package.json and
+ * node_modules), so tests run them with plain node and never touch the repository's own dist/.
+ */
+export function buildAgentHostBundle() {
+  const dir = mkdtempSync(join(tmpdir(), "rf-bundle-"));
+  const remove = () => rmSync(dir, { recursive: true, force: true });
+  copyFileSync(join(root, "package.json"), join(dir, "package.json"));
+  symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "dir");
+  const result = spawnSync(process.execPath, ["scripts/build-agent-host.mjs", join(dir, "dist")], { cwd: root, encoding: "utf8" });
+  if (result.status !== 0) {
+    remove();
+    throw new Error(`the agent host bundle did not build: ${result.stderr}`);
+  }
+  return { dir, host: join(dir, "dist", "agent-host.js"), ctl: join(dir, "dist", "agent-host-ctl.js"), remove };
+}

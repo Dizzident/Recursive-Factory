@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
@@ -13,11 +13,19 @@ import { decideTaskDispatch, presetRules } from "@/lib/autonomy/policy";
 import { parseConsultAnswer } from "@/lib/playbooks/owner-run";
 import { makeFactoryProject } from "./playbooks-helpers";
 
+const scratch: string[] = [];
+const tempDir = (prefix: string) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratch.push(dir);
+  return dir;
+};
+afterAll(() => scratch.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
 function setup() {
   const project = makeFactoryProject();
   installOwnerTemplatesForProject(project.id, { enableSchedules: false });
   const architect = listPlaybooks({ projectIds: [project.id] }).find((p) => p.name === "Architect")!;
-  const repoRoot = mkdtempSync(join(tmpdir(), "rf-owner-"));
+  const repoRoot = tempDir("rf-owner-");
   mkdirSync(join(repoRoot, "docs/architecture"), { recursive: true });
   writeFileSync(join(repoRoot, "docs/architecture/overview.md"), "# Overview\nThe scheduler lives in lib/scheduler.ts. api_key = \"sk-ant-abcdefghijklmnop\"\n");
   return { project, architect, repoRoot };
@@ -44,7 +52,7 @@ describe("owned documents collector", () => {
     expect(text).toContain("### docs/architecture/overview.md");
     expect(text).toContain("lib/scheduler.ts");
     expect(text).not.toContain("sk-ant-abcdefghijklmnop");
-    const empty = mkdtempSync(join(tmpdir(), "rf-owner-empty-"));
+    const empty = tempDir("rf-owner-empty-");
     expect(collectOwnedDocuments({ project, playbook: architect, now: new Date(), repoRoot: empty })).toContain("NO OWNED DOCUMENT EXISTS YET");
   });
 
@@ -126,6 +134,17 @@ describe("consult", () => {
     expect(consults[0].run.owner?.answer?.confidence).toBe("high");
   });
 
+  it("redacts a proposed document change and can leave it untasked", async () => {
+    const { architect, project, repoRoot } = setup();
+    const secret = "sk-ant-abcdefghijklmnopqrstuvwx";
+    const proposed = { files: [{ path: "docs/architecture/overview.md", unifiedDiff: `+token ${secret}` }], reason: `saw ${secret}` };
+    const oneShot = async () => ({ ok: true as const, text: JSON.stringify({ ...ANSWER, proposedDocChange: proposed }) });
+    const result = await askOwner(project.id, architect.id, "q", { type: "planner" }, { oneShot, repoRoot, skipDocumentationTask: true });
+    expect(result.ok && JSON.stringify(result.answer)).not.toContain(secret);
+    expect(result.ok && result.answer.proposedDocChange?.files).toHaveLength(1);
+    expect(listImprovementTasks().filter((task) => task.type === "documentation_update")).toHaveLength(0);
+  });
+
   it("parses answers defensively", () => {
     expect(parseConsultAnswer("nope", { ownedPaths: ["docs/**"] }).answer).toBeUndefined();
     const parsed = parseConsultAnswer(JSON.stringify({ answer: "a", confidence: "weird", sources: [{ path: "x" }, {}] }), { ownedPaths: ["docs/**"] });
@@ -143,7 +162,7 @@ describe("the code an owner reads", () => {
     const integration = join(root, projectId, "integration");
     mkdirSync(join(integration, ".git"), { recursive: true });
     expect(ownerCodeRoot(projectId)).toBe(integration);
-    const worktree = mkdtempSync(join(tmpdir(), "rf-owner-wt-"));
+    const worktree = tempDir("rf-owner-wt-");
     writeFileSync(join(worktree, ".git"), "gitdir: elsewhere\n");
     const session = createSession({ projectId: "p-recursive-factory", userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
     patchSession(session.id, { worktreePath: worktree });

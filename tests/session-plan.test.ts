@@ -51,6 +51,22 @@ describe("buildPlanPrompt", () => {
     expect(prompt).toContain("auth-service");
     expect(prompt).toContain("s-1: Earlier work");
     expect(prompt).toContain("do NOT create, modify, or delete any files");
+    expect(prompt).not.toContain("Advice from the owners");
+  });
+
+  it("adds the owners' advice, redacted and capped, and redacts the request, notes and rejected plan", () => {
+    const secret = "sk-ant-abcdefghijklmnopqrstuvwx";
+    const prompt = buildPlanPrompt({
+      ...baseInput,
+      prompt: `Request ${secret}`,
+      refinement: `Notes ${secret}`,
+      rejectedPlan: `Plan ${secret}`,
+      ownerAdvice: `Advice ${secret} ${"x".repeat(20_000)}`
+    });
+    expect(prompt).toContain("## Advice from the owners of the affected areas");
+    expect(prompt).toContain("advice truncated");
+    expect(prompt).not.toContain(secret);
+    expect(prompt.length).toBeLessThan(12_000);
   });
 });
 

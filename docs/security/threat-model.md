@@ -65,5 +65,5 @@ Highest first. None has a task ID.
 13. **Hard-stop and risk detection is keyword based**; unusual wording can pass.
 14. **No backups** of the database or volumes (`../architecture/data-model.md`).
 15. **Route role rules are per page and action.** `canAccessRoute` (`lib/access-rules.ts`) is not used as a gate.
-16. **The runtime image installs development dependencies.** `Dockerfile` runs `npm ci` without `--omit=dev`, so test and lint packages and their install scripts are part of the image the app and agent host run.
+16. **The runtime image installs development dependencies.** `Dockerfile` runs `npm ci` without `--omit=dev`, so test and lint packages and their install scripts are part of the image the app and agent host run. The image build also runs the `rolldown` bundler (`scripts/build-agent-host.mjs`), so its native binary is in that image too.
 17. **Cancelling a workflow run does not stop its agents.** Its session and playbook runs carry on, and a delivery session that then finishes gets a new run that can accept and integrate its work (`lib/workflows/engine.ts`, `delivery.ts`). Do not treat cancel as a stop.

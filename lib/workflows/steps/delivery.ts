@@ -1,9 +1,7 @@
 /** Change delivery steps: adapters over the dispatcher, finished-work, owner-review and integration services. */
-import { askForPlanApproval, planBatch, reviewBatchPlan, startApprovedBatch, startOrQueueSession } from "@/lib/autonomy/dispatcher";
+import { askForPlanApproval, gatePlanWithoutReview, planBatch, reviewBatchPlan, startApprovedBatch, startOrQueueSession } from "@/lib/autonomy/dispatcher";
 import type { PlanReviewPhase } from "@/lib/autonomy/dispatcher";
 import { checkFinishedTurn, concludeFinishedTurn, defaultCheckoutRunner, isReviewable } from "@/lib/autonomy/finished-work";
-import { assessPlanRisk, decidePlanApproval, detectHardStops } from "@/lib/autonomy/policy";
-import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { integrationEnabled } from "@/lib/integration";
 import { getAttentionItem, getSessionById } from "@/lib/mock-db";
 import { isSlotReserved } from "@/lib/parallel/capacity";
@@ -87,9 +85,7 @@ export const approval = guarded((context, bag) => {
   if (!review) {
     // The review step was removed from this workflow (a person's decision): the gate alone applies.
     const facts = run.states.plan.data?.facts as PlanReviewPhase["facts"];
-    const rules = loadPolicy(run.projectId).rules;
-    const risk = assessPlanRisk({ newRepositories: facts.newRepositories, filesToModify: facts.filesToModify, text: `${facts.planText}\n${session.initialPrompt}` }, rules.risk);
-    review = { gate: decidePlanApproval(rules, risk, { hardStops: detectHardStops(facts.planText) }), ownerNote: "", facts };
+    review = { gate: gatePlanWithoutReview(sessionId, facts), ownerNote: "", facts };
   }
   if (review.gate.outcome === "ask") {
     const asked = askForPlanApproval(sessionId, review);

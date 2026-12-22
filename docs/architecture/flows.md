@@ -19,7 +19,8 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 - Dispatched plans run in their own lane (`runInPlanLane`, `lib/claude/background-jobs.ts`) as a read-only one-shot (`lib/claude/session-plan.ts`).
 - The plan reads a detached **plan checkout** of the commit the session will start from (`lib/plan-checkout.ts`, `lib/git-base.ts`): a branch the brief names, else local `rf/integration` when ahead of the default branch, else the default branch.
 - **Gate** (`decidePlanApproval`): `auto`, `ask` or `ask_when_risky`. Risky: a new repository, the file-count limit, or text about sign-in, secrets, the git runtime, the sandbox or data migrations.
-- **Owner plan review** (`lib/playbooks/owner-review.ts`): for risky or hard-stop plans unless the policy is "ask every plan". All approving replaces asking, except on a hard stop. Concrete change requests regenerate the plan, at most `RF_MAX_PLAN_REVISIONS` (2) times. Otherwise a decision carries what the owners said.
+- **Owner consult** (`lib/playbooks/plan-owners.ts`): before the first plan, inside the plan lane; the answers are reused for revisions. An owner that cannot be consulted makes the gate ask.
+- **Owner plan review** (`lib/playbooks/owner-review.ts`): for risky or hard-stop plans unless the policy is "ask every plan", and always for plans touching security documents or the policy engine. All approving replaces asking, except on a hard stop. Concrete change requests regenerate the plan, at most `RF_MAX_PLAN_REVISIONS` (2) times; objectors keep reviewing until they approve. Otherwise a decision carries what the owners said (rules: `../OWNERS.md`).
 
 ## Sessions in worktrees
 

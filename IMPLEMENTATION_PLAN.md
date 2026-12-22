@@ -449,7 +449,7 @@ Remaining (what was not done or not verified)
 - [ ] Not verified: the check that a non-root project user cannot connect to the socket runs only when the test suite runs as root (`it.skipIf(!root)`); here the mode/owner checks stand in for it
 - [ ] Not done: no production build (`npm run build`), Docker build or deploy from this session (the operator deploys after review)
 - [ ] Decision for the user: the "Update agent host" button only drains (pauses every conversation); the host cannot restart its own container, so the operator runs `scripts/deploy-agent-host.sh` (the conversations resume by themselves once a host is up and not draining)
-- [ ] Decision for the user: the host runs the app's TypeScript through Node's type stripping (`--experimental-transform-types`, loader in `scripts/ts-loader.mjs`) instead of a compiled bundle, because no bundler is installed; a compiled entry would start faster and avoid the flag
+- [x] The host and its control tool are bundled at image build (`scripts/build-agent-host.mjs`, Rolldown) into `dist/agent-host.js` and `dist/agent-host-ctl.js` and run with plain `node`; the type-stripping flags and loader are gone. Not verified in Docker; the first rollout is `deploy-web.sh`, then `deploy-agent-host.sh`
 - [ ] Known limit: the host does not use the database: the app records everything from the host's event stream (at-least-once, idempotent), so the app's records lag while the app is down and catch up from the stored cursor
 - [ ] Known limit: the host's own crash loses running conversations' processes (state `exited`, reason `host_restarted`); section 27 recovery resumes those sessions through the host
 - [ ] Known limit: a conversation paused for a drain is resumed only if its session is still `executing`; otherwise it is stopped
@@ -494,7 +494,9 @@ Remaining
 - [ ] Not verified with the real `claude` CLI (no login in a session): the consult / verdict `--json-schema` shapes, a real read-only investigation and the Haiku audit cost are exercised with fakes only
 - [ ] Not done: the integration step (section 28) does not run its own owner review; owners review at finished-work detection, so work that conflicts at integration is reviewed again only after the agent's update turn
 - [ ] Not done: an accept by a person (decision answer) does not record the security change log entry; only automatic acceptance does
-- [ ] Not done: the planner and dispatcher do not yet call `askOwner` themselves (the API exists and is tested); only plan review and the review gate consult owners automatically
+- [x] The dispatcher and manual planner call `askOwner` before planning (it-546), with budget and failure limits (`lib/playbooks/plan-owners.ts`)
+- [x] Owner `request_changes` on a plan re-plans up to `RF_MAX_PLAN_REVISIONS`; objectors, hard stops and unavailable owners keep the user in the loop (it-561)
+- [x] Plans and session worktrees start from the same commit (`resolveSessionBase`, it-556: already in place, parity test added)
 - [ ] Not done: the Architect weekly check sees recent work through the `sessions` collector only (no merge/commit log collector); the `npm audit` collector needs network from the app container
 - [ ] Not done: the container check reads the repository's compose file, not the live container; Claude Code permission settings are read from the repository's `.claude/settings*.json`, not from the project users' homes
 - [ ] Known limit: `request_changes` hand-backs count against the policy's failure limit, then a person is asked; ownership of a path by one playbook is exclusive per project but `reviewPaths` of the templates are fixed defaults (editable per project)
@@ -520,11 +522,12 @@ Remaining (what was not done or not verified)
 - [ ] Known limit: answering a decision that starts work waits for a pass of the same project that is already planning
 - [ ] Known limit (unchanged): if the work of an approved "Start work on queued improvements" question fails to plan, the same question is not asked again
 
-### 31b) Agent session rules (it-512, it-513, it-519, it-543)
+### 31b) Agent session rules (it-512, it-513, it-519, it-533, it-543)
 - [x] it-512: AGENTS.md session section asks for `npm run typecheck` and `npm test` before committing and no test artifacts left behind
 - [x] it-513: AGENTS.md session section says `rm` and `sudo` are denied; a test keeps this in step with `DEFAULT_DISALLOWED_TOOLS`
 - [x] it-543: AGENTS.md session section says to grep `lib/mock-db.ts` for existing helpers before adding an exported one, keeping their hashing, encryption and redaction
 - [x] it-519: AGENTS.md session section says to prefer Write/Edit and to verify that scripted edits and heredoc files were applied
+- [x] it-533: AGENTS.md session section says to keep debug scratch files out of the working tree in private `mktemp -d` directories without secrets, and to typecheck after each file of a multi-file edit
 
 ### 33b) Owner documents (2026-12-22)
 Documentation only; see `docs/OWNERS.md`. Branch `rf/owner-docs`.

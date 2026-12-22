@@ -1,8 +1,11 @@
-import { spawnSync } from "node:child_process";
-import { accessSync, constants, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { buildAgentHostBundle } from "./agent-host-build";
+import { waitUntil } from "./agent-host-harness";
 
 const root = resolve(__dirname, "..");
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
@@ -20,7 +23,7 @@ describe("compose: the agent host service", () => {
     const host = service("agent-host");
     expect(host).toMatch(/image: recursive-factory:local/);
     expect(host).toMatch(/restart: unless-stopped/);
-    expect(host).toMatch(/scripts\/agent-host\.mjs/);
+    expect(host).toContain('command: ["node", "dist/agent-host.js"]');
     expect(host).toMatch(/RF_ROLE: agent-host/);
   });
 
@@ -105,11 +108,70 @@ describe("deploy scripts", () => {
   });
 });
 
-describe("the control tool", () => {
+describe("the bundled agent host", () => {
+  let bundle: ReturnType<typeof buildAgentHostBundle>;
+  beforeAll(() => {
+    bundle = buildAgentHostBundle();
+  }, 60_000);
+  afterAll(() => bundle?.remove());
+
+  it("has both entry points, with every @/ import inlined", () => {
+    for (const file of [bundle.host, bundle.ctl]) {
+      expect(existsSync(file), file).toBe(true);
+      expect(readFileSync(file, "utf8"), file).not.toMatch(/(from\s*|import\s*\(?\s*)["']@\//);
+    }
+  });
+
+  it("is built by the image and used by compose and both deploy scripts, with no type stripping or loader", () => {
+    expect(read("Dockerfile")).toMatch(/^RUN npm run build\nRUN npm run build:agent-host$/m);
+    expect(JSON.parse(read("package.json")).scripts["build:agent-host"]).toBe("node scripts/build-agent-host.mjs");
+    for (const name of ["deploy-web.sh", "deploy-agent-host.sh"]) {
+      expect(read(`scripts/${name}`), name).toContain("AGENT_CTL=(node dist/agent-host-ctl.js)");
+    }
+    for (const path of ["Dockerfile", "docker-compose.yml", "scripts/deploy-web.sh", "scripts/deploy-agent-host.sh"]) {
+      expect(read(path), path).not.toMatch(/experimental|ts-register|ts-loader|agent-host(-ctl)?\.mjs/);
+    }
+  });
+
+  it("the host deploy checks that the app has the control tool before it drains", () => {
+    const script = read("scripts/deploy-agent-host.sh");
+    const check = script.indexOf("exec -T app test -f dist/agent-host-ctl.js");
+    expect(check).toBeGreaterThan(-1);
+    expect(script.indexOf("ctl drain")).toBeGreaterThan(check);
+    expect(script.slice(check, script.indexOf("ctl status"))).toMatch(/deploy-web\.sh first[\s\S]*exit 1/);
+  });
+
+  it("drains, resumes and waits for a running bundled host, as the host deploy does", async () => {
+    const dir = mkdtempSync(join(bundle.dir, "live-"));
+    const socketPath = join(dir, "run", "agent-host.sock");
+    const env = {
+      ...process.env,
+      NODE_ENV: "test",
+      VITEST: "1",
+      RF_AGENT_HOST_ALLOW_NON_ROOT: "1",
+      RF_AGENT_HOST_SOCKET: socketPath,
+      RF_AGENT_HOST_STATE: join(dir, "state.json"),
+      RF_RUNTIME_DATA_ROOT: join(dir, "data"),
+      RF_TEST_DB_PATH: join(dir, "app.sqlite"),
+      RF_LOG_DIR: join(dir, "logs"),
+      RF_LOG_ENABLE_CONSOLE: "0"
+    } as unknown as NodeJS.ProcessEnv;
+    const host = spawn(process.execPath, [bundle.host], { cwd: bundle.dir, env, stdio: "ignore" });
+    try {
+      await waitUntil(() => existsSync(socketPath), 15_000, "the bundled host socket");
+      for (const command of [["status"], ["drain", "5"], ["resume-all"], ["wait-ready", "5"]]) {
+        const result = spawnSync(process.execPath, [bundle.ctl, ...command], { cwd: root, encoding: "utf8", env, timeout: 20_000 });
+        expect(result.status, `${command.join(" ")}: ${result.stderr}${result.stdout}`).toBe(0);
+      }
+    } finally {
+      host.kill("SIGKILL");
+    }
+  }, 60_000);
+
   it("rejects unknown commands without touching the host", () => {
     const result = spawnSync(
       process.execPath,
-      ["--experimental-transform-types", "--disable-warning=ExperimentalWarning", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--import", "./scripts/ts-register.mjs", "scripts/agent-host-ctl.mjs", "explode"],
+      [bundle.ctl, "explode"],
       { cwd: root, encoding: "utf8", env: { ...process.env, NODE_ENV: "test", VITEST: "1" } }
     );
     expect(result.status).toBe(64);
@@ -119,7 +181,7 @@ describe("the control tool", () => {
   it("reports an unreachable host with a non-zero status", () => {
     const result = spawnSync(
       process.execPath,
-      ["--experimental-transform-types", "--disable-warning=ExperimentalWarning", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--import", "./scripts/ts-register.mjs", "scripts/agent-host-ctl.mjs", "status"],
+      [bundle.ctl, "status"],
       { cwd: root, encoding: "utf8", env: { ...process.env, NODE_ENV: "test", VITEST: "1", RF_AGENT_HOST_SOCKET: "/tmp/definitely-not-here/agent-host.sock" } }
     );
     expect(result.status).toBe(2);

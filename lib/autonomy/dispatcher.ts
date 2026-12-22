@@ -1,9 +1,11 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { checkSpend, clearFailures, estimateSessionCostUsd, failureCount, projectSpend, recordFailure } from "@/lib/autonomy/guards";
-import { describeOwnerDecisions, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
-import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
-import type { GateOutcome } from "@/lib/autonomy/policy";
+import { describeOwnerDecisions, diffHardStopPaths, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
+import type { OwnerDecisionSummary, PlanObjection, PlanReviewResult } from "@/lib/playbooks/owner-review";
+import { consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, plannedSecurityWeakening, securityOwners } from "@/lib/playbooks/plan-owners";
+import type { PlanConsult } from "@/lib/playbooks/plan-owners";
+import type { GateOutcome, HardStopCategory, PlanRisk } from "@/lib/autonomy/policy";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { assessPlanRisk, decidePlanApproval, decideTaskDispatch, detectHardStops } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, listAutopilotProjectIds, loadPolicy } from "@/lib/autonomy/policy-store";
@@ -66,8 +68,19 @@ export const MAX_BATCH_SIZE = 3;
 /** A rejected plan's tasks are not planned again for this long, so the same question is not asked straight away. */
 export const REJECTION_HOLD_MS = 24 * 60 * 60_000;
 const DEFAULT_PRIORITY = 50;
+const DEFAULT_PLAN_REVISIONS = 2;
+
+/** RF_MAX_PLAN_REVISIONS: a whole number, 0 or more; anything else falls back to the default with a warning. */
+export function parseMaxPlanRevisions(value: string | undefined): number {
+  const text = value?.trim();
+  if (!text) return DEFAULT_PLAN_REVISIONS;
+  if (/^\d+$/.test(text) && Number.isSafeInteger(Number(text))) return Number(text);
+  logger.warn("invalid RF_MAX_PLAN_REVISIONS; using the default", { limit: DEFAULT_PLAN_REVISIONS });
+  return DEFAULT_PLAN_REVISIONS;
+}
+
 /** How many times a plan is revised with the owners' requested changes before a person is asked. */
-export const MAX_PLAN_REVISIONS = Number(process.env.RF_MAX_PLAN_REVISIONS || "2");
+export const MAX_PLAN_REVISIONS = parseMaxPlanRevisions(process.env.RF_MAX_PLAN_REVISIONS);
 const SESSION_TASK_TYPES: ReadonlySet<ImprovementTask["type"]> = new Set(["application_update", "scaffolding_update", "documentation_update"]);
 
 /** Task priority 0-100: a playbook proposal carries its grade; other tasks have no grade and rank in the middle. */
@@ -349,34 +362,76 @@ export interface PlanFacts {
   planText: string;
   newRepositories: number;
   filesToModify: SessionPlanOk["plan"]["filesToModify"];
+  changedPaths?: string[];
+  /** What the owners contributed before the first plan was written. */
+  owners?: PlanningOwners;
 }
 
-function planFacts(plan: SessionPlanOk): PlanFacts {
-  return { planText: plan.planText, newRepositories: plan.plan.newRepositories.length, filesToModify: plan.plan.filesToModify };
+export interface PlanningOwners extends PlanConsult {
+  /** Planned security document changes that weaken them or cannot be compared. */
+  weakens: string[];
 }
 
-function makePlan(projectId: string, taskIds: string[], brief: string, deps: DispatchDeps, revision?: { refinement: string; rejectedPlan: string }): Promise<SessionPlanResult> {
+function planFacts(plan: SessionPlanOk, owners?: PlanningOwners): PlanFacts {
+  return { planText: plan.planText, newRepositories: plan.plan.newRepositories.length, filesToModify: plan.plan.filesToModify, changedPaths: plan.plan.changedPaths, owners };
+}
+
+interface MadePlan {
+  result: SessionPlanResult;
+  owners?: PlanningOwners;
+}
+
+/** Writes one plan. The first one consults the owners; a revision reuses what they said then. */
+function makePlan(
+  projectId: string,
+  tasks: ImprovementTask[],
+  brief: string,
+  deps: DispatchDeps,
+  revision?: { refinement: string; rejectedPlan: string; ownerAdvice?: string }
+): Promise<MadePlan> {
   const project = getProjectById(projectId)!;
   const actor = autopilotActorUserId(projectId)!;
   const agentId = defaultAgentFor(project)!;
+  const failed = (reason: string): MadePlan => ({ result: { ok: false, reason, authUnavailable: false } });
   // Plans run in their own lane of the background job queue, so they never wait behind long playbook runs.
-  return runInPlanLane(`plan:${projectId}:${taskIds.join(",")}`, async (): Promise<SessionPlanResult> => {
+  return runInPlanLane(`plan:${projectId}:${tasks.map((task) => task.id).join(",")}`, async (): Promise<MadePlan> => {
     // Prepared when the plan's turn comes, so it reads the latest accepted work.
     const checkout = preparePlanCheckout({ projectId, userId: actor, brief, mode: deps.gitMode });
     if (!checkout.ok) {
-      return { ok: false, reason: checkout.reason, authUnavailable: false };
+      return failed(checkout.reason);
     }
     try {
-      return await generateSessionPlan(
-        { projectId, projectName: project.name, prompt: brief, refinement: revision?.refinement ?? "", rejectedPlan: revision?.rejectedPlan, agent: getAgentById(agentId), checkout },
+      let owners: PlanningOwners | undefined;
+      if (!revision) {
+        const consult = needsPlanningConsult(tasks)
+          ? await consultPlanOwners(
+              { projectId, brief, knownPaths: knownBatchPaths(tasks), asker: "dispatcher" },
+              // A documentation batch must not breed another documentation task, or the two would loop.
+              { ...deps.owner, repoRoot: deps.owner?.repoRoot ?? checkout.cwd, skipDocumentationTask: tasks.every((task) => task.type === "documentation_update") }
+            )
+          : { advice: "", unavailable: [] };
+        owners = { ...consult, weakens: plannedSecurityWeakening(tasks, checkout.cwd) };
+      }
+      const result = await generateSessionPlan(
+        {
+          projectId,
+          projectName: project.name,
+          prompt: brief,
+          refinement: revision?.refinement ?? "",
+          rejectedPlan: revision?.rejectedPlan,
+          ownerAdvice: revision ? revision.ownerAdvice : owners?.advice,
+          agent: getAgentById(agentId),
+          checkout
+        },
         deps.planRunner
       );
+      return { result, owners };
     } finally {
       checkout.release();
     }
   })
-    .catch((error): SessionPlanResult => ({ ok: false, reason: `Plan generation failed: ${error instanceof Error ? error.message : "unexpected error"}`, authUnavailable: false }))
-    .then((planned) => planned ?? { ok: false, reason: "These tasks are already being planned.", authUnavailable: false });
+    .catch((error): MadePlan => failed(`Plan generation failed: ${error instanceof Error ? error.message : "unexpected error"}`))
+    .then((planned) => planned ?? failed("These tasks are already being planned."));
 }
 
 export type PlanBatchResult = { ok: false; result: DispatchResult & { status: "failed" } } | { ok: true; session: Session; facts: PlanFacts };
@@ -387,7 +442,7 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
   const actor = autopilotActorUserId(projectId)!;
   const agentId = defaultAgentFor(getProjectById(projectId)!)!;
   const brief = buildSessionBrief(tasks);
-  const planResult = await makePlan(projectId, taskIds, brief, deps);
+  const { result: planResult, owners } = await makePlan(projectId, tasks, brief, deps);
   if (!planResult.ok) {
     const limit = noteUsageLimit(planResult.reason);
     // A used-up subscription is not the task's fault: it waits, and nothing counts against its retry limit.
@@ -414,7 +469,55 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
     patchImprovementTask(task.id, { status: "testing", dispatchSessionId: session.id, holdUntil: undefined, holdReason: undefined, spendApprovedAt: undefined });
   }
   hooks.onSessionCreated?.();
-  return { ok: true, session, facts: planFacts(planResult) };
+  return { ok: true, session, facts: planFacts(planResult, owners) };
+}
+
+export interface PlanReviewPhase {
+  gate: GateOutcome;
+  ownerNote: string;
+  facts: PlanFacts;
+  decisions: OwnerDecisionSummary[];
+  revisions: number;
+}
+
+/** The files a batch changes as far as it is known: documentation changes and the plan's own list. */
+function plannedPaths(tasks: ImprovementTask[], facts: PlanFacts): string[] {
+  return [...knownBatchPaths(tasks), ...(facts.changedPaths ?? [])];
+}
+
+/** Hard stops of a plan: what its words say, and the protected files it says it changes. */
+function planHardStops(facts: PlanFacts, paths: string[]): HardStopCategory[] {
+  return [...new Set<HardStopCategory>([...detectHardStops(facts.planText), ...(diffHardStopPaths(paths).length ? (["policy_change"] as const) : [])])];
+}
+
+/** What keeps a plan from starting on its own, whatever the policy says and whoever approved it. */
+function planBlockers(projectId: string, facts: PlanFacts, sensitive: boolean): string[] {
+  const blockers: string[] = [];
+  if (facts.owners?.unavailable.length) blockers.push(describeUnavailableOwners(facts.owners.unavailable));
+  if (facts.owners?.weakens.length) blockers.push(`It would weaken a security policy, or may: ${facts.owners.weakens.join(" | ")}.`);
+  if (sensitive && !securityOwners(projectId).length) blockers.push("It changes security documents or the policy engine and there is no Security owner to review it.");
+  return blockers;
+}
+
+function withBlockers(gate: GateOutcome, blockers: string[]): GateOutcome {
+  if (!blockers.length) return gate;
+  return gate.outcome === "ask"
+    ? { ...gate, reason: `${gate.reason} ${blockers.join(" ")}` }
+    : { outcome: "ask", ruleId: "plan_approval", reason: blockers.join(" ") };
+}
+
+/** The plan gate when the workflow has no owner review step: the same stops apply, without any owner's approval. */
+export function gatePlanWithoutReview(sessionId: string, facts: PlanFacts): GateOutcome {
+  const session = getSessionById(sessionId)!;
+  const projectId = session.projectId;
+  const rules = loadPolicy(projectId).rules;
+  const tasks = (session.dispatchedTaskIds ?? []).map((id) => getImprovementTask(id)).filter((task) => task !== undefined);
+  const paths = plannedPaths(tasks, facts);
+  const risk = assessPlanRisk({ newRepositories: facts.newRepositories, filesToModify: facts.filesToModify, text: `${facts.planText}\n${session.initialPrompt}` }, rules.risk);
+  const sensitive = paths.some(isSensitivePath);
+  const blockers = planBlockers(projectId, facts, sensitive);
+  if (sensitive) blockers.push("No owner reviewed this change to security documents or the policy engine.");
+  return withBlockers(decidePlanApproval(rules, risk, { hardStops: planHardStops(facts, paths) }), blockers);
 }
 
 export interface PlanReviewPhase {
@@ -429,46 +532,77 @@ export interface PlanReviewPhase {
  * Phase 2: owners review a risky plan in their area first. Under Balanced their approval replaces asking the user, unless
  * a hard stop applies: then the user is still asked, with what the owners said. Under "ask every plan" the user decides
  * anyway. When the owners only ask for concrete changes, the plan is revised with their reasons and reviewed again (a
- * bounded number of times) instead of handing the user a decision the owners could settle among themselves.
+ * bounded number of times) instead of handing the user a decision the owners could settle among themselves. An owner that
+ * objected keeps reviewing until it approves, and a hard stop found in any version stays. Plans that touch security
+ * documents or the policy engine are reviewed under every policy.
  */
 export async function reviewBatchPlan(projectId: string, sessionId: string, initial: PlanFacts, deps: DispatchDeps = {}): Promise<PlanReviewPhase> {
   const policy = loadPolicy(projectId);
   const session = getSessionById(sessionId)!;
   const brief = session.initialPrompt;
-  const taskIds = session.dispatchedTaskIds ?? [];
+  const tasks = (session.dispatchedTaskIds ?? []).map((id) => getImprovementTask(id)).filter((task) => task !== undefined);
   let facts = initial;
-  const assess = () =>
-    assessPlanRisk({ newRepositories: facts.newRepositories, filesToModify: facts.filesToModify, text: `${facts.planText}\n${brief}` }, policy.rules.risk);
-  let risk = assess();
-  let hardStops = detectHardStops(facts.planText);
-  let gate = decidePlanApproval(policy.rules, risk, { hardStops });
+  let risk: PlanRisk;
+  const stops = new Set<HardStopCategory>();
+  let sensitive = false;
+  const assess = () => {
+    const paths = plannedPaths(tasks, facts);
+    risk = assessPlanRisk({ newRepositories: facts.newRepositories, filesToModify: facts.filesToModify, text: `${facts.planText}\n${brief}` }, policy.rules.risk);
+    planHardStops(facts, paths).forEach((stop) => stops.add(stop));
+    sensitive ||= paths.some(isSensitivePath);
+    return decidePlanApproval(policy.rules, risk, { hardStops: [...stops] });
+  };
+  let gate = assess();
   let ownerNote = "";
   let revisions = 0;
+  let last: PlanReviewResult | undefined;
+  const objectors = new Map<string, PlanObjection>();
   const decisions: OwnerDecisionSummary[] = [];
-  for (let revision = 0; gate.outcome === "ask" && policy.rules.planApproval !== "ask" && (risk.risky || hardStops.length); revision += 1) {
-    const review = await reviewPlanWithOwners({ projectId, sessionId, planText: facts.planText, brief, riskReasons: risk.reasons }, deps.owner);
+  const flagged = () => gate.outcome === "ask" && policy.rules.planApproval !== "ask" && (risk.risky || stops.size > 0);
+  while (sensitive || objectors.size || flagged()) {
+    const review = await reviewPlanWithOwners(
+      {
+        projectId,
+        sessionId,
+        planText: facts.planText,
+        brief,
+        riskReasons: risk!.reasons,
+        objectors: [...objectors.values()],
+        requiredOwnerIds: sensitive ? securityOwners(projectId).map((owner) => owner.id) : []
+      },
+      deps.owner
+    );
+    last = review;
     if (review.status === "none") break;
     decisions.push(...review.decisions);
     ownerNote = describeOwnerDecisions(review.decisions) + (review.status === "needs_user" ? `\n\nOwner recommendation: ${review.recommendation}` : "");
-    if (review.status === "approved") {
-      if (!hardStops.length) {
-        gate = { outcome: "auto", ruleId: "plan_approval", reason: "The owners of the affected areas approved this plan, so you were not asked." };
+    for (const decision of review.decisions) {
+      if (decision.decision === "approve") objectors.delete(decision.ownerId);
+      if (decision.decision === "request_changes") {
+        objectors.set(decision.ownerId, { ownerId: decision.ownerId, ownerName: decision.ownerName, reasons: decision.reasons ?? [decision.summary] });
       }
+    }
+    if (review.status === "approved") break;
+    const verdicts = review.decisions.map((decision) => ({ ownerId: decision.ownerId, verdict: decision.decision }));
+    const context = { projectId, sessionId, revision: revisions, limit: MAX_PLAN_REVISIONS, verdicts };
+    if (!review.reasons?.length || revisions >= MAX_PLAN_REVISIONS) {
+      logger.info("plan review escalated to a person", context);
       break;
     }
-    if (!review.reasons?.length || revision >= MAX_PLAN_REVISIONS) break;
-    const revised = await makePlan(projectId, taskIds, brief, deps, {
+    logger.info("revising a plan after owner review", { ...context, revision: revisions + 1 });
+    const { result: revised } = await makePlan(projectId, tasks, brief, deps, {
       refinement: [
         "The owners of the affected areas reviewed the previous plan and asked for these changes. Address every one of them in the revised plan:",
         ...review.reasons.map((reason) => `- ${reason}`)
       ].join("\n"),
-      rejectedPlan: facts.planText
+      rejectedPlan: facts.planText,
+      ownerAdvice: facts.owners?.advice
     });
     if (!revised.ok) {
-      logger.warn("could not revise a plan after owner review", { projectId, sessionId, reason: revised.reason });
+      logger.warn("could not revise a plan after owner review", context);
       break;
     }
-    facts = planFacts(revised);
+    facts = planFacts(revised, facts.owners);
     revisions += 1;
     setSessionPlan(sessionId, revised.planText, { summary: revised.summary, refinement: "" });
     patchSession(sessionId, { areas: planAreas(brief, revised) });
@@ -480,14 +614,21 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
       outcome: review.reasons.join(" | ").slice(0, 1000),
       refs: { sessionId }
     });
-    risk = assess();
-    hardStops = detectHardStops(facts.planText);
-    gate = decidePlanApproval(policy.rules, risk, { hardStops });
+    gate = assess();
   }
-  const tasks = taskIds.map((id) => getImprovementTask(id)).filter((task) => task !== undefined);
+
+  const blockers = planBlockers(projectId, facts, sensitive);
+  if (objectors.size) blockers.push(`Still asking for changes: ${[...objectors.values()].map((objection) => objection.ownerName).join(", ")}.`);
+  if (last?.status === "needs_user" && !last.reasons) blockers.push("An owner escalated the plan or could not review it.");
   const documentationOnly = tasks.length > 0 && tasks.every((task) => task.type === "documentation_update" && task.ownerApproved);
-  if (gate.outcome === "ask" && documentationOnly && !hardStops.length && policy.rules.planApproval !== "ask") {
-    gate = { outcome: "auto", ruleId: "plan_approval", reason: "The owner approved this documentation change." };
+  if (blockers.length) {
+    gate = withBlockers(gate, blockers);
+  } else if (gate.outcome === "ask" && !stops.size && policy.rules.planApproval !== "ask") {
+    if (last?.status === "approved") {
+      gate = { outcome: "auto", ruleId: "plan_approval", reason: "The owners of the affected areas approved this plan, so you were not asked." };
+    } else if (documentationOnly) {
+      gate = { outcome: "auto", ruleId: "plan_approval", reason: "The owner approved this documentation change." };
+    }
   }
   return { gate, ownerNote, facts, decisions, revisions };
 }
