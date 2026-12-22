@@ -16,6 +16,7 @@ import {
 import { initialExecutionPrompt } from "@/lib/claude/session-plan";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSessionById, getSystemSettings, updateSessionClaudeRuntime } from "@/lib/mock-db";
+import { detectPlanDrift } from "@/lib/plan-drift";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import { prepareSessionWorkspace } from "@/lib/session-workspace";
 import { transitionSession } from "@/lib/session-lifecycle";
@@ -103,7 +104,9 @@ export async function startAgentInBackground(
   // Re-read: preparing the workspace recorded the worktree and branch the prompt names.
   // One list for the prompt that names the denied commands and for the CLI that denies them.
   const disallowedTools = resolveDisallowedTools(deps.disallowedTools);
-  const execution = initialExecutionPrompt(getSessionById(session.id) ?? session, runtimeSession.claudeSessionId, disallowedTools);
+  const startingSession = getSessionById(session.id) ?? session;
+  const drift = detectPlanDrift(startingSession, runtimeSession.claudeSessionId);
+  const execution = initialExecutionPrompt(startingSession, runtimeSession.claudeSessionId, disallowedTools, drift);
   const firstMessage = [execution, message].filter(Boolean).join("\n\n");
   let mode: Awaited<ReturnType<typeof runtimeSession.manager.attachOrStart>>;
   try {
