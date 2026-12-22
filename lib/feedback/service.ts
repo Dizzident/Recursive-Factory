@@ -6,6 +6,7 @@ import { getPlaybookRun } from "@/lib/mock-db";
 import { FEEDBACK_SUBJECT_TYPES } from "@/lib/types";
 import type { Feedback, FeedbackSubjectType, User } from "@/lib/types";
 import { resolveFeedbackSubject } from "./access";
+import { feedbackCheckinsEnabled } from "./checkins";
 import { decideFeedbackPrompt, recordPromptShown } from "./sampling";
 import type { PromptDecision } from "./sampling";
 
@@ -62,8 +63,8 @@ export function submitFeedback(user: Pick<User, "id" | "role">, input: FeedbackI
 }
 
 /**
- * Server-side claim of a prompt slot: refuses within the cooldown and for an item already asked about, otherwise
- * remembers it. Sampling is the client's job; the rules here cannot be bypassed by a modified client.
+ * Server-side claim of a prompt slot: refuses when the project's policy has check-ins off, within the cooldown and for
+ * an item already asked about, otherwise remembers it. Sampling is the client's job; the rules here cannot be bypassed by a modified client.
  */
 export function claimFeedbackPrompt(
   user: Pick<User, "id" | "role">,
@@ -71,9 +72,15 @@ export function claimFeedbackPrompt(
   subjectId: string,
   itemKey: string,
   now: Date = new Date()
-): PromptDecision | { show: false; reason: "forbidden" } {
-  if (!(FEEDBACK_SUBJECT_TYPES as readonly string[]).includes(subjectType) || !resolveFeedbackSubject(user, subjectType as FeedbackSubjectType, subjectId).ok) {
+): PromptDecision | { show: false; reason: "forbidden" | "disabled" } {
+  const access = (FEEDBACK_SUBJECT_TYPES as readonly string[]).includes(subjectType) ? resolveFeedbackSubject(user, subjectType as FeedbackSubjectType, subjectId) : undefined;
+  if (!access?.ok) {
     return { show: false, reason: "forbidden" };
+  }
+  // Before the prompt state is touched: a switched-off project must not use up the user's cooldown.
+  if (!feedbackCheckinsEnabled(access.projectId)) {
+    logger.debug("feedback prompt disabled by project policy", { userId: user.id, projectId: access.projectId });
+    return { show: false, reason: "disabled" };
   }
   const settings = getSystemSettings();
   const state = getFeedbackPromptState(user.id);
