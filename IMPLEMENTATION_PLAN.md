@@ -664,3 +664,10 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## it-664: progress notes at set points
 
 - [x] it-664: the execution prompt asks for a one-line status message after each commit and before any full test run, replacing the request before long tool runs. Instruction wording only; not tried in a real Claude run, and not live until the operator redeploys
+
+## Improvement tasks from s-1251: owner notes and shared-log conflicts
+
+- [x] it-670: owner review text is cut between sentences with a visible marker, one reason may be 2,000 characters and a task keeps 36 owner notes (`truncateAtSentence`, `tests/owner-notes-truncation.test.ts`). The s-1251 cut is assumed to be the old 600-character limit; not reproduced from that run
+- [x] it-675: integration keeps both sides' additions to `docs/security/change-log.md` and this file; anything else goes back to the session (`lib/integration-additions.ts`, `tests/integration-branch.test.ts`, real git, skipped as root). Not live until the operator redeploys the web app
+- [ ] it-653: non-root app user and published port. Proposal only (`docs/proposals/non-root-app.md`): a person and the Security owner decide; the port is the operator's change
+- [ ] it-671: unprivileged user for the Claude update and npm audit. Task plan only (`docs/proposals/maintenance-user.md`): someone has to queue it
