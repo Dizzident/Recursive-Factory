@@ -45,14 +45,19 @@ export const KEYWORD_AREAS: ReadonlyArray<{ pattern: RegExp; areas: string[] }> 
   { pattern: /\b(database|schema|migration|data upgrade)\b/i, areas: ["lib/mock-db"] }
 ];
 
-/** `lib/autonomy/dispatcher.ts` -> `lib/autonomy`; tests and docs keep the file: new test files rarely collide. */
+/**
+ * `lib/autonomy/dispatcher.ts` -> `lib/autonomy/dispatcher`: library code, tests and docs keep the file, so two sessions
+ * that change different files of one directory run side by side (the integration step runs the type check and tests after
+ * each merge and hands back what breaks). A directory (`lib/claude/`) stays a directory and collides with every file in
+ * it. Pages keep three levels (`app/(workspace)/projects`).
+ */
 export function areaOfPath(path: string): string {
   const segments = path.replace(/^\.?\//, "").replace(/[.,;:)`'"]+$/, "").split("/").filter(Boolean);
   const root = segments[0];
   if (!root) {
     return UNKNOWN_AREA;
   }
-  if (root === "tests" || root === "docs") {
+  if (root === "tests" || root === "docs" || root === "lib") {
     return segments.join("/").replace(/\.(test\.)?(tsx?|mjs|md)$/, "");
   }
   // The upgrade runner repeats the schema version and steps of lib/mock-db.ts: work on either is work on both.

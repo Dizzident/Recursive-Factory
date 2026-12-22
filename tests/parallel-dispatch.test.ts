@@ -47,7 +47,8 @@ beforeEach(() => {
 
 describe("area prediction", () => {
   it("reads areas from paths in the text", () => {
-    expect(predictAreasFromText("Update lib/autonomy/dispatcher.ts and lib/autonomy/recovery.ts")).toEqual(["lib/autonomy"]);
+    expect(predictAreasFromText("Update lib/autonomy/dispatcher.ts and lib/autonomy/recovery.ts")).toEqual(["lib/autonomy/dispatcher", "lib/autonomy/recovery"]);
+    expect(predictAreasFromText("Split lib/claude/ into two modules")).toEqual(["lib/claude"]);
     expect(predictAreasFromText("Change app/(workspace)/projects/[projectId]/page.tsx")).toEqual(["app/(workspace)/projects"]);
     expect(predictAreasFromText("Edit lib/mock-db.ts and package.json")).toEqual(["lib/mock-db", "package.json"]);
     expect(areaOfPath("tests/parallel-dispatch.test.ts")).toBe("tests/parallel-dispatch");
@@ -74,7 +75,7 @@ describe("area prediction", () => {
 
   it("gives a batch the union of its tasks' areas, and one unknown task makes it exclusive", () => {
     const batches = groupTasks([task("One in lib/aaa/x.ts", "Edit lib/aaa/x.ts and docs/FOO.md")]);
-    expect(batches[0].areas).toEqual(["docs/FOO", "lib/aaa"]);
+    expect(batches[0].areas).toEqual(["docs/FOO", "lib/aaa/x"]);
     const mixed = groupTasks([task("Vague thing", "Make it better")]);
     expect(mixed[0].areas).toEqual(["unknown"]);
   });
@@ -265,9 +266,19 @@ describe("areas from the files a plan changes", () => {
     expect(areasFromPaths(["lib/dispatch/areas.ts", "app/(workspace)/projects/[projectId]/page.tsx", "package.json", "./lib/claude/"])).toEqual([
       "app/(workspace)/projects",
       "lib/claude",
-      "lib/dispatch",
+      "lib/dispatch/areas",
       "package.json"
     ]);
+  });
+
+  it("keeps two sessions that change different files of one directory apart only through a shared file or the whole directory", () => {
+    const first = areasFromPaths(["lib/autonomy/dispatcher.ts", "lib/mock-db.ts"]);
+    expect(firstOverlap(first, areasFromPaths(["lib/autonomy/recovery.ts", "lib/logging/logger.ts"]))).toBeUndefined();
+    expect(firstOverlap(first, areasFromPaths(["lib/autonomy/dispatcher.ts"]))).toBe("lib/autonomy/dispatcher");
+    expect(firstOverlap(first, areasFromPaths(["lib/mock-db.ts"]))).toBe("lib/mock-db");
+    expect(firstOverlap(first, areasFromPaths(["lib/autonomy/"]))).toBe("lib/autonomy/dispatcher / lib/autonomy");
+    // A task that only names a keyword still covers the whole directory until it is planned.
+    expect(firstOverlap(first, predictAreas("Make the dispatcher retry"))).toBe("lib/autonomy/dispatcher / lib/autonomy");
   });
 
   it("reads the list back from a formatted plan and lets an instructions-only plan run beside one changing lib/mock-db", () => {

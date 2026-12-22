@@ -223,7 +223,7 @@ describe("areas from what a session really changed", () => {
     const session = executingSession();
     patchSession(session.id, { areas: ["docs/AGENT_HOST", "docs/OWNERS", "lib/aaa", "lib/zzz"] });
     await evaluateFinishedSession(session.id, { runner: fakeRunner({ ahead: 2, changedFiles: "lib/aaa/x.ts\nAGENTS.md\ntests/aaa.test.ts\n" }).runner, hasScript });
-    expect(getSessionById(session.id)?.areas).toEqual(["lib/aaa", "shared:AGENTS.md", "tests/aaa"]);
+    expect(getSessionById(session.id)?.areas).toEqual(["lib/aaa/x", "shared:AGENTS.md", "tests/aaa"]);
   });
 
   it("keeps the recorded areas when the branch has no commits or the diff fails", async () => {
