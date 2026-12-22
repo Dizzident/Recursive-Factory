@@ -23,6 +23,7 @@ Open `http://localhost:3000`.
 ```bash
 npm run dev
 npm run build
+npm run build:agent-host
 npm run start
 npm run typecheck
 npm test
@@ -155,6 +156,19 @@ Deploying (run by the operator on the server, never by an agent):
 
 - `scripts/deploy-web.sh` recreates only the app container; running agents are not interrupted.
 - `scripts/deploy-agent-host.sh` updates the agent host: pauses every conversation at a turn boundary, recreates the host, resumes them.
+  The first time after the host became a bundle, run `deploy-web.sh` before it.
+
+The agent host runs from a bundle (`dist/agent-host.js`, built with its control tool by the image build). To build and
+run it outside Docker, from the repository root:
+
+```bash
+npm run build:agent-host
+RF_AGENT_HOST_ALLOW_NON_ROOT=1 RF_AGENT_HOST_SOCKET="$PWD/.data/run/agent-host.sock" \
+  RF_AGENT_HOST_STATE="$PWD/.data/agent-host/state.json" RF_RUNTIME_DATA_ROOT="$PWD/.data" \
+  RF_SOURCE_CODE_ROOT="$PWD/.data/code" node dist/agent-host.js
+```
+
+The app finds that host when it is started with the same `RF_AGENT_HOST_SOCKET`.
 
 Application logs are persisted outside the container with host bind mounts:
 

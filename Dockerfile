@@ -14,6 +14,7 @@ RUN npm install -g "${CLAUDE_NPM_PACKAGE}@latest" && claude --version
 
 COPY . .
 RUN npm run build
+RUN npm run build:agent-host
 
 ENV NODE_ENV=production
 ENV RF_DB_PATH=/srv/recursive-factory/data/recursive-factory.sqlite

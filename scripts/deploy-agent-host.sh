@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 COMPOSE="${COMPOSE:-docker compose}"
 DRAIN_TURN_TIMEOUT="${DRAIN_TURN_TIMEOUT:-600}"
 READY_TIMEOUT="${READY_TIMEOUT:-120}"
-AGENT_CTL=(node --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/ts-register.mjs scripts/agent-host-ctl.mjs)
+AGENT_CTL=(node dist/agent-host-ctl.js)
 ctl() { $COMPOSE exec -T app "${AGENT_CTL[@]}" "$@"; }
 
 fail() {
@@ -22,6 +22,13 @@ fail() {
 
 echo "==> Building the image"
 $COMPOSE build agent-host
+
+# The control tool runs inside the app container, which may still be on an older image without the bundle.
+if ! $COMPOSE exec -T app test -f dist/agent-host-ctl.js; then
+  echo "ERROR: the running app container has no dist/agent-host-ctl.js (or it is not running)." >&2
+  echo "       Run scripts/deploy-web.sh first, then this script again. Nothing was drained or replaced." >&2
+  exit 1
+fi
 
 echo "==> Current host"
 ctl status || echo "(host not reachable; continuing: nothing to pause)"

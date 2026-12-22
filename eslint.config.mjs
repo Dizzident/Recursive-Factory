@@ -20,7 +20,7 @@ function babelParserOptions(plugins = []) {
 }
 
 export default [
-  { ignores: [".next/**", "node_modules/**", "screens/**", "next-env.d.ts"] },
+  { ignores: [".next/**", "node_modules/**", "dist/**", "screens/**", "next-env.d.ts"] },
   js.configs.recommended,
   {
     files: ["**/*.{js,mjs,cjs}"],

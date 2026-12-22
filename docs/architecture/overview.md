@@ -18,7 +18,7 @@ Recursive Factory is a web app (Next.js, React, TypeScript, SQLite) in which peo
 | Process | Started by | Does | Holds |
 |---|---|---|---|
 | `app` | `docker-compose.yml`, `npm run start` | UI, server actions, API routes, scheduler, autopilot, dispatcher, integration, one-shots | database, app secrets, GitHub tokens |
-| `agent-host` | `scripts/agent-host.mjs` (same image) | owns the Claude CLI processes of execution sessions; control socket only, no TCP port | no database, no app secrets |
+| `agent-host` | `node dist/agent-host.js`, bundled from `scripts/agent-host.mjs` at image build (same image) | owns the Claude CLI processes of execution sessions; control socket only, no TCP port | no database, no app secrets |
 | `test` | `npm run docker:test` | runs the test suite on its own data volume | test data only |
 
 Both long-lived containers run as root and switch to a project user to spawn project processes. They share the code, data, homes, run and log volumes (`docker-compose.yml`). The app talks to the host over the Unix socket `agent-host.sock` (JSON lines, `lib/agent-host/protocol.ts`).
