@@ -115,12 +115,13 @@ export async function evaluateDeliveryTurn(sessionId: string, turn: FinishedTurn
     }
   });
   if (newTurn) {
+    const reply = session.agentTurn?.endedAt === turn.endedAt ? session.agentTurn.replyText : undefined;
     postMessage(found, {
       stepId: "develop",
       role: `developer (${sessionId})`,
       kind: "step",
       verdict: "pass",
-      summary: redactText((turn.lastText ?? "").trim()).slice(-2000) || "Finished the turn.",
+      summary: reply || redactText((turn.lastText ?? "").trim()).slice(-2000) || "Finished the turn.",
       evidence: [{ label: `Session ${sessionId}`, href: `/projects/${session.projectId}/sessions/${sessionId}` }]
     });
   }

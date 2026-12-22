@@ -12,6 +12,8 @@ import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { attachInFlightSessions, deliveryDefinition, deliveryRunsFor } from "@/lib/workflows/delivery";
 import { getDefinition, saveDefinition, updateRun } from "@/lib/workflows/store";
 import { listThread } from "@/lib/workflows/thread";
+import { noteAgentTurnEnded } from "@/lib/autonomy/turns";
+import { previousRound } from "@/lib/workflows/steps/delivery";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 import { approve, changes, installOwners, ownerVerdicts } from "./workflows-helpers";
 
@@ -106,6 +108,55 @@ describe("change delivery as a workflow", () => {
       expect(input.prompt).toContain("Fixed both.");
     }
     expect(deliveryRunsFor(session.id)).toHaveLength(1);
+  });
+
+  it("gives second-round reviewers the newest requests and reply after a long thread", async () => {
+    installOwners();
+    const session = executingSession();
+    const long = (label: string) => `${label} ${"word ".repeat(380)}`;
+    for (const round of ["ROUND-ONE", "ROUND-TWO", "ROUND-THREE"]) {
+      await evaluateFinishedSession(session.id, deps(ownerVerdicts({ architect: () => changes(long(round)), security: () => changes(long(`${round}-B`)) })));
+      finishTurn(session.id, `${long("filler")} REPLY-TO-${round}`);
+    }
+    const seen: ClaudeOneShotInput[] = [];
+    const diffs = { "Dockerfile": "+OWN-DIFF-LINE" };
+    await evaluateFinishedSession(session.id, { ...deps(ownerVerdicts({ architect: approve, security: approve }, seen)), owner: { change: async () => ({ files: ["Dockerfile"], diffs }), oneShot: ownerVerdicts({ security: approve }, seen) as never, repoRoot: "/nonexistent" } });
+    const prompt = seen[0].prompt;
+    for (const expected of ["ROUND-THREE", "REPLY-TO-ROUND-THREE", "OWN-DIFF-LINE", "The reply is a claim, not proof"]) expect(prompt).toContain(expected);
+    expect(prompt.slice(0, prompt.indexOf("Changed files on the session"))).not.toContain("ROUND-ONE ");
+  });
+
+  it("takes the previous round from the reviews, not from the checks step's merge hand-back", () => {
+    installOwners();
+    const steps = deliveryDefinition(PROJECT).steps;
+    const message = (stepId: string, kind: "handback" | "step", summary: string, reasons?: string[]) => ({ stepId, kind, summary, reasons, role: stepId === "develop" ? "developer (s)" : stepId }) as never;
+    expect(previousRound(steps, [message("checks", "handback", "Sent back", ["Merge rf/integration"])])).toBeUndefined();
+    expect(
+      previousRound(steps, [
+        message("acceptance", "handback", "Sent back", ["Old request"]),
+        message("develop", "step", "Old answer"),
+        message("acceptance", "handback", "Sent back", ["Add a test", "Add docs"]),
+        message("develop", "step", "Answer"),
+        message("checks", "handback", "Sent back", ["Merge rf/integration"]),
+        message("develop", "step", "Merged")
+      ])
+    ).toEqual({ requests: "Add a test\nAdd docs", replies: ["Answer", "Merged"] });
+  });
+
+  it("redacts the whole final message before the stored turn's cut reaches the reviewers", async () => {
+    installOwners();
+    const session = executingSession();
+    await evaluateFinishedSession(session.id, deps(ownerVerdicts({ architect: () => changes("Add the upgrade step"), security: approve })));
+    // Built at run time. The token crosses the 4,000-character cut of the stored message, and the long keys after it
+    // shrink when redacted, so a fragment left by that cut would sit inside what reviewers are shown.
+    const token = `ghp_${"A1".repeat(18)}`;
+    const key = `sk-ant-${"b".repeat(90)}`;
+    const tail = ` ${Array.from({ length: 40 }, () => key).join(" ")}`;
+    noteAgentTurnEnded(session.id, { subtype: "success", text: `Fixed. ${token}${tail}${"z".repeat(3980 - tail.length)}` });
+    const seen: ClaudeOneShotInput[] = [];
+    await evaluateFinishedSession(session.id, deps(ownerVerdicts({ architect: approve, security: approve }, seen)));
+    expect(seen.length).toBeGreaterThan(0);
+    for (const input of seen) for (const fragment of ["ghp_", "A1A1A1", "sk-ant-b"]) expect(input.prompt).not.toContain(fragment);
   });
 
   it("waits at the plan approval and follows the answer", async () => {
