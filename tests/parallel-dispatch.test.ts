@@ -237,6 +237,15 @@ describe("plan proposals while playbooks run", () => {
   });
 });
 
+describe("documentation areas", () => {
+  it("never keep two sessions apart; code they share still does", () => {
+    const flows = ["docs/architecture/flows", "docs/security/threat-model"];
+    expect(firstOverlap([...flows, "lib/aaa"], [...flows, "lib/bbb"])).toBeUndefined();
+    expect(firstOverlap(["docs", "lib/aaa"], ["docs/OWNERS", "lib/aaa"])).toBe("lib/aaa");
+    expect(firstOverlap(["docs/architecture/flows"], ["docs/architecture/flows"])).toBeUndefined();
+  });
+});
+
 describe("areas from the files a plan changes", () => {
   it("counts only changed paths, not files the plan reads or mentions", () => {
     expect(areasFromPaths(["AGENTS.md", "tests/agents-instructions.test.ts", "IMPLEMENTATION_PLAN.md"])).toEqual([

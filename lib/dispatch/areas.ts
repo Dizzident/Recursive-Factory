@@ -7,6 +7,10 @@
  * or "tick the plan", so counting them as an area made every batch wait for every other one (parallelism of one). They
  * are recorded as `shared:<file>` areas that never collide; when two sessions really edit the same lines, the
  * integration step hands the second one back to resolve it. An "unknown" batch only waits for another unknown batch.
+ *
+ * Documentation under `docs/` is treated the same way: five planned sessions once waited behind one session only because
+ * each also updated `docs/architecture/flows.md` or `docs/security/threat-model.md` (2026-12-22). Concurrent edits are
+ * resolved at integration, and the document's owner reviews the result.
  */
 
 export const UNKNOWN_AREA = "unknown";
@@ -115,8 +119,12 @@ export function isExclusive(areas: readonly string[]): boolean {
   return areas.length === 0 || areas.includes(UNKNOWN_AREA);
 }
 
+function isDocumentation(area: string): boolean {
+  return area === "docs" || area.startsWith("docs/");
+}
+
 function codeAreas(areas: readonly string[]): string[] {
-  return areas.filter((area) => !isShared(area));
+  return areas.filter((area) => !isShared(area) && !isDocumentation(area));
 }
 
 function related(a: string, b: string): boolean {
