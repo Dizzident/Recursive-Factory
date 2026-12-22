@@ -1,5 +1,8 @@
+import { checkEscalation, checkSpend, clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
+import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
+import { classifyUsageLimit } from "@/lib/dispatch/usage-limit";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
@@ -33,6 +36,30 @@ export interface OwnerRunDeps {
   collectors?: Partial<Record<PlaybookCollectorId, CollectorFn>>;
   repoRoot?: string;
   now?: () => Date;
+  /** A consult that must not turn its proposed document change into a task (planning a documentation batch). */
+  skipDocumentationTask?: boolean;
+}
+
+export type OwnerRunRefusal = "spend_limit" | "failure_limit";
+
+/**
+ * Limits on the owner runs the app starts by itself while planning (consults and plan reviews): the project's budget, and
+ * no more attempts once an owner's runs keep failing. A successful run of that owner (a consult a person asks for) resets
+ * the count. A refusal means the owner is unavailable, never that it agreed.
+ */
+export function guardOwnerRun(owner: Pick<Playbook, "id" | "projectId" | "budget">): OwnerRunRefusal | undefined {
+  const { rules } = loadPolicy(owner.projectId);
+  const estimateUsd = owner.budget.maxBudgetUsd;
+  const refusal: OwnerRunRefusal | undefined =
+    checkSpend(rules, owner.projectId, estimateUsd).outcome === "ask"
+      ? "spend_limit"
+      : checkEscalation(rules, "playbook", owner.id).outcome === "ask"
+        ? "failure_limit"
+        : undefined;
+  if (refusal) {
+    logger.warn("owner run refused", { projectId: owner.projectId, playbookId: owner.id, refusal, estimateUsd, failures: failureCount("playbook", owner.id) });
+  }
+  return refusal;
 }
 
 /**
@@ -115,7 +142,17 @@ export function parseConsultAnswer(raw: string, owner: Pick<Playbook, "ownedPath
   const confidence = obj.confidence === "high" || obj.confidence === "medium" ? obj.confidence : "low";
   const answer: ConsultAnswer = { answer: answerText, sources, confidence };
   const parsed = parseDocChange(obj.proposedDocChange, owner);
-  if (parsed.change) answer.proposedDocChange = parsed.change;
+  // Redacted like the answer: it is stored, becomes a task and reaches later prompts.
+  if (parsed.change) {
+    answer.proposedDocChange = {
+      reason: redactText(parsed.change.reason),
+      files: parsed.change.files.map((file) => ({
+        path: file.path,
+        ...(file.content !== undefined ? { content: redactText(file.content) } : {}),
+        ...(file.unifiedDiff !== undefined ? { unifiedDiff: redactText(file.unifiedDiff) } : {})
+      }))
+    };
+  }
   return { answer, rejectedPaths: parsed.rejectedPaths };
 }
 
@@ -201,18 +238,20 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
   const context = { runId, playbookId: playbook.id, projectId: playbook.projectId, kind: record.kind };
   updatePlaybookRun(runId, { status: "running", startedAt: clock().toISOString(), versionNumber: getCurrentPlaybookVersionNumber(playbook.id) });
   logger.info("owner run start", context);
-  const finishFailed = (reason: string, extra: Partial<PlaybookRun> = {}): OwnerRunOutcome => {
+  const finishFailed = (reason: string, code: string, extra: Partial<PlaybookRun> = {}): OwnerRunOutcome => {
     const message = redactText(reason).slice(0, 2000);
     const failed = updatePlaybookRun(runId, { status: "failed", error: message, finishedAt: clock().toISOString(), ...extra });
     materials.delete(runId);
-    logger.warn("owner run failed", { ...context, error: message });
+    // A used-up subscription is not the owner's failure. The log carries a code only: the reason can quote Claude.
+    if (code !== "usage_limit") recordFailure("playbook", playbook.id);
+    logger.warn("owner run failed", { ...context, failure: code });
     return { ok: false, reason: message, run: failed };
   };
   try {
     const project = getProjectById(playbook.projectId);
     const agent = getAgentById(playbook.agentId);
     if (!project || !agent) {
-      return finishFailed(!project ? "The project no longer exists." : "The playbook's agent no longer exists.");
+      return finishFailed(!project ? "The project no longer exists." : "The playbook's agent no longer exists.", !project ? "missing_project" : "missing_agent");
     }
     // The owner's documents are always loaded first and on their own: nothing else runs before them.
     const codeRoot = deps.repoRoot ?? ownerCodeRoot(playbook.projectId, record.sessionId);
@@ -242,13 +281,13 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
     });
     const usage = result.ok ? { costUsd: result.costUsd, usage: result.usage, claudeSessionId: result.claudeSessionId, turnsUsed: result.numTurns } : { costUsd: result.costUsd, usage: result.usage, claudeSessionId: result.claudeSessionId, turnsUsed: result.numTurns };
     if (!result.ok) {
-      return finishFailed(result.reason, usage);
+      return finishFailed(result.reason, classifyUsageLimit(result.reason, clock()) ? "usage_limit" : (result.code ?? "claude_error"), usage);
     }
     if (record.kind === "consult") {
       const parsed = parseConsultAnswer(result.text, playbook);
-      if (!parsed.answer) return finishFailed("Claude finished, but the answer was not a valid consult answer.", usage);
+      if (!parsed.answer) return finishFailed("Claude finished, but the answer was not a valid consult answer.", "invalid_output", usage);
       let documentationTaskId: string | undefined;
-      if (parsed.answer.proposedDocChange) {
+      if (parsed.answer.proposedDocChange && !deps.skipDocumentationTask) {
         documentationTaskId = createDocumentationTask({
           projectId: playbook.projectId,
           ownerPlaybookId: playbook.id,
@@ -267,11 +306,12 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
         report: { summary: parsed.answer.answer.slice(0, 500), health: "ok", findings: [] },
         owner: { ...record, answer: parsed.answer, documentationTaskId, rejectedPaths: parsed.rejectedPaths.length ? parsed.rejectedPaths : undefined }
       });
+      clearFailures("playbook", playbook.id);
       logger.info("owner run end", { ...context, confidence: parsed.answer.confidence, documentationTaskId, rejectedPaths: parsed.rejectedPaths.length });
       return { ok: true, run: finished ?? run, answer: parsed.answer };
     }
     const verdict = parseVerdict(result.text);
-    if (!verdict) return finishFailed("Claude finished, but the answer was not a valid review verdict.", usage);
+    if (!verdict) return finishFailed("Claude finished, but the answer was not a valid review verdict.", "invalid_output", usage);
     const finished = updatePlaybookRun(runId, {
       status: "completed",
       ...usage,
@@ -281,10 +321,11 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
       owner: { ...record, verdict }
     });
     materials.delete(runId);
+    clearFailures("playbook", playbook.id);
     logger.info("owner run end", { ...context, decision: verdict.decision });
     return { ok: true, run: finished ?? run, verdict };
   } catch (error) {
     logger.error("owner run crashed", { ...context, error: serializeError(error) });
-    return finishFailed(error instanceof Error ? error.message : "The owner run crashed.");
+    return finishFailed(error instanceof Error ? error.message : "The owner run crashed.", "crashed");
   }
 }
