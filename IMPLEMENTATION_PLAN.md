@@ -596,3 +596,7 @@ Not done or not verified:
 - [x] it-517: `docs/PLAYBOOKS.md` states that only the `standard`, `power_user` and `admin` roles exist (no read-only project role; a role that is read-only would need its own approved task), with an exhaustive role test
 - [x] it-518: `docs/PLAYBOOKS.md` lists where `redactText` is applied; a test checks that ordinary session text survives redaction while email addresses are removed
 - [x] it-521: the failure-triggered review runner test injects `startReview` and no longer launches a real reviewer run
+
+## it-589: environment of maintenance commands
+
+- [x] `runAllowlistedCommand` (Claude auto-update, deployment version check, npm audit) passes only an allowlisted environment to npm and claude (`tests/scheduler-command-env.test.ts`). Not done: npm still runs as root and `@latest` is not pinned; not verified in the container; deployment (operator)
