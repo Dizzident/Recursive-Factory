@@ -78,6 +78,8 @@ import type {
   UserRole
 } from "@/lib/types";
 
+import { emitWorkflowSignal } from "@/lib/workflows/signals";
+
 const now = demoNow();
 const defaultGithubScopes = ["repo", "workflow"];
 const defaultGithubOrganizations = ["recursive-factory", "team-infra", "platform-labs"];
@@ -113,7 +115,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "11";
+export const CURRENT_DATA_SCHEMA_VERSION = "12";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1348,6 +1350,15 @@ function applyUpgradeToV11(): void {
   }
 }
 
+/**
+ * v12: playbook workflows. New record types only (definitions, versions, runs, thread messages), so no stored record
+ * changes. Templates are installed and sessions in progress are attached to a change-delivery run at start-up
+ * (lib/workflows/resume.ts), which is idempotent and needs the templates.
+ */
+function applyUpgradeToV12(): void {
+  // Nothing to rewrite.
+}
+
 /** New and migrated projects start at 2; the factory's own project is seeded with 3. */
 export function defaultMaxParallelSessionsFor(projectId: string): number {
   return projectId === TEMPLATE_PROJECT_ID ? 3 : DEFAULT_MAX_PARALLEL_SESSIONS;
@@ -1410,6 +1421,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 10) {
     applyUpgradeToV11();
+    return;
+  }
+  if (fromVersion === 11) {
+    applyUpgradeToV12();
     return;
   }
 
@@ -4109,6 +4124,35 @@ function deletePlaybookDataForProject(projectId: string): void {
   for (const usage of listRecords<ClaudeUsageRecord>(TYPE_CLAUDE_USAGE).filter((row) => row.projectId === projectId)) {
     deleteRecord(TYPE_CLAUDE_USAGE, usage.id);
   }
+  for (const type of WORKFLOW_RECORD_TYPES) {
+    for (const row of listRecords<{ id: string; projectId: string }>(type).filter((entry) => entry.projectId === projectId)) {
+      deleteRecord(type, row.id);
+    }
+  }
+}
+
+// --- Workflows (see lib/workflows/store.ts) ---
+
+export const WORKFLOW_RECORD_TYPES = ["workflow_definition", "workflow_version", "workflow_run", "workflow_message"] as const;
+export type WorkflowRecordType = (typeof WORKFLOW_RECORD_TYPES)[number];
+
+export function getWorkflowRecord<T>(type: WorkflowRecordType, id: string): T | undefined {
+  return getRecord<T>(type, id);
+}
+
+export function listWorkflowRecords<T>(type: WorkflowRecordType): T[] {
+  return listRecords<T>(type);
+}
+
+/** Every write bumps the project's change counter, which the live workflow view follows. */
+export function putWorkflowRecord<T extends { id: string; projectId: string }>(type: WorkflowRecordType, value: T): T {
+  upsertRecord(type, value.id, value);
+  setMetadata(`workflow_changes:${value.projectId}`, String(getWorkflowChangeCounter(value.projectId) + 1));
+  return value;
+}
+
+export function getWorkflowChangeCounter(projectId: string): number {
+  return Number(getMetadata(`workflow_changes:${projectId}`) ?? 0) || 0;
 }
 
 const ACTIVE_RUN_STATUSES: PlaybookRunStatus[] = ["queued", "running"];
@@ -4155,6 +4199,9 @@ export function createPlaybookRun(input: {
   input?: string;
   /** Owner one-shot (consult / review): allowed while another run of the playbook is active. */
   owner?: PlaybookRun["owner"];
+  /** The workflow step this run belongs to and the run's thread so far. */
+  workflowKey?: string;
+  workflowContext?: string;
 }): PlaybookRun | undefined {
   const playbook = getPlaybook(input.playbookId);
   if (!playbook || (!input.owner && hasActivePlaybookRun(input.playbookId))) {
@@ -4171,6 +4218,8 @@ export function createPlaybookRun(input: {
     startedByUserId: input.startedByUserId,
     input: input.input?.trim() ? input.input.trim().slice(0, 8000) : undefined,
     owner: input.owner,
+    workflowKey: input.workflowKey,
+    workflowContext: input.workflowContext,
     queuedAt: timestamp,
     createdAt: timestamp,
     updatedAt: timestamp
@@ -4691,6 +4740,7 @@ export function createFeedbackRecord(input: Omit<Feedback, "id" | "status" | "cr
     updatedAt: timestamp
   };
   upsertRecord(TYPE_FEEDBACK, feedback.id, feedback);
+  if (feedback.projectId) emitWorkflowSignal({ kind: "feedback", projectId: feedback.projectId, feedbackId: feedback.id });
   return feedback;
 }
 
@@ -4935,7 +4985,7 @@ export function patchSession(
 
 export function patchImprovementTask(
   taskId: string,
-  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "spendApprovedAt">>
+  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "spendApprovedAt" | "priority">>
 ): ImprovementTask | undefined {
   const task = getImprovementTask(taskId);
   if (!task) {

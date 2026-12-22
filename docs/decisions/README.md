@@ -18,3 +18,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0006-event-driven-dispatch.md` | Event-driven dispatch with a fallback timer |
 | `0007-auto-permission-mode.md` | Auto permission mode with denied tools |
 | `0008-no-github-credentials-for-agents.md` | Agents hold no GitHub credentials |
+| `0009-playbook-workflows.md` | Ordered playbook workflows on an engine of our own |

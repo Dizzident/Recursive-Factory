@@ -2,6 +2,7 @@ import { getLogger } from "@/lib/logging/logger";
 import { getPlaybook, listPlaybooks } from "@/lib/mock-db";
 import { startPlaybookRun } from "@/lib/playbooks/runner";
 import { listRegisteredJobKeys, registerJob, unregisterJob } from "@/lib/scheduler";
+import { playbooksScheduledByWorkflows } from "@/lib/workflows/schedule";
 
 const logger = getLogger("playbooks.schedule");
 export const PLAYBOOK_JOB_PREFIX = "playbook:";
@@ -12,8 +13,9 @@ export const PLAYBOOK_JOB_PREFIX = "playbook:";
  */
 export function syncPlaybookSchedules(): { registered: number; removed: number } {
   const desired = new Map<string, string>();
+  const inCycle = playbooksScheduledByWorkflows();
   for (const playbook of listPlaybooks()) {
-    if (playbook.enabled && playbook.trigger.kind === "cron" && playbook.trigger.cron) {
+    if (playbook.enabled && !inCycle.has(playbook.id) && playbook.trigger.kind === "cron" && playbook.trigger.cron) {
       desired.set(`${PLAYBOOK_JOB_PREFIX}${playbook.id}`, playbook.trigger.cron);
     }
   }

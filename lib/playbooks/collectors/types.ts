@@ -4,6 +4,8 @@ export interface CollectorContext {
   project: Project;
   playbook: Pick<Playbook, "id" | "windowHours" | "reviewTargets"> & Partial<Pick<Playbook, "ownedPaths" | "reviewPaths">>;
   now: Date;
+  /** Set when a workflow step started the run: collectors about "other runs" keep to that workflow run. */
+  cycle?: { runId: string };
   /** Test seam: the repository to read instead of the project's shared checkout. */
   repoRoot?: string;
   /** Test seam: environment to inspect instead of process.env. */

@@ -5,7 +5,8 @@ const tabs = [
   { key: "sessions", label: "Sessions", suffix: "/sessions" },
   { key: "repositories", label: "Repositories", suffix: "/repositories" },
   { key: "docs", label: "Documentation", suffix: "/docs" },
-  { key: "autonomy", label: "Autonomy", suffix: "/autonomy" }
+  { key: "autonomy", label: "Autonomy", suffix: "/autonomy" },
+  { key: "workflows", label: "Workflows", suffix: "/workflows" }
 ] as const;
 
 export function ProjectSubNav({ projectId, active }: { projectId: string; active: (typeof tabs)[number]["key"] }) {

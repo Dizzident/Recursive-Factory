@@ -533,3 +533,31 @@ Documentation only; see `docs/OWNERS.md`. Branch `rf/owner-docs`.
 
 Remaining
 - [ ] Not verified on the live host or with the real `claude` CLI: statements describe the repository's code only
+
+## 33. Workflows
+
+Playbook workflows: ordered, dependent steps across playbooks, owners and sessions, each run with an owner and one shared thread. See `docs/WORKFLOWS.md`.
+
+- [x] Model: definitions, validation, versioned per-project copies, data schema v12
+- [x] Thread: ordered, redacted, capped messages per run
+- [x] Engine: dependencies, joins, hand-back loops, retry limit, owner escalation, budget, cancel
+- [x] Resume and triggers (cron, event, finding, completion, manual)
+- [x] Daily cycle template
+- [x] Change delivery on the engine, with parity tests and in-flight upgrade
+- [x] Other templates: feedback to work, release, incident, new feature, process improvement
+- [x] Live change counter, SSE stream, Workflows pages
+- [x] Animated workflow view and dashboard overview
+- [x] Editing: enable/disable, limits, admin graph edits, loosening as a user decision
+- [x] Docs and final verification
+
+Not done or not verified:
+
+- [ ] Run the workflows with real Claude (sessions have no Claude login; all tests use fakes)
+- [ ] Check the pages and the animation in a browser (only unit and markup tests and a production build)
+- [ ] Build the Docker image and deploy (operator)
+- [ ] New feature: split the design into dependent tasks and start the release
+- [ ] Process improvement: verify, close and reopen proposals
+- [ ] Deliver a run's final report to the Daily Orchestrator
+- [ ] Team Manager and Quality Manager steps (added by their own work; slots today)
+- [ ] Cancel also stops the run's session and playbook runs
+- [ ] Prune or index old runs and thread messages

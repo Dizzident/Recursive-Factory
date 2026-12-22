@@ -107,6 +107,8 @@ and `cron` jobs; each enabled cron playbook is a job `playbook:<id>` (`lib/playb
 create/edit/toggle/delete and at startup). A schedule missed during downtime fires once and then jumps to the next
 future slot. The lock and next-run bookkeeping and the Claude auto-update job are unchanged.
 
+While the project's daily cycle workflow is active it replaces the once-a-day crons of its member playbooks and orders them by dependency, so the clock times below no longer decide who sees whose report (`docs/WORKFLOWS.md`). Playbooks that run more often keep their schedule.
+
 ## The templates
 
 Seeded once per template for project `p-recursive-factory` (skipped if it does not exist; edits are never overwritten and

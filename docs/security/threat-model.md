@@ -43,6 +43,8 @@ Owner: Security. Mitigations name their code. Gaps are open weaknesses; none is 
 | Secrets in logs | redaction by key and token shape |
 | Forged login or stolen token store | HMAC cookie; AES-256-GCM for GitHub secrets; scrypt passwords |
 | Runaway spend or retries | spend limits, failure limits, backoff (`lib/autonomy/guards.ts`) |
+| A workflow edit removes or bypasses a review | edits of delivery and release are another administrator's decision, bound to one version (`lib/workflows/loosening.ts`, `editing.ts`, `lib/autonomy/decisions.ts`) |
+| Stored step text carries a secret or a hostile link to a browser | redaction of known secret shapes and key names only, so others get through; app-only links (`lib/workflows/thread.ts`, `links.ts`) |
 
 ## Known gaps
 
@@ -63,3 +65,5 @@ Highest first. None has a task ID.
 13. **Hard-stop and risk detection is keyword based**; unusual wording can pass.
 14. **No backups** of the database or volumes (`../architecture/data-model.md`).
 15. **Route role rules are per page and action.** `canAccessRoute` (`lib/access-rules.ts`) is not used as a gate.
+16. **The runtime image installs development dependencies.** `Dockerfile` runs `npm ci` without `--omit=dev`, so test and lint packages and their install scripts are part of the image the app and agent host run.
+17. **Cancelling a workflow run does not stop its agents.** Its session and playbook runs carry on, and a delivery session that then finishes gets a new run that can accept and integrate its work (`lib/workflows/engine.ts`, `delivery.ts`). Do not treat cancel as a stop.
