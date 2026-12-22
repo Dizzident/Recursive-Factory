@@ -638,6 +638,16 @@ All four are instructions to agents: tests check the wording, nothing enforces i
 
 - [x] it-622: `AGENTS.md` says a session may or may not have a Claude login, forbids real `claude` calls from a session and plans them as a step a person runs (`tests/agents-instructions.test.ts`). A written rule only; nothing enforces it
 
+## Improvement tasks from s-1249 and playbook run pr-0mxyap1bf01i0274
+
+- [x] it-640: only project members can acknowledge or dismiss `membersOnly` attention items, administrators included (`resolveAttention`, `tests/playbooks-actions.test.ts`)
+- [x] it-654: false positive; the other five flagged actions in `app/(workspace)/playbooks/actions.ts` check the caller, no handler changed for this task:
+  - `acknowledgeAttentionAction`: `resolveAttention` (signed-in user and project check, tightened by it-640)
+  - `gradeRunAction`, `markReferenceExampleAction`: `requireManager` and `runForManager`
+  - `removeReferenceExampleAction`, `restorePlaybookVersionAction`: `requireManager` and `playbookForManager`
+
+The authorization scan does not know these helpers and will keep flagging the handlers; `scanAuthz` is unchanged.
+
 ## Improvement tasks from s-1232, s-1234 and s-1244: temp directories
 
 - [x] it-586, it-612, it-626: already in place through it-579 and it-569 (`tests/global-setup.ts`, `tests/temp.ts`, `tests/setup.ts`, `isolateTempDir` in `tests/agent-host-harness.ts`, `tests/temp-guard.test.ts`); no test code changed. Verified 2026-12-22: the full suite (1296 passed, 3 skipped) passed with its leftover check on the per-run TMPDIR, and typecheck passed (lint: 0 errors, 4 warnings)

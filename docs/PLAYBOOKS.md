@@ -269,7 +269,8 @@ Feedback about playbook runs is left to the Playbook Reviewer.
 The only roles are `standard`, `power_user` and `admin` (`UserRole` in `lib/types.ts`). There is **no read-only project
 role**: project membership is yes or no. `standard` is not a read-only role: standard users cannot open the playbook
 pages or run the management actions, but as project members they can acknowledge or dismiss that project's attention
-items. Admins reach every project; power users need membership. "Read-only" in the introduction describes what playbook
+items. Admins reach every project (except members-only attention items, which need membership for every role); power
+users need membership. "Read-only" in the introduction describes what playbook
 runs may do, not a kind of user.
 
 - `/playbooks` (admin and power users): list with category, trigger / next run, last run status, last and 30-day cost,
@@ -277,7 +278,8 @@ runs may do, not a kind of user.
   with report, findings, cost, tokens and stop reason.
 - Server actions (`app/(workspace)/playbooks/actions.ts`) authorize inside the action: admin/power_user **and** access
   to the playbook's project (admins: all projects) to create, edit, toggle, run or delete; any member of the item's project
-  to acknowledge or dismiss attention items. Identity always comes from the session.
+  to acknowledge or dismiss attention items (administrators on any project), except members-only items, which only project
+  members can acknowledge or dismiss, administrators included. Identity always comes from the session.
 
 ## Security model
 
