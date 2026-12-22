@@ -702,3 +702,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Improvement task it-706 (s-1305): commits gated on the checks
 
 - [x] it-706: the execution prompt's before-commit rule asks for typecheck and tests to be chained to the commit with `&&`, never separated by `;` or by only printing the exit code (`tests/session-plan.test.ts`). Instruction wording only; nothing checks how a commit was made, not tried in a real Claude run, and not live until the operator redeploys
+
+## Improvement task it-711 (s-1311): integration conflicts on the plan and security documents
+
+- [x] it-711: `AGENTS.md` asks a session to edit only its own task's plan checkboxes and to append Known gaps without renumbering; tests check both rules, the gap numbering, and that integration never resolves the threat model or host safety list itself. The checkbox and gap rules are written only, not enforced by the app, and threat-model conflicts can still happen and go back to the session
