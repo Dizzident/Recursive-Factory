@@ -30,6 +30,11 @@ export interface RuntimeFailure {
   ok: false;
   error: "storage_failure" | "git_failure";
   errorDescription: string;
+  /**
+   * Set only when git ran to its own end. `merge` names its conflicts on stdout and `merge-file` writes its result
+   * there; a git that was killed (for example for too much output) left only part of it.
+   */
+  completed?: { status: number; stdout: string };
 }
 
 function isTestRuntime(): boolean {
@@ -146,6 +151,8 @@ export function runGit(input: {
   projectId: string;
   cwd: string;
   args: string[];
+  /** Text for git's standard input, for example the blob `hash-object --stdin` writes. */
+  input?: string;
   mode?: GitRuntimeMode;
 }): RuntimeResult<{ stdout: string; stderr: string }> | RuntimeFailure {
   return runGitCommand(input);
@@ -181,6 +188,7 @@ function runGitCommand(input: {
   projectId: string;
   cwd: string;
   args: string[];
+  input?: string;
   mode?: GitRuntimeMode;
 }): RuntimeResult<{ stdout: string; stderr: string }> | RuntimeFailure {
   const mode = resolveMode(input.mode);
@@ -192,14 +200,15 @@ function runGitCommand(input: {
     return { ok: false, error: "git_failure", errorDescription: `"git ${input.args[0]}" cannot run in a checkout.` };
   }
 
-  const processResult = spawnCheckoutGit(input.projectId, input.cwd, input.args);
+  const processResult = spawnCheckoutGit(input.projectId, input.cwd, input.args, { input: input.input });
   if (processResult.error || processResult.status !== 0) {
     const stderr = (processResult.stderr || "").trim();
     const stdout = (processResult.stdout || "").trim();
     return {
       ok: false,
       error: "git_failure",
-      errorDescription: stderr || stdout || processResult.error?.message || "git command failed."
+      errorDescription: stderr || stdout || processResult.error?.message || "git command failed.",
+      ...(processResult.error || processResult.status === null ? {} : { completed: { status: processResult.status, stdout: processResult.stdout || "" } })
     };
   }
 
