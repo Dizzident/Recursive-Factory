@@ -115,7 +115,7 @@ export async function runDecisionContinuation(
       if (option.id !== "approve") {
         return "Change declined; the workflow stays as it was.";
       }
-      return applyApprovedWorkflowChange(item.projectId, action.workflowId, action.patch, user.id);
+      return applyApprovedWorkflowChange(item.projectId, action.workflowId, action.patch, user.id, action.version);
     }
     case "record_only":
       return `Noted. The app does not ${action.topic === "merge" ? "merge" : "deploy"} yet, so nothing else happened.`;

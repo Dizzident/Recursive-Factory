@@ -15,9 +15,12 @@ import { GET } from "@/app/api/projects/[projectId]/workflows/stream/route";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { answerDecision } from "@/lib/autonomy/decisions";
-import { listAttentionItems } from "@/lib/mock-db";
+import { listAttentionItems, listProjectsForUser, listUsers } from "@/lib/mock-db";
+import * as access from "@/lib/playbooks/access";
+import { changeWorkflow } from "@/lib/workflows/editing";
 import { startRun } from "@/lib/workflows/engine";
 import { getDefinition, getRun } from "@/lib/workflows/store";
+import type { StepDefinition } from "@/lib/workflows/types";
 import { PROJECT } from "./autonomy-helpers";
 
 async function signInAs(account: "admin" | "power" | "dev") {
@@ -41,7 +44,73 @@ const delivery = () => getDefinition(PROJECT, "change-delivery")!;
 
 beforeEach(() => cookieStore.clear());
 
+const openChanges = () => listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision" && item.decision?.action.type === "workflow_change");
+const answerAll = async () => {
+  for (const item of openChanges()) await answerDecision({ itemId: item.id, user: { id: "u-admin", role: "admin" }, optionId: "reject" });
+};
+
+const edit = (steps: StepDefinition[], id: string, patch: Partial<StepDefinition>) => steps.map((step) => (step.id === id ? { ...step, ...patch } : step));
+
+const bypasses: Array<[string, string, (steps: StepDefinition[]) => StepDefinition[]]> = [
+  ["join on approval", "change-delivery", (steps) => edit(steps, "approval", { join: true })],
+  ["join on the developer step", "change-delivery", (steps) => edit(steps, "develop", { join: true })],
+  ["join on merge in a release", "release", (steps) => edit(steps, "merge", { join: true })],
+  ["a release gate that no longer joins", "release", (steps) => edit(steps, "release_gate", { join: false })],
+  ["a second acceptance step", "change-delivery", (steps) => [...steps, { ...steps.find((step) => step.id === "acceptance")!, id: "early_acceptance", needs: ["checks"] }]],
+  [
+    "a review rewired behind another",
+    "change-delivery",
+    (steps) => edit(edit(steps, "security_review", { needs: ["checks", "architect_review"] }), "acceptance", { needs: ["security_review", "quality_review"] })
+  ],
+  [
+    "acceptance rewired through an in-between step",
+    "change-delivery",
+    (steps) => [
+      ...edit(steps, "acceptance", { needs: ["between"] }),
+      { id: "between", name: "In between", role: "checks", kind: "gate", uses: "join", needs: ["architect_review", "security_review", "quality_review"], join: true }
+    ]
+  ]
+];
+
 describe("changing workflows", () => {
+  it.each(bypasses)("asks a person about %s", async (_name, templateKey, change) => {
+    await signInAs("admin");
+    await answerAll();
+    const current = getDefinition(PROJECT, templateKey)!;
+    await run(saveWorkflowGraphAction, form({ templateKey, graph: JSON.stringify({ steps: change(current.steps), triggers: current.triggers }) }));
+    expect(openChanges()).toHaveLength(1);
+    expect(getDefinition(PROJECT, templateKey)!.version).toBe(current.version);
+    await answerAll();
+  });
+
+  it("does not apply an approval given for an older version", async () => {
+    await signInAs("admin");
+    await answerAll();
+    const current = delivery();
+    await run(saveWorkflowGraphAction, form({ templateKey: "change-delivery", graph: JSON.stringify({ steps: edit(current.steps, "develop", { join: true }), triggers: current.triggers }) }));
+    const [decision] = openChanges();
+    await run(saveWorkflowSettingsAction, form({ templateKey: "change-delivery", enabled: "on", budgetUsd: "30" }));
+    await answerDecision({ itemId: decision.id, user: { id: "u-admin", role: "admin" }, optionId: "approve" });
+    expect(delivery()).toMatchObject({ budgetUsd: 30, version: current.version + 1 });
+    expect(delivery().steps.find((step) => step.id === "develop")?.join).toBeUndefined();
+  });
+
+  it("refuses budgets and retry limits that are not numbers or out of range", async () => {
+    await signInAs("admin");
+    const { version } = delivery();
+    for (const budgetUsd of [Number.NaN, -1, 0, 0.4, 501, Number.POSITIVE_INFINITY]) {
+      expect(changeWorkflow(PROJECT, "change-delivery", { budgetUsd }, "u-admin").status).toBe("invalid");
+    }
+    for (const limit of [Number.NaN, -1, 11, 1.5]) {
+      expect(changeWorkflow(PROJECT, "change-delivery", { retryLimits: { acceptance: limit } }, "u-admin").status).toBe("invalid");
+    }
+    for (const values of [{ budgetUsd: "lots" }, { budgetUsd: "-5" }, { "limit:acceptance": "many" }, { "limit:acceptance": "99" }] as Array<Record<string, string>>) {
+      await run(saveWorkflowSettingsAction, form({ templateKey: "change-delivery", enabled: "on", ...values }));
+    }
+    expect(delivery().version).toBe(version);
+  });
+
+
   it("saves limits and budgets as a new version", async () => {
     await signInAs("admin");
     await run(saveWorkflowSettingsAction, form({ templateKey: "change-delivery", enabled: "on", budgetUsd: "20", "limit:acceptance": "3" }));
@@ -68,6 +137,25 @@ describe("changing workflows", () => {
     await signInAs("power");
     await run(saveWorkflowGraphAction, form({ templateKey: "change-delivery", graph: JSON.stringify({ steps: delivery().steps, triggers: [] }) }));
     expect(delivery().version).toBe(1);
+  });
+
+  it("closes an open stream when the person loses access", async () => {
+    await signInAs("admin");
+    const response = await GET(new Request("http://test/stream"), { params: Promise.resolve({ projectId: PROJECT }) });
+    const reader = response.body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    const revoked = vi.spyOn(access, "canAccessPlaybookProject").mockReturnValue(false);
+    try {
+      expect((await reader.read()).done).toBe(true);
+    } finally {
+      revoked.mockRestore();
+    }
+  });
+
+  it("lists only accessible projects for the dashboard", () => {
+    for (const user of listUsers()) {
+      for (const project of listProjectsForUser(user.id)) expect(access.canAccessPlaybookProject(user, project.id)).toBe(true);
+    }
   });
 
   it("authorises inside the actions and the stream", async () => {

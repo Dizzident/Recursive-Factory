@@ -69,6 +69,24 @@ describe("change delivery as a workflow", () => {
     expect(thread.map((message) => message.stepId)).toEqual(expect.arrayContaining(["plan", "develop", "checks", "architect_review", "security_review", "acceptance"]));
   });
 
+  it("reads an owner's objection however the reviews are wired", async () => {
+    installOwners();
+    const current = getDefinition(PROJECT, "change-delivery")!;
+    // Saved directly, past the decision a person would be asked for.
+    const steps = current.steps.map((step) =>
+      step.id === "security_review" ? { ...step, needs: ["checks", "architect_review"] } : step.id === "acceptance" ? { ...step, needs: ["security_review", "quality_review"] } : step
+    );
+    expect(saveDefinition({ ...current, steps }, "test", "rewired").ok).toBe(true);
+    try {
+      const session = executingSession();
+      const result = await evaluateFinishedSession(session.id, deps(ownerVerdicts({ architect: () => changes("Add the upgrade step"), security: approve })));
+      expect(result).toMatchObject({ action: "owner_changes_requested", reasons: ["Architect: Add the upgrade step"] });
+      expect(getSessionById(session.id)?.status).not.toBe("completed");
+    } finally {
+      saveDefinition({ ...getDefinition(PROJECT, "change-delivery")!, steps: current.steps }, "test", "restored");
+    }
+  });
+
   it("runs the reviews side by side and hands back once with all reasons; the developer's next turn goes through again", async () => {
     installOwners();
     const session = executingSession();

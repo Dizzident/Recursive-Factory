@@ -1,41 +1,47 @@
 /**
- * Removing or bypassing a review or a gate of change delivery or release is a policy loosening: always a person's
- * decision. Changing this file needs a person (diffHardStopPaths in lib/playbooks/owner-review.ts).
+ * In change delivery and release every edit to the steps is a person's decision: a `join`, an extra step or a rewired
+ * edge can bypass a review as surely as removing it, so nothing about the graph is judged harmless by rule. Retry
+ * limits, the budget, names and triggers stay automatic; switching the workflow off does not. Changing this file needs
+ * a person (diffHardStopPaths in lib/playbooks/owner-review.ts).
  */
-import { ancestorsOf } from "@/lib/workflows/validate";
 import type { StepDefinition, WorkflowDefinition } from "@/lib/workflows/types";
 
 const PROTECTED: ReadonlySet<string> = new Set(["change-delivery", "release"]);
 
-/** The step that makes the work count: everything that guards it must stay before it. */
-const EFFECT: Record<string, string> = { "change-delivery": "integrate", release: "deploy" };
+/** What of a step decides what runs, when and on whose word. Order of keys and of `needs` does not matter. */
+function shape(step: StepDefinition): Record<string, string> {
+  const sorted = (entries: Array<[string, unknown]>) => JSON.stringify(entries.sort(([a], [b]) => a.localeCompare(b)));
+  return {
+    kind: step.kind,
+    role: step.role,
+    uses: step.uses,
+    needs: JSON.stringify([...step.needs].sort()),
+    join: String(Boolean(step.join)),
+    guard: String(Boolean(step.guard)),
+    slot: step.slot ?? "",
+    params: sorted(Object.entries(step.params ?? {})),
+    "loop targets": sorted(Object.entries(step.loop ?? {}).map(([outcome, edge]) => [outcome, edge?.to]))
+  };
+}
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-
-/** Why the new definition is looser than the old one; empty when it is not. */
+/** Why the new definition needs a person; empty when it does not. */
 export function loosenings(before: WorkflowDefinition, after: WorkflowDefinition): string[] {
   if (!PROTECTED.has(before.templateKey)) return [];
   const reasons: string[] = [];
   if (before.enabled && !after.enabled) reasons.push(`Switches off the ${before.name} workflow.`);
-  const next = new Map<string, StepDefinition>(after.steps.map((step) => [step.id, step]));
-  const effect = EFFECT[before.templateKey];
-  const beforeEffect = ancestorsOf(before.steps, effect);
-  const afterEffect = ancestorsOf(after.steps, effect);
-  for (const step of before.steps.filter((entry) => entry.guard)) {
+  const next = new Map(after.steps.map((step) => [step.id, step]));
+  const known = new Set(before.steps.map((step) => step.id));
+  for (const step of before.steps) {
     const changed = next.get(step.id);
     if (!changed) {
       reasons.push(`Removes "${step.name}".`);
       continue;
     }
-    if (!changed.guard || changed.uses !== step.uses || changed.kind !== step.kind || !same(changed.params, step.params) || (changed.slot && !step.slot)) {
-      reasons.push(`Changes what "${step.name}" does.`);
-    }
-    if (beforeEffect.has(step.id) && (!next.has(effect) || !afterEffect.has(step.id))) {
-      reasons.push(`"${step.name}" no longer comes before the work takes effect.`);
-    }
-    // A guard must keep waiting for what it waited for, or it judges less than it did.
-    const lost = [...ancestorsOf(before.steps, step.id)].filter((id) => !ancestorsOf(after.steps, step.id).has(id));
-    if (lost.length) reasons.push(`"${step.name}" no longer waits for ${lost.join(", ")}.`);
+    const was = shape(step);
+    const is = shape(changed);
+    const fields = Object.keys(was).filter((field) => was[field] !== is[field]);
+    if (fields.length) reasons.push(`Changes "${step.name}": ${fields.join(", ")}.`);
   }
+  for (const step of after.steps.filter((entry) => !known.has(entry.id))) reasons.push(`Adds "${step.name}".`);
   return reasons;
 }

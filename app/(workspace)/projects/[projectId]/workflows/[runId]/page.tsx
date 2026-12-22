@@ -8,6 +8,7 @@ import { requireProjectAccess } from "@/lib/access-control";
 import { getProjectById } from "@/lib/mock-db";
 import { canManagePlaybooks } from "@/lib/playbooks/access";
 import { runCostUsd } from "@/lib/workflows/engine";
+import { isAppPath } from "@/lib/workflows/links";
 import { getRun } from "@/lib/workflows/store";
 import { listThread } from "@/lib/workflows/thread";
 import { runView } from "@/lib/workflows/view/snapshot";
@@ -74,7 +75,7 @@ export default async function WorkflowRunPage({ params }: { params: Promise<{ pr
                   ))}
                 </ul>
               ) : null}
-              {message.evidence?.map((entry) => (
+              {message.evidence?.filter((entry) => isAppPath(entry.href)).map((entry) => (
                 <Link key={entry.href} href={entry.href} className="mr-3 text-xs">
                   {entry.label}
                 </Link>

@@ -736,7 +736,7 @@ export type DecisionAction =
   | { type: "record_only"; topic: "merge" | "deploy"; sessionId?: string }
   /** A workflow step is waiting for a person (retry limit, merge, deploy, clarification). */
   | { type: "workflow_step"; runId: string; stepId: string }
-  | { type: "workflow_change"; workflowId: string; patch: Record<string, unknown>; requestedByUserId: string };
+  | { type: "workflow_change"; workflowId: string; version: number; patch: Record<string, unknown>; requestedByUserId: string };
 
 export interface DecisionRecord {
   question: string;

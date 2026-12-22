@@ -10,6 +10,7 @@ import { isSlotReserved } from "@/lib/parallel/capacity";
 import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
 import type { ChangeSet, OwnerDecisionSummary, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { updateRun } from "@/lib/workflows/store";
+import { ancestorsOf } from "@/lib/workflows/validate";
 import type { DeliveryBag } from "@/lib/workflows/delivery";
 import type { StepContext, StepHandler, StepResult } from "@/lib/workflows/engine";
 
@@ -185,7 +186,9 @@ export const acceptance = guarded(async (context, bag) => {
   if (!bag.turn) return session.status === "completed" ? { status: "done", outcome: "pass", summary: "The work was accepted." } : waiting(context);
   if (!bag.inspection) return waiting(context);
 
-  const reviews = step.needs.map((need) => ({ definition: run.steps.find((entry) => entry.id === need)!, state: run.states[need] }));
+  // Every owner review upstream, not only the direct inputs: a rewired graph must not lose an owner's objection.
+  const upstream = ancestorsOf(run.steps, step.id);
+  const reviews = run.steps.filter((entry) => upstream.has(entry.id) && entry.uses === "delivery.owner_review").map((definition) => ({ definition, state: run.states[definition.id] }));
   const decisions: OwnerDecisionSummary[] = [];
   const files = new Set<string>();
   let unreadable = false;

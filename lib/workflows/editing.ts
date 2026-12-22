@@ -5,7 +5,7 @@ import { getLogger } from "@/lib/logging/logger";
 import { syncPlaybookSchedules } from "@/lib/playbooks/schedule";
 import { loosenings } from "@/lib/workflows/loosening";
 import { syncWorkflowSchedules } from "@/lib/workflows/schedule";
-import { validateDefinition } from "@/lib/workflows/validate";
+import { MAX_LOOP_LIMIT, validateDefinition } from "@/lib/workflows/validate";
 import { definitionId, getDefinition, saveDefinition } from "@/lib/workflows/store";
 import type { StepDefinition, TriggerDefinition, WorkflowDefinition } from "@/lib/workflows/types";
 
@@ -36,6 +36,22 @@ export function applyPatch(definition: WorkflowDefinition, patch: WorkflowPatch)
   };
 }
 
+/** The limits of the settings form, checked here so that no caller can get past them. */
+export const BUDGET_LIMITS = { min: 0.5, max: 500 };
+
+function patchErrors(patch: WorkflowPatch): string[] {
+  const errors: string[] = [];
+  const { budgetUsd, retryLimits, enabled } = patch;
+  if (budgetUsd !== undefined && !(Number.isFinite(budgetUsd) && budgetUsd >= BUDGET_LIMITS.min && budgetUsd <= BUDGET_LIMITS.max)) {
+    errors.push(`The run budget must be between $${BUDGET_LIMITS.min} and $${BUDGET_LIMITS.max}.`);
+  }
+  if (Object.values(retryLimits ?? {}).some((limit) => !(Number.isInteger(limit) && limit >= 0 && limit <= MAX_LOOP_LIMIT))) {
+    errors.push(`A retry limit must be a whole number from 0 to ${MAX_LOOP_LIMIT}.`);
+  }
+  if (enabled !== undefined && typeof enabled !== "boolean") errors.push("Enabled must be on or off.");
+  return errors;
+}
+
 export type ChangeResult = { status: "saved"; definition: WorkflowDefinition } | { status: "asked"; decisionId: string; reasons: string[] } | { status: "invalid"; errors: string[] };
 
 function save(definition: WorkflowDefinition, userId: string, note: string): ChangeResult {
@@ -51,6 +67,8 @@ function save(definition: WorkflowDefinition, userId: string, note: string): Cha
 export function changeWorkflow(projectId: string, templateKey: string, patch: WorkflowPatch, userId: string): ChangeResult {
   const current = getDefinition(projectId, templateKey);
   if (!current) return { status: "invalid", errors: ["There is no such workflow."] };
+  const invalid = patchErrors(patch);
+  if (invalid.length) return { status: "invalid", errors: invalid };
   const next = applyPatch(current, patch);
   const validated = validateDefinition(next);
   if (validated.length) return { status: "invalid", errors: validated };
@@ -60,22 +78,24 @@ export function changeWorkflow(projectId: string, templateKey: string, patch: Wo
     projectId,
     dedupeKey: `workflow_change:${current.id}:${current.version}:${Date.now().toString(36)}`,
     title: `Loosen the ${current.name} workflow?`,
-    question: "This change removes or bypasses a review or a check. Should it be applied?",
+    question: "This change alters which reviews and checks work goes through. Should it be applied?",
     context: reasons.map((reason) => `- ${reason}`).join("\n"),
     options: [
-      { id: "approve", label: "Apply it", description: "Work goes through fewer checks from now on." },
+      { id: "approve", label: "Apply it", description: "Work goes through the changed steps from now on." },
       { id: "reject", label: "Keep as it is", description: "Nothing changes." }
     ],
     ruleId: "hard_stop:policy_change",
-    action: { type: "workflow_change", workflowId: current.id, patch, requestedByUserId: userId }
+    action: { type: "workflow_change", workflowId: current.id, version: current.version, patch, requestedByUserId: userId }
   });
   return { status: "asked", decisionId: item.id, reasons };
 }
 
-export function applyApprovedWorkflowChange(projectId: string, workflowId: string, patch: Record<string, unknown>, userId: string): string {
+export function applyApprovedWorkflowChange(projectId: string, workflowId: string, patch: Record<string, unknown>, userId: string, version: number): string {
   const templateKey = workflowId.slice(3, workflowId.length - projectId.length - 1);
   const current = workflowId === definitionId(projectId, templateKey) ? getDefinition(projectId, templateKey) : undefined;
   if (!current) return "The workflow no longer exists.";
+  // The question was about the version of that moment; applying it to a later one could undo later edits.
+  if (current.version !== version) return "The workflow was changed after this question was asked, so nothing was applied. Make the edit again.";
   const result = save(applyPatch(current, patch as WorkflowPatch), userId, "Loosened after a person's approval.");
   return result.status === "saved" ? `Applied as version ${result.definition.version}.` : "The change was no longer valid and was not applied.";
 }

@@ -40,8 +40,9 @@ export async function saveWorkflowSettingsAction(formData: FormData) {
   await runLoggedAction(logger, { route: "/projects/[projectId]/workflows#settings", projectId }, async (_log, setMeta) => {
     const actor = await manager(projectId, setMeta);
     const patch: WorkflowPatch = { enabled: formData.get("enabled") === "on" };
-    const budget = Number(formData.get("budgetUsd"));
-    if (Number.isFinite(budget) && budget > 0) patch.budgetUsd = budget;
+    // Passed on as typed: changeWorkflow refuses what is not a number or is out of range.
+    const budget = String(formData.get("budgetUsd") ?? "").trim();
+    if (budget) patch.budgetUsd = Number(budget);
     const limits: Record<string, number> = {};
     for (const [key, value] of formData.entries()) {
       if (key.startsWith("limit:") && String(value).trim() !== "") limits[key.slice(6)] = Number(value);
@@ -76,7 +77,7 @@ export async function saveWorkflowGraphAction(formData: FormData) {
       Array.isArray(parsed.triggers) &&
       parsed.triggers.every((trigger) => trigger && typeof trigger === "object");
     if (!shaped) redirect(`${base(projectId)}?error=invalid_graph`);
-    const result = changeWorkflow(projectId, templateKey, parsed as WorkflowPatch, actor.id);
+    const result = changeWorkflow(projectId, templateKey, { steps: parsed.steps, triggers: parsed.triggers } as WorkflowPatch, actor.id);
     setMeta({ templateKey, result: result.status });
     redirect(`${base(projectId)}?${outcomeQuery(result)}`);
   });

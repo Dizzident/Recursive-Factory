@@ -7,6 +7,7 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getAttentionItem, listClaudeUsage } from "@/lib/mock-db";
+import { redactText } from "@/lib/playbooks/text";
 import { decideWithOwner } from "@/lib/workflows/owner";
 import type { OwnerChoice } from "@/lib/workflows/owner";
 import { emitWorkflowSignal } from "@/lib/workflows/signals";
@@ -79,7 +80,7 @@ export function startRun(input: StartRunInput): { run: WorkflowRun; created: boo
     workflowId: definition.id,
     templateKey: definition.templateKey,
     version: definition.version,
-    title: input.title.slice(0, 160),
+    title: redactText(input.title).slice(0, 160),
     steps: definition.steps,
     states: Object.fromEntries(definition.steps.map((step) => [step.id, { ...emptyState(), ...input.preset?.[step.id] }])),
     status: "running",
@@ -241,6 +242,9 @@ async function applyResult(runId: string, step: StepDefinition, result: StepResu
   const run = getRun(runId)!;
   const state = run.states[step.id];
   const timestamp = new Date().toISOString();
+  // What a step says is shown in pages and the live stream and kept in the run: redacted before any of it is stored.
+  if (result.status !== "done") result = { ...result, detail: result.detail === undefined ? undefined : redactText(result.detail) } as StepResult;
+  else result = { ...result, summary: result.summary === undefined ? undefined : redactText(result.summary), reasons: result.reasons?.map(redactText) };
   const data = result.data ? { ...state.data, ...result.data } : state.data;
   if (result.status === "waiting") {
     updateRun(runId, (fresh) => {

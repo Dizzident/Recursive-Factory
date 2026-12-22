@@ -87,6 +87,7 @@ export default async function DashboardPage({
 
       <AttentionPanel items={attentionItems} projectNames={projectNames} title="For your information" />
 
+      {/* Only the signed-in user's projects: `projects` is listProjectsForUser, so no other run title or step shows here. */}
       {projects
         .map((project) => ({ project, snapshot: workflowSnapshot(project.id) }))
         .filter(({ snapshot }) => snapshot.workflows.some((workflow) => tokensForRuns(workflow.runs).length))

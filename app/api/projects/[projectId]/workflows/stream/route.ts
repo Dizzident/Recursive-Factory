@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { logRequestEnd, logRequestStart } from "@/lib/logging/request-log";
-import { getProjectById, getWorkflowChangeCounter } from "@/lib/mock-db";
+import { getProjectById, getWorkflowChangeCounter, listUsers } from "@/lib/mock-db";
 import { canAccessPlaybookProject } from "@/lib/playbooks/access";
 import { workflowSnapshot } from "@/lib/workflows/view/snapshot";
 
@@ -11,7 +11,7 @@ const logger = getLogger("api.projects.workflows.stream");
 
 const POLL_MS = 1000;
 const KEEPALIVE_TICKS = 20;
-/** The browser reconnects by itself; a bounded life also re-checks the person's access. */
+/** The browser reconnects by itself. Access is checked on connect and again before every push. */
 const MAX_LIFE_MS = 5 * 60_000;
 
 /** Server-sent events: a snapshot now, and again whenever a run or a step of the project changes. */
@@ -49,6 +49,9 @@ export async function GET(request: Request, context: { params: Promise<{ project
       const push = () => {
         try {
           if (Date.now() - startedAt > MAX_LIFE_MS) return close();
+          // A removed member, a changed role or a deleted project ends the stream before anything more is sent.
+          const current = listUsers().find((entry) => entry.id === user.id);
+          if (!current || !getProjectById(projectId) || !canAccessPlaybookProject(current, projectId)) return close();
           if (getWorkflowChangeCounter(projectId) !== sent) {
             const snapshot = workflowSnapshot(projectId);
             sent = snapshot.version;
