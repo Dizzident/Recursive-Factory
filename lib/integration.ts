@@ -13,6 +13,7 @@ import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { defaultSessionBranch, projectCheckoutPaths } from "@/lib/git-worktrees";
 import { buildHandBackMessage, getProjectIntegrationState, INTEGRATION_BRANCH, integrationWorktreePath, saveProjectIntegrationState } from "@/lib/integration-state";
 export { buildHandBackMessage, integrationWorktreePath } from "@/lib/integration-state";
+import { additionsOnlyFile, isMergeableText, resolveAdditionsOnly } from "@/lib/integration-additions";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { hasPackageScript } from "@/lib/package-scripts";
 import {
@@ -292,6 +293,57 @@ function schemaCollisionDetail({ branchVersion, integrationVersion }: SchemaColl
   ].join("\n");
 }
 
+/** Attributes that make the checked-out text differ from what git stores, or change how it is merged. */
+const CONTENT_ATTRIBUTES = ["filter", "ident", "working-tree-encoding", "merge", "conflict-marker-size"];
+
+/**
+ * Finishes a conflicted merge when every conflicted file is one of the shared logs and every hunk is two additions
+ * (lib/integration-additions.ts). The worktree is read and written only by git, as the project user. On any doubt it
+ * returns false, and the caller undoes the merge.
+ */
+function resolveSharedLogConflicts(projectId: string, path: string, files: string[], message: string, mode: GitRuntimeMode): boolean {
+  if (!files.length || !files.every(additionsOnlyFile)) {
+    return false;
+  }
+  const run = (args: string[], input?: string) => {
+    const result = runGit({ projectId, cwd: path, args, input, mode });
+    return result.ok ? result.value.stdout : undefined;
+  };
+  const attributes = run(["check-attr", ...CONTENT_ATTRIBUTES, "--", ...files]);
+  if (attributes === undefined || !attributes.trim().split("\n").every((line) => line.endsWith(": unspecified"))) {
+    return false;
+  }
+  const resolved: Array<{ file: string; content: string }> = [];
+  for (const file of files) {
+    // Base, integration and branch must all exist (no add or delete conflict) as ordinary, non-executable files.
+    const stages = (run(["ls-files", "-u", "-z", "--", file]) ?? "").split("\0").filter(Boolean).map((entry) => entry.split(/\s/));
+    if (stages.map((entry) => `${entry[0]}:${entry[2]}`).join() !== "100644:1,100644:2,100644:3") {
+      return false;
+    }
+    const versions = stages.map((entry) => run(["cat-file", "blob", entry[1]]));
+    if (!versions.every((version) => version !== undefined && isMergeableText(version))) {
+      return false;
+    }
+    if (run(["checkout", "--conflict=diff3", "--", file]) === undefined) {
+      return false;
+    }
+    const sha = run(["hash-object", "-w", "--no-filters", "--", file])?.trim();
+    const conflicted = sha ? run(["cat-file", "blob", sha]) : undefined;
+    const content = conflicted === undefined ? undefined : resolveAdditionsOnly(file, conflicted);
+    if (content === undefined) {
+      return false;
+    }
+    resolved.push({ file, content });
+  }
+  for (const { file, content } of resolved) {
+    const sha = run(["hash-object", "-w", "--no-filters", "--stdin"], content)?.trim();
+    if (!sha || run(["update-index", "--cacheinfo", `100644,${sha},${file}`]) === undefined || run(["checkout-index", "-f", "--", file]) === undefined) {
+      return false;
+    }
+  }
+  return run(["commit", "--no-edit", "-m", message]) !== undefined;
+}
+
 async function integrateOne(projectId: string, session: Session, path: string, deps: IntegrationDeps): Promise<IntegrationOutcome> {
   const mode = resolveGitMode(deps.mode);
   const runner = deps.runner ?? defaultCheckoutRunner;
@@ -324,17 +376,24 @@ async function integrateOne(projectId: string, session: Session, path: string, d
     return handBack(session, "conflict", schemaCollisionDetail(collision), deps);
   }
 
-  const merge = git(["merge", "--no-ff", "--no-edit", "-m", `Integrate ${session.id} (${branch})`, `refs/heads/${branch}`]);
+  const message = `Integrate ${session.id} (${branch})`;
+  const merge = git(["merge", "--no-ff", "--no-edit", "-m", message, `refs/heads/${branch}`]);
+  let keptBoth: string[] = [];
   if (!merge.ok) {
     const conflicted = git(["diff", "--name-only", "--diff-filter=U"]);
     const files = conflicted.ok ? conflicted.value.stdout.split("\n").map((line) => line.trim()).filter(Boolean) : [];
-    git(["merge", "--abort"]);
-    if (before) {
-      git(["reset", "--hard", before]);
+    if (resolveSharedLogConflicts(projectId, path, files, message, mode)) {
+      keptBoth = files;
+      logger.info("integration kept both sides' additions to shared logs", { ...context, files });
+    } else {
+      git(["merge", "--abort"]);
+      if (before) {
+        git(["reset", "--hard", before]);
+      }
+      logger.warn("integration merge conflict", { ...context, files });
+      const detail = files.length ? `Conflicting files: ${files.join(", ")}.` : `The merge failed: ${merge.errorDescription.slice(0, 300)}`;
+      return handBack(session, "conflict", detail, deps);
     }
-    logger.warn("integration merge conflict", { ...context, files });
-    const detail = files.length ? `Conflicting files: ${files.join(", ")}.` : `The merge failed: ${merge.errorDescription.slice(0, 300)}`;
-    return handBack(session, "conflict", detail, deps);
   }
 
   const changed = git(["diff", "--name-only", `${before}`, "HEAD"]);
@@ -382,7 +441,7 @@ async function integrateOne(projectId: string, session: Session, path: string, d
     ruleId: "session_acceptance",
     kind: "automatic",
     summary: `Merged ${session.id} into ${INTEGRATION_BRANCH}`,
-    outcome: `Clean merge; type check and tests passed${mergedCommit ? ` (${mergedCommit.slice(0, 8)})` : ""}.`,
+    outcome: `${keptBoth.length ? `Kept both sides' additions in ${keptBoth.join(", ")}` : "Clean merge"}; type check and tests passed${mergedCommit ? ` (${mergedCommit.slice(0, 8)})` : ""}.`,
     refs: { sessionId: session.id }
   });
   logger.info("session merged into the integration branch", { ...context, mergedCommit });

@@ -55,7 +55,8 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 
 - One worker per project merges accepted branches in acceptance order, `--no-ff`, in `code/<project>/integration`, then runs typecheck and tests (missing scripts are skipped). It does **not** run its own owner review.
 - Before merging, a branch whose `CURRENT_DATA_SCHEMA_VERSION` bump (`lib/mock-db.ts`) collides with one on `rf/integration` is handed back as a conflict to renumber.
-- Conflict or failing checks: `rf/integration` is restored and the session is resumed with a message to merge `rf/integration` into its branch. After 3 hand-backs (`MAX_INTEGRATION_RETRIES`) a person is asked.
+- A conflict only in the append-only logs `docs/security/change-log.md` and `IMPLEMENTATION_PLAN.md` is resolved when every hunk is two additions (no line of the common base in it): both blocks are kept, the merged branch's above in the change log and below in the plan, and the checks run as for any merge (`lib/integration-additions.ts`). Edits, deletions, add/add, mode or link changes, text that is not UTF-8 with LF endings and a final newline, marker-like lines, content attributes, or a conflict in any other file leave the whole merge to the session. A session's own `git merge rf/integration` is not affected.
+- Any other conflict, or failing checks: `rf/integration` is restored and the session is resumed with a message to merge `rf/integration` into its branch. After 3 hand-backs (`MAX_INTEGRATION_RETRIES`) a person is asked.
 - When the queue is empty, `rf/integration` is pushed (no force) and reported as ready. A person merges it.
 
 ## Restart recovery
