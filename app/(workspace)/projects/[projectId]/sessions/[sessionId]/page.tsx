@@ -4,11 +4,13 @@ import { notFound } from "next/navigation";
 import { ClaudeChat } from "@/app/components/claude-chat";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { FeedbackSlot, isRecent } from "@/components/feedback-slot";
+import { PausedConversationsBanner } from "@/components/paused-conversations-banner";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { WorkflowHistoryLink } from "@/components/workflow-history-link";
 import { SessionStatusBadge } from "@/components/status-badge";
 import { requireProjectAccess } from "@/lib/access-control";
+import { listPausedConversations } from "@/lib/agent-host/paused";
 import { getAgentById, getParentRepositoryByProjectId, getProjectById, getSessionById } from "@/lib/mock-db";
 import { parsePlanSummary } from "@/lib/session-sim";
 import { proposePlanAction, pushSessionBranchAction, retryReflectionAction, setStatusAction } from "./actions";
@@ -30,6 +32,7 @@ export default async function SessionRunnerPage({
     notFound();
   }
 
+  const paused = await listPausedConversations(projectId, { appSessionId: session.id });
   const agent = getAgentById(session.agentId);
   const canViewFullLog = user.role === "power_user" || user.role === "admin";
   const planSummary = session.planSummary ?? parsePlanSummary(session.plan);
@@ -50,6 +53,8 @@ export default async function SessionRunnerPage({
 
       <ProjectSubNav projectId={projectId} active="sessions" />
       <WorkflowHistoryLink sessionId={sessionId} />
+
+      <PausedConversationsBanner projectId={projectId} conversations={paused} refresh={paused.length > 0 || session.status === "executing"} />
 
       <FeedbackSlot
         subjectType={feedbackSubject}

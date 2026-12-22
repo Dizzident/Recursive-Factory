@@ -193,6 +193,20 @@ If the operator drains and walks away, nothing resumes until the host is replace
 The host cannot restart its own container (no Docker socket): the button pauses, the operator replaces. That is why the
 deploy script exists.
 
+## Paused conversations: alert and display
+
+`lib/agent-host/paused.ts`, checked by every reconcile pass, also when the host is unreachable or speaks another protocol.
+
+- A conversation paused for more than 5 minutes whose session is still executing raises one `warning` attention item
+  per pause, naming the app session and runtime session and linking to the session page. It carries no conversation
+  content or errors. An acknowledged or dismissed alert is not raised again for the same pause.
+- Not raised for manual pauses (known only while the host answers), nor while a drain still has turns running.
+- The item is `membersOnly`: only members of the project see it, also among administrators.
+- It closes itself (acknowledged, no user) once the conversation is no longer paused (`closeSystemAlert`, for reconcile
+  only).
+- The project and session pages show **Resuming** (host healthy and the pause not overdue, or just resumed and still
+  starting) or **Paused** (host draining or unreachable, manual pause, or overdue).
+
 ## Deploys without an outage
 
 Both scripts are run by the **operator** on the server, never by an agent (agents have no Docker access).

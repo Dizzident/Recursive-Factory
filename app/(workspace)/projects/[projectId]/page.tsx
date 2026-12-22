@@ -6,9 +6,11 @@ import { CheckQueueButton } from "@/components/check-queue-button";
 import { DispatcherStatusPanel } from "@/components/dispatcher-status-panel";
 import { OwnersPanel } from "@/components/owners-panel";
 import { ParallelSessionsPanel } from "@/components/parallel-sessions-panel";
+import { PausedConversationsBanner } from "@/components/paused-conversations-banner";
 import { ProjectDeleteDialog } from "@/components/project-delete-dialog";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
+import { listPausedConversations } from "@/lib/agent-host/paused";
 import { canChangePolicy } from "@/lib/autonomy/policy-store";
 import { buildDispatcherSummary } from "@/lib/dispatch/summary";
 import {
@@ -45,6 +47,7 @@ export default async function ProjectOverviewPage({
   }
 
   const sessions = listSessionsForProject(projectId);
+  const paused = await listPausedConversations(projectId);
   const successRate = computeSessionSuccessRate(sessions);
   const repositories = listRepositoriesForProject(projectId);
   const recentSessions = sessions.slice(0, 5);
@@ -63,6 +66,8 @@ export default async function ProjectOverviewPage({
       </div>
 
       <ProjectSubNav projectId={projectId} active="overview" />
+
+      <PausedConversationsBanner projectId={projectId} conversations={paused} refresh={paused.length > 0 || sessions.some((session) => session.status === "executing")} />
 
       {query.saved === "queue_check" ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Checking the queue now. Reload in a moment to see the result.</p> : null}
       {query.error === "check_queue_forbidden" ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Only administrators and this project&apos;s power users can check the queue.</p> : null}

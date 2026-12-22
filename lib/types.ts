@@ -764,6 +764,8 @@ export interface AttentionItem {
   link?: string;
   sourceRunId?: string;
   sourcePlaybookId?: string;
+  /** Shown only to members of the project, not to other administrators. */
+  membersOnly?: boolean;
   status: "open" | "acknowledged" | "dismissed" | "answered";
   acknowledgedByUserId?: string;
   createdAt: string;

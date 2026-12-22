@@ -455,7 +455,8 @@ Remaining (what was not done or not verified)
 - [ ] Known limit: a conversation paused for a drain is resumed only if its session is still `executing`; otherwise it is stopped
 - [ ] Known limit: the 30-minute idle expiry now stops the idle process through the host (best effort; an unreachable host keeps it until the next maintenance pass)
 - [x] Replay of long conversations: `events.ndjson` has a checked byte-offset index (`events.idx`), the host replays in pages, and the chat opens on the latest 1000 events with "Load earlier messages" (`docs/AGENT_HOST.md`)
-- [ ] Next: show a paused/resuming notice and the host health on the project and session pages beyond the stream banner; alert (attention item) when conversations stay paused longer than a few minutes
+- [x] Paused/resuming notice on the project and session pages, and an alert (attention item) when conversations stay paused longer than 5 minutes (it-554)
+- [ ] Next: show the host health on the project and session pages beyond the stream banner
 
 ### 30) Owner playbooks (2026-12-21)
 Not part of `SPEC.md`; see `docs/OWNERS.md`. Branch `rf/owner-playbooks`, built on `rf/base-for-lanes`. Order: ownership and data, consult, templates, review gate, audits and installation, docs.
@@ -575,3 +576,9 @@ Not done or not verified:
 ## it-560: see a regression-guard test fail
 
 - [x] The session execution prompt asks agents to see a new regression-guard test fail before claiming it guards something
+
+## Improvement tasks from s-1213
+
+- [x] it-553: the agent host runs a compiled bundle (already in place: `scripts/build-agent-host.mjs`, `dist/agent-host.js`; not verified in real Docker)
+- [x] it-555: replay reads through the event-log offset index (already in place: `lib/claude/event-log-index.ts`)
+- [x] it-554: paused conversation alert for project members, and paused/resuming state on the project and session pages
