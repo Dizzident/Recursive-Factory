@@ -216,3 +216,21 @@ describe("work sent back to update onto the integration branch", () => {
     expect(startAgent.mock.calls.length).toBeLessThan(6);
   });
 });
+
+describe("areas from what a session really changed", () => {
+  it("replaces the guessed areas with the files on its branch once it has commits", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    patchSession(session.id, { areas: ["docs/AGENT_HOST", "docs/OWNERS", "lib/aaa", "lib/zzz"] });
+    await evaluateFinishedSession(session.id, { runner: fakeRunner({ ahead: 2, changedFiles: "lib/aaa/x.ts\nAGENTS.md\ntests/aaa.test.ts\n" }).runner, hasScript });
+    expect(getSessionById(session.id)?.areas).toEqual(["lib/aaa", "shared:AGENTS.md", "tests/aaa"]);
+  });
+
+  it("keeps the recorded areas when the branch has no commits or the diff fails", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    patchSession(session.id, { areas: ["lib/zzz"] });
+    await evaluateFinishedSession(session.id, { runner: fakeRunner({ ahead: 0, changedFiles: "lib/aaa/x.ts" }).runner, hasScript });
+    expect(getSessionById(session.id)?.areas).toEqual(["lib/zzz"]);
+  });
+});

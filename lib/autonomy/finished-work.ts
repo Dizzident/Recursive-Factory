@@ -13,7 +13,8 @@ import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, r
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { findDecisionByKey, getParentRepositoryByProjectId, getSessionById, listSessionsForProject } from "@/lib/mock-db";
+import { findDecisionByKey, getParentRepositoryByProjectId, getSessionById, listSessionsForProject, patchSession } from "@/lib/mock-db";
+import { areasFromPaths, changedPathsFromPlanText } from "@/lib/dispatch/areas";
 import { redactText } from "@/lib/playbooks/text";
 import { runAsProjectUserAsync } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
@@ -150,6 +151,25 @@ export type AgentMessageKind = "question" | "blocker" | "done";
 const BLOCKER_PATTERN =
   /\b(i am blocked|i'm blocked|blocked on|cannot proceed|can't proceed|unable to (continue|proceed)|need(s)? (a |your )?(human|decision|input|confirmation|clarification|approval|permission)|requires? (a )?human|waiting (for|on) (you|your|a human))\b/i;
 const QUESTION_PATTERN = /\b(should i|shall i|do you want|would you like|which (option|approach|one)|please (confirm|let me know|choose|provide|advise)|let me know (if|whether|which))\b/i;
+
+/**
+ * Once a session has commits, the files it really changed are its areas (plus the files its plan declared): a guess from
+ * a long brief that names many documents kept unrelated work waiting behind it (s-1230 held back three sessions).
+ */
+async function recordChangedAreas(session: Session, inspection: CheckoutInspection, deps: FinishedWorkDeps): Promise<void> {
+  if (inspection.commitsAhead <= 0) return;
+  const runner = deps.runner ?? defaultCheckoutRunner;
+  const base = session.baseCommit ?? `origin/${inspection.defaultBranch}`;
+  try {
+    const diff = await runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args: ["diff", "--name-only", `${base}...HEAD`], timeoutMs: GIT_TIMEOUT_MS });
+    const files = diff.status === 0 ? diff.stdout.split("\n").map((line) => line.trim()).filter(Boolean) : [];
+    if (!files.length) return;
+    const areas = [...new Set([...areasFromPaths(files), ...areasFromPaths(changedPathsFromPlanText(session.plan))])].sort();
+    patchSession(session.id, { areas });
+  } catch (error) {
+    logger.warn("could not record the files a session changed", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
+  }
+}
 
 /** Did the agent end its turn by asking something or by reporting that it cannot continue? */
 export function classifyAgentMessage(text: string | undefined): AgentMessageKind {
@@ -326,6 +346,8 @@ export async function evaluateFinishedSession(sessionId: string, deps: FinishedW
       });
       return { action: "asked", sessionId, decisionId: item.id, created };
     }
+
+    await recordChangedAreas(session, inspection, deps);
 
     if (inspection.typecheck === "failed" || inspection.tests === "failed") {
       recordFailure("checks", sessionId);
