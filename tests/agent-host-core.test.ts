@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,15 +10,14 @@ import type { HostSessionInfo } from "@/lib/agent-host/protocol";
 import type { ClaudeEvent } from "@/lib/claude/types";
 import { appendRuntimeEvent, resolveRuntimeSessionSnapshotDir } from "@/lib/claude/runtime-session-log";
 import { resolveRuntimeDataRoot } from "@/lib/runtime-paths";
-import { MOCK_CLAUDE, startTestHost, isolateTempDir, waitUntil } from "./agent-host-harness";
-
-isolateTempDir();
+import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
+import { makeTempDir } from "./temp";
 
 let counter = 0;
 function conversation() {
   counter += 1;
   const runtimeSessionId = `rt-core-${process.pid}-${counter}`;
-  const dir = mkdtempSync(join(tmpdir(), "rf-core-"));
+  const dir = makeTempDir("rf-core-");
   return {
     runtimeSessionId,
     snapshotDir: resolveRuntimeSessionSnapshotDir(resolveRuntimeDataRoot(), runtimeSessionId),
