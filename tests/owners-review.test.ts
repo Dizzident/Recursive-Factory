@@ -17,6 +17,7 @@ import {
   installOwnerTemplatesForProject,
   listAttentionItems,
   listAutopilotAudit,
+  createAttentionItem,
   listPlaybookRuns,
   listPlaybooks,
   patchImprovementTask,
@@ -673,6 +674,22 @@ describe("the plan gate with owners", () => {
     const note = listAttentionItems({ status: "open" }).find((item) => item.title.startsWith("Safety stops the owners cleared on"));
     expect(note).toMatchObject({ severity: "info" });
     expect(note?.detail).toContain("credentials, secrets or tokens");
+  });
+
+  it("marks what it cuts from the cleared-stop entry and from the older entries of the day's note", async () => {
+    owners();
+    const title = `Safety stops the owners cleared on ${new Date().toISOString().slice(0, 10)}`;
+    createAttentionItem({ projectId: PROJECT, severity: "info", title, detail: `OLDEST ${"old entry. ".repeat(1200)}`, recommendation: "r", link: "/x" });
+    const finding = { category: "credentials", finding: "mentions_only", reason: "Only a name in a test fixture. ".repeat(18) };
+    await launchBatch(PROJECT, [codeTask("Change lib/git-runtime.ts")], {
+      planRunner: plans([], planJson("Rotate the API key in lib/git-runtime.ts")),
+      startAgent,
+      owner: { oneShot: reviewers({ Security: [{ ...APPROVE, hardStops: [finding, finding, finding] }], Architect: [APPROVE] }) }
+    });
+    const detail = listAttentionItems({ status: "open" }).find((item) => item.title === title)!.detail;
+    expect(detail).toMatch(/^…\[earlier entries omitted\]\n/);
+    expect(detail).toMatch(/…\[truncated: \d+ more characters omitted\]$/);
+    expect(detail).not.toContain("OLDEST");
   });
 
   it.each([

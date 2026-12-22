@@ -8,6 +8,7 @@ import { checkSpend, clearFailures, estimateSessionCostUsd, failureCount, projec
 import { describeOwnerDecisions, diffHardStopPaths, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary, PlanObjection, PlanReviewResult } from "@/lib/playbooks/owner-review";
 import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, plannedSecurityWeakening, securityOwners } from "@/lib/playbooks/plan-owners";
+import { truncateAtSentence } from "@/lib/playbooks/text";
 import type { PlanConsult } from "@/lib/playbooks/plan-owners";
 import type { GateOutcome, HardStopCategory, PlanRisk } from "@/lib/autonomy/policy";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
@@ -714,7 +715,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
       ruleId: "owner_review",
       kind: "automatic",
       summary: `Revised the plan of ${sessionId} with the owners' requested changes`,
-      outcome: review.reasons.join(" | ").slice(0, 1000),
+      outcome: review.reasons.join(" | "),
       refs: { sessionId }
     });
     gate = await assess();
@@ -803,7 +804,7 @@ function clearStopsOnPlan(
     ruleId: "owner_cleared_stop",
     kind: "automatic",
     summary: `The owners cleared the safety stop on the plan of ${sessionId} (${labels})`,
-    outcome: said.join(" | ").slice(0, 2000),
+    outcome: said.join(" | "),
     refs: { sessionId, stops: clearance.cleared.join(",") }
   });
   noteClearedStop(projectId, sessionId, labels, said);
@@ -820,12 +821,15 @@ function noteClearedStop(projectId: string, sessionId: string, labels: string, s
   const title = `Safety stops the owners cleared on ${new Date().toISOString().slice(0, 10)}`;
   const open = listAttentionItems({ projectIds: [projectId], status: "open" }).find((item) => item.title === title);
   const intro = "Plans that ran without asking you because the Security owner found they only mention a safety topic or only make it stricter. Check any you doubt; the session page has the plan.";
-  const entry = `- ${sessionId} (${labels}): ${said.join("; ")}`.slice(0, 1500);
+  // The owners' reasons were redacted when their verdict was read.
+  const entry = truncateAtSentence(`- ${sessionId} (${labels}): ${said.join("; ")}`, 1500);
+  const detail = `${open?.detail ?? intro}\n${entry}`;
   createAttentionItem({
     projectId,
     severity: "info",
     title,
-    detail: `${open?.detail ?? intro}\n${entry}`.slice(-12000),
+    // The newest entries are kept.
+    detail: detail.length > 12000 ? `…[earlier entries omitted]\n${detail.slice(-12000)}` : detail,
     recommendation: "Read the owners' reasons. If one is wrong, stop that session and tell the operator, so the checklist in docs/security/policy.md can be fixed.",
     link: `/projects/${projectId}/autonomy`
   });
@@ -853,7 +857,7 @@ export function replanAfterOwnerReview(sessionId: string, notes: readonly string
     ruleId: "owner_review",
     kind: "automatic",
     summary: `The owners sent the plan of ${sessionId} back after its revisions; it is planned again with their notes`,
-    outcome: notes.join(" | ").slice(0, 2000),
+    outcome: notes.join(" | "),
     refs: { sessionId }
   });
   return true;
