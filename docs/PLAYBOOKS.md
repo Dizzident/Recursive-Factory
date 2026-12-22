@@ -110,7 +110,7 @@ orphaned by a restart are failed at boot.
 
 Agents do **not** get access to logs, the database or secrets (those are root-only on purpose). The app gathers context
 itself; each collector is failure-isolated (a failure becomes a note in the prompt), redacted (`lib/playbooks/text.ts`:
-bearer tokens, secret-looking keys, well-known token shapes, URL credentials, JWTs, private keys), and capped at 6000
+bearer tokens, secret-looking keys, well-known token shapes, URL credentials, JWTs, private keys, email addresses), and capped at 6000
 characters with a visible truncation marker. The output is available as `{{collector_id}}`.
 
 | Collector | Content |
@@ -123,6 +123,23 @@ characters with a visible truncation marker. The output is available as `{{colle
 | `playbook_review` | for the reviewer's target playbooks: current version, recent runs with objective signals, grades, reports, linked feedback, attention outcomes, reference examples, pending/rejected proposals, outcome checks (redacted; own 24000-character cap, split per playbook) |
 | `feedback` | new application-level user feedback with the session / investigation it concerns (playbook-run feedback is left to the reviewer) |
 | `deployment` | process uptime, Node and Claude CLI versions, scheduler jobs, database/log size, disk usage of the data/code/log roots, the shared checkout's HEAD (read from `.git` files, no git process), latest GitHub Actions runs of the default branch (read-only, stored connection; skipped without one) |
+
+### Where `redactText` is applied
+
+Check this list when changing a redaction pattern. It covers collectors only: plans, owner reviews, workflows, feedback
+storage and other paths also redact.
+
+- **Every collector:** `runCollectors` (`lib/playbooks/collectors/index.ts`) passes the whole output through `redactText`,
+  and failure messages too.
+- **Also per value, through `oneLine`** (redacts, collapses to one line, shortens): `app_logs`, `deployment`, `feedback`,
+  `improvement_queue`, `playbook_review`, `playbook_runs`, `sessions`, and from `security.ts` `npm_audit` and
+  `host_safety`.
+- **Also calling `redactText` directly:** `playbook_review` and `owned_documents`.
+- `costs` and the other `security.ts` collectors (`secrets_scan`, `authz_scan`, `container_config`, `isolation_check`,
+  `claude_permissions`) rely on the final pass only.
+
+The token shapes and secret key names (`lib/logging/redaction-patterns.ts`) are shared with the server logger, so a change
+there also changes what is logged. The email and free-text `key=value` patterns in `text.ts` apply to `redactText` only.
 
 Other variables: `{{now}}`, `{{project_name}}`, `{{window_hours}}`, `{{input}}`.
 
@@ -247,6 +264,12 @@ items for urgent ones and improvement findings (de-duplicated `application_updat
 Feedback about playbook runs is left to the Playbook Reviewer.
 
 ## UI and authorization
+
+The only roles are `standard`, `power_user` and `admin` (`UserRole` in `lib/types.ts`). There is **no read-only project
+role**: project membership is yes or no. `standard` is not a read-only role: standard users cannot open the playbook
+pages or run the management actions, but as project members they can acknowledge or dismiss that project's attention
+items. Admins reach every project; power users need membership. "Read-only" in the introduction describes what playbook
+runs may do, not a kind of user.
 
 - `/playbooks` (admin and power users): list with category, trigger / next run, last run status, last and 30-day cost,
   enabled toggle, Run now. `/playbooks/new`, `/playbooks/[id]`: all fields, collectors, budget, model/effort, run history

@@ -46,6 +46,8 @@ import { AttentionPanel } from "@/components/attention-panel";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { createAttentionItem, createPlaybookRun, listAttentionItemsForUser, updatePlaybookRun } from "@/lib/mock-db";
+import { canManagePlaybooks } from "@/lib/playbooks/access";
+import type { UserRole } from "@/lib/types";
 import { makeFactoryProject, makePlaybook } from "./playbooks-helpers";
 
 async function signInAs(account: "admin" | "power" | "dev") {
@@ -201,6 +203,15 @@ describe("playbook pages", () => {
     expect(await redirectOf(PlaybooksPage({ searchParams: noQuery }))).toBe("/dashboard");
     expect(await redirectOf(NewPlaybookPage({ searchParams: noQuery }))).toBe("/dashboard");
     expect(await redirectOf(PlaybookDetailPage({ params: Promise.resolve({ playbookId: playbook.id }), searchParams: noQuery }))).toBe("/dashboard");
+  });
+
+  // There is no read-only role: see "UI and authorization" in docs/PLAYBOOKS.md.
+  it("knows every role and which of them may manage playbooks", () => {
+    // Exhaustive on purpose: a new role fails typecheck here until this behaviour and the doc are revisited.
+    const mayManage: Record<UserRole, boolean> = { standard: false, power_user: true, admin: true };
+    for (const [role, expected] of Object.entries(mayManage)) {
+      expect(canManagePlaybooks({ role: role as UserRole }), role).toBe(expected);
+    }
   });
 
   it("sends signed-out visitors to login", async () => {

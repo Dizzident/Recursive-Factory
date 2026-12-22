@@ -16,6 +16,7 @@ import type { CollectorFn } from "@/lib/playbooks/collectors/types";
 import { applyPlaybookReport, raiseRunFailure } from "@/lib/playbooks/output";
 import { referenceExampleText } from "@/lib/playbooks/examples";
 import { onPlaybookRunFinished } from "@/lib/playbooks/review-trigger";
+import type { ReviewTriggerDeps } from "@/lib/playbooks/review-trigger";
 import { parsePlaybookReport, reportSchemaFor } from "@/lib/playbooks/schema";
 import { redactText } from "@/lib/playbooks/text";
 import { emitWorkflowSignal } from "@/lib/workflows/signals";
@@ -28,6 +29,8 @@ export interface PlaybookRunnerDeps {
   oneShot?: (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
   collectors?: Partial<Record<PlaybookCollectorId, CollectorFn>>;
   now?: () => Date;
+  /** How a failure-triggered review is started; defaults to a real run (lib/playbooks/review-trigger.ts). */
+  startReview?: ReviewTriggerDeps["start"];
 }
 
 /** Replaces {{name}} placeholders in one pass (values are never re-expanded); unknown names are flagged, not silently dropped. */
@@ -109,7 +112,7 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
     const message = redactText(error).slice(0, 2000);
     const finished = updatePlaybookRun(runId, { status, error: message, finishedAt: clock().toISOString(), ...extra });
     logger.warn("playbook run ended without a report", { ...context, status, error: message });
-    onPlaybookRunFinished(playbook.id);
+    onPlaybookRunFinished(playbook.id, { start: deps.startReview });
     emitWorkflowSignal({ kind: "playbook_run_finished", projectId: playbook.projectId, runId });
     try {
       raiseRunFailure(playbook, finished ?? run, message, clock());

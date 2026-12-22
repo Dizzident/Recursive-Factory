@@ -18,8 +18,11 @@ import {
   createAttentionItem,
   createImprovementTaskFromPlaybook,
   createPlaybookRun,
+  createSession,
   getProjectById,
+  patchSession,
   recordClaudeUsage,
+  transitionSessionStatus,
   updatePlaybookRun
 } from "@/lib/mock-db";
 import { startTestHost } from "./agent-host-harness";
@@ -268,6 +271,29 @@ describe("runCollectors", () => {
     expect(output.costs).not.toContain("hunter2hunter2");
     expect(output.sessions).not.toContain("sk-ant-abcdefghijkl");
     expect(output.sessions).toContain("fine");
+  });
+
+  it("keeps ordinary session text readable and removes only the email addresses", async () => {
+    const session = createSession({
+      projectId: "p-recursive-core",
+      userId: "u-power",
+      agentId: "a-fullstack",
+      initialPrompt: "Fix lib/a.ts per https://example.test/docs (v2.14.3, 290dbd1); ask dev@example.test"
+    });
+    transitionSessionStatus(session.id, "executing");
+    patchSession(session.id, {
+      branchPush: { status: "failed", at: NOW.toISOString(), message: "Push of rf/session-9 at 3464201 failed (/srv/app, git 2.51.0), tell ops@example.test" }
+    });
+
+    const { sessions } = await runCollectors(["sessions"], context());
+    expect(sessions).toContain(`  - ${session.id} since `);
+    expect(sessions).toContain(": Fix lib/a.ts per https://example.test/docs (v2.14.3, 290dbd1); ask [REDACTED]");
+    expect(sessions).toContain(`  - push failed for ${session.id} at ${NOW.toISOString()}: Push of rf/session-9 at 3464201 failed (/srv/app, git 2.51.0), tell [REDACTED]`);
+    expect(sessions).toContain("Stalled sessions (executing but no live Claude process): 2");
+    expect(sessions).toContain("Branch push outcomes (all time): failed=1");
+    expect(sessions).toMatch(/Sessions by status \(all time\): .*executing=2/);
+    expect(sessions).not.toContain("dev@example.test");
+    expect(sessions).not.toContain("ops@example.test");
   });
 
   it("has a collector for every id", () => {
