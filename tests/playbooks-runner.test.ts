@@ -331,17 +331,23 @@ describe("self-improvement loop in the runner", () => {
     const reviewer = makePlaybook({ name: "Reviewer", category: "meta", collectors: ["playbook_review"], promptTemplate: "{{playbook_review}}" });
     const target = makePlaybook({ name: "Flaky", promptTemplate: "x" });
     const fail = async (): Promise<ClaudeOneShotResult> => ({ ok: false, code: "claude_error", reason: "boom" });
-    startPlaybookRun(target.id, { trigger: "manual" }, { oneShot: fail });
+    // The queued review uses a fake Claude, so this test never launches a real reviewer run.
+    const reviewerOneShot = vi.fn(async (_input: ClaudeOneShotInput) => okResult({ summary: "fine", health: "ok", findings: [] }));
+    const startReview = vi.fn((id: string, options: { trigger: "event"; input: string }) => startPlaybookRun(id, options, { oneShot: reviewerOneShot }));
+    startPlaybookRun(target.id, { trigger: "manual" }, { oneShot: fail, startReview });
     await waitForBackgroundJobsForTests();
+    expect(startReview).not.toHaveBeenCalled();
     expect(listPlaybookRuns(reviewer.id)).toHaveLength(0);
-    startPlaybookRun(target.id, { trigger: "manual" }, { oneShot: fail });
+    startPlaybookRun(target.id, { trigger: "manual" }, { oneShot: fail, startReview });
     await waitForBackgroundJobsForTests();
+    expect(startReview).toHaveBeenCalledTimes(1);
+    expect(startReview).toHaveBeenCalledWith(reviewer.id, { trigger: "event", input: expect.stringContaining(target.id) });
     const queued = listPlaybookRuns(reviewer.id);
     expect(queued).toHaveLength(1);
     expect(queued[0]).toMatchObject({ trigger: "event" });
     expect(queued[0].input).toContain(target.id);
-    // The queued review runs for real in this test; the hermetic environment has no Claude login, so it ends as failed.
     await waitForBackgroundJobsForTests();
-    expect(getPlaybookRun(queued[0].id)?.status).toBe("failed");
+    expect(reviewerOneShot).toHaveBeenCalledTimes(1);
+    expect(getPlaybookRun(queued[0].id)?.status).toBe("completed");
   });
 });
