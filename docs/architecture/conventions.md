@@ -15,6 +15,7 @@ Owner: Architect. The rules a change must follow. "Enforced by" names what catch
 | A production build is followed by building and deploying the app container | **written only** (`AGENTS.md`); the operator deploys |
 | Tick `IMPLEMENTATION_PLAN.md`; follow `SPEC.md` for behaviour | **written only** |
 | A test meant to catch a regression has been seen to fail; otherwise don't claim it would | **written only** (the execution prompt asks for it; `tests/session-plan.test.ts` checks only that the sentence is there) |
+| A change that makes a safety, hard-stop, redaction, access or authorization check ask, refuse or redact less often starts with tests of inputs that try to slip through, and gets an unanchored review pass before finishing | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
 
 ## Data
 
