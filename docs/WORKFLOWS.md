@@ -1,0 +1,89 @@
+# Playbook workflows
+
+Not part of `SPEC.md`. A **workflow** is an ordered graph of steps across playbooks, owners and developer sessions. Each **run** of it has a workflow owner and one shared thread that every step reports into. Workflow steps only call services that already existed; hard stops, spend limits, the intervention policy, the agent host and what agents may access are unchanged.
+
+Code: `lib/workflows/*` (engine, store, thread, triggers, templates, steps, view), `app/components/workflows/*`, project page → **Workflows**.
+
+## Definitions
+
+A definition is a versioned per-project copy of a template (`lib/workflows/templates.ts`). Every edit saves a new version. A run keeps the steps it started with, so an edit never changes a run in progress.
+
+| Field | Meaning |
+|---|---|
+| step `kind` | `playbook`, `owner`, `session`, `gate`, `decision`, `action` |
+| step `uses` | the handler that does it (`lib/workflows/steps`) |
+| `needs` | earlier steps; steps with no dependency between them run in parallel |
+| `join` | waits for all inputs and runs whatever their outcomes were; other steps are skipped as blocked when an input did not pass |
+| `guard` | a review or check that must not be removed silently (see Safety) |
+| `loop` | where an outcome goes back to, and how many times |
+| `slot` | a place kept for a role that does not exist yet; always skipped and shown as such |
+
+Outcomes are `pass`, `request_changes`, `escalate`, `failed`.
+
+`validate.ts` refuses cycles, unknown steps or handlers, a loop that does not point to an earlier step, and unknown trigger kinds.
+
+## Runs
+
+- **State** is stored per step (`waiting`, `running`, `done` with an outcome, `skipped`). A run is `running`, `waiting` (only a person can move it), `completed`, `failed` or `cancelled`.
+- **Resume.** Running steps are asked again after a restart and attach to the playbook run, session or decision they recorded. An orphaned playbook run is re-run once.
+- **Hand-backs.** `request_changes` resets the named step and everything after it, with every reason at once. Past the limit the workflow owner decides (try once more, stop, or ask); a person is asked only when the owner escalates or cannot decide.
+- **Budget.** One per run, checked before a playbook or owner step starts, using the Claude cost ledger. The project's spend guard applies as before.
+- **Cancel** stops further steps. Sessions and playbook runs already started finish on their own.
+- **Moving on.** Signals (playbook run finished, session changed, finding, feedback, integration ready, workflow finished) and dispatch events advance runs; the autopilot scan advances every active run as the fallback.
+
+## The thread
+
+Ordered messages per run: who (role), verdict, summary, hand-back reasons, evidence links, the owner's notes and the final report. It is a shared record, not one long Claude conversation: each step is its own run and reads the messages written before it started, redacted and capped at 8,000 characters (hand-back reasons are kept first). The run page shows it as a timeline; sessions, dispatched tasks and decisions link to it.
+
+The **workflow owner** is the first of the definition's owner roles the project has (Change delivery: Team Manager, else Architect). Its notes at joins and its final report are written by the app from step outcomes, without a Claude call. It spends a call only for the retry-limit choice.
+
+The final report stays on the run and in the audit list. The Daily Orchestrator sees it only through what its collectors already read; there is no separate delivery of the report to it yet.
+
+## Triggers
+
+`cron`, `event` (dispatch events, `integration_ready`, `feedback`), `finding` (kind and minimum severity), `workflow` (another run completed or failed), `manual`. One run per occurrence. An automatic trigger other than cron starts nothing while the workflow already has an active run.
+
+## Templates
+
+Only **Change delivery** and **Daily cycle** are on by default. The others are off so that nothing starts spending without being switched on.
+
+| Workflow | Owner | Steps | Limits of this version |
+|---|---|---|---|
+| Change delivery | Team Manager (Architect for now) | plan → design/plan review → approval → developer → checks → Architect ‖ Security ‖ other owners → acceptance → integrate → report | |
+| Daily cycle (06:00 UTC) | Daily Orchestrator | Log Monitor ‖ Cost Monitor ‖ Deployment Check ‖ Security audit ‖ Feedback Triage ‖ Team Manager → Playbook Reviewer → digest | Team Manager is a slot |
+| Release | Quality Manager, else Architect | QA journeys → Architect ‖ Security review → ask to merge → ask to deploy → Deployment Check → report or roll back | No preview or journey suite (slot). A person merges; the operator deploys and rolls back |
+| Incident | Team Manager, else Architect | triage → Security → urgent fix task → wait for delivery → policy proposal → write-up | Policy proposal is a slot |
+| Feedback to work | Architect | Triage → Architect consult → dispatch → report | Areas and priority come from triage's tasks |
+| New feature (manual) | Architect | design → clarify if unsure → queue → wait for delivery → journeys → report | Queues **one** task from the design; it does not split it into dependent tasks. Release is started separately. Journeys are a slot |
+| Process improvement | Playbook Reviewer | rank → grade → apply per policy → report | No separate verify/close/reopen step |
+
+### Change delivery
+
+One run per dispatched batch; a session a person started gets a run when its work is first evaluated. `launchBatch` and `evaluateFinishedSession` keep their signatures and drive the run. Gates and decisions are the ones described in `docs/AUTONOMY.md`. Two things differ from before: owner reviews run **in parallel**, and one `request_changes` carries all their reasons.
+
+If the project's copy is switched off or lacks a required step, the built-in definition runs, so work is never accepted with fewer checks by accident. Sessions that were in flight at the upgrade are attached at their current step (data schema v12).
+
+### Daily cycle
+
+The digest and the Playbook Reviewer start only after every input finished, failed or was skipped, read **this cycle's** runs, and name what is missing. While the cycle is active (the Daily Orchestrator is enabled) it replaces the once-a-day crons of its members. Monitors that run more often keep their own schedule.
+
+## View
+
+The project's Workflows page draws each workflow as a graph with one token per active item: pulsing while worked on, waiting at a join, amber when waiting for a person, red when failed, sliding back on a hand-back (the reason is in the token's label and title). The dashboard shows the projects with active items. Finished runs can be replayed from their thread.
+
+It is driven by a change counter streamed over SSE (`/api/projects/[projectId]/workflows/stream`, project access required; a stream ends after 5 minutes and the browser reconnects). Every state has a symbol and a text label besides its colour, there is a list alternative, `prefers-reduced-motion` removes motion, a hidden tab catches up without animating, and at most 300 tokens are drawn.
+
+## Safety and authorization
+
+- Server actions authorize inside. Enable/disable, retry limits and budgets: administrator or power user with project access. Editing the graph: administrator.
+- In **Change delivery** and **Release**, disabling the workflow, removing or changing a guarded step, moving it after the point where work takes effect, or making it wait for less is a loosening. It is never applied directly: it becomes a decision (`hard_stop:policy_change`).
+- Raising a retry limit or a budget is **not** treated as a loosening.
+- A diff touching `lib/workflows/templates.ts` or `lib/workflows/loosening.ts` always asks a person.
+
+## Data
+
+Schema v12 adds record types for definitions, versions, runs and thread messages, `workflowKey`/`workflowContext` on playbook runs and `priority` on improvement tasks. Deleting a project removes its workflow records.
+
+## Not verified, not done
+
+No step has been run against real Claude; tests use fakes. See `IMPLEMENTATION_PLAN.md` section 33.
