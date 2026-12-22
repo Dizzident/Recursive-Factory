@@ -1691,24 +1691,26 @@ export function getSessionById(sessionId: string): Session | undefined {
   return getRecord<Session>(TYPE_SESSION, sessionId);
 }
 
+type RunningSessionStatus = Extract<Session["status"], "executing" | "pending_input">;
+
 export function listRecentRunningSessionViews(userId: string): Array<{
   sessionId: string;
   projectId: string;
   projectName: string;
   agentName: string;
-  status: "executing" | "pending";
+  status: RunningSessionStatus;
 }> {
   const agentMap = new Map(listAgents().map((agent) => [agent.id, agent.name]));
   const projectMap = new Map(listAllProjects().map((project) => [project.id, project.name]));
 
   return listSessionsForUserProjects(userId)
-    .filter((session) => session.status === "executing" || session.status === "pending_input")
+    .filter((session): session is Session & { status: RunningSessionStatus } => session.status === "executing" || session.status === "pending_input")
     .map((session) => ({
       sessionId: session.id,
       projectId: session.projectId,
       projectName: projectMap.get(session.projectId) ?? "Unknown Project",
       agentName: agentMap.get(session.agentId) ?? "Unknown Agent",
-      status: session.status === "executing" ? "executing" : "pending"
+      status: session.status
     }));
 }
 
