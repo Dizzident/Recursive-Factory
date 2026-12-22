@@ -727,3 +727,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-665: deleting a project or repository, and rolling back a failed creation or import, removes its git mirrors (`lib/git-network.ts`, `tests/git-mirror-removal.test.ts`). Not verified with two real users or in the deployed container
 - [x] it-666: the Security owner reviews `lib/git-network.ts` (template and data upgrade), and the git runtime risk and area patterns name it
+
+## it-716: redaction time on long text (s-1326)
+
+- [x] it-716: `redactText` and the log token shapes redact 1 MB of unbroken text quickly, with the same output as before (`tests/playbooks-redaction-performance.test.ts`)

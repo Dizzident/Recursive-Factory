@@ -1,16 +1,25 @@
-import { REDACTED, SECRET_KEY_SOURCE, TOKEN_SHAPE_PATTERNS } from "@/lib/logging/redaction-patterns";
+import { REDACTED, SECRET_WORDS, TOKEN_SHAPE_PATTERNS } from "@/lib/logging/redaction-patterns";
+
+// The same keys as SECRET_KEY_SOURCE, but tried only from the start of a `[\w.-]` run, which is then read once. A
+// match from inside a run is never needed: the start of the run holds the same word and comes first. `api key` with a
+// space is the one key that spans two runs.
+const KEY_RUN = `(?<![\\w.-])(?:(?=[\\w.-]*(?:${SECRET_WORDS}))[\\w.-]+|[\\w.-]*api key[\\w.-]*)`;
 
 const PATTERNS: Array<[RegExp, string]> = [
   // Private key blocks first so nothing inside them is half-matched
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, REDACTED],
   // Authorization headers: "Authorization: Bearer x" as a whole, then bare Bearer/Basic tokens
-  [/\b(authorization["']?\s*[:=]\s*["']?)(?:Bearer|Basic|Token)?\s*[^\s"',;}]+(?:\s+[A-Za-z0-9._~+/=-]{8,})?/gi, `$1${REDACTED}`],
+  [/\b(authorization["']?\s*[:=]\s*["']?)(?:(?:Bearer|Basic|Token)\s*|(?<=["'])\s+)?[^\s"',;}]+(?:\s+[A-Za-z0-9._~+/=-]{8,})?/gi, `$1${REDACTED}`],
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REDACTED}`],
   // key=value, key: value and "key":"value" for secret-looking keys
-  [new RegExp(`(["']?${SECRET_KEY_SOURCE}["']?\\s*[:=]\\s*)(?:"[^"]*"|'[^']*'|[^\\s,;}]+)`, "gi"), `$1${REDACTED}`]
+  [new RegExp(`(["']?${KEY_RUN}["']?\\s*[:=]\\s*)(?:"[^"]*"|'[^']*'|[^\\s,;}]+)`, "gi"), `$1${REDACTED}`]
 ];
 
-const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g;
+// An email address is a local part, `@` and a domain. One global regex for it was quadratic on long runs, so
+// redactEmails starts from each `@` instead.
+const LOCAL_CHAR = /^[A-Za-z0-9._%+-]$/;
+const WORD_CHAR = /^\w$/;
+const EMAIL_DOMAIN = /[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/y;
 
 // What may stand before `git`: the start, whitespace, `url=`, or opening quotes and brackets that are not themselves
 // inside a word. `o'git@`, `jane=git@`, `a.git@`, `x-git@`, `user:git@` and `//git@` stay addresses.
@@ -36,6 +45,30 @@ function isGitRemote(address: string, offset: number, text: string): boolean {
   return BEFORE_SSH_URL.test(before) ? SSH_URL_PATH.test(rest) : BEFORE_SCP_REMOTE.test(before) && SCP_PATH.test(rest);
 }
 
+/**
+ * Replaces what `/\b[A-Za-z0-9._%+-]+@<domain>\b/g` would match, except git remotes, in linear time: for each `@` the
+ * address starts at the leftmost word boundary among the local-part characters before it, after the previous match.
+ */
+function redactEmails(text: string): string {
+  let result = "";
+  let copied = 0;
+  let matched = 0;
+  for (let at = text.indexOf("@"); at !== -1; at = text.indexOf("@", at + 1)) {
+    let start = at;
+    while (start > matched && LOCAL_CHAR.test(text[start - 1])) start--;
+    while (start < at && WORD_CHAR.test(text[start - 1] ?? "") === WORD_CHAR.test(text[start])) start++;
+    if (start === at) continue;
+    EMAIL_DOMAIN.lastIndex = at + 1;
+    if (!EMAIL_DOMAIN.test(text)) continue;
+    matched = EMAIL_DOMAIN.lastIndex;
+    if (!isGitRemote(text.slice(start, matched), start, text)) {
+      result += text.slice(copied, start) + REDACTED;
+      copied = matched;
+    }
+  }
+  return result + text.slice(copied);
+}
+
 /** Removes secrets from free text before it is placed in a prompt. Defence in depth: logs are already redacted by key. */
 export function redactText(text: string): string {
   let result = text;
@@ -43,7 +76,7 @@ export function redactText(text: string): string {
     result = result.replace(pattern, replacement);
   }
   // Email addresses last, so a remote under a secret key or with a token in it is already gone.
-  return result.replace(EMAIL_PATTERN, (address, offset: number, whole: string) => (isGitRemote(address, offset, whole) ? address : REDACTED));
+  return redactEmails(result);
 }
 
 /** Truncates to a character budget and says so, so the agent knows data is missing. */
