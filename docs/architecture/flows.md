@@ -83,7 +83,8 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 - A failed run queues one task (priority 95, not owner-approved, never merged or held by triage) per branch and set of failing tests; without failing tests, the failed job and step names. The same commit of a workflow is not reported again; the same set on a later commit adds a note to the open task; after the task is deployed or rejected, only a run created later queues a new one. Green adds a note and closes nothing. The task dispatches under the project's normal intervention policy.
 - A log that cannot be read (rate limit, over 20 MB, an unknown redirect host) queues nothing and is tried again. A pass stops after about 60 seconds or 6 logs; projects take turns. Switching the scheduler off stops the watch.
 - **Text from outside the app (CI logs) never steers branch or base choice.** Excerpts, test, step and workflow names are redacted, capped and marked line by line (`lib/untrusted-text.ts`); `parseBriefBranches` ignores marked lines.
-- The improvement pipeline shows a CI task's text (excerpts, run and commit) to members of its project only, and its search matches only id and title.
+- The improvement pipeline shows a CI task's text (excerpts, run and commit) to members of its project only, and its search matches only id and title. Not covered: a plan-approval question, and owner consult and review summaries, about a session working on such a task can quote it to administrators outside the project, as they can for any session.
+- A run created before its failure's task was closed is not queued again, even when it was first read afterwards; the next failing push is.
 
 ## Playbooks and scheduler
 

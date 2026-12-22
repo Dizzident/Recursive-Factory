@@ -121,6 +121,23 @@ describe("CI excerpts", () => {
     expect(failing).toContain("tests/sample.test.ts > suite > rotates the token");
   });
 
+  const VALUE = "Zq81xPlm04-hunter";
+  it.each([
+    ["later members of an array", [`- "tokens": [`, `-   "first-aaaa1111",`, `-   "${VALUE}",`]],
+    ["later members of an object", [`"cookie": Object {`, `"name": "sid",`, `"value": "${VALUE}",`]],
+    ["a block value", ["password: |", VALUE]],
+    ["a scheme with the value below", ["Authorization: Bearer", VALUE]],
+    ["a sentence with the value below", ["AssertionError: expected the session token to be", VALUE]]
+  ])("leaves out everything after a line that names a secret: %s", (_name, lines) => {
+    expect(excerpt(vitestLog(["x"], ["Error: before", ...lines])).marked).not.toContain(VALUE);
+    expect(excerpt(vitestLog(["x"], ["Error: before", ...lines])).marked).toContain("Error: before");
+  });
+
+  it.each([`got key_${TOKEN}`, `got %3D${TOKEN}`, `got \u001b(B${TOKEN}`, `got x${TOKEN}`, `got \u001b7${TOKEN}`])("redacts a token glued to other text: %j", (line) => {
+    expect(excerpt(vitestLog(["x"], [line])).marked).not.toContain(TOKEN.slice(4));
+    expect(excerpt(vitestLog([line])).marked).not.toContain(TOKEN.slice(4));
+  });
+
   it("caps tests, lines, line length and the whole excerpt", () => {
     const names = Array.from({ length: 80 }, (_, index) => `case ${index} ${"n".repeat(400)}`);
     const { marked, failing } = excerpt(vitestLog(names, Array.from({ length: 60 }, (_, index) => `line ${index} ${"y".repeat(400)}`)));

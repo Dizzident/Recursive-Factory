@@ -4,7 +4,7 @@
  */
 import { createHash } from "node:crypto";
 
-import { isSecretKey } from "@/lib/logging/redaction-patterns";
+import { isSecretKey, REDACTED, TOKEN_SHAPE_PATTERNS } from "@/lib/logging/redaction-patterns";
 import { capText, redactText } from "@/lib/playbooks/text";
 import { markUntrusted, printableLine } from "@/lib/untrusted-text";
 
@@ -25,7 +25,10 @@ interface TestFailure {
   lines: string[];
 }
 
-const ANSI = /\u001b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\))/g;
+/** Colour and other terminal sequences, including the two and three byte ones (`ESC ( B`). */
+const ANSI = /\u001b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[ -/]*[0-~])/g;
+/** The shared token shapes without their leading word boundary: in a log a token can be glued to other text. */
+const GLUED_SHAPES = TOKEN_SHAPE_PATTERNS.map(([pattern, replacement]) => [new RegExp(pattern.source.replace(/^\\b/, ""), pattern.flags), replacement] as const);
 const TIMESTAMP = /^\uFEFF?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?/;
 const FAIL_LINE = /^\s*FAIL\s+(?:\|[^|]*\|\s+)?(\S.*?\.(?:test|spec)\.[cm]?[jt]sx?(?:\s.*)?)$/;
 const END_OF_ERROR = /^\s*(?:⎯|❯ |Test Files\s)/;
@@ -62,16 +65,17 @@ export function parseFailedTests(log: string): TestFailure[] {
   return tests;
 }
 
-/** Drops lines that name a secret (and the value on the next line), redacts what is left, then cuts. */
+function redact(text: string): string {
+  return GLUED_SHAPES.reduce((result, [pattern, replacement]) => result.replace(pattern, replacement), redactText(text)).replaceAll(`${REDACTED}${REDACTED}`, REDACTED);
+}
+
+/**
+ * Stops at the first line that names a secret (its value can be any number of lines further on), redacts what is
+ * before it, then cuts.
+ */
 function safeLines(lines: string[]): string[] {
-  const kept: string[] = [];
-  let dropNext = false;
-  for (const line of lines) {
-    const secret = isSecretKey(line);
-    if (!secret && !dropNext) kept.push(line);
-    dropNext = secret && /[:=([{]\s*["'`]?\s*$/.test(line);
-  }
-  return redactText(kept.join("\n"))
+  const secret = lines.findIndex((line) => isSecretKey(line));
+  return redact(lines.slice(0, secret === -1 ? undefined : secret).join("\n"))
     .split("\n")
     .filter(Boolean)
     .slice(0, MAX_LINES_PER_TEST)
@@ -80,7 +84,7 @@ function safeLines(lines: string[]): string[] {
 
 function safeName(name: string): string {
   const clean = printableLine(name.replace(ANSI, ""));
-  return isSecretKey(clean) ? WITHHELD : redactText(clean).slice(0, MAX_LINE_CHARS);
+  return isSecretKey(clean) ? WITHHELD : redact(clean).slice(0, MAX_LINE_CHARS);
 }
 
 /**
