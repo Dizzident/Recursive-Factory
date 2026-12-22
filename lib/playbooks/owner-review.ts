@@ -248,7 +248,7 @@ export function ownersForPlan(projectId: string, planText: string, riskReasons: 
 export type PlanReviewResult =
   | { status: "none" }
   | { status: "approved"; decisions: OwnerDecisionSummary[] }
-  | { status: "needs_user"; decisions: OwnerDecisionSummary[]; summary: string; recommendation: string };
+  | { status: "needs_user"; decisions: OwnerDecisionSummary[]; summary: string; recommendation: string; reasons?: string[] };
 
 /**
  * Plan review: the owners of the plan's area review it before it runs. All approving replaces asking the user (the caller
@@ -283,7 +283,9 @@ export async function reviewPlanWithOwners(
       status: "needs_user",
       decisions,
       summary: combined.reasons.join("\n"),
-      recommendation: "Reject the plan so it can be revised, or approve it if you accept the concerns."
+      recommendation: "Reject the plan so it can be revised, or approve it if you accept the concerns.",
+      // Only concrete change requests: the caller may revise the plan with them instead of asking a person.
+      reasons: combined.reasons
     };
   }
   if (combined.status === "escalate") return { status: "needs_user", decisions, summary: combined.summary, recommendation: combined.recommendation };

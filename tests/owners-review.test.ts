@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { launchBatch } from "@/lib/autonomy/dispatcher";
+import { launchBatch, MAX_PLAN_REVISIONS } from "@/lib/autonomy/dispatcher";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { classifyDiffPolicyChange, classifyRulesChange } from "@/lib/playbooks/policy-diff";
 import { presetRules } from "@/lib/autonomy/policy";
@@ -275,15 +275,61 @@ describe("owner plan review", () => {
     expect(decision.detail).toContain("Rotation is routine.");
   });
 
-  it("asks when an owner objects to a risky plan", async () => {
+  it("revises the plan with the owners' requested changes, then asks only if they still object", async () => {
     owners();
     setPolicy("balanced");
+    const prompts: string[] = [];
+    const planRunner = async (input: ClaudeOneShotInput) => {
+      prompts.push(input.prompt);
+      return { ok: true, text: JSON.stringify({ summary: "Do it", steps: ["Edit lib/project-user-runtime.ts sandbox"], newRepositories: [], filesToModify: 2, testSuites: 1, assumptions: [] }) } as never;
+    };
     const result = await launchBatch(PROJECT, [queued("Change lib/project-user-runtime.ts", "Change the sandbox in lib/project-user-runtime.ts")], {
-      planRunner: plan("Edit lib/project-user-runtime.ts sandbox"),
+      planRunner,
       startAgent,
       owner: { oneShot: verdictsBy({ Security: { decision: "request_changes", summary: "Too broad.", reasons: ["Keep per-project users"] } }) }
     });
+    // The first plan plus MAX_PLAN_REVISIONS revisions, each told what the owners asked for and shown the previous plan.
+    expect(prompts).toHaveLength(1 + MAX_PLAN_REVISIONS);
+    expect(prompts[1]).toContain("Keep per-project users");
+    expect(prompts[0]).not.toContain("Keep per-project users");
+    expect(prompts[1]).toContain("Previously proposed plan");
     expect(result).toMatchObject({ plan: "asked" });
     expect(listAttentionItems({ status: "open" })[0].detail).toContain("Keep per-project users");
+    expect(listAutopilotAudit(PROJECT).filter((e) => e.summary.startsWith("Revised the plan of"))).toHaveLength(MAX_PLAN_REVISIONS);
+  });
+
+  it("starts the revised plan without asking once the owners approve it", async () => {
+    owners();
+    setPolicy("balanced");
+    let reviews = 0;
+    const oneShot = async (input: ClaudeOneShotInput) => {
+      reviews += 1;
+      const verdict = reviews === 1 ? { decision: "request_changes", summary: "Too broad.", reasons: ["Keep per-project users"] } : APPROVE;
+      return { ok: true as const, text: JSON.stringify(verdict), costUsd: 0.01, prompt: input.prompt };
+    };
+    const result = await launchBatch(PROJECT, [queued("Change lib/project-user-runtime.ts", "Change the sandbox in lib/project-user-runtime.ts")], {
+      planRunner: plan("Edit lib/project-user-runtime.ts sandbox with narrower mounts"),
+      startAgent,
+      owner: { oneShot }
+    });
+    const open = listAttentionItems({ status: "open" }).filter((i) => i.kind === "decision");
+    expect(result, JSON.stringify({ reviews, open: open.map((i) => [i.decision?.ruleId, i.detail?.slice(0, 400)]) })).toMatchObject({ plan: "approved" });
+    expect(listAttentionItems({ status: "open" }).filter((i) => i.kind === "decision")).toHaveLength(0);
+  });
+
+  it("does not revise when an owner escalates: that is a person's call", async () => {
+    owners();
+    setPolicy("balanced");
+    const prompts: string[] = [];
+    const result = await launchBatch(PROJECT, [queued("Change lib/project-user-runtime.ts", "Change the sandbox in lib/project-user-runtime.ts")], {
+      planRunner: async (input: ClaudeOneShotInput) => {
+        prompts.push(input.prompt);
+        return { ok: true, text: JSON.stringify({ summary: "Do it", steps: ["Edit lib/project-user-runtime.ts"], newRepositories: [], filesToModify: 2, testSuites: 1, assumptions: [] }) } as never;
+      },
+      startAgent,
+      owner: { oneShot: verdictsBy({ Security: { decision: "escalate", summary: "Deletes data.", recommendation: "Decide whether files go." } }) }
+    });
+    expect(prompts).toHaveLength(1);
+    expect(result).toMatchObject({ plan: "asked" });
   });
 });
