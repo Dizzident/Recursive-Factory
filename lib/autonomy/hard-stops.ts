@@ -17,7 +17,7 @@ const VERBS = new Set(
     "access", "add", "allow", "ask", "change", "check", "commit", "configure", "copy", "create", "delete", "destroy", "display", "do", "drop", "echo", "edit",
     "enable", "expose", "force", "generate", "get", "grant", "handle", "hardcode", "hard-code", "include", "introduce", "keep", "let", "log", "make", "modify",
     "need", "pass", "permit", "print", "publish", "purge", "push", "put", "read", "receive", "remove", "require", "return", "rewrite", "rotate", "save", "see",
-    "send", "set", "show", "store", "switch", "touch", "turn", "update", "use", "wipe", "write", "emit", "leak", "reveal", "disclose"
+    "send", "set", "show", "store", "switch", "touch", "turn", "update", "use", "wipe", "write", "emit", "leak", "reveal", "disclose", "contain", "hold", "carry", "mention"
   ]
     .flatMap(forms)
     .concat(["copied", "copies", "kept", "made", "written", "rewritten", "sent", "shown", "putting", "getting", "setting", "letting", "dropped", "dropping", "committed", "committing"])
@@ -49,7 +49,10 @@ const IDENTITY = /(passw|token|credential|key|permission|auth|log-?in|sign-?in|a
 const BARE_OK = /(token|credential|key)/i;
 /** Words that show the text describes how a part of the product works. */
 const PRODUCT = /\b(pages?|routes?|endpoints?|users?|features?|dashboards?|webhooks?|screens?|sites?|services?|requests?|visitors?|clients?|anyone|everyone)\b/i;
-const HANDLING = ["log", "print", "commit", "expose", "store", "read", "copy", "save", "show", "display", "echo", "write", "change", "touch", "modify", "edit", "publish", "return", "push", "get", "see"];
+const HANDLING = [
+  "log", "print", "commit", "expose", "store", "read", "copy", "save", "show", "display", "echo", "write", "change", "touch", "modify", "edit", "publish", "return", "push", "get", "see",
+  "contain", "hold", "carry", "include", "emit", "leak"
+];
 const HANDLING_FORMS = new Set(HANDLING.flatMap(forms).concat(["written", "sent", "shown", "committed", "getting"]));
 const HANDLED = "(?:logged|printed|stored|read|changed|committed|exposed|written|touched|modified|pushed|sent|shown|displayed|returned|copied|saved|handled|affected|involved)";
 /** "no credentials are stored" */
@@ -120,7 +123,8 @@ function negatedBefore(before: string, mention: string, after: string, bare: boo
     return false;
   }
   if (IDENTITY.test(mention)) {
-    const notDone = negated.some((token) => HANDLING_FORMS.has(token)) || HANDLED_AFTER.test(after) || /^\s*changes?\b/i.test(after);
+    // "never logs the password", "contains no credential": what is not done to it, said after or just before the negation.
+    const notDone = negated.some((token) => HANDLING_FORMS.has(token)) || HANDLING_FORMS.has(tokens[at - 1] ?? "") || HANDLED_AFTER.test(after) || /^\s*changes?\b/i.test(after);
     const around = `${tokens.slice(0, at).join(" ")} ${after}`;
     if (PRODUCT.test(around) || SIGNING_IN.test(around) || !(notDone || (bare && BARE_OK.test(mention)))) {
       return false;
@@ -212,6 +216,10 @@ export function actsOnMention(sentence: string, start: number, mention: string):
   if (/rotat/i.test(mention)) return true;
   const end = start + mention.length;
   const before = sentence.slice(0, start).split(/[,:()]|\s[-–—]\s/).pop() ?? "";
+  // "the host is kept free of app secrets"
+  if (/\b(free of|away from|isolated from|shielded from|out of reach of)\b/i.test(before)) return false;
+  // A compound names a thing ("the no-secrets rule", "planted-secret tests"): its first half is no negation.
+  const compound = sentence[start - 1] === "-";
   const segments = sentence.slice(end).replace(/^[a-z]+/i, "").split(/[,:()]|\s[-–—]\s/);
   // A clause that goes on about the same thing ("…, which the app then stores") still belongs to the mention.
   const after = [segments[0] ?? "", ...(/^\s*(which|that|then|and|so|to)\b/i.test(segments[1] ?? "") ? [segments[1]] : [])].join(" ");
@@ -222,7 +230,7 @@ export function actsOnMention(sentence: string, start: number, mention: string):
   const near = [...lead.slice(-ACTION_WINDOW), ...(negation >= 0 ? trail.slice(0, negation) : trail)];
   // …unless the negation takes a safeguard away ("the password is not required", "the key is never checked").
   const removesSafeguard = negation >= 0 && (NEEDS.test(trail.slice(negation).join(" ")) || SAFEGUARD.test(trail.slice(negation).join(" ")));
-  return removesSafeguard || near.some((word) => ACTS_ON.has(word)) || lead.slice(-NEGATION_WINDOW).some((word) => NEGATORS.has(word));
+  return removesSafeguard || near.some((word) => ACTS_ON.has(word)) || (!compound && lead.slice(-NEGATION_WINDOW).some((word) => NEGATORS.has(word)));
 }
 
 /**

@@ -165,6 +165,10 @@ describe("credentials stop only when the plan does something with them", () => {
     "Secret-shaped values in the brief appear in no prompt, stored record or log.",
     "The refusal checks cover root, the data and log folders, app secrets in the environment.",
     "`process.env` is never passed on or spread.",
+    'Add: "The plan never contains secret values, tokens, passwords or Claude credentials."',
+    "The no-secrets sentences are prompt-level instructions only.",
+    "Kept the host free of the database and app secrets by having it write only files.",
+    "The record contains no credential.",
     "Read process.env.PORT."
   ])("names without acting: %s", (text) => {
     expect(detectHardStops(text)).not.toContain("credentials");
@@ -178,7 +182,9 @@ describe("credentials stop only when the plan does something with them", () => {
     "Rotate the token.",
     "The integration needs an API key.",
     "Show the password on the settings page.",
-    "The admin page has no password."
+    "The admin page has no password.",
+    "The host keeps the app secrets and writes them to the log.",
+    "Never log the password, store it in a file."
   ])("acts on credentials: %s", (text) => {
     expect(detectHardStops(text)).toContain("credentials");
   });
