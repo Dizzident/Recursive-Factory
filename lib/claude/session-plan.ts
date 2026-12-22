@@ -3,6 +3,9 @@ import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
 import { capText, redactText } from "@/lib/playbooks/text";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
+import { readPackageScripts } from "@/lib/package-scripts";
+import type { PackageScripts } from "@/lib/package-scripts";
+import { sharedCheckoutPath } from "@/lib/session-workspace";
 import type { Agent, PlanSummary, Session, SessionContext } from "@/lib/types";
 
 const MAX_STEPS = 30;
@@ -53,7 +56,35 @@ function onOff(value: boolean): string {
   return value ? "yes" : "no";
 }
 
-export function buildPlanPrompt(input: SessionPlanInput): string {
+const VERIFICATION_SCRIPTS = [
+  { script: "test", command: "npm test" },
+  { script: "typecheck", command: "npm run typecheck" },
+  { script: "lint", command: "npm run lint" }
+];
+
+/** Only these fixed names reach the prompt, never script bodies: a body could be a deploy or Docker command. */
+function verificationSection(packageScripts: PackageScripts): string[] {
+  const heading = ["", "## Verification commands"];
+  if (packageScripts.status !== "ok") {
+    return [
+      ...heading,
+      "No npm commands were found: there is no usable package.json at the repository root. Do not plan `npm test`, `npm run typecheck` or `npm run lint`; note in the assumptions that none were found."
+    ];
+  }
+  const exists = ({ script }: { script: string }) => Object.hasOwn(packageScripts.scripts, script);
+  const present = VERIFICATION_SCRIPTS.filter(exists);
+  const missing = VERIFICATION_SCRIPTS.filter((entry) => !exists(entry));
+  return [
+    ...heading,
+    "Read from the root package.json of the code you are planning against.",
+    present.length
+      ? `Of the test, typecheck and lint commands, plan only these: ${present.map((entry) => `\`${entry.command}\``).join(", ")}.`
+      : "It has no test, typecheck or lint script.",
+    ...missing.map((entry) => `Missing: there is no \`${entry.script}\` script. Note that in the assumptions; do not run or invent \`${entry.command}\`.`)
+  ];
+}
+
+export function buildPlanPrompt(input: SessionPlanInput, packageScripts?: PackageScripts): string {
   const sections: string[] = [
     `You are planning an autonomous development session for the project "${input.projectName}".`,
     "This is the planning step only: do NOT create, modify, or delete any files. You may read the repository to ground the plan.",
@@ -98,12 +129,17 @@ export function buildPlanPrompt(input: SessionPlanInput): string {
     }
   }
 
+  if (packageScripts) {
+    sections.push(...verificationSection(packageScripts));
+  }
+
   sections.push(
     "",
     "## Instructions",
     input.checkout
       ? `The current working directory is a read-only copy of the project's parent repository at the code this session will start from: branch ${input.checkout.baseBranch}${input.checkout.baseCommit ? ` (commit ${input.checkout.baseCommit.slice(0, 12)})` : ""}. Plan against what is here; service repository submodules are not checked out in this copy.`
       : "The current working directory is the project's parent repository; service repositories are git submodules inside it.",
+    "The base branch can move before the session starts. Name an existing file only after confirming it is in the code you are reading. If the work touches stored data in a project with data schema versions, or a plan document with numbered sections, read the current state here, but write \"verify on the base branch\" in the plan instead of a version or section number. If the work does not touch stored data, do not mention schema versions.",
     "Inspect the code as needed, then respond with ONLY a JSON object (no prose, no code fence) of this shape:",
     "{",
     '  "summary": "one sentence describing the outcome",',
@@ -278,7 +314,8 @@ export const PLAN_SCHEMA = {
 export async function generateSessionPlan(input: SessionPlanInput, runner: OneShotRunner = runClaudeOneShot): Promise<SessionPlanResult> {
   const result = await runner({
     projectId: input.projectId,
-    prompt: buildPlanPrompt(input),
+    // The plan copy when there is one; otherwise the shared checkout, which is where the planner then runs.
+    prompt: buildPlanPrompt(input, readPackageScripts(input.checkout?.cwd ?? sharedCheckoutPath(input.projectId))),
     cwd: input.checkout?.cwd,
     jsonSchema: PLAN_SCHEMA,
     usageSource: "plan",

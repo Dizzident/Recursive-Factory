@@ -173,6 +173,15 @@ describe.skipIf(process.getuid?.() === 0)("merging with real git", () => {
     expect(listAutopilotAudit(PROJECT).some((entry) => entry.ruleId === "merge_to_default_branch" && entry.kind === "recorded")).toBe(true);
   });
 
+  it("finds the typecheck and test scripts in package.json itself", async () => {
+    const repo = setupRepo();
+    branchWith(repo, "rf/session-a", "a.txt", "from a\n");
+    enqueueIntegration(acceptedSession("rf/session-a"));
+    const { runner, calls } = fakeRunner();
+    await runIntegration(PROJECT, deps({ runner, hasScript: undefined }));
+    expect(calls.filter((line) => !line.startsWith("npm ci"))).toEqual(["npm run typecheck", "npm test"]);
+  });
+
   it("pushes only the integration branch for review, never the default branch", async () => {
     const repo = setupRepo();
     branchWith(repo, "rf/session-a", "a.txt", "from a\n");

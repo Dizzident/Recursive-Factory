@@ -598,6 +598,12 @@ Not done or not verified:
 - [x] it-518: `docs/PLAYBOOKS.md` lists where `redactText` is applied; a test checks that ordinary session text survives redaction while email addresses are removed
 - [x] it-521: the failure-triggered review runner test injects `startReview` and no longer launches a real reviewer run
 
+## Improvement tasks from s-1215, s-1214 and s-1217
+
+- [x] it-539: the planner is told which of the root `package.json` test, typecheck and lint scripts exist, and names the missing ones
+- [x] it-542: the planner is asked to confirm file names in the base code and to write "verify on the base branch" instead of schema version or plan section numbers
+- [x] it-558: proof that a new regression test can fail (already in place under it-560; no change)
+
 ## Improvement tasks from s-1226 and s-1230: temp directories
 
 - [x] it-582, it-601, it-604: already in place through it-579 and it-569; no test code changed. Verified 2026-12-22: the full suite (1220 passed, 3 skipped) left nothing in a private TMPDIR, and typecheck passed (lint: 0 errors, 4 warnings)

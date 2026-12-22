@@ -433,7 +433,8 @@ describe("review collector", () => {
     const text = collectPlaybookReview({ project: { id: reviewer.projectId } as never, playbook: reviewer, now: new Date() });
     expect(text.length).toBeLessThan(26_000);
     expect(text).toContain("truncated");
-  });
+    // Writes 60 large runs to the database: under the full parallel suite that took over 5 s.
+  }, 30_000);
 });
 
 describe("reference examples", () => {
