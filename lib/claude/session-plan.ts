@@ -311,12 +311,37 @@ export const PLAN_SCHEMA = {
   required: ["summary", "steps", "newRepositories", "filesToModify", "testSuites", "assumptions"]
 };
 
+const NPM_COMMAND = /(?<![\w-])npm\s+(?:(test)(?![\w:-])|run\s+(?:--?[\w=-]+\s+)*([A-Za-z0-9_][\w:.-]*))/g;
+/** Where one clause of a step ends, so that "do not ...; run ..." only negates its first half. */
+const CLAUSE_BREAK = /[;!?\n—]|\.(?=\s)|\b(?:but|then|instead)\b|,\s*(?=(?:and\s+)?(?:run|use|execute|verify|check)\b)/i;
+const NEGATION = /\b(?:do not|don['’]t|never|without|there is no)\b/i;
+
+/**
+ * A line for each npm script the steps say to run that the plan copy's root package does not have. A plain text match:
+ * unusual wording can be missed or noted by mistake, so it only informs. The line does not spell out the manifest's
+ * file name, because the plan text is scanned for file names to choose owners and predict the areas it touches.
+ */
+function missingScriptNotes(steps: readonly string[], scripts: Record<string, string>): string[] {
+  const missing = new Map<string, string>();
+  for (const step of steps) {
+    for (const match of step.matchAll(NPM_COMMAND)) {
+      const name = match[1] ?? match[2].replace(/[.:-]+$/, "");
+      if (Object.hasOwn(scripts, name) || missing.has(name)) continue;
+      if (NEGATION.test(step.slice(0, match.index).split(CLAUSE_BREAK).at(-1)!)) continue;
+      missing.set(name, match[1] ? "npm test" : `npm run ${name}`);
+    }
+  }
+  return [...missing].map(([name, command]) => `The plan names \`${command}\`, but the plan copy's root package manifest has no \`${name}\` script.`);
+}
+
 /** Asks Claude (read-only, in the project's checkout) to propose a structured plan. */
 export async function generateSessionPlan(input: SessionPlanInput, runner: OneShotRunner = runClaudeOneShot): Promise<SessionPlanResult> {
+  // The plan copy when there is one; otherwise the shared checkout, which is where the planner then runs.
+  // Read once, before the planner runs: the prompt and the check of its answer see the same scripts.
+  const packageScripts = readPackageScripts(input.checkout?.cwd ?? sharedCheckoutPath(input.projectId));
   const result = await runner({
     projectId: input.projectId,
-    // The plan copy when there is one; otherwise the shared checkout, which is where the planner then runs.
-    prompt: buildPlanPrompt(input, readPackageScripts(input.checkout?.cwd ?? sharedCheckoutPath(input.projectId))),
+    prompt: buildPlanPrompt(input, packageScripts),
     cwd: input.checkout?.cwd,
     jsonSchema: PLAN_SCHEMA,
     usageSource: "plan",
@@ -337,6 +362,10 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
       reason: "Claude responded, but not with a plan in the expected format. Try proposing the plan again.",
       authUnavailable: false
     };
+  }
+
+  if (input.checkout?.cwd && packageScripts.status === "ok") {
+    plan.assumptions.push(...missingScriptNotes(plan.steps, packageScripts.scripts));
   }
 
   return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan) };
