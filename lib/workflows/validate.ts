@@ -62,6 +62,7 @@ export function validateDefinition(definition: Pick<WorkflowDefinition, "steps" 
     }
   }
   for (const trigger of definition.triggers) {
+    if (!["cron", "event", "finding", "workflow", "manual"].includes(trigger.kind)) errors.push("A trigger has an unknown kind.");
     if (trigger.kind === "cron" && validateCron(trigger.cron)) errors.push(`"${trigger.cron}" is not a valid cron expression.`);
   }
   if (!Number.isFinite(definition.budgetUsd) || definition.budgetUsd <= 0 || definition.budgetUsd > 500) errors.push("The run budget must be between $0 and $500.");

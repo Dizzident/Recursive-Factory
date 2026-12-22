@@ -1,5 +1,7 @@
 import Link from "next/link";
 
+import { WorkflowHistoryLink } from "@/components/workflow-history-link";
+
 import { answerDecisionAction } from "@/app/(workspace)/autonomy/actions";
 import { EmptyState } from "@/components/empty-state";
 import { describeRule } from "@/lib/autonomy/labels";
@@ -77,6 +79,7 @@ export function DecisionPanel({
                         Open details
                       </Link>
                     ) : null}
+                    <WorkflowHistoryLink action={item.decision?.action} className="ml-4 mt-3 inline-block text-xs uppercase tracking-wider text-muted hover:text-accent" />
                   </li>
                 ))}
               </ul>

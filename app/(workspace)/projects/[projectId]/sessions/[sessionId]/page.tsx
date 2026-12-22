@@ -6,6 +6,7 @@ import { AutoRefresh } from "@/components/auto-refresh";
 import { FeedbackSlot, isRecent } from "@/components/feedback-slot";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { ProjectSubNav } from "@/components/project-sub-nav";
+import { WorkflowHistoryLink } from "@/components/workflow-history-link";
 import { SessionStatusBadge } from "@/components/status-badge";
 import { requireProjectAccess } from "@/lib/access-control";
 import { getAgentById, getParentRepositoryByProjectId, getProjectById, getSessionById } from "@/lib/mock-db";
@@ -48,6 +49,7 @@ export default async function SessionRunnerPage({
       </div>
 
       <ProjectSubNav projectId={projectId} active="sessions" />
+      <WorkflowHistoryLink sessionId={sessionId} />
 
       <FeedbackSlot
         subjectType={feedbackSubject}

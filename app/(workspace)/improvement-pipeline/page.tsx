@@ -1,3 +1,4 @@
+import { WorkflowHistoryLink } from "@/components/workflow-history-link";
 import { requireRole } from "@/lib/auth";
 import { EmptyState } from "@/components/empty-state";
 import { ProposalCard } from "@/components/playbook-loop-panels";
@@ -87,6 +88,7 @@ export default async function ImprovementPipelinePage({
                   >
                     <p className="font-semibold">
                       {task.sourceSessionId} • {TYPE_LABELS[task.type]}
+                      {task.dispatchSessionId ? <WorkflowHistoryLink sessionId={task.dispatchSessionId} className="ml-2" /> : null}
                       {task.type === "playbook_update" && task.status === "queued" ? ` • priority ${getPlaybookProposal(task.proposalId ?? "")?.grade.priority ?? "—"}` : ""}
                     </p>
                     <p className="mt-1 text-muted">{task.description}</p>
