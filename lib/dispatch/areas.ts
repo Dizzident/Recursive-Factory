@@ -143,8 +143,20 @@ function related(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
+/**
+ * Large files that sessions mostly extend in different places (new functions, new fields), and how many sessions may
+ * change each one at the same time; one more waits. Every other area still takes one session at a time. When two
+ * sessions' edits do meet, the integration branch hands the conflict back to the later session, and it catches two
+ * equal data-schema bumps that git merges without a conflict (`lib/integration.ts`). Before this, one plan naming
+ * `lib/mock-db.ts` kept six other batches waiting (2026-12-22).
+ */
+export const SHAREABLE_AREAS: ReadonlyMap<string, number> = new Map([
+  ["lib/mock-db", 2],
+  ["lib/types", 2]
+]);
+
 /** The first pair of areas that would collide, or undefined when the two sets are independent. */
-export function firstOverlap(a: readonly string[], b: readonly string[]): string | undefined {
+export function firstOverlap(a: readonly string[], b: readonly string[], options: { sharing?: boolean } = {}): string | undefined {
   // Two batches whose areas are both unknown might touch the same code; one unknown batch beside a known one runs.
   if (isExclusive(a) && isExclusive(b)) {
     return UNKNOWN_AREA;
@@ -152,9 +164,35 @@ export function firstOverlap(a: readonly string[], b: readonly string[]): string
   const left = codeAreas(a).filter((area) => area !== UNKNOWN_AREA);
   const rightAreas = codeAreas(b).filter((area) => area !== UNKNOWN_AREA);
   for (const area of left) {
-    const right = rightAreas.find((candidate) => related(area, candidate));
+    // Only the same shareable file on both sides is shared; a directory around it (`lib`) still collides.
+    const right = rightAreas.find((candidate) => related(area, candidate) && !(options.sharing && area === candidate && SHAREABLE_AREAS.has(area)));
     if (right) {
       return area === right ? area : `${area} / ${right}`;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * What keeps `areas` from running beside all of `others` at once: the index of the other set and the area. That is an
+ * ordinary overlap with one of them, or a shareable area (`SHAREABLE_AREAS`) that as many of them already change as
+ * its limit allows. Undefined when it can run beside all of them.
+ */
+export function firstConflict(areas: readonly string[], others: ReadonlyArray<readonly string[]>): { index: number; overlap: string } | undefined {
+  const holders = new Map<string, number>();
+  const mine = codeAreas(areas);
+  for (const [index, other] of others.entries()) {
+    const overlap = firstOverlap(areas, other, { sharing: true });
+    if (overlap) {
+      return { index, overlap };
+    }
+    const theirs = codeAreas(other);
+    for (const area of mine.filter((candidate) => SHAREABLE_AREAS.has(candidate) && theirs.includes(candidate))) {
+      const count = (holders.get(area) ?? 0) + 1;
+      holders.set(area, count);
+      if (count >= SHAREABLE_AREAS.get(area)!) {
+        return { index, overlap: area };
+      }
     }
   }
   return undefined;

@@ -18,7 +18,7 @@ import { generateSessionPlan } from "@/lib/claude/session-plan";
 import type { OneShotRunner, SessionPlanResult } from "@/lib/claude/session-plan";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
-import { areasFromPaths, changedPathsFromPlanText, firstOverlap, predictAreas } from "@/lib/dispatch/areas";
+import { areasFromPaths, changedPathsFromPlanText, firstConflict, predictAreas, SHAREABLE_AREAS } from "@/lib/dispatch/areas";
 import type { ReasonCode } from "@/lib/dispatch/cadence";
 import { isProjectLocked, withProjectLock } from "@/lib/dispatch/lock";
 import { backoffMs, clearStartFailure, noteStartFailure, startNotBefore } from "@/lib/dispatch/start-backoff";
@@ -201,13 +201,13 @@ export function startBlocker(session: Session): string | undefined {
     return describeCapacityShortfall(capacity);
   }
   const areas = sessionAreas(session);
-  for (const other of activeSessions(session.projectId, session.id)) {
-    const overlap = firstOverlap(areas, sessionAreas(other));
-    if (overlap) {
-      return overlap === "unknown"
-        ? `Waiting for ${other.id}: the app cannot tell which parts of the code one of them changes, so they run one after the other.`
-        : `Waiting for ${other.id}: both change ${overlap}.`;
-    }
+  const others = activeSessions(session.projectId, session.id);
+  const conflict = firstConflict(areas, others.map((other) => sessionAreas(other)));
+  if (conflict) {
+    const other = others[conflict.index];
+    return conflict.overlap === "unknown"
+      ? `Waiting for ${other.id}: the app cannot tell which parts of the code one of them changes, so they run one after the other.`
+      : `Waiting for ${other.id}: both change ${conflict.overlap}${SHAREABLE_AREAS.has(conflict.overlap) ? ` (at most ${SHAREABLE_AREAS.get(conflict.overlap)} sessions at once)` : ""}.`;
   }
   return undefined;
 }
@@ -947,15 +947,17 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     const chosen: TaskBatch[] = [];
     const waiting: WaitingBatch[] = [];
     for (const batch of groupTasks(ready)) {
-      const conflict = [...active, ...chosen.map((other) => ({ id: titleOfBatch(other.tasks), areas: other.areas }))]
-        .map((other) => ({ other, overlap: firstOverlap(batch.areas, other.areas) }))
-        .find((entry) => entry.overlap);
+      const others = [...active, ...chosen.map((other) => ({ id: titleOfBatch(other.tasks), areas: other.areas }))];
+      const found = firstConflict(batch.areas, others.map((other) => other.areas));
+      const conflict = found && { other: others[found.index], overlap: found.overlap };
       let reason: string | undefined;
       if (conflict) {
         reason =
           conflict.overlap === "unknown"
             ? `The app cannot tell which parts of the code this or "${conflict.other.id}" changes, so they run one after the other.`
-            : `Changes ${conflict.overlap}, like "${conflict.other.id}" which is in progress.`;
+            : SHAREABLE_AREAS.has(conflict.overlap)
+              ? `Changes ${conflict.overlap}, which ${SHAREABLE_AREAS.get(conflict.overlap)} sessions in progress already change (at most ${SHAREABLE_AREAS.get(conflict.overlap)} at once), like "${conflict.other.id}".`
+              : `Changes ${conflict.overlap}, like "${conflict.other.id}" which is in progress.`;
       } else if (chosen.length >= slots) {
         reason = `No free session slot (${slots} at a time for this project).`;
       }

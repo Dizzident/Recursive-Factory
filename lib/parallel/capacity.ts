@@ -1,5 +1,5 @@
 import { findDecisionByKey, getProjectMaxParallelSessions, getSystemSettings, listAllProjects, listSessionsForProject } from "@/lib/mock-db";
-import { firstOverlap } from "@/lib/dispatch/areas";
+import { firstConflict } from "@/lib/dispatch/areas";
 import { clampToGlobalCap } from "@/lib/parallel/limits";
 import type { Session } from "@/lib/types";
 
@@ -71,7 +71,7 @@ export function planWaitsForPerson(session: Pick<Session, "id" | "projectId">): 
 /** A planned session that cannot start because an unmerged session changes the same code. */
 function waitsForArea(session: Session, active: readonly Session[]): boolean {
   const areas = session.areas ?? [];
-  return areas.length > 0 && active.some((other) => other.id !== session.id && firstOverlap(areas, other.areas ?? []) !== undefined);
+  return areas.length > 0 && firstConflict(areas, active.filter((other) => other.id !== session.id).map((other) => other.areas ?? [])) !== undefined;
 }
 
 /**

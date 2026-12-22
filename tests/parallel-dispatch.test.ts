@@ -5,7 +5,7 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 import { dispatchProject, getWaitingBatches, groupTasks, releaseInterruptedPlans, startBlocker, startOrQueueSession, startWaitingSessions } from "@/lib/autonomy/dispatcher";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { enqueueBackgroundJob, waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
-import { areaOfPath, areasFromPaths, areasOverlap, changedPathsFromPlanText, firstOverlap, isExclusive, predictAreas, predictAreasFromText } from "@/lib/dispatch/areas";
+import { areaOfPath, areasFromPaths, areasOverlap, changedPathsFromPlanText, firstConflict, firstOverlap, isExclusive, predictAreas, predictAreasFromText, SHAREABLE_AREAS } from "@/lib/dispatch/areas";
 import {
   createImprovementTaskFromPlaybook,
   createSession,
@@ -221,6 +221,64 @@ describe("keeping parallel sessions on unrelated areas", () => {
     const other = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Change lib/bbb/x.ts" });
     setSessionPlan(other.id, "Steps:\n1. Do it");
     expect(await startOrQueueSession(other.id, { startAgent })).toBe("started");
+  });
+});
+
+describe("large shared files", () => {
+  const db = areasFromPaths(["lib/mock-db.ts"]);
+  const types = areasFromPaths(["lib/types.ts"]);
+
+  it("lets two sessions change lib/mock-db.ts or lib/types.ts, and makes a third wait", () => {
+    expect([...SHAREABLE_AREAS.keys()].sort()).toEqual(["lib/mock-db", "lib/types"]);
+    expect(firstConflict([...db, ...types], [db])).toBeUndefined();
+    expect(firstConflict([...db, ...types], [types, db])).toBeUndefined();
+    expect(firstConflict([...db, "lib/aaa"], [[...db, "lib/bbb"], ["lib/ccc"]])).toBeUndefined();
+    expect(firstConflict(db, [db, [...db, "lib/bbb"]])).toEqual({ index: 1, overlap: "lib/mock-db" });
+    expect(firstConflict(types, [types, ["lib/x"], types])).toEqual({ index: 2, overlap: "lib/types" });
+    expect(firstConflict(db, [])).toBeUndefined();
+  });
+
+  it("still keeps sessions apart on every other area, a directory around the shared file and unknown areas", () => {
+    expect(firstConflict([...db, "lib/autonomy/dispatcher"], [[...db, "lib/autonomy/dispatcher"]])).toEqual({ index: 0, overlap: "lib/autonomy/dispatcher" });
+    expect(firstConflict(db, [["lib"]])).toEqual({ index: 0, overlap: "lib/mock-db / lib" });
+    expect(firstConflict(["lib"], [db])).toEqual({ index: 0, overlap: "lib / lib/mock-db" });
+    expect(firstConflict(areasFromPaths(["lib/mock-db/helpers.ts"]), [db])).toEqual({ index: 0, overlap: "lib/mock-db/helpers / lib/mock-db" });
+    expect(firstConflict(areasFromPaths(["lib/mock-db-cache.ts"]), [areasFromPaths(["lib/mock-db-cache.ts"])])).toEqual({ index: 0, overlap: "lib/mock-db-cache" });
+    expect(firstConflict(areasFromPaths(["lib/types/session.ts"]), [areasFromPaths(["lib/types/session.ts"])])).toEqual({ index: 0, overlap: "lib/types/session" });
+    expect(firstConflict(["unknown"], [["unknown"]])).toEqual({ index: 0, overlap: "unknown" });
+    // Without sharing, the plain overlap still reports the file.
+    expect(firstOverlap(db, db)).toBe("lib/mock-db");
+  });
+
+  it("starts a batch beside one session that changes lib/mock-db.ts and holds it back beside two", async () => {
+    setProjectMaxParallelSessions(PROJECT, 4);
+    const first = executingSession({ idle: false });
+    patchSession(first.id, { areas: [...db, "lib/aaa"] });
+    task("Add a list query to lib/mock-db.ts");
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    expect(startAgent).toHaveBeenCalledTimes(1);
+    expect(getWaitingBatches(PROJECT)).toHaveLength(0);
+
+    startAgent.mockClear();
+    clearQueuedTasks();
+    task("Add a count query to lib/mock-db.ts");
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(getWaitingBatches(PROJECT)[0].reason).toMatch(/lib\/mock-db.*at most 2 at once/);
+  });
+
+  it("starts a planned session beside one running session on lib/mock-db.ts, but not beside two", async () => {
+    setProjectMaxParallelSessions(PROJECT, 4);
+    const first = executingSession({ idle: false });
+    patchSession(first.id, { areas: db });
+    const planned = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Change lib/mock-db.ts" });
+    setSessionPlan(planned.id, "Steps:\n1. Do it");
+    patchSession(planned.id, { areas: db });
+    expect(startBlocker(getSessionById(planned.id)!)).toBeUndefined();
+
+    const second = executingSession({ idle: false });
+    patchSession(second.id, { areas: [...db, "lib/bbb"] });
+    expect(startBlocker(getSessionById(planned.id)!)).toMatch(/both change lib\/mock-db \(at most 2 sessions at once\)/);
   });
 });
 

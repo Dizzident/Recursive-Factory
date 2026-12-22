@@ -88,7 +88,8 @@ describe("starting the agent without a browser", () => {
       { type: "result", subtype: "success", result: "All done. Tests pass.", session_id: "claude-new", total_cost_usd: 0.42 }
     ];
     child.stdout.write(lines.map((line) => JSON.stringify(line)).join("\n") + "\n");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Wait for the result line, not a fixed 20 ms: under a full parallel run the output arrived later (2026-12-22).
+    await vi.waitFor(() => expect(getSessionById(session.id)?.agentTurn?.state).toBe("idle"), { timeout: 5000 });
     expect(getSessionById(session.id)).toMatchObject({
       claudeSessionId: "claude-new",
       status: "executing",
@@ -102,8 +103,7 @@ describe("starting the agent without a browser", () => {
     const child = fakeChild();
     await startAgentInBackground({ sessionId: session.id, message: "go" }, { resolveAuth: authOk, client: await hostFor(vi.fn(() => child as never)) });
     child.stdout.write(JSON.stringify({ type: "result", subtype: "error_max_turns", result: "Out of turns" }) + "\n");
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(getSessionById(session.id)?.status).toBe("failed");
+    await vi.waitFor(() => expect(getSessionById(session.id)?.status).toBe("failed"), { timeout: 5000 });
   });
 
   it("reuses the live process: a browser attaches to it and a second start only sends the message", async () => {
