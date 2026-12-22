@@ -1,6 +1,15 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import {
+  addSubmoduleFromGitHub,
+  cloneFromGitHub,
+  fetchBranchFromGitHub,
+  githubRemoteUrl,
+  pushParentDefaultBranchToGitHub,
+  pushReviewBranchToGitHub
+} from "@/lib/git-network";
+import type { GitNetworkContext } from "@/lib/git-network";
 import { applyProjectOwnership, enforceProjectPath, runAsProjectUser } from "@/lib/project-user-runtime";
 import type { ServiceRepository } from "@/lib/types";
 
@@ -34,24 +43,13 @@ function resolveMode(mode?: GitRuntimeMode): GitRuntimeMode {
   return isTestRuntime() ? "mock" : "real";
 }
 
-function sanitizedRepoUrl(githubOrg: string, githubRepoName: string): string {
-  return `https://github.com/${githubOrg}/${githubRepoName}.git`;
-}
-
-function authHeaderValue(accessToken: string): string {
-  return Buffer.from(`x-access-token:${accessToken}`).toString("base64");
-}
-
-function sanitizeText(input: string, accessToken: string): string {
-  return accessToken ? input.replaceAll(accessToken, "[REDACTED]") : input;
-}
-
 /*
  * Checkouts are written by agents running as the project user, so their .git/config and hooks are untrusted.
- * Git exports `-c` settings (including the auth header) to every program it launches, so:
- *  - only network commands get the GitHub token; local ones (checkout, merge, commit…) run without it;
+ * So:
+ *  - no command in a checkout is ever given the GitHub token; traffic that needs it runs as another user in a private
+ *    mirror (lib/git-network.ts), and code moves between the two as git bundles;
  *  - every command runs with hooks, fsmonitor, credential helpers and askpass disabled, https only;
- *  - before an authenticated command the repo config is checked for settings that run programs or
+ *  - before a GitHub operation for a checkout its config is checked for settings that run programs or
  *    reroute/downgrade traffic (proxies, sslVerify, url rewrites, filters, includes…) and refused if present.
  */
 const HARDENING_ARGS = [
@@ -100,21 +98,57 @@ export function findUnsafeGitConfigKeys(configList: string): string[] {
     .filter((key) => key && UNSAFE_CONFIG_KEY.test(key));
 }
 
-const NETWORK_COMMANDS = new Set(["clone", "fetch", "push", "ls-remote"]);
+const NETWORK_COMMANDS = new Set(["clone", "fetch", "pull", "push", "ls-remote"]);
 
-function needsAuthentication(args: string[]): boolean {
+/** Commands that talk to a remote. They never run in a checkout: see lib/git-network.ts. */
+function isNetworkCommand(args: string[]): boolean {
   return NETWORK_COMMANDS.has(args[0]) || (args[0] === "submodule" && (args[1] === "add" || args[1] === "update"));
 }
 
-/** One hardened git command as the project user (hooks, fsmonitor, askpass off; the token only for network commands). */
+function spawnCheckoutGit(projectId: string, cwd: string, args: string[], options: { input?: string; stdoutFd?: number } = {}) {
+  return runAsProjectUser({
+    projectId,
+    command: "git",
+    args: [...HARDENING_ARGS, ...args],
+    cwd,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    ...options
+  });
+}
+
+function unsafeConfigReason(projectId: string, cwd: string): string | undefined {
+  if (!existsSync(join(cwd, ".git"))) {
+    return undefined;
+  }
+  const config = spawnCheckoutGit(projectId, cwd, ["config", "--list", "--includes", "--local"]);
+  if (config.error || config.status !== 0) {
+    return "Could not read the checkout's git config.";
+  }
+  const unsafeKeys = findUnsafeGitConfigKeys(config.stdout || "");
+  return unsafeKeys.length
+    ? `Refusing to use GitHub credentials in this checkout: its git config sets ${[...new Set(unsafeKeys)].join(", ")}. Remove those settings from ${join(cwd, ".git/config")}.`
+    : undefined;
+}
+
+function networkContext(projectId: string, accessToken: string): GitNetworkContext {
+  return {
+    projectId,
+    accessToken,
+    hardeningArgs: HARDENING_ARGS,
+    checkout: (cwd, args, options) => spawnCheckoutGit(projectId, cwd, args, options),
+    makeDirectory: (cwd, path) => runAsProjectUser({ projectId, command: "mkdir", args: ["-p", "--", path], cwd }),
+    unsafeConfig: (cwd) => unsafeConfigReason(projectId, cwd)
+  };
+}
+
+/** One hardened local git command as the project user (hooks, fsmonitor, askpass off), without any GitHub key. */
 export function runGit(input: {
   projectId: string;
   cwd: string;
   args: string[];
-  accessToken?: string;
   mode?: GitRuntimeMode;
 }): RuntimeResult<{ stdout: string; stderr: string }> | RuntimeFailure {
-  return runGitCommand({ ...input, accessToken: input.accessToken ?? "" });
+  return runGitCommand(input);
 }
 
 export function resolveGitMode(mode?: GitRuntimeMode): GitRuntimeMode {
@@ -123,15 +157,30 @@ export function resolveGitMode(mode?: GitRuntimeMode): GitRuntimeMode {
 
 export const SAFE_BRANCH_NAME = /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9._/-]{1,200}(?<![./])$/;
 
-export function githubRepoUrl(githubOrg: string, githubRepoName: string): string {
-  return sanitizedRepoUrl(githubOrg, githubRepoName);
+/** Updates `origin/<branch>` in a checkout from GitHub. */
+export function fetchRemoteBranch(input: {
+  projectId: string;
+  cwd: string;
+  githubOrg: string;
+  githubRepoName: string;
+  branch: string;
+  accessToken: string;
+  mode?: GitRuntimeMode;
+}): RuntimeResult<null> | RuntimeFailure {
+  if (resolveMode(input.mode) === "mock") {
+    return { ok: true, value: null };
+  }
+  return fetchBranchFromGitHub(networkContext(input.projectId, input.accessToken), {
+    repository: { owner: input.githubOrg, name: input.githubRepoName },
+    checkoutPath: input.cwd,
+    branch: input.branch
+  });
 }
 
 function runGitCommand(input: {
   projectId: string;
   cwd: string;
   args: string[];
-  accessToken: string;
   mode?: GitRuntimeMode;
 }): RuntimeResult<{ stdout: string; stderr: string }> | RuntimeFailure {
   const mode = resolveMode(input.mode);
@@ -139,47 +188,18 @@ function runGitCommand(input: {
     return { ok: true, value: { stdout: "", stderr: "" } };
   }
 
-  const authenticated = needsAuthentication(input.args);
-  if (authenticated && existsSync(join(input.cwd, ".git"))) {
-    const configResult = runAsProjectUser({
-      projectId: input.projectId,
-      command: "git",
-      args: [...HARDENING_ARGS, "config", "--list", "--includes", "--local"],
-      cwd: input.cwd,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
-    });
-    const unsafeKeys = findUnsafeGitConfigKeys(configResult.stdout || "");
-    if (configResult.error || configResult.status !== 0 || unsafeKeys.length) {
-      return {
-        ok: false,
-        error: "git_failure",
-        errorDescription: unsafeKeys.length
-          ? `Refusing to use GitHub credentials in this checkout: its git config sets ${[...new Set(unsafeKeys)].join(", ")}. Remove those settings from ${join(input.cwd, ".git/config")}.`
-          : "Could not read the checkout's git config."
-      };
-    }
+  if (isNetworkCommand(input.args)) {
+    return { ok: false, error: "git_failure", errorDescription: `"git ${input.args[0]}" cannot run in a checkout.` };
   }
 
-  const authArgs = authenticated ? ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${authHeaderValue(input.accessToken)}`] : [];
-  const processResult = runAsProjectUser({
-    projectId: input.projectId,
-    command: "git",
-    args: [...HARDENING_ARGS, ...authArgs, ...input.args],
-    cwd: input.cwd,
-    env: {
-      ...process.env,
-      GIT_TERMINAL_PROMPT: "0"
-    }
-  });
-
+  const processResult = spawnCheckoutGit(input.projectId, input.cwd, input.args);
   if (processResult.error || processResult.status !== 0) {
-    const stderr = sanitizeText((processResult.stderr || "").trim(), input.accessToken);
-    const stdout = sanitizeText((processResult.stdout || "").trim(), input.accessToken);
-    const details = stderr || stdout || processResult.error?.message || "git command failed.";
+    const stderr = (processResult.stderr || "").trim();
+    const stdout = (processResult.stdout || "").trim();
     return {
       ok: false,
       error: "git_failure",
-      errorDescription: details
+      errorDescription: stderr || stdout || processResult.error?.message || "git command failed."
     };
   }
 
@@ -291,7 +311,8 @@ export function cloneOrUpdateParentRepository(input: {
 
   const mode = resolveMode(input.mode);
   const parentRepositoryPath = paths.value.parentRepositoryPath;
-  const repoUrl = sanitizedRepoUrl(input.githubOrg, input.githubRepoName);
+  const repository = { owner: input.githubOrg, name: input.githubRepoName };
+  const repoUrl = githubRemoteUrl(repository);
 
   if (mode === "mock") {
     try {
@@ -308,12 +329,11 @@ export function cloneOrUpdateParentRepository(input: {
 
   const gitPath = join(parentRepositoryPath, ".git");
   if (!existsSync(gitPath)) {
-    const cloneResult = runGitCommand({
-      projectId: input.projectId,
-      cwd: paths.value.projectRootPath,
-      args: ["clone", repoUrl, "repo"],
-      accessToken: input.accessToken,
-      mode
+    const cloneResult = cloneFromGitHub(networkContext(input.projectId, input.accessToken), {
+      repository,
+      parentDirectory: paths.value.projectRootPath,
+      name: "repo",
+      defaultBranch: input.defaultBranch
     });
     if (!cloneResult.ok) {
       return cloneResult;
@@ -325,7 +345,6 @@ export function cloneOrUpdateParentRepository(input: {
     projectId: input.projectId,
     cwd: parentRepositoryPath,
     args: ["remote", "get-url", "origin"],
-    accessToken: input.accessToken,
     mode
   });
   if (!remoteResult.ok) {
@@ -336,7 +355,6 @@ export function cloneOrUpdateParentRepository(input: {
       projectId: input.projectId,
       cwd: parentRepositoryPath,
       args: ["remote", "set-url", "origin", repoUrl],
-      accessToken: input.accessToken,
       mode
     });
     if (!setRemoteResult.ok) {
@@ -344,12 +362,10 @@ export function cloneOrUpdateParentRepository(input: {
     }
   }
 
-  const fetchResult = runGitCommand({
-    projectId: input.projectId,
-    cwd: parentRepositoryPath,
-    args: ["fetch", "origin", input.defaultBranch],
-    accessToken: input.accessToken,
-    mode
+  const fetchResult = fetchBranchFromGitHub(networkContext(input.projectId, input.accessToken), {
+    repository,
+    checkoutPath: parentRepositoryPath,
+    branch: input.defaultBranch
   });
   if (!fetchResult.ok) {
     return fetchResult;
@@ -361,7 +377,6 @@ export function cloneOrUpdateParentRepository(input: {
     projectId: input.projectId,
     cwd: parentRepositoryPath,
     defaultBranch: input.defaultBranch,
-    accessToken: input.accessToken,
     mode
   });
   if (!rescue.ok) {
@@ -376,7 +391,6 @@ export function cloneOrUpdateParentRepository(input: {
       projectId: input.projectId,
       cwd: parentRepositoryPath,
       args,
-      accessToken: input.accessToken,
       mode
     });
     if (!result.ok) {
@@ -391,11 +405,10 @@ function preserveLocalWork(input: {
   projectId: string;
   cwd: string;
   defaultBranch: string;
-  accessToken: string;
   mode: GitRuntimeMode;
 }): RuntimeResult<null> | RuntimeFailure {
   const git = (args: string[]) =>
-    runGitCommand({ projectId: input.projectId, cwd: input.cwd, args, accessToken: input.accessToken, mode: input.mode });
+    runGitCommand({ projectId: input.projectId, cwd: input.cwd, args, mode: input.mode });
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "");
 
   const status = git(["status", "--porcelain"]);
@@ -426,7 +439,7 @@ export type SessionBranchPush =
 /**
  * Pushes the branch a session left checked out, for review. Never the default branch (work committed there
  * is moved to `fallbackBranch` first), never forced, to the project's GitHub repository by explicit URL
- * (not the checkout's own remote config) and without hooks.
+ * (not the checkout's own remote config) and without hooks, through the git user (lib/git-network.ts).
  */
 export function pushSessionBranch(input: {
   projectId: string;
@@ -445,7 +458,7 @@ export function pushSessionBranch(input: {
     return { ok: true, value: { pushed: true, branch: input.fallbackBranch, commits: 1 } };
   }
   const git = (args: string[]) =>
-    runGitCommand({ projectId: input.projectId, cwd: input.parentRepositoryPath, args, accessToken: input.accessToken, mode });
+    runGitCommand({ projectId: input.projectId, cwd: input.parentRepositoryPath, args, mode });
 
   if (input.branch !== undefined && (input.branch === input.defaultBranch || !SAFE_BRANCH_NAME.test(input.branch))) {
     return { ok: false, error: "git_failure", errorDescription: `Refusing to push branch "${input.branch}".` };
@@ -484,13 +497,12 @@ export function pushSessionBranch(input: {
     return { ok: true, value: { pushed: false, branch, reason: "nothing_to_push" } };
   }
 
-  const push = git([
-    "push",
-    "--no-verify",
-    "--no-follow-tags",
-    sanitizedRepoUrl(input.githubOrg, input.githubRepoName),
-    `refs/heads/${branch}:refs/heads/${branch}`
-  ]);
+  const push = pushReviewBranchToGitHub(networkContext(input.projectId, input.accessToken), {
+    repository: { owner: input.githubOrg, name: input.githubRepoName },
+    checkoutPath: input.parentRepositoryPath,
+    branch,
+    defaultBranch: input.defaultBranch
+  });
   if (!push.ok) {
     return push;
   }
@@ -507,7 +519,8 @@ export function addOrSyncSubmodule(input: {
   mode?: GitRuntimeMode;
 }): RuntimeResult<{ submodulePath: string; repoUrl: string }> | RuntimeFailure {
   const mode = resolveMode(input.mode);
-  const repoUrl = sanitizedRepoUrl(input.githubOrg, input.githubRepoName);
+  const repository = { owner: input.githubOrg, name: input.githubRepoName };
+  const repoUrl = githubRemoteUrl(repository);
   const absoluteSubmodulePath = join(input.parentRepositoryPath, input.submodulePath);
 
   if (mode === "mock") {
@@ -530,37 +543,13 @@ export function addOrSyncSubmodule(input: {
     }
   }
 
-  const addResult = runGitCommand({
-    projectId: input.projectId,
-    cwd: input.parentRepositoryPath,
-    args: ["submodule", "add", "--force", repoUrl, input.submodulePath],
-    accessToken: input.accessToken,
-    mode
+  const addResult = addSubmoduleFromGitHub(networkContext(input.projectId, input.accessToken), {
+    repository,
+    parentPath: input.parentRepositoryPath,
+    submodulePath: input.submodulePath
   });
   if (!addResult.ok) {
     return addResult;
-  }
-
-  const syncResult = runGitCommand({
-    projectId: input.projectId,
-    cwd: input.parentRepositoryPath,
-    args: ["submodule", "sync", "--", input.submodulePath],
-    accessToken: input.accessToken,
-    mode
-  });
-  if (!syncResult.ok) {
-    return syncResult;
-  }
-
-  const updateResult = runGitCommand({
-    projectId: input.projectId,
-    cwd: input.parentRepositoryPath,
-    args: ["submodule", "update", "--init", "--recursive", input.submodulePath],
-    accessToken: input.accessToken,
-    mode
-  });
-  if (!updateResult.ok) {
-    return updateResult;
   }
 
   return {
@@ -572,10 +561,28 @@ export function addOrSyncSubmodule(input: {
   };
 }
 
+function pushParentDefaultBranch(input: {
+  projectId: string;
+  parentRepositoryPath: string;
+  githubOrg: string;
+  githubRepoName: string;
+  defaultBranch: string;
+  accessToken: string;
+}): RuntimeResult<null> | RuntimeFailure {
+  return pushParentDefaultBranchToGitHub(networkContext(input.projectId, input.accessToken), {
+    repository: { owner: input.githubOrg, name: input.githubRepoName },
+    checkoutPath: input.parentRepositoryPath,
+    defaultBranch: input.defaultBranch
+  });
+}
+
 export function migrateLegacySubmodulePaths(input: {
   projectId: string;
   parentRepositoryPath: string;
   moduleRepositories: ServiceRepository[];
+  /** The parent repository on GitHub, from the app's records (never from the checkout's config). */
+  githubOrg: string;
+  githubRepoName: string;
   accessToken: string;
   defaultBranch: string;
   mode?: GitRuntimeMode;
@@ -629,7 +636,6 @@ export function migrateLegacySubmodulePaths(input: {
     projectId: input.projectId,
     cwd: input.parentRepositoryPath,
     args: ["add", "-A"],
-    accessToken: input.accessToken,
     mode
   });
   if (!addResult.ok) {
@@ -640,7 +646,6 @@ export function migrateLegacySubmodulePaths(input: {
     projectId: input.projectId,
     cwd: input.parentRepositoryPath,
     args: ["status", "--porcelain"],
-    accessToken: input.accessToken,
     mode
   });
   if (!statusResult.ok) {
@@ -655,20 +660,13 @@ export function migrateLegacySubmodulePaths(input: {
     projectId: input.projectId,
     cwd: input.parentRepositoryPath,
     args: ["commit", "-m", "chore: migrate submodule paths to root layout"],
-    accessToken: input.accessToken,
     mode
   });
   if (!commitResult.ok) {
     return commitResult;
   }
 
-  const pushResult = runGitCommand({
-    projectId: input.projectId,
-    cwd: input.parentRepositoryPath,
-    args: ["push", "origin", input.defaultBranch],
-    accessToken: input.accessToken,
-    mode
-  });
+  const pushResult = pushParentDefaultBranch(input);
   if (!pushResult.ok) {
     return pushResult;
   }
@@ -681,6 +679,9 @@ export function commitAndPushParent(input: {
   parentRepositoryPath: string;
   defaultBranch: string;
   message: string;
+  /** The parent repository on GitHub, from the app's records (never from the checkout's config). */
+  githubOrg: string;
+  githubRepoName: string;
   accessToken: string;
   mode?: GitRuntimeMode;
 }): RuntimeResult<{ committed: boolean }> | RuntimeFailure {
@@ -693,7 +694,6 @@ export function commitAndPushParent(input: {
     projectId: input.projectId,
     cwd: input.parentRepositoryPath,
     args: ["status", "--porcelain"],
-    accessToken: input.accessToken,
     mode
   });
   if (!statusResult.ok) {
@@ -708,19 +708,22 @@ export function commitAndPushParent(input: {
     ["config", "user.email", "recursive-factory-bot@local"],
     ["config", "user.name", "Recursive Factory Bot"],
     ["add", "-A"],
-    ["commit", "-m", input.message],
-    ["push", "origin", input.defaultBranch]
+    ["commit", "-m", input.message]
   ]) {
     const result = runGitCommand({
       projectId: input.projectId,
       cwd: input.parentRepositoryPath,
       args,
-      accessToken: input.accessToken,
       mode
     });
     if (!result.ok) {
       return result;
     }
+  }
+
+  const pushed = pushParentDefaultBranch(input);
+  if (!pushed.ok) {
+    return pushed;
   }
 
   return { ok: true, value: { committed: true } };
@@ -732,6 +735,9 @@ export function removeSubmoduleAndCommitParent(input: {
   submodulePath: string;
   repositoryName: string;
   defaultBranch: string;
+  /** The parent repository on GitHub, from the app's records (never from the checkout's config). */
+  githubOrg: string;
+  githubRepoName: string;
   accessToken: string;
   mode?: GitRuntimeMode;
 }): RuntimeResult<{ committed: boolean }> | RuntimeFailure {
@@ -752,6 +758,8 @@ export function removeSubmoduleAndCommitParent(input: {
     return commitAndPushParent({
       projectId: input.projectId,
       parentRepositoryPath: input.parentRepositoryPath,
+      githubOrg: input.githubOrg,
+      githubRepoName: input.githubRepoName,
       defaultBranch: input.defaultBranch,
       message: `chore: remove submodule ${input.repositoryName}`,
       accessToken: input.accessToken,
@@ -763,7 +771,6 @@ export function removeSubmoduleAndCommitParent(input: {
     projectId: input.projectId,
     cwd: input.parentRepositoryPath,
     args: ["ls-files", "--error-unmatch", input.submodulePath],
-    accessToken: input.accessToken,
     mode
   });
 
@@ -772,7 +779,6 @@ export function removeSubmoduleAndCommitParent(input: {
       projectId: input.projectId,
       cwd: input.parentRepositoryPath,
       args: ["rm", "-f", input.submodulePath],
-      accessToken: input.accessToken,
       mode
     });
     if (!rmResult.ok) {
@@ -788,6 +794,8 @@ export function removeSubmoduleAndCommitParent(input: {
   return commitAndPushParent({
     projectId: input.projectId,
     parentRepositoryPath: input.parentRepositoryPath,
+    githubOrg: input.githubOrg,
+    githubRepoName: input.githubRepoName,
     defaultBranch: input.defaultBranch,
     message: `chore: remove submodule ${input.repositoryName}`,
     accessToken: input.accessToken,
@@ -814,7 +822,6 @@ export function resetParentWorkingTree(input: {
       projectId: input.projectId,
       cwd: input.parentRepositoryPath,
       args,
-      accessToken: input.accessToken,
       mode
     });
     if (!result.ok) {

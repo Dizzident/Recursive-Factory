@@ -8,8 +8,8 @@ Recursive Factory is a web app (Next.js, React, TypeScript, SQLite) in which peo
 
 1. **One writer per store.** Only the web app writes the database. The agent host writes files (conversation logs, its state file) and never opens SQLite (`lib/agent-host/host.ts`, `../AGENT_HOST.md`).
 2. **The web app owns no conversation process.** Execution sessions run in the agent host, so a web restart or deploy does not touch them (`lib/agent-host/session-link.ts`). Short read-only one-shots still run in the app (`lib/claude/one-shot.ts`).
-3. **Project code runs as the project's Unix user** with app secrets stripped (`lib/project-user-runtime.ts`).
-4. **Only the app talks to GitHub with credentials** (`lib/git-runtime.ts`).
+3. **Project code runs as the project's Unix user** with app secrets stripped (`lib/project-user-runtime.ts`). The one exception is git that carries a GitHub key, which runs as `rf-git` and never inside a checkout (`../decisions/0010-authenticated-git-as-separate-user.md`).
+4. **Only the app talks to GitHub with credentials** (`lib/git-runtime.ts`, `lib/git-network.ts`).
 5. **Each session works in its own git worktree**; accepted work is combined on `rf/integration`. The app does not merge into the default branch (`lib/integration.ts`).
 6. **The app asks a person only through decision requests** (`lib/autonomy/decisions.ts`), and hard stops always ask (`lib/autonomy/policy.ts`).
 
@@ -41,7 +41,7 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 | `lib/claude/` | Claude runtime: auth, one-shots, plans, background jobs, recorder, runtime sessions |
 | `lib/agent-host/` | host process, protocol, client, reconcile, drain |
 | `lib/playbooks/` | playbooks, owners, collectors, proposals, grading |
-| `lib/git-runtime.ts`, `git-worktrees.ts`, `git-base.ts`, `plan-checkout.ts`, `session-workspace.ts`, `integration.ts` | git |
+| `lib/git-runtime.ts`, `git-network.ts`, `git-worktrees.ts`, `git-base.ts`, `plan-checkout.ts`, `session-workspace.ts`, `integration.ts` | git |
 | `lib/auth.ts`, `access-*.ts`, `oauth.ts`, `security/`, `project-user-runtime.ts` | sign-in, access, encryption, sandbox |
 | `lib/logging/`, `lib/scheduler.ts`, `lib/startup.ts`, `lib/feedback/` | logging, scheduled jobs, boot, user feedback |
 | `scripts/` | container entrypoint, data upgrade check, agent host, operator deploy scripts |

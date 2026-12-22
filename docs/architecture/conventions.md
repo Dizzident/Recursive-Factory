@@ -64,6 +64,7 @@ Next.js may load a module more than once (instrumentation hook, routes, pages).
 | Rule | Enforced by |
 |---|---|
 | Spawn project processes with the environment from `withProjectEnv`, never `process.env` | `tests/project-user-runtime.test.ts`; call sites reviewed by Security |
+| Git commands that carry a GitHub key run only through the git-user path (`runAsGitNetworkUser`, `lib/git-network.ts`), never as a project user and never with the key in arguments | `tests/git-network.test.ts` (records every spawn); `runGit` refuses network commands, `tests/git-worktrees.test.ts` |
 | One-shots are read-only | `lib/claude/one-shot.ts` passes allow and deny tool lists |
 | `rm` and `sudo` are denied in sessions, and `AGENTS.md` says so | `DEFAULT_DISALLOWED_TOOLS`, `tests/agents-instructions.test.ts` |
 | Confirm an external CLI flag or JSON field before relying on it | **written only** |

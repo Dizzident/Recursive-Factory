@@ -19,3 +19,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0007-auto-permission-mode.md` | Auto permission mode with denied tools |
 | `0008-no-github-credentials-for-agents.md` | Agents hold no GitHub credentials |
 | `0009-playbook-workflows.md` | Ordered playbook workflows on an engine of our own |
+| `0010-authenticated-git-as-separate-user.md` | Git that carries a GitHub key runs as its own user |

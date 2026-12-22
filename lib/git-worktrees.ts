@@ -151,7 +151,7 @@ export async function createSessionWorktree(input: WorktreeInput): Promise<Workt
     return fail("The project has no shared checkout yet, so a session worktree cannot be created.");
   }
 
-  const git = (cwd: string, args: string[]) => runGit({ projectId: input.projectId, cwd, args, accessToken: input.accessToken, mode });
+  const git = (cwd: string, args: string[]) => runGit({ projectId: input.projectId, cwd, args, mode });
   const registered = registeredWorktrees(input.projectId, sharedRepoPath, mode);
   if (!Array.isArray(registered)) {
     return registered;

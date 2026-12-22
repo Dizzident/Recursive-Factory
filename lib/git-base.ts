@@ -3,7 +3,7 @@
  * combined) when it is ahead of the default branch, else the default branch. Plans and session worktrees use the same
  * choice. What merges into the default branch is untouched: this only changes where new work begins.
  */
-import { githubRepoUrl, runGit } from "@/lib/git-runtime";
+import { fetchRemoteBranch, runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { getLogger } from "@/lib/logging/logger";
@@ -44,12 +44,20 @@ export function baseRefCandidates(baseBranch: string): string[] {
 
 export function resolveSessionBase(input: BaseInput): SessionBase {
   const { projectId, sharedRepoPath, mode } = input;
-  const git = (args: string[], accessToken?: string) => runGit({ projectId, cwd: sharedRepoPath, args, accessToken, mode });
+  const git = (args: string[]) => runGit({ projectId, cwd: sharedRepoPath, args, mode });
   const named = input.requestedBase ?? input.defaultBranch;
 
   let fetched = false;
   if (named !== INTEGRATION_BRANCH && input.accessToken && input.githubOrg && input.githubRepoName) {
-    const fetch = git(["fetch", githubRepoUrl(input.githubOrg, input.githubRepoName), `+refs/heads/${named}:refs/remotes/origin/${named}`], input.accessToken);
+    const fetch = fetchRemoteBranch({
+      projectId,
+      cwd: sharedRepoPath,
+      githubOrg: input.githubOrg,
+      githubRepoName: input.githubRepoName,
+      branch: named,
+      accessToken: input.accessToken,
+      mode
+    });
     fetched = fetch.ok;
     if (!fetch.ok) {
       logger.warn("base fetch failed; using local refs", { projectId, baseBranch: named, errorDescription: fetch.errorDescription });

@@ -17,6 +17,15 @@ if [[ "${RF_ROLE:-app}" == "agent-host" ]]; then
   mkdir -p "${RF_RUN_DIR:-/srv/recursive-factory/run}"
   chmod 700 "${RF_RUN_DIR:-/srv/recursive-factory/run}"
 else
+  # Private git mirrors and hand-over files (lib/git-network.ts): a rebuildable cache, not a volume.
+  mirrors="${RF_GIT_MIRROR_ROOT:-$(dirname "${RF_SOURCE_CODE_ROOT:-/srv/recursive-factory/code}")/git-mirrors}"
+  mkdir -p "$mirrors/mirrors" "$mirrors/exchange" "$mirrors/home"
+  chmod 711 "$mirrors" "$mirrors/mirrors" "$mirrors/exchange"
+  chown "${RF_GIT_UID:-19000}:${RF_GIT_UID:-19000}" "$mirrors/home"
+  chmod 700 "$mirrors/home"
+  # Hand-over files left by an interrupted operation.
+  find "$mirrors/exchange" -mindepth 1 -maxdepth 1 -type d -name 'op-*' -exec rm -rf {} +
+
   node /app/scripts/run-data-upgrades.mjs
   node /app/scripts/bootstrap-project-users.mjs
   # The socket folder is shared with the agent host; keep it root-only whichever container starts first.

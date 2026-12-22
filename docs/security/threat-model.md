@@ -17,6 +17,7 @@ Owner: Security. Mitigations name their code. Gaps are open weaknesses; none is 
 
 - **Users**: `admin`, `power_user`, `standard`; project members.
 - **Agents**: Claude sessions and one-shots running as a project user. Treated as able to make mistakes and to be steered by text.
+- **`rf-git`**: the only user whose processes hold a GitHub token. Runs `git` only, in private mirrors (`lib/git-network.ts`). Reads bundles that agents' checkouts produced.
 - **Third-party content in prompts**: repository files, task text, feedback, logs, CI results. May contain instructions.
 - **Network attackers** reaching the published port.
 
@@ -28,6 +29,7 @@ Owner: Security. Mitigations name their code. Gaps are open weaknesses; none is 
 | App ↔ agent host | root-only Unix socket, versioned protocol, path checks (`lib/agent-host/`) |
 | Agent ↔ host filesystem | per-project Unix user, stripped environment, root-only data (`lib/project-user-runtime.ts`) |
 | App → GitHub | encrypted token, hardened git runner, branch-only push (`lib/git-runtime.ts`) |
+| Project user ↔ `rf-git` | separate uid, 0700 mirrors, git bundles through files the app opens; bundles verified and fsck'ed, no hooks or filters (`lib/git-network.ts`) |
 | App → Claude | read-only one-shots, redaction of collected context, budgets and turn limits (`lib/claude/one-shot.ts`, `lib/playbooks/text.ts`) |
 
 ## Threats and existing mitigations
@@ -50,7 +52,7 @@ Owner: Security. Mitigations name their code. Gaps are open weaknesses; none is 
 
 Highest first. None has a task ID.
 
-1. **GitHub token visible while git runs.** It is passed as a `-c http.…extraheader` argument to a git process running as the project user (`lib/git-runtime.ts`). Process arguments are normally readable by the same user (that project's agents) and, without `hidepid`, by others. Encoding is not protection.
+1. **Token isolation is not yet verified in a container.** The token is now only in the environment of git running as `rf-git`, never in arguments (`lib/git-network.ts`, `tests/git-network.test.ts`). That other users cannot read it is how Linux treats another user's process, but the tests run without root: the gap stays open until `scripts/check-git-token-isolation.mjs` passes in the deployed container. Without root (development) there is no second user and the developer account's processes can still read the token.
 2. **Claude auto-update runs as root with the app's environment.** The daily job runs `npm install -g <package>@latest` with all of `process.env`, including app secrets (`lib/claude/auto-update-job.ts`, `runAllowlistedCommand` in `lib/scheduler.ts`). The image build also installs `@latest`.
 3. **Default passwords.** Seeded accounts and invitations have known passwords; nothing forces a change (admins see a warning). An agent that can reach the app's port could try them.
 4. **No sign-in rate limit or lockout.** The cookie lacks the `secure` flag; sessions cannot be revoked except by deactivating the user (`lib/auth.ts`).

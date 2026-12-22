@@ -235,6 +235,8 @@ export interface RunAsProjectUserInput {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   input?: string;
+  /** An already-open file that receives stdout, for binary output (git bundles). */
+  stdoutFd?: number;
 }
 
 export function resolveProjectUnixIdentity(projectId: string): ProjectUnixIdentity {
@@ -327,7 +329,8 @@ export function runAsProjectUser(input: RunAsProjectUserInput): {
     env,
     uid: identity.uid,
     gid: identity.gid,
-    input: input.input
+    input: input.input,
+    ...(input.stdoutFd === undefined ? {} : { stdio: ["pipe", input.stdoutFd, "pipe"] as const })
   });
   return {
     status: result.status,
@@ -335,6 +338,84 @@ export function runAsProjectUser(input: RunAsProjectUserInput): {
     stderr: result.stderr || "",
     error: result.error || undefined
   };
+}
+
+const DEFAULT_GIT_NETWORK_UID = 19000;
+/** What the git user inherits from the app: how to find git and how to reach GitHub. Nothing else. */
+const GIT_NETWORK_ENV_NAMES = [
+  "PATH",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "GIT_SSL_CAINFO",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy"
+];
+
+/**
+ * The identity of the only git process that is given a GitHub key: a user of its own, outside every project's range,
+ * so no agent can read that process's arguments or environment (docs/decisions/0010). Without root there is no second
+ * user; strict mode then fails rather than run it as somebody else.
+ */
+export function resolveGitNetworkIdentity(): { uid: number; gid: number; separate: boolean } {
+  const uid = Number(process.env.RF_GIT_UID?.trim() || DEFAULT_GIT_NETWORK_UID);
+  if (!Number.isInteger(uid) || uid <= 0 || (uid >= UID_MIN && uid < UID_MIN + UID_RANGE)) {
+    throw new Error("RF_GIT_UID must be a non-root uid outside the project user range.");
+  }
+  if (isRootRuntime()) {
+    return { uid, gid: uid, separate: true };
+  }
+  if (strictProjectUserMode()) {
+    throw new Error("Running git with GitHub credentials requires root, to use a separate user.");
+  }
+  return {
+    uid: typeof process.getuid === "function" ? process.getuid() : uid,
+    gid: typeof process.getgid === "function" ? process.getgid() : uid,
+    separate: false
+  };
+}
+
+/**
+ * Runs `git` (nothing else) as the git user with an environment built from scratch. The key travels only in that
+ * environment, never in the arguments. Callers are lib/git-network.ts; its cwd is never a project checkout.
+ */
+export function runAsGitNetworkUser(input: {
+  args: string[];
+  cwd: string;
+  home: string;
+  authHeader?: string;
+  input?: string;
+  stdoutFd?: number;
+}): { status: number | null; stdout: string; stderr: string; error?: Error } {
+  const identity = resolveGitNetworkIdentity();
+  const env: Record<string, string> = {};
+  for (const name of GIT_NETWORK_ENV_NAMES) {
+    const value = process.env[name];
+    if (value !== undefined) {
+      env[name] = value;
+    }
+  }
+  Object.assign(env, { HOME: input.home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" });
+  if (input.authHeader) {
+    Object.assign(env, {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+      GIT_CONFIG_VALUE_0: input.authHeader
+    });
+  }
+  const result = spawnSync("git", input.args, {
+    cwd: input.cwd,
+    encoding: "utf8",
+    env: env as NodeJS.ProcessEnv,
+    maxBuffer: 32 * 1024 * 1024,
+    input: input.input,
+    ...(identity.separate ? { uid: identity.uid, gid: identity.gid } : {}),
+    ...(input.stdoutFd === undefined ? {} : { stdio: ["pipe", input.stdoutFd, "pipe"] as const })
+  });
+  return { status: result.status, stdout: result.stdout || "", stderr: result.stderr || "", error: result.error || undefined };
 }
 
 /**
