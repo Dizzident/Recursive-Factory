@@ -4648,8 +4648,9 @@ export function createImprovementTaskFromPlaybook(input: {
 }
 
 /**
- * Queues a documentation task for an owner's own change. The owner proposed it, so it is owner-approved: the dispatcher
- * runs it like any other task and the resulting diff goes back through the owner's review before it is accepted.
+ * Queues a documentation task in an owner's area. When the owner proposed it, it is owner-approved and the dispatcher
+ * runs it like any other task; a task the app asks for itself passes `ownerApproved: false` and follows the project's
+ * approval rules. Either way the resulting diff goes back through the owner's review before it is accepted.
  */
 export function createDocumentationTask(input: {
   projectId: string;
@@ -4659,6 +4660,7 @@ export function createDocumentationTask(input: {
   proposedChange: string;
   docChange: NonNullable<ImprovementTask["docChange"]>;
   labels?: string[];
+  ownerApproved?: boolean;
 }): ImprovementTask | undefined {
   const title = input.title.trim().slice(0, 200);
   if (listOpenImprovementTasksForProject(input.projectId).some((task) => task.type === "documentation_update" && task.description.trim().toLowerCase() === title.toLowerCase())) {
@@ -4674,7 +4676,7 @@ export function createDocumentationTask(input: {
     description: title,
     reflectionText: input.docChange.reason,
     proposedChange: input.proposedChange,
-    ownerApproved: true,
+    ownerApproved: input.ownerApproved !== false,
     ownerPlaybookId: input.ownerPlaybookId,
     docChange: input.docChange,
     labels: input.labels,

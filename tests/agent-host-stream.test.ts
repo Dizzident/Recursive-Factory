@@ -14,14 +14,21 @@ vi.mock("@/lib/session-workspace", async (importOriginal) => ({
   prepareSessionWorkspace: vi.fn(async () => ({ ok: true, cwd: (await import("./temp")).makeTempDir("rf-stream-") }))
 }));
 
+vi.mock("@/lib/playbooks/owner-guidance", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/playbooks/owner-guidance")>();
+  return { ...actual, queueOwnerBootstrapTasks: vi.fn(actual.queueOwnerBootstrapTasks) };
+});
+
 import { GET } from "@/app/api/claude/stream/route";
 import { HostClient, HostUnreachable, setHostClientForTests } from "@/lib/agent-host/client";
 import { resolveStartOffset, resolveTail } from "@/lib/agent-host/stream-offset";
 import { getSessionUser } from "@/lib/auth";
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
+import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { resetClaudeSessionStoreForTests } from "@/lib/claude/session-store";
 import type { ClaudeSseFrame } from "@/lib/claude/types";
-import { hasProjectAccess, listUsers } from "@/lib/mock-db";
+import { hasProjectAccess, listUsers, patchSession } from "@/lib/mock-db";
+import { queueOwnerBootstrapTasks } from "@/lib/playbooks/owner-guidance";
 import { clearBusyProject, executingSession } from "./autonomy-helpers";
 import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
 import { makeTempDir } from "./temp";
@@ -229,6 +236,43 @@ describe("GET /api/claude/stream (host-backed)", () => {
     expect(frames[0]!.frame.event).toMatchObject({ type: "error", code: "agent_host_unreachable", message: expect.stringContaining("agent host") });
     expect(frames[0]!.frame.event).not.toMatchObject({ fatal: true });
     expect(frames[0]!.frame.final).toBeFalsy();
+  });
+});
+
+describe("owner bootstrap tasks at session start", () => {
+  const resolveAuth = async () => ({ mode: "api_key" as const, env: { ANTHROPIC_API_KEY: "sk-test" } as unknown as NodeJS.ProcessEnv, info: { mode: "api_key" as const } });
+
+  async function host() {
+    clearBusyProject();
+    vi.mocked(queueOwnerBootstrapTasks).mockClear();
+    vi.mocked(getSessionUser).mockResolvedValue(admin);
+    process.env.PATH = `${join(__dirname, "fixtures", "bin")}:${process.env.PATH}`;
+    return startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), ...(env ?? {}) }) as NodeJS.ProcessEnv });
+  }
+
+  const fresh = () => {
+    const session = executingSession({ idle: false });
+    patchSession(session.id, { worktreePath: makeTempDir("rf-start-") });
+    return session;
+  };
+
+  it("are queued when the stream route starts a new conversation, and not when it reconnects", async () => {
+    await host();
+    const session = fresh();
+    await readStream(await get(session.id), hasResult);
+    expect(queueOwnerBootstrapTasks).toHaveBeenCalledTimes(1);
+    resetClaudeSessionStoreForTests();
+    await readStream(await get(session.id), hasResult);
+    expect(queueOwnerBootstrapTasks).toHaveBeenCalledTimes(1);
+  });
+
+  it("are queued when a background start begins a new conversation", async () => {
+    const { client } = await host();
+    const session = fresh();
+    expect(await startAgentInBackground({ sessionId: session.id }, { resolveAuth, client, claudeBinary: MOCK_CLAUDE })).toMatchObject({ ok: true });
+    expect(queueOwnerBootstrapTasks).toHaveBeenCalledTimes(1);
+    expect(await startAgentInBackground({ sessionId: session.id, message: "more" }, { resolveAuth, client, claudeBinary: MOCK_CLAUDE })).toMatchObject({ ok: true });
+    expect(queueOwnerBootstrapTasks).toHaveBeenCalledTimes(1);
   });
 });
 

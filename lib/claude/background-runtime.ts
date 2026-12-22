@@ -14,6 +14,7 @@ import {
   markRuntimeSessionStarted
 } from "@/lib/claude/runtime-session-service";
 import { initialExecutionPrompt } from "@/lib/claude/session-plan";
+import { queueOwnerBootstrapTasks } from "@/lib/playbooks/owner-guidance";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSessionById, getSystemSettings, updateSessionClaudeRuntime } from "@/lib/mock-db";
 import { detectPlanDrift } from "@/lib/plan-drift";
@@ -156,6 +157,7 @@ export async function startAgentInBackground(
   markRuntimeSessionStarted(runtimeSession.runtimeSessionId);
   transitionSession(session.id, "executing");
   noteAgentWorking(session.id);
+  if (execution) queueOwnerBootstrapTasks(session.projectId, startingSession.worktreePath);
   logger.info("agent started in the background", { ...context, runtimeSessionId: runtimeSession.runtimeSessionId, resumed: !execution });
   return { ok: true, runtimeSessionId: runtimeSession.runtimeSessionId, alreadyRunning: false };
 }

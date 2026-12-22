@@ -9,6 +9,7 @@ import { resolveStartOffset, resolveTail } from "@/lib/agent-host/stream-offset"
 import { noteHostReachable, noteHostUnreachable } from "@/lib/agent-host/backoff";
 import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { initialExecutionPrompt } from "@/lib/claude/session-plan";
+import { queueOwnerBootstrapTasks } from "@/lib/playbooks/owner-guidance";
 import { detectPlanDrift } from "@/lib/plan-drift";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
@@ -243,6 +244,7 @@ export async function GET(request: Request) {
     if (appSession.status !== "completed" && appSession.status !== "failed") {
       transitionSession(appSessionId, "executing");
     }
+    if (initialPrompt) queueOwnerBootstrapTasks(projectId, startingSession.worktreePath);
   }
 
   // Latest events only: the host says how long the log is, and what the header needs from the part left out.
