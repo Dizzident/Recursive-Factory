@@ -408,7 +408,7 @@ export function buildExecutionPrompt(
     `- These are denied in this session: ${resolveDisallowedTools(disallowedTools).map(deniedName).join(", ")}. Do not work around a denial, for example with another command or script that does the same.`,
     "- Before starting, check `git status`, the current branch and `git log` for work that already matches the plan. If it is there and the tests pass, report it as done instead of repeating it (the task may have been re-submitted).",
     "- When a new test is meant to catch a regression, see it fail by writing and running it before the fix, or by another method that never disables or weakens a safety check in the working tree. If neither is possible, report the test as not seen to fail and do not claim the test would catch it. Do not use `git stash` or `git reset --hard` for this. Commits still need passing typecheck and tests, so do not commit a failing test on its own.",
-    ...buildOwnerGuidance(session.projectId)
+    ...buildOwnerGuidance(session.projectId, session.worktreePath)
   ];
 
   if (!approvedPlan) {

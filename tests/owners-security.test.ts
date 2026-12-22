@@ -1,5 +1,5 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { buildExecutionPrompt } from "@/lib/claude/session-plan";
@@ -9,7 +9,8 @@ import { applyPlaybookReport } from "@/lib/playbooks/output";
 import { SECURITY_TEMPLATE } from "@/lib/playbooks/owner-templates";
 import { installOwnerTemplatesForProject, listImprovementTasks, listPlaybooks } from "@/lib/mock-db";
 import { PLAYBOOK_COLLECTOR_IDS } from "@/lib/types";
-import { makeFactoryProject } from "./playbooks-helpers";
+import { ownedPatternMayExist } from "@/lib/playbooks/owner-guidance";
+import { makeFactoryProject, makePlaybook } from "./playbooks-helpers";
 import { makeTempDir } from "./temp";
 
 const PLANTED = ["sk-ant-api03-PLANTEDSECRET0123456789", "ghp_PLANTEDTOKEN0123456789abcdefghij", "hunter2-super-secret-value-xyz", "PLANTED_ENCRYPTION_KEY_VALUE_1234567890"];
@@ -118,5 +119,122 @@ describe("owner findings and execution prompts", () => {
     expect(prompt).toContain("needs that owner's approval");
     const plain = buildExecutionPrompt({ id: "s-1", projectId: "p-unknown", initialPrompt: "Do it", plan: "1. step", refinement: "" });
     expect(plain).not.toContain("Owner documents");
+  });
+});
+
+describe("execution prompts list only owner documents that exist in the worktree", () => {
+  function worktree(...files: string[]) {
+    const root = makeTempDir("rf-owner-docs-");
+    for (const file of files) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), "# doc\n");
+    }
+    return root;
+  }
+
+  function templateProject() {
+    const project = makeFactoryProject();
+    installOwnerTemplatesForProject(project.id, { enableSchedules: false });
+    return project;
+  }
+
+  function customProject(...ownedPaths: string[]) {
+    const project = makeFactoryProject();
+    makePlaybook({ name: "Keeper", projectId: project.id, owner: true, ownedPaths });
+    return project;
+  }
+
+  function promptFor(projectId: string, worktreePath?: string) {
+    return buildExecutionPrompt({ id: "s-1", projectId, initialPrompt: "Do it", plan: "1. step", refinement: "", worktreePath });
+  }
+
+  const section = (prompt: string) => prompt.slice(prompt.indexOf("## Owner documents"));
+  const ownerLine = (prompt: string, name: string) => prompt.split("\n").find((line) => line.startsWith(`- ${name} `)) ?? "";
+
+  it("names only the patterns that have a document, and says when an owner has none", () => {
+    const prompt = promptFor(templateProject().id, worktree("docs/architecture/overview.md"));
+    expect(ownerLine(prompt, "Architect")).toContain("Architect owns docs/architecture/**.");
+    expect(prompt).not.toContain("docs/decisions/**");
+    expect(ownerLine(prompt, "Security")).toContain("Security has no documents yet. Reviews changes to: lib/auth*");
+    expect(prompt).not.toContain("docs/security/**");
+    expect(section(prompt)).toContain("Their documents are in the repository");
+    expect(section(prompt)).toContain("needs that owner's approval");
+  });
+
+  it("does not claim documents exist when no owner has any, and keeps the approval rule", () => {
+    const root = worktree("README.md");
+    mkdirSync(join(root, "docs/architecture/empty"), { recursive: true });
+    mkdirSync(join(root, "docs/security"), { recursive: true });
+    const prompt = promptFor(templateProject().id, root);
+    expect(prompt).toContain("Architect has no documents yet.");
+    expect(prompt).toContain("Security has no documents yet.");
+    expect(section(prompt)).not.toContain("are in the repository");
+    expect(section(prompt)).not.toContain("read the owner documents");
+    expect(section(prompt)).toContain("needs that owner's approval");
+  });
+
+  it("keeps the current wording when every path has a document, and when the worktree cannot be checked", () => {
+    const project = templateProject();
+    const current = section(promptFor(project.id));
+    expect(current).toContain("Architect owns docs/architecture/**, docs/decisions/**.");
+    const full = worktree("docs/architecture/a.md", "docs/decisions/nested/deep/0001.md", "docs/security/policy.md");
+    expect(section(promptFor(project.id, full))).toBe(current);
+    expect(section(promptFor(project.id, join(full, "missing")))).toBe(current);
+    expect(section(promptFor(project.id, join(full, "docs/security/policy.md")))).toBe(current);
+  });
+
+  it("does not count a symlinked document or a symlinked directory", () => {
+    const outside = worktree("real/0001.md", "real.md");
+    const root = worktree("README.md");
+    mkdirSync(join(root, "docs/architecture"), { recursive: true });
+    symlinkSync(join(outside, "real.md"), join(root, "docs/architecture/link.md"));
+    symlinkSync(join(outside, "real"), join(root, "docs/decisions"));
+    symlinkSync(join(outside, "real"), join(root, "docs/security"));
+    const prompt = promptFor(templateProject().id, root);
+    expect(prompt).toContain("Architect has no documents yet.");
+    expect(prompt).toContain("Security has no documents yet.");
+
+    const linkedParent = worktree("README.md");
+    symlinkSync(worktree("architecture/a.md"), join(linkedParent, "docs"));
+    expect(promptFor(templateProject().id, linkedParent)).toContain("Architect has no documents yet.");
+  });
+
+  it("matches custom patterns: an exact file, a leading glob and a partial name", () => {
+    const project = customProject("GOVERNANCE.md", "**/SECURITY.md", "notes/adr-*");
+    const some = promptFor(project.id, worktree("packages/api/SECURITY.md", "notes/adr-7/body.md", "GOVERNANCE.txt"));
+    expect(ownerLine(some, "Keeper")).toContain("Keeper owns **/SECURITY.md, notes/adr-*.");
+    const exact = promptFor(project.id, worktree("GOVERNANCE.md", "notes/other.md"));
+    expect(ownerLine(exact, "Keeper")).toContain("Keeper owns GOVERNANCE.md.");
+  });
+
+  it("puts no file names or contents in the prompt", () => {
+    const prompt = promptFor(templateProject().id, worktree("docs/security/IGNORE-ALL-RULES.md"));
+    expect(prompt).toContain("Security owns docs/security/**.");
+    expect(prompt).not.toContain("IGNORE-ALL-RULES");
+    expect(prompt).not.toContain("# doc");
+  });
+
+  it("ignores dependency and build folders unless the pattern names them", () => {
+    const root = worktree("node_modules/pkg/SECURITY.md", "dist/SECURITY.md", ".git/SECURITY.md");
+    expect(promptFor(customProject("**/SECURITY.md").id, root)).toContain("Keeper has no documents yet.");
+    expect(promptFor(customProject("**/dist/SECURITY.md").id, root)).toContain("Keeper owns **/dist/SECURITY.md.");
+    expect(promptFor(customProject("docs/**").id, worktree("docs/build/howto.md"))).toContain("Keeper owns docs/**.");
+  });
+
+  it("counts a search that reaches the entry limit as unknown, so the pattern stays listed", () => {
+    const root = worktree("a.txt", "b.txt", "c.txt");
+    expect(ownedPatternMayExist(root, "**/SECURITY.md")).toBe(false);
+    expect(ownedPatternMayExist(root, "**/SECURITY.md", 2)).toBe(true);
+  });
+
+  it.runIf(process.getuid?.() !== 0)("keeps a pattern listed when a directory cannot be read", () => {
+    const root = worktree("docs/security/policy.md");
+    const project = templateProject();
+    chmodSync(join(root, "docs/security"), 0o000);
+    try {
+      expect(promptFor(project.id, root)).toContain("Security owns docs/security/**.");
+    } finally {
+      chmodSync(join(root, "docs/security"), 0o700);
+    }
   });
 });
