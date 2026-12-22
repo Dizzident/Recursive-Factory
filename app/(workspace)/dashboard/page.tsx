@@ -129,7 +129,7 @@ export default async function DashboardPage({
                       Stalled
                     </span>
                   ) : (
-                    <span className="text-xs uppercase text-success">{sessionStatusLabel(session.status === "pending" ? "pending_input" : session.status)}</span>
+                    <span className="text-xs uppercase text-success">{sessionStatusLabel(session.status)}</span>
                   )}
                 </li>
               ))

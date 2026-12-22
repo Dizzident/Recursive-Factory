@@ -40,7 +40,7 @@ import NewSessionPage from "@/app/(workspace)/projects/[projectId]/sessions/new/
 import ProjectSessionsPage from "@/app/(workspace)/projects/[projectId]/sessions/page";
 import { SessionStatusBadge } from "@/components/status-badge";
 import { loginWithInternalOAuth } from "@/lib/auth";
-import { createSession, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
+import { createSession, listRecentRunningSessionViews, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
 import { SESSION_STATUS_LABELS, sessionStatusLabel } from "@/lib/session-status";
 import type { Session } from "@/lib/types";
 
@@ -109,6 +109,18 @@ describe("displays use the shared labels", () => {
     const html = renderToStaticMarkup(await DashboardPage({ searchParams: noQuery }));
     expect(html).toContain(`>${SESSION_STATUS_LABELS.executing}</span>`);
     expect(html).not.toContain(">executing</span>");
+  });
+
+  it("dashboard shows a pending-input session with its shared label, not Stalled", async () => {
+    live.value = false;
+    // Only the seed data has a pending-input session: nothing moves a session into that status.
+    const sessionId = "s-1202";
+    expect(listRecentRunningSessionViews("u-admin").find((view) => view.sessionId === sessionId)?.status).toBe("pending_input");
+
+    const html = text(renderToStaticMarkup(await DashboardPage({ searchParams: noQuery })));
+    const row = html.split("<li").find((item) => item.includes(`${sessionId}</p>`))!;
+    expect(row).toContain(`>${SESSION_STATUS_LABELS.pending_input}</span>`);
+    expect(row).not.toContain(">Stalled</span>");
   });
 
   it("dashboard keeps the separate Stalled state", async () => {
