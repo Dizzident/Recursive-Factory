@@ -52,6 +52,13 @@ npm run smoke:reviewer-schemas              # check only
 npm run smoke:reviewer-schemas -- --record  # also write the fixtures
 ```
 
+**This check is run by a person. Agent sessions must not run it**, with or without `--record`: it makes paid calls that
+are not in the app's cost ledger and that the autopilot budgets (`lib/autonomy/guards.ts`) do not limit. The host guards
+below do not stop a session, so this is a written rule only.
+
+It is the only script that is given a Claude login outside the app. The script passes `CLAUDE_CODE_OAUTH_TOKEN` or
+`ANTHROPIC_API_KEY` only to the `claude` child process and never logs them or writes them to a file.
+
 Run it by hand after changing `lib/playbooks/schema.ts` or `doc-change.ts`, the Playbook Reviewer or Feedback Triage
 collectors, or after a Claude Code upgrade. It is not part of `npm test` or CI: it needs a Claude login and costs money.
 It makes three small Haiku calls (a probe and one per playbook) with made-up data, each capped at $0.05, so about $0.15

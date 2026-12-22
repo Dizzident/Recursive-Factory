@@ -409,6 +409,15 @@ process.stdout.write(process.argv.includes("--help") ? ${JSON.stringify(HELP)} :
   }, 90_000);
 });
 
+describe("smoke check documentation", () => {
+  it("says a person runs it and agent sessions must not", () => {
+    const docs = readFileSync(join(ROOT, "docs", "PLAYBOOKS.md"), "utf8");
+    const section = docs.split("### Checking the schemas against the real CLI")[1].split("\n### ")[0];
+    expect(section).toContain("Agent sessions must not run it");
+    expect(section).toContain("only to the `claude` child process");
+  });
+});
+
 describe("recorded smoke fixtures", () => {
   for (const smokeCase of buildSmokeCases()) {
     const path = join(FIXTURES, smokeCase.fixture);

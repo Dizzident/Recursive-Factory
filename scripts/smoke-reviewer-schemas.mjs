@@ -3,7 +3,8 @@
 //
 //   npm run smoke:reviewer-schemas [-- --record]
 //
-// See docs/PLAYBOOKS.md. The host guards run first: until they pass, nothing is created, no app code is loaded and
+// A person runs this; agent sessions must not (it spends money outside the app's ledger). See docs/PLAYBOOKS.md.
+// The host guards run first: until they pass, nothing is created, no app code is loaded and
 // claude is not started. App modules are TypeScript, so they are bundled into the run's temp directory with Rolldown
 // (as for the agent host); that is why everything but the guards is imported dynamically.
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
