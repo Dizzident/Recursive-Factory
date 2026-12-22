@@ -260,14 +260,6 @@ export interface DocumentationNode {
   updatedAt: string;
 }
 
-export interface RunningSessionView {
-  sessionId: string;
-  projectId: string;
-  projectName: string;
-  agentName: string;
-  status: "executing" | "pending";
-}
-
 export interface SystemSettings {
   defaultAiModel: string;
   // Backward-compatible alias for sourceCodeRoot.
