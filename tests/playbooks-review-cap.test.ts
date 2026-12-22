@@ -23,7 +23,7 @@ function finishedRun(playbook: Playbook, index: number) {
     report: {
       summary: `${"x".repeat(470)} ${SECRET} ${"y".repeat(200)}`,
       health: "ok",
-      findings: Array.from({ length: 6 }, (_, at) => ({ kind: "info" as const, severity: "low" as const, title: `Finding ${at} of run ${index} ${"z".repeat(90)}`, detail: "d", recommendation: "r" }))
+      findings: Array.from({ length: 6 }, (_, at) => ({ kind: "info" as const, severity: "info" as const, title: `Finding ${at} of run ${index} ${"z".repeat(90)}`, detail: "d", recommendation: "r" }))
     }
   })!;
 }
