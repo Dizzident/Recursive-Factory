@@ -14,6 +14,10 @@ vi.mock("@/lib/session-workspace", async (importOriginal) => ({
   prepareSessionWorkspace: vi.fn(async () => ({ ok: true, cwd: (await import("./temp")).makeTempDir("rf-stream-") }))
 }));
 
+vi.mock("@/lib/mock-db", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/mock-db")>();
+  return { ...actual, createDocumentationTask: vi.fn(actual.createDocumentationTask) };
+});
 vi.mock("@/lib/playbooks/owner-guidance", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/playbooks/owner-guidance")>();
   return { ...actual, queueOwnerBootstrapTasks: vi.fn(actual.queueOwnerBootstrapTasks) };
@@ -27,7 +31,7 @@ import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { resetClaudeSessionStoreForTests } from "@/lib/claude/session-store";
 import type { ClaudeSseFrame } from "@/lib/claude/types";
-import { hasProjectAccess, listUsers, patchSession } from "@/lib/mock-db";
+import { createDocumentationTask, hasProjectAccess, installOwnerTemplatesForProject, listUsers, patchSession } from "@/lib/mock-db";
 import { queueOwnerBootstrapTasks } from "@/lib/playbooks/owner-guidance";
 import { clearBusyProject, executingSession } from "./autonomy-helpers";
 import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
@@ -255,6 +259,19 @@ describe("owner bootstrap tasks at session start", () => {
     patchSession(session.id, { worktreePath: makeTempDir("rf-start-") });
     return session;
   };
+
+  it("do not block either start path when queueing fails", async () => {
+    const { client } = await host();
+    installOwnerTemplatesForProject("p-recursive-core", { enableSchedules: false });
+    const failure = () => {
+      throw new Error("database is full");
+    };
+    vi.mocked(createDocumentationTask).mockClear().mockImplementationOnce(failure).mockImplementationOnce(failure);
+    const frames = await readStream(await get(fresh().id), hasResult);
+    expect(hasResult(frames)).toBe(true);
+    expect(await startAgentInBackground({ sessionId: fresh().id }, { resolveAuth, client, claudeBinary: MOCK_CLAUDE })).toMatchObject({ ok: true });
+    expect(createDocumentationTask).toHaveBeenCalledTimes(2);
+  });
 
   it("are queued when the stream route starts a new conversation, and not when it reconnects", async () => {
     await host();
