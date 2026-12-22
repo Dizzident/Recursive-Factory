@@ -698,3 +698,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-672: duplicates merge before dispatch; likely already-fixed tasks wait for a person (`close_task`). Matching is by words and files, without a model call
 - [x] Owner notes: every task status change requires membership of the task's project
 - [ ] A person: merge `rf/integration` into main once it is clean and deploy; compare real reflection cost and accepted tasks before and after
+
+## Improvement task it-706 (s-1305): commits gated on the checks
+
+- [x] it-706: the execution prompt's before-commit rule asks for typecheck and tests to be chained to the commit with `&&`, never separated by `;` or by only printing the exit code (`tests/session-plan.test.ts`). Instruction wording only; nothing checks how a commit was made, not tried in a real Claude run, and not live until the operator redeploys
