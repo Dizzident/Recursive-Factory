@@ -106,6 +106,20 @@ describe("AGENTS.md session rules", () => {
     );
   });
 
+  it("asks for adversarial tests and an unanchored review when a safety check is loosened", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "When a change makes a safety gate, hard stop, redaction, access or authorization check ask, refuse or redact less often",
+      "first write tests for sentences or inputs that try to slip through it",
+      "including ones that remove a protection",
+      "negated safeguards such as `will not require a password`, and double negations",
+      "showing what must still be caught.",
+      "Before finishing, have an unanchored review pass (given the rule and the diff, not your reasoning) try to get past it.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("warns about schema-version collisions between parallel sessions", () => {
     const section = sessionSection();
     for (const rule of [

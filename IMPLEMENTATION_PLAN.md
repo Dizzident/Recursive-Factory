@@ -642,3 +642,7 @@ All four are instructions to agents: tests check the wording, nothing enforces i
 
 - [x] it-610: `AGENTS.md` says to print only the tail of saved test output and to check the test command's own exit status. The proposed before-and-after /tmp comparison was deliberately left out: `AGENTS.md` forbids listing /tmp
 - [x] it-613: `AGENTS.md` asks for a security change-log line in the same commit; the app skips its follow-up task when the session's diff already adds its own line (`tests/owners-review.test.ts`)
+
+## Improvement tasks from s-1232, s-1234 and s-1244: temp directories
+
+- [x] it-586, it-612, it-626: already in place through it-579 and it-569 (`tests/global-setup.ts`, `tests/temp.ts`, `tests/setup.ts`, `isolateTempDir` in `tests/agent-host-harness.ts`, `tests/temp-guard.test.ts`); no test code changed. Verified 2026-12-22: the full suite (1296 passed, 3 skipped) passed with its leftover check on the per-run TMPDIR, and typecheck passed (lint: 0 errors, 4 warnings)
