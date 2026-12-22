@@ -8,6 +8,10 @@ on:
       # Session and integration branches, so a broken image shows before the operator deploys.
       - "rf/**"
 
+# A push to rf/** runs agent-written code: the workflow token can only read.
+permissions:
+  contents: read
+
 jobs:
   docker-build-and-test:
     runs-on: ubuntu-latest

@@ -26,6 +26,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 ## Sessions in worktrees
 
 - `prepareSessionWorkspace` (`lib/session-workspace.ts`) creates `code/<project>/worktrees/<session>` (`lib/git-worktrees.ts`) and records branch and `baseCommit`. Without a worktree the session does not start (legacy conversations keep the shared checkout `code/<project>/repo`).
+- A plan records the commit it was written against (`planCommit`). If the base has moved by the time a new conversation starts, the execution prompt lists the changed paths, or says the comparison could not run (`lib/plan-drift.ts`). It only informs: approval and owner review are not run again, and sessions planned before this have no recorded commit and get no notice.
 - The app starts the conversation through `HostSessionLink` (`lib/claude/background-runtime.ts`, or `app/api/claude/stream/route.ts` for a browser). The host spawns `claude` as the project user with `withProjectEnv`; only Claude credentials travel in the request.
 - The host logs every event with an offset; the app's **runtime recorder** (`lib/claude/runtime-recorder.ts`) applies them to the database from `host_last_offset`. Browsers get them as SSE and replay with `Last-Event-ID`.
 - The execution prompt is sent only to a conversation that never existed; the host refuses it otherwise.

@@ -48,6 +48,13 @@ describe("CI workflow", () => {
     expect(branches).toMatch(/^ {6}- "rf\/\*\*"$/m);
   });
 
+  it("gives the workflow token read access only, for the whole workflow and every job", () => {
+    const permissions = /^permissions:\n((?: {2}.*\n)+)/m.exec(workflow)?.[1];
+    expect(permissions).toBe("  contents: read\n");
+    // A second block, on a job, would override the top-level one.
+    expect(workflow.match(/^\s*permissions:/gm)).toHaveLength(1);
+  });
+
   it("starts the built image as docker-compose.yml starts the agent host, after building it", () => {
     expect(smokeStart).toBeGreaterThan(workflow.indexOf("docker build "));
     expect(agentHost).toContain('command: ["node", "dist/agent-host.js"]');

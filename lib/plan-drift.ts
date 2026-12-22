@@ -2,6 +2,9 @@
  * A plan is approved against the code of one commit (`Session.planCommit`). When the session's base branch has moved
  * by the time execution starts, the execution prompt lists what changed, so the agent rechecks what the plan assumed.
  * It only informs: plan approval and owner review are not run again.
+ *
+ * Git runs in the session's checkout as the project user (`runGit`, which turns hooks and fsmonitor off). The checkout's
+ * git config is still the agents' to write: a program it named would run as that same user, which gives them nothing new.
  */
 import { baseRefCandidates, resolveRef } from "@/lib/git-base";
 import { runGit } from "@/lib/git-runtime";
