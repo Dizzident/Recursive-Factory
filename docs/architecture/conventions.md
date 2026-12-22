@@ -30,6 +30,7 @@ Owner: Architect. The rules a change must follow. "Enforced by" names what catch
 | A schema step stays renumberable: latest-version assertions use `CURRENT_DATA_SCHEMA_VERSION`, and after merging `rf/integration` the step is still one above its version | `lib/integration.ts` hands back a branch whose bump collides with `rf/integration` (parallel projects; the number only, not the step), `tests/integration-branch.test.ts`; latest-version assertions are **written only** (`AGENTS.md`) |
 | Before adding an exported helper to `lib/mock-db.ts`, search for an existing one and keep its hashing, encryption and redaction | `AGENTS.md`; `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
 | Ids come from `nextSequentialId` | `tests/record-ids.test.ts` covers the function; use of it is **written only** |
+| A screen or API list of a type that grows is a capped, paged query, and its counts are count queries; jobs that need every row (dispatch, budgets, triage, reflection, collectors, owner review, duplicate checks) read completely | `tests/list-scale.test.ts` for the lists it names; that a new list follows is **written only** |
 
 ## Next.js module copies
 
@@ -49,6 +50,7 @@ Next.js may load a module more than once (instrumentation hook, routes, pages).
 | Every server action and API route checks who is calling inside its own body (actions are public POST endpoints) | `tests/server-action-auth.test.ts` and other tests for the actions they cover; the Security audit's authorization scan; no blanket guard |
 | Project data needs membership (`requireProjectAccess`, `hasProjectAccess`) | per call site |
 | Playbook management needs `admin` or `power_user` and project access | `lib/playbooks/access.ts`, `tests/playbooks-actions.test.ts` |
+| A list query takes a scope built on the server from the signed-in user (`lib/list-scope.ts`), never from a URL, cursor, search or client input. It is an extra filter and never replaces a page's, action's or route's own check | `tests/list-access.test.tsx`; that a new list takes one is **written only** |
 
 ## Logging
 

@@ -3,11 +3,13 @@ import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { getLogger } from "@/lib/logging/logger";
 import { logRequestEnd, logRequestStart } from "@/lib/logging/request-log";
-import { getProjectById, hasProjectAccess, listRepositoriesForProject } from "@/lib/mock-db";
+import { filterNames, pageSize, parseListParams } from "@/lib/list-query";
+import { memberScope } from "@/lib/list-scope";
+import { getProjectById, hasProjectAccess, pageRepositories } from "@/lib/mock-db";
 
 const logger = getLogger("api.projects.repositories");
 
-export async function GET(_request: Request, context: { params: Promise<{ projectId: string }> }) {
+export async function GET(request: Request, context: { params: Promise<{ projectId: string }> }) {
   const { projectId } = await context.params;
   const requestLog = logRequestStart(logger, { route: "/api/projects/[projectId]/repositories", method: "GET", projectId });
   const user = await getSessionUser();
@@ -27,10 +29,12 @@ export async function GET(_request: Request, context: { params: Promise<{ projec
     return NextResponse.json({ error: "not_found", error_description: "Project not found." }, { status: 404 });
   }
 
-  const repositories = listRepositoriesForProject(projectId);
-  logRequestEnd(logger, requestLog, 200, { userId: user.id, repositoryCount: repositories.length });
+  const { filters, page } = parseListParams("plain", new URL(request.url).searchParams);
+  const result = pageRepositories(memberScope(user), projectId, filters, page);
+  logRequestEnd(logger, requestLog, 200, { userId: user.id, repositoryCount: result.items.length, filters: filterNames(filters), pageSize: pageSize(page.limit) });
   return NextResponse.json({
     project,
-    repositories
+    repositories: result.items,
+    nextCursor: result.nextCursor ?? null
   });
 }

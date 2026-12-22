@@ -1,4 +1,4 @@
-import { getPlaybook, getPlaybookRun, listAttentionItems, listFeedback, listPlaybookRuns } from "@/lib/mock-db";
+import { getPlaybook, getPlaybookRun, listAttentionItemsForRun, listEarlierPlaybookRuns, listFeedbackForSubject } from "@/lib/mock-db";
 import type { Playbook, PlaybookRun } from "@/lib/types";
 
 /** Objective, code-computed facts about one run. No model is involved. */
@@ -43,7 +43,7 @@ export function outcomeOf(run: Pick<PlaybookRun, "status">): RunSignals["outcome
 export function computeRunSignals(
   run: PlaybookRun,
   playbook: Pick<Playbook, "budget" | "id">,
-  earlierRuns: PlaybookRun[] = listPlaybookRuns(playbook.id).filter((other) => other.createdAt < run.createdAt)
+  earlierRuns: PlaybookRun[] = listEarlierPlaybookRuns(playbook.id, run.createdAt, 10)
 ): RunSignals {
   const outcome = outcomeOf(run);
   const findings = run.report?.findings ?? [];
@@ -63,11 +63,11 @@ export function computeRunSignals(
     inThisReport.add(key);
   }
 
-  const items = listAttentionItems({ projectIds: [run.projectId] }).filter((item) => item.sourceRunId === run.id);
+  const items = listAttentionItemsForRun(run.projectId, run.id);
   const acknowledged = items.filter((item) => item.status === "acknowledged").length;
   const dismissed = items.filter((item) => item.status === "dismissed").length;
   const decided = acknowledged + dismissed;
-  const feedback = listFeedback({ subjectType: "playbook_run", subjectId: run.id });
+  const feedback = listFeedbackForSubject("playbook_run", run.id);
 
   const started = run.startedAt ? Date.parse(run.startedAt) : Number.NaN;
   const finished = run.finishedAt ? Date.parse(run.finishedAt) : Number.NaN;

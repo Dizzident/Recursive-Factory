@@ -10,7 +10,8 @@ import { getAttentionItem, findDecisionByKey, getSessionById, listAllProjects, l
 import { redactText } from "@/lib/playbooks/text";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { advanceRun, isAdvancing, resetFrom, startRun } from "@/lib/workflows/engine";
-import { builtinDefinition, getDefinition, listRuns, updateRun } from "@/lib/workflows/store";
+import { listWorkflowRunsForSession } from "@/lib/mock-db";
+import { builtinDefinition, getDefinition, updateRun } from "@/lib/workflows/store";
 import { postMessage } from "@/lib/workflows/thread";
 import { CHANGE_DELIVERY } from "@/lib/workflows/templates";
 import { ACTIVE_RUN } from "@/lib/workflows/types";
@@ -56,7 +57,7 @@ export async function launchDelivery(projectId: string, tasks: ImprovementTask[]
 }
 
 export function deliveryRunsFor(sessionId: string): WorkflowRun[] {
-  return listRuns().filter((run) => run.templateKey === CHANGE_DELIVERY && run.subject.sessionId === sessionId);
+  return listWorkflowRunsForSession(CHANGE_DELIVERY, sessionId);
 }
 
 const skipped = (detail: string): Partial<StepState> => ({ status: "skipped", skip: "not_needed", detail });

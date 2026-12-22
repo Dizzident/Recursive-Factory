@@ -85,6 +85,6 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 
 `lib/workflows/`; details in `../WORKFLOWS.md`, decision `../decisions/0009-playbook-workflows.md`.
 
-- A definition is a per-project, versioned graph of steps; a run stores the state of each step and one shared thread.
+- A definition is a per-project, versioned graph of steps; a run stores the state of each step and one shared thread. The run page lists the thread a page at a time; its replay graph covers the first 500 messages and says when there are more. The live view and its stream take the runs list's filters and re-check access before every push.
 - The engine asks each running step's handler again on every advance, so a restart needs no replay. Signals, dispatch events and the autopilot scan advance runs.
 - **Change delivery** is the run behind planning, execution, checks, owner review, acceptance and integration above; the **daily cycle** orders the daily playbooks by dependency.

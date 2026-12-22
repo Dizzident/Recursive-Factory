@@ -31,9 +31,10 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 |---|---|
 | `app/(workspace)/**`, `app/(auth)/**` | pages and server actions |
 | `app/api/**` | session stream and messages, projects and repositories, Claude login, GitHub connect, OAuth |
-| `components/` | shared React components |
+| `components/` | shared React components, among them the list filter form and pager (`list-filters.tsx`, `list-pager.tsx`) |
 | `lib/mock-db.ts` | the data layer (the name is historical: it is the real SQLite store) |
 | `lib/db/connection.ts` | the SQLite connection |
+| `lib/list-query.ts`, `lib/list-scope.ts` | list filters, page size and cursors; which projects' rows a signed-in user's lists may return |
 | `lib/autonomy/` | intervention policy, hard stops, decisions, dispatcher, finished work, recovery, proposals, the possibly-already-done note (`prior-work.ts`) |
 | `lib/dispatch/` | when and what to dispatch: events, areas, cadence, locks, backoff, usage limits |
 | `lib/parallel/` | session slots and limits |

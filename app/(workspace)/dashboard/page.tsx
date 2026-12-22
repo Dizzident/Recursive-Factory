@@ -3,15 +3,22 @@ import Link from "next/link";
 import { LiveWorkflows } from "@/app/components/workflows/live-workflows";
 import { AttentionPanel } from "@/components/attention-panel";
 import { DecisionPanel } from "@/components/decision-panel";
+import { ListFilters, type RawParams } from "@/components/list-filters";
+import { ListPager } from "@/components/list-pager";
 import { requireSessionUser } from "@/lib/auth";
 import { hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
+import { LIST_SPECS, MAX_PAGE_SIZE, parseListParams } from "@/lib/list-query";
+import type { ListFilters as Filters } from "@/lib/list-query";
+import { attentionScope, memberScope, pipelineScope } from "@/lib/list-scope";
 import {
-  listAttentionItemsForUser,
-  listImprovementTasks,
-  listInvestigations,
+  countAttentionItems,
+  countImprovementTasks,
+  countSessions,
   listProjectsForUser,
   listRecentRunningSessionViews,
-  listSessionsForUserProjects
+  pageAttentionItems,
+  pageInvestigations,
+  pageSessions
 } from "@/lib/mock-db";
 import { sessionStatusLabel } from "@/lib/session-status";
 import { tokensForRuns } from "@/lib/workflows/view/model";
@@ -20,7 +27,8 @@ import { workflowSnapshot } from "@/lib/workflows/view/snapshot";
 export default async function DashboardPage({
   searchParams
 }: {
-  searchParams: Promise<{ error?: string; decision?: string; decisionError?: string }>;
+  /** `dec_*` filters and pages the questions, `att_*` the information items. */
+  searchParams: Promise<{ error?: string; decision?: string; decisionError?: string } & Record<string, string | undefined>>;
 }) {
   const user = await requireSessionUser();
   const projects = listProjectsForUser(user.id);
@@ -30,15 +38,46 @@ export default async function DashboardPage({
     ...session,
     stalled: session.status === "executing" && !hasLiveRuntimeForAppSession(session.sessionId)
   }));
-  const liveCount = running.filter((session) => !session.stalled).length;
-  const plansAwaitingApproval = listSessionsForUserProjects(user.id).filter((session) => session.status === "approved").length;
-  const queuedImprovements = user.role === "admin" || user.role === "power_user" ? listImprovementTasks("queued").length : 0;
+  const scope = memberScope(user);
+  // The list is a capped page; the counts cover every running session. Only the executing ones are read for "stalled".
+  let stalledCount = 0;
+  let cursor: string | undefined;
+  do {
+    const executing = pageSessions(scope, { status: "executing" }, { limit: MAX_PAGE_SIZE, cursor });
+    stalledCount += executing.items.filter((session) => !hasLiveRuntimeForAppSession(session.id)).length;
+    cursor = executing.nextCursor;
+  } while (cursor);
+  const runningCount = countSessions(scope, { statuses: ["executing", "pending_input"] });
+  const liveCount = runningCount - stalledCount;
+  const plansAwaitingApproval = countSessions(scope, { status: "approved" });
+  const queuedImprovements = countImprovementTasks(pipelineScope(user), { status: "queued" });
   const pendingApprovals = plansAwaitingApproval + queuedImprovements;
   const projectNames = new Map(projects.map((project) => [project.id, project.name]));
-  const openItems = listAttentionItemsForUser(user.id, "open");
-  const decisions = openItems.filter((item) => item.kind === "decision");
-  const attentionItems = openItems.filter((item) => item.kind !== "decision");
-  const recentInvestigations = listInvestigations({ projectIds: projects.map((project) => project.id) }).slice(0, 5);
+  const rawQuery: RawParams = params;
+  const inbox = attentionScope(user);
+  const panel = (prefix: "dec_" | "att_", kind: "decision" | "info", defaultLimit: number) => {
+    const { filters, page: request } = parseListParams("attention", rawQuery, prefix);
+    const where = { ...filters, status: "open", kind } as Filters & { kind: "decision" | "info" };
+    return { page: pageAttentionItems(inbox, where, { ...request, limit: request.limit ?? defaultLimit }), total: countAttentionItems(inbox, where) };
+  };
+  const decisions = panel("dec_", "decision", 50);
+  const information = panel("att_", "info", 10);
+  const projectOptions = projects.map((project) => ({ value: project.id, label: project.name }));
+  const panelControls = (prefix: "dec_" | "att_", anchor: string, page: { items: unknown[]; nextCursor?: string; prevCursor?: string }) => ({
+    filters: (
+      <ListFilters
+        action="/dashboard"
+        params={rawQuery}
+        prefix={prefix}
+        selects={[
+          { name: "projectId", label: "Project", options: projectOptions },
+          { name: "type", label: "Severity", options: LIST_SPECS.attention.types }
+        ]}
+      />
+    ),
+    pager: <ListPager path="/dashboard" params={rawQuery} page={page} prefix={prefix} hash={anchor} />
+  });
+  const recentInvestigations = pageInvestigations(scope, {}, { limit: 5 }).items;
 
   return (
     <section className="space-y-8">
@@ -83,13 +122,17 @@ export default async function DashboardPage({
         </article>
       </div>
 
-      <DecisionPanel items={decisions} projectNames={projectNames} />
+      <DecisionPanel items={decisions.page.items} total={decisions.total} projectNames={projectNames}>
+        {panelControls("dec_", "#decisions", decisions.page)}
+      </DecisionPanel>
 
-      <AttentionPanel items={attentionItems} projectNames={projectNames} title="For your information" />
+      <AttentionPanel items={information.page.items} total={information.total} projectNames={projectNames} title="For your information">
+        {panelControls("att_", "#attention", information.page)}
+      </AttentionPanel>
 
       {/* Only the signed-in user's projects: `projects` is listProjectsForUser, so no other run title or step shows here. */}
       {projects
-        .map((project) => ({ project, snapshot: workflowSnapshot(project.id) }))
+        .map((project) => ({ project, snapshot: workflowSnapshot(project.id, scope) }))
         .filter(({ snapshot }) => snapshot.workflows.some((workflow) => tokensForRuns(workflow.runs).length))
         .slice(0, 4)
         .map(({ project, snapshot }) => (
@@ -137,6 +180,7 @@ export default async function DashboardPage({
               <li className="text-muted">No active sessions.</li>
             )}
           </ul>
+          {runningCount > running.length ? <p className="mt-3 text-xs text-muted">{runningCount - running.length} more running sessions are not listed here; each project&apos;s Sessions page lists them.</p> : null}
         </div>
         <div className="rf-panel rf-clip p-6">
           <h2 className="mb-4 text-lg uppercase tracking-wider text-accent">Quick Actions</h2>

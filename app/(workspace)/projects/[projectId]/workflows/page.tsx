@@ -2,12 +2,16 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { LiveWorkflows } from "@/app/components/workflows/live-workflows";
+import { ListFilters, type RawParams } from "@/components/list-filters";
+import { ListPager } from "@/components/list-pager";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
-import { getProjectById } from "@/lib/mock-db";
+import { LIST_SPECS, listHref, parseListParams } from "@/lib/list-query";
+import { memberScope } from "@/lib/list-scope";
+import { getProjectById, pageWorkflowRuns } from "@/lib/mock-db";
 import { canManagePlaybooks } from "@/lib/playbooks/access";
 import { runCostUsd } from "@/lib/workflows/engine";
-import { listDefinitions, listRuns } from "@/lib/workflows/store";
+import { listDefinitions } from "@/lib/workflows/store";
 import { workflowSnapshot } from "@/lib/workflows/view/snapshot";
 import { saveWorkflowGraphAction, saveWorkflowSettingsAction, startWorkflowAction } from "./actions";
 
@@ -16,7 +20,7 @@ export default async function WorkflowsPage({
   searchParams
 }: {
   params: Promise<{ projectId: string }>;
-  searchParams: Promise<{ saved?: string; asked?: string; error?: string }>;
+  searchParams: Promise<{ saved?: string; asked?: string; error?: string; status?: string; type?: string; from?: string; to?: string; q?: string; cursor?: string }>;
 }) {
   const { projectId } = await params;
   const user = await requireProjectAccess(projectId);
@@ -25,7 +29,13 @@ export default async function WorkflowsPage({
   if (!project) notFound();
   const mayManage = canManagePlaybooks(user);
   const definitions = listDefinitions(projectId);
-  const runs = listRuns(projectId).slice(0, 50);
+  const rawQuery: RawParams = query;
+  const { filters, page: request } = parseListParams("workflowRuns", rawQuery);
+  const scope = memberScope(user);
+  const page = pageWorkflowRuns(scope, projectId, filters, request);
+  const runs = page.items;
+  // The live view takes the same filters.
+  const liveQuery = listHref("", filters).slice(1);
 
   return (
     <section className="space-y-6">
@@ -44,11 +54,19 @@ export default async function WorkflowsPage({
 
       <div className="rf-panel p-5">
         <h2 className="mb-3 text-lg uppercase tracking-wider text-accent">Live view</h2>
-        <LiveWorkflows projectId={projectId} initial={workflowSnapshot(projectId)} />
+        <LiveWorkflows projectId={projectId} initial={workflowSnapshot(projectId, scope, filters)} query={liveQuery} />
       </div>
 
       <div className="rf-panel p-5">
         <h2 className="mb-3 text-lg uppercase tracking-wider text-accent">Runs</h2>
+        <ListFilters
+          action={`/projects/${projectId}/workflows`}
+          params={rawQuery}
+          selects={[
+            { name: "status", label: "Status", options: LIST_SPECS.workflowRuns.statuses },
+            { name: "type", label: "Workflow", options: definitions.map((definition) => ({ value: definition.templateKey, label: definition.name })) }
+          ]}
+        />
         {runs.length ? (
           <ul className="space-y-1 text-sm">
             {runs.map((run) => (
@@ -65,6 +83,7 @@ export default async function WorkflowsPage({
         ) : (
           <p className="text-sm text-muted">No runs yet.</p>
         )}
+        <ListPager path={`/projects/${projectId}/workflows`} params={rawQuery} page={page} />
       </div>
 
       {definitions.map((definition) => (

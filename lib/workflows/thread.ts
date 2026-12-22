@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 
 import { oneLine, redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import { isAppPath } from "@/lib/workflows/links";
-import { listWorkflowRecords, putWorkflowRecord } from "@/lib/workflows/records";
+import { listWorkflowMessages, putWorkflowRecord } from "@/lib/workflows/records";
 import type { ThreadMessage, WorkflowRun } from "@/lib/workflows/types";
 
 export const MAX_SUMMARY_CHARS = 3000;
@@ -15,9 +15,7 @@ export const MAX_CONTEXT_CHARS = 8000;
 export const MAX_THREAD_REASON_CHARS = 2200;
 
 export function listThread(runId: string): ThreadMessage[] {
-  return listWorkflowRecords<ThreadMessage>("workflow_message")
-    .filter((message) => message.runId === runId)
-    .sort((a, b) => a.seq - b.seq);
+  return listWorkflowMessages(runId);
 }
 
 export function postMessage(

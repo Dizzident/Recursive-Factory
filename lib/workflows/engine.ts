@@ -6,7 +6,7 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { getAttentionItem, listClaudeUsage } from "@/lib/mock-db";
+import { getAttentionItem, sumClaudeUsage } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
 import { decideWithOwner } from "@/lib/workflows/owner";
 import type { OwnerChoice } from "@/lib/workflows/owner";
@@ -127,9 +127,7 @@ export function runCostUsd(run: WorkflowRun): number {
     for (const id of (state.data?.runIds as string[] | undefined) ?? []) refs.add(id);
   }
   if (run.subject.sessionId) refs.add(run.subject.sessionId);
-  return listClaudeUsage(run.projectId, run.createdAt)
-    .filter((record) => record.refId && refs.has(record.refId))
-    .reduce((sum, record) => sum + record.costUsd, 0);
+  return sumClaudeUsage(run.projectId, run.createdAt, [...refs]);
 }
 
 const globalEngine = globalThis as typeof globalThis & { __rfWorkflowAdvancing?: Set<string>; __rfWorkflowRerun?: Set<string> };

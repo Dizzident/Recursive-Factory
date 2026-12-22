@@ -5,7 +5,7 @@ import {
   getPlaybook,
   getPlaybookProposal,
   listPlaybookProposals,
-  listPlaybookRuns,
+  listFinishedPlaybookRunsByVersion,
   updateImprovementTaskStatus,
   updatePlaybookProposal
 } from "@/lib/mock-db";
@@ -319,9 +319,8 @@ export function compareProposalOutcome(
     return undefined;
   }
   const appliedVersion = proposal.appliedVersion;
-  const runs = listPlaybookRuns(proposal.playbookId).filter((run) => run.status !== "queued" && run.status !== "running");
-  const before = runs.filter((run) => (run.versionNumber ?? 1) < appliedVersion).slice(0, OUTCOME_WINDOW);
-  const after = runs.filter((run) => run.versionNumber === appliedVersion).slice(0, OUTCOME_WINDOW);
+  const before = listFinishedPlaybookRunsByVersion(proposal.playbookId, appliedVersion, false, OUTCOME_WINDOW);
+  const after = listFinishedPlaybookRunsByVersion(proposal.playbookId, appliedVersion, true, OUTCOME_WINDOW);
   const stats = (set: PlaybookRun[]) => windowStats(set, (run) => signalsOf(run).dismissedShare, (run) => signalsOf(run).costShareOfBudget);
   const b = stats(before);
   const a = stats(after);

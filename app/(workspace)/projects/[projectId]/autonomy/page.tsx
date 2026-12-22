@@ -1,6 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { AutopilotActivity } from "@/components/autopilot-activity";
+import { ListFilters, type RawParams } from "@/components/list-filters";
+import { ListPager } from "@/components/list-pager";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
 import {
@@ -12,7 +15,9 @@ import {
   TASK_DISPATCH_TYPES
 } from "@/lib/autonomy/policy";
 import { canChangePolicy, isPolicyPreset, loadPolicy } from "@/lib/autonomy/policy-store";
-import { getProjectById, getProjectMaxParallelSessions, getSystemSettings } from "@/lib/mock-db";
+import { LIST_SPECS, parseListParams } from "@/lib/list-query";
+import { memberScope } from "@/lib/list-scope";
+import { getProjectById, getProjectMaxParallelSessions, getSystemSettings, listUsers, pageAuditEntries } from "@/lib/mock-db";
 import { PARALLEL_SESSIONS_NOTE } from "@/lib/parallel/limits";
 import { savePolicyAction, saveParallelSessionsAction } from "./actions";
 
@@ -23,7 +28,18 @@ export default async function AutonomyPage({
   searchParams
 }: {
   params: Promise<{ projectId: string }>;
-  searchParams: Promise<{ preview?: string; saved?: string; requested?: string; error?: string; parallelSaved?: string }>;
+  searchParams: Promise<{
+    preview?: string;
+    saved?: string;
+    requested?: string;
+    error?: string;
+    parallelSaved?: string;
+    audit_type?: string;
+    audit_from?: string;
+    audit_to?: string;
+    audit_q?: string;
+    audit_cursor?: string;
+  }>;
 }) {
   const { projectId } = await params;
   const user = await requireProjectAccess(projectId);
@@ -38,6 +54,10 @@ export default async function AutonomyPage({
   const previewPreset = isPolicyPreset(query.preview) ? query.preview : undefined;
   const shownRules = previewPreset ? presetRules(previewPreset) : policy.rules;
   const rules = policy.rules;
+  const rawQuery: RawParams = query;
+  const auditRequest = parseListParams("audit", rawQuery, "audit_");
+  const audit = pageAuditEntries(memberScope(user), projectId, auditRequest.filters, auditRequest.page);
+  const userNames = new Map(listUsers().map((entry) => [entry.id, entry.username]));
   const currentLabel = policy.label === "custom" ? "Custom" : PRESET_DESCRIPTIONS[policy.label].name;
 
   return (
@@ -312,6 +332,17 @@ export default async function AutonomyPage({
           {mayChange ? "Save rules" : "Ask an administrator to save these rules"}
         </button>
       </form>
+
+      <AutopilotActivity entries={audit.items} users={userNames} countLabel="shown">
+        {{
+          filters: (
+            <div className="mt-3">
+              <ListFilters action={`/projects/${projectId}/autonomy`} params={rawQuery} prefix="audit_" selects={[{ name: "type", label: "Type", options: LIST_SPECS.audit.types }]} />
+            </div>
+          ),
+          pager: <ListPager path={`/projects/${projectId}/autonomy`} params={rawQuery} page={audit} prefix="audit_" hash="#autopilot" />
+        }}
+      </AutopilotActivity>
     </section>
   );
 }

@@ -3,24 +3,40 @@ import { notFound } from "next/navigation";
 
 import { RunGraph } from "@/app/components/workflows/live-workflows";
 import { AutoRefresh } from "@/components/auto-refresh";
+import { ListFilters, type RawParams } from "@/components/list-filters";
+import { ListPager } from "@/components/list-pager";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
-import { getProjectById } from "@/lib/mock-db";
+import { LIST_SPECS, parseListParams } from "@/lib/list-query";
+import { memberScope } from "@/lib/list-scope";
+import { getProjectById, listThreadStart, pageThreadMessages } from "@/lib/mock-db";
 import { canManagePlaybooks } from "@/lib/playbooks/access";
 import { runCostUsd } from "@/lib/workflows/engine";
 import { isAppPath } from "@/lib/workflows/links";
 import { getRun } from "@/lib/workflows/store";
-import { listThread } from "@/lib/workflows/thread";
 import { runView } from "@/lib/workflows/view/snapshot";
 import { cancelRunAction } from "../actions";
 
-export default async function WorkflowRunPage({ params }: { params: Promise<{ projectId: string; runId: string }> }) {
+/** Messages the replay graph steps through. */
+const REPLAY_MESSAGES = 500;
+
+export default async function WorkflowRunPage({
+  params,
+  searchParams
+}: {
+  params: Promise<{ projectId: string; runId: string }>;
+  searchParams?: Promise<{ type?: string; from?: string; to?: string; q?: string; cursor?: string; limit?: string }>;
+}) {
   const { projectId, runId } = await params;
   const user = await requireProjectAccess(projectId);
   const project = getProjectById(projectId);
   const run = getRun(runId);
   if (!project || !run || run.projectId !== projectId) notFound();
-  const thread = listThread(runId);
+  const rawQuery: RawParams = (await searchParams) ?? {};
+  const scope = memberScope(user);
+  const { filters, page: request } = parseListParams("thread", rawQuery);
+  const page = pageThreadMessages(scope, runId, filters, request);
+  const replay = listThreadStart(scope, runId, REPLAY_MESSAGES);
   const active = run.status === "running" || run.status === "waiting";
 
   return (
@@ -55,13 +71,14 @@ export default async function WorkflowRunPage({ params }: { params: Promise<{ pr
       </div>
 
       <div className="rf-panel p-5">
-        <RunGraph projectId={projectId} name={run.title} run={runView(run)} thread={thread} />
+        <RunGraph projectId={projectId} name={run.title} run={runView(run)} thread={replay.messages} cut={replay.cut} />
       </div>
 
       <div className="rf-panel p-5">
         <h2 className="mb-3 text-lg uppercase tracking-wider text-accent">Thread</h2>
+        <ListFilters action={`/projects/${projectId}/workflows/${runId}`} params={rawQuery} selects={[{ name: "type", label: "Kind", options: LIST_SPECS.thread.types }]} />
         <ol className="space-y-3">
-          {thread.map((message) => (
+          {page.items.map((message) => (
             <li key={message.id} className={`border-l-2 pl-3 ${message.kind === "handback" ? "border-warning" : message.verdict === "failed" ? "border-danger" : "border-accent"}`}>
               <p className="text-xs uppercase tracking-wider text-muted">
                 {message.seq}. {message.role}
@@ -83,6 +100,7 @@ export default async function WorkflowRunPage({ params }: { params: Promise<{ pr
             </li>
           ))}
         </ol>
+        <ListPager path={`/projects/${projectId}/workflows/${runId}`} params={rawQuery} page={page} />
       </div>
     </section>
   );

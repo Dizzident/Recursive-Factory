@@ -1,7 +1,9 @@
 /** What the live view shows of a project: each workflow with the runs that are on its graph or finished today. */
-import { getWorkflowChangeCounter } from "@/lib/mock-db";
+import type { ListFilters } from "@/lib/list-query";
+import type { ListScope } from "@/lib/list-scope";
+import { getWorkflowChangeCounter, listSnapshotRuns } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
-import { listDefinitions, listRuns } from "@/lib/workflows/store";
+import { listDefinitions } from "@/lib/workflows/store";
 import type { StepDefinition } from "@/lib/workflows/types";
 import type { RunView } from "@/lib/workflows/view/model";
 
@@ -35,17 +37,20 @@ export function runView(run: RunView): RunView {
   };
 }
 
-export function workflowSnapshot(projectId: string, now: Date = new Date()): WorkflowSnapshot {
+/** Runs per workflow on the graph. */
+const RUNS_PER_WORKFLOW = 100;
+
+/** `scope` comes from the signed-in user (lib/list-scope.ts); the caller's own access check stays the gate. */
+export function workflowSnapshot(projectId: string, scope: ListScope, filters: ListFilters = {}, now: Date = new Date()): WorkflowSnapshot {
   const version = getWorkflowChangeCounter(projectId);
   const today = now.toISOString().slice(0, 10);
-  const runs = listRuns(projectId).filter((run) => run.status === "running" || run.status === "waiting" || (run.finishedAt ?? "").startsWith(today));
   return {
     version,
     workflows: listDefinitions(projectId).map((definition) => ({
       templateKey: definition.templateKey,
       name: definition.name,
       steps: stepViews(definition.steps),
-      runs: runs.filter((run) => run.templateKey === definition.templateKey).slice(0, 100).map(runView)
+      runs: listSnapshotRuns(scope, projectId, definition.templateKey, today, filters, RUNS_PER_WORKFLOW).map(runView)
     }))
   };
 }

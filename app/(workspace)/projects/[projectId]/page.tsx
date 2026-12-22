@@ -11,6 +11,7 @@ import { ProjectDeleteDialog } from "@/components/project-delete-dialog";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
 import { listPausedConversations } from "@/lib/agent-host/paused";
+import { memberScope } from "@/lib/list-scope";
 import { canChangePolicy } from "@/lib/autonomy/policy-store";
 import { buildDispatcherSummary } from "@/lib/dispatch/summary";
 import {
@@ -22,11 +23,12 @@ import {
   listAgents,
   listDocumentationNodes,
   listRepositoriesForProject,
-  listSessionsForProject
+  countSessions,
+  pageSessions
 } from "@/lib/mock-db";
 import { listConsultableOwners, listConsults, listOwnerReviews } from "@/lib/playbooks/consult";
 import { buildParallelSummary } from "@/lib/parallel/summary";
-import { computeSessionSuccessRate, formatSessionSuccessRate } from "@/lib/session-metrics";
+import { formatSessionSuccessRate, successRate as rateOf } from "@/lib/session-metrics";
 import { sessionStatusLabel } from "@/lib/session-status";
 import { checkQueueNowAction, updateProjectSettingsAction } from "./actions";
 
@@ -46,11 +48,13 @@ export default async function ProjectOverviewPage({
     notFound();
   }
 
-  const sessions = listSessionsForProject(projectId);
+  const scope = memberScope(user);
+  const sessionCount = countSessions(scope, { projectId });
+  const sessionsOf = (status: "completed" | "failed" | "executing") => countSessions(scope, { projectId, status });
   const paused = await listPausedConversations(projectId);
-  const successRate = computeSessionSuccessRate(sessions);
+  const successRate = rateOf(sessionsOf("completed"), sessionsOf("failed"));
   const repositories = listRepositoriesForProject(projectId);
-  const recentSessions = sessions.slice(0, 5);
+  const recentSessions = pageSessions(scope, { projectId }, { limit: 5 }).items;
   const recentDocumentationNodes = listDocumentationNodes(projectId).slice(0, 5);
   const activeAgentCount = listAgents().filter((agent) => agent.isActive).length;
   const settings = getProjectSettings(projectId);
@@ -67,7 +71,7 @@ export default async function ProjectOverviewPage({
 
       <ProjectSubNav projectId={projectId} active="overview" />
 
-      <PausedConversationsBanner projectId={projectId} conversations={paused} refresh={paused.length > 0 || sessions.some((session) => session.status === "executing")} />
+      <PausedConversationsBanner projectId={projectId} conversations={paused} refresh={paused.length > 0 || sessionsOf("executing") > 0} />
 
       {query.saved === "queue_check" ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Checking the queue now. Reload in a moment to see the result.</p> : null}
       {query.error === "check_queue_forbidden" ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Only administrators and this project&apos;s power users can check the queue.</p> : null}
@@ -112,7 +116,7 @@ export default async function ProjectOverviewPage({
           </div>
           <div className="rf-panel p-4">
             <p className="text-[10px] uppercase tracking-wider text-muted">Sessions</p>
-            <p className="text-2xl font-semibold">{sessions.length}</p>
+            <p className="text-2xl font-semibold">{sessionCount}</p>
           </div>
           <div className="rf-panel p-4">
             <p className="text-[10px] uppercase tracking-wider text-muted">Agents</p>
@@ -157,7 +161,7 @@ export default async function ProjectOverviewPage({
 
       <OwnersPanel projectId={projectId} owners={listConsultableOwners(projectId)} consults={listConsults(projectId, 10)} decisions={listOwnerReviews(projectId, 10)} />
 
-      <AutopilotActivity entries={audit} users={userNames} checkButton={checkButton} />
+      <AutopilotActivity entries={audit} users={userNames} checkButton={checkButton} allHref={`/projects/${projectId}/autonomy#autopilot`} />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <article className="rf-panel p-5">

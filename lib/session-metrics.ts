@@ -8,6 +8,11 @@ export function computeSessionSuccessRate(sessions: Pick<Session, "status">[]): 
     if (session.status === "completed") completed += 1;
     else if (session.status === "failed") failed += 1;
   }
+  return successRate(completed, failed);
+}
+
+/** The same rate from counts, for callers that do not load the sessions. */
+export function successRate(completed: number, failed: number): number | null {
   const finished = completed + failed;
   return finished === 0 ? null : (completed / finished) * 100;
 }

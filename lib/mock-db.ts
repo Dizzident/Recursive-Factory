@@ -24,6 +24,10 @@ import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/vali
 import type { PlaybookInput } from "@/lib/playbooks/validation";
 import { changedConfigFields, sameConfig, snapshotPlaybook } from "@/lib/playbooks/snapshot";
 import { presetRules } from "@/lib/autonomy/policy";
+import { decodeCursor, encodeCursor, likePattern, nextDay, pageSize } from "@/lib/list-query";
+import type { Cursor, ListFilters, Page, PageRequest } from "@/lib/list-query";
+import type { ListScope } from "@/lib/list-scope";
+import type { ThreadMessage, WorkflowRun } from "@/lib/workflows/types";
 import { defaultSessionBranch } from "@/lib/git-worktrees";
 import {
   DEFAULT_BACKGROUND_JOB_CAP,
@@ -115,7 +119,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "13";
+export const CURRENT_DATA_SCHEMA_VERSION = "14";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1371,6 +1375,51 @@ function applyUpgradeToV13(): void {
   // Nothing to rewrite.
 }
 
+/**
+ * The indexes of the paged lists and their counts: per record type (partial), on the fields filtered and sorted by.
+ * Each expression must stay identical to the one the queries write (`field`, `ATTENTION_RANK`).
+ */
+function listIndexStatements(): string[] {
+  const json = (name: string) => `json_extract(json, '$.${name}')`;
+  const rank = `(CASE ${json("severity")} WHEN 'critical' THEN 2 WHEN 'warning' THEN 1 ELSE 0 END)`;
+  const indexes: Array<[name: string, type: string, columns: string[]]> = [
+    ["task_created", "improvement_task", ["created_at", "id"]],
+    ["task_status", "improvement_task", [json("status"), "created_at", "id"]],
+    ["task_type_status", "improvement_task", [json("type"), json("status"), "created_at", "id"]],
+    ["task_merged", "improvement_task", [json("mergedIntoTaskId")]],
+    ["session_created", "session", ["created_at", "id"]],
+    ["session_project", "session", [json("projectId"), "created_at", "id"]],
+    ["session_status", "session", [json("status"), json("projectId"), "created_at", "id"]],
+    ["audit_project", "autopilot_audit", [json("projectId"), "created_at", "id"]],
+    ["run_playbook", "playbook_run", [json("playbookId"), "created_at", "id"]],
+    ["run_playbook_status", "playbook_run", [json("playbookId"), json("status")]],
+    ["proposal_playbook", "playbook_proposal", [json("playbookId"), "created_at", "id"]],
+    ["workflow_project", "workflow_run", [json("projectId"), "created_at", "id"]],
+    ["workflow_status", "workflow_run", [json("projectId"), json("templateKey"), json("status"), "created_at", "id"]],
+    ["workflow_finished", "workflow_run", [json("projectId"), json("templateKey"), json("finishedAt")]],
+    ["workflow_session", "workflow_run", [json("subject.sessionId")]],
+    ["message_run", "workflow_message", [json("runId"), json("seq"), "id"]],
+    ["attention_status", "attention_item", [json("status"), rank, "created_at", "id"]],
+    ["attention_project", "attention_item", [json("projectId"), json("status"), rank, "created_at", "id"]],
+    ["attention_run", "attention_item", [json("sourceRunId")]],
+    ["attention_dedupe", "attention_item", [json("projectId"), json("decision.dedupeKey")]],
+    ["investigation_created", "investigation", ["created_at", "id"]],
+    ["investigation_project", "investigation", [json("projectId"), "created_at", "id"]],
+    ["feedback_created", "feedback", ["created_at", "id"]],
+    ["feedback_subject", "feedback", [json("subjectId")]],
+    ["usage_ref", "claude_usage", [json("projectId"), json("refId")]]
+  ];
+  // `type` leads every index, so SQLite prefers them to the plain type index, which would have to sort.
+  return indexes.map(([name, type, columns]) => `CREATE INDEX IF NOT EXISTS idx_list_${name} ON records(type, ${columns.join(", ")}) WHERE type = '${type}'`);
+}
+
+/** v14: list indexes only; no stored record changes. Safe to run twice and on an empty database. */
+function applyUpgradeToV14(): void {
+  for (const statement of listIndexStatements()) {
+    db().exec(statement);
+  }
+}
+
 /** New and migrated projects start at 2; the factory's own project is seeded with 3. */
 export function defaultMaxParallelSessionsFor(projectId: string): number {
   return projectId === TEMPLATE_PROJECT_ID ? 3 : DEFAULT_MAX_PARALLEL_SESSIONS;
@@ -1441,6 +1490,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 12) {
     applyUpgradeToV13();
+    return;
+  }
+  if (fromVersion === 13) {
+    applyUpgradeToV14();
     return;
   }
 
@@ -1719,8 +1772,9 @@ export function listRecentRunningSessionViews(userId: string): Array<{
   const agentMap = new Map(listAgents().map((agent) => [agent.id, agent.name]));
   const projectMap = new Map(listAllProjects().map((project) => [project.id, project.name]));
 
-  return listSessionsForUserProjects(userId)
-    .filter((session): session is Session & { status: RunningSessionStatus } => session.status === "executing" || session.status === "pending_input")
+  const member = listProjectsForUser(userId).map((project) => project.id);
+  const running = pageSessions({ projectIds: member, memberProjectIds: member }, { statuses: ["executing", "pending_input"] }, {}).items;
+  return (running as Array<Session & { status: RunningSessionStatus }>)
     .map((session) => ({
       sessionId: session.id,
       projectId: session.projectId,
@@ -4248,10 +4302,9 @@ export function getPlaybookRun(runId: string): PlaybookRun | undefined {
 
 /** Newest first. */
 export function listPlaybookRuns(playbookId: string, limit?: number): PlaybookRun[] {
-  const runs = listRecords<PlaybookRun>(TYPE_PLAYBOOK_RUN)
-    .filter((run) => run.playbookId === playbookId)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-  return limit ? runs.slice(0, limit) : runs;
+  const segment = records(TYPE_PLAYBOOK_RUN);
+  add(segment.where, `${field("playbookId")} = ?`, playbookId);
+  return selectRows(segment, undefined, false, limit || -1).map(parseJson<PlaybookRun>);
 }
 
 export function listPlaybookRunsForProject(projectId: string, sinceIso?: string): PlaybookRun[] {
@@ -4266,7 +4319,11 @@ export function getLatestPlaybookRun(playbookId: string): PlaybookRun | undefine
 
 export function hasActivePlaybookRun(playbookId: string): boolean {
   // Owner one-shots (consult, review) run beside the scheduled run and never block it.
-  return listPlaybookRuns(playbookId).some((run) => !run.owner && ACTIVE_RUN_STATUSES.includes(run.status));
+  return Boolean(
+    db()
+      .prepare(`SELECT 1 FROM records r WHERE r.type = 'playbook_run' AND ${field("playbookId")} = ? AND ${field("status")} IN ('queued', 'running') AND ${field("owner")} IS NULL LIMIT 1`)
+      .get(playbookId)
+  );
 }
 
 /** Creates a queued run; returns undefined when the playbook already has a queued or running run. */
@@ -4341,16 +4398,18 @@ export interface PlaybookSummary {
 
 export function listPlaybookSummaries(filter?: { projectIds?: string[] }): PlaybookSummary[] {
   const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-  const runs = listRecords<PlaybookRun>(TYPE_PLAYBOOK_RUN);
+  const cost = db().prepare(
+    `SELECT COALESCE(SUM(COALESCE(${field("costUsd")}, 0)), 0) AS total FROM records r WHERE r.type = 'playbook_run' AND ${field("playbookId")} = ? AND r.created_at >= ?`
+  );
   return listPlaybooks(filter).map((playbook) => {
-    const own = runs
-      .filter((run) => run.playbookId === playbook.id)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+    const running = records(TYPE_PLAYBOOK_RUN);
+    add(running.where, `${field("playbookId")} = ?`, playbook.id);
+    add(running.where, `${field("status")} IN ('queued', 'running')`);
     return {
       playbook,
-      lastRun: own[0],
-      runningRun: own.find((run) => ACTIVE_RUN_STATUSES.includes(run.status)),
-      costLast30DaysUsd: own.filter((run) => run.createdAt >= since).reduce((sum, run) => sum + (run.costUsd ?? 0), 0)
+      lastRun: listPlaybookRuns(playbook.id, 1)[0],
+      runningRun: selectRows(running, undefined, false, 1).map(parseJson<PlaybookRun>)[0],
+      costLast30DaysUsd: (cost.get(playbook.id, since) as { total: number }).total
     };
   });
 }
@@ -4457,7 +4516,7 @@ export function listAttentionItemsForUser(userId: string, status?: AttentionItem
 }
 
 export function countOpenAttentionForUser(userId: string): number {
-  return listAttentionItemsForUser(userId, "open").length;
+  return countAttentionItems(attentionScopeForUser(userId), { status: "open" });
 }
 
 /** Creates an item, or refreshes the open item with the same project, source playbook and title instead of piling up duplicates. */
@@ -4660,6 +4719,16 @@ export function listClaudeUsage(projectId: string, sinceIso: string): ClaudeUsag
   return listRecords<ClaudeUsageRecord>(TYPE_CLAUDE_USAGE)
     .filter((record) => record.projectId === projectId && record.createdAt >= sinceIso)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+/** What the given sessions and playbook runs of a project spent since `sinceIso`. */
+export function sumClaudeUsage(projectId: string, sinceIso: string, refIds: string[]): number {
+  const row = db()
+    .prepare(
+      `SELECT COALESCE(SUM(${field("costUsd")}), 0) AS total FROM records r WHERE r.type = 'claude_usage' AND ${field("projectId")} = ? AND ${field("refId")} IN (SELECT value FROM json_each(?)) AND r.created_at >= ?`
+    )
+    .get(projectId, JSON.stringify(refIds), sinceIso) as { total: number };
+  return row.total;
 }
 
 // --- Playbook versions ---
@@ -4943,10 +5012,9 @@ export function appendAutopilotAudit(input: Omit<AutopilotAuditEntry, "id" | "cr
 }
 
 export function listAutopilotAudit(projectId: string, limit = 50): AutopilotAuditEntry[] {
-  return listRecords<AutopilotAuditEntry>(TYPE_AUTOPILOT_AUDIT)
-    .filter((entry) => entry.projectId === projectId)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
-    .slice(0, limit);
+  const segment = records(TYPE_AUTOPILOT_AUDIT);
+  add(segment.where, `${field("projectId")} = ?`, projectId);
+  return selectRows(segment, undefined, false, limit).map(parseJson<AutopilotAuditEntry>);
 }
 
 interface AutopilotCounter {
@@ -4973,9 +5041,12 @@ export function resetAutopilotCounter(key: string): void {
 
 /** Open or answered decision with this key (a question is never asked twice). */
 export function findDecisionByKey(projectId: string, dedupeKey: string): AttentionItem | undefined {
-  return listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).find(
-    (item) => item.kind === "decision" && item.projectId === projectId && item.decision?.dedupeKey === dedupeKey
-  );
+  const row = db()
+    .prepare(
+      `SELECT r.json AS json FROM records r WHERE r.type = 'attention_item' AND ${field("projectId")} = ? AND ${field("decision.dedupeKey")} = ? AND ${field("kind")} = 'decision' ORDER BY r.rowid LIMIT 1`
+    )
+    .get(projectId, dedupeKey) as Row | undefined;
+  return row ? parseJson<AttentionItem>(row) : undefined;
 }
 
 export function createDecisionItem(input: {
@@ -5094,6 +5165,455 @@ export function patchImprovementTask(
   upsertRecord(TYPE_IMPROVEMENT_TASK, taskId, updated);
   announceRequeued(task, updated);
   return updated;
+}
+
+// --- Paged lists: filtered, sorted, counted and limited in SQLite (docs/architecture/data-model.md) ---
+//
+// These serve screens and list APIs. The full-list functions above stay for dispatch, budgets, triage, reflection,
+// collectors, owner review and duplicate checks, which need every row. A query's `type` is written into the SQL (never
+// bound) so SQLite can use the partial indexes, and each expression matches its index in LIST_INDEXES letter for letter.
+
+/** `json_extract` of a record field; `field` is always a literal of this file. */
+const field = (name: string, alias = "r") => `json_extract(${alias}.json, '$.${name}')`;
+
+const ATTENTION_RANK = `(CASE ${field("severity")} WHEN 'critical' THEN 2 WHEN 'warning' THEN 1 ELSE 0 END)`;
+
+interface SortKey {
+  sql: string;
+  desc: boolean;
+  shape: "s" | "n";
+}
+
+const CREATED_DESC: SortKey[] = [
+  { sql: "r.created_at", desc: true, shape: "s" },
+  { sql: "r.id", desc: true, shape: "s" }
+];
+
+interface Where {
+  clauses: string[];
+  params: Array<string | number>;
+}
+
+interface Segment {
+  from: string;
+  select: string;
+  where: Where;
+  keys: SortKey[];
+}
+
+const records = (type: string): Segment => ({ from: "records r", select: "r.json AS json", where: { clauses: [`r.type = '${type}'`], params: [] }, keys: CREATED_DESC });
+
+function add(where: Where, clause: string, ...params: Array<string | number>): void {
+  where.clauses.push(clause);
+  where.params.push(...params);
+}
+
+/** Rows after `values` in the reading order (`desc` per key). */
+function seek(where: Where, keys: SortKey[], values: Array<string | number>, reverse: boolean): void {
+  const desc = keys.map((key) => key.desc !== reverse);
+  // The leading bound lets SQLite start inside the index.
+  add(where, `${keys[0]!.sql} ${desc[0] ? "<=" : ">="} ?`, values[0]!);
+  if (desc.every((value) => value === desc[0])) {
+    add(where, `(${keys.map((key) => key.sql).join(", ")}) ${desc[0] ? "<" : ">"} (${keys.map(() => "?").join(", ")})`, ...values);
+    return;
+  }
+  const alternatives = keys.map((key, index) => [...keys.slice(0, index).map((earlier) => `${earlier.sql} = ?`), `${key.sql} ${desc[index] ? "<" : ">"} ?`].join(" AND "));
+  add(where, `(${alternatives.map((text) => `(${text})`).join(" OR ")})`, ...keys.flatMap((_key, index) => values.slice(0, index + 1)));
+}
+
+type Row = Record<string, unknown>;
+
+function selectRows(segment: Segment, cursor: Cursor | undefined, reverse: boolean, limit: number): Row[] {
+  const where: Where = { clauses: [...segment.where.clauses], params: [...segment.where.params] };
+  if (cursor) seek(where, segment.keys, cursor.keys, reverse);
+  const keyColumns = segment.keys.map((key, index) => `${key.sql} AS k${index}`).join(", ");
+  const order = segment.keys.map((key) => `${key.sql} ${key.desc !== reverse ? "DESC" : "ASC"}`).join(", ");
+  const sql = `SELECT ${segment.select}, ${keyColumns} FROM ${segment.from} WHERE ${where.clauses.join(" AND ")} ORDER BY ${order} LIMIT ?`;
+  return db().prepare(sql).all(...where.params, limit) as Row[];
+}
+
+/** One page over one or more segments, read one after the other (keyset pagination, no OFFSET). */
+function pageSegments<T>(segments: Segment[], page: PageRequest, parse: (row: Row) => T): Page<T> {
+  const limit = pageSize(page.limit);
+  const cursor = decodeCursor(page.cursor, segments.map((segment) => segment.keys.map((key) => key.shape)));
+  const back = cursor?.back ?? false;
+  const found: Array<{ row: Row; segment: number }> = [];
+  const step = back ? -1 : 1;
+  for (let index = cursor?.segment ?? (back ? segments.length - 1 : 0); index >= 0 && index < segments.length && found.length <= limit; index += step) {
+    const rows = selectRows(segments[index]!, index === cursor?.segment ? cursor : undefined, back, limit + 1 - found.length);
+    found.push(...rows.map((row) => ({ row, segment: index })));
+  }
+  const more = found.length > limit;
+  const shown = found.slice(0, limit);
+  if (back) shown.reverse();
+  const at = (entry: (typeof shown)[number], towards: boolean) =>
+    encodeCursor({ back: towards, segment: entry.segment, keys: segments[entry.segment]!.keys.map((_key, index) => entry.row[`k${index}`] as string | number) });
+  const hasNext = back ? Boolean(cursor) : more;
+  const hasPrev = back ? more : Boolean(cursor);
+  return {
+    items: shown.map((entry) => parse(entry.row)),
+    ...(hasNext && shown.length ? { nextCursor: at(shown[shown.length - 1]!, false) } : {}),
+    ...(hasPrev && shown.length ? { prevCursor: at(shown[0]!, true) } : {})
+  };
+}
+
+const parseJson = <T>(row: Row): T => JSON.parse(row.json as string) as T;
+
+function countRows(segment: Segment): number {
+  const row = db().prepare(`SELECT COUNT(*) AS n FROM ${segment.from} WHERE ${segment.where.clauses.join(" AND ")}`).get(...segment.where.params) as { n: number };
+  return row.n;
+}
+
+/**
+ * Keeps a list to the scope's projects and the project filter, which only narrows. `ordered` marks a query that is
+ * sorted and limited: with several projects it then walks the sort order instead of collecting and sorting them all.
+ */
+function whereProjects(where: Where, expression: string, scope: ListScope, projectId: string | undefined, ordered = true): void {
+  const ids = scope.projectIds;
+  if (ids !== null && (ids.length === 0 || (projectId !== undefined && !ids.includes(projectId)))) {
+    add(where, "0");
+  } else if (projectId !== undefined) {
+    add(where, `${expression} = ?`, projectId);
+  } else if (ids !== null && ids.length === 1) {
+    add(where, `${expression} = ?`, ids[0]!);
+  } else if (ids !== null) {
+    add(where, `${ordered ? "+" : ""}${expression} IN (SELECT value FROM json_each(?))`, JSON.stringify(ids));
+  }
+}
+
+function whereCreated(where: Where, filters: ListFilters, column = "r.created_at"): void {
+  if (filters.from) add(where, `${column} >= ?`, filters.from);
+  if (filters.to) add(where, `${column} < ?`, nextDay(filters.to));
+}
+
+function whereSearch(where: Where, filters: ListFilters, expressions: string[]): void {
+  if (!filters.q) return;
+  const pattern = likePattern(filters.q);
+  add(where, `(${expressions.map((expression) => `${expression} LIKE ? ESCAPE '\\'`).join(" OR ")})`, ...expressions.map(() => pattern));
+}
+
+function whereEquals(where: Where, expression: string, value: string | undefined): void {
+  if (value !== undefined) add(where, `${expression} = ?`, value);
+}
+
+// Improvement tasks. Legacy tasks carry no projectId: theirs is their source session's (improvementTaskProjectId).
+
+const TASK_PROJECT = `COALESCE(${field("projectId")}, (SELECT ${field("projectId", "s")} FROM records s WHERE s.type = 'session' AND s.id = ${field("sourceSessionId")}))`;
+
+function taskSegment(scope: ListScope, filters: ListFilters): Segment {
+  const segment = records(TYPE_IMPROVEMENT_TASK);
+  const where = segment.where;
+  // A project filter shows only a project the user belongs to, whatever their role.
+  if (filters.projectId !== undefined) {
+    whereProjects(where, TASK_PROJECT, { projectIds: scope.memberProjectIds, memberProjectIds: scope.memberProjectIds }, filters.projectId);
+  }
+  whereProjects(where, TASK_PROJECT, scope, undefined);
+  whereEquals(where, field("status"), filters.status);
+  whereEquals(where, field("type"), filters.type);
+  whereCreated(where, filters);
+  whereSearch(where, filters, ["r.id", field("description"), field("proposedChange"), field("reflectionText")]);
+  return segment;
+}
+
+/** Queued playbook updates first, highest proposal grade first; then every other task, newest first. */
+export function pageImprovementTasks(scope: ListScope, filters: ListFilters, page: PageRequest): Page<ImprovementTask> {
+  const update = `${field("type")} = 'playbook_update' AND ${field("status")} = 'queued'`;
+  const graded = taskSegment(scope, filters);
+  add(graded.where, update);
+  graded.keys = [
+    {
+      sql: `COALESCE((SELECT ${field("grade.priority", "p")} FROM records p WHERE p.type = 'playbook_proposal' AND p.id = ${field("proposalId")}), 0)`,
+      desc: true,
+      shape: "n"
+    },
+    ...CREATED_DESC
+  ];
+  const rest = taskSegment(scope, filters);
+  add(rest.where, `NOT (COALESCE(${field("type")}, '') = 'playbook_update' AND COALESCE(${field("status")}, '') = 'queued')`);
+  return pageSegments([graded, rest], page, parseJson<ImprovementTask>);
+}
+
+export function countImprovementTasks(scope: ListScope, filters: ListFilters): number {
+  return countRows(taskSegment(scope, filters));
+}
+
+/** All of them: the page then keeps those of its own project, so a cap here could drop some without saying so. */
+export function listTasksMergedInto(taskId: string): ImprovementTask[] {
+  const rows = db()
+    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'improvement_task' AND ${field("mergedIntoTaskId")} = ? ORDER BY r.created_at, r.id`)
+    .all(taskId) as Row[];
+  return rows.map(parseJson<ImprovementTask>);
+}
+
+// Sessions
+
+export type SessionListFilters = ListFilters & { statuses?: Session["status"][] };
+
+function sessionSegment(scope: ListScope, filters: SessionListFilters, ordered: boolean): Segment {
+  const segment = records(TYPE_SESSION);
+  const where = segment.where;
+  whereProjects(where, field("projectId"), scope, filters.projectId, ordered);
+  whereEquals(where, field("status"), filters.status);
+  if (filters.statuses) add(where, `${field("status")} IN (${filters.statuses.map(() => "?").join(", ")})`, ...filters.statuses);
+  whereEquals(where, field("agentId"), filters.agentId);
+  whereEquals(where, field("type"), filters.type);
+  whereCreated(where, filters);
+  whereSearch(where, filters, ["r.id", field("initialPrompt")]);
+  return segment;
+}
+
+export function pageSessions(scope: ListScope, filters: SessionListFilters, page: PageRequest): Page<Session> {
+  return pageSegments([sessionSegment(scope, filters, true)], page, parseJson<Session>);
+}
+
+export function countSessions(scope: ListScope, filters: SessionListFilters): number {
+  return countRows(sessionSegment(scope, filters, false));
+}
+
+// Autopilot audit
+
+export function pageAuditEntries(scope: ListScope, projectId: string, filters: ListFilters, page: PageRequest): Page<AutopilotAuditEntry> {
+  const segment = records(TYPE_AUTOPILOT_AUDIT);
+  add(segment.where, `${field("projectId")} = ?`, projectId);
+  whereProjects(segment.where, field("projectId"), scope, undefined);
+  whereEquals(segment.where, field("kind"), filters.type);
+  whereCreated(segment.where, filters);
+  whereSearch(segment.where, filters, [field("ruleId"), field("summary"), field("outcome")]);
+  return pageSegments([segment], page, parseJson<AutopilotAuditEntry>);
+}
+
+// Playbook runs and proposals
+
+export function pagePlaybookRuns(scope: ListScope, playbookId: string, filters: ListFilters, page: PageRequest): Page<PlaybookRun> {
+  const segment = records(TYPE_PLAYBOOK_RUN);
+  add(segment.where, `${field("playbookId")} = ?`, playbookId);
+  whereProjects(segment.where, field("projectId"), scope, undefined);
+  whereEquals(segment.where, field("status"), filters.status);
+  whereEquals(segment.where, field("trigger"), filters.type);
+  whereCreated(segment.where, filters);
+  whereSearch(segment.where, filters, ["r.id", field("report.summary"), field("error")]);
+  return pageSegments([segment], page, parseJson<PlaybookRun>);
+}
+
+/** A run by id, only when it belongs to this playbook and the scope. */
+export function getScopedPlaybookRun(scope: ListScope, playbookId: string, runId: string): PlaybookRun | undefined {
+  const segment = records(TYPE_PLAYBOOK_RUN);
+  add(segment.where, "r.id = ?", runId);
+  add(segment.where, `${field("playbookId")} = ?`, playbookId);
+  whereProjects(segment.where, field("projectId"), scope, undefined);
+  return selectRows(segment, undefined, false, 1).map(parseJson<PlaybookRun>)[0];
+}
+
+export function pagePlaybookProposals(scope: ListScope, playbookId: string, page: PageRequest): Page<PlaybookProposal> {
+  const segment = records(TYPE_PLAYBOOK_PROPOSAL);
+  add(segment.where, `${field("playbookId")} = ?`, playbookId);
+  whereProjects(segment.where, field("projectId"), scope, undefined);
+  segment.keys = [
+    { sql: `COALESCE(${field("grade.priority")}, 0)`, desc: true, shape: "n" },
+    { sql: "r.created_at", desc: false, shape: "s" },
+    { sql: "r.id", desc: false, shape: "s" }
+  ];
+  return pageSegments([segment], page, parseJson<PlaybookProposal>);
+}
+
+/** Runs of a playbook older than `before`, newest first. */
+export function listEarlierPlaybookRuns(playbookId: string, before: string, limit: number): PlaybookRun[] {
+  const segment = records(TYPE_PLAYBOOK_RUN);
+  add(segment.where, `${field("playbookId")} = ?`, playbookId);
+  add(segment.where, "r.created_at < ?", before);
+  return selectRows(segment, undefined, false, limit).map(parseJson<PlaybookRun>);
+}
+
+/** Finished runs of a playbook made with the given version (`applied`) or with an earlier one, newest first. */
+export function listFinishedPlaybookRunsByVersion(playbookId: string, version: number, applied: boolean, limit: number): PlaybookRun[] {
+  const segment = records(TYPE_PLAYBOOK_RUN);
+  add(segment.where, `${field("playbookId")} = ?`, playbookId);
+  add(segment.where, `${field("status")} NOT IN ('queued', 'running')`);
+  add(segment.where, `COALESCE(${field("versionNumber")}, 1) ${applied ? "=" : "<"} ?`, version);
+  return selectRows(segment, undefined, false, limit).map(parseJson<PlaybookRun>);
+}
+
+export function listAttentionItemsForRun(projectId: string, runId: string): AttentionItem[] {
+  const rows = db()
+    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'attention_item' AND ${field("sourceRunId")} = ? AND ${field("projectId")} = ?`)
+    .all(runId, projectId) as Row[];
+  return rows.map(parseJson<AttentionItem>);
+}
+
+export function listFeedbackForSubject(subjectType: Feedback["subjectType"], subjectId: string): Feedback[] {
+  const rows = db()
+    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'feedback' AND ${field("subjectId")} = ? AND ${field("subjectType")} = ?`)
+    .all(subjectId, subjectType) as Row[];
+  return rows.map(parseJson<Feedback>);
+}
+
+// Workflow runs and threads
+
+function workflowRunSegment(scope: ListScope, projectId: string, filters: ListFilters): Segment {
+  const segment = records("workflow_run");
+  add(segment.where, `${field("projectId")} = ?`, projectId);
+  whereProjects(segment.where, field("projectId"), scope, undefined);
+  whereEquals(segment.where, field("status"), filters.status);
+  whereEquals(segment.where, field("templateKey"), filters.type);
+  whereCreated(segment.where, filters);
+  whereSearch(segment.where, filters, ["r.id", field("title")]);
+  return segment;
+}
+
+export function pageWorkflowRuns(scope: ListScope, projectId: string, filters: ListFilters, page: PageRequest): Page<WorkflowRun> {
+  return pageSegments([workflowRunSegment(scope, projectId, filters)], page, parseJson<WorkflowRun>);
+}
+
+/** What the live view draws of one workflow: its runs in progress and those finished on `day`, newest first. */
+export function listSnapshotRuns(scope: ListScope, projectId: string, templateKey: string, day: string, filters: ListFilters, limit: number): WorkflowRun[] {
+  const select = (clause: string, ...params: string[]) => {
+    const segment = workflowRunSegment(scope, projectId, { ...filters, type: undefined });
+    add(segment.where, `${field("templateKey")} = ?`, templateKey);
+    add(segment.where, clause, ...params);
+    return selectRows(segment, undefined, false, limit).map(parseJson<WorkflowRun>);
+  };
+  if (filters.type !== undefined && filters.type !== templateKey) return [];
+  const found = [
+    ...select(`${field("status")} IN ('running', 'waiting')`),
+    ...select(`${field("finishedAt")} >= ? AND ${field("finishedAt")} < ? AND ${field("status")} NOT IN ('running', 'waiting')`, day, nextDay(day))
+  ];
+  return found.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).slice(0, limit);
+}
+
+/** The delivery runs of one session, newest first. */
+export function listWorkflowRunsForSession(templateKey: string, sessionId: string): WorkflowRun[] {
+  const segment = records("workflow_run");
+  add(segment.where, `${field("subject.sessionId")} = ?`, sessionId);
+  add(segment.where, `${field("templateKey")} = ?`, templateKey);
+  return selectRows(segment, undefined, false, -1).map(parseJson<WorkflowRun>);
+}
+
+function threadSegment(scope: ListScope, runId: string, filters: ListFilters): Segment {
+  const segment = records("workflow_message");
+  add(segment.where, `${field("runId")} = ?`, runId);
+  whereProjects(segment.where, field("projectId"), scope, undefined);
+  whereEquals(segment.where, field("kind"), filters.type);
+  whereCreated(segment.where, filters);
+  whereSearch(segment.where, filters, [field("role"), field("summary")]);
+  segment.keys = [
+    { sql: field("seq"), desc: false, shape: "n" },
+    { sql: "r.id", desc: false, shape: "s" }
+  ];
+  return segment;
+}
+
+/** Oldest first, as the thread reads. */
+export function pageThreadMessages(scope: ListScope, runId: string, filters: ListFilters, page: PageRequest): Page<ThreadMessage> {
+  return pageSegments([threadSegment(scope, runId, filters)], page, parseJson<ThreadMessage>);
+}
+
+/** The first `limit` messages of a run (the replay graph) and whether there are more. */
+export function listThreadStart(scope: ListScope, runId: string, limit: number): { messages: ThreadMessage[]; cut: boolean } {
+  const rows = selectRows(threadSegment(scope, runId, {}), undefined, false, limit + 1);
+  return { messages: rows.slice(0, limit).map(parseJson<ThreadMessage>), cut: rows.length > limit };
+}
+
+/** A whole thread, for the engine. */
+export function listWorkflowMessages(runId: string): ThreadMessage[] {
+  const rows = db()
+    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'workflow_message' AND ${field("runId")} = ? ORDER BY ${field("seq")}, r.id`)
+    .all(runId) as Row[];
+  return rows.map(parseJson<ThreadMessage>);
+}
+
+// Attention inbox. This query is the rule for screens and counts; listAttentionItemsForUser is its parity reference.
+
+export type AttentionListFilters = ListFilters & { kind?: "decision" | "info" };
+
+/** Administrators see every project, others their own; `membersOnly` items need membership for every role. */
+export function attentionScopeForUser(userId: string): ListScope {
+  const user = getUserById(userId);
+  if (!user) return { projectIds: [], memberProjectIds: [] };
+  const member = listProjectsForUser(userId).map((project) => project.id);
+  return { projectIds: user.role === "admin" ? null : member, memberProjectIds: member };
+}
+
+function attentionSegment(scope: ListScope, filters: AttentionListFilters, ordered: boolean): Segment {
+  const segment = records(TYPE_ATTENTION_ITEM);
+  const where = segment.where;
+  whereProjects(where, field("projectId"), scope, filters.projectId, ordered);
+  // `membersOnly` items need membership for every role, administrators included.
+  add(where, `(COALESCE(${field("membersOnly")}, 0) = 0 OR ${field("projectId")} IN (SELECT value FROM json_each(?)))`, JSON.stringify(scope.memberProjectIds));
+  whereEquals(where, field("status"), filters.status);
+  whereEquals(where, field("severity"), filters.type);
+  if (filters.kind) add(where, `COALESCE(${field("kind")}, 'info') ${filters.kind === "decision" ? "=" : "<>"} 'decision'`);
+  whereCreated(where, filters);
+  whereSearch(where, filters, [field("title"), field("detail"), field("recommendation")]);
+  segment.keys = [{ sql: ATTENTION_RANK, desc: true, shape: "n" }, ...CREATED_DESC];
+  return segment;
+}
+
+/** Most severe first, then newest. */
+export function pageAttentionItems(scope: ListScope, filters: AttentionListFilters, page: PageRequest): Page<AttentionItem> {
+  return pageSegments([attentionSegment(scope, filters, true)], page, parseJson<AttentionItem>);
+}
+
+export function countAttentionItems(scope: ListScope, filters: AttentionListFilters): number {
+  return countRows(attentionSegment(scope, filters, false));
+}
+
+// Investigations and feedback
+
+function investigationSegment(scope: ListScope, filters: ListFilters, ordered: boolean): Segment {
+  const segment = records(TYPE_INVESTIGATION);
+  whereProjects(segment.where, field("projectId"), scope, filters.projectId, ordered);
+  whereEquals(segment.where, field("status"), filters.status);
+  whereEquals(segment.where, field("scope"), filters.type);
+  whereCreated(segment.where, filters);
+  whereSearch(segment.where, filters, [field("query"), field("summary")]);
+  return segment;
+}
+
+export function pageInvestigations(scope: ListScope, filters: ListFilters, page: PageRequest): Page<Investigation> {
+  return pageSegments([investigationSegment(scope, filters, true)], page, parseJson<Investigation>);
+}
+
+export function pageFeedback(scope: ListScope, filters: ListFilters, page: PageRequest): Page<Feedback> {
+  const segment = records(TYPE_FEEDBACK);
+  whereProjects(segment.where, field("projectId"), scope, filters.projectId);
+  whereEquals(segment.where, field("status"), filters.status);
+  whereEquals(segment.where, field("rating"), filters.rating);
+  whereEquals(segment.where, field("subjectType"), filters.type);
+  whereCreated(segment.where, filters);
+  whereSearch(segment.where, filters, [field("comment"), field("theme")]);
+  return pageSegments([segment], page, parseJson<Feedback>);
+}
+
+// The list APIs
+
+/** Projects in the order they were created. */
+export function pageProjects(scope: ListScope, filters: ListFilters, page: PageRequest): Page<Project> {
+  const segment = records(TYPE_PROJECT);
+  whereProjects(segment.where, "r.id", scope, undefined);
+  whereSearch(segment.where, filters, ["r.id", field("name"), field("description")]);
+  segment.keys = [
+    { sql: "r.created_at", desc: false, shape: "s" },
+    { sql: "r.id", desc: false, shape: "s" }
+  ];
+  return pageSegments([segment], page, parseJson<Project>);
+}
+
+/** The parent repository first, then the most recently updated. */
+export function pageRepositories(scope: ListScope, projectId: string, filters: ListFilters, page: PageRequest): Page<ProjectRepository> {
+  const where: Where = { clauses: ["r.project_id = ?"], params: [projectId] };
+  whereProjects(where, "r.project_id", scope, undefined);
+  whereSearch(where, filters, ["r.name", "r.description", "r.github_repo_name"]);
+  const segment: Segment = {
+    from: "repositories r",
+    select: "r.*",
+    where,
+    keys: [
+      { sql: "(CASE r.repository_type WHEN 'parent' THEN 1 ELSE 0 END)", desc: true, shape: "n" },
+      { sql: "r.updated_at", desc: true, shape: "s" },
+      { sql: "r.id", desc: true, shape: "s" }
+    ]
+  };
+  return pageSegments([segment], page, (row) => toProjectRepository(row as Parameters<typeof toProjectRepository>[0]));
 }
 
 export function resetDatabaseForTests(): void {
