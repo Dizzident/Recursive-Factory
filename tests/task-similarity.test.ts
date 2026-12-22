@@ -15,6 +15,7 @@ describe("near-duplicate improvement tasks", () => {
 
   it.each([
     ["Record security change from s-1240 in the security change log", "Record security change from s-1246 in the security change log"],
+    ["Record security change from s-1240 in the security change log", "Record the security change in the security change log"],
     ["The Claude auto-update job runs npm install as root with the app's full environment", "Lists and counts do not refresh live"],
     ["Add a browser-level test for the feedback widget", "Persist outcome-check results and extend Report a problem"]
   ])("keeps different tasks apart: %s", (a, b) => {
