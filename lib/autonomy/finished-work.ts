@@ -12,7 +12,7 @@ import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, r
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { findDecisionByKey, getParentRepositoryByProjectId, getSessionById, listSessionsForProject, patchSession } from "@/lib/mock-db";
+import { findDecisionByKey, getParentRepositoryByProjectId, getSessionById, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { hasPackageScript } from "@/lib/package-scripts";
 import { areasFromPaths, changedPathsFromPlanText } from "@/lib/dispatch/areas";
 import { redactText } from "@/lib/playbooks/text";
@@ -213,6 +213,8 @@ export type FinishedWorkResult =
   | { action: "accepted"; sessionId: string; gate: GateOutcome; inspection: CheckoutInspection }
   | { action: "asked"; sessionId: string; decisionId: string; created: boolean; gate?: GateOutcome; inspection?: CheckoutInspection }
   | { action: "owner_changes_requested"; sessionId: string; reasons: string[] }
+  /** Unsaved changes or failing checks: sent back to the agent with the problems, without asking a person. */
+  | { action: "unfinished_handed_back"; sessionId: string; reasons: string[] }
   | { action: "integration_update_requested"; sessionId: string };
 
 const evaluating = new Set<string>();
@@ -415,6 +417,44 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
   return { proceed: true, inspection };
 }
 
+/**
+ * What is unfinished about work that was saved or partly saved: unsaved changes, a failed type check or failed tests.
+ * Empty when nothing was saved at all (the agent may have found the task already done, which a person decides), or
+ * when a check could not be run.
+ */
+export function unfinishedProblems(inspection: CheckoutInspection): string[] {
+  if (inspection.commitsAhead <= 0 && inspection.clean) return [];
+  const problems: string[] = [];
+  if (!inspection.clean) problems.push(`Some changes are not committed: ${inspection.dirtyFiles.slice(0, 10).join(", ")}${inspection.dirtyFiles.length > 10 ? ", …" : ""}.`);
+  if (inspection.typecheck === "failed") problems.push(`The type check failed.${inspection.typecheckOutput ? `\n${redactText(inspection.typecheckOutput)}` : ""}`);
+  if (inspection.tests === "failed") problems.push(`The tests failed.${inspection.testsOutput ? `\n${redactText(inspection.testsOutput)}` : ""}`);
+  return problems.map((problem) => redactText(problem));
+}
+
+export function buildUnfinishedHandBackMessage(problems: string[]): string {
+  return [
+    "The app checked your work when your turn ended, and it is not finished yet:",
+    "",
+    ...problems.map((problem) => `- ${problem}`),
+    "",
+    "Fix this, commit your work, run `npm run lint`, `npm run typecheck` and `npm test`, and end your turn only when the working copy is clean and the checks pass. If a background agent or review you started is still running, wait for it before ending your turn.",
+    "Do not commit scratch output, leftovers or anything that may hold sensitive data to get a clean working copy: leave such a file, name it in your report and say a person must handle it, and the app will ask a person."
+  ].join("\n");
+}
+
+/** At most this many automatic hand-backs of unfinished work per session (with the owners' rounds, below the workflow's limit of 10). */
+export const MAX_UNFINISHED_HANDBACKS = 3;
+
+// Asking for a person anywhere in the message, or leaving files a person must handle (AGENTS.md: `rm` is denied).
+// Wider than classifyAgentMessage on purpose: a wrong match only means a person is asked, as before.
+const PERSON_NEEDED_PATTERN =
+  /\b(leftovers?|left (behind|over)|rm is denied|(cannot|can't|could not|couldn't) (delete|remove)|a person (should|must|needs to|has to|will need to)|for a person to|needs? (a )?person)\b/i;
+
+/** Whether the agent's last message asks for a person anywhere in it, so unfinished work goes to a person, not back. */
+export function asksForPerson(lastText: string): boolean {
+  return BLOCKER_PATTERN.test(lastText) || PERSON_NEEDED_PATTERN.test(lastText) || detectHardStops(lastText).includes("agent_requested");
+}
+
 /** Only work that passes its checks goes to the owners. */
 export function isReviewable(inspection: AcceptanceChecks): boolean {
   return inspection.commitsAhead > 0 && inspection.clean && inspection.typecheck === "passed" && inspection.tests === "passed";
@@ -448,6 +488,31 @@ export async function concludeFinishedTurn(
     log.info("finished work needs a decision (owner review)", { decisionId: item.id, created, rule: ruleId });
     return { action: "asked", sessionId, decisionId: item.id, created, inspection };
   };
+
+  // Unfinished work goes back to its agent, a few times, before a person is asked: the answer was always "finish it"
+  // (s-1302, s-1287, s-1315 on 2026-12-22). Nothing is accepted here. A person is still asked when nothing was saved,
+  // when the agent asked for a person, when the policy asks a person to accept work, or after maxFailures rounds.
+  // The count is never reset for the session, so the bound holds across owner rounds and clean turns in between.
+  // The same uncommitted files after a hand-back mean the agent could not or would not commit them: a person decides.
+  const unfinished = unfinishedProblems(inspection);
+  const dirtyKey = `unfinished_dirty:${sessionId}`;
+  const dirtyNow = inspection.clean ? "" : [...inspection.dirtyFiles].sort().join("\n");
+  const sameDirtyAgain = Boolean(dirtyNow) && readMetadataValue(dirtyKey) === dirtyNow;
+  if (unfinished.length && policy.rules.sessionAcceptance !== "ask" && !asksForPerson(turn.lastText ?? "") && !sameDirtyAgain) {
+    const limit = Math.min(MAX_UNFINISHED_HANDBACKS, policy.rules.escalation.maxFailures);
+    if (failureCount("unfinished", sessionId) < limit) {
+      const started = await (deps.startAgent ?? startAgentInBackground)({ sessionId, message: buildUnfinishedHandBackMessage(unfinished) });
+      if (started.ok) {
+        const attempts = recordFailure("unfinished", sessionId);
+        writeMetadataValue(dirtyKey, dirtyNow);
+        const reasons = unfinished.map((problem) => problem.split("\n")[0]);
+        recordAutopilotEvent({ projectId, ruleId: "session_acceptance", kind: "automatic", summary: `Sent ${sessionId} back to finish its work (round ${attempts})`, outcome: reasons.join(" | "), refs: { sessionId } });
+        log.info("unfinished work handed back", { attempts, reasons });
+        return { action: "unfinished_handed_back", sessionId, reasons };
+      }
+      log.warn("could not hand unfinished work back to its session", { reason: started.reason });
+    }
+  }
 
   let ownerNote = "";
   let ownerHardStop = false;

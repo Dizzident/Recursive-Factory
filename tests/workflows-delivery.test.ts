@@ -12,6 +12,8 @@ import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { attachInFlightSessions, deliveryDefinition, deliveryRunsFor } from "@/lib/workflows/delivery";
 import { getDefinition, saveDefinition, updateRun } from "@/lib/workflows/store";
 import { listThread } from "@/lib/workflows/thread";
+import { noteAgentTurnEnded } from "@/lib/autonomy/turns";
+import { previousRound } from "@/lib/workflows/steps/delivery";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 import { approve, changes, installOwners, ownerVerdicts } from "./workflows-helpers";
 
@@ -106,6 +108,106 @@ describe("change delivery as a workflow", () => {
       expect(input.prompt).toContain("Fixed both.");
     }
     expect(deliveryRunsFor(session.id)).toHaveLength(1);
+  });
+
+  it("gives second-round reviewers the newest requests and reply after a long thread", async () => {
+    installOwners();
+    const session = executingSession();
+    const long = (label: string) => `${label} ${"word ".repeat(380)}`;
+    for (const round of ["ROUND-ONE", "ROUND-TWO", "ROUND-THREE"]) {
+      await evaluateFinishedSession(session.id, deps(ownerVerdicts({ architect: () => changes(long(round)), security: () => changes(long(`${round}-B`)) })));
+      finishTurn(session.id, `${long("filler")} REPLY-TO-${round}`);
+    }
+    const seen: ClaudeOneShotInput[] = [];
+    const diffs = { "Dockerfile": "+OWN-DIFF-LINE" };
+    await evaluateFinishedSession(session.id, { ...deps(ownerVerdicts({ architect: approve, security: approve }, seen)), owner: { change: async () => ({ files: ["Dockerfile"], diffs }), oneShot: ownerVerdicts({ security: approve }, seen) as never, repoRoot: "/nonexistent" } });
+    const prompt = seen[0].prompt;
+    for (const expected of ["ROUND-THREE", "REPLY-TO-ROUND-THREE", "OWN-DIFF-LINE", "The reply is a claim, not proof"]) expect(prompt).toContain(expected);
+    expect(prompt.slice(0, prompt.indexOf("Changed files on the session"))).not.toContain("ROUND-ONE ");
+  });
+
+  it("takes the previous round from the reviews, not from the checks step's merge hand-back", () => {
+    installOwners();
+    const steps = deliveryDefinition(PROJECT).steps;
+    const message = (stepId: string, kind: "handback" | "step", summary: string, reasons?: string[]) => ({ stepId, kind, summary, reasons, role: stepId === "develop" ? "developer (s)" : stepId }) as never;
+    expect(previousRound(steps, [message("checks", "handback", "Sent back", ["Merge rf/integration"])])).toBeUndefined();
+    expect(
+      previousRound(steps, [
+        message("acceptance", "handback", "Sent back", ["Old request"]),
+        message("develop", "step", "Old answer"),
+        message("acceptance", "handback", "Sent back", ["Add a test", "Add docs"]),
+        message("develop", "step", "Answer"),
+        message("checks", "handback", "Sent back", ["Merge rf/integration"]),
+        message("develop", "step", "Merged")
+      ])
+    ).toEqual({ requests: "Add a test\nAdd docs", replies: ["Answer", "Merged"] });
+  });
+
+  it("redacts the whole final message before the stored turn's cut reaches the reviewers", async () => {
+    installOwners();
+    const session = executingSession();
+    await evaluateFinishedSession(session.id, deps(ownerVerdicts({ architect: () => changes("Add the upgrade step"), security: approve })));
+    // Built at run time. The token crosses the 4,000-character cut of the stored message, and the long keys after it
+    // shrink when redacted, so a fragment left by that cut would sit inside what reviewers are shown.
+    const token = `ghp_${"A1".repeat(18)}`;
+    const key = `sk-ant-${"b".repeat(90)}`;
+    const tail = ` ${Array.from({ length: 40 }, () => key).join(" ")}`;
+    noteAgentTurnEnded(session.id, { subtype: "success", text: `Fixed. ${token}${tail}${"z".repeat(3980 - tail.length)}` });
+    const seen: ClaudeOneShotInput[] = [];
+    await evaluateFinishedSession(session.id, deps(ownerVerdicts({ architect: approve, security: approve }, seen)));
+    expect(seen.length).toBeGreaterThan(0);
+    for (const input of seen) for (const fragment of ["ghp_", "A1A1A1", "sk-ant-b"]) expect(input.prompt).not.toContain(fragment);
+  });
+
+  it("does not show reviewers a cut message of an older turn, which was never redacted whole", async () => {
+    installOwners();
+    const session = executingSession();
+    // As stored before `replyText`: the last 4,000 characters, starting inside an assignment whose key was cut off.
+    const block = `-----BEGIN PRIVATE KEY-----\n${"a".repeat(3900)}\n-----END PRIVATE KEY-----`;
+    const cut = `ORD=Sup3rS3cretValue99 ${block}`.padEnd(4000, ".");
+    finishTurn(session.id, cut);
+    const seen: ClaudeOneShotInput[] = [];
+    await evaluateFinishedSession(session.id, deps(ownerVerdicts({ architect: approve, security: approve }, seen)));
+    expect(seen.length).toBeGreaterThan(0);
+    for (const input of seen) expect(input.prompt).not.toContain("Sup3rS3cretValue99");
+  });
+
+  const version = (value: string) => `{\n  "dependencies": {\n    "next": "${value}"\n  }\n}\n`;
+  const packageChange = (before: string, after: string, lines: string[]) => async (): Promise<ChangeSet> => ({
+    files: ["package.json"],
+    diffs: { "package.json": [`@@ -1,${lines.filter((l) => l[0] !== "+").length} +1,${lines.filter((l) => l[0] !== "-").length} @@`, ...lines].join("\n") },
+    packageJson: { before, after }
+  });
+  const bump = packageChange(version("1.0.0"), version("1.1.0"), ['-    "next": "1.0.0"', '+    "next": "1.1.0"']);
+  const added = packageChange(version("1.0.0"), version("1.0.0").replace('"1.0.0"', '"1.0.0",\n    "evil": "1.0.0"'), ['-    "next": "1.0.0"', '+    "next": "1.0.0",', '+    "evil": "1.0.0"']);
+  const reviewedBy = async (change: () => Promise<ChangeSet>) => {
+    const session = executingSession();
+    const seen: ClaudeOneShotInput[] = [];
+    const base = deps(ownerVerdicts({ architect: approve, security: approve }, seen));
+    expect(await evaluateFinishedSession(session.id, { ...base, owner: { ...base.owner, change } })).toMatchObject({ action: "accepted" });
+    return { session, reviews: seen.map((input) => ((input.systemPrompt ?? "").includes("docs/security/") ? "security" : "architect")).sort() };
+  };
+
+  it("sends a version-only package.json change to Security alone, and a dependency change to both", async () => {
+    installOwners();
+    const only = await reviewedBy(bump);
+    expect(only.reviews).toEqual(["security"]);
+    expect(statuses(only.session.id)).toMatchObject({ architect_review: "skipped", security_review: "pass", acceptance: "pass" });
+    expect((await reviewedBy(added)).reviews).toEqual(["architect", "security"]);
+  });
+
+  it("keeps the Architect review when the workflow has no Security review step", async () => {
+    installOwners();
+    const current = getDefinition(PROJECT, "change-delivery")!;
+    const steps = current.steps
+      .filter((step) => step.id !== "security_review")
+      .map((step) => ({ ...step, needs: step.needs.filter((need) => need !== "security_review") }));
+    expect(saveDefinition({ ...current, steps }, "test", "no security").ok).toBe(true);
+    try {
+      expect((await reviewedBy(bump)).reviews).toEqual(["architect"]);
+    } finally {
+      saveDefinition({ ...getDefinition(PROJECT, "change-delivery")!, steps: current.steps }, "test", "restored");
+    }
   });
 
   it("waits at the plan approval and follows the answer", async () => {

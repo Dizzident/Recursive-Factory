@@ -43,7 +43,8 @@ export function syncPlaybookSchedules(): { registered: number; removed: number }
           return { status: "success", output: `Queued playbook run ${started.run.id}.` };
         }
         // An overlapping run is not an error: the previous one is still working.
-        logger.warn("scheduled playbook run not started", { playbookId, reason: started.reason });
+        const level = started.reason === "already_running" ? "info" : "warn";
+        logger[level]("scheduled playbook run not started", { playbookId, reason: started.reason });
         return started.reason === "already_running"
           ? { status: "success", output: "Skipped: the previous run is still in progress." }
           : { status: "failed", error: `Could not start the run (${started.reason}).` };

@@ -6,11 +6,13 @@ import { integrationEnabled } from "@/lib/integration";
 import { getAttentionItem, getSessionById } from "@/lib/mock-db";
 import { isSlotReserved } from "@/lib/parallel/capacity";
 import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
-import type { ChangeSet, OwnerDecisionSummary, OwnerGateResult } from "@/lib/playbooks/owner-review";
+import type { ChangeSet, OwnerDecisionSummary, OwnerGateResult, PreviousRound } from "@/lib/playbooks/owner-review";
 import { updateRun } from "@/lib/workflows/store";
+import { listThread } from "@/lib/workflows/thread";
 import { ancestorsOf } from "@/lib/workflows/validate";
 import type { DeliveryBag } from "@/lib/workflows/delivery";
 import type { StepContext, StepHandler, StepResult } from "@/lib/workflows/engine";
+import type { StepDefinition, ThreadMessage } from "@/lib/workflows/types";
 
 /** An unexpected error fails the step and is rethrown to whoever called into the pipeline. */
 function guarded(handler: (context: StepContext, bag: DeliveryBag) => StepResult | Promise<StepResult>): StepHandler {
@@ -150,6 +152,22 @@ function selects(templateKey: string | undefined, ownerKey: string | undefined):
   return templateKey === "*others" ? ownerKey !== "architect-owner" && ownerKey !== "security-owner" : ownerKey === templateKey;
 }
 
+/**
+ * The last time a review sent the work back, from the run's thread, and the developer's answer to it. The checks step's
+ * own hand-back (merge the integration branch) is not a review.
+ */
+export function previousRound(steps: readonly StepDefinition[], thread: readonly ThreadMessage[]): PreviousRound | undefined {
+  const reviews = new Set(steps.filter((step) => step.uses === "delivery.acceptance" || step.uses === "delivery.owner_review").map((step) => step.id));
+  let at = thread.length - 1;
+  while (at >= 0 && !(thread[at].kind === "handback" && reviews.has(thread[at].stepId ?? ""))) at -= 1;
+  if (at < 0) return undefined;
+  const answers = thread.slice(at + 1).filter((message) => message.kind === "step" && message.stepId === "develop" && message.role.startsWith("developer ("));
+  return {
+    requests: thread[at].reasons?.join("\n") || thread[at].summary,
+    replies: [...new Set([answers[0], answers.at(-1)])].flatMap((message) => (message ? [message.summary] : []))
+  };
+}
+
 export const ownerReview = guarded(async (context, bag) => {
   const { run, step, deps } = context;
   const sessionId = run.subject.sessionId!;
@@ -162,12 +180,18 @@ export const ownerReview = guarded(async (context, bag) => {
   bag.change ??= (deps.finishedWork?.owner?.change ?? ((id: string) => readSessionChange(id, runner)))(sessionId).catch(() => undefined);
   const change: ChangeSet | undefined = await bag.change;
   if (!change) return { status: "done", outcome: "escalate", summary: "The app could not read what this work changed.", data: { unreadable: true } };
-  const matches = ownerMatches(run.projectId, change.files).filter((match) => selects(step.params?.templateKey, (match.playbook as { templateKey?: string }).templateKey));
-  if (!matches.length) return { status: "skipped", detail: `${step.role}: none of the changed files are in this area.`, silent: true };
+  // The Architect may only be left out when this run's acceptance waits for a Security review.
+  const acceptanceStep = run.steps.find((entry) => entry.uses === "delivery.acceptance");
+  const upstream = acceptanceStep ? ancestorsOf(run.steps, acceptanceStep.id) : new Set<string>();
+  const securityReviews = run.steps.some((entry) => entry.uses === "delivery.owner_review" && entry.params?.templateKey === "security-owner" && upstream.has(entry.id));
+  const skip = securityReviews ? { sessionId, change, log: selects(step.params?.templateKey, "architect-owner") } : undefined;
+  const matches = ownerMatches(run.projectId, change.files, skip).filter((match) => selects(step.params?.templateKey, (match.playbook as { templateKey?: string }).templateKey));
+  if (!matches.length) return { status: "skipped", detail: `${step.role}: nothing in the change needs this review.`, silent: true };
   const decisions: OwnerDecisionSummary[] = [];
   const notes = context.thread();
+  const previous = previousRound(run.steps, listThread(run.id));
   for (const match of matches) {
-    decisions.push(await reviewChangeAsOwner(sessionId, match, change, deps.owner, notes));
+    decisions.push(await reviewChangeAsOwner(sessionId, match, change, deps.owner, notes, previous));
   }
   const combined = combineOwnerDecisions(decisions);
   return {
@@ -218,6 +242,10 @@ export const acceptance = guarded(async (context, bag) => {
   if (result.action === "owner_changes_requested") {
     bag.turn = undefined;
     return { status: "done", outcome: "request_changes", summary: "The owners asked for changes.", reasons: result.reasons };
+  }
+  if (result.action === "unfinished_handed_back") {
+    bag.turn = undefined;
+    return { status: "done", outcome: "request_changes", summary: "The work was not finished; it went back to the agent.", reasons: result.reasons };
   }
   return { status: "waiting", awaitingPerson: true, ref: result.action === "asked" ? { decisionId: result.decisionId } : undefined, detail: "Waiting for you to decide about the finished work." };
 });
