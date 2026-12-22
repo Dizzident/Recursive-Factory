@@ -151,6 +151,17 @@ describe.skipIf(process.getuid?.() === 0)("what new work starts from", () => {
     expect(again.ok && again.baseCommit).toBeUndefined();
   });
 
+  it("plans against the same commit the session's worktree starts from when the integration branch is ahead", async () => {
+    branch("rf/integration", "accepted.txt");
+    const plan = preparePlanCheckout({ projectId: PROJECT, userId: "u-admin", brief: "Do the work", mode: "real" });
+    const id = session();
+    await workspace(id);
+    const integration = git(shared(), "rev-parse", "rf/integration");
+    expect(plan).toMatchObject({ ok: true, baseBranch: "rf/integration", baseCommit: integration });
+    expect(getSessionById(id)!.baseCommit).toBe(integration);
+    if (plan.ok) plan.release();
+  });
+
   it("gives the planner the files of the base the session will use", async () => {
     branch("rf/integration", "accepted.txt");
     const task = createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: "r-1", title: "Tidy lib/a.ts", detail: "d", recommendation: "r" })!;
