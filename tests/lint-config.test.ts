@@ -23,7 +23,8 @@ describe("lint config", () => {
     const [result] = await eslint.lintText(SAMPLE, { filePath: "components/lint-sample.tsx" });
 
     expect(result.messages.map((message) => message.ruleId)).toEqual(["react-hooks/rules-of-hooks"]);
-  });
+    // ESLint loads its whole config on the first call: under the full parallel suite that took over 10 s.
+  }, 60_000);
 
   it("parses a plain TS file with an angle-bracket type assertion", async () => {
     const [result] = await eslint.lintText("export const value = <string>(\"a\" as unknown);\n", { filePath: "lib/lint-sample.ts" });
