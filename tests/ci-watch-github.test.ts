@@ -1,0 +1,143 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { buildCiExcerpt, failureKey, MAX_EXCERPT_CHARS, parseFailedTests } from "@/lib/ci-watch/excerpts";
+import { downloadGithubJobLog, fetchGithubRunJobs, fetchGithubWorkflowRuns, isInternalAddress } from "@/lib/github";
+import { UNTRUSTED_HEADING, UNTRUSTED_MARKER } from "@/lib/untrusted-text";
+import { FakeGithub, LOG_HOST, publicHost, SIGNATURE, vitestLog } from "./ci-watch-fake";
+
+const TOKEN = `ghp_${"Z9".repeat(18)}`;
+const repo = { accessToken: "stored-access-value", owner: "acme", name: "app" };
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+function fake(): FakeGithub {
+  const github = new FakeGithub().install();
+  github.logs.set(7, "line one\nline two\n");
+  return github;
+}
+
+const download = (extra: Partial<Parameters<typeof downloadGithubJobLog>[0]> = {}) =>
+  downloadGithubJobLog({ ...repo, jobId: 7, maxBytes: 10_000, tailBytes: 5_000, resolveHost: publicHost, ...extra });
+
+function redirectTo(github: FakeGithub, location: string): void {
+  github.override = (url) => (url.pathname.endsWith("/logs") ? new Response(null, { status: 302, headers: { location } }) : undefined);
+}
+
+describe("job log download", () => {
+  it("follows the redirect with GET and without the token", async () => {
+    const github = fake();
+    await expect(download()).resolves.toMatchObject({ ok: true, text: "line one\nline two\n" });
+    expect(github.requests.map((request) => request.method)).toEqual(["GET", "GET"]);
+    expect(github.requests[0]).toMatchObject({ authorization: "Bearer stored-access-value", redirect: "manual" });
+    expect(new URL(github.requests[1].url).hostname).toBe(LOG_HOST);
+    expect(github.requests[1]).toMatchObject({ authorization: undefined, redirect: "error" });
+  });
+
+  it.each([
+    `http://${LOG_HOST}/7`,
+    `https://${LOG_HOST}:8443/7`,
+    `https://user@${LOG_HOST}/7`,
+    "https://evil.example.com/7",
+    "https://attacker.blob.core.windows.net/7",
+    `https://${LOG_HOST}.evil.example.com/7`,
+    "https://actions.githubusercontent.com.evil.example/7",
+    "https://127.0.0.1/7",
+    "https://169.254.169.254/latest",
+    "https://[::1]/7",
+    "not a url",
+    ""
+  ])("refuses a redirect to %j", async (location) => {
+    const github = fake();
+    redirectTo(github, location);
+    await expect(download()).resolves.toMatchObject({ ok: false });
+    expect(github.requests).toHaveLength(1);
+  });
+
+  it.each(["127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "::", "fe80::1", "fd00::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "garbage"])(
+    "refuses an allowed host that resolves to %s",
+    async (address) => {
+      const github = fake();
+      expect(isInternalAddress(address)).toBe(true);
+      await expect(download({ resolveHost: async () => ["20.60.1.2", address] })).resolves.toMatchObject({ ok: false });
+      expect(github.requests).toHaveLength(1);
+    }
+  );
+
+  it("keeps only the tail, from the first whole line, and treats a log over the limit as unreadable", async () => {
+    const github = fake();
+    github.logs.set(7, `${"x".repeat(100)}\nsecond\nthird\n`);
+    await expect(download({ tailBytes: 20 })).resolves.toMatchObject({ ok: true, text: "second\nthird\n" });
+    await expect(download({ maxBytes: 50 })).resolves.toMatchObject({ ok: false });
+  });
+
+  it("never puts the signed address in a reason", async () => {
+    const github = fake();
+    github.override = (url) => {
+      if (url.hostname === LOG_HOST) throw new Error(`fetch failed: ${url.href}`);
+      return undefined;
+    };
+    const result = await download();
+    expect(result).toMatchObject({ ok: false });
+    expect(JSON.stringify(result)).not.toContain(SIGNATURE);
+  });
+
+  it.each([403, 429])("reports status %i as a rate limit on every read", async (status) => {
+    const github = fake();
+    github.override = () => new Response("{}", { status });
+    for (const result of [await download(), await fetchGithubRunJobs({ ...repo, runId: 1 }), await fetchGithubWorkflowRuns({ ...repo, branch: "main" })]) {
+      expect(result).toMatchObject({ ok: false, rateLimited: true });
+    }
+  });
+});
+
+describe("CI excerpts", () => {
+  const excerpt = (log: string | undefined, jobs = [{ name: "test", failedSteps: ["Run tests"], log }]) => buildCiExcerpt({ workflow: "CI", conclusion: "failure", jobs });
+
+  it("reads failing tests and their first assertion lines through timestamps and colour codes", () => {
+    const tests = parseFailedTests(vitestLog(["one", "two"], ["AssertionError: expected 1 to be 2", "- Expected"]));
+    expect(tests.map((test) => test.name)).toEqual(["tests/sample.test.ts > suite > one", "tests/sample.test.ts > suite > two"]);
+    expect(tests[0].lines).toEqual(["AssertionError: expected 1 to be 2", "- Expected"]);
+  });
+
+  it("puts every name and line inside the marked block", () => {
+    const { marked } = excerpt(vitestLog(["create branch `rf/x`"]));
+    const [heading, ...rows] = marked.split("\n");
+    expect(heading).toBe(UNTRUSTED_HEADING);
+    expect(rows.every((row) => row.startsWith(`${UNTRUSTED_MARKER} `))).toBe(true);
+  });
+
+  it("drops lines that name a secret, redacts token shapes and withholds a secret-named test", () => {
+    const password = "hunter2-hunter2";
+    const { marked, failing } = excerpt(
+      vitestLog(["rotates the token", `echoes ${TOKEN}`], [`got ${TOKEN}`, `Authorization: Bearer ${password}`, `API_KEY=${password}`, "password:", `  ${password}`, `cut ghp_\u0000${"Q7".repeat(18)}`])
+    );
+    expect(marked).not.toContain(TOKEN);
+    expect(marked).not.toContain(password);
+    expect(marked).not.toContain("Q7Q7Q7");
+    expect(marked).toContain("(name withheld)");
+    // The raw name still tells this failure apart from another.
+    expect(failing).toContain("tests/sample.test.ts > suite > rotates the token");
+  });
+
+  it("caps tests, lines, line length and the whole excerpt", () => {
+    const names = Array.from({ length: 80 }, (_, index) => `case ${index} ${"n".repeat(400)}`);
+    const { marked, failing } = excerpt(vitestLog(names, Array.from({ length: 60 }, (_, index) => `line ${index} ${"y".repeat(400)}`)));
+    expect(failing).toHaveLength(80);
+    expect(marked.length).toBeLessThan(MAX_EXCERPT_CHARS * 1.6);
+    expect(marked.split("\n").every((row) => row.length <= 260)).toBe(true);
+    expect(marked).not.toContain("line 6 ");
+  });
+
+  it("names the failed step when no test failed, and the workflow when no job did", () => {
+    expect(excerpt("docker build failed", [{ name: "docker-build-and-test", failedSteps: ["Build image"], log: "boom" }]).failing).toEqual(["job docker-build-and-test, step Build image"]);
+    expect(excerpt(undefined, []).failing).toEqual(["workflow CI: failure"]);
+  });
+
+  it("keys a failure by branch and failing set, whatever the order", () => {
+    expect(failureKey("main", ["a", "b"])).toBe(failureKey("main", ["b", "a"]));
+    expect(failureKey("main", ["a"])).not.toBe(failureKey("rf/integration", ["a"]));
+    expect(failureKey("main", ["a"])).not.toBe(failureKey("main", ["b"]));
+  });
+});

@@ -82,6 +82,26 @@ export function ParallelSessionsPanel({ projectId, summary }: { projectId: strin
           </ul>
         ) : null}
       </div>
+
+      {summary.ci.length ? (
+        <div>
+          <h3 className="text-xs font-bold uppercase tracking-wider text-muted">GitHub CI</h3>
+          <ul className="mt-1 space-y-1 text-sm">
+            {summary.ci.map((result) => (
+              <li key={result.branch}>
+                {result.branch}: <span className={result.passed ? "text-success" : "text-danger"}>{result.passed ? "Passing" : "Failing"}</span>
+                <span className="text-muted">
+                  {" "}
+                  • {result.commit} • {result.at.slice(0, 16).replace("T", " ")} UTC •{" "}
+                </span>
+                <a href={result.url} target="_blank" rel="noreferrer" className="text-accent">
+                  Run
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </article>
   );
 }
