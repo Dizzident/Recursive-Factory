@@ -358,6 +358,10 @@ export interface ImprovementTask {
   holdReason?: "rejected_plan" | "spend" | "failure";
   /** A person allowed going over the budget once for this task; cleared when a session is created for it. */
   spendApprovedAt?: string;
+  /** What the owners still asked for when a plan for this task ran out of revisions; the next plan's brief carries it. */
+  ownerNotes?: string[];
+  /** How many plans for this task the owners sent back after their revisions ran out; at the limit a person is asked. */
+  ownerReplans?: number;
   status: "queued" | "testing" | "approved" | "deployed" | "rejected";
   autoVerified: boolean;
   createdAt: string;
@@ -578,10 +582,23 @@ export interface ConsultAnswer {
   proposedDocChange?: ProposedDocChange;
 }
 
-export type OwnerVerdict =
+/**
+ * An owner's finding on one hard stop the keyword check found in a plan: does the plan only mention the thing (to guard,
+ * test, document or keep it out) or does it do it? Only a Security owner's "mentions_only" can clear a stop (`lib/autonomy/policy.ts`).
+ */
+export interface HardStopFinding {
+  /** A `HardStopCategory` (kept as a string here; `lib/types.ts` does not import the policy). */
+  category: string;
+  finding: "mentions_only" | "acts";
+  /** Why, quoting the plan: shown in the audit list and the digest. */
+  reason: string;
+}
+
+export type OwnerVerdict = (
   | { decision: "approve"; summary: string }
   | { decision: "request_changes"; summary: string; reasons: string[] }
-  | { decision: "escalate"; summary: string; recommendation: string };
+  | { decision: "escalate"; summary: string; recommendation: string }
+) & { hardStops?: HardStopFinding[] };
 
 export interface OwnerRunRecord {
   kind: "consult" | "review" | "plan_review";

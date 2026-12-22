@@ -10,5 +10,8 @@ export function describeRule(ruleId: string): string {
   if (ruleId === "agent_question") {
     return "The agent asked a question";
   }
+  if (ruleId === "owner_cleared_stop") {
+    return "The owners cleared a safety stop on a plan";
+  }
   return GATE_LABELS[ruleId as GateId] ?? ruleId.replace(/_/g, " ");
 }

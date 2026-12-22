@@ -24,7 +24,8 @@ import type { CollectorFn } from "@/lib/playbooks/collectors/types";
 import { DOC_CHANGE_SCHEMA, describeDocChange, parseDocChange } from "@/lib/playbooks/doc-change";
 import { OWNER_TASK_LABELS } from "@/lib/playbooks/owner-templates";
 import { capText, redactText } from "@/lib/playbooks/text";
-import type { ConsultAnswer, OwnerRunRecord, OwnerVerdict, Playbook, PlaybookCollectorId, PlaybookRun } from "@/lib/types";
+import { HARD_STOPS } from "@/lib/autonomy/policy";
+import type { ConsultAnswer, HardStopFinding, OwnerRunRecord, OwnerVerdict, Playbook, PlaybookCollectorId, PlaybookRun } from "@/lib/types";
 
 const logger = getLogger("playbooks.owner-run");
 
@@ -106,10 +107,37 @@ export const VERDICT_SCHEMA = {
     decision: { type: "string", enum: ["approve", "request_changes", "escalate"] },
     summary: { type: "string", description: "Plain language, for a person who cannot read code." },
     reasons: { type: "array", items: { type: "string" }, description: "For request_changes: what must change, concretely." },
-    recommendation: { type: "string", description: "For escalate: what you recommend the person decides." }
+    recommendation: { type: "string", description: "For escalate: what you recommend the person decides." },
+    hardStops: {
+      type: "array",
+      description: "Plan reviews only: one entry per hard stop the question lists, with your finding.",
+      items: {
+        type: "object",
+        properties: {
+          category: { type: "string", enum: Object.keys(HARD_STOPS) },
+          finding: { type: "string", enum: ["mentions_only", "acts"] },
+          reason: { type: "string", description: "Why, quoting the plan's words." }
+        },
+        required: ["category", "finding", "reason"]
+      }
+    }
   },
   required: ["decision", "summary"]
 };
+
+/** Findings on hard stops; an entry without a known category, a finding or a reason is dropped (it clears nothing). */
+function parseStopFindings(value: unknown): HardStopFinding[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const findings: HardStopFinding[] = [];
+  for (const entry of value.slice(0, 12)) {
+    const item = (entry ?? {}) as Record<string, unknown>;
+    const category = typeof item.category === "string" && Object.hasOwn(HARD_STOPS, item.category) ? item.category : "";
+    const finding = item.finding === "mentions_only" || item.finding === "acts" ? item.finding : undefined;
+    const reason = str(item.reason, 600);
+    if (category && finding && reason) findings.push({ category, finding, reason });
+  }
+  return findings.length ? findings : undefined;
+}
 
 function parseJson(raw: string): Record<string, unknown> | undefined {
   const attempt = (value: string) => {
@@ -161,12 +189,14 @@ export function parseVerdict(raw: string): OwnerVerdict | undefined {
   if (!obj) return undefined;
   const summary = str(obj.summary, 2000);
   if (!summary) return undefined;
-  if (obj.decision === "approve") return { decision: "approve", summary };
+  const hardStops = parseStopFindings(obj.hardStops);
+  const withStops = <T extends object>(verdict: T) => (hardStops ? { ...verdict, hardStops } : verdict);
+  if (obj.decision === "approve") return withStops({ decision: "approve" as const, summary });
   if (obj.decision === "request_changes") {
     const reasons = (Array.isArray(obj.reasons) ? obj.reasons : []).map((reason) => str(reason, 600)).filter(Boolean).slice(0, 12);
-    return { decision: "request_changes", summary, reasons: reasons.length ? reasons : [summary] };
+    return withStops({ decision: "request_changes" as const, summary, reasons: reasons.length ? reasons : [summary] });
   }
-  if (obj.decision === "escalate") return { decision: "escalate", summary, recommendation: str(obj.recommendation, 1000) || "Review the change and decide." };
+  if (obj.decision === "escalate") return withStops({ decision: "escalate" as const, summary, recommendation: str(obj.recommendation, 1000) || "Review the change and decide." });
   return undefined;
 }
 
@@ -180,8 +210,11 @@ const ROLE_SUFFIX: Record<OwnerRunRecord["kind"], string> = {
     "You are being CONSULTED. Read your documents first, then investigate the code read-only (Read, Grep, Glob) to confirm or correct them. Answer the question directly. List every document and code file you relied on in `sources`, and say how confident you are. If the answer means your documents are wrong, missing or stale, set `proposedDocChange` (full new content per file, inside your owned paths) with the reason; otherwise leave it out.",
   review:
     "You are REVIEWING finished work in your area. Judge the diff against your documents: does it respect the design / policy, does it need your documents updated, is anything unsafe? Decide: approve; request_changes (concrete reasons the agent can act on, it will be sent back to fix them); or escalate (only when a person must decide, with a plain-language summary and your recommendation).",
-  plan_review:
-    "You are REVIEWING a plan before it runs. Judge it against your documents. Decide: approve; request_changes (concrete reasons; the plan is revised); or escalate (only when a person must decide, with a plain-language summary and your recommendation)."
+  plan_review: [
+    "You are REVIEWING a plan before it runs. Judge it against your documents. Decide: approve; request_changes (concrete reasons; the plan is revised); or escalate (only when a person must decide, with a plain-language summary and your recommendation).",
+    "When the question lists hard stops, give one `hardStops` entry per listed stop. They were found by a keyword check that reads words, not meaning. Use `acts` when the plan does the thing: it reads, stores, adds, changes, rotates, prints or moves a credential, secret or token, or changes how one is kept or who gets it; it deletes or overwrites data, repositories, projects, branches or files other than its own temporary ones, or changes what deleting does; it changes who has access, a role or a membership, or how access is checked; it changes the intervention policy, its presets or gates, the hard stops or the host safety list, or how any of them is applied. Use `mentions_only` when the plan names the thing only to keep it out, guard, redact, test or document it without changing how it works, or the word means something else (a temporary folder its own tests remove, the Unix user a project runs as). Quote the plan's words in `reason`. If you cannot tell, it `acts`.",
+    "Only the Security owner's `mentions_only` clears a stop, and only for credentials, deleting things, user access and the intervention policy; with every owner approving, the plan then runs without asking a person, and your finding is recorded for the person to check later. Payments, force pushes and an agent asking for a human always reach a person, whatever you find. Other owners: judge the design, and report `acts` only when you see it."
+  ].join("\n\n")
 };
 
 export function buildOwnerSystemPrompt(agentPrompt: string, playbook: Pick<Playbook, "instructions">, kind: OwnerRunRecord["kind"]): string {

@@ -2,13 +2,25 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { launchBatch, MAX_PLAN_REVISIONS, parseMaxPlanRevisions } from "@/lib/autonomy/dispatcher";
+import { buildSessionBrief, launchBatch, MAX_OWNER_REPLANS, MAX_PLAN_REVISIONS, parseMaxPlanRevisions } from "@/lib/autonomy/dispatcher";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { classifyDiffPolicyChange, classifyRulesChange } from "@/lib/playbooks/policy-diff";
 import { presetRules } from "@/lib/autonomy/policy";
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
-import { listImprovementTasks, createDocumentationTask, createImprovementTaskFromPlaybook, getSessionById, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listPlaybookRuns, listPlaybooks } from "@/lib/mock-db";
+import {
+  listImprovementTasks,
+  createDocumentationTask,
+  createImprovementTaskFromPlaybook,
+  getImprovementTask,
+  getSessionById,
+  installOwnerTemplatesForProject,
+  listAttentionItems,
+  listAutopilotAudit,
+  listPlaybookRuns,
+  listPlaybooks,
+  patchImprovementTask
+} from "@/lib/mock-db";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { ownersForPlan, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
@@ -286,7 +298,7 @@ describe("owner plan review", () => {
     expect(decision.detail).toContain("Rotation is routine.");
   });
 
-  it("revises the plan with the owners' requested changes, then asks only if they still object", async () => {
+  it("revises the plan with the owners' requested changes, then plans again later with their notes if they still object", async () => {
     owners();
     setPolicy("balanced");
     const prompts: string[] = [];
@@ -304,9 +316,28 @@ describe("owner plan review", () => {
     expect(prompts[1]).toContain("Keep per-project users");
     expect(prompts[0]).not.toContain("Keep per-project users");
     expect(prompts[1]).toContain("Previously proposed plan");
-    expect(result).toMatchObject({ plan: "asked" });
-    expect(listAttentionItems({ status: "open" })[0].detail).toContain("Keep per-project users");
     expect(listAutopilotAudit(PROJECT).filter((e) => e.summary.startsWith("Revised the plan of"))).toHaveLength(MAX_PLAN_REVISIONS);
+    // No person is asked: the session is closed and the task waits, with what the owners still want, for its next plan.
+    expect(result).toMatchObject({ status: "waiting", code: "held" });
+    expect(listAttentionItems({ status: "open" }).filter((i) => i.kind === "decision")).toHaveLength(0);
+    const task = listImprovementTasks("queued").find((t) => t.description.includes("Change lib/project-user-runtime.ts"))!;
+    expect(task).toMatchObject({ ownerReplans: 1, ownerNotes: ["Security: Keep per-project users"], holdReason: "rejected_plan" });
+    expect(buildSessionBrief([task])).toContain("- Security: Keep per-project users");
+    expect(listAutopilotAudit(PROJECT).some((e) => e.summary.includes("sent the plan of") && e.outcome.includes("Keep per-project users"))).toBe(true);
+  });
+
+  it("asks a person once the owners have sent a task's plans back the limit number of times", async () => {
+    owners();
+    setPolicy("balanced");
+    const task = queued("Change lib/project-user-runtime.ts again", "Change the sandbox in lib/project-user-runtime.ts");
+    patchImprovementTask(task.id, { ownerReplans: MAX_OWNER_REPLANS, ownerNotes: ["Security: Keep per-project users"] });
+    const result = await launchBatch(PROJECT, [getImprovementTask(task.id)!], {
+      planRunner: plan("Edit lib/project-user-runtime.ts sandbox"),
+      startAgent,
+      owner: { oneShot: verdictsBy({ Security: { decision: "request_changes", summary: "Too broad.", reasons: ["Keep per-project users"] } }) }
+    });
+    expect(result).toMatchObject({ plan: "asked" });
+    expect(listAttentionItems({ status: "open" }).find((i) => i.kind === "decision")?.detail).toContain("Keep per-project users");
   });
 
   it("starts the revised plan without asking once the owners approve it", async () => {
@@ -410,17 +441,64 @@ describe("the plan gate with owners", () => {
     expect(decisionsOpen()[0].decision?.ruleId.startsWith("hard_stop:")).toBe(true);
   });
 
-  it("treats a planned change to the policy engine as a hard stop and has Security review it", async () => {
+  it("treats a planned change to the policy engine as a hard stop that the owners cannot clear", async () => {
     owners();
     const calls: string[] = [];
+    const mentionsOnly = { ...APPROVE, hardStops: [{ category: "policy_change", finding: "mentions_only", reason: "Only tidies names." }] };
     const result = await launchBatch(PROJECT, [codeTask("Tidy the gates")], {
       planRunner: plans([], planJson("Tidy the gates", ["lib/autonomy/policy.ts"])),
       startAgent,
-      owner: { oneShot: reviewers({ Security: [APPROVE] }, calls) }
+      owner: { oneShot: reviewers({ Security: [mentionsOnly], Architect: [APPROVE] }, calls) }
     });
-    expect(calls).toEqual(["Security"]);
+    expect([...calls].sort()).toEqual(["Architect", "Security"]);
     expect(result).toMatchObject({ plan: "asked" });
     expect(decisionsOpen()[0].decision?.ruleId).toBe("hard_stop:policy_change");
+    expect(decisionsOpen()[0].detail).toContain("it lists a protected file");
+  });
+
+  const securityFinds = (category: string, finding: "mentions_only" | "acts") => ({ ...APPROVE, hardStops: [{ category, finding, reason: "The plan says: rotate the test key in the fixture." }] });
+
+  it("runs a hard-stop plan without asking when Security finds it only mentions the stop and every owner approves", async () => {
+    owners();
+    const result = await launchBatch(PROJECT, [codeTask("Change lib/git-runtime.ts")], {
+      planRunner: plans([], planJson("Rotate the API key in lib/git-runtime.ts")),
+      startAgent,
+      owner: { oneShot: reviewers({ Security: [securityFinds("credentials", "mentions_only")], Architect: [APPROVE] }) }
+    });
+    expect(result).toMatchObject({ plan: "approved" });
+    expect(decisionsOpen()).toHaveLength(0);
+    const cleared = listAutopilotAudit(PROJECT).find((entry) => entry.ruleId === "owner_cleared_stop" && entry.summary.startsWith("The owners cleared"));
+    expect(cleared?.outcome).toContain("only mentions it (The plan says: rotate the test key in the fixture.)");
+    const note = listAttentionItems({ status: "open" }).find((item) => item.title.startsWith("Safety stops the owners cleared on"));
+    expect(note).toMatchObject({ severity: "info" });
+    expect(note?.detail).toContain("credentials, secrets or tokens");
+  });
+
+  it.each([
+    ["an owner finds the plan does it", { Security: [securityFinds("credentials", "mentions_only")], Architect: [{ ...APPROVE, hardStops: [{ category: "credentials", finding: "acts", reason: "It stores a new key." }] }] }, "an owner found that the plan does it"],
+    ["only the Architect finds it mentions it", { Security: [APPROVE], Architect: [securityFinds("credentials", "mentions_only")] }, "the Security owner did not confirm"],
+    ["the Architect cannot review", { Security: [securityFinds("credentials", "mentions_only")] }, "escalated the plan or could not review it"]
+  ] as const)("keeps asking about a hard stop when %s", async (_name, verdicts, reason) => {
+    owners();
+    const result = await launchBatch(PROJECT, [codeTask("Change lib/git-runtime.ts")], {
+      planRunner: plans([], planJson("Rotate the API key in lib/git-runtime.ts")),
+      startAgent,
+      owner: { oneShot: reviewers(verdicts as never) }
+    });
+    expect(result).toMatchObject({ plan: "asked" });
+    expect(decisionsOpen()[0].decision?.ruleId).toBe("hard_stop:credentials");
+    expect(decisionsOpen()[0].detail).toContain(reason);
+  });
+
+  it("never lets the owners clear a force push", async () => {
+    owners();
+    const result = await launchBatch(PROJECT, [codeTask("Change lib/git-runtime.ts")], {
+      planRunner: plans([], planJson("Force push the rewritten branch in lib/git-runtime.ts")),
+      startAgent,
+      owner: { oneShot: reviewers({ Security: [securityFinds("history_rewrite", "mentions_only")], Architect: [APPROVE] }) }
+    });
+    expect(result).toMatchObject({ plan: "asked" });
+    expect(decisionsOpen()[0].detail).toContain("always needs a person");
   });
 
   it("asks an objector again after a revision drops its paths, and starts once it approves", async () => {
@@ -445,8 +523,9 @@ describe("the plan gate with owners", () => {
       owner: { oneShot: reviewers({ Architect: [ask("Explain the helper")] }, calls) }
     });
     expect(calls).toHaveLength(1 + MAX_PLAN_REVISIONS);
-    expect(result).toMatchObject({ plan: "asked" });
-    expect(decisionsOpen()[0].detail).toContain("Explain the helper");
+    expect(result).toMatchObject({ status: "waiting", code: "held" });
+    expect(decisionsOpen()).toHaveLength(0);
+    expect(listImprovementTasks("queued").find((task) => task.ownerNotes?.length)?.ownerNotes).toEqual(["Architect: Explain the helper"]);
     expect(listAutopilotAudit(PROJECT).filter((entry) => entry.summary.startsWith("Revised the plan of")).length).toBeGreaterThan(0);
   });
 
@@ -464,7 +543,7 @@ describe("the plan gate with owners", () => {
     expect(decisionsOpen()[0].detail).toContain("Add a test");
   });
 
-  it("asks when an objector cannot review the revision, or the revision cannot be written", async () => {
+  it("asks when an objector cannot review the revision, and plans again later when the revision cannot be written", async () => {
     const { security } = owners();
     const seen: string[] = [];
     const unavailable = await launchBatch(PROJECT, [codeTask("Change lib/project-user-runtime.ts")], {
@@ -482,7 +561,7 @@ describe("the plan gate with owners", () => {
       startAgent,
       owner: { oneShot: reviewers({ Security: [ask("Keep users")] }) }
     });
-    expect(unrevised).toMatchObject({ plan: "asked" });
+    expect(unrevised).toMatchObject({ status: "waiting", code: "held" });
   });
 
   it("reads the revision limit as a whole number and falls back to 2 with a warning", () => {

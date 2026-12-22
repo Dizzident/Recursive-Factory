@@ -1,6 +1,7 @@
 import { actsOnMention, mentionsWithIntent } from "@/lib/autonomy/hard-stops";
 import { nextCronRun } from "@/lib/cron";
 import type {
+  HardStopFinding,
   InterventionPolicy,
   PlaybookChange,
   PlaybookTrigger,
@@ -352,6 +353,42 @@ export function applyHardStops(outcome: GateOutcome, context: GateContext | unde
   }
   const labels = stops.map((category) => HARD_STOPS[category].toLowerCase()).join("; ");
   return ask(`hard_stop:${stops[0]}`, `This involves ${labels}, which always needs a person.`, stops);
+}
+
+/**
+ * Hard stops the owners may clear on a plan. The keyword check reads words, not meaning, and on this kind of project most
+ * plans name secrets, deletion, access or the policy only to guard, test or document them. Payments, force pushes and an
+ * agent asking for a human always reach a person. Approved by the person who owns this project on 2026-12-22.
+ */
+export const OWNER_CLEARABLE_STOPS: ReadonlySet<HardStopCategory> = new Set<HardStopCategory>(["credentials", "deletion", "access", "policy_change"]);
+
+export interface OwnerStopFinding extends HardStopFinding {
+  /** The finding came from a Security owner. */
+  bySecurity: boolean;
+}
+
+export interface StopClearance {
+  cleared: HardStopCategory[];
+  /** Stops still for a person, each with why. */
+  remaining: Array<{ category: HardStopCategory; why: string }>;
+}
+
+/**
+ * Which of a plan's hard stops the owners' findings on its final version clear. A stop is cleared only when it may be
+ * cleared, a Security owner found that the plan only mentions it, and no owner found that the plan does it. The caller
+ * also needs every owner's approval and no other blocker; a planned change to a protected file is never cleared.
+ */
+export function clearStopsByOwners(stops: readonly HardStopCategory[], findings: readonly OwnerStopFinding[]): StopClearance {
+  const cleared: HardStopCategory[] = [];
+  const remaining: StopClearance["remaining"] = [];
+  for (const category of stops) {
+    const about = findings.filter((finding) => finding.category === category);
+    if (!OWNER_CLEARABLE_STOPS.has(category)) remaining.push({ category, why: "always needs a person" });
+    else if (about.some((finding) => finding.finding === "acts")) remaining.push({ category, why: "an owner found that the plan does it" });
+    else if (!about.some((finding) => finding.bySecurity && finding.finding === "mentions_only" && finding.reason.trim())) remaining.push({ category, why: "the Security owner did not confirm that the plan only mentions it" });
+    else cleared.push(category);
+  }
+  return { cleared, remaining };
 }
 
 export interface PlanRiskInput {

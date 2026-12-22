@@ -1,5 +1,5 @@
 /** Change delivery steps: adapters over the dispatcher, finished-work, owner-review and integration services. */
-import { askForPlanApproval, gatePlanWithoutReview, planBatch, reviewBatchPlan, startApprovedBatch, startOrQueueSession } from "@/lib/autonomy/dispatcher";
+import { askForPlanApproval, gatePlanWithoutReview, planBatch, replanAfterOwnerReview, reviewBatchPlan, startApprovedBatch, startOrQueueSession } from "@/lib/autonomy/dispatcher";
 import type { PlanReviewPhase } from "@/lib/autonomy/dispatcher";
 import { checkFinishedTurn, concludeFinishedTurn, defaultCheckoutRunner, isReviewable } from "@/lib/autonomy/finished-work";
 import { integrationEnabled } from "@/lib/integration";
@@ -58,7 +58,7 @@ export const planReview = guarded(async (context, bag) => {
   const facts = run.states.plan.data?.facts as PlanReviewPhase["facts"] | undefined;
   if (!run.subject.sessionId || !facts) return { status: "skipped", detail: "There is no plan from the autopilot to review.", silent: true };
   const review = await reviewBatchPlan(run.projectId, run.subject.sessionId, facts, { ...deps.dispatch, owner: deps.owner });
-  const data = { review: { gate: review.gate, ownerNote: review.ownerNote, facts: review.facts }, runIds: review.decisions.flatMap((decision) => (decision.runId ? [decision.runId] : [])) };
+  const data = { review: { gate: review.gate, ownerNote: review.ownerNote, facts: review.facts, replan: review.replan }, runIds: review.decisions.flatMap((decision) => (decision.runId ? [decision.runId] : [])) };
   if (!review.decisions.length) return { status: "skipped", detail: "No owner review was needed for this plan.", data };
   return {
     status: "done",
@@ -81,11 +81,16 @@ export const approval = guarded((context, bag) => {
     }
     return waiting(context);
   }
-  let review = run.states.plan_review?.data?.review as Pick<PlanReviewPhase, "gate" | "ownerNote" | "facts"> | undefined;
+  let review = run.states.plan_review?.data?.review as Pick<PlanReviewPhase, "gate" | "ownerNote" | "facts" | "replan"> | undefined;
   if (!review) {
     // The review step was removed from this workflow (a person's decision): the gate alone applies.
     const facts = run.states.plan.data?.facts as PlanReviewPhase["facts"];
     review = { gate: gatePlanWithoutReview(sessionId, facts), ownerNote: "", facts };
+  }
+  if (review.replan?.length) {
+    replanAfterOwnerReview(sessionId, review.replan);
+    bag.launchResult = { status: "waiting", reason: "The owners sent the plan back; the tasks are planned again later with their notes.", code: "held" };
+    return { status: "done", outcome: "failed", summary: "The owners still asked for changes after the revisions; the tasks are planned again later with their notes.", reasons: review.replan };
   }
   if (review.gate.outcome === "ask") {
     const asked = askForPlanApproval(sessionId, review);

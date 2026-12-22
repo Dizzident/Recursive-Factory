@@ -80,12 +80,13 @@ Agents still never get GitHub credentials, app secrets, the database or logs; pu
 
 ## Owners
 
-Owner playbooks (`docs/OWNERS.md`) take decisions off the user's plate inside their area. They plug into the gates, never into the hard stops:
+Owner playbooks (`docs/OWNERS.md`) take decisions off the user's plate inside their area. They plug into the gates, and on plans into some hard stops:
 
 - **Plan approval**: when a plan is risky, the owners of its area review it first; under Balanced all approving replaces asking. Anything else (objection, escalation, unavailable owner) becomes a decision that carries what the owners said. Under "ask every plan" the user decides.
 - **Session acceptance**: after typecheck and tests pass, owners whose `ownedPaths`/`reviewPaths` match the diff review it sequentially, all must approve. `request_changes` resumes the session with the reasons (counted against the escalation limit), `escalate` raises a decision, and an unavailable review escalates.
 - **Task dispatch**: a task with `ownerApproved` (documentation tasks from a consult, improvement tasks an owner raised) needs no further approval, whatever the preset, unless its text touches a hard stop.
-- **Hard stops** still always reach the user; a change to `docs/security/host-safety-list.md` or the policy engine is one. The decision carries the owners' summary and recommendation.
+- **Hard stops** reach the user, with the owners' summary and recommendation. One exception, on plans only: a credentials, deletion, access or policy stop is cleared when the Security owner finds the plan only mentions it and every owner approves (`docs/security/policy.md` §1 has the rule and the checklist). A plan or diff that touches `docs/security/host-safety-list.md`, the policy engine or the workflow rules is never cleared.
+- **Owners still object after the revisions**: the session is closed and its tasks are planned again after 30 minutes with the owners' notes in the brief (`replanAfterOwnerReview`); after `MAX_OWNER_REPLANS` (2) such sends for a task, the user is asked.
 - **Weakening** a security policy is escalated even if the owner approved; tightening is the owner's call (`lib/playbooks/policy-diff.ts`).
 - Every owner decision is an audit entry (`owner_review`) and a run in the owner's history.
 

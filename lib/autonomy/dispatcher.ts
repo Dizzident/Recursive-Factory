@@ -1,13 +1,13 @@
-import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { AUTOPILOT_ACTOR, recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { checkSpend, clearFailures, estimateSessionCostUsd, failureCount, projectSpend, recordFailure } from "@/lib/autonomy/guards";
 import { describeOwnerDecisions, diffHardStopPaths, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary, PlanObjection, PlanReviewResult } from "@/lib/playbooks/owner-review";
-import { consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, plannedSecurityWeakening, securityOwners } from "@/lib/playbooks/plan-owners";
+import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, plannedSecurityWeakening, securityOwners } from "@/lib/playbooks/plan-owners";
 import type { PlanConsult } from "@/lib/playbooks/plan-owners";
 import type { GateOutcome, HardStopCategory, PlanRisk } from "@/lib/autonomy/policy";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
-import { assessPlanRisk, decidePlanApproval, decideTaskDispatch, detectHardStops } from "@/lib/autonomy/policy";
+import { HARD_STOPS, OWNER_CLEARABLE_STOPS, assessPlanRisk, clearStopsByOwners, decidePlanApproval, decideTaskDispatch, detectHardStops } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, listAutopilotProjectIds, loadPolicy } from "@/lib/autonomy/policy-store";
 import { mayAttemptHostWork } from "@/lib/agent-host/backoff";
 import { releaseHostConversations } from "@/lib/agent-host/release";
@@ -24,6 +24,7 @@ import { backoffMs, clearStartFailure, noteStartFailure, startNotBefore } from "
 import { noteUsageLimit, usageLimitedUntil } from "@/lib/dispatch/usage-limit";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
+  createAttentionItem,
   createSession,
   findDecisionByKey,
   getAgentById,
@@ -33,6 +34,7 @@ import {
   getSessionById,
   improvementTaskProjectId,
   listAgents,
+  listAttentionItems,
   listImprovementTasks,
   listSessionsForProject,
   patchImprovementTask,
@@ -158,6 +160,9 @@ export function buildSessionBrief(tasks: ImprovementTask[]): string {
     lines.push("", "Proposed change:", task.proposedChange.trim() || task.description);
     if (task.reflectionText.trim()) {
       lines.push("", "Why (from the source reflection):", task.reflectionText.trim());
+    }
+    if (task.ownerNotes?.length) {
+      lines.push("", "The owners sent an earlier plan for this task back. Address each of these:", ...task.ownerNotes.map((note) => `- ${note}`));
     }
   });
   return lines.join("\n");
@@ -473,14 +478,6 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
   return { ok: true, session, facts: planFacts(planResult, owners) };
 }
 
-export interface PlanReviewPhase {
-  gate: GateOutcome;
-  ownerNote: string;
-  facts: PlanFacts;
-  decisions: OwnerDecisionSummary[];
-  revisions: number;
-}
-
 /** The files a batch changes as far as it is known: documentation changes and the plan's own list. */
 function plannedPaths(tasks: ImprovementTask[], facts: PlanFacts): string[] {
   return [...knownBatchPaths(tasks), ...(facts.changedPaths ?? [])];
@@ -527,7 +524,14 @@ export interface PlanReviewPhase {
   facts: PlanFacts;
   decisions: OwnerDecisionSummary[];
   revisions: number;
+  /** The owners still asked for these changes when the revisions ran out: plan again later with them instead of asking a person. */
+  replan?: string[];
 }
+
+/** Plans for a task the owners may send back after their revisions run out before a person is asked. */
+export const MAX_OWNER_REPLANS = 2;
+/** How long tasks whose plan the owners sent back wait before they are planned again. */
+export const OWNER_REPLAN_HOLD_MS = 30 * 60_000;
 
 /**
  * Phase 2: owners review a risky plan in their area first. Under Balanced their approval replaces asking the user, unless
@@ -546,11 +550,14 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   let risk: PlanRisk;
   const stops = new Set<HardStopCategory>();
   let sensitive = false;
+  let protectedFiles = false;
   const assess = () => {
     const paths = plannedPaths(tasks, facts);
     risk = assessPlanRisk({ newRepositories: facts.newRepositories, filesToModify: facts.filesToModify, text: `${facts.planText}\n${brief}` }, policy.rules.risk);
     planHardStops(facts, paths).forEach((stop) => stops.add(stop));
     sensitive ||= paths.some(isSensitivePath);
+    // A plan that lists a protected file (policy engine, host safety list, workflow rules) changes it: owners never clear that.
+    protectedFiles ||= diffHardStopPaths(paths).length > 0;
     return decidePlanApproval(policy.rules, risk, { hardStops: [...stops] });
   };
   let gate = assess();
@@ -569,7 +576,8 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
         brief,
         riskReasons: risk!.reasons,
         objectors: [...objectors.values()],
-        requiredOwnerIds: sensitive ? securityOwners(projectId).map((owner) => owner.id) : []
+        requiredOwnerIds: requiredPlanOwners(projectId, sensitive, [...stops]),
+        hardStops: [...stops]
       },
       deps.owner
     );
@@ -619,8 +627,13 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   }
 
   const blockers = planBlockers(projectId, facts, sensitive);
-  if (objectors.size) blockers.push(`Still asking for changes: ${[...objectors.values()].map((objection) => objection.ownerName).join(", ")}.`);
   if (last?.status === "needs_user" && !last.reasons) blockers.push("An owner escalated the plan or could not review it.");
+  if (objectors.size && !blockers.length && policy.rules.planApproval !== "ask" && tasks.every((task) => (task.ownerReplans ?? 0) < MAX_OWNER_REPLANS)) {
+    // Only change requests are left and the revisions ran out: plan again later with them rather than ask a person.
+    const replan = [...objectors.values()].flatMap((objection) => objection.reasons.map((reason) => `${objection.ownerName}: ${reason}`));
+    return { gate, ownerNote, facts, decisions, revisions, replan };
+  }
+  if (objectors.size) blockers.push(`Still asking for changes: ${[...objectors.values()].map((objection) => objection.ownerName).join(", ")}.`);
   const documentationOnly = tasks.length > 0 && tasks.every((task) => task.type === "documentation_update" && task.ownerApproved);
   if (blockers.length) {
     gate = withBlockers(gate, blockers);
@@ -630,8 +643,102 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     } else if (documentationOnly) {
       gate = { outcome: "auto", ruleId: "plan_approval", reason: "The owner approved this documentation change." };
     }
+  } else if (gate.outcome === "ask" && stops.size && policy.rules.planApproval !== "ask" && last?.status === "approved") {
+    gate = clearStopsOnPlan(projectId, sessionId, gate, [...stops], last.decisions, protectedFiles);
   }
   return { gate, ownerNote, facts, decisions, revisions };
+}
+
+/** Owners who must review a plan: Security for security documents; Security and the Architect for a stop they may clear. */
+function requiredPlanOwners(projectId: string, sensitive: boolean, stops: readonly HardStopCategory[]): string[] {
+  const clearable = stops.some((stop) => OWNER_CLEARABLE_STOPS.has(stop));
+  const owners = [...(sensitive || clearable ? securityOwners(projectId) : []), ...(clearable ? architectOwners(projectId) : [])];
+  return [...new Set(owners.map((owner) => owner.id))];
+}
+
+/**
+ * Every owner approved a plan that has hard stops. The stops are cleared when the Security owner found that the plan only
+ * mentions each one (`clearStopsByOwners`), a Security owner and an Architect took part, and the plan lists no protected
+ * file. A cleared stop is recorded in the audit list and in a daily attention item, so a person can check it later.
+ */
+function clearStopsOnPlan(
+  projectId: string,
+  sessionId: string,
+  gate: GateOutcome,
+  stops: HardStopCategory[],
+  decisions: readonly OwnerDecisionSummary[],
+  protectedFiles: boolean
+): GateOutcome {
+  const security = new Set(securityOwners(projectId).map((owner) => owner.id));
+  const architects = new Set(architectOwners(projectId).map((owner) => owner.id));
+  const missing: string[] = [];
+  if (protectedFiles) missing.push("it lists a protected file (the policy engine, the host safety list or the workflow rules)");
+  if (!decisions.some((decision) => security.has(decision.ownerId))) missing.push("no Security owner reviewed it");
+  if (!decisions.some((decision) => architects.has(decision.ownerId))) missing.push("no Architect reviewed it");
+  const findings = decisions.flatMap((decision) =>
+    (decision.hardStops ?? []).map((finding) => ({ ...finding, category: finding.category as HardStopCategory, bySecurity: security.has(decision.ownerId), owner: decision.ownerName }))
+  );
+  const clearance = clearStopsByOwners(stops, findings);
+  for (const { category, why } of clearance.remaining) missing.push(`${HARD_STOPS[category].toLowerCase()}: ${why}`);
+  if (missing.length) {
+    return { ...gate, reason: `${gate.reason} The owners could not clear it: ${missing.join("; ")}.` };
+  }
+  const said = findings.map((finding) => `${finding.owner} on ${HARD_STOPS[finding.category]?.toLowerCase() ?? finding.category}: ${finding.finding === "acts" ? "does it" : "only mentions it"} (${finding.reason})`);
+  const labels = clearance.cleared.map((category) => HARD_STOPS[category].toLowerCase()).join("; ");
+  recordAutopilotEvent({
+    projectId,
+    ruleId: "owner_cleared_stop",
+    kind: "automatic",
+    summary: `The owners cleared the safety stop on the plan of ${sessionId} (${labels})`,
+    outcome: said.join(" | ").slice(0, 2000),
+    refs: { sessionId, stops: clearance.cleared.join(",") }
+  });
+  noteClearedStop(projectId, sessionId, labels, said);
+  logger.info("owners cleared plan hard stops", { projectId, sessionId, stops: clearance.cleared });
+  return {
+    outcome: "auto",
+    ruleId: "owner_cleared_stop",
+    reason: `The plan names ${labels}, but the Security owner found that it only mentions ${clearance.cleared.length === 1 ? "it" : "them"} and every owner approved, so you were not asked. It is listed for you to check.`
+  };
+}
+
+/** One open item per project and day lists the cleared stops, so a person can check them without being asked first. */
+function noteClearedStop(projectId: string, sessionId: string, labels: string, said: readonly string[]): void {
+  const title = `Safety stops the owners cleared on ${new Date().toISOString().slice(0, 10)}`;
+  const open = listAttentionItems({ projectIds: [projectId], status: "open" }).find((item) => item.title === title);
+  const intro = "Plans that ran without asking you because the Security owner found they only mention a safety topic. Check any you doubt; the session page has the plan.";
+  const entry = `- ${sessionId} (${labels}): ${said.join("; ")}`.slice(0, 1500);
+  createAttentionItem({
+    projectId,
+    severity: "info",
+    title,
+    detail: `${open?.detail ?? intro}\n${entry}`.slice(-12000),
+    recommendation: "Read the owners' reasons. If one is wrong, stop that session and tell the operator, so the checklist in docs/security/policy.md can be fixed.",
+    link: `/projects/${projectId}/autonomy`
+  });
+}
+
+/**
+ * The owners still asked for changes after the revisions: close the session, put its tasks back with the owners' notes for
+ * the next plan, and count it. After MAX_OWNER_REPLANS sends, a person is asked instead (`reviewBatchPlan`).
+ */
+export function replanAfterOwnerReview(sessionId: string, notes: readonly string[], now: Date = new Date()): boolean {
+  const session = getSessionById(sessionId);
+  if (!session) return false;
+  const tasks = (session.dispatchedTaskIds ?? []).map((id) => getImprovementTask(id)).filter((task): task is ImprovementTask => task?.dispatchSessionId === sessionId);
+  if (!releaseRejectedSession(sessionId, AUTOPILOT_ACTOR, now, OWNER_REPLAN_HOLD_MS)) return false;
+  for (const task of tasks) {
+    patchImprovementTask(task.id, { ownerNotes: notes.slice(0, 12), ownerReplans: (task.ownerReplans ?? 0) + 1 });
+  }
+  recordAutopilotEvent({
+    projectId: session.projectId,
+    ruleId: "owner_review",
+    kind: "automatic",
+    summary: `The owners sent the plan of ${sessionId} back after its revisions; it is planned again with their notes`,
+    outcome: notes.join(" | ").slice(0, 2000),
+    refs: { sessionId }
+  });
+  return true;
 }
 
 /** Phase 3: ask the user when the plan_approval gate says so. */
@@ -1010,7 +1117,7 @@ export function onSessionFailed(sessionId: string): void {
  * A dispatched plan was rejected: the session is closed (an open one would keep holding its predicted areas) and its
  * tasks go back to the queue, held for a while. Not a failure: nothing counts against retries and no reflection runs.
  */
-export function releaseRejectedSession(sessionId: string, actorUserId: string, now: Date = new Date()): boolean {
+export function releaseRejectedSession(sessionId: string, actorUserId: string, now: Date = new Date(), holdMs: number = REJECTION_HOLD_MS): boolean {
   const reason = "Its plan was rejected.";
   const session = getSessionById(sessionId);
   if (!session?.dispatchedTaskIds?.length || session.status === "executing" || session.status === "completed" || session.status === "failed") {
@@ -1021,7 +1128,7 @@ export function releaseRejectedSession(sessionId: string, actorUserId: string, n
   clearStartFailure(sessionId);
   releaseHostConversations(sessionId);
   cleanupSessionWorktree(sessionId);
-  const holdUntil = new Date(now.getTime() + REJECTION_HOLD_MS).toISOString();
+  const holdUntil = new Date(now.getTime() + holdMs).toISOString();
   for (const taskId of session.dispatchedTaskIds) {
     if (getImprovementTask(taskId)?.dispatchSessionId === sessionId) {
       patchImprovementTask(taskId, { status: "queued", dispatchSessionId: undefined, holdUntil, holdReason: "rejected_plan" });

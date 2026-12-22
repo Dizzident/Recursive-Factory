@@ -9,7 +9,7 @@ import { classifyDiffPolicyChange } from "@/lib/playbooks/policy-diff";
 import { capText, redactText } from "@/lib/playbooks/text";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import { sessionWorkingDirectory } from "@/lib/session-workspace";
-import type { OwnerVerdict, Playbook } from "@/lib/types";
+import type { HardStopFinding, OwnerVerdict, Playbook } from "@/lib/types";
 
 const logger = getLogger("playbooks.owner-review");
 const GIT_TIMEOUT_MS = 60_000;
@@ -40,6 +40,8 @@ export interface OwnerDecisionSummary {
   files?: string[];
   /** Set when the owner approved a change that weakens a security policy and the gate escalated it. */
   weakens?: string[];
+  /** Plan reviews: the owner's finding on each hard stop the question listed. */
+  hardStops?: HardStopFinding[];
 }
 
 export type OwnerGateResult =
@@ -148,6 +150,7 @@ async function reviewByOwner(
     summary: verdict.summary,
     reasons: verdict.decision === "request_changes" ? verdict.reasons : undefined,
     recommendation: verdict.decision === "escalate" ? verdict.recommendation : undefined,
+    ...(verdict.hardStops?.length ? { hardStops: verdict.hardStops } : {}),
     runId: run.id
   };
 }
@@ -307,6 +310,8 @@ export async function reviewPlanWithOwners(
     riskReasons: readonly string[];
     objectors?: readonly PlanObjection[];
     requiredOwnerIds?: readonly string[];
+    /** Hard stops the keyword check found: each owner gives a finding per stop. */
+    hardStops?: readonly string[];
   },
   deps: OwnerRunDeps = {}
 ): Promise<PlanReviewResult> {
@@ -328,7 +333,7 @@ export async function reviewPlanWithOwners(
       {
         kind: "plan_review",
         subject: input.sessionId,
-        question: `Review this plan before it runs (session ${input.sessionId}). Why it is flagged: ${input.riskReasons.join("; ") || "it touches your area"}.${earlier.length ? ` You asked for these changes to the previous version; check each: ${earlier.join("; ")}` : ""}`,
+        question: `Review this plan before it runs (session ${input.sessionId}). Why it is flagged: ${input.riskReasons.join("; ") || "it touches your area"}.${input.hardStops?.length ? ` Hard stops found by the keyword check: ${input.hardStops.join(", ")}. Give your finding on each.` : ""}${earlier.length ? ` You asked for these changes to the previous version; check each: ${earlier.join("; ")}` : ""}`,
         material: capText(redactText(input.planText), MAX_DIFF_CHARS, "plan"),
         sessionId: input.sessionId
       },
@@ -364,7 +369,12 @@ export async function reviewPlanWithOwners(
 export function describeOwnerDecisions(decisions: readonly OwnerDecisionSummary[]): string {
   if (!decisions.length) return "";
   return `\n\nWhat the owners said:\n${decisions
-    .map((d) => `- ${d.ownerName} (${d.decision.replace("_", " ")}): ${d.summary}${d.reasons?.length ? ` Concerns: ${d.reasons.join("; ")}` : ""}${d.recommendation ? ` Recommendation: ${d.recommendation}` : ""}`)
+    .map(
+      (d) =>
+        `- ${d.ownerName} (${d.decision.replace("_", " ")}): ${d.summary}${d.reasons?.length ? ` Concerns: ${d.reasons.join("; ")}` : ""}${d.recommendation ? ` Recommendation: ${d.recommendation}` : ""}${
+          d.hardStops?.length ? ` Hard stops: ${d.hardStops.map((f) => `${f.category} ${f.finding === "acts" ? "is done" : "only mentioned"} (${f.reason})`).join("; ")}` : ""
+        }`
+    )
     .join("\n")}`;
 }
 

@@ -39,6 +39,10 @@ export function securityOwners(projectId: string): Playbook[] {
   return listConsultableOwners(projectId).filter((owner) => owner.templateKey === "security-owner");
 }
 
+export function architectOwners(projectId: string): Playbook[] {
+  return listConsultableOwners(projectId).filter((owner) => owner.templateKey === "architect-owner");
+}
+
 /** The files a batch is known to change before it is planned: those of its documentation changes. */
 export function knownBatchPaths(tasks: readonly ImprovementTask[]): string[] {
   return [...new Set(tasks.flatMap((task) => task.docChange?.files.map((file) => file.path) ?? []))];

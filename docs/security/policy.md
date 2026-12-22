@@ -14,6 +14,17 @@ Whatever the intervention preset or override (`applyHardStops`, `lib/autonomy/po
 - changing the intervention policy or the host safety list;
 - anything an agent says needs a human decision.
 
+**Owners may clear a stop on a plan** (approved by the person who owns this project on 2026-12-22; `clearStopsByOwners`, `lib/autonomy/policy.ts`): for credentials, deleting things, user access and the intervention policy only, when the Security owner finds that the plan only mentions each one, every owner who reviewed approves (Security and the Architect both take part), no owner finds that the plan does it, and the plan lists no protected file (below). The plan then runs; each cleared stop is in the audit list (`owner_cleared_stop`) and in a daily attention item for a person to check. Payments, force pushes and an agent asking for a human are never cleared. Finished work is not covered: a diff that touches a protected file still asks a person.
+
+What "does it" means, per category (the owners' checklist; if an owner cannot tell, it does it):
+
+| Stop | Does it | Only mentions it |
+|---|---|---|
+| Credentials | reads, stores, adds, changes, rotates, prints or moves a credential, secret or token; changes how one is kept, redacted or who gets it | keeps it out of logs, prompts or files without changing the redaction; tests that it stays out; names it in a document |
+| Deleting | deletes or overwrites data, repositories, projects, branches, records or files other than its own temporary ones; changes what deleting does | its own tests or scripts remove what they created (a test's temp folder); documents deletion |
+| User access | changes who has access, a role or a membership, or how access is checked | names a role in a message or a test fixture; the project's Unix user (that is the sandbox, a risky area instead) |
+| Intervention policy | changes the presets, gates, hard stops, the host safety list or how any is applied | reads the policy to show it; documents it; quotes a rule in a test |
+
 Detection reads words, not meaning (`lib/autonomy/hard-stops.ts`): a mention is set aside only when clearly negated or protective. A credentials mention also counts only when the plan does something with it: a handling verb (read, store, add, rotate, use, need and so on) within a few words in the same clause, a negation just before it, or a negated safeguard after it ("the password is not required"); naming secrets only to guard or test them is not a stop (`actsOnMention`). The person who owns this project approved this narrowing on 2026-12-22. The same day they approved dropping "project user" from the access stop: here it names the Unix account a project runs as, so it stopped every sandbox plan; adding, removing or inviting project members still stops, and sandbox changes stay risky plans that the owners review. Finished work that changes `docs/security/host-safety-list.md` or `lib/autonomy/policy.ts` / `policy-store.ts` asks a person (`diffHardStopPaths`, `lib/playbooks/owner-review.ts`). A change that weakens a security document is escalated even if the owner approved it (`lib/playbooks/policy-diff.ts`).
 
 ## 2. What agents may and may not do
