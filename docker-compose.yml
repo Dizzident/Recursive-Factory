@@ -25,6 +25,8 @@ services:
       RF_SCHEDULER_ENABLED: "1"
       RF_CLAUDE_AUTO_UPDATE_ENABLED: "1"
       RF_CLAUDE_NPM_PACKAGE: "@anthropic-ai/claude-code"
+      # Reflections on large sessions stopped at the $0.50 default (6 lost on 2026-12-22); the owner asked to ignore the budget.
+      RF_REFLECTION_MAX_BUDGET_USD: ${RF_REFLECTION_MAX_BUDGET_USD:-2}
       # Optional deployment-wide Claude login for every project (create with `claude setup-token`, put it in .env).
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
     volumes:
