@@ -96,7 +96,7 @@ export function validatePlaybookInput(input: PlaybookInput): string[] {
   if (input.effort !== undefined && !(PLAYBOOK_EFFORTS as readonly string[]).includes(input.effort)) {
     errors.push("Unknown effort level.");
   }
-  if (input.model !== undefined && !/^[A-Za-z0-9._:\-\[\]]{1,64}$/.test(input.model)) {
+  if (input.model !== undefined && !/^[A-Za-z0-9._:\-[\]]{1,64}$/.test(input.model)) {
     errors.push("Model may only contain letters, digits and . _ : - [ ].");
   }
   return errors;

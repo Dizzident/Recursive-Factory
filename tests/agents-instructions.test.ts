@@ -17,7 +17,7 @@ function sessionSection(): string {
 describe("AGENTS.md session rules", () => {
   it("asks for typecheck and tests before committing, without leftover files", () => {
     const section = sessionSection();
-    expect(section).toContain("Run `npm run typecheck` and `npm test` before committing.");
+    expect(section).toContain("Run `npm run lint`, `npm run typecheck` and `npm test` before committing.");
     expect(section).toContain("Tests must not leave files outside their own temp dir");
   });
 
@@ -28,6 +28,14 @@ describe("AGENTS.md session rules", () => {
     );
     expect(section).toContain(
       "A reused helper must keep its existing password hashing, encryption and redaction; never add a parallel helper that skips them.",
+    );
+  });
+
+  it("asks to prefer the file tools and to verify scripted edits", () => {
+    const section = sessionSection();
+    expect(section).toContain("Prefer the Write and Edit tools for creating and changing files.");
+    expect(section).toContain(
+      "After any bulk scripted edit or heredoc file creation, verify with `git status` and `ls` that every expected file exists, and with `git diff` that every intended change was applied",
     );
   });
 
