@@ -45,6 +45,32 @@ Everything is stored as records in the generic `records` table through `lib/mock
 Report schema: `{ summary, health: ok|degraded|failing, findings: [{ severity, title, detail, recommendation, kind }] }`
 with `kind` one of `attention | improvement | info`.
 
+### Checking the schemas against the real CLI
+
+```
+npm run smoke:reviewer-schemas              # check only
+npm run smoke:reviewer-schemas -- --record  # also write the fixtures
+```
+
+Run it by hand after changing `lib/playbooks/schema.ts` or `doc-change.ts`, the Playbook Reviewer or Feedback Triage
+collectors, or after a Claude Code upgrade. It is not part of `npm test` or CI: it needs a Claude login and costs money.
+It makes three small Haiku calls (a probe and one per playbook) with made-up data, each capped at $0.05, so about $0.15
+at most (the CLI checks the cap between steps and can overshoot slightly). Claude gets no file, shell or web tool and no
+MCP server; the script stops unless `claude --help` lists the flags it needs and the CLI's own init event confirms this.
+The answers must pass `parsePlaybookReport` with no entry dropped. It checks schema shapes, not tool use or whether a
+full-size prompt fits the production budget.
+
+It refuses to start, with no override, when: it runs as root; `/srv/recursive-factory/data`, `/srv/recursive-factory/logs`
+or `/run/secrets` can be listed or traversed; `SESSION_SECRET`, `APP_ENCRYPTION_KEY`, `GITHUB_CLIENT_SECRET`,
+`GITHUB_TOKEN` or `GH_TOKEN` is set; the repository's `.env` or `/proc/1/environ` can be opened; or a check fails
+unexpectedly. The Claude CLI receives only `HOME`, `PATH`, `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY`.
+
+`--record` writes `result-reviewer-report.json` and `result-triage-report.json` in `tests/fixtures/claude-cli/`, only
+when every case passed. Only the final result object is kept. Account, organization, email, user id, billing and
+subscription fields are dropped; ids, local paths and user and project names become placeholders. Nothing is written if
+either file has a line that looks like it holds a secret or an email address (only file and line are reported). A new
+token counter added by a CLI upgrade is refused until it is added to `USAGE_COUNTER_KEYS` and its test.
+
 ### Stop reasons
 
 | CLI / process outcome | Run status |
