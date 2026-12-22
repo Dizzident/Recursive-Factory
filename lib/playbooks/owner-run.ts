@@ -33,6 +33,7 @@ export const MAX_QUESTION_CHARS = 4000;
 export const MAX_MATERIAL_CHARS = 40_000;
 /** One change an owner asks for. It reaches the plan or the session, so a normal note passes whole. */
 export const MAX_REASON_CHARS = 2000;
+const MAX_REASONS = 12;
 
 export interface OwnerRunDeps {
   oneShot?: (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
@@ -204,7 +205,8 @@ export function parseVerdict(raw: string): OwnerVerdict | undefined {
   const withStops = <T extends object>(verdict: T) => (hardStops ? { ...verdict, hardStops } : verdict);
   if (obj.decision === "approve") return withStops({ decision: "approve" as const, summary });
   if (obj.decision === "request_changes") {
-    const reasons = (Array.isArray(obj.reasons) ? obj.reasons : []).map((reason) => prose(reason, MAX_REASON_CHARS)).filter(Boolean).slice(0, 12);
+    const all = (Array.isArray(obj.reasons) ? obj.reasons : []).map((reason) => prose(reason, MAX_REASON_CHARS)).filter(Boolean);
+    const reasons = all.length > MAX_REASONS ? [...all.slice(0, MAX_REASONS), `…[${all.length - MAX_REASONS} more reasons omitted]`] : all;
     return withStops({ decision: "request_changes" as const, summary, reasons: reasons.length ? reasons : [summary] });
   }
   if (obj.decision === "escalate") return withStops({ decision: "escalate" as const, summary, recommendation: prose(obj.recommendation, 1000) || "Review the change and decide." });

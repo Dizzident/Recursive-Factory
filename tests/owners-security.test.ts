@@ -154,9 +154,8 @@ describe("execution prompts list only owner documents that exist in the worktree
   it("names only the patterns that have a document, and says when an owner has none", () => {
     const prompt = promptFor(templateProject().id, worktree("docs/architecture/overview.md"));
     expect(ownerLine(prompt, "Architect")).toContain("Architect owns docs/architecture/**.");
-    expect(prompt).not.toContain("docs/decisions/**");
-    expect(ownerLine(prompt, "Security")).toContain("Security has no documents yet. Reviews changes to: lib/auth*");
-    expect(prompt).not.toContain("docs/security/**");
+    expect(ownerLine(prompt, "Architect")).toContain("No document exists yet for docs/decisions/**: do not look for it.");
+    expect(ownerLine(prompt, "Security")).toContain("Security has no documents yet: none exists for docs/security/**, so do not look for one. Reviews changes to: lib/auth*");
     expect(section(prompt)).toContain("Their documents are in the repository");
     expect(section(prompt)).toContain("needs that owner's approval");
   });
@@ -166,8 +165,8 @@ describe("execution prompts list only owner documents that exist in the worktree
     mkdirSync(join(root, "docs/architecture/empty"), { recursive: true });
     mkdirSync(join(root, "docs/security"), { recursive: true });
     const prompt = promptFor(templateProject().id, root);
-    expect(prompt).toContain("Architect has no documents yet.");
-    expect(prompt).toContain("Security has no documents yet.");
+    expect(prompt).toContain("Architect has no documents yet:");
+    expect(prompt).toContain("Security has no documents yet:");
     expect(section(prompt)).not.toContain("are in the repository");
     expect(section(prompt)).not.toContain("read the owner documents");
     expect(section(prompt)).toContain("needs that owner's approval");
@@ -191,18 +190,18 @@ describe("execution prompts list only owner documents that exist in the worktree
     symlinkSync(join(outside, "real"), join(root, "docs/decisions"));
     symlinkSync(join(outside, "real"), join(root, "docs/security"));
     const prompt = promptFor(templateProject().id, root);
-    expect(prompt).toContain("Architect has no documents yet.");
-    expect(prompt).toContain("Security has no documents yet.");
+    expect(prompt).toContain("Architect has no documents yet:");
+    expect(prompt).toContain("Security has no documents yet:");
 
     const linkedParent = worktree("README.md");
     symlinkSync(worktree("architecture/a.md"), join(linkedParent, "docs"));
-    expect(promptFor(templateProject().id, linkedParent)).toContain("Architect has no documents yet.");
+    expect(promptFor(templateProject().id, linkedParent)).toContain("Architect has no documents yet:");
   });
 
   it("matches custom patterns: an exact file, a leading glob and a partial name", () => {
     const project = customProject("GOVERNANCE.md", "**/SECURITY.md", "notes/adr-*");
     const some = promptFor(project.id, worktree("packages/api/SECURITY.md", "notes/adr-7/body.md", "GOVERNANCE.txt"));
-    expect(ownerLine(some, "Keeper")).toContain("Keeper owns **/SECURITY.md, notes/adr-*.");
+    expect(ownerLine(some, "Keeper")).toContain("Keeper owns **/SECURITY.md, notes/adr-*. No document exists yet for GOVERNANCE.md:");
     const exact = promptFor(project.id, worktree("GOVERNANCE.md", "notes/other.md"));
     expect(ownerLine(exact, "Keeper")).toContain("Keeper owns GOVERNANCE.md.");
   });
@@ -216,7 +215,7 @@ describe("execution prompts list only owner documents that exist in the worktree
 
   it("ignores dependencies and git's own files unless the pattern names them", () => {
     const root = worktree("node_modules/pkg/SECURITY.md", ".git/SECURITY.md");
-    expect(promptFor(customProject("**/SECURITY.md").id, root)).toContain("Keeper has no documents yet.");
+    expect(promptFor(customProject("**/SECURITY.md").id, root)).toContain("Keeper has no documents yet:");
     expect(promptFor(customProject("**/node_modules/**/SECURITY.md").id, root)).toContain("Keeper owns **/node_modules/**/SECURITY.md.");
   });
 
