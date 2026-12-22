@@ -488,16 +488,45 @@ interface RunCommandInput {
 
 const ALLOWED_COMMANDS = new Set(["npm", "claude"]);
 
+const MAINTENANCE_ENV_KEYS = [
+  "PATH",
+  "HOME",
+  "TMPDIR",
+  "LANG",
+  "LC_ALL",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR"
+];
+
+/**
+ * The environment for maintenance commands. They can run as root and run third-party code (install scripts), so this is
+ * an allow list: app secrets, the Claude login, RF_* and anything added later stay out until listed here.
+ */
+export function buildMaintenanceEnv(source: Record<string, string | undefined>): NodeJS.ProcessEnv {
+  const env: Record<string, string> = {};
+  for (const key of MAINTENANCE_ENV_KEYS) {
+    const value = source[key];
+    if (value?.trim()) {
+      env[key] = value;
+    }
+  }
+  return env as NodeJS.ProcessEnv;
+}
+
 export async function runAllowlistedCommand(input: RunCommandInput): Promise<{ code: number; stdout: string; stderr: string }> {
   if (!ALLOWED_COMMANDS.has(input.command)) {
     throw new Error(`Disallowed command: ${input.command}`);
   }
   return new Promise((resolve, reject) => {
     const child = spawn(input.command, input.args, {
-      env: {
-        ...process.env,
-        ...(input.env || {})
-      },
+      env: buildMaintenanceEnv({ ...process.env, ...input.env }),
       stdio: ["ignore", "pipe", "pipe"]
     });
     let stdout = "";
