@@ -22,7 +22,7 @@ import {
   updateSystemSettings,
   updateParentRepositoryGuideContent
 } from "@/lib/mock-db";
-import { makeTempDir } from "./temp";
+import { makePassableTempDir, makeTempDir } from "./temp";
 
 describe("github integration", () => {
   it("creates a parent repository for each new project", () => {
@@ -137,7 +137,7 @@ describe("github integration", () => {
     const guideContent = "# Shared Guide\n\n- Same content in AGENTS and CLAUDE";
     updateParentRepositoryGuideContent(project.id, guideContent);
 
-    const checkoutRoot = mkdtempSync(join(tmpdir(), "rf-checkout-"));
+    const checkoutRoot = makePassableTempDir("rf-checkout-");
     try {
       const checkout = checkoutProjectRepositories({ projectId: project.id, destinationRoot: checkoutRoot });
       expect(checkout).toBeTruthy();
@@ -196,7 +196,7 @@ describe("github integration", () => {
       "implementation_plan.md"
     ]);
 
-    const checkoutRoot = mkdtempSync(join(tmpdir(), "rf-checkout-init-files-"));
+    const checkoutRoot = makePassableTempDir("rf-checkout-init-files-");
     try {
       const checkout = checkoutProjectRepositories({ projectId: project.id, destinationRoot: checkoutRoot });
       expect(checkout).toBeTruthy();
@@ -227,7 +227,7 @@ describe("github integration", () => {
     const settings = getSystemSettings();
     updateSystemSettings({
       defaultAiModel: settings.defaultAiModel,
-      storagePath: makeTempDir("rf-storage-"),
+      storagePath: makePassableTempDir("rf-storage-"),
       githubAppSettings: settings.githubAppSettings
     });
 

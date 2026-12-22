@@ -95,6 +95,8 @@ export interface Session {
   agentTurn?: AgentTurnState;
   /** Set when the autopilot started this session from queued improvement tasks. */
   dispatchedTaskIds?: string[];
+  /** Earlier work that looks like one of those tasks: a verify-first note only, never read by a gate (lib/autonomy/prior-work.ts). */
+  priorWork?: PriorWorkReference[];
   /** The plan is approved and the autopilot starts the agent as soon as no other session of the project is executing. */
   autoStart?: boolean;
   /** The session's own git worktree (absolute path), set when the agent first starts. Absent on legacy sessions (shared checkout). */
@@ -119,6 +121,15 @@ export interface Session {
   updatedAt: string;
 }
 
+export interface PriorWorkReference {
+  /** The queued task that looks done. */
+  taskId: string;
+  /** "task <id>", "plan line <n>" or "commit <id>". */
+  ref: string;
+  /** Redacted, capped text of the earlier work. */
+  excerpt: string;
+}
+
 export interface IntegrationState {
   status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "escalated";
   /** Merge attempts that were sent back to the session (conflict or failing checks). */
@@ -129,6 +140,11 @@ export interface IntegrationState {
   message?: string;
   /** Commit on rf/integration after a clean merge. */
   mergedCommit?: string;
+  /** The rf/integration commit named in the last hand-back message; the finished branch must contain it while it is still on rf/integration. */
+  integrationCommit?: string;
+  /** Files a trial merge at that commit reports as conflicting (cleaned, capped); absent when not looked for or unknown. */
+  conflictFiles?: string[];
+  conflictFilesOmitted?: number;
 }
 
 /** The project's integration branch (rf/integration): what has been merged into it and whether it can go to the default branch. */

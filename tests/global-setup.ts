@@ -47,12 +47,14 @@ export default function setup(): () => void {
   const remove = () => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   const tmp = join(root, "tmp");
   try {
-    chmodSync(root, 0o700);
+    // As root, project users the tests create must pass through to their folders (tests/temp.ts PASSABLE_MODE).
+    const mode = process.getuid?.() === 0 ? 0o711 : 0o700;
+    chmodSync(root, mode);
     // The RF_* directory goes beside `tmp`, so it does not count as a leftover.
     process.env.TMPDIR = root;
     applyHermeticEnv(process.env);
-    mkdirSync(tmp, { mode: 0o700 });
-    chmodSync(tmp, 0o700);
+    mkdirSync(tmp, { mode });
+    chmodSync(tmp, mode);
     process.env.TMPDIR = tmp;
   } catch (error) {
     restore();

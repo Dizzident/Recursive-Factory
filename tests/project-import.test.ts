@@ -262,7 +262,8 @@ describe("checkout of a real git repository", () => {
     );
     const project = createProject({ name: "Real Checkout", description: "d", githubOrg: "octo", createdByUserId: "u-admin" });
     updateParentRepositoryGuideContent(project.id, "# Stored template");
-    const root = mkdtempSync(join(tmpdir(), "rf-real-checkout-"));
+    const { makePassableTempDir } = await import("./temp");
+    const root = makePassableTempDir("rf-real-checkout-");
     try {
       const repoPath = join(root, getParentRepositoryByProjectId(project.id)!.githubRepoName);
       mkdirSync(join(repoPath, ".git"), { recursive: true });

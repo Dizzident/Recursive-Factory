@@ -19,5 +19,5 @@ export function buildAgentHostBundle() {
     remove();
     throw new Error(`the agent host bundle did not build: ${result.stderr}`);
   }
-  return { dir, host: join(dir, "dist", "agent-host.js"), ctl: join(dir, "dist", "agent-host-ctl.js"), remove };
+  return { dir, host: join(dir, "dist", "agent-host.js"), ctl: join(dir, "dist", "agent-host-ctl.js"), maintenanceCheck: join(dir, "dist", "maintenance-check.js"), remove };
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Bundles the agent host and its control tool into plain JavaScript, so both run with plain `node`:
+// Bundles the agent host, its control tool and the maintenance check into plain JavaScript, so they run with plain `node`:
 //
 //   node scripts/build-agent-host.mjs [outDir]      (default: dist/, also `npm run build:agent-host`)
 //
@@ -16,7 +16,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = resolve(root, process.argv[2] ?? "dist");
 const requireFromRoot = createRequire(resolve(root, "package.json"));
 
-const ENTRIES = { "agent-host.js": "scripts/agent-host.mjs", "agent-host-ctl.js": "scripts/agent-host-ctl.mjs" };
+const ENTRIES = { "agent-host.js": "scripts/agent-host.mjs", "agent-host-ctl.js": "scripts/agent-host-ctl.mjs", "maintenance-check.js": "scripts/maintenance-check.mjs" };
 
 /** Bare specifiers are npm packages or built-ins; "@/", relative and absolute ones are the app's own sources. */
 function isExternal(id) {

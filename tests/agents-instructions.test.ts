@@ -103,6 +103,17 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("warns against commands that wait on stdin and loops without a per-step timeout", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "Do not run a command that reads stdin when nothing feeds it (for example a bare `cat >` or `cat > /dev/null`): it waits until the tool times out.",
+      "Run multi-step scripts with `< /dev/null`, except where the command takes its input from a heredoc or pipe, which that redirect would replace.",
+      "Give each step of a long loop its own `timeout`, and treat a timed-out step (exit status 124) as a failure.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("asks to typecheck after each file of a multi-file edit", () => {
     expect(sessionSection()).toContain(
       "For edits spanning several files, run `npx tsc --noEmit` after editing each file, not after a batch of scripted (for example Python) replacements.",

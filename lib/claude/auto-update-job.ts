@@ -1,4 +1,4 @@
-import { runAllowlistedCommand } from "@/lib/scheduler";
+import { runAllowlistedCommand } from "@/lib/maintenance-command";
 import type { JobResult } from "@/lib/scheduler";
 
 const DEFAULT_CLAUDE_NPM_PACKAGE = process.env.RF_CLAUDE_NPM_PACKAGE?.trim() || "@anthropic-ai/claude-code";

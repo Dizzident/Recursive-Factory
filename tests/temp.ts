@@ -14,6 +14,21 @@ export function makeTempDir(prefix: string, parent: string = tmpdir()): string {
   return dir;
 }
 
+/**
+ * Run as root (the CI container runs the tests as root, like the app), the code under test switches to a project's
+ * user for chmod and git, and that user must be able to pass through the folders above its project folder, as it
+ * can through the production code root. This mode lets other users pass through but not list; as any other user it
+ * is 0700, like makeTempDir.
+ */
+export const PASSABLE_MODE = process.getuid?.() === 0 ? 0o711 : 0o700;
+
+/** Like makeTempDir, for a code root or checkout that a project's user must reach when the tests run as root. */
+export function makePassableTempDir(prefix: string, parent: string = tmpdir()): string {
+  const dir = makeTempDir(prefix, parent);
+  chmodSync(dir, PASSABLE_MODE);
+  return dir;
+}
+
 export function removeTempDirs(): void {
   for (const dir of made) {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

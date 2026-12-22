@@ -158,6 +158,18 @@ Deploying (run by the operator on the server, never by an agent):
 - `scripts/deploy-agent-host.sh` updates the agent host: pauses every conversation at a turn boundary, recreates the host, resumes them.
   The first time after the host became a bundle, run `deploy-web.sh` before it.
 
+After `scripts/deploy-web.sh`, the operator can check the maintenance commands in the deployed container, while no
+Claude auto-update is running:
+
+```bash
+docker compose exec app node dist/maintenance-check.js
+```
+
+It runs the auto-update job once, so it is a **real global npm install as root**. It prints the names (never the values)
+of the variables npm and claude receive, checks that the npm global prefix is `/usr/local` (pass another path to expect
+that instead) before and after, and exits non-zero on any failure. `exec` uses the container's configured environment,
+which can differ from the environment of the running app process.
+
 The agent host runs from a bundle (`dist/agent-host.js`, built with its control tool by the image build). To build and
 run it outside Docker, from the repository root:
 
