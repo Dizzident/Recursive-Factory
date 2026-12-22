@@ -161,9 +161,13 @@ describe("buildExecutionPrompt", () => {
     for (const plan of ["Steps:\n1. Do it", ""]) {
       const prompt = buildExecutionPrompt({ initialPrompt: "Do it", plan });
       const rules = prompt.slice(prompt.indexOf("## Working rules"));
-      expect(rules).toContain("confirm the test fails");
-      expect(rules).toContain("Do not use `git stash` or `git reset --hard`");
+      expect(rules).toContain("see it fail by writing and running it before the fix");
+      expect(rules).toContain("never disables or weakens a safety check in the working tree");
+      expect(rules).toContain("report the test as not seen to fail");
       expect(rules).toContain("do not claim the test would catch it");
+      expect(rules).toContain("Do not use `git stash` or `git reset --hard`");
+      expect(rules).toContain("do not commit a failing test on its own");
+      expect(rules).not.toContain("temporarily revert");
     }
   });
 });

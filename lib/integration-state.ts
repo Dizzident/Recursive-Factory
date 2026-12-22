@@ -1,7 +1,15 @@
+import { join } from "node:path";
+
 import { readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import type { IntegrationBranchState } from "@/lib/types";
 
 export const INTEGRATION_BRANCH = "rf/integration";
+
+/** Where the project's integration branch is checked out; the directory exists once integration has run. */
+export function integrationWorktreePath(sourceCodeRoot: string, projectId: string): string {
+  // Not under `worktrees/`: that folder belongs to sessions and is reconciled against the session list at boot.
+  return join(sourceCodeRoot, projectId, "integration");
+}
 
 /** What the project's integration branch looks like, kept in metadata (one record per project). */
 export function getProjectIntegrationState(projectId: string): IntegrationBranchState {
@@ -30,7 +38,9 @@ export function buildHandBackMessage(kind: "conflict" | "checks_failed", detail:
       : `Your branch merges into ${INTEGRATION_BRANCH}, but the checks fail once it is combined with the other accepted work.`,
     detail,
     "",
+    `Before merging, note the output of \`git rev-parse ${INTEGRATION_BRANCH}\`: it is the commit you are about to merge.`,
     `Update your branch onto the latest ${INTEGRATION_BRANCH}: run \`git merge ${INTEGRATION_BRANCH}\` in your worktree (the branch is in this repository; there is no network), resolve every conflict keeping both sides' intent, then run \`npm run typecheck\` and \`npm test\` until they pass, and commit.`,
+    `After committing, run \`git merge-base --is-ancestor ${INTEGRATION_BRANCH} HEAD && echo contained\` and report the ${INTEGRATION_BRANCH} SHA you merged. If it does not print \`contained\`, merge ${INTEGRATION_BRANCH} again.`,
     "Do not push and do not switch branches. When you are done, say so; do not ask for a decision unless you truly cannot decide."
   ].join("\n");
 }

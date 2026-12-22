@@ -28,6 +28,8 @@ describe("AGENTS.md session rules", () => {
       "Do not list /tmp, which other sessions share.",
       "report the full path it prints",
       "hard-coded paths outside TMPDIR",
+      "If you save the test output, write it to a file in a second `mktemp -d` directory, never to a path such as `\"$t.log\"` beside the scratch directory, since `rm` is denied and the file will stay.",
+      "The second directory keeps the leftover count clean; report its full path, because the log remains in it.",
     ]) {
       expect(section).toContain(rule);
     }

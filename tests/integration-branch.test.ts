@@ -128,6 +128,16 @@ describe("when integration applies", () => {
     expect(message).toContain("shared.txt");
     expect(message).toContain("Do not push");
   });
+
+  it("asks the session to prove its branch contains integration and to name the commit it merged", () => {
+    for (const kind of ["conflict", "checks_failed"] as const) {
+      const message = buildHandBackMessage(kind, "Detail.");
+      expect(message).toContain("Before merging, note the output of `git rev-parse rf/integration`");
+      expect(message).toContain("`git merge-base --is-ancestor rf/integration HEAD && echo contained`");
+      expect(message).toContain("report the rf/integration SHA you merged");
+      expect(message).toContain("If it does not print `contained`, merge rf/integration again");
+    }
+  });
 });
 
 describe.skipIf(process.getuid?.() === 0)("merging with real git", () => {

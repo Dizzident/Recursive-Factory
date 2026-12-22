@@ -11,8 +11,8 @@ import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { defaultSessionBranch, projectCheckoutPaths } from "@/lib/git-worktrees";
-import { buildHandBackMessage, getProjectIntegrationState, INTEGRATION_BRANCH, saveProjectIntegrationState } from "@/lib/integration-state";
-export { buildHandBackMessage } from "@/lib/integration-state";
+import { buildHandBackMessage, getProjectIntegrationState, INTEGRATION_BRANCH, integrationWorktreePath, saveProjectIntegrationState } from "@/lib/integration-state";
+export { buildHandBackMessage, integrationWorktreePath } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { hasPackageScript } from "@/lib/package-scripts";
 import {
@@ -50,11 +50,6 @@ export interface IntegrationDeps {
 /** Integration is for projects that run sessions in parallel: with a limit of one there is nothing to reconcile. */
 export function integrationEnabled(projectId: string): boolean {
   return getProjectMaxParallelSessions(projectId) > 1;
-}
-
-export function integrationWorktreePath(sourceCodeRoot: string, projectId: string): string {
-  // Not under `worktrees/`: that folder belongs to sessions and is reconciled against the session list at boot.
-  return join(sourceCodeRoot, projectId, "integration");
 }
 
 function branchOf(session: Session): string {

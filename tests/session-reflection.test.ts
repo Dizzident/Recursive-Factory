@@ -1,3 +1,5 @@
+import { mkdirSync, rmSync } from "node:fs";
+
 import { describe, expect, it, vi } from "vitest";
 
 import { waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
@@ -13,11 +15,13 @@ import {
 import {
   createSession,
   getSessionById,
+  getSystemSettings,
   listImprovementTasks,
   setSessionPlan,
   transitionSessionStatus,
   updateSessionClaudeRuntime
 } from "@/lib/mock-db";
+import { integrationWorktreePath } from "@/lib/integration-state";
 
 const reflectionJson = {
   wentWell: ["Plan matched the code layout"],
@@ -57,6 +61,19 @@ describe("buildReflectionPrompt", () => {
   it("relies on the resumed transcript when available", () => {
     const prompt = buildReflectionPrompt({ status: "completed", initialPrompt: "Add caching", plan: "1. Do it" }, true);
     expect(prompt).not.toContain("## Original request");
+  });
+
+  it("asks to check rf/integration for an existing fix before listing an application improvement", () => {
+    const session = { status: "completed" as const, initialPrompt: "Add caching", plan: "1. Do it" };
+    const prompt = buildReflectionPrompt(session, true, [], "/srv/code/p-x/integration");
+    expect(prompt).toContain("Before listing an application improvement, check the current rf/integration code in `/srv/code/p-x/integration` with Read, Grep and Glob for an existing fix");
+    expect(prompt).toContain("Leave the item out if it is already fixed there.");
+    expect(prompt).toContain('say "could not be checked against rf/integration" in its proposedChange');
+
+    const without = buildReflectionPrompt(session, true);
+    expect(without).toContain("There is no rf/integration checkout to read");
+    expect(without).toContain('say "could not be checked against rf/integration" in its proposedChange');
+    expect(without).not.toContain("with Read, Grep and Glob");
   });
 });
 
@@ -111,6 +128,24 @@ describe("runSessionReflection", () => {
     expect(runner).toHaveBeenCalledWith(
       expect.objectContaining({ resumeSessionId: "claude-exec-1", forkSession: true, projectId: "p-recursive-core", jsonSchema: REFLECTION_SCHEMA })
     );
+  });
+
+  it("names the project's integration checkout only when it exists", async () => {
+    const sessionId = endedSession();
+    const checkout = integrationWorktreePath(getSystemSettings().sourceCodeRoot, "p-recursive-core");
+    const runner = runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) });
+
+    await runSessionReflection(sessionId, runner);
+    expect(runner.mock.calls[0]![0].prompt).not.toContain(checkout);
+
+    mkdirSync(checkout, { recursive: true });
+    try {
+      await runSessionReflection(sessionId, runner);
+      expect(runner.mock.calls[1]![0].prompt).toContain(`\`${checkout}\``);
+      expect(runner.mock.calls[1]![0].cwd).toBeUndefined();
+    } finally {
+      rmSync(checkout, { recursive: true, force: true });
+    }
   });
 
   it("records failures so the UI can offer a retry", async () => {
