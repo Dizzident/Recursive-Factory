@@ -582,4 +582,12 @@ describe.skipIf(process.getuid?.() === 0)("additions to the shared logs, with re
       }
     );
   });
+
+  it("sends back a log so large that git's output is cut off, instead of committing part of it", async () => {
+    // Each version fits git's 1 MiB output buffer but the merge of the two does not. Blank lines, so that wherever the
+    // output is cut it still ends on a newline and looks complete.
+    const big = `head\n${"\n".repeat(900_000)}LAST-ENTRY\n`;
+    const added = (name: string) => write(CHANGE_LOG, big.replace("head\n", `head\n${Array.from({ length: 8000 }, (_, index) => `- ${name} entry ${index}\n`).join("")}`));
+    await expectHandBack([added("a")], [added("b")], [write(CHANGE_LOG, big)]);
+  });
 });

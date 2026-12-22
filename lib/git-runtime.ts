@@ -30,8 +30,11 @@ export interface RuntimeFailure {
   ok: false;
   error: "storage_failure" | "git_failure";
   errorDescription: string;
-  /** What git printed before failing: `merge` names its conflicts there and `merge-file` writes its result there. */
-  stdout?: string;
+  /**
+   * Set only when git ran to its own end. `merge` names its conflicts on stdout and `merge-file` writes its result
+   * there; a git that was killed (for example for too much output) left only part of it.
+   */
+  completed?: { status: number; stdout: string };
 }
 
 function isTestRuntime(): boolean {
@@ -205,7 +208,7 @@ function runGitCommand(input: {
       ok: false,
       error: "git_failure",
       errorDescription: stderr || stdout || processResult.error?.message || "git command failed.",
-      stdout: processResult.stdout || ""
+      ...(processResult.error || processResult.status === null ? {} : { completed: { status: processResult.status, stdout: processResult.stdout || "" } })
     };
   }
 

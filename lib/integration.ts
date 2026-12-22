@@ -344,9 +344,10 @@ function resolveSharedLogConflicts(input: { projectId: string; path: string; fil
     if (!versions.every((version) => version !== undefined && isMergeableText(version))) {
       return false;
     }
-    // merge-file exits with the number of conflicts, so the text is on the failure.
+    // merge-file exits with the number of conflicts (at most 127; above that is an error), so the text is on the failure.
     const merged = git(["merge-file", "-p", "--diff3", "--diff-algorithm=histogram", "--object-id", ours, base, theirs]);
-    const content = !merged.ok && merged.stdout ? resolveAdditionsOnly(file, merged.stdout) : undefined;
+    const output = !merged.ok && merged.completed && merged.completed.status <= 127 ? merged.completed.stdout : undefined;
+    const content = output ? resolveAdditionsOnly(file, output) : undefined;
     if (content === undefined) {
       return false;
     }
@@ -400,7 +401,7 @@ async function integrateOne(projectId: string, session: Session, path: string, d
   if (!merge.ok) {
     const conflicted = git(["diff", "--name-only", "--diff-filter=U"]);
     const files = conflicted.ok ? conflicted.value.stdout.split("\n").map((line) => line.trim()).filter(Boolean) : [];
-    if (resolveSharedLogConflicts({ projectId, path, files, mergeOutput: merge.stdout ?? "", branch: `refs/heads/${branch}`, message, mode })) {
+    if (resolveSharedLogConflicts({ projectId, path, files, mergeOutput: merge.completed?.stdout ?? "", branch: `refs/heads/${branch}`, message, mode })) {
       keptBoth = files;
       logger.info("integration kept both sides' additions to shared logs", { ...context, files });
     } else {
