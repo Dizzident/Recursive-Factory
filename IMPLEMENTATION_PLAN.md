@@ -727,3 +727,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-665: deleting a project or repository, and rolling back a failed creation or import, removes its git mirrors (`lib/git-network.ts`, `tests/git-mirror-removal.test.ts`). Not verified with two real users or in the deployed container
 - [x] it-666: the Security owner reviews `lib/git-network.ts` (template and data upgrade), and the git runtime risk and area patterns name it
+
+## Application update it-712 (s-1322): GitHub CI watch
+
+- [x] it-712: scheduled read-only CI watch of `rf/integration` and the default branch, one deduplicated fix task per failing test set with marked excerpts, result on the project page, deployment collector reads both branches (`lib/ci-watch/`, `lib/untrusted-text.ts`, `tests/ci-watch*.test.*`)
+- [ ] it-712, for a person: after deploy, check the watch against real GitHub (nothing was tried against it), including that the log redirect host is one `lib/github.ts` allows

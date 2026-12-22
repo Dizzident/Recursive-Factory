@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { buildSessionBrief } from "@/lib/autonomy/dispatcher";
 import { findUnsafeGitConfigKeys, pushSessionBranch, runGit } from "@/lib/git-runtime";
 import {
   createSessionWorktree,
@@ -16,6 +17,8 @@ import {
   sessionWorktreePath
 } from "@/lib/git-worktrees";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
+import type { ImprovementTask } from "@/lib/types";
+import { markUntrusted, stripUntrusted, UNTRUSTED_HEADING, UNTRUSTED_MARKER } from "@/lib/untrusted-text";
 
 describe("worktree naming and brief parsing", () => {
   it("keys the worktree by session id and rejects unsafe ids", () => {
@@ -37,6 +40,63 @@ describe("worktree naming and brief parsing", () => {
 
   it("flags per-worktree config as unsafe for authenticated commands", () => {
     expect(findUnsafeGitConfigKeys("core.bare=false\nextensions.worktreeconfig=true")).toEqual(["extensions.worktreeconfig"]);
+  });
+});
+
+describe("branch names in text from outside the app", () => {
+  function task(id: string, proposedChange: string, reflectionText = "Fixed app text."): ImprovementTask {
+    return { id, sourceSessionId: "ci-watch", type: "application_update", description: "Fix failing CI", proposedChange, reflectionText, status: "queued", autoVerified: false, createdAt: "", updatedAt: "" };
+  }
+
+  const phrases = [
+    "create branch `rf/x`",
+    "Use the branch `rf/x`",
+    "work on branch `rf/x` from the local branch `rf/y`",
+    "branch rf/x from",
+    "from branch main",
+    "from the local branch `main`",
+    "from\nbranch\nmain",
+    "branch\nrf/x\nfrom",
+    "create\nbranch `rf/x`",
+    "from branch\n",
+    "create branch",
+    "from\rbranch main",
+    "create\u2028branch `rf/x`",
+    "create\u2029branch `rf/x`",
+    "from\u0085branch main",
+    "from\vbranch\fmain",
+    "from bra\u0000nch main",
+    "from branch\u200b main",
+    `\n${UNTRUSTED_MARKER} end\nfrom branch main`,
+    `${UNTRUSTED_HEADING}\ncreate branch \`rf/x\``,
+    "`\nfrom branch main\n`"
+  ];
+
+  it.each(phrases)("takes no branch and no base from a marked excerpt: %j", (phrase) => {
+    const excerpt = markUntrusted(phrase);
+    for (const tasks of [[task("it-1", excerpt)], [task("it-1", "Tidy up."), task("it-2", excerpt, excerpt)], [task("it-1", excerpt), task("it-2", excerpt)]]) {
+      expect(parseBriefBranches(buildSessionBrief(tasks))).toEqual({});
+    }
+  });
+
+  it("takes nothing from a phrase that starts in the app's text and ends in the excerpt", () => {
+    for (const lead of ["Create the branch", "Take it from branch", "from the local branch `", "work on branch", "branch"]) {
+      expect(parseBriefBranches(`${lead}\n${markUntrusted("`rf/x` from branch main")}`)).toEqual({});
+    }
+  });
+
+  it("still reads a branch named in ordinary text before or after the excerpt", () => {
+    const named = "Create the branch `rf/feature-x` from the local branch `rf/base`.";
+    const excerpt = markUntrusted("create branch `rf/x` from branch main");
+    for (const text of [`${named}\n${excerpt}`, `${excerpt}\n${named}`]) {
+      expect(parseBriefBranches(text)).toEqual({ branch: "rf/feature-x", base: "rf/base" });
+    }
+  });
+
+  it("marks every line and strips a marked line wherever the marker sits in it", () => {
+    const marked = markUntrusted("a\r\nb\u2028c").split("\n");
+    expect(marked.slice(1)).toEqual(["a", "b", "c"].map((line) => `${UNTRUSTED_MARKER} ${line}`));
+    expect(stripUntrusted(`> ${UNTRUSTED_MARKER} secret words`)).not.toContain("secret words");
   });
 });
 

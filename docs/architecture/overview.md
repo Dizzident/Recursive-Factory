@@ -38,6 +38,7 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 | `lib/autonomy/` | intervention policy, hard stops, decisions, dispatcher, finished work, recovery, proposals, the possibly-already-done note (`prior-work.ts`) |
 | `lib/dispatch/` | when and what to dispatch: events, areas, cadence, locks, backoff, usage limits |
 | `lib/parallel/` | session slots and limits |
+| `lib/ci-watch/`, `lib/untrusted-text.ts` | GitHub CI watch; marking of text from outside the app |
 | `lib/workflows/` | playbook workflows: definitions, engine, threads, live view |
 | `lib/claude/` | Claude runtime: auth, one-shots, plans, background jobs, recorder, runtime sessions |
 | `lib/agent-host/` | host process, protocol, client, reconcile, drain |

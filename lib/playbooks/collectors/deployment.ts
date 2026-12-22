@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { getAgentHostHealth } from "@/lib/agent-host/update";
 import { fetchGithubWorkflowRuns } from "@/lib/github";
 import { getDefaultDbPath } from "@/lib/db/connection";
+import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { getLogDirectory } from "@/lib/logging/logger";
 import {
   findGithubAuthorizationForProject,
@@ -128,21 +129,23 @@ export async function collectDeployment(context: CollectorContext): Promise<stri
     if (!authorization) {
       lines.push("GitHub Actions: skipped (no stored GitHub connection can read this repository).");
     } else {
-      const result = await fetchGithubWorkflowRuns({
-        accessToken: authorization.accessToken,
-        owner: parent.githubOrg,
-        name: parent.githubRepoName,
-        branch: parent.defaultBranch,
-        limit: 5
-      });
-      if (!result.ok) {
-        lines.push(`GitHub Actions: unavailable (${oneLine(result.reason, 160)})`);
-      } else if (!result.runs.length) {
-        lines.push(`GitHub Actions: no runs on ${parent.defaultBranch}.`);
-      } else {
-        lines.push(`GitHub Actions on ${parent.defaultBranch} (latest first):`);
-        for (const run of result.runs) {
-          lines.push(`  - ${oneLine(run.name, 80)}: ${run.conclusion ?? run.status} (${run.event}, ${run.createdAt})`);
+      for (const branch of new Set([INTEGRATION_BRANCH, parent.defaultBranch])) {
+        const result = await fetchGithubWorkflowRuns({
+          accessToken: authorization.accessToken,
+          owner: parent.githubOrg,
+          name: parent.githubRepoName,
+          branch,
+          limit: 5
+        });
+        if (!result.ok) {
+          lines.push(`GitHub Actions on ${branch}: unavailable (${oneLine(result.reason, 160)})`);
+        } else if (!result.runs.length) {
+          lines.push(`GitHub Actions: no runs on ${branch}.`);
+        } else {
+          lines.push(`GitHub Actions on ${branch} (latest first):`);
+          for (const run of result.runs) {
+            lines.push(`  - ${oneLine(run.name, 80)}: ${run.conclusion ?? run.status} (${run.event}, ${run.createdAt})`);
+          }
         }
       }
     }

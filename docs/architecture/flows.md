@@ -46,7 +46,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 4. If all pass, owners whose `ownedPaths` or `reviewPaths` match the diff review it, in parallel (see Workflows); all must approve. `request_changes` resumes the session with the reasons (counted against the failure limit); `escalate` or an unavailable review asks a person. A change that weakens a security document, or touches the host safety list or `lib/autonomy/policy*.ts`, asks a person. Security also reviews `lib/mock-db.ts`, the Architect is left out of version-only dependency bumps, and reviewers of sent-back work see the last round (`../decisions/0016-cheaper-owner-review-rounds.md`).
 5. `session_acceptance` gate: accept (`transitionSession` to completed) or raise a decision. After automatic acceptance of work the Security owner approved, a task to add the security change-log line is queued, unless the session's diff already adds its own; work a person accepts gets no such task.
 
-The review material lists every changed file with its status and how much of its diff follows (`full`, `truncated`, `not shown`), owned paths first; names that do not fit are counted and the reviewer is told to escalate. An owned security document whose diff is missing, cut or binary escalates, and so does a file list cut at the command output limit (`lib/playbooks/owner-review.ts`; `full` means all that git printed, `../security/threat-model.md` gap 31).
+The review material lists every changed file with its status and how much of its diff follows (`full`, `truncated`, `not shown`), owned paths first; names that do not fit are counted and the reviewer is told to escalate. An owned security document whose diff is missing, cut or binary escalates, and so does a file list cut at the command output limit (`lib/playbooks/owner-review.ts`; `full` means all that git printed, `../security/threat-model.md` gap 32).
 
 When a new conversation starts, the app (not an owner) queues one documentation task per owner that has no document at all, once (`queueOwnerBootstrapTasks`). It is not owner-approved and follows the normal approval rules.
 
@@ -78,9 +78,21 @@ When a new conversation starts, the app (not an owner) queues one documentation 
 - Conversations the host does not have (crash, lost state): `lib/autonomy/recovery.ts` resumes executing sessions with a short message; repeated failures ask a person.
 - Background jobs: pending reflections are re-queued; running reflections, running investigations and orphaned playbook runs are failed, worktrees of missing sessions are removed after a rescue commit (`lib/startup.ts`).
 
+## CI watch
+
+`lib/ci-watch/`, scheduler job `ci_watch` every 10 minutes; no Claude call (`../decisions/0018-ci-watch.md`).
+
+- For each project with a parent repository and a stored GitHub connection that can read it, GET requests only: completed push runs on `rf/integration` and the default branch from the project's own repository, then the jobs and job logs of a failed run.
+- Per workflow the newest run that concluded `success`, `failure`, `timed_out` or `startup_failure` counts; `cancelled` and `skipped` change nothing. A branch is red while any workflow is red. A failed read keeps the last known result (metadata `ci_state:<project>`), which the project page shows.
+- A failed run queues one task (priority 95, not owner-approved, never merged or held by triage) per branch and set of failing tests; without failing tests, the failed job and step names. The same commit of a workflow is not reported again; the same set on a later commit adds a note to the open task; after the task is deployed or rejected, only a run created later queues a new one. Green adds a note and closes nothing. The task dispatches under the project's normal intervention policy.
+- A log that cannot be read (rate limit, over 20 MB, an unknown redirect host) queues nothing and is tried again. A pass stops after about 60 seconds or 6 logs; projects take turns. Switching the scheduler off stops the watch.
+- **Text from outside the app (CI logs) never steers branch or base choice.** Excerpts, test, step and workflow names are redacted, capped and marked line by line (`lib/untrusted-text.ts`); `parseBriefBranches` ignores marked lines.
+- The improvement pipeline shows a CI task's text (excerpts, run and commit) to members of its project only, and its search matches only id and title. Not covered: a plan-approval question, and owner consult and review summaries, about a session working on such a task can quote it to administrators outside the project, as they can for any session.
+- A run created before its failure's task was closed is not queued again, even when it was first read afterwards; the next failing push is.
+
 ## Playbooks and scheduler
 
-- `lib/scheduler.ts`: polls every 60 s, takes a lock in `scheduler_locks`, runs due jobs (`cron` in UTC, or `daily_midnight`). Jobs: `claude_auto_update`, `autopilot_scan` (every 5 minutes), `playbook:<id>`.
+- `lib/scheduler.ts`: polls every 60 s, takes a lock in `scheduler_locks`, runs due jobs (`cron` in UTC, or `daily_midnight`). Jobs: `claude_auto_update`, `autopilot_scan` (every 5 minutes), `ci_watch` (every 10 minutes), `playbook:<id>`.
 - Autopilot scan (`lib/autonomy/autopilot.ts`): reconcile the host, recover, check finished work, route proposals, start waiting sessions, resume integration, sweep worktrees.
 - A playbook run (`lib/playbooks/runner.ts`) collects redacted context, runs a read-only one-shot with budget and turn limits, and turns findings into attention items or queued tasks.
 - Owner runs (`lib/playbooks/owner-run.ts`) answer consults and reviews, with owned documents loaded first (12,000 characters per file, 36,000 per owner: `lib/playbooks/collectors/owned-documents.ts`).
