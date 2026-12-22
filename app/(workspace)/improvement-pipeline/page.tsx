@@ -8,6 +8,7 @@ import { ProposalCard } from "@/components/playbook-loop-panels";
 import { LIST_SPECS, parseListParams } from "@/lib/list-query";
 import { pipelineScope } from "@/lib/list-scope";
 import {
+  CI_WATCH_SOURCE,
   countImprovementTasks,
   findDecisionByKey,
   getImprovementTask,
@@ -55,6 +56,8 @@ export default async function ImprovementPipelinePage({
   const total = countImprovementTasks(scope, filters);
   const taskId = text("taskId");
   const selectedTask = taskId ? getImprovementTask(taskId) : tasks[0];
+  // A CI watch task quotes the project's logs, with its run and commit: only the project's members read those.
+  const hideText = selectedTask?.sourceSessionId === CI_WATCH_SOURCE && !scope.memberProjectIds.includes(selectedTask.projectId ?? "");
   const listParams: RawParams = Object.fromEntries(Object.entries(params).filter(([name]) => name !== "taskId" && !TRANSIENT_PARAMS.includes(name)));
   const taskHref = (id: string) => `${pageHref("/improvement-pipeline", { ...listParams, filter }, "", text("cursor"))}&taskId=${encodeURIComponent(id)}`;
 
@@ -143,16 +146,22 @@ export default async function ImprovementPipelinePage({
             <p className="mt-3 text-sm text-muted">Select a task to view full details.</p>
           ) : (
             <div className="mt-3 space-y-4 text-sm">
-              <div>
-                <p className="font-medium">Reflection</p>
-                <p className="mt-1 whitespace-pre-wrap border border-neutral-900 bg-black p-3">{selectedTask.reflectionText}</p>
-              </div>
-              <div>
-                <p className="font-medium">Proposed Change</p>
-                <p className="mt-1 whitespace-pre-wrap border border-neutral-900 bg-black p-3 font-mono text-xs text-success">
-                  {selectedTask.proposedChange}
-                </p>
-              </div>
+              {hideText ? (
+                <p className="border border-neutral-900 bg-black p-3 text-muted">Hidden: the CI log excerpts, run and commit are shown to members of this task&apos;s project only.</p>
+              ) : (
+                <>
+                  <div>
+                    <p className="font-medium">Reflection</p>
+                    <p className="mt-1 whitespace-pre-wrap border border-neutral-900 bg-black p-3">{selectedTask.reflectionText}</p>
+                  </div>
+                  <div>
+                    <p className="font-medium">Proposed Change</p>
+                    <p className="mt-1 whitespace-pre-wrap border border-neutral-900 bg-black p-3 font-mono text-xs text-success">
+                      {selectedTask.proposedChange}
+                    </p>
+                  </div>
+                </>
+              )}
               <TriageDetail task={selectedTask} />
               {selectedTask.type === "playbook_update" ? <PlaybookUpdateDetail task={selectedTask} /> : null}
               <div className="flex flex-wrap gap-2">
