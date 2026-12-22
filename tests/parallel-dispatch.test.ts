@@ -244,6 +244,13 @@ describe("documentation areas", () => {
     expect(firstOverlap(["docs", "lib/aaa"], ["docs/OWNERS", "lib/aaa"])).toBe("lib/aaa");
     expect(firstOverlap(["docs/architecture/flows"], ["docs/architecture/flows"])).toBeUndefined();
   });
+
+  it("a plan listing the whole tests folder only collides on named test files and code", () => {
+    expect(areasFromPaths(["tests/"])).toEqual(["tests"]);
+    expect(firstOverlap(["tests", "lib/aaa"], ["tests/project-folders", "lib/bbb"])).toBeUndefined();
+    expect(firstOverlap(["tests/project-folders"], ["tests/project-folders"])).toBe("tests/project-folders");
+    expect(firstOverlap(["tests", "lib/aaa"], ["lib/aaa/one"])).toBe("lib/aaa / lib/aaa/one");
+  });
 });
 
 describe("areas from the files a plan changes", () => {

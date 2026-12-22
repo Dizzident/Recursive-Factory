@@ -11,6 +11,9 @@
  * Documentation under `docs/` is treated the same way: five planned sessions once waited behind one session only because
  * each also updated `docs/architecture/flows.md` or `docs/security/threat-model.md` (2026-12-22). Concurrent edits are
  * resolved at integration, and the document's owner reviews the result.
+ *
+ * A plan that lists the whole `tests/` folder says only that it adds or changes some tests; as one area it collided with
+ * every session that names any test file. Named test files still collide.
  */
 
 export const UNKNOWN_AREA = "unknown";
@@ -124,7 +127,7 @@ function isDocumentation(area: string): boolean {
 }
 
 function codeAreas(areas: readonly string[]): string[] {
-  return areas.filter((area) => !isShared(area) && !isDocumentation(area));
+  return areas.filter((area) => !isShared(area) && !isDocumentation(area) && area !== "tests");
 }
 
 function related(a: string, b: string): boolean {
