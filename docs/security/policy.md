@@ -22,7 +22,7 @@ Detection reads words, not meaning (`lib/autonomy/hard-stops.ts`): a mention is 
 - One exception, accepted by a person on 2026-12-22: git that is given a GitHub key runs as the user `rf-git`, outside the project range, with an environment built from scratch, in private mirrors and never in a checkout (`runAsGitNetworkUser`; `../decisions/0010-authenticated-git-as-separate-user.md`). Strict mode refuses it without root.
 - Their environment has the app's secrets removed: `SESSION_SECRET`, `APP_ENCRYPTION_KEY`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_TOKEN`, `GH_TOKEN`, names containing `SECRET`, `ENCRYPTION`, `PASSWORD` or `PRIVATE_KEY`, and `RF_*`, `npm_*`, `NODE_ENV` (`stripAppSecrets`).
 - A **Claude credential may be present** (`CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_*`). It must never be written to files, logs, commits or messages. Nothing blocks an agent from reading it.
-- Sessions deny `Bash(rm *)` and `Bash(sudo *)` (`DEFAULT_DISALLOWED_TOOLS`, `lib/claude/claude-session.ts`); permission mode is `auto` unless an administrator sets `manual`.
+- Sessions deny `Bash(rm *)`, `Bash(sudo *)`, `Bash(npm run smoke:reviewer-schemas *)` and `Bash(node *smoke-reviewer-schemas.mjs*)` (`DEFAULT_DISALLOWED_TOOLS`, `lib/claude/claude-session.ts`); permission mode is `auto` unless an administrator sets `manual`.
 - One-shots (plans, reviews, playbooks, investigations) are read-only: `Read`, `Grep`, `Glob`; shell, edit and web tools denied (`lib/claude/one-shot.ts`).
 - Typecheck and test runs get no Claude login (`withoutClaudeLogin`).
 - Agents cannot read the database or the app's log files, and get no GitHub credentials: app data and log folders are root-only (`scripts/container-entrypoint.sh`).

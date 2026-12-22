@@ -120,8 +120,8 @@ describe("GET /api/claude/stream (host-backed)", () => {
 
     const lines = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
     const args: string[] = lines.find((entry) => entry.started).args;
-    expect(args[args.indexOf("--disallowedTools") + 1]).toBe("Bash(rm *),Bash(sudo *)");
-    expect(lines.find((entry) => entry.stdin).stdin).toContain("These are denied in this session: `rm`, `sudo`.");
+    expect(args[args.indexOf("--disallowedTools") + 1]).toBe("Bash(rm *),Bash(sudo *),Bash(npm run smoke:reviewer-schemas *),Bash(node *smoke-reviewer-schemas.mjs*)");
+    expect(lines.find((entry) => entry.stdin).stdin).toContain("These are denied in this session: `rm`, `sudo`, `Bash(npm run smoke:reviewer-schemas *)`, `Bash(node *smoke-reviewer-schemas.mjs*)`.");
   });
 
   /** A conversation started by its owner through the route, idle again, with `total` logged events. */

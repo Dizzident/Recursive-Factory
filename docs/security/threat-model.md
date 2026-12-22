@@ -57,7 +57,7 @@ Highest first. None has a task ID.
 3. **Default passwords.** Seeded accounts and invitations have known passwords; nothing forces a change (admins see a warning). An agent that can reach the app's port could try them.
 4. **No sign-in rate limit or lockout.** The cookie lacks the `secure` flag; sessions cannot be revoked except by deactivating the user (`lib/auth.ts`).
 5. **Built-in OAuth provider** (`lib/oauth.ts`): a client secret is hard-coded in the source, tokens are stored in plain text, token introspection needs no client authentication, PKCE is optional.
-6. **Narrow tool denial.** Only `rm` and `sudo` are denied in sessions; other deletions within the project user's reach are possible.
+6. **Narrow tool denial.** Sessions deny only `rm`, `sudo` and two command patterns for the paid smoke check (gap 18); other deletions within the project user's reach, and other tools, are still possible.
 7. **No network, CPU, memory or disk limits for agents.** They run inside the `app` and `agent-host` containers with outbound network access; one can exhaust the host or send data out.
 8. **Sessions of one project share a Unix user.** One can read or change another's worktree, the shared checkout and the project's Claude token, or stop its processes.
 9. **Environment filtering is a deny list.** A new app secret whose name does not match the patterns would reach agents.
@@ -69,3 +69,4 @@ Highest first. None has a task ID.
 15. **Route role rules are per page and action.** `canAccessRoute` (`lib/access-rules.ts`) is not used as a gate.
 16. **The runtime image installs development dependencies.** `Dockerfile` runs `npm ci` without `--omit=dev`, so test and lint packages and their install scripts are part of the image the app and agent host run. The image build also runs the `rolldown` bundler (`scripts/build-agent-host.mjs`), so its native binary is in that image too.
 17. **Cancelling a workflow run does not stop its agents.** Its session and playbook runs carry on, and a delivery session that then finishes gets a new run that can accept and integrate its work (`lib/workflows/engine.ts`, `delivery.ts`). Do not treat cancel as a stop.
+18. **Paid Claude calls from a session shell.** A session can make paid Claude calls that are not in the cost ledger and that the autopilot budgets do not limit. The denied patterns for the smoke check (`lib/claude/claude-session.ts`) are not a wall: other spellings, and calling `claude` directly, get through.
