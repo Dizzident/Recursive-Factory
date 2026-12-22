@@ -596,3 +596,7 @@ Not done or not verified:
 - [x] it-517: `docs/PLAYBOOKS.md` states that only the `standard`, `power_user` and `admin` roles exist (no read-only project role; a role that is read-only would need its own approved task), with an exhaustive role test
 - [x] it-518: `docs/PLAYBOOKS.md` lists where `redactText` is applied; a test checks that ordinary session text survives redaction while email addresses are removed
 - [x] it-521: the failure-triggered review runner test injects `startReview` and no longer launches a real reviewer run
+
+## Improvement tasks from s-1226 and s-1230: temp directories
+
+- [x] it-582, it-601, it-604: already in place through it-579 and it-569; no test code changed. Verified 2026-12-22: the full suite (1220 passed, 3 skipped) left nothing in a private TMPDIR, and typecheck passed (lint: 0 errors, 4 warnings)
