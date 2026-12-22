@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -57,6 +57,18 @@ describe("leftover check", () => {
     }
     expect(readdirSync(outer)).toEqual([]);
   }, 90_000);
+});
+
+describe("agent-host test files", () => {
+  it("do not move TMPDIR or make temp folders the leftover check cannot account for", () => {
+    const tests = resolve(root, "tests");
+    const users = readdirSync(tests)
+      .filter((name) => /\.tsx?$/.test(name))
+      .filter((name) => name === "agent-host-harness.ts" || /["']\.\/agent-host-harness["']/.test(readFileSync(join(tests, name), "utf8")));
+    expect(users).toContain("agent-host-core.test.ts");
+    const hidesLeftovers = /\bmkdtem[p](?:Sync)?\s*\(|process\.env(?:\.TMPDIR|\[["']TMPDIR["']\])\s*=(?!=)/;
+    expect(users.filter((name) => hidesLeftovers.test(readFileSync(join(tests, name), "utf8")))).toEqual([]);
+  });
 });
 
 describe("per-run temp folder", () => {
