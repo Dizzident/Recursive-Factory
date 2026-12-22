@@ -1,11 +1,12 @@
 /**
- * Just enough TypeScript reading for the authorization scan, without a parser dependency. It is not a parser, and
- * everything it cannot read comes back as `undefined` so that the caller counts it as containing no check.
+ * Just enough TypeScript reading for the authorization scan, without a parser dependency. It is not a parser: what it
+ * knows it cannot read comes back as `undefined`, so that the caller counts it as containing no check, but unusual
+ * syntax can still be misread.
  */
 
 const IDENTIFIER_CHAR = /[\p{ID_Continue}$\u200c\u200d]/u;
 /** After these words a `/` starts a regular expression, not a division. */
-const BEFORE_EXPRESSION = new Set(["return", "typeof", "case", "delete", "void", "throw", "new", "in", "of", "instanceof", "yield", "await", "else", "do"]);
+const BEFORE_EXPRESSION = new Set(["return", "typeof", "case", "delete", "void", "throw", "new", "in", "instanceof", "yield", "await", "else", "do"]);
 /** In a regular expression that could also be read as a division, these make the two readings differ. */
 const AMBIGUOUS = /["'`(){}]|\/\/|\/\*/;
 
@@ -86,14 +87,19 @@ export function blankNonCode(text: string): string | undefined {
       word = "";
       continue;
     } else if (char === "/") {
-      // `x! / 2`, `i++ / 2`: a postfix operator ends an expression.
-      const postfix = (previous === "!" && /[\p{ID_Continue}$)\]]\s*!\s*$/u.test(text.slice(Math.max(0, i - 40), i))) || /(\+\+|--)\s*$/.test(text.slice(Math.max(0, i - 40), i));
-      const mayDivide = previous === ")" || previous === "}";
+      // Read from the blanked text, so a comment cannot look like an operator or hide one.
+      const behind = out.slice(Math.max(0, i - 200), i).join("").trimEnd();
+      // `x! / 2`, `i++ / 2`, `1. / 2`: these end an expression. `return !/x/` does not.
+      const assertion = /([\p{ID_Continue}$]*)[)\]"'`]?\s*!+$/u.exec(behind);
+      const postfix = (assertion !== null && /[\p{ID_Continue}$)\]"'`]\s*!+$/u.test(behind) && !BEFORE_EXPRESSION.has(assertion[1])) || /(\+\+|--|\d\.)$/.test(behind);
+      // `of` is a keyword in `for (a of b)` and an ordinary name elsewhere.
+      const mayDivide = previous === ")" || previous === "}" || word === "of";
       const divides = postfix || mayDivide || previous === "]" || previous === "`" || previous === '"' || previous === "'" || previous === "/" || (IDENTIFIER_CHAR.test(previous) && !BEFORE_EXPRESSION.has(word));
       const end = regexEnd(text, i);
       if (mayDivide && end >= 0 && AMBIGUOUS.test(text.slice(i + 1, end))) return undefined;
       if (!divides) {
-        if (end < 0) return undefined;
+        // A closing `/` that could open a comment means this may be a division in front of one.
+        if (end < 0 || text[end + 1] === "/" || text[end + 1] === "*") return undefined;
         blank(i + 1, end);
         i = end;
       }
@@ -101,7 +107,7 @@ export function blankNonCode(text: string): string | undefined {
       let end = i + 1;
       while (end < text.length && IDENTIFIER_CHAR.test(text[end])) end += 1;
       // `value.return` is a property, not the keyword.
-      word = previous === "." ? "" : text.slice(i, end);
+      word = previous === "." && !text.slice(0, i).trimEnd().endsWith("...") ? "" : text.slice(i, end);
       i = end - 1;
       previous = text[i];
       continue;
@@ -130,6 +136,30 @@ function skipSpace(code: string, from: number): number {
   let i = from;
   while (i < code.length && /\s/.test(code[i])) i += 1;
   return i;
+}
+
+/** The end of the code in front of `index`, without the white space and blanked comments between them. */
+function codeBefore(code: string, index: number): string {
+  let end = index;
+  while (end > 0 && /\s/.test(code[end - 1])) end -= 1;
+  return code.slice(Math.max(0, end - 40), end);
+}
+
+/**
+ * Whether `name(` at `index`, `length` characters long, is a call and not the signature of a method or type member of
+ * that name (`guard() {`, `guard(): void`).
+ */
+export function isCall(code: string, index: number, length: number): boolean {
+  const open = skipSpace(code, index + length);
+  if (code[open] !== "(") return false;
+  const end = closing(code, open);
+  if (end < 0) return false;
+  const after = code[skipSpace(code, end + 1)];
+  const before = codeBefore(code, index);
+  if (after === "{") return false;
+  // In front of a `:` only the middle of a ternary or a `case` is a call.
+  if (after === ":") return /(?:[?!(&|.]|=>|\b(?:await|case))$/.test(before);
+  return true;
 }
 
 /** A `{` after one of these, in a return type, opens a type and not the function body. */
@@ -188,52 +218,55 @@ function braceDepths(code: string): Int32Array | undefined {
   return depth === 0 ? depths : undefined;
 }
 
-export interface LocalFunction {
-  /** Its body, or `undefined` when it has none that can be read. */
-  body: string | undefined;
+export interface LocalFunctions {
+  /** Every name a `function` in the file has, at any depth. Such a name never counts as a check by itself. */
+  declared: Set<string>;
+  /**
+   * The bodies of the top-level declarations a call can be credited to. A name is left out when anything else in the
+   * file could be what a call to it reaches: another function, variable, parameter, method or value use of the name.
+   * Generators are left out too, because calling one does not run its body.
+   */
+  helpers: Map<string, string>;
 }
 
-/**
- * The top-level `function` declarations of a blanked source, by name. A name is left out when anything else in the
- * file could be what a call to it reaches: another function, variable, parameter, method or value use of the name.
- * Returns `undefined` when the braces do not pair up.
- */
-export function topLevelFunctions(code: string): Map<string, LocalFunction> | undefined {
+/** The `function`s of a blanked source. Returns `undefined` when the braces do not pair up. */
+export function localFunctions(code: string): LocalFunctions | undefined {
   const depths = braceDepths(code);
   if (!depths) return undefined;
-  const found = new Map<string, LocalFunction>();
-  const declaration = /(?<![\p{ID_Continue}$.])function\b\s*\*?\s*([\p{ID_Continue}$]+)/gu;
+  const declared = new Set<string>();
+  const helpers = new Map<string, string>();
+  const declaration = /(?<![\p{ID_Continue}$.])function\b(\s*\*)?\s*([\p{ID_Continue}$]+)/gu;
   for (let match = declaration.exec(code); match; match = declaration.exec(code)) {
-    if (depths[match.index] !== 0) continue;
+    const [, generator, name] = match;
+    declared.add(name);
+    if (generator || depths[match.index] !== 0) continue;
     // A declaration starts a statement; `const a = function b` and `(function b` do not.
-    if (!/(?:^|[;{}]|\bexport(?:\s+default)?)\s*(?:async\s+)?$/.test(code.slice(Math.max(0, match.index - 200), match.index))) continue;
+    if (!/(?:^|[;{}]|\bexport(?:\s+default)?)(?:\s*\basync)?$/.test(codeBefore(code, match.index))) continue;
     const body = functionBody(code, match.index);
-    const earlier = found.get(match[1]);
-    if (!earlier || !earlier.body) found.set(match[1], { body });
+    if (body !== undefined) helpers.set(name, body);
   }
-  for (const name of [...found.keys()]) {
-    if (!onlyDeclaredAndCalled(code, depths, name)) found.delete(name);
+  for (const name of [...helpers.keys()]) {
+    if (!onlyDeclaredAndCalled(code, depths, name)) helpers.delete(name);
   }
-  return found;
+  return { declared, helpers };
 }
 
 function onlyDeclaredAndCalled(code: string, depths: Int32Array, name: string): boolean {
   const uses = new RegExp(`(?<![\\p{ID_Continue}$])${name.replace(/\$/g, "\\$")}(?![\\p{ID_Continue}$])`, "gu");
   for (let match = uses.exec(code); match; match = uses.exec(code)) {
-    const before = code.slice(Math.max(0, match.index - 40), match.index).trimEnd();
+    const before = codeBefore(code, match.index);
     // A property of something else (`service.guard`) is another thing; a spread (`...guard()`) is not.
     if (before.endsWith(".") && !before.endsWith("...")) continue;
     if (/\bfunction\s*\*?$/.test(before)) {
       if (depths[match.index] !== 0) return false;
       continue;
     }
-    const open = skipSpace(code, match.index + name.length);
-    if (code[open] !== "(") return false;
-    const end = closing(code, open);
-    if (end < 0) return false;
-    const after = code[skipSpace(code, end + 1)];
-    // `guard() {` and `{ guard(): void` are a method of that name, not a call.
-    if (after === "{" || (after === ":" && /[{,;}]$/.test(before))) return false;
+    // Only where an expression can start: not after a modifier (`async`, `get`, `#`) or the type of another member.
+    if (!/(?:^|[;{}(,=?:!&|[+>]|\.\.\.|\b(?:await|return|void|else|do|case|throw))$/.test(before)) return false;
+    if (/(?<!=)>$/.test(before) || !isCall(code, match.index, name.length)) return false;
+    // `{ guard() }` alone may be a type member without a return type.
+    const end = closing(code, skipSpace(code, match.index + name.length));
+    if (/[{,;]$/.test(before) && code[skipSpace(code, end + 1)] === "}") return false;
   }
   return true;
 }

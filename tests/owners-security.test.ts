@@ -290,9 +290,32 @@ describe("authorization scan and same-file helpers", () => {
     ["a regex after a condition", "", "if (x) /\"/.test(x); const a = \"; requireSessionUser()\";"],
     ["a division that is not a regex", "", "const a = x! / 2 + \"/requireSessionUser()\";"],
     ["a comment opener in a template", "", "const a = `/*`; /* requireSessionUser(); */"],
-    ["a nested template", "", "const a = `${`}`} requireSessionUser()`;"]
+    ["a nested template", "", "const a = `${`}`} requireSessionUser()`;"],
+    ["an async method sharing the helper's name", "function guard() { requireSessionUser(); }", "const o = { async guard(): Promise<void> {} };"],
+    ["a private method sharing the helper's name", "function guard() { requireSessionUser(); }", "class J { #guard(): void {} run() { this.#guard(); } }"],
+    ["a getter sharing the helper's name", "function guard() { requireSessionUser(); }", "const o = { get guard(): boolean { return true; } };"],
+    ["a type signature sharing the helper's name", "function guard() { requireSessionUser(); }", "type T = {\n    other(): void\n    guard(): void\n  };"],
+    ["a documented type signature sharing the helper's name", "function guard() { requireSessionUser(); }", "type T = {\n    /** Runs the guard before anything else happens here. */\n    guard(): void\n  };"],
+    ["a check-like type signature in the helper", "function load(x: unknown) { return x as { isAdmin(): boolean }; }", "load(1);"],
+    ["a check-like type signature in the handler", "", "const u = x as unknown as { isAdmin(): boolean };"],
+    ["a generator helper, which does not run when called", "function* guard() { requireSessionUser(); }", "guard();"],
+    ["a local check-like stub that is also used as a value", "async function requireAdmin() {}\nconst m = { check: requireAdmin };", "await requireAdmin();"],
+    ["a comment after a division by a dotted number", "", "const half = 1./2 // requireSessionUser()\n"],
+    ["a comment after dividing a variable named of", "", "const r = of / 2 // requireSessionUser()\n"],
+    ["a comment after a non-null division with a comment in between", "", "const r = n! /* set */ / 2 // requireSessionUser()\n"],
+    ["a comment after a doubled non-null division", "", "const r = n!! / 2 // requireSessionUser()\n"],
+    ["a comment after a non-null string division", "", "const r = +\"4\"! / 2 // requireSessionUser()\n"],
+    ["a check inside a regex after a comment ending in ++", "", "const ok =\n    // strips C++\n    /isAdmin()/.test(s);"],
+    ["a check inside a regex after a spread await", "", "const a = [...await /isAdmin()/.exec(s) ?? []];"],
   ])("still flags %s", (_label, helper, body) => {
     expect(flagged(`${helper}\n${handler(body)}`)).toContain("act");
+  });
+
+  it("still reads ordinary calls, ternaries and negated regexes", () => {
+    const helper = "function guard() { requireSessionUser(); return true; }";
+    expect(flagged(`${helper}\n${handler("return x ? await guard() : null;")}`)).toEqual([]);
+    expect(flagged(`${helper}\n${handler("const a = { ok: guard() };")}`)).toEqual([]);
+    expect(flagged(handler("if (x) requireSessionUser(); return !/\"/.test(x);"))).toEqual([]);
   });
 
   it("does not credit a later helper's check to the earlier handler", () => {
