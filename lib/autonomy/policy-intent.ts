@@ -52,7 +52,7 @@ const SYSTEM_PROMPT = [
 export interface IntentFinding {
   /** Categories to add as hard stops. */
   stops: HardStopCategory[];
-  /** The redacted sentences behind them. */
+  /** The sentences behind them, from the redacted plan; none when its lines cannot be matched to the ones read. */
   sentences: string[];
   /** Set when the check could not run; a fixed phrase, never an error text. */
   failed?: string;
@@ -167,12 +167,15 @@ export function createIntentJudge({ projectId, sessionId, rules, runner = runCla
 
     let failed: string | undefined;
     let questions: Question[] = [];
+    // The only text a sentence may be taken from, for the check and for the person.
+    let redacted: string[] | undefined;
     try {
-      const redacted = splitSentences(redactText(planText));
-      if (redacted.length !== splitSentences(planText).length) failed = "hidden secret-like text spans several lines";
+      const lines = splitSentences(redactText(planText));
+      if (lines.length === splitSentences(planText).length) redacted = lines;
+      if (!redacted) failed = "hidden secret-like text spans several lines";
       else if (mentions.length > JUDGE_MAX_SENTENCES) failed = "there are too many sentences to check";
       else {
-        questions = mentions.map((mention) => redactedQuestion(mention, redacted));
+        questions = mentions.map((mention) => redactedQuestion(mention, redacted!));
         const long = questions.some(({ sentence, before, after, heading }) => [sentence, before, after, heading].some((text) => (text?.length ?? 0) > JUDGE_MAX_SENTENCE_CHARS));
         failed = long ? "a sentence is too long to check" : await ask(questions);
       }
@@ -185,7 +188,7 @@ export function createIntentJudge({ projectId, sessionId, rules, runner = runCla
     const doubted = mentions.filter((_, index) => failed || !answered.get(JSON.stringify(questions[index])));
     const finding: IntentFinding = {
       stops: [...new Set(doubted.flatMap((mention) => mention.categories))],
-      sentences: doubted.map((mention) => oneLine(mention.sentence, 200)),
+      sentences: redacted ? doubted.map((mention) => oneLine(redacted[mention.position], 200)) : [],
       failed
     };
     logger.info("intent check done", { ...context, checked: mentions.length, stops: finding.stops, failed });
@@ -200,5 +203,5 @@ export function describeIntentFinding(finding: IntentFinding): string {
     : "A second check could not confirm that these sentences only rule an action out";
   const named = finding.sentences.slice(0, 3).map((sentence) => `"${sentence}"`).join(", ");
   const rest = finding.sentences.length - 3;
-  return `${lead}: ${named}${rest > 0 ? ` and ${rest} more` : ""}.`;
+  return named ? `${lead}: ${named}${rest > 0 ? ` and ${rest} more` : ""}.` : `${lead}.`;
 }
