@@ -74,6 +74,14 @@ describe("owner verdicts and thread notes", () => {
     expect(consult.answer?.answer).toMatch(MARKER);
   });
 
+  it("does not let the truncation marker pass for a hard-stop reason", () => {
+    const reason = `${"\u200b".repeat(700)} words past the cut. ${"More words. ".repeat(20)}`;
+    const parsed = parseVerdict(
+      JSON.stringify({ decision: "approve", summary: "Fine.", hardStops: [{ category: "credentials", finding: "mentions_only", reason }] })
+    ) as { hardStops: Array<{ finding: string; reason: string }> };
+    expect(parsed.hardStops).toEqual([{ category: "credentials", finding: "acts", reason: "The owner gave no usable finding or reason." }]);
+  });
+
   it("redacts a secret that sits across the cut, without splitting the marker", () => {
     const secret = `ghp_${"a1B2".repeat(9)}`;
     for (let padding = 1960; padding <= 2000; padding += 5) {

@@ -362,6 +362,39 @@ export function applyHardStops(outcome: GateOutcome, context: GateContext | unde
  */
 export const OWNER_CLEARABLE_STOPS: ReadonlySet<HardStopCategory> = new Set<HardStopCategory>(["credentials", "deletion", "access", "policy_change"]);
 
+/**
+ * Stops the owners may also clear when the plan does the thing but only makes it stricter (closing access, adding a check,
+ * keeping a credential out). Deleting is not one of them: a stricter deletion still deletes.
+ */
+export const OWNER_TIGHTENING_STOPS: ReadonlySet<HardStopCategory> = new Set<HardStopCategory>(["credentials", "access", "policy_change"]);
+
+/**
+ * The code that decides whether a person is asked. A plan that changes it may call itself stricter, but a plan cannot show
+ * that, so `tightens` does not clear a stop for such a plan (`mentions_only` still may). The policy engine itself is a
+ * protected file and is never cleared at all (`diffHardStopPaths`).
+ */
+export const GATE_CODE_FILES: readonly string[] = [
+  "lib/autonomy/hard-stops.ts",
+  "lib/autonomy/dispatcher.ts",
+  "lib/autonomy/finished-work.ts",
+  "lib/autonomy/decisions.ts",
+  "lib/playbooks/owner-review.ts",
+  "lib/playbooks/owner-run.ts",
+  "lib/playbooks/plan-owners.ts",
+  "lib/playbooks/policy-diff.ts",
+  "lib/workflows/steps/delivery.ts"
+];
+
+export function changesGateCode(paths: readonly string[]): boolean {
+  const normalized = paths.map((path) => path.trim().replace(/^\.?\/+/, ""));
+  return normalized.some((path) => GATE_CODE_FILES.includes(path) || GATE_CODE_FILES.some((file) => path.endsWith(`/${file}`)));
+}
+
+/** True when a text has a visible character: whitespace and zero-width characters alone do not count as a reason. */
+export function hasVisibleText(text: string): boolean {
+  return text.replace(/[\s\u00AD\u180E\u200B-\u200F\u2028-\u202F\u2060-\u206F\uFEFF]/g, "").length > 0;
+}
+
 export interface OwnerStopFinding extends HardStopFinding {
   /** The finding came from a Security owner. */
   bySecurity: boolean;
@@ -375,17 +408,20 @@ export interface StopClearance {
 
 /**
  * Which of a plan's hard stops the owners' findings on its final version clear. A stop is cleared only when it may be
- * cleared, a Security owner found that the plan only mentions it, and no owner found that the plan does it. The caller
- * also needs every owner's approval and no other blocker; a planned change to a protected file is never cleared.
+ * cleared, a Security owner found that the plan only mentions it (or, for credentials, access and the policy, that it only
+ * makes it stricter), and no owner found that the plan does it otherwise. The caller also needs every owner's approval and
+ * no other blocker; a planned change to a protected file is never cleared.
  */
-export function clearStopsByOwners(stops: readonly HardStopCategory[], findings: readonly OwnerStopFinding[]): StopClearance {
+export function clearStopsByOwners(stops: readonly HardStopCategory[], findings: readonly OwnerStopFinding[], options: { changesGateCode?: boolean } = {}): StopClearance {
   const cleared: HardStopCategory[] = [];
   const remaining: StopClearance["remaining"] = [];
   for (const category of stops) {
     const about = findings.filter((finding) => finding.category === category);
     if (!OWNER_CLEARABLE_STOPS.has(category)) remaining.push({ category, why: "always needs a person" });
     else if (about.some((finding) => finding.finding === "acts")) remaining.push({ category, why: "an owner found that the plan does it" });
-    else if (!about.some((finding) => finding.bySecurity && finding.finding === "mentions_only" && finding.reason.trim())) remaining.push({ category, why: "the Security owner did not confirm that the plan only mentions it" });
+    else if (about.some((finding) => finding.finding === "tightens") && !OWNER_TIGHTENING_STOPS.has(category)) remaining.push({ category, why: "the plan does it, and a stricter version of it still needs a person" });
+    else if (options.changesGateCode && !about.some((finding) => finding.bySecurity && finding.finding === "mentions_only" && hasVisibleText(finding.reason))) remaining.push({ category, why: "the plan changes the code that decides when a person is asked, so only a person can confirm it is stricter" });
+    else if (!about.some((finding) => finding.bySecurity && hasVisibleText(finding.reason) && (finding.finding === "mentions_only" || finding.finding === "tightens"))) remaining.push({ category, why: "the Security owner did not confirm that the plan only mentions it or only makes it stricter" });
     else cleared.push(category);
   }
   return { cleared, remaining };

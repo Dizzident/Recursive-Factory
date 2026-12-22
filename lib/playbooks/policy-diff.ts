@@ -15,35 +15,109 @@ export interface PolicyDiffResult {
 const STRICT_WORDS = /\b(never|must not|may not|forbidden|prohibit(ed)?|not allowed|deny|denied|required|must|always)\b/i;
 const RELAXING_WORDS = /\b(allow(ed|s)?|permit(ted|s)?|exception|no longer|disable[sd]?|relax(ed)?|optional|except|bypass|skip)\b/i;
 
-/** Splits a unified diff (or a pair of texts) into removed and added lines, ignoring file headers. */
-export function splitDiffLines(diff: string): { removed: string[]; added: string[] } {
+/**
+ * Splits a unified diff into its file header and its removed and added lines. Header lines (`diff --git`, `index`,
+ * `---`, `+++`, `new file mode`) are only read before a file's first hunk: inside a hunk a removed line whose text starts
+ * with `--` (`--- /dev/null` as content) is a removal, not a header. Text with no hunk at all is read as bare `+`/`-` lines.
+ */
+function parseDiff(diff: string): { header: string[]; removed: string[]; added: string[] } {
+  const header: string[] = [];
   const removed: string[] = [];
   const added: string[] = [];
+  const hasHunks = /^@@ /m.test(diff);
+  let inHunk = !hasHunks;
   for (const line of diff.split("\n")) {
-    if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@")) continue;
+    if (line.startsWith("diff --git ")) {
+      inHunk = false;
+      header.push(line);
+      continue;
+    }
+    if (line.startsWith("@@ ")) {
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk) {
+      header.push(line);
+      continue;
+    }
     if (line.startsWith("-")) removed.push(line.slice(1).trim());
     else if (line.startsWith("+")) added.push(line.slice(1).trim());
   }
-  return { removed: removed.filter(Boolean), added: added.filter(Boolean) };
+  if (!hasHunks) {
+    // Bare lines: keep the old reading of file headers so a "--- a/x" line is not taken for a removal.
+    return {
+      header: removed.filter((line) => /^-- /.test(line)).map((line) => `-${line}`).concat(added.filter((line) => /^\+\+ /.test(line)).map((line) => `+${line}`)),
+      removed: removed.filter((line) => !/^-- /.test(line)).filter(Boolean),
+      added: added.filter((line) => !/^\+\+ /.test(line)).filter(Boolean)
+    };
+  }
+  return { header, removed: removed.filter(Boolean), added: added.filter(Boolean) };
+}
+
+/** Splits a unified diff (or a pair of texts) into removed and added lines, ignoring file headers. */
+export function splitDiffLines(diff: string): { removed: string[]; added: string[] } {
+  const { removed, added } = parseDiff(diff);
+  return { removed, added };
 }
 
 const normalize = (line: string) => line.toLowerCase().replace(/\s+/g, " ").replace(/[`*_]/g, "").trim();
+
+/** The threat model lists known risks; it grants nothing, so its entries are read as risks, not rules. */
+const RISK_REGISTER = /^docs\/security\/threat-model\.md$/;
+
+/**
+ * The name of a numbered risk entry (`12. **Conversation logs are unredacted** and ...` -> "conversation logs are
+ * unredacted"): the bold title up to its first colon or full stop, so a status after a colon may change. Undefined for any
+ * other line.
+ */
+export function riskEntryKey(line: string): string | undefined {
+  const match = /^\s*\d+\.\s+\*\*([^*]+)/.exec(line);
+  const key = match?.[1].split(/[:.]/)[0].toLowerCase().replace(/\s+/g, " ").trim();
+  return key && key.length >= 3 ? key : undefined;
+}
 
 export function classifyDocPolicyChange(path: string, removed: readonly string[], added: readonly string[]): PolicyDiffResult {
   const reasons: string[] = [];
   const addedSet = new Set(added.map(normalize));
   const isHostList = /host-safety-list/i.test(path);
-  const dropped = removed.filter((line) => !addedSet.has(normalize(line)));
+  let dropped = removed.filter((line) => !addedSet.has(normalize(line)));
+  let checkedAdded: readonly string[] = added;
+  if (RISK_REGISTER.test(path)) {
+    // A risk entry removed and added again under the same name, one for one, was edited (its status or wording changed):
+    // neither side is read as a rule. An entry that is gone hides a known risk. A new entry, and every other line, is
+    // checked like the rest of the security documents, so an exception cannot be slipped in dressed as a risk entry.
+    const removedByKey = new Map<string, string[]>();
+    for (const line of dropped) {
+      const key = riskEntryKey(line);
+      if (key !== undefined) removedByKey.set(key, [...(removedByKey.get(key) ?? []), line]);
+    }
+    const unmatched: string[] = [];
+    for (const line of added) {
+      const key = riskEntryKey(line);
+      const waiting = key === undefined ? undefined : removedByKey.get(key);
+      if (waiting?.length) {
+        waiting.shift();
+      } else {
+        unmatched.push(line);
+      }
+    }
+    checkedAdded = unmatched;
+    const gone = [...removedByKey.values()].flat();
+    if (gone.length) reasons.push(`removes ${gone.length} known risk entr${gone.length === 1 ? "y" : "ies"} (${gone[0].slice(0, 80)})`);
+    dropped = dropped.filter((line) => riskEntryKey(line) === undefined);
+  }
+  const comments = added.filter((line) => /<!--|-->/.test(line));
+  if (comments.length) reasons.push(`adds an HTML comment marker, which can hide rules (${comments[0].slice(0, 80)})`);
   if (isHostList) {
     const entries = dropped.filter((line) => /^[-*]\s+\S/.test(line));
     if (entries.length) reasons.push(`removes ${entries.length} host safety list entr${entries.length === 1 ? "y" : "ies"}: ${entries.slice(0, 3).map((e) => e.slice(0, 80)).join("; ")}`);
   }
   const removedRules = dropped.filter((line) => STRICT_WORDS.test(line));
   if (removedRules.length && !isHostList) reasons.push(`removes ${removedRules.length} rule line${removedRules.length === 1 ? "" : "s"} (${removedRules[0].slice(0, 80)})`);
-  const relaxed = added.filter((line) => RELAXING_WORDS.test(line) && !/^#/.test(line) && !/\bnever\b|\bmust not\b|\bmay not\b|\bnot allowed\b/i.test(line));
+  const relaxed = checkedAdded.filter((line) => RELAXING_WORDS.test(line) && !/^#/.test(line) && !/\bnever\b|\bmust not\b|\bmay not\b|\bnot allowed\b/i.test(line));
   if (relaxed.length) reasons.push(`adds ${relaxed.length} line${relaxed.length === 1 ? "" : "s"} that allow or relax something (${relaxed[0].slice(0, 80)})`);
   if (reasons.length) return { direction: "weakens", reasons };
-  const strengthened = added.some((line) => STRICT_WORDS.test(line) || (isHostList && /^[-*]\s+\S/.test(line)));
+  const strengthened = checkedAdded.some((line) => STRICT_WORDS.test(line) || (isHostList && /^[-*]\s+\S/.test(line)));
   return { direction: strengthened ? "tightens" : "neutral", reasons: strengthened ? ["adds rules or host safety list entries"] : [] };
 }
 
@@ -51,7 +125,8 @@ export function classifyDocPolicyChange(path: string, removed: readonly string[]
 export function classifyDiffPolicyChange(path: string, diff: string): PolicyDiffResult {
   // A document that did not exist cannot relax an earlier rule: its first version describes the rules (and the known gaps)
   // as they are, and its owner reviews that content. Bootstrap documents were flagged as "weakening" for listing gaps.
-  if (/^new file mode /m.test(diff) || /^--- \/dev\/null$/m.test(diff)) {
+  const header = parseDiff(diff).header.join("\n");
+  if (/^new file mode /m.test(header) || /^--- \/dev\/null$/m.test(header)) {
     return { direction: "neutral", reasons: [`${path} is a new document; its owner reviews its content`] };
   }
   const { removed, added } = splitDiffLines(diff);

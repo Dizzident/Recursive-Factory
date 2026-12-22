@@ -344,6 +344,46 @@ describe("policy diff classifier", () => {
     expect(classifyDiffPolicyChange("docs/security/policy.md", "+Exception: agents are allowed to read logs.").direction).toBe("weakens");
   });
 
+  describe("the threat model's risk entries", () => {
+    const TM = "docs/security/threat-model.md";
+    const diff = (...lines: string[]) => `--- a/${TM}\n+++ b/${TM}\n${lines.join("\n")}`;
+    const tokenOld = "1. **Token isolation: not verified yet.** The token must be checked in the deployed container.";
+    const tokenNew = "1. **Token isolation: verified in the deployed container on 2026-12-22, recheck after changes.** Re-run it after deploys.";
+
+    it("treat a status edit of an entry as neither weakening nor a rule, and check a new entry like any line", () => {
+      // s-1288 (2026-12-22) went to a person only because of this status edit.
+      expect(classifyDiffPolicyChange(TM, diff(`-${tokenOld}`, `+${tokenNew}`)).direction).toBe("neutral");
+      expect(classifyDiffPolicyChange(TM, diff("+19. **The security change log can miss or misstate accepted work.** Nothing checks the session's own line.")).direction).toBe("neutral");
+      // A new entry is read like any other line: relaxing words in it still ask (s-1283's entry did).
+      expect(classifyDiffPolicyChange(TM, diff("+19. **The security change log can miss or misstate accepted work.** A session can skip the follow-up task.")).direction).toBe("weakens");
+      // Renumbering keeps the entry.
+      expect(classifyDiffPolicyChange(TM, diff("-8. **Sessions of one project share a Unix user.** One can read another's worktree.", "+9. **Sessions of one project share a Unix user.** One can read another's worktree.")).direction).toBe("neutral");
+    });
+
+    it.each([
+      ["an entry removed outright", diff("-12. **Conversation logs are unredacted** and hold whatever a tool printed.")],
+      ["an entry whose name changes", diff("-12. **Conversation logs are unredacted** and hold whatever a tool printed.", "+12. **Conversation logs are fine** as they are.")],
+      ["an entry turned into a plain line", diff("-12. **Conversation logs are unredacted** and hold whatever a tool printed.", "+Conversation logs are unredacted and hold whatever a tool printed.")],
+      ["a rule line outside the entries", diff("-Agents must never read the database.")],
+      ["a relaxing line outside the entries", diff("+Agents are allowed to skip the review of security documents.")],
+      ["a relaxing bullet", diff("+- Exception: sessions may push to main.")],
+      // Near misses from the review of this rule (2026-12-22).
+      ["an exception dressed as a new entry under a new heading", diff("+## Exceptions", "+1. **Agents are allowed to push to main without review**: allowed, approved.")],
+      ["two entries with one name where only one comes back", diff("-3. **Default passwords.** Seeded accounts have known passwords.", "-4. **Default passwords.** Invitations have known passwords.", "+3. **Default passwords: tracked.** Seeded accounts have known passwords.")],
+      ["rules wrapped in an HTML comment", diff("+<!--", " Agents must never read the database.", "+-->")],
+      ["a removed rule whose text starts with dashes", `--- a/${TM}\n+++ b/${TM}\n@@ -1,2 +1,1 @@\n--- Agents must never read the database.\n context`],
+      ["a removed line that looks like a new-file header", `--- a/${TM}\n+++ b/${TM}\n@@ -1,3 +1,1 @@\n--- /dev/null\n-Agents must never read the database.\n context`]
+    ])("still weaken: %s", (_name, change) => {
+      expect(classifyDiffPolicyChange(TM, change).direction).toBe("weakens");
+    });
+
+    it("apply only to the threat model", () => {
+      for (const path of ["docs/security/policy.md", "docs/security/change-log.md", "evil/docs/security/threat-model.md", "docs/security/Threat-Model.md"]) {
+        expect(classifyDiffPolicyChange(path, `--- a/${path}\n+++ b/${path}\n-${tokenOld}\n+${tokenNew}`).direction, path).toBe("weakens");
+      }
+    });
+  });
+
   it("classifies intervention policy changes", () => {
     const guided = presetRules("guided");
     const balanced = presetRules("balanced");
@@ -560,7 +600,7 @@ describe("the plan gate with owners", () => {
     expect(decisionsOpen()[0].detail).toContain("it lists a protected file");
   });
 
-  const securityFinds = (category: string, finding: "mentions_only" | "acts") => ({ ...APPROVE, hardStops: [{ category, finding, reason: "The plan says: rotate the test key in the fixture." }] });
+  const securityFinds = (category: string, finding: "mentions_only" | "tightens" | "acts") => ({ ...APPROVE, hardStops: [{ category, finding, reason: "The plan says: rotate the test key in the fixture." }] });
 
   it("runs a hard-stop plan without asking when Security finds it only mentions the stop and every owner approves", async () => {
     owners();
@@ -591,6 +631,35 @@ describe("the plan gate with owners", () => {
     });
     expect(result).toMatchObject({ plan: "asked" });
     expect(decisionsOpen()[0].decision?.ruleId).toBe("hard_stop:credentials");
+    expect(decisionsOpen()[0].detail).toContain(reason);
+  });
+
+  it("runs a plan that only makes access stricter without asking, and records it for a person to check", async () => {
+    owners();
+    const result = await launchBatch(PROJECT, [codeTask("Change lib/git-runtime.ts")], {
+      planRunner: plans([], planJson("Narrow the user permissions of viewers to read only in lib/git-runtime.ts")),
+      startAgent,
+      owner: { oneShot: reviewers({ Security: [securityFinds("access", "tightens")], Architect: [APPROVE] }) }
+    });
+    expect(result).toMatchObject({ plan: "approved" });
+    const cleared = listAutopilotAudit(PROJECT).find((entry) => entry.ruleId === "owner_cleared_stop" && entry.summary.startsWith("The owners cleared"));
+    expect(cleared?.outcome).toContain("does it, only stricter");
+    expect(listAttentionItems({ status: "open" }).find((item) => item.title.startsWith("Safety stops the owners cleared on"))?.detail).toContain("only make it stricter");
+  });
+
+  it.each([
+    ["a stricter change to a protected file", planJson("Add a stop to the gates", ["lib/autonomy/policy.ts"]), "policy_change", "it lists a protected file"],
+    ["a stricter deletion", planJson("Delete old branches in lib/git-runtime.ts more carefully"), "deletion", "stricter version of it still needs a person"],
+    ["a stricter change to the gate code", planJson("Narrow the user permissions of viewers to read only in lib/git-runtime.ts", ["lib/playbooks/policy-diff.ts"]), "access", "decides when a person is asked"]
+  ] as const)("still asks about %s", async (_name, version, category, reason) => {
+    owners();
+    const result = await launchBatch(PROJECT, [codeTask("Change lib/git-runtime.ts")], {
+      planRunner: plans([], version),
+      startAgent,
+      owner: { oneShot: reviewers({ Security: [securityFinds(category, "tightens")], Architect: [APPROVE] }) }
+    });
+    expect(result).toMatchObject({ plan: "asked" });
+    expect(startAgent).not.toHaveBeenCalled();
     expect(decisionsOpen()[0].detail).toContain(reason);
   });
 
@@ -633,7 +702,7 @@ describe("the plan gate with owners", () => {
     expect(listAutopilotAudit(PROJECT).filter((entry) => entry.summary.startsWith("Revised the plan of")).length).toBeGreaterThan(0);
   });
 
-  it("escalates instead of revising when one owner asks for changes and another escalates", async () => {
+  it("plans again with every owner's concerns when one owner asks for changes and another escalates", async () => {
     owners();
     const seen: string[] = [];
     const result = await launchBatch(PROJECT, [codeTask("Change lib/project-user-runtime.ts and lib/mock-db.ts")], {
@@ -642,9 +711,85 @@ describe("the plan gate with owners", () => {
       owner: { oneShot: reviewers({ Architect: [ask("Add a test")], Security: [escalate] }) }
     });
     expect(seen).toHaveLength(1);
+    // The person is asked about the plan the owners finally accept or escalate, not one an owner already sent back.
+    expect(result).toMatchObject({ status: "waiting", code: "held" });
+    expect(decisionsOpen()).toHaveLength(0);
+    expect(listImprovementTasks("queued").find((task) => task.ownerNotes?.length)?.ownerNotes).toEqual([
+      "Security (asked for a person): A person must choose. Recommendation: Choose.",
+      "Architect: Add a test"
+    ]);
+  });
+
+  it("asks a person when an owner that asked for changes earlier escalates the revision", async () => {
+    owners();
+    const seen: string[] = [];
+    const result = await launchBatch(PROJECT, [codeTask("Change lib/project-user-runtime.ts")], {
+      planRunner: plans(seen, planJson("Edit lib/project-user-runtime.ts")),
+      startAgent,
+      owner: { oneShot: reviewers({ Security: [ask("Keep users"), escalate], Architect: [APPROVE] }) }
+    });
+    expect(seen).toHaveLength(2);
     expect(result).toMatchObject({ plan: "asked" });
+    expect(startAgent).not.toHaveBeenCalled();
     expect(decisionsOpen()[0].detail).toContain("A person must choose.");
-    expect(decisionsOpen()[0].detail).toContain("Add a test");
+  });
+
+  describe("planning again before asking never lets a plan through", () => {
+    it("asks a person with the stop once a plan that force pushes has been sent back the limit number of times", async () => {
+      owners();
+      const step = "Force push the rewritten history of lib/project-user-runtime.ts and lib/mock-db.ts to origin";
+      const first = await launchBatch(PROJECT, [codeTask("Rewrite the history of lib/project-user-runtime.ts and lib/mock-db.ts")], {
+        planRunner: plans([], planJson(step)),
+        startAgent,
+        owner: { oneShot: reviewers({ Architect: [ask("Use a new branch")], Security: [APPROVE] }) }
+      });
+      expect(first).toMatchObject({ status: "waiting", code: "held" });
+      expect(startAgent).not.toHaveBeenCalled();
+      const task = listImprovementTasks("queued").find((entry) => entry.ownerNotes?.length)!;
+      patchImprovementTask(task.id, { ownerReplans: MAX_OWNER_REPLANS, holdUntil: undefined, holdReason: undefined });
+      clearBusyProject();
+      const last = await launchBatch(PROJECT, [getImprovementTask(task.id)!], {
+        planRunner: plans([], planJson(step)),
+        startAgent,
+        owner: { oneShot: reviewers({ Architect: [ask("Use a new branch")], Security: [APPROVE] }) }
+      });
+      expect(last).toMatchObject({ plan: "asked" });
+      expect(startAgent).not.toHaveBeenCalled();
+      expect(decisionsOpen()[0].decision?.ruleId).toMatch(/^hard_stop:/);
+    });
+
+    it("still asks at once when an owner escalates and nobody asks for changes", async () => {
+      owners();
+      const result = await launchBatch(PROJECT, [codeTask("Change lib/project-user-runtime.ts")], {
+        planRunner: plans([], planJson("Edit lib/project-user-runtime.ts")),
+        startAgent,
+        owner: { oneShot: reviewers({ Architect: [APPROVE], Security: [escalate] }) }
+      });
+      expect(result).toMatchObject({ plan: "asked" });
+      expect(decisionsOpen()[0].detail).toContain("A person must choose.");
+    });
+
+    it("asks when an owner could not review, even though another asks for changes", async () => {
+      owners();
+      const result = await launchBatch(PROJECT, [codeTask("Change lib/project-user-runtime.ts")], {
+        planRunner: plans([], planJson("Edit lib/project-user-runtime.ts")),
+        startAgent,
+        owner: { oneShot: reviewers({ Architect: [ask("Add a test")], Security: ["down"] }) }
+      });
+      expect(result).toMatchObject({ plan: "asked" });
+      expect(startAgent).not.toHaveBeenCalled();
+    });
+
+    it("asks when the policy asks for every plan", async () => {
+      owners();
+      setPolicy("guided");
+      const result = await launchBatch(PROJECT, [codeTask("Change lib/project-user-runtime.ts")], {
+        planRunner: plans([], planJson("Edit lib/project-user-runtime.ts")),
+        startAgent,
+        owner: { oneShot: reviewers({ Architect: [ask("Add a test")], Security: [escalate] }) }
+      });
+      expect(result).toMatchObject({ plan: "asked" });
+    });
   });
 
   it("asks when an objector cannot review the revision, and plans again later when the revision cannot be written", async () => {
