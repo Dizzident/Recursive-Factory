@@ -12,6 +12,53 @@ const MAX_PATTERNS = 40;
 const MAX_MESSAGE_CHARS = 120;
 const MAX_ERROR_LABELS = 3;
 const MAX_ERROR_LABEL_CHARS = 40;
+const MAX_CONFLICT_FILES = 5;
+const MAX_CONFLICT_PARTIES = 3;
+const MAX_FIELD_CHARS = 100;
+/** The one pattern whose metadata is passed on, and only the fields `conflictNote` accepts. */
+const CONFLICT_SCOPE = "integration";
+const CONFLICT_MESSAGE = "integration merge conflict";
+const IDENTIFIER = /^[A-Za-z][A-Za-z0-9_-]*$/;
+const PATH_LIKE = /^[A-Za-z0-9_.()[\]@-]+(\/[A-Za-z0-9_.()[\]@-]+)*$/;
+
+/** A string that fits the character set, survives redaction unchanged and the length cap; otherwise nothing. */
+function safeValue(value: unknown, pattern: RegExp): string | undefined {
+  if (typeof value !== "string" || value.length > MAX_FIELD_CHARS || !pattern.test(value)) {
+    return undefined;
+  }
+  return oneLine(value, MAX_FIELD_CHARS) === value ? value : undefined;
+}
+
+interface ConflictDetails {
+  sessions: Set<string>;
+  targets: Set<string>;
+  files: Set<string>;
+}
+
+function addConflictDetails(details: ConflictDetails, entry: Record<string, unknown>): void {
+  const session = safeValue(entry.sourceSessionId, IDENTIFIER);
+  if (session) details.sessions.add(session);
+  const target = safeValue(entry.targetBranch, PATH_LIKE);
+  if (target) details.targets.add(target);
+  for (const file of Array.isArray(entry.files) ? entry.files : []) {
+    const path = safeValue(file, PATH_LIKE);
+    if (path) details.files.add(path);
+  }
+}
+
+function formatConflict(details: ConflictDetails | undefined): string {
+  if (!details) {
+    return "";
+  }
+  const list = (label: string, values: Set<string>, max: number) =>
+    values.size ? `${label}: ${[...values].slice(0, max).join(", ")}${values.size > max ? `, +${values.size - max} more` : ""}` : "";
+  const parts = [
+    list("sessions", details.sessions, MAX_CONFLICT_PARTIES),
+    list("into", details.targets, 1),
+    list("files", details.files, MAX_CONFLICT_FILES)
+  ].filter(Boolean);
+  return parts.length ? ` — ${parts.join("; ")}` : "";
+}
 
 /** Error identity from structured fields only (name, code), restricted to identifier-like characters. */
 function errorLabel(error: unknown): string | undefined {
@@ -35,6 +82,7 @@ interface Pattern {
   lastSeen: string;
   /** Error name/code values seen with this message, with counts. Structured fields only; the free-text error message is never passed on. */
   errors: Map<string, number>;
+  conflict?: ConflictDetails;
 }
 
 /** Log files whose date could contain entries inside the window (`app-YYYY-MM-DD.log`). */
@@ -104,6 +152,10 @@ export async function collectAppLogs(context: CollectorContext, logDir: string =
         pattern = { level, scope: oneLine(scope, 60), message, count: 1, firstSeen: timestamp, lastSeen: timestamp, errors: new Map() };
         patterns.set(key, pattern);
       }
+      if (scope === CONFLICT_SCOPE && message === CONFLICT_MESSAGE) {
+        pattern.conflict ??= { sessions: new Set(), targets: new Set(), files: new Set() };
+        addConflictDetails(pattern.conflict, entry);
+      }
       if (label) {
         pattern.errors.set(label, (pattern.errors.get(label) ?? 0) + 1);
       }
@@ -121,7 +173,7 @@ export async function collectAppLogs(context: CollectorContext, logDir: string =
   const header = `${matched} warn/error entries in ${sorted.length} distinct patterns (${scanned} lines scanned${truncatedScan ? ", scan cut off at the line limit" : ""}). Most frequent first:`;
   const rows = sorted.slice(0, MAX_PATTERNS).map(
     (pattern) =>
-      `- [${pattern.level}] ${pattern.scope}: ${pattern.message} (x${pattern.count}, first ${pattern.firstSeen}, last ${pattern.lastSeen})${formatErrors(pattern.errors)}`
+      `- [${pattern.level}] ${pattern.scope}: ${pattern.message} (x${pattern.count}, first ${pattern.firstSeen}, last ${pattern.lastSeen})${formatErrors(pattern.errors)}${formatConflict(pattern.conflict)}`
   );
   if (sorted.length > MAX_PATTERNS) {
     rows.push(`…and ${sorted.length - MAX_PATTERNS} less frequent patterns omitted.`);

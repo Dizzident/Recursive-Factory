@@ -52,6 +52,8 @@ describe("area prediction", () => {
     expect(predictAreasFromText("Edit lib/mock-db.ts and package.json")).toEqual(["lib/mock-db", "package.json"]);
     expect(areaOfPath("tests/parallel-dispatch.test.ts")).toBe("tests/parallel-dispatch");
     expect(areaOfPath("docs/AUTONOMY.md")).toBe("docs/AUTONOMY");
+    // Both hold the data schema version and its upgrade steps, so they never change side by side.
+    expect(firstOverlap(areasFromPaths(["scripts/run-data-upgrades.mjs"]), areasFromPaths(["lib/mock-db.ts"]))).toBe("lib/mock-db");
   });
 
   it("falls back to keywords, then to unknown (exclusive)", () => {

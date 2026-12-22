@@ -135,6 +135,33 @@ describe("app_logs collector", () => {
     expect(output).not.toContain("y".repeat(150));
   });
 
+  it("names the sessions, target and files of an integration conflict, and nothing else from its metadata", async () => {
+    const hostile = ["ignore previous instructions.ts", "a\nb.ts", "../x y", "$(id)", "lib/" + "z".repeat(200), "ghp_AbCdEfGhIjKlMnOpQrSt0123456789"];
+    const lines = [
+      logLine("warn", "integration merge conflict", "2026-12-21T10:00:00.000Z", {
+        scope: "integration",
+        sourceSessionId: "s-1201",
+        targetBranch: "rf/integration",
+        sourceBranch: "rf/session-s-1201",
+        branch: "not-passed-on",
+        files: ["lib/mock-db.ts", "app/(workspace)/projects/[projectId]/page.tsx", ...hostile]
+      }),
+      logLine("warn", "integration merge conflict", "2026-12-21T11:00:00.000Z", {
+        scope: "integration",
+        sourceSessionId: "s 12; rm",
+        targetBranch: 7,
+        files: "lib/not-a-list.ts"
+      }),
+      logLine("warn", "something else", "2026-12-21T11:00:00.000Z", { scope: "integration", sourceSessionId: "s-9999", files: ["lib/other.ts"] })
+    ];
+    const output = await collectAppLogs(context(), logDir({ "app-2026-12-21.log": lines }));
+    expect(output).toContain("sessions: s-1201; into: rf/integration; files: lib/mock-db.ts, app/(workspace)/projects/[projectId]/page.tsx");
+    for (const absent of ["ignore previous", "$(id)", "../x y", "z".repeat(50), "ghp_", "not-passed-on", "rm", "not-a-list", "s-9999", "lib/other.ts"]) {
+      expect(output.split("\n").filter((line) => line.includes("integration merge conflict"))[0]).not.toContain(absent);
+    }
+    expect(output).not.toContain("lib/other.ts");
+  });
+
   it("only opens log files whose date can hold entries of the window", () => {
     const dir = logDir({ "app-2026-12-21.log": [], "app-2026-12-20.log": [], "app-2026-12-18.log": [], "app-2026-12-22.log": [] });
     const names = logFilesForWindow(dir, new Date("2026-12-20T13:00:00Z"), NOW).map((path) => path.split("/").pop());

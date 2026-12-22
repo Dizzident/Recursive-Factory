@@ -179,6 +179,19 @@ describe("buildExecutionPrompt", () => {
   });
 });
 
+describe("buildExecutionPrompt integration merge rule", () => {
+  it("asks a worktree session to merge rf/integration before reporting done, as a merge and not a rebase", () => {
+    for (const plan of ["Steps:\n1. Do it", ""]) {
+      const prompt = buildExecutionPrompt({ initialPrompt: "Do it", plan, worktreePath: "/w" });
+      expect(prompt).toContain("`git merge rf/integration` (a merge, never a rebase)");
+      expect(prompt).toContain("if the rf/integration branch exists");
+      expect(prompt).toContain("schema and migration files");
+      expect(prompt).toContain("re-run the typecheck and tests");
+    }
+    expect(buildExecutionPrompt({ initialPrompt: "Do it", plan: "" })).not.toContain("git merge rf/integration");
+  });
+});
+
 describe("buildExecutionPrompt working rules", () => {
   const rulesFor = (plan: string, disallowedTools?: string[]) => {
     const prompt = buildExecutionPrompt({ initialPrompt: "Do it", plan }, disallowedTools);
