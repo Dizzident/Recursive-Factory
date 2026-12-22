@@ -1,8 +1,9 @@
 /**
  * Who sees which rows of the paged lists, counts and live streams, and which pages, actions and routes refuse whom.
  *
- * Two kinds of case. "scope:" cases call the paged queries with the scope built from a user; they were written and seen
- * to fail while the queries still ignored the scope. "gate:" cases call pages, actions and routes, whose own access
+ * Two kinds of case. "scope:" cases call the paged queries with the scope built from a user; most were written and seen
+ * to fail while the queries still ignored the scope (not the administrator's thread and workflow-run case under a
+ * member scope, added later). "gate:" cases call pages, actions and routes, whose own access
  * checks predate the paged lists and must stay.
  *
  * The seeded users: admin and power belong to p-recursive-core and p-security-audit, dev to p-recursive-core only.
@@ -44,6 +45,7 @@ import { acknowledgeAttentionAction, dismissAttentionAction, gradeRunAction, mar
 import AutonomyPage from "@/app/(workspace)/projects/[projectId]/autonomy/page";
 import ProjectPage from "@/app/(workspace)/projects/[projectId]/page";
 import { applyFiltersAction } from "@/app/(workspace)/projects/[projectId]/sessions/actions";
+import { startSessionAction } from "@/app/(workspace)/projects/[projectId]/sessions/new/actions";
 import NewSessionPage from "@/app/(workspace)/projects/[projectId]/sessions/new/page";
 import SessionsPage from "@/app/(workspace)/projects/[projectId]/sessions/page";
 import { cancelRunAction, saveWorkflowGraphAction, saveWorkflowSettingsAction, startWorkflowAction } from "@/app/(workspace)/projects/[projectId]/workflows/actions";
@@ -223,6 +225,17 @@ describe("scope: membership lists refuse non-members, administrators included", 
     expect(pageRepositories(scope, secret, {}, {}).items).toEqual([]);
   });
 
+  it("workflow runs, threads and the live snapshot under a member scope (administrator)", () => {
+    const scope = memberScope(user("admin"));
+    const day = new Date().toISOString().slice(0, 10);
+    for (const filters of [{}, { q: MARK }]) {
+      expect(pageWorkflowRuns(scope, secret, filters, {}).items).toEqual([]);
+      expect(pageThreadMessages(scope, workflowRun.id, filters, {}).items).toEqual([]);
+    }
+    expect(listThreadStart(scope, workflowRun.id, 10).messages).toEqual([]);
+    expect(listSnapshotRuns(scope, secret, "new-feature", day, {}, 100)).toEqual([]);
+  });
+
   it("a user with no memberships gets nothing, not everything", () => {
     leaveAllProjects("u-standard");
     const scope = memberScope(user("dev"));
@@ -309,6 +322,24 @@ const none = () => params({});
 const renderPage = async (page: Promise<React.ReactNode> | React.ReactNode) => renderToStaticMarkup(<>{await page}</>);
 
 describe("gate: pages, actions and routes that need membership refuse an administrator who is not a member, and others", () => {
+  it.each(["admin", "power", "dev"] as const)("starting a session (%s)", async (name) => {
+    await signIn(name);
+    const before = countSessions({ projectIds: [secret], memberProjectIds: [] }, {});
+    const data = form({ projectId: secret, agentId: "a-fullstack", prompt: "p" });
+    expect(await redirectOf(startSessionAction(data))).toBe("/projects?error=project_access_denied");
+    expect(countSessions({ projectIds: [secret], memberProjectIds: [] }, {})).toBe(before);
+  });
+
+  it.each(["admin", "power", "dev"] as const)("another project's run is not found through one's own project (%s)", async (name) => {
+    await signIn(name);
+    const page = RunPage({ params: params({ projectId: CORE, runId: workflowRun.id }), searchParams: params({ q: MARK }) });
+    const error = await page.then(
+      () => undefined,
+      (caught: unknown) => caught
+    );
+    expect(controlFlowOutcome(error)?.status).toBe(404);
+  });
+
   it.each(["admin", "power", "dev"] as const)("sessions list, its filter action and the new-session page (%s)", async (name) => {
     await signIn(name);
     const project = () => params({ projectId: secret });
