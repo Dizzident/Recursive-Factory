@@ -11,6 +11,8 @@ import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
 import type { SessionPlanResult } from "@/lib/claude/session-plan";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
+import { consultPlanOwners, describeUnavailableOwners } from "@/lib/playbooks/plan-owners";
+import type { PlanConsult } from "@/lib/playbooks/plan-owners";
 import type { PlanCheckout } from "@/lib/plan-checkout";
 import {
   checkoutProjectRepositories,
@@ -85,11 +87,16 @@ export async function proposePlanAction(formData: FormData) {
 
       let checkout: PlanCheckout | undefined;
       let result: SessionPlanResult;
+      let owners: PlanConsult | undefined;
       try {
         // The plan reads the code the session will start from, not whatever the shared checkout has checked out.
         checkout = preparePlanCheckout({ projectId, userId: user.id, brief: session.initialPrompt, baseBranch: session.baseBranch });
+        if (checkout.ok) {
+          owners = await consultPlanOwners({ projectId, brief: session.initialPrompt, asker: "planner", sessionId }, { repoRoot: checkout.cwd });
+        }
         result = !checkout.ok ? { ok: false, reason: checkout.reason, authUnavailable: false } : await generateSessionPlan({
           checkout,
+          ownerAdvice: owners?.advice,
           projectId,
           projectName: project.name,
           prompt: session.initialPrompt,
@@ -118,7 +125,9 @@ export async function proposePlanAction(formData: FormData) {
         redirect(`${basePath}?${params.toString()}`);
       }
 
-      setSessionPlan(sessionId, result.planText, { summary: result.summary, refinement });
+      // A person approves this plan, so an owner that could not be consulted is named in it.
+      const planText = owners?.unavailable.length ? `${result.planText}\n\nNote: ${describeUnavailableOwners(owners.unavailable)}` : result.planText;
+      setSessionPlan(sessionId, planText, { summary: result.summary, refinement });
       setMeta({ planSteps: result.plan.steps.length });
       redirect(basePath);
     }

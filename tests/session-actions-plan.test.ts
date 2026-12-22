@@ -17,6 +17,7 @@ vi.mock("next/headers", () => ({
 }));
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 vi.mock("@/lib/plan-checkout", () => ({ preparePlanCheckout: vi.fn() }));
+vi.mock("@/lib/playbooks/plan-owners", async (original) => ({ ...(await original<object>()), consultPlanOwners: vi.fn(async () => ({ advice: "", unavailable: [] })) }));
 vi.mock("@/lib/claude/session-plan", async (original) => ({ ...(await original<object>()), generateSessionPlan: vi.fn() }));
 
 import { proposePlanAction, setStatusAction } from "@/app/(workspace)/projects/[projectId]/sessions/[sessionId]/actions";
@@ -25,6 +26,7 @@ import { releaseRejectedSession } from "@/lib/autonomy/dispatcher";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
+import { consultPlanOwners } from "@/lib/playbooks/plan-owners";
 import { createSession, getSessionById, hasProjectAccess, listAutopilotAudit, patchSession, setSessionPlan } from "@/lib/mock-db";
 import { PROJECT } from "./autonomy-helpers";
 
@@ -119,6 +121,23 @@ describe("proposing a plan", () => {
     vi.mocked(preparePlanCheckout).mockReturnValue({ ok: false, reason: "No code to read." });
     expect(await propose()).toContain("planError=No+code+to+read.");
     expect(generateSessionPlan).not.toHaveBeenCalled();
+  });
+
+  it("gives the planner the owners' advice and names an owner that could not be consulted in the plan", async () => {
+    vi.mocked(preparePlanCheckout).mockReturnValue(checkout);
+    vi.mocked(consultPlanOwners).mockResolvedValueOnce({ advice: "Keep it small.", unavailable: [{ ownerId: "o", ownerName: "Security", why: "failed" }] });
+    vi.mocked(generateSessionPlan).mockResolvedValue({
+      ok: true,
+      planText: "Steps:\n1. Do it",
+      summary: { createRepos: 0, modifyFiles: 1, runTests: 1 },
+      plan: { summary: "", steps: ["Do it"], newRepositories: [], filesToModify: 1, changedPaths: [], testSuites: 1, assumptions: [] }
+    });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Plan me" });
+    await signInAs("admin");
+    await redirectOf(proposePlanAction, { projectId: PROJECT, sessionId: session.id });
+    expect(consultPlanOwners).toHaveBeenLastCalledWith({ projectId: PROJECT, brief: "Plan me", asker: "planner", sessionId: session.id }, { repoRoot: checkout.cwd });
+    expect(generateSessionPlan).toHaveBeenLastCalledWith(expect.objectContaining({ ownerAdvice: "Keep it small." }));
+    expect(getSessionById(session.id)?.plan).toContain("Note: Security could not be consulted before planning (its run failed).");
   });
 
   it("releases the checkout when planning fails or throws", async () => {
