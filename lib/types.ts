@@ -167,6 +167,8 @@ export interface AgentTurnState {
   subtype?: string;
   /** The agent's final message of its last turn (truncated). */
   lastText?: string;
+  /** The end of the same message, redacted before it was cut. What reviewers are shown; absent on older turns. */
+  replyText?: string;
   updatedAt: string;
 }
 

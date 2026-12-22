@@ -25,3 +25,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0013-reflect-once-on-a-cheaper-model.md` | Reflect at most once, on a cheaper capped model |
 | `0014-second-check-of-set-aside-stops.md` | A second check of set-aside hard stops, which can only add them |
 | `0015-send-back-completion-conditions.md` | Sent-back work must contain the current integration tip; a saved commit only adds a condition |
+| `0016-cheaper-owner-review-rounds.md` | Repeat reviews see the last round; no design review for version bumps; Security reviews `lib/mock-db.ts` |
