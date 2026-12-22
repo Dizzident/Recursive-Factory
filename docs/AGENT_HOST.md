@@ -201,7 +201,7 @@ deploy script exists.
   per pause, naming the app session and runtime session and linking to the session page. It carries no conversation
   content or errors. An acknowledged or dismissed alert is not raised again for the same pause.
 - Not raised for manual pauses (known only while the host answers), nor while a drain still has turns running.
-- The item is `membersOnly`: only members of the project see it, also among administrators.
+- The item is `membersOnly`: only members of the project see it or can acknowledge or dismiss it, also among administrators.
 - It closes itself (acknowledged, no user) once the conversation is no longer paused (`closeSystemAlert`, for reconcile
   only).
 - The project and session pages show **Resuming** (host healthy and the pause not overdue, or just resumed and still

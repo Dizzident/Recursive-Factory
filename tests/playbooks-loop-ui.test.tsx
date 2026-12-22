@@ -35,7 +35,7 @@ import { saveSettingsAction } from "@/app/(workspace)/admin/actions";
 import { approvePlaybookProposalAction, rejectPlaybookProposalAction, updateTaskStatusAction } from "@/app/(workspace)/improvement-pipeline/actions";
 import ImprovementPipelinePage from "@/app/(workspace)/improvement-pipeline/page";
 import PlaybookDetailPage from "@/app/(workspace)/playbooks/[playbookId]/page";
-import { gradeRunAction, markReferenceExampleAction, restorePlaybookVersionAction, updatePlaybookAction } from "@/app/(workspace)/playbooks/actions";
+import { gradeRunAction, markReferenceExampleAction, removeReferenceExampleAction, restorePlaybookVersionAction, updatePlaybookAction } from "@/app/(workspace)/playbooks/actions";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import {
@@ -45,13 +45,16 @@ import {
   getPlaybook,
   getPlaybookRun,
   getSystemSettings,
+  hasProjectAccess,
   listPlaybookVersions,
   listReferenceExamples,
+  markReferenceExample,
+  updatePlaybook,
   updatePlaybookRun
 } from "@/lib/mock-db";
 import { createProposalsFromReport } from "@/lib/playbooks/proposals";
 import { collectPlaybookRuns } from "@/lib/playbooks/collectors/playbook-runs";
-import { makePlaybook } from "./playbooks-helpers";
+import { makeFactoryProject, makePlaybook, playbookInput } from "./playbooks-helpers";
 
 async function signInAs(account: "admin" | "power" | "dev") {
   cookieStore.clear();
@@ -151,6 +154,42 @@ describe("loop actions", () => {
     expect(await redirectOf(restorePlaybookVersionAction(form({ playbookId: playbook.id, version: "1" })))).toBe(`/playbooks/${playbook.id}`);
     expect(getPlaybook(playbook.id)?.promptTemplate).toContain("Project {{project_name}}");
     expect(listPlaybookVersions(playbook.id)).toHaveLength(3);
+  });
+
+  it("remove a reference example only for a manager of the playbook's project", async () => {
+    const { playbook, run } = setup();
+    const example = markReferenceExample({ runId: run.id, kind: "good", note: "keep", userId: "u-admin" })!;
+    const remove = () => removeReferenceExampleAction(form({ playbookId: playbook.id, exampleId: example.id }));
+    expect(await redirectOf(remove())).toBe("/login");
+    await signInAs("dev");
+    expect(await redirectOf(remove())).toBe("/dashboard");
+    expect(listReferenceExamples(playbook.id)).toHaveLength(1);
+    await signInAs("power");
+    expect(await redirectOf(remove())).toBe(`/playbooks/${playbook.id}`);
+    expect(listReferenceExamples(playbook.id)).toHaveLength(0);
+  });
+
+  it("refuse a power user who is not a member of the playbook's project, changing nothing", async () => {
+    makeFactoryProject(); // created by the admin; the power user is not a member
+    expect(hasProjectAccess("u-power", "p-recursive-factory")).toBe(false);
+    const playbook = makePlaybook({ projectId: "p-recursive-factory", name: "Foreign" });
+    const run = createPlaybookRun({ playbookId: playbook.id, trigger: "manual" })!;
+    updatePlaybookRun(run.id, { status: "completed", finishedAt: new Date().toISOString() });
+    const example = markReferenceExample({ runId: run.id, kind: "good", note: "keep", userId: "u-admin" })!;
+    updatePlaybook(playbook.id, playbookInput({ name: "Foreign", instructions: "Changed." }), { author: "u-admin" });
+    await signInAs("power");
+    for (const call of [
+      () => gradeRunAction(form(gradeFields(run.id))),
+      () => markReferenceExampleAction(form({ runId: run.id, kind: "bad", note: "n" })),
+      () => removeReferenceExampleAction(form({ playbookId: playbook.id, exampleId: example.id })),
+      () => restorePlaybookVersionAction(form({ playbookId: playbook.id, version: "1" }))
+    ]) {
+      expect(await redirectOf(call())).toBe("/playbooks");
+    }
+    expect(getPlaybookRun(run.id)?.grade).toBeUndefined();
+    expect(listReferenceExamples(playbook.id)).toEqual([expect.objectContaining({ id: example.id, kind: "good", note: "keep" })]);
+    expect(getPlaybook(playbook.id)?.instructions).toBe("Changed.");
+    expect(listPlaybookVersions(playbook.id)).toHaveLength(2);
   });
 
   it("approve applies a proposal as a new version; reject needs a reason; the generic status action cannot bypass either", async () => {

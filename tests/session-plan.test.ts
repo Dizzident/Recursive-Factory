@@ -194,9 +194,9 @@ describe("buildExecutionPrompt working rules", () => {
       const rules = rulesFor(plan);
       expect(rules).toContain("Commit on the session branch after each phase of the plan (or each logical step if there is no plan), not in one commit at the end");
       expect(rules).toContain("secret values still never go into commits, files, logs or messages, so check what you are staging before each commit.");
-      expect(rules).toContain("Before a long run of tool calls, write a one-line status");
+      expect(rules).not.toContain("Before a long run of tool calls");
       expect(rules).toContain(
-        "- Before a long run of tool calls, write a one-line status and carry on in the same turn without ending it just to report progress; this does not override the hard stops or any item you must hand to a person (credentials, secrets or tokens; payments or billing; deleting repositories, projects or data; user access or roles; force pushes or history rewrites; the intervention policy or host safety list; anything that needs a human decision), so stop and ask for those."
+        "- After each commit, and before any full test run, write a one-line status message and carry on in the same turn without ending it just to report progress; this does not override the hard stops or any item you must hand to a person (credentials, secrets or tokens; payments or billing; deleting repositories, projects or data; user access or roles; force pushes or history rewrites; the intervention policy or host safety list; anything that needs a human decision), so stop and ask for those."
       );
     }
   });

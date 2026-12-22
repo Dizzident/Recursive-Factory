@@ -33,7 +33,7 @@ import {
 } from "@/app/(workspace)/playbooks/actions";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
-import { createAttentionItem, getAttentionItem, getPlaybook, listPlaybooks } from "@/lib/mock-db";
+import { createAttentionItem, createProject, getAttentionItem, getPlaybook, hasProjectAccess, listPlaybooks } from "@/lib/mock-db";
 import { startPlaybookRun } from "@/lib/playbooks/runner";
 import { listRegisteredJobKeys } from "@/lib/scheduler";
 import { makeFactoryProject, makePlaybook } from "./playbooks-helpers";
@@ -196,5 +196,35 @@ describe("attention actions", () => {
     await signInAs("admin");
     await redirectOf(acknowledgeAttentionAction(form({ itemId: foreign.id })));
     expect(getAttentionItem(foreign.id)?.status).toBe("acknowledged");
+  });
+
+  it("let only project members acknowledge or dismiss members-only items, administrators included", async () => {
+    const project = createProject({ name: "Members Only", description: "x", githubOrg: "acme", createdByUserId: "u-power" });
+    expect(hasProjectAccess("u-power", project.id)).toBe(true);
+    expect(hasProjectAccess("u-admin", project.id)).toBe(false);
+    expect(hasProjectAccess("u-standard", project.id)).toBe(false);
+    const alert = (title: string) => createAttentionItem({ projectId: project.id, severity: "warning", title, detail: "", membersOnly: true }).item;
+    const first = alert("First alert");
+    const second = alert("Second alert");
+    const ordinary = createAttentionItem({ projectId: project.id, severity: "info", title: "Ordinary", detail: "" }).item;
+
+    for (const account of ["admin", "dev"] as const) {
+      await signInAs(account);
+      for (const act of [acknowledgeAttentionAction, dismissAttentionAction]) {
+        expect(await redirectOf(act(form({ itemId: first.id, returnTo: "/dashboard#attention" })))).toBe("/dashboard");
+        expect(getAttentionItem(first.id)?.status).toBe("open");
+        expect(getAttentionItem(first.id)?.acknowledgedByUserId).toBeUndefined();
+      }
+    }
+
+    await signInAs("power");
+    await redirectOf(acknowledgeAttentionAction(form({ itemId: first.id })));
+    expect(getAttentionItem(first.id)).toMatchObject({ status: "acknowledged", acknowledgedByUserId: "u-power" });
+    await redirectOf(dismissAttentionAction(form({ itemId: second.id })));
+    expect(getAttentionItem(second.id)).toMatchObject({ status: "dismissed", acknowledgedByUserId: "u-power" });
+
+    await signInAs("admin");
+    await redirectOf(acknowledgeAttentionAction(form({ itemId: ordinary.id })));
+    expect(getAttentionItem(ordinary.id)).toMatchObject({ status: "acknowledged", acknowledgedByUserId: "u-admin" });
   });
 });

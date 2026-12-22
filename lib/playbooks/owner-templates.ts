@@ -87,7 +87,13 @@ export const SECURITY_TEMPLATE: PlaybookTemplate = {
     "docker-compose.yml",
     "scripts/**",
     "package.json",
-    "package-lock.json"
+    "package-lock.json",
+    // The policy engine, the hard-stop reading and the rules that keep reviews in the workflows.
+    "lib/autonomy/policy*.ts",
+    "lib/autonomy/hard-stops.ts",
+    "lib/playbooks/policy-diff.ts",
+    "lib/workflows/templates.ts",
+    "lib/workflows/loosening.ts"
   ],
   instructions: [
     OWNER_COMMON,
