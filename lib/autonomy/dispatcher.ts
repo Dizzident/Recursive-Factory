@@ -7,7 +7,7 @@ import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensit
 import type { PlanConsult } from "@/lib/playbooks/plan-owners";
 import type { GateOutcome, HardStopCategory, PlanRisk } from "@/lib/autonomy/policy";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
-import { HARD_STOPS, OWNER_CLEARABLE_STOPS, assessPlanRisk, clearStopsByOwners, decidePlanApproval, decideTaskDispatch, detectHardStops } from "@/lib/autonomy/policy";
+import { HARD_STOPS, OWNER_CLEARABLE_STOPS, assessPlanRisk, changesGateCode, clearStopsByOwners, decidePlanApproval, decideTaskDispatch, detectHardStops } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, listAutopilotProjectIds, loadPolicy } from "@/lib/autonomy/policy-store";
 import { mayAttemptHostWork } from "@/lib/agent-host/backoff";
 import { releaseHostConversations } from "@/lib/agent-host/release";
@@ -537,8 +537,9 @@ export const OWNER_REPLAN_HOLD_MS = 30 * 60_000;
 /**
  * Phase 2: owners review a risky plan in their area first. Under Balanced their approval replaces asking the user, unless
  * a hard stop applies: then the user is still asked, with what the owners said. Under "ask every plan" the user decides
- * anyway. When the owners only ask for concrete changes, the plan is revised with their reasons and reviewed again (a
- * bounded number of times) instead of handing the user a decision the owners could settle among themselves. An owner that
+ * anyway. When the owners ask for concrete changes, the plan is revised with their reasons and reviewed again (a
+ * bounded number of times) instead of handing the user a decision the owners could settle among themselves; when they
+ * still object, the tasks are planned again later with every owner's concerns before a person is asked. An owner that
  * objected keeps reviewing until it approves, and a hard stop found in any version stays. Plans that touch security
  * documents or the policy engine are reviewed under every policy.
  */
@@ -552,6 +553,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   const stops = new Set<HardStopCategory>();
   let sensitive = false;
   let protectedFiles = false;
+  let gateCode = false;
   const assess = () => {
     const paths = plannedPaths(tasks, facts);
     risk = assessPlanRisk({ newRepositories: facts.newRepositories, filesToModify: facts.filesToModify, text: `${facts.planText}\n${brief}` }, policy.rules.risk);
@@ -559,6 +561,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     sensitive ||= paths.some(isSensitivePath);
     // A plan that lists a protected file (policy engine, host safety list, workflow rules) changes it: owners never clear that.
     protectedFiles ||= diffHardStopPaths(paths).length > 0;
+    gateCode ||= changesGateCode(paths);
     return decidePlanApproval(policy.rules, risk, { hardStops: [...stops] });
   };
   let gate = assess();
@@ -629,9 +632,27 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
 
   const blockers = planBlockers(projectId, facts, sensitive);
   if (last?.status === "needs_user" && !last.reasons) blockers.push("An owner escalated the plan or could not review it.");
-  if (objectors.size && !blockers.length && policy.rules.planApproval !== "ask" && tasks.every((task) => (task.ownerReplans ?? 0) < MAX_OWNER_REPLANS)) {
-    // Only change requests are left and the revisions ran out: plan again later with them rather than ask a person.
-    const replan = [...objectors.values()].flatMap((objection) => objection.reasons.map((reason) => `${objection.ownerName}: ${reason}`));
+  const lastDecisions = last && last.status !== "none" ? last.decisions : [];
+  const ownerMissing =
+    Boolean(facts.owners?.unavailable.length) ||
+    (sensitive && !securityOwners(projectId).length) ||
+    lastDecisions.some((decision) => decision.decision === "unavailable");
+  // Only a change request on the final version counts: an owner that asked for changes earlier and now escalates is
+  // asking for a person, not for another plan.
+  const changesAsked = lastDecisions.some((decision) => decision.decision === "request_changes");
+  if (objectors.size && changesAsked && !ownerMissing && policy.rules.planApproval !== "ask" && tasks.every((task) => (task.ownerReplans ?? 0) < MAX_OWNER_REPLANS)) {
+    // An owner still asks for changes after the revisions ran out: plan again later with every owner's concerns instead of
+    // asking a person now, even when a person would also be asked (a hard stop, an escalation, a possible weakening). The
+    // person then decides on the final plan, not on one the owners already sent back. Nothing is approved here; the next
+    // plan meets every gate again, and after MAX_OWNER_REPLANS sends a person is asked.
+    // Escalations and possible weakening first, so the cap on stored notes never drops them.
+    const replan = [
+      ...lastDecisions
+        .filter((decision) => decision.decision === "escalate")
+        .map((decision) => `${decision.ownerName} (asked for a person): ${decision.summary}${decision.recommendation ? ` Recommendation: ${decision.recommendation}` : ""}`),
+      ...(facts.owners?.weakens.length ? [`It would weaken a security policy, or may: ${facts.owners.weakens.join(" | ")}.`] : []),
+      ...[...objectors.values()].flatMap((objection) => objection.reasons.map((reason) => `${objection.ownerName}: ${reason}`))
+    ];
     return { gate, ownerNote, facts, decisions, revisions, replan };
   }
   if (objectors.size) blockers.push(`Still asking for changes: ${[...objectors.values()].map((objection) => objection.ownerName).join(", ")}.`);
@@ -645,7 +666,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
       gate = { outcome: "auto", ruleId: "plan_approval", reason: "The owner approved this documentation change." };
     }
   } else if (gate.outcome === "ask" && stops.size && policy.rules.planApproval !== "ask" && last?.status === "approved") {
-    gate = clearStopsOnPlan(projectId, sessionId, gate, [...stops], last.decisions, protectedFiles);
+    gate = clearStopsOnPlan(projectId, sessionId, gate, [...stops], last.decisions, protectedFiles, gateCode);
   }
   return { gate, ownerNote, facts, decisions, revisions };
 }
@@ -659,7 +680,7 @@ function requiredPlanOwners(projectId: string, sensitive: boolean, stops: readon
 
 /**
  * Every owner approved a plan that has hard stops. The stops are cleared when the Security owner found that the plan only
- * mentions each one (`clearStopsByOwners`), a Security owner and an Architect took part, and the plan lists no protected
+ * mentions each one, or only makes it stricter (`clearStopsByOwners`), a Security owner and an Architect took part, and the plan lists no protected
  * file. A cleared stop is recorded in the audit list and in a daily attention item, so a person can check it later.
  */
 function clearStopsOnPlan(
@@ -668,23 +689,24 @@ function clearStopsOnPlan(
   gate: GateOutcome,
   stops: HardStopCategory[],
   decisions: readonly OwnerDecisionSummary[],
-  protectedFiles: boolean
+  protectedFiles: boolean,
+  gateCode: boolean
 ): GateOutcome {
   const security = new Set(securityOwners(projectId).map((owner) => owner.id));
   const architects = new Set(architectOwners(projectId).map((owner) => owner.id));
   const missing: string[] = [];
-  if (protectedFiles) missing.push("it lists a protected file (the policy engine, the host safety list or the workflow rules)");
+  if (protectedFiles) missing.push("it lists a protected file (the policy engine, the host safety list, the workflow rules or a .gitattributes file)");
   if (!decisions.some((decision) => security.has(decision.ownerId))) missing.push("no Security owner reviewed it");
   if (!decisions.some((decision) => architects.has(decision.ownerId))) missing.push("no Architect reviewed it");
   const findings = decisions.flatMap((decision) =>
     (decision.hardStops ?? []).map((finding) => ({ ...finding, category: finding.category as HardStopCategory, bySecurity: security.has(decision.ownerId), owner: decision.ownerName }))
   );
-  const clearance = clearStopsByOwners(stops, findings);
+  const clearance = clearStopsByOwners(stops, findings, { changesGateCode: gateCode });
   for (const { category, why } of clearance.remaining) missing.push(`${HARD_STOPS[category].toLowerCase()}: ${why}`);
   if (missing.length) {
     return { ...gate, reason: `${gate.reason} The owners could not clear it: ${missing.join("; ")}.` };
   }
-  const said = findings.map((finding) => `${finding.owner} on ${HARD_STOPS[finding.category]?.toLowerCase() ?? finding.category}: ${finding.finding === "acts" ? "does it" : "only mentions it"} (${finding.reason})`);
+  const said = findings.map((finding) => `${finding.owner} on ${HARD_STOPS[finding.category]?.toLowerCase() ?? finding.category}: ${finding.finding === "acts" ? "does it" : finding.finding === "tightens" ? "does it, only stricter" : "only mentions it"} (${finding.reason})`);
   const labels = clearance.cleared.map((category) => HARD_STOPS[category].toLowerCase()).join("; ");
   recordAutopilotEvent({
     projectId,
@@ -699,7 +721,7 @@ function clearStopsOnPlan(
   return {
     outcome: "auto",
     ruleId: "owner_cleared_stop",
-    reason: `The plan names ${labels}, but the Security owner found that it only mentions ${clearance.cleared.length === 1 ? "it" : "them"} and every owner approved, so you were not asked. It is listed for you to check.`
+    reason: `The plan names ${labels}, but the Security owner found that it only mentions ${clearance.cleared.length === 1 ? "it" : "them"} or only makes ${clearance.cleared.length === 1 ? "it" : "them"} stricter, and every owner approved, so you were not asked. It is listed for you to check.`
   };
 }
 
@@ -707,7 +729,7 @@ function clearStopsOnPlan(
 function noteClearedStop(projectId: string, sessionId: string, labels: string, said: readonly string[]): void {
   const title = `Safety stops the owners cleared on ${new Date().toISOString().slice(0, 10)}`;
   const open = listAttentionItems({ projectIds: [projectId], status: "open" }).find((item) => item.title === title);
-  const intro = "Plans that ran without asking you because the Security owner found they only mention a safety topic. Check any you doubt; the session page has the plan.";
+  const intro = "Plans that ran without asking you because the Security owner found they only mention a safety topic or only make it stricter. Check any you doubt; the session page has the plan.";
   const entry = `- ${sessionId} (${labels}): ${said.join("; ")}`.slice(0, 1500);
   createAttentionItem({
     projectId,

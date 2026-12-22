@@ -21,3 +21,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0009-playbook-workflows.md` | Ordered playbook workflows on an engine of our own |
 | `0010-authenticated-git-as-separate-user.md` | Git that carries a GitHub key runs as its own user |
 | `0011-owners-clear-plan-stops.md` | Owners may clear some hard stops on a plan |
+| `0012-owners-clear-stricter-changes.md` | Owners may clear stricter-only changes; plans are redone before a person is asked |

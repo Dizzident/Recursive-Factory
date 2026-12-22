@@ -147,7 +147,7 @@ const QUESTION_PATTERN = /\b(should i|shall i|do you want|would you like|which (
 async function recordChangedAreas(session: Session, inspection: CheckoutInspection, deps: FinishedWorkDeps): Promise<string[] | undefined> {
   if (inspection.commitsAhead <= 0) return [];
   const runner = deps.runner ?? defaultCheckoutRunner;
-  const git = (base: string) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args: ["diff", "--name-only", `${base}...HEAD`], timeoutMs: GIT_TIMEOUT_MS });
+  const git = (base: string) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args: ["diff", "--name-only", "--no-renames", `${base}...HEAD`], timeoutMs: GIT_TIMEOUT_MS });
   try {
     // Measured from the integration branch, so other sessions' accepted work merged into this branch is not counted.
     let diff = await git(INTEGRATION_BRANCH);
@@ -444,10 +444,10 @@ export async function concludeFinishedTurn(
   // changed lib/autonomy/policy.ts and was accepted without a person (2026-12-22).
   ownerHardStop ||= diffHardStopPaths(inspection.changedFiles ?? []).length > 0;
   if (ownerHardStop) {
-    return askForDecision("This work changes the intervention policy or the host safety list, which always needs a person.", "hard_stop:policy_change", ownerNote);
+    return askForDecision("This work changes a protected file (the intervention policy, the host safety list, the workflow rules or a .gitattributes file), which always needs a person.", "hard_stop:policy_change", ownerNote);
   }
   if (inspection.commitsAhead > 0 && inspection.changedFiles === undefined && review.status === "none") {
-    return askForDecision("The app could not read which files this work changes, so it cannot tell whether it changes the intervention policy or the host safety list.", "hard_stop:policy_change", ownerNote);
+    return askForDecision("The app could not read which files this work changes, so it cannot tell whether it changes a protected file.", "hard_stop:policy_change", ownerNote);
   }
 
   const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });

@@ -669,3 +669,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-641: the planning prompt asks a change that limits who sees an item to list every read and write path, who is allowed for each, and a refusal test for acting on it (`tests/session-plan.test.ts`). Instruction wording only; nothing checks the returned plan, and not tried in a real Claude run
 - [x] it-642: `AGENTS.md` says the test database is reset in `beforeEach`, what page render tests mock, and to run the tests that import a changed shared page (`tests/agents-instructions.test.ts`). A written rule only
+
+## Improvement task from s-1294: security claims and agent-writable paths
+
+- [x] it-696: `AGENTS.md` says to assume an agent can change a path it can write between a root check and use, and before finishing to verify absolute security claims against the code, state remaining races or exceptions and record them as threat-model known gaps (`tests/agents-instructions.test.ts` checks only that the text is there). A written rule only: the app does not enforce it, and it has not been tried in a real Claude run

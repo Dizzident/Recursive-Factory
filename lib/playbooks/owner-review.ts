@@ -52,11 +52,19 @@ export type OwnerGateResult =
   | { status: "changes_requested"; decisions: OwnerDecisionSummary[]; reasons: string[]; files?: string[] }
   | { status: "escalate"; decisions: OwnerDecisionSummary[]; summary: string; recommendation: string; files?: string[] };
 
-/** Paths whose change is a hard stop for the user whatever the owner says: the intervention policy and the host safety list. */
+/**
+ * Paths whose change is a hard stop for the user whatever the owner says: the intervention policy, the host safety list,
+ * the workflow rules and any .gitattributes (it picks the merge driver integration uses).
+ */
 export function diffHardStopPaths(files: readonly string[]): string[] {
   // Workflow templates and the loosening rules are here so an agent cannot remove a review through a code change unnoticed.
   return files.filter(
-    (file) => /^docs\/security\/host-safety-list\.md$/i.test(file) || /^lib\/autonomy\/policy(-store)?\.ts$/.test(file) || /^lib\/workflows\/(templates|loosening)\.ts$/.test(file)
+    (file) =>
+      /^docs\/security\/host-safety-list\.md$/i.test(file) ||
+      /^lib\/autonomy\/policy(-store)?\.ts$/.test(file) ||
+      /^lib\/workflows\/(templates|loosening)\.ts$/.test(file) ||
+      // git quotes a path with unusual characters, hence the closing quote.
+      /(^|\/)\.gitattributes"?$/i.test(file)
   );
 }
 
@@ -70,25 +78,25 @@ export async function readSessionChange(sessionId: string, runner: GitRunner): P
   // The integration branch first: sessions merge it in, so measured from the default branch (which lags behind) a change
   // also showed every other session's accepted work, and owners reviewed, or stopped on, files it never touched.
   let base: string = INTEGRATION_BRANCH;
-  let names = await git(["diff", "--name-only", `${base}...HEAD`]);
+  let names = await git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]);
   // Else the session's own starting commit when known (it may be ahead of the default branch), else the default branch.
   if (names.status !== 0) {
     base = session.baseCommit ?? `origin/${defaultBranch}`;
-    names = await git(["diff", "--name-only", `${base}...HEAD`]);
+    names = await git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]);
   }
   if (names.status !== 0 && session.baseCommit) {
     base = `origin/${defaultBranch}`;
-    names = await git(["diff", "--name-only", `${base}...HEAD`]);
+    names = await git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]);
   }
   if (names.status !== 0) {
     base = defaultBranch;
-    names = await git(["diff", "--name-only", `${base}...HEAD`]);
+    names = await git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]);
   }
   if (names.status !== 0) return undefined;
   const files = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
   const diffs: Record<string, string> = {};
   for (const file of files.slice(0, 200)) {
-    const diff = await git(["diff", `${base}...HEAD`, "--", file]);
+    const diff = await git(["diff", "--no-renames", `${base}...HEAD`, "--", file]);
     if (diff.status === 0) diffs[file] = diff.stdout;
   }
   return { files, diffs };
@@ -388,7 +396,7 @@ export function describeOwnerDecisions(decisions: readonly OwnerDecisionSummary[
     .map(
       (d) =>
         `- ${d.ownerName} (${d.decision.replace("_", " ")}): ${d.summary}${d.reasons?.length ? ` Concerns: ${d.reasons.join("; ")}` : ""}${d.recommendation ? ` Recommendation: ${d.recommendation}` : ""}${
-          d.hardStops?.length ? ` Hard stops: ${d.hardStops.map((f) => `${f.category} ${f.finding === "acts" ? "is done" : "only mentioned"} (${f.reason})`).join("; ")}` : ""
+          d.hardStops?.length ? ` Hard stops: ${d.hardStops.map((f) => `${f.category} ${f.finding === "acts" ? "is done" : f.finding === "tightens" ? "is done, only stricter" : "only mentioned"} (${f.reason})`).join("; ")}` : ""
         }`
     )
     .join("\n")}`;
