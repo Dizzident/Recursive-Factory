@@ -78,22 +78,35 @@ try {
   });
   await new Promise((resolve) => setTimeout(resolve, 200));
 
-  expect(readFileSync(`/proc/${child.pid}/environ`, "utf8").includes(DUMMY), "the running git process holds the key in its environment (root can see it)");
+  // Without CAP_SYS_PTRACE (Docker's default) even root may not read another user's environment: that is stricter,
+  // not a failure, and the project-user checks below still run.
+  let rootView;
+  try {
+    rootView = readFileSync(`/proc/${child.pid}/environ`, "utf8");
+  } catch (error) {
+    if (!/EACCES|EPERM/.test(String(error?.code ?? error))) throw error;
+  }
+  if (rootView === undefined) {
+    console.log("ok   even root cannot read the git process's environment here (no ptrace capability)");
+  } else {
+    expect(rootView.includes(DUMMY), "the running git process holds the key in its environment (root can see it)");
+  }
   const read = asUser(PROJECT, "require('fs').readFileSync(process.argv[1])", `/proc/${child.pid}/environ`);
   expect(read.status !== 0 && /EACCES|EPERM/.test(read.stderr), "a project user cannot read that environment");
 
   const scan = asUser(
     PROJECT,
     `const fs = require("fs");
-     const key = ["dummy", "isolation"].join("-") + process.argv[1];
+     const key = ["dummy", "isolation", ""].join("-") + process.argv[1];
      const found = fs.readdirSync("/proc").filter((p) => /^\\d+$/.test(p) && Number(p) !== process.pid).some((p) => {
        try { return fs.readFileSync("/proc/" + p + "/cmdline", "utf8").includes(key); } catch { return false; }
      });
      process.exit(found ? 1 : 0);`,
-    // The key is passed in two parts, so the scanner's own command line does not contain it.
-    DUMMY.slice("dummy-isolation".length)
+    // The key is passed in two parts, so the scanner's own command line does not contain it. The second part must not
+    // start with "-": node read it as an option and failed, which looked like a found key.
+    DUMMY.slice("dummy-isolation-".length)
   );
-  expect(scan.status === 0, "the key is in no command line");
+  expect(scan.status === 0, `the key is in no command line${scan.status === 0 ? "" : ` (${scan.status === 1 ? "found" : scan.stderr.trim().slice(0, 200)})`}`);
 
   for (const [path, what] of [
     [mirror, "a mirror"],
