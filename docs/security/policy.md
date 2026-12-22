@@ -81,7 +81,7 @@ Detection reads words, not meaning (`lib/autonomy/hard-stops.ts`): a mention is 
 
 Tightening is the Security owner's call. Weakening, or removing a host safety list entry, is a person's decision. Accepted security changes are recorded in `change-log.md`.
 
-Owner review weakenings accepted by the deciding person on 2026-12-22 (decision `dec-b588b7c6ea22`), with their conditions in `../OWNERS.md`: a `lib/mock-db.ts` change that Security reviewed gets no change-log task unless it touches hashing, encryption or redaction; the Architect does not review version-only bumps of existing dependencies; a second-round reviewer may drop a repeated request after finding the evidence itself; and an overlapping scheduled playbook run is logged at info, not warn.
+Owner review weakenings accepted by the deciding person on 2026-12-22 (decision `dec-b588b7c6ea22`), with their conditions in `../OWNERS.md` (its items (a), (c), (d) and (f); item (b), a cheaper Architect model and budget, was declined): a `lib/mock-db.ts` change that Security reviewed gets no change-log task unless it touches hashing, encryption or redaction; the Architect does not review version-only `package.json` edits (only version strings of dependencies that already exist, with a Security owner reviewing; never for plans); a second-round reviewer may drop a repeated request after finding the evidence itself; and an overlapping scheduled playbook run is logged at info, not warn.
 
 ## Workflows
 
