@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { defaultCheckoutRunner, summarizeCheckOutput } from "@/lib/autonomy/finished-work";
@@ -8,8 +8,8 @@ import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
-import { pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
-import type { GitRuntimeMode } from "@/lib/git-runtime";
+import { findMergeOverrides, pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
+import type { GitRuntimeMode, MergeOverrides } from "@/lib/git-runtime";
 import { projectCheckoutPaths } from "@/lib/git-worktrees";
 import { buildHandBackMessage, conflictFileLines, getProjectIntegrationState, INTEGRATION_BRANCH, integrationWorktreePath, saveProjectIntegrationState } from "@/lib/integration-state";
 export { buildHandBackMessage, integrationWorktreePath } from "@/lib/integration-state";
@@ -41,6 +41,37 @@ const GIT_TIMEOUT_MS = 60_000;
 const INSTALL_TIMEOUT_MS = 10 * 60_000;
 const TYPECHECK_TIMEOUT_MS = 5 * 60_000;
 const TEST_TIMEOUT_MS = 10 * 60_000;
+const MAX_NAMED_OVERRIDES = 10;
+const onCommandLine = (settings: string[]) => settings.flatMap((setting) => ["-c", setting]);
+/**
+ * For every git command of the integration worker: history is read from the commits themselves (no replacement refs,
+ * commit-graph or multi-pack index, all of which an agent can write), and no config makes a command run a signature
+ * program or fail on a missing order file.
+ */
+const TRUE_HISTORY_CONFIG = onCommandLine([
+  "core.useReplaceRefs=false",
+  "core.commitGraph=false",
+  "core.multiPackIndex=false",
+  "log.showSignature=false",
+  "diff.orderFile=/dev/null",
+  // `merge` would otherwise run garbage collection, which can run a program the config names.
+  "maintenance.auto=false",
+  "gc.auto=0"
+]);
+/**
+ * The merge's settings that decide how files combine, given on the command line so that config an agent can write does
+ * not. What a command-line value cannot replace (drivers, merge options) is refused first (`findMergeOverrides`).
+ */
+const PINNED_MERGE_CONFIG = onCommandLine([
+  "rerere.enabled=false", // a recorded resolution would settle a conflict with text from neither side
+  "merge.default=text",
+  "merge.renormalize=false",
+  "merge.renames=true",
+  "merge.renameLimit=7000",
+  "merge.directoryRenames=conflict",
+  "diff.algorithm=histogram",
+  "core.attributesFile=/dev/null"
+]);
 
 export interface IntegrationDeps {
   runner?: CheckoutRunner;
@@ -122,7 +153,8 @@ function refreshBranchState(projectId: string, overrides: { status?: "empty" | "
 
 export interface IntegrationOutcome {
   sessionId: string;
-  result: "merged" | "conflict" | "checks_failed" | "escalated" | "failed";
+  /** `refused`: not merged because the checkout's git settings are unsafe; the session stays queued. */
+  result: "merged" | "conflict" | "checks_failed" | "escalated" | "failed" | "refused";
   detail?: string;
 }
 
@@ -161,6 +193,9 @@ export async function runIntegration(projectId: string, deps: IntegrationDeps = 
       }
       const outcome = await integrateOne(projectId, next, prepared.path, deps);
       outcomes.push(outcome);
+      if (outcome.result === "refused") {
+        return outcomes; // nothing is merged or pushed until a person has looked; finishRun would drop the warning
+      }
       if (outcome.result === "failed" && queuedSessions(projectId)[0]?.id === next.id) {
         break; // still queued after a failure: stop instead of looping on it
       }
@@ -185,10 +220,15 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
     return { ok: true, path };
   }
   const { sharedRepoPath } = projectCheckoutPaths(root, projectId);
-  const git = (cwd: string, args: string[]) => runGit({ projectId, cwd, args, mode });
+  const git = (cwd: string, args: string[]) => runGit({ projectId, cwd, args: [...TRUE_HISTORY_CONFIG, ...args], mode });
   const base = `origin/${defaultBranch}`;
   if (!git(sharedRepoPath, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]).ok) {
     return { ok: false, reason: `${base} is not in the shared checkout.` };
+  }
+
+  // A symbolic ref would make every merge "into rf/integration" move the branch it points at, the default one included.
+  if (git(sharedRepoPath, ["symbolic-ref", "--quiet", `refs/heads/${INTEGRATION_BRANCH}`]).ok) {
+    return { ok: false, reason: `${INTEGRATION_BRANCH} is a symbolic ref to another branch in the shared checkout.` };
   }
 
   if (!existsSync(join(path, ".git"))) {
@@ -200,8 +240,22 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
     }
   }
 
+  // Before anything is written: the worktree's `.git` file and `core.worktree` can send git to another place.
+  if (!isOwnWorktree((args) => git(path, args), path, sharedRepoPath)) {
+    return { ok: false, reason: `${path} is not a worktree of the shared checkout at that path.` };
+  }
+
   // Whatever a previous run left half-done goes: this worktree is the app's own.
   git(path, ["merge", "--abort"]);
+  // An agent can switch the worktree to another branch, and the merge would then land there.
+  const checkedOut = git(path, ["symbolic-ref", "--quiet", "HEAD"]);
+  if (!checkedOut.ok || checkedOut.value.stdout.trim() !== `refs/heads/${INTEGRATION_BRANCH}`) {
+    logger.warn("integration worktree was not on the integration branch", { projectId });
+    const back = git(path, ["checkout", "--quiet", "--force", INTEGRATION_BRANCH]);
+    if (!back.ok) {
+      return { ok: false, reason: back.errorDescription };
+    }
+  }
   const clean = git(path, ["reset", "--hard", "HEAD"]);
   if (!clean.ok) {
     return { ok: false, reason: clean.errorDescription };
@@ -209,9 +263,11 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
   git(path, ["clean", "-fdq"]);
 
   const ahead = git(path, ["rev-list", "--count", `${base}..HEAD`]);
-  const sameTree = git(path, ["diff", "--quiet", base, "HEAD"]).ok;
+  const sameTree = git(path, ["diff", "--quiet", "--ignore-submodules=none", base, "HEAD"]).ok;
   const empty = ahead.ok && Number(ahead.value.stdout.trim()) === 0;
-  if (empty || sameTree) {
+  // While the history cannot be trusted nothing is reset: the merge is refused further on.
+  const overrides = empty || sameTree ? findMergeOverrides({ projectId, cwd: path, mode }) : undefined;
+  if (overrides?.ok && !overrides.found.length) {
     // Nothing on the branch that the default branch lacks (empty, or already merged): start again from the default branch.
     const reset = git(path, ["reset", "--hard", base]);
     if (!reset.ok) {
@@ -224,6 +280,45 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
     }
   }
   return { ok: true, path };
+}
+
+/**
+ * Whether git, run in `path`, works on the files there, with the git directory the shared checkout keeps for that path.
+ * Belonging to the same repository is not enough: the shared checkout's own git directory, or a session worktree's,
+ * would let the preparation switch that checkout to rf/integration. So neither the folder, its `.git` nor anything at the
+ * top of its git directory may be a link, and that directory must have the name git gives this one. An agent of the
+ * project owns all of these, so this stops a redirect left behind, not one made while git runs.
+ */
+function isOwnWorktree(git: Git, path: string, sharedRepoPath: string): boolean {
+  const found = git(["rev-parse", "--show-toplevel", "--git-common-dir", "--absolute-git-dir"]);
+  if (!found.ok) {
+    return false;
+  }
+  const [top, common, gitDir] = found.value.stdout.split("\n");
+  try {
+    const shared = realpathSync(join(sharedRepoPath, ".git"));
+    const pointerFile = join(gitDir, "gitdir");
+    if (
+      realpathSync(top) !== realpathSync(path) ||
+      realpathSync(resolve(path, common)) !== shared ||
+      dirname(realpathSync(gitDir)) !== join(shared, "worktrees") ||
+      !statSync(pointerFile).isFile() ||
+      !lstatSync(path).isDirectory() ||
+      !lstatSync(join(path, ".git")).isFile() ||
+      // The back-pointer can be rewritten; a session's git directory does not have this name.
+      !/^integration\d*$/.test(basename(realpathSync(gitDir))) ||
+      // Git would write through a linked index or HEAD into another checkout's.
+      readdirSync(gitDir, { withFileTypes: true }).some((entry) => entry.isSymbolicLink())
+    ) {
+      return false;
+    }
+    // The path this git directory was made for, read by git as the project user (no `cat` on the allowlist).
+    const stored = git(["hash-object", "-w", "--no-filters", "--", pointerFile]);
+    const pointer = stored.ok ? git(["cat-file", "blob", stored.value.stdout.trim()]) : stored;
+    return pointer.ok && realpathSync(resolve(gitDir, pointer.value.stdout.trim())) === realpathSync(join(path, ".git"));
+  } catch {
+    return false;
+  }
 }
 
 function hasScript(cwd: string, name: string, deps: IntegrationDeps): boolean {
@@ -247,13 +342,13 @@ function schemaVersionIn(line: string): number | undefined {
 
 /** `undefined` for a project without the file or the line, which switches the check off. */
 function schemaVersionAt(git: Git, ref: string): number | undefined {
-  const found = git(["grep", "-h", "-e", SCHEMA_LINE, ref, "--", SCHEMA_FILE]);
+  const found = git(["grep", "-h", "-a", "-G", "--no-color", "-e", SCHEMA_LINE, ref, "--", SCHEMA_FILE]);
   return found.ok ? schemaVersionIn(found.value.stdout) : undefined;
 }
 
 /** How far the branch's own (non-merge) commits moved the version: a bump it later reverted nets to zero. */
 function ownSchemaBump(git: Git, head: string, branch: string): number {
-  const log = git(["log", "--no-merges", "--no-ext-diff", "--no-textconv", "-p", "-U0", "--format=", `-G${SCHEMA_LINE}`, `${head}..${branch}`, "--", SCHEMA_FILE]);
+  const log = git(["log", "--no-merges", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "-p", "-U0", "--format=", `-G${SCHEMA_LINE}`, `${head}..${branch}`, "--", SCHEMA_FILE]);
   let net = 0;
   for (const line of log.ok ? log.value.stdout.split("\n") : []) {
     if (/^[+-]export const CURRENT_DATA_SCHEMA_VERSION/.test(line)) {
@@ -316,7 +411,7 @@ function resolveSharedLogConflicts(input: { projectId: string; path: string; fil
   if (!files.length || !files.every(additionsOnlyFile) || !onlyContentConflicts(input.mergeOutput, files)) {
     return false;
   }
-  const git = (args: string[], stdin?: string) => runGit({ projectId, cwd: path, args, input: stdin, mode });
+  const git = (args: string[], stdin?: string) => runGit({ projectId, cwd: path, args: [...TRUE_HISTORY_CONFIG, ...args], input: stdin, mode });
   const run = (args: string[], stdin?: string) => {
     const result = git(args, stdin);
     return result.ok ? result.value.stdout : undefined;
@@ -358,15 +453,44 @@ function resolveSharedLogConflicts(input: { projectId: string; path: string; fil
       return false;
     }
   }
-  return run(["commit", "--no-edit", "-m", input.message]) !== undefined;
+  return run(["commit", "--no-gpg-sign", "--no-edit", "-m", input.message]) !== undefined;
+}
+
+/**
+ * The session is not at fault, so it is not handed back: it stays queued and a person is asked. The autopilot scan tries
+ * again, so the merge happens once the setting is gone.
+ */
+function refuseMerge(session: Session, overrides: MergeOverrides, previousNote: string | undefined): IntegrationOutcome {
+  const projectId = session.projectId;
+  const names = overrides.ok ? overrides.found.map((name) => cleanRepositoryText(name)) : [];
+  const omitted = names.length - MAX_NAMED_OVERRIDES;
+  const what = overrides.ok
+    ? `the checkout's git settings can change how files are combined: ${names.slice(0, MAX_NAMED_OVERRIDES).join(", ")}${omitted > 0 ? `, and ${omitted} more` : ""}`
+    : `the app could not check the checkout's git settings: ${cleanRepositoryText(overrides.reason)}`;
+  const note = `Accepted work is not being combined because ${what}.`;
+  setState(session, { status: "queued" });
+  refreshBranchState(projectId, { status: "attention", note });
+  const context = { projectId, sessionId: session.id, settings: names.slice(0, MAX_NAMED_OVERRIDES) };
+  // The scan repeats this until a person acts: only a new reason is a warning.
+  logger[previousNote === note ? "debug" : "warn"]("integration merge refused", context);
+  createAttentionItem({
+    projectId,
+    severity: "warning",
+    title: "Accepted work is waiting: git settings can change how it is combined",
+    detail: `${note} Nothing was merged, and the sessions stay queued.`,
+    recommendation: `On the server, find each setting with \`git config --list --show-origin --includes\`, run as the project's user in its integration checkout (the shared checkout's .git/config, that user's global git config, or a file they include), and look at .git/info/attributes in the shared checkout. Remove them; the app then tries again.`,
+    link: `/projects/${projectId}`
+  });
+  return { sessionId: session.id, result: "refused", detail: note };
 }
 
 async function integrateOne(projectId: string, session: Session, path: string, deps: IntegrationDeps): Promise<IntegrationOutcome> {
   const mode = resolveGitMode(deps.mode);
   const runner = deps.runner ?? defaultCheckoutRunner;
-  const git = (args: string[]) => runGit({ projectId, cwd: path, args, mode });
+  const git = (args: string[]) => runGit({ projectId, cwd: path, args: [...TRUE_HISTORY_CONFIG, ...args], mode });
   const branch = handBackBranch(session);
   const context = { projectId, sessionId: session.id, branch };
+  const previousNote = getProjectIntegrationState(projectId).note;
   setState(session, { status: "merging" });
   refreshBranchState(projectId, { status: "merging" });
 
@@ -386,6 +510,13 @@ async function integrateOne(projectId: string, session: Session, path: string, d
   const previousHead = git(["rev-parse", "HEAD"]);
   const before = previousHead.ok ? previousHead.value.stdout.trim() : "";
 
+  // For every merge, since the checks of an earlier session in this run had time to change the settings. Also ahead of
+  // the version check below, which reads history.
+  const overrides = findMergeOverrides({ projectId, cwd: path, mode });
+  if (!overrides.ok || overrides.found.length) {
+    return refuseMerge(session, overrides, previousNote);
+  }
+
   // Two branches that bump to the same number merge without a conflict, so git cannot be relied on to stop them.
   const collision = mode === "mock" ? undefined : schemaCollision(git, before, `refs/heads/${branch}`);
   if (collision) {
@@ -394,8 +525,8 @@ async function integrateOne(projectId: string, session: Session, path: string, d
   }
 
   const message = `Integrate ${session.id} (${branch})`;
-  // Without rerere: a recorded resolution would settle a conflict with text from neither side.
-  const merge = git(["-c", "rerere.enabled=false", "merge", "--no-ff", "--no-edit", "-m", message, `refs/heads/${branch}`]);
+  // `--attr-source`: attributes come from the commit merged into, not from files lying in the worktree.
+  const merge = git([...PINNED_MERGE_CONFIG, `--attr-source=${before || "HEAD"}`, "merge", "--strategy=ort", "--no-stat", "--no-gpg-sign", "--no-verify-signatures", "--no-ff", "--no-edit", "-m", message, `refs/heads/${branch}`]);
   let keptBoth: string[] = [];
   if (!merge.ok) {
     const conflicted = git(["diff", "--name-only", "--diff-filter=U"]);
@@ -425,7 +556,7 @@ async function integrateOne(projectId: string, session: Session, path: string, d
     }
   }
 
-  const changed = git(["diff", "--name-only", `${before}`, "HEAD"]);
+  const changed = git(["diff", "--name-only", "--ignore-submodules=none", `${before}`, "HEAD"]);
   const lockChanged = changed.ok && changed.value.stdout.split("\n").some((line) => line.trim() === "package-lock.json");
   if (mode !== "mock" && existsSync(join(path, "package-lock.json")) && (lockChanged || !existsSync(join(path, "node_modules")))) {
     const install = await runner({ projectId, cwd: path, command: "npm", args: ["ci", "--prefer-offline", "--no-audit", "--no-fund"], timeoutMs: INSTALL_TIMEOUT_MS });
