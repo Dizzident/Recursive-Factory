@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
 
 import { getGithubAppCredentials } from "@/lib/mock-db";
 
@@ -331,13 +333,30 @@ export async function deleteGithubRepositoryRemote(input: {
 }
 
 export interface GithubWorkflowRunSummary {
+  id: number;
+  workflowId: number;
   name: string;
   status: string;
   conclusion: string | null;
   branch: string;
+  headSha: string;
+  /** `owner/name` of the repository the run's commit is in; differs from the repository for runs from a fork. */
+  headRepository: string;
   event: string;
   createdAt: string;
   url: string;
+}
+
+export type GithubReadFailure = { ok: false; reason: string; rateLimited?: true };
+
+const ACTIONS_TIMEOUT_MS = 10_000;
+
+function statusFailure(status: number): GithubReadFailure {
+  return { ok: false, reason: `GitHub responded with status ${status}.`, ...(status === 403 || status === 429 ? { rateLimited: true as const } : {}) };
+}
+
+function actionsUrl(owner: string, name: string, path: string): string {
+  return `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/actions/${path}`;
 }
 
 /** Latest GitHub Actions runs of a branch (read-only). Never throws; failures are returned as a message. */
@@ -347,25 +366,34 @@ export async function fetchGithubWorkflowRuns(input: {
   name: string;
   branch?: string;
   limit?: number;
-}): Promise<{ ok: true; runs: GithubWorkflowRunSummary[] } | { ok: false; reason: string }> {
+  status?: "completed";
+  event?: "push";
+}): Promise<{ ok: true; runs: GithubWorkflowRunSummary[] } | GithubReadFailure> {
   const query = new URLSearchParams({ per_page: String(input.limit ?? 5) });
-  if (input.branch) {
-    query.set("branch", input.branch);
+  for (const key of ["branch", "status", "event"] as const) {
+    const value = input[key];
+    if (value) {
+      query.set(key, value);
+    }
   }
   try {
-    const response = await fetch(
-      `https://api.github.com/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.name)}/actions/runs?${query.toString()}`,
-      { headers: githubApiHeaders(input.accessToken), signal: AbortSignal.timeout(10_000) }
-    );
+    const response = await fetch(actionsUrl(input.owner, input.name, `runs?${query.toString()}`), {
+      headers: githubApiHeaders(input.accessToken),
+      signal: AbortSignal.timeout(ACTIONS_TIMEOUT_MS)
+    });
     if (!response.ok) {
-      return { ok: false, reason: `GitHub responded with status ${response.status}.` };
+      return statusFailure(response.status);
     }
     const payload = (await response.json().catch(() => ({}))) as {
       workflow_runs?: Array<{
+        id?: number;
+        workflow_id?: number;
         name?: string;
         status?: string;
         conclusion?: string | null;
         head_branch?: string;
+        head_sha?: string;
+        head_repository?: { full_name?: string } | null;
         event?: string;
         created_at?: string;
         html_url?: string;
@@ -374,10 +402,14 @@ export async function fetchGithubWorkflowRuns(input: {
     return {
       ok: true,
       runs: (payload.workflow_runs ?? []).map((run) => ({
+        id: run.id ?? 0,
+        workflowId: run.workflow_id ?? 0,
         name: run.name ?? "workflow",
         status: run.status ?? "unknown",
         conclusion: run.conclusion ?? null,
         branch: run.head_branch ?? "",
+        headSha: run.head_sha ?? "",
+        headRepository: run.head_repository?.full_name ?? "",
         event: run.event ?? "",
         createdAt: run.created_at ?? "",
         url: run.html_url ?? ""
@@ -385,5 +417,180 @@ export async function fetchGithubWorkflowRuns(input: {
     };
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : "GitHub request failed." };
+  }
+}
+
+export interface GithubWorkflowJob {
+  id: number;
+  name: string;
+  conclusion: string | null;
+  failedSteps: string[];
+}
+
+/** The jobs of a run's latest attempt (read-only, at most 50). Never throws. */
+export async function fetchGithubRunJobs(input: {
+  accessToken: string;
+  owner: string;
+  name: string;
+  runId: number;
+}): Promise<{ ok: true; jobs: GithubWorkflowJob[] } | GithubReadFailure> {
+  try {
+    const response = await fetch(actionsUrl(input.owner, input.name, `runs/${Math.trunc(input.runId)}/jobs?filter=latest&per_page=50`), {
+      headers: githubApiHeaders(input.accessToken),
+      signal: AbortSignal.timeout(ACTIONS_TIMEOUT_MS)
+    });
+    if (!response.ok) {
+      return statusFailure(response.status);
+    }
+    const payload = (await response.json()) as {
+      jobs?: Array<{ id?: number; name?: string; conclusion?: string | null; steps?: Array<{ name?: string; conclusion?: string | null }> }>;
+    };
+    if (!Array.isArray(payload.jobs)) {
+      return { ok: false, reason: "GitHub returned no job list." };
+    }
+    return {
+      ok: true,
+      jobs: payload.jobs.slice(0, 50).map((job) => ({
+        id: job.id ?? 0,
+        name: job.name ?? "job",
+        conclusion: job.conclusion ?? null,
+        failedSteps: (job.steps ?? [])
+          .filter((step) => step.conclusion === "failure" || step.conclusion === "timed_out")
+          .map((step) => step.name ?? "step")
+      }))
+    };
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : "GitHub request failed." };
+  }
+}
+
+/**
+ * The only hosts a job log redirect is followed to: the Actions results storage accounts and Actions hosts GitHub
+ * lists at https://api.github.com/meta (read 2026-12-22). Another host makes the log unreadable.
+ */
+const LOG_HOSTS = [/^productionresultssa(?:1?\d|[34]\d|1\d\d)\.blob\.core\.windows\.net$/, /^[a-z0-9-]+\.actions\.githubusercontent\.com$/];
+
+const INTERNAL_ADDRESSES = new BlockList();
+for (const [network, prefix] of [
+  ["0.0.0.0", 8],
+  ["10.0.0.0", 8],
+  ["100.64.0.0", 10],
+  ["127.0.0.0", 8],
+  ["169.254.0.0", 16],
+  ["172.16.0.0", 12],
+  ["192.168.0.0", 16],
+  ["224.0.0.0", 3]
+] as const) {
+  INTERNAL_ADDRESSES.addSubnet(network, prefix, "ipv4");
+}
+for (const [network, prefix] of [
+  ["::", 127],
+  ["64:ff9b::", 96],
+  ["fc00::", 7],
+  ["fe80::", 10],
+  ["ff00::", 8]
+] as const) {
+  INTERNAL_ADDRESSES.addSubnet(network, prefix, "ipv6");
+}
+
+export type ResolveHost = (host: string) => Promise<string[]>;
+
+const resolveHostAddresses: ResolveHost = async (host) => (await lookup(host, { all: true })).map((entry) => entry.address);
+
+/** Private, loopback, link-local and other non-public addresses (IPv4-mapped IPv6 is judged as its IPv4 address). */
+export function isInternalAddress(address: string): boolean {
+  const family = isIP(address);
+  return !family || INTERNAL_ADDRESSES.check(address, family === 4 ? "ipv4" : "ipv6");
+}
+
+/** The signed log address, when it may be fetched. The name is looked up again by fetch; TLS then has to match it. */
+async function allowedLogUrl(location: string, resolveHost: ResolveHost): Promise<URL | undefined> {
+  let url: URL;
+  try {
+    url = new URL(location);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "https:" || url.port || url.username || url.password || !LOG_HOSTS.some((host) => host.test(url.hostname))) {
+    return undefined;
+  }
+  try {
+    const addresses = await resolveHost(url.hostname);
+    return addresses.length && !addresses.some(isInternalAddress) ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Reads a body up to `maxBytes`, keeping only its last `tailBytes`; undefined when it is longer or missing. */
+async function readTail(response: Response, maxBytes: number, tailBytes: number): Promise<{ text: string; bytes: number } | undefined> {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    return undefined;
+  }
+  const chunks: Buffer[] = [];
+  let kept = 0;
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return undefined;
+    }
+    chunks.push(Buffer.from(value));
+    kept += value.byteLength;
+    while (chunks.length > 1 && kept - chunks[0].length >= tailBytes) {
+      kept -= chunks.shift()!.length;
+    }
+  }
+  let buffer = Buffer.concat(chunks);
+  if (total <= tailBytes) {
+    return { text: buffer.toString("utf8"), bytes: total };
+  }
+  buffer = buffer.subarray(buffer.length - tailBytes);
+  // The first line is cut off somewhere, perhaps inside a secret that would then not be recognised: drop it.
+  const newline = buffer.indexOf(10);
+  return { text: newline === -1 ? "" : buffer.subarray(newline + 1).toString("utf8"), bytes: total };
+}
+
+/**
+ * The end of one job's log (read-only). GitHub answers with a redirect to a short-lived signed address, which is
+ * fetched without the token. That address is never returned, logged or put in a reason. Never throws.
+ */
+export async function downloadGithubJobLog(input: {
+  accessToken: string;
+  owner: string;
+  name: string;
+  jobId: number;
+  maxBytes: number;
+  tailBytes: number;
+  resolveHost?: ResolveHost;
+}): Promise<{ ok: true; text: string; bytes: number } | GithubReadFailure> {
+  try {
+    const redirect = await fetch(actionsUrl(input.owner, input.name, `jobs/${Math.trunc(input.jobId)}/logs`), {
+      headers: githubApiHeaders(input.accessToken),
+      redirect: "manual",
+      signal: AbortSignal.timeout(ACTIONS_TIMEOUT_MS)
+    });
+    if (redirect.status !== 302) {
+      return statusFailure(redirect.status);
+    }
+    const url = await allowedLogUrl(redirect.headers.get("location") ?? "", input.resolveHost ?? resolveHostAddresses);
+    if (!url) {
+      return { ok: false, reason: "The log redirect does not point to an allowed GitHub host." };
+    }
+    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(ACTIONS_TIMEOUT_MS) });
+    if (!response.ok) {
+      return { ok: false, reason: `The log download responded with status ${response.status}.` };
+    }
+    const tail = await readTail(response, input.maxBytes, input.tailBytes);
+    return tail ? { ok: true, ...tail } : { ok: false, reason: "The log is empty or over the size limit." };
+  } catch {
+    // The error could name the signed address.
+    return { ok: false, reason: "The log download failed." };
   }
 }

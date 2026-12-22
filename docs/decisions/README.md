@@ -27,3 +27,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0015-send-back-completion-conditions.md` | Sent-back work must contain the current integration tip; a saved commit only adds a condition |
 | `0016-cheaper-owner-review-rounds.md` | Repeat reviews see the last round; no design review for version bumps; Security reviews `lib/mock-db.ts` |
 | `0017-paged-lists-in-sqlite.md` | Lists are filtered, counted and paged in SQLite, with the access scope as an extra filter |
+| `0018-ci-watch.md` | The app reads CI logs unattended and queues fixes; outside text never chooses a branch |

@@ -501,6 +501,12 @@ function buildInitializationGeneratedFiles(input: {
   }));
 }
 
+/** Metadata key of a project's latest CI results (lib/ci-watch/state.ts); deleted with the project. */
+export const ciStateKey = (projectId: string) => `ci_state:${projectId}`;
+
+/** `sourceSessionId` of tasks the CI watch raises. Their text quotes CI logs, so fewer people see it. */
+export const CI_WATCH_SOURCE = "ci-watch";
+
 function setMetadata(key: string, value: string): void {
   db().prepare("INSERT INTO metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
 }
@@ -2596,6 +2602,7 @@ export async function deleteProjectWithOptions(input: {
       for (const { templateKey } of OWNER_TEMPLATES) {
         deleteMetadata(ownerTemplateMarker(input.projectId, templateKey));
       }
+      deleteMetadata(ciStateKey(input.projectId));
       deleteRepositoriesForProject(input.projectId);
       deleteRecord(TYPE_PROJECT, input.projectId);
     });
@@ -4666,16 +4673,23 @@ export function listOpenImprovementTasksForProject(projectId: string): Improveme
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
-/** Queues an improvement task from a playbook finding. Returns undefined when an open task with the same title exists. */
+/**
+ * Queues an improvement task from a playbook finding, or from the CI watch (no run). Returns undefined when an open task
+ * with the same title exists.
+ */
 export function createImprovementTaskFromPlaybook(input: {
   projectId: string;
-  runId: string;
+  /** The playbook run that raised it; without one the CI watch did. */
+  runId?: string;
   title: string;
   detail: string;
   recommendation: string;
   /** Raised by an owner playbook: approved for dispatch by the owner, with labels such as "security". */
   ownerPlaybookId?: string;
   labels?: string[];
+  priority?: number;
+  /** Queue triage never merges the task or holds it as already fixed. */
+  triageKept?: boolean;
 }): ImprovementTask | undefined {
   const title = input.title.trim();
   const duplicate = listOpenImprovementTasksForProject(input.projectId).some((task) => task.description.trim().toLowerCase() === title.toLowerCase());
@@ -4685,8 +4699,8 @@ export function createImprovementTaskFromPlaybook(input: {
   const timestamp = new Date().toISOString();
   const task: ImprovementTask = {
     id: nextImprovementTaskId(),
-    sourceSessionId: `playbook-run:${input.runId}`,
-    sourcePlaybookRunId: input.runId,
+    sourceSessionId: input.runId ? `playbook-run:${input.runId}` : CI_WATCH_SOURCE,
+    ...(input.runId ? { sourcePlaybookRunId: input.runId } : {}),
     projectId: input.projectId,
     type: "application_update",
     description: title,
@@ -4694,6 +4708,8 @@ export function createImprovementTaskFromPlaybook(input: {
     proposedChange: input.recommendation || title,
     ...(input.ownerPlaybookId ? { ownerApproved: true, ownerPlaybookId: input.ownerPlaybookId } : {}),
     ...(input.labels?.length ? { labels: input.labels } : {}),
+    ...(input.priority !== undefined ? { priority: input.priority } : {}),
+    ...(input.triageKept ? { triageKept: true } : {}),
     status: "queued",
     autoVerified: false,
     createdAt: timestamp,
@@ -5212,7 +5228,7 @@ export function patchSession(
 
 export function patchImprovementTask(
   taskId: string,
-  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept">>
+  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText">>
 ): ImprovementTask | undefined {
   const task = getImprovementTask(taskId);
   if (!task) {
@@ -5368,7 +5384,9 @@ function taskSegment(scope: ListScope, filters: ListFilters): Segment {
   whereEquals(where, field("status"), filters.status);
   whereEquals(where, field("type"), filters.type);
   whereCreated(where, filters);
-  whereSearch(where, filters, ["r.id", field("description"), field("proposedChange"), field("reflectionText")]);
+  // CI watch tasks quote logs that only the project's members may read, so a search must not probe them either.
+  const unlessCi = (expression: string) => `CASE WHEN ${field("sourceSessionId")} = '${CI_WATCH_SOURCE}' THEN '' ELSE ${expression} END`;
+  whereSearch(where, filters, ["r.id", field("description"), unlessCi(field("proposedChange")), unlessCi(field("reflectionText"))]);
   return segment;
 }
 

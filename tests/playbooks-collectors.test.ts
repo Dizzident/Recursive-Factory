@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { collectAppLogs, logFilesForWindow } from "@/lib/playbooks/collectors/app-logs";
 import { collectCosts } from "@/lib/playbooks/collectors/costs";
@@ -15,6 +15,7 @@ import { collectSessions } from "@/lib/playbooks/collectors/sessions";
 import { COLLECTOR_MAX_CHARS } from "@/lib/playbooks/collectors/types";
 import { capText, oneLine, redactText } from "@/lib/playbooks/text";
 import {
+  connectGithubForUserOrg,
   createAttentionItem,
   createImprovementTaskFromPlaybook,
   createPlaybookRun,
@@ -349,5 +350,24 @@ describe("runCollectors", () => {
 
   it("has a collector for every id", () => {
     expect(Object.keys(COLLECTORS).sort()).toEqual([...PLAYBOOK_COLLECTOR_IDS].sort());
+  });
+});
+
+describe("deployment collector GitHub Actions", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("reports runs of rf/integration and the default branch, by name, conclusion, event and time only", async () => {
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: getProjectById("p-recursive-core")!.githubOrg, accessToken: "stored-access-value" });
+    vi.stubGlobal("fetch", async (input: string | URL) => {
+      const branch = new URL(String(input)).searchParams.get("branch");
+      return Response.json({ workflow_runs: [{ name: "CI", conclusion: branch === "main" ? "success" : "failure", event: "push", created_at: "2026-12-22T18:00:00Z", head_sha: "e".repeat(40), html_url: "https://example.invalid/run" }] });
+    });
+    const output = await collectDeployment(context());
+    expect(output).toContain("GitHub Actions on rf/integration (latest first):\n  - CI: failure (push, 2026-12-22T18:00:00Z)");
+    expect(output).toContain("GitHub Actions on main (latest first):\n  - CI: success (push, 2026-12-22T18:00:00Z)");
+    expect(output).not.toContain("eeeeeeeeee");
+    expect(output).not.toContain("example.invalid");
   });
 });

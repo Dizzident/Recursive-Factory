@@ -62,6 +62,10 @@ Runs in the app process. The scheduler job `autopilot_scan` (which also advances
 
 Agents still never get GitHub credentials, app secrets, the database or logs; pushes stay branch-only through `lib/git-runtime.ts`. The checks run as the project user with the stripped project environment.
 
+## CI watch
+
+The scheduler job `ci_watch` queues a priority-95 task when GitHub CI fails on `rf/integration` or the default branch (`docs/architecture/flows.md`, "CI watch"). It makes no Claude call. The task is not owner-approved and passes the same gates as any queued task, so where the policy allows it starts without a person. Switching the scheduler off stops the watch.
+
 ## When the dispatcher looks
 
 `lib/dispatch/controller.ts`; deterministic, no Claude calls.
