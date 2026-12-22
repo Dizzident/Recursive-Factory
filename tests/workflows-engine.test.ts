@@ -74,6 +74,7 @@ describe("running a workflow", () => {
     const [decision] = listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision");
     expect(decision.decision?.action).toEqual({ type: "workflow_step", runId: run.id, stepId: "combine" });
     await answerDecision({ itemId: decision.id, user: admin, optionId: "stop" });
+    await advanceRun(run.id);
     expect(getRun(run.id)?.status).toBe("failed");
   });
 

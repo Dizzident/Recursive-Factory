@@ -6,7 +6,6 @@ import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { getPlaybookProposal, getSessionById } from "@/lib/mock-db";
 import { approveProposalAndSchedule, rejectProposal } from "@/lib/playbooks/service";
 import { transitionSession } from "@/lib/session-lifecycle";
-import { advanceRun } from "@/lib/workflows/engine";
 import { applyApprovedWorkflowChange } from "@/lib/workflows/editing";
 import type { AttentionItem, DecisionOption, PolicyOverrides, User } from "@/lib/types";
 
@@ -108,9 +107,9 @@ export async function runDecisionContinuation(
       return "Policy changed.";
     }
     case "workflow_step": {
-      // The step reads the answer from the decision; moving the run is all there is to do.
-      const run = await advanceRun(action.runId);
-      return run ? `Answered; the workflow run is ${run.status}.` : "The workflow run no longer exists.";
+      // The step reads the answer from the decision. The "decision_answered" event advances the run in the background,
+      // so answering never waits for the steps that follow.
+      return "Answered; the workflow run carries on.";
     }
     case "workflow_change": {
       if (option.id !== "approve") {
