@@ -13,6 +13,7 @@ Owner: Architect. The rules a change must follow. "Enforced by" names what catch
 | Stay in your worktree and branch; never push; never set git config | no GitHub credentials in sessions; the rest **written only** |
 | A production build is followed by building and deploying the app container | **written only** (`AGENTS.md`); the operator deploys |
 | Tick `IMPLEMENTATION_PLAN.md`; follow `SPEC.md` for behaviour | **written only** |
+| A test meant to catch a regression has been seen to fail; otherwise don't claim it would | **written only** (the execution prompt asks for it; `tests/session-plan.test.ts` checks only that the sentence is there) |
 
 ## Data
 
