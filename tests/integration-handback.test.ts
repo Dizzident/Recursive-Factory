@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -152,15 +152,16 @@ describe("the completion check of work that was sent back", () => {
 
   /** Runs git for real in `repo`; `fail` makes matching commands exit 128. */
   function realRunner(repo: string, fail?: (line: string) => boolean): CheckoutRunner {
-    return async ({ command, args }) => {
+    return async ({ command, args, env }) => {
       if (command !== "git" || fail?.(args.join(" "))) return { status: 128, stdout: "", stderr: "failed", timedOut: false };
-      const result = spawnSync("git", args, { cwd: repo, encoding: "utf8" });
+      const result = spawnSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, ...env } });
       return { status: result.status, stdout: result.stdout, stderr: result.stderr, timedOut: false };
     };
   }
 
   async function finish(repo: string, savedCommit?: string, runner = realRunner(repo)) {
     const session = executingSession();
+    patchSession(session.id, { branchName: "work" });
     const now = new Date().toISOString();
     patchSession(session.id, { integrationState: { status: "conflict", attempts: 1, message: "Conflicting files: shared.txt.", queuedAt: now, updatedAt: now, integrationCommit: savedCommit } });
     const result = await evaluateFinishedSession(session.id, { runner, hasScript: () => false, startAgent: startAgent as never });
@@ -193,7 +194,7 @@ describe("the completion check of work that was sent back", () => {
     const saved = "a".repeat(40);
     const runner: CheckoutRunner = async ({ args }) => {
       const line = args.join(" ");
-      const stdout = line.includes("--git-common-dir") ? "/repo/.git\n" : line.includes("--is-shallow") ? "false\n" : "";
+      const stdout = line.includes("--git-common-dir") ? "/repo/.git\n" : line.includes("--is-shallow") ? "false\n" : line.startsWith("rev-parse --verify") ? "c\n" : "";
       return { status: line.endsWith(`--is-ancestor ${saved} HEAD`) ? 1 : 0, stdout, stderr: "", timedOut: false };
     };
     expect(await finish("", saved, runner)).toBe(false);
@@ -224,6 +225,35 @@ describe("the completion check of work that was sent back", () => {
     mkdirSync(join(repo, ".git", "info"), { recursive: true });
     writeFileSync(join(repo, ".git", "info", "grafts"), "\n");
     expect(await finish(linked)).toBe(false);
+  });
+
+  it("is not fooled by a grafts file that listing files cannot see", async () => {
+    const { repo, tip } = divergedRepo();
+    const info = join(repo, ".git", "info");
+    mkdirSync(info, { recursive: true });
+    renameSync(info, `${info}.d`);
+    symlinkSync("info.d", info);
+    writeFileSync(join(info, "grafts"), `${git(repo, "rev-parse", "HEAD")} ${git(repo, "rev-parse", "HEAD^")} ${tip}\n`);
+    expect(plainCheckPasses(repo)).toBe(true);
+    expect(await finish(repo)).toBe(false);
+  });
+
+  it("needs the session's own branch to be what is checked out", async () => {
+    const { repo, tip } = divergedRepo();
+    git(repo, "checkout", "-q", "--detach", "rf/integration");
+    expect(plainCheckPasses(repo)).toBe(true);
+    expect(await finish(repo)).toBe(false);
+    git(repo, "checkout", "-q", "work");
+    merge(repo, tip);
+    expect(await finish(repo)).toBe(true);
+  });
+
+  it("does not take another ref for a missing rf/integration branch", async () => {
+    const { repo, tip } = divergedRepo();
+    merge(repo, tip);
+    git(repo, "tag", "refs/heads/rf/integration", "main");
+    git(repo, "update-ref", "-d", "refs/heads/rf/integration");
+    expect(await finish(repo)).toBe(false);
   });
 
   it("refuses a shallow repository", async () => {

@@ -6,7 +6,7 @@ import type { AcceptanceChecks, GateOutcome } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { buildHandBackMessage, INTEGRATION_BRANCH, isCommitId } from "@/lib/integration-state";
-import { refreshHandBack } from "@/lib/integration-handback";
+import { handBackBranch, refreshHandBack } from "@/lib/integration-handback";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, recordSecurityChanges } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
@@ -31,7 +31,7 @@ const TEST_TIMEOUT_MS = 10 * 60_000;
 const OUTPUT_TAIL = 1500;
 
 /** Runs a command in the project's checkout as the project user. Injected in tests. */
-export type CheckoutRunner = (input: { projectId: string; cwd: string; command: "git" | "npm"; args: string[]; timeoutMs: number }) => Promise<AsyncRunResult>;
+export type CheckoutRunner = (input: { projectId: string; cwd: string; command: "git" | "npm"; args: string[]; timeoutMs: number; env?: NodeJS.ProcessEnv }) => Promise<AsyncRunResult>;
 
 export const defaultCheckoutRunner: CheckoutRunner = (input) => runAsProjectUserAsync(input);
 
@@ -271,27 +271,35 @@ export async function evaluateFinishedSession(sessionId: string, deps: FinishedW
 }
 
 /**
- * Whether work sent back to update onto rf/integration contains it now. The current tip of rf/integration is required. The
- * commit named in the hand-back only adds a condition while it is still on rf/integration; it never replaces the tip, and
- * no older commit counts instead. Grafts, replace refs, a commit-graph file and a shallow clone could make a commit look
- * reachable, so they are refused or ignored, and any git error means "not contained". Git runs as the project user.
- * Agents of the project can write the repository, including the branch itself and during the check, so this is not
- * tamper-proof (docs/security/threat-model.md, gap 27).
+ * Whether work sent back to update onto rf/integration contains it now. What is checked out must be the commit of the
+ * session's own branch (the one integration merges), and it must contain the current tip of rf/integration. The commit
+ * named in the hand-back only adds a condition while it is still on rf/integration; it never replaces the tip, and no
+ * older commit counts instead. Replace refs, grafts and the commit-graph file are ignored by the ancestry questions; a
+ * grafts file git lists and a shallow clone are refused too; any git error means "not contained". Git runs as the
+ * project user. Agents of the project can write the repository, including these branches and during the check, so this is
+ * not tamper-proof (docs/security/threat-model.md, gap 27).
  */
 async function containsIntegration(session: Session, deps: FinishedWorkDeps): Promise<boolean> {
   const runner = deps.runner ?? defaultCheckoutRunner;
   const cwd = sessionWorkingDirectory(session);
-  const git = (args: string[]) => runner({ projectId: session.projectId, cwd, command: "git", args, timeoutMs: GIT_TIMEOUT_MS });
-  const isAncestor = (commit: string, of: string) => git(["--no-replace-objects", "-c", "core.commitGraph=false", "merge-base", "--is-ancestor", commit, of]);
+  const git = (args: string[], env?: NodeJS.ProcessEnv) => runner({ projectId: session.projectId, cwd, command: "git", args, timeoutMs: GIT_TIMEOUT_MS, env });
+  // Git reads a grafts file in places a listing of it can miss, so these questions are pointed at an empty one.
+  const isAncestor = (commit: string, of: string) =>
+    git(["--no-replace-objects", "-c", "core.commitGraph=false", "merge-base", "--is-ancestor", commit, of], { GIT_GRAFT_FILE: "/dev/null" } as unknown as NodeJS.ProcessEnv);
   const tip = `refs/heads/${INTEGRATION_BRANCH}`;
   try {
     const common = await git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
     if (common.status !== 0 || !common.stdout.trim()) return false;
-    // Listed by git itself, so the file is looked at as the project user; anything at that path counts.
+    // Listed by git itself, so the file is looked at as the project user.
     const grafts = await git(["-C", common.stdout.trim(), "--git-dir=.", "--work-tree=.", "ls-files", "--others", "--cached", "--", "info/grafts"]);
     if (grafts.status !== 0 || grafts.stdout.trim()) return false;
     const shallow = await git(["rev-parse", "--is-shallow-repository"]);
     if (shallow.status !== 0 || shallow.stdout.trim() !== "false") return false;
+    // The exact ref: a name lookup could take a tag of the same name for a missing branch.
+    if ((await git(["show-ref", "--verify", "--quiet", tip])).status !== 0) return false;
+    const head = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
+    const own = await git(["rev-parse", "--verify", `refs/heads/${handBackBranch(session)}^{commit}`]);
+    if (head.status !== 0 || own.status !== 0 || !head.stdout.trim() || head.stdout.trim() !== own.stdout.trim()) return false;
     if ((await isAncestor(tip, "HEAD")).status !== 0) return false;
     const saved = session.integrationState?.integrationCommit;
     if (!isCommitId(saved)) return true;
