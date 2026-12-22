@@ -690,6 +690,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-690: `scanAuthz` counts a call to a same-file `function` helper only when that helper's own body makes a recognised check, and reads only the handler's own body with comments and literals blanked (`tests/owners-security.test.ts`). Helper chains, arrow-function and imported helpers, and `.tsx` helpers stay flagged
 - it-694: declined by the deciding person (2026-12-22); the weakening check and decision 0012's threat-model rule are unchanged
+- [x] it-707: `AGENTS.md` asks a change-log line for a weakening to say so and name who accepted it and when (or that no person has yet), and any count or "all X do Y" claim to show how it was measured or list the items (`tests/agents-instructions.test.ts`). Guidance only; the app does not check it
 ## Improvement tasks from s-1287: integration conflicts, reflection cost, queue triage
 
 - [x] it-646 / it-650: the conflict log entry names the session, branches and files (playbook log summaries pass a restricted subset), worktree sessions merge `rf/integration` before reporting done, and `run-data-upgrades.mjs` shares the schema dispatch area. The merge step is a written rule only
