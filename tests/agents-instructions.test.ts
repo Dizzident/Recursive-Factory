@@ -24,13 +24,14 @@ describe("AGENTS.md session rules", () => {
   it("says to check for test leftovers in a private TMPDIR, not the shared /tmp", () => {
     const section = sessionSection();
     for (const rule of [
-      't=$(mktemp -d); NODE_DISABLE_COMPILE_CACHE=1 TMPDIR="$t" npm test',
-      "ls -A \"$t\" | sed 's/-[^-]*$//' | sort | uniq -c",
-      "count the entries in `$t` by prefix",
+      "run `npm run test:leftovers`",
       "Do not list /tmp, which other sessions share.",
+      "report the full path it prints",
+      "hard-coded paths outside TMPDIR",
     ]) {
       expect(section).toContain(rule);
     }
+    expect(section).not.toContain('TMPDIR="$t"');
   });
 
   it("asks to reuse mock-db helpers without dropping their secret handling", () => {

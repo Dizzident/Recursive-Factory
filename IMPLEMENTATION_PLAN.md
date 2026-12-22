@@ -613,3 +613,7 @@ Not done or not verified:
 ## it-589: environment of maintenance commands
 
 - [x] `runAllowlistedCommand` (Claude auto-update, deployment version check, npm audit) passes only an allowlisted environment to npm and claude (`tests/scheduler-command-env.test.ts`). Not done: npm still runs as root and `@latest` is not pinned; not verified in the container; deployment (operator)
+
+## it-633: one script for the test leftover check
+
+- [x] `npm run test:leftovers` (`scripts/check-test-leftovers.mjs`) runs the tests in a private TMPDIR and fails on failed tests or leftovers; `AGENTS.md` points at it (`tests/check-test-leftovers.test.ts`). Run by hand: CI and the finished-work checks are unchanged
