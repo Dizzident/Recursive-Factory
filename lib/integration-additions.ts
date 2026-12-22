@@ -25,7 +25,7 @@ export function isMergeableText(content: string): boolean {
 }
 
 /**
- * Resolves `git checkout --conflict=diff3` output. `ours` is the integration branch, `theirs` the branch being merged.
+ * Resolves `git merge-file --diff3` output. `ours` is the integration branch, `theirs` the branch being merged.
  * Returns nothing unless every hunk has an empty base section and the whole text parses.
  */
 export function resolveAdditionsOnly(path: string, conflicted: string): string | undefined {

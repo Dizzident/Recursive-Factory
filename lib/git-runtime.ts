@@ -30,6 +30,8 @@ export interface RuntimeFailure {
   ok: false;
   error: "storage_failure" | "git_failure";
   errorDescription: string;
+  /** What git printed before failing: `merge` names its conflicts there and `merge-file` writes its result there. */
+  stdout?: string;
 }
 
 function isTestRuntime(): boolean {
@@ -202,7 +204,8 @@ function runGitCommand(input: {
     return {
       ok: false,
       error: "git_failure",
-      errorDescription: stderr || stdout || processResult.error?.message || "git command failed."
+      errorDescription: stderr || stdout || processResult.error?.message || "git command failed.",
+      stdout: processResult.stdout || ""
     };
   }
 

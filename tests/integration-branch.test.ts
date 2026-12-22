@@ -442,7 +442,7 @@ describe.skipIf(process.getuid?.() === 0)("additions to the shared logs, with re
   const addSection = (name: string): Edit => write(PLAN, `${PLAN_BASE}\n## ${name}\n\n- [x] ${name} done\n`);
 
   /** Two accepted sessions whose branches start from the same base; `b` is integrated after `a`. */
-  async function integrateBoth(a: Edit[], b: Edit[], base: Edit[] = [], runner = fakeRunner().runner) {
+  async function integrateBoth(a: Edit[], b: Edit[], base: Edit[] = [], runner = fakeRunner().runner, prepare: Edit = () => {}) {
     const repo = setupRepo();
     mkdirSync(join(repo, "docs", "security"), { recursive: true });
     for (const edit of [write(CHANGE_LOG, LOG_BASE), write(PLAN, PLAN_BASE), ...base]) edit(repo);
@@ -461,6 +461,7 @@ describe.skipIf(process.getuid?.() === 0)("additions to the shared logs, with re
       patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, queuedAt: `2030-01-01T00:00:0${index}.000Z` } });
       return id;
     });
+    prepare(repo);
     const outcomes = await runIntegration(PROJECT, deps({ runner }));
     const path = integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
     const read = (file: string) => readFileSync(join(path, file), "utf8");
@@ -496,6 +497,7 @@ describe.skipIf(process.getuid?.() === 0)("additions to the shared logs, with re
   const remove: Edit = (repo) => rmSync(join(repo, PLAN));
   const plan = (content: string | Buffer) => write(PLAN, content);
   const appended = (line: string) => plan(`${PLAN_BASE}${line}`);
+  const appendTo = (file: string, line: string): Edit => (repo) => writeFileSync(join(repo, file), line, { flag: "a" });
 
   it.each<[string, Edit[], Edit[], Edit[]?]>([
     ["two sessions tick neighbouring checkboxes", [plan(PLAN_BASE.replace("[ ] first", "[x] first"))], [plan(PLAN_BASE.replace("[ ] second", "[x] second"))]],
@@ -518,5 +520,66 @@ describe.skipIf(process.getuid?.() === 0)("additions to the shared logs, with re
     expect(git(path, "status", "--porcelain")).toBe("");
     expect(git(path, "rev-parse", "HEAD")).toBe(getSessionById(first)?.integrationState?.mergedCommit);
     expect(startAgent).toHaveBeenCalledTimes(1);
+  });
+
+  /** Each of these leaves only a shared log unmerged, although something else went wrong or is not a plain addition. */
+  async function expectHandBack(a: Edit[], b: Edit[], base: Edit[] = [], prepare: Edit = () => {}) {
+    const { results, a: first, path } = await integrateBoth(a, b, base, fakeRunner().runner, prepare);
+    expect(results).toEqual(["merged", "conflict"]);
+    expect(git(path, "status", "--porcelain")).toBe("");
+    expect(git(path, "rev-parse", "HEAD")).toBe(getSessionById(first)?.integrationState?.mergedCommit);
+  }
+
+  const move = (from: string, to: string): Edit => (repo) => {
+    mkdirSync(dirname(join(repo, to)), { recursive: true });
+    git(repo, "mv", from, to);
+  };
+
+  it("does not let a recorded rerere resolution settle another file's conflict", async () => {
+    const code = (value: string) => write("shared.txt", `${value}\n`);
+    await expectHandBack([addEntry("a"), code("2")], [addEntry("b"), code("3")], [], (repo) => {
+      git(repo, "config", "rerere.enabled", "true");
+      git(repo, "config", "rerere.autoupdate", "true");
+      git(repo, "checkout", "-q", "-b", "record", "rf/session-a");
+      expect(() => git(repo, "merge", "rf/session-b")).toThrow();
+      code("recorded")(repo);
+      git(repo, "rerere"); // records shared.txt only: the log still has its markers
+      git(repo, "merge", "--abort");
+      git(repo, "checkout", "-q", defaultBranch());
+    });
+  });
+
+  it("sends back a directory rename split", async () => {
+    await expectHandBack(
+      [addEntry("a"), move("d/1", "e/1"), move("d/2", "f/2")],
+      [addEntry("b"), write("d/new", "new\n")],
+      [write("d/1", "one\n"), write("d/2", "two\n")]
+    );
+  });
+
+  it("sends back an implicit directory rename that something is in the way of", async () => {
+    await expectHandBack([addEntry("a"), move("d/1", "e/1")], [addEntry("b"), write("d/new", "new\n")], [write("d/1", "one\n"), write("e/new", "there\n")]);
+  });
+
+  it("sends back another file renamed onto a shared log", async () => {
+    const notes = Array.from({ length: 30 }, (_, index) => `note ${index}\n`).join("");
+    await expectHandBack(
+      [write("notes.md", `${notes}from a\n`)],
+      [move("notes.md", PLAN), appendTo(PLAN, "from b\n")],
+      [remove, write("notes.md", notes)]
+    );
+  });
+
+  it("does not take the conflict text from a merge driver the checkout's config names", async () => {
+    const forged = "<<<<<<< a\\nforged\\n||||||| b\\n=======\\nforged\\n>>>>>>> c\\n";
+    await expectHandBack(
+      [plan(PLAN_BASE.replace("first", "first a"))],
+      [plan(PLAN_BASE.replace("first", "first b"))],
+      [],
+      (repo) => {
+        git(repo, "config", "merge.default", "forge");
+        git(repo, "config", "merge.forge.driver", `printf '${forged}' > %A; exit 1`);
+      }
+    );
   });
 });
