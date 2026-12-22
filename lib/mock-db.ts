@@ -2419,6 +2419,8 @@ export async function deleteProjectWithOptions(input: {
       const moduleRepositories = listServiceRepositories(input.projectId);
       const moduleRepositoryIds = new Set(moduleRepositories.map((repository) => repository.id));
       const parentRepository = getParentRepositoryByProjectId(input.projectId);
+      // Read the ids before anything is deleted: failure counters are keyed by them, not by project.
+      deleteAutonomyDataForProject(input.projectId, sessionIds);
 
       for (const task of listRecords<ImprovementTask>(TYPE_IMPROVEMENT_TASK)) {
         if (sessionIds.has(task.sourceSessionId)) {
@@ -4129,6 +4131,28 @@ function deletePlaybookDataForProject(projectId: string): void {
       deleteRecord(type, row.id);
     }
   }
+}
+
+/** Must run while the project's sessions, playbooks and improvement tasks still exist. */
+function deleteAutonomyDataForProject(projectId: string, sessionIds: Set<string>): void {
+  const refIds = new Set([
+    ...sessionIds,
+    ...listPlaybooks({ projectIds: [projectId] }).map((playbook) => playbook.id),
+    ...listRecords<ImprovementTask>(TYPE_IMPROVEMENT_TASK)
+      .filter((task) => sessionIds.has(task.sourceSessionId) || task.projectId === projectId)
+      .map((task) => task.id)
+  ]);
+  for (const counter of listRecords<AutopilotCounter>(TYPE_AUTOPILOT_COUNTER)) {
+    // Keys are "failures:<kind>:<refId>" (lib/autonomy/guards.ts).
+    const [prefix, , refId] = counter.key.split(":");
+    if (prefix === "failures" && refIds.has(refId)) {
+      deleteRecord(TYPE_AUTOPILOT_COUNTER, counter.key);
+    }
+  }
+  for (const entry of listRecords<AutopilotAuditEntry>(TYPE_AUTOPILOT_AUDIT).filter((row) => row.projectId === projectId)) {
+    deleteRecord(TYPE_AUTOPILOT_AUDIT, entry.id);
+  }
+  deleteRecord(TYPE_INTERVENTION_POLICY, projectId);
 }
 
 // --- Workflows (see lib/workflows/store.ts) ---
