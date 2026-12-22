@@ -41,6 +41,7 @@ Detection is keyword-based and deliberately broad (a false positive costs one qu
 
 The only way the app interrupts the user. An attention item of kind `decision` holds the question, what happened and why the app cannot decide, explicit options (some take free text), the rule that required it, a link and an action describing what answering continues.
 
+- **`close_task`** ("is this queued improvement already fixed?", raised by queue triage): Close rejects the task, Keep leaves it queued for good. Only admins, and power users who are members of the project, may answer. A status change on the task withdraws the question.
 - **Never twice**: each has a dedupe key (for example `accept:<session>:<turn end time>`); an open or answered decision with the key is returned instead of a new one.
 - **Answering** (`answerDecision`): authorization is inside the function (project member or administrator; policy changes need policy rights). First answer wins (compare-and-set), a repeat returns it without repeating the side effect. Free text is redacted before it goes to an agent or a log.
 - **Continuations** (`lib/autonomy/continuations.ts`): approve a plan → the agent starts in the background (or waits for a free session slot); accept work → session completed and the branch pushed as before; "keep going" / free-text answer → sent to the agent; apply proposal; start tasks; retry a resume; policy change.
