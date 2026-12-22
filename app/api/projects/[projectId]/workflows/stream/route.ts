@@ -49,9 +49,9 @@ export async function GET(request: Request, context: { params: Promise<{ project
       const push = () => {
         try {
           if (Date.now() - startedAt > MAX_LIFE_MS) return close();
-          // A removed member, a changed role or a deleted project ends the stream before anything more is sent.
+          // A removed member, a deactivated account, a changed role or a deleted project ends the stream before anything more is sent.
           const current = listUsers().find((entry) => entry.id === user.id);
-          if (!current || !getProjectById(projectId) || !canAccessPlaybookProject(current, projectId)) return close();
+          if (!current?.active || !getProjectById(projectId) || !canAccessPlaybookProject(current, projectId)) return close();
           if (getWorkflowChangeCounter(projectId) !== sent) {
             const snapshot = workflowSnapshot(projectId);
             sent = snapshot.version;

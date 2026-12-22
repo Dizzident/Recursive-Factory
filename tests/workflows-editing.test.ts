@@ -51,7 +51,10 @@ const answerAll = async () => {
 
 const edit = (steps: StepDefinition[], id: string, patch: Partial<StepDefinition>) => steps.map((step) => (step.id === id ? { ...step, ...patch } : step));
 
+const without = (steps: StepDefinition[], id: string) => steps.filter((step) => step.id !== id).map((step) => ({ ...step, needs: step.needs.filter((need) => need !== id) }));
+
 const bypasses: Array<[string, string, (steps: StepDefinition[]) => StepDefinition[]]> = [
+  ["a release without its security review", "release", (steps) => without(steps, "security_release")],
   ["join on approval", "change-delivery", (steps) => edit(steps, "approval", { join: true })],
   ["join on the developer step", "change-delivery", (steps) => edit(steps, "develop", { join: true })],
   ["join on merge in a release", "release", (steps) => edit(steps, "merge", { join: true })],
@@ -81,6 +84,26 @@ describe("changing workflows", () => {
     expect(openChanges()).toHaveLength(1);
     expect(getDefinition(PROJECT, templateKey)!.version).toBe(current.version);
     await answerAll();
+  });
+
+  it("lets only those who could make the edit approve it", async () => {
+    await signInAs("admin");
+    await answerAll();
+    const approveAs = async (id: string, role: "standard" | "power_user") => answerDecision({ itemId: openChanges()[0].id, user: { id, role }, optionId: "approve" });
+
+    const current = delivery();
+    await run(saveWorkflowGraphAction, form({ templateKey: "change-delivery", graph: JSON.stringify({ steps: without(current.steps, "security_review"), triggers: current.triggers }) }));
+    for (const [id, role] of [["u-standard", "standard"], ["u-power", "power_user"]] as const) {
+      expect(await approveAs(id, role)).toMatchObject({ ok: false, error: "forbidden" });
+    }
+    await answerAll();
+
+    await run(saveWorkflowSettingsAction, form({ templateKey: "change-delivery" }));
+    expect(await approveAs("u-standard", "standard")).toMatchObject({ ok: false, error: "forbidden" });
+    expect(delivery()).toMatchObject({ enabled: true, version: current.version });
+    expect(await approveAs("u-power", "power_user")).toMatchObject({ ok: true });
+    expect(delivery().enabled).toBe(false);
+    changeWorkflow(PROJECT, "change-delivery", { enabled: true }, "u-admin");
   });
 
   it("does not apply an approval given for an older version", async () => {

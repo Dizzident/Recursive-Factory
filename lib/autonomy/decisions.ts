@@ -87,13 +87,19 @@ export function withdrawDecision(projectId: string, dedupeKey: string): void {
   }
 }
 
-/** Who may answer: members of the project and administrators; policy changes need someone allowed to change the policy. */
+/**
+ * Who may answer: members of the project and administrators. Policy changes need someone allowed to change the policy,
+ * and so does a workflow change; one that edits the steps needs an administrator, as making that edit does.
+ */
 export function canAnswerDecision(user: Pick<User, "id" | "role">, item: AttentionItem): boolean {
   if (item.kind !== "decision" || !item.decision) {
     return false;
   }
   if (item.decision.action.type === "policy_change") {
     return canChangePolicy(user, item.projectId);
+  }
+  if (item.decision.action.type === "workflow_change") {
+    return item.decision.action.patch.steps ? user.role === "admin" : canChangePolicy(user, item.projectId);
   }
   return user.role === "admin" || hasProjectAccess(user.id, item.projectId);
 }

@@ -8,3 +8,9 @@ What agents running in auto mode must never touch on the host. The app cannot en
 - Never set `git config` or use another person's identity.
 - Never enter, change or remove another session's worktree.
 - Never run `git push`: the app pushes accepted branches.
+
+## Known limits
+
+Not entries of the list above.
+
+Cancelling a workflow run does **not** stop agent activity: its developer session and playbook runs carry on (`cancelRun` in `lib/workflows/engine.ts`). A session that then finishes gets a new delivery run, so its work can still be reviewed, accepted and integrated. An operator must not treat cancel as a stop; stop the session itself.

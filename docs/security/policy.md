@@ -14,4 +14,17 @@ Short rules; the code they describe is linked. Changes that weaken a rule go to 
 
 ## Agents
 - Agents must never get GitHub credentials, app secrets, the database or logs (`lib/project-user-runtime.ts`); pushes stay branch-only (`lib/git-runtime.ts`).
-- Removing or rewiring a review or check must be a person's decision (`lib/workflows/loosening.ts`, `lib/autonomy/hard-stops.ts`).
+- Removing or rewiring a review or check must be a person's decision (see Workflow edits below). Hard stops on plans, work and policy text are a separate rule (`lib/autonomy/hard-stops.ts`, `lib/autonomy/policy.ts`).
+
+## Workflow edits
+Change delivery and release only; other workflows apply every valid edit at once. `loosenings()` in `lib/workflows/loosening.ts` decides, `changeWorkflow()` in `lib/workflows/editing.ts` enforces. Administrators get no exception.
+
+| Edit | Who may make it | Effect |
+|---|---|---|
+| Retry limits, run budget, switching on | administrator or power user | applies at once |
+| Step names, triggers | administrator (graph JSON) | applies at once |
+| Switching the workflow off | administrator or power user | decision |
+| A step added or removed; its `needs`, `join`, `kind`, `role`, `uses`, `params`, `guard`, `slot` or loop targets | administrator (graph JSON) | decision |
+
+- A decision applies only to the version it was asked about.
+- Approving one needs the same right as the edit: an administrator for steps, else an administrator or a power user of the project (`canAnswerDecision` in `lib/autonomy/decisions.ts`). The person who asked may approve their own.

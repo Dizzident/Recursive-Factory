@@ -28,7 +28,7 @@ Outcomes are `pass`, `request_changes`, `escalate`, `failed`.
 - **Resume.** Running steps are asked again after a restart and attach to the playbook run, session or decision they recorded. An orphaned playbook run is re-run once.
 - **Hand-backs.** `request_changes` resets the named step and everything after it, with every reason at once. Past the limit the workflow owner decides (try once more, stop, or ask); a person is asked only when the owner escalates or cannot decide.
 - **Budget.** One per run, checked before a playbook or owner step starts, using the Claude cost ledger. The project's spend guard applies as before.
-- **Cancel** stops further steps. Sessions and playbook runs already started finish on their own.
+- **Cancel** stops further steps of that run only. Sessions and playbook runs already started finish on their own, and a delivery session that then finishes gets a new run that can accept and integrate its work.
 - **Moving on.** Signals (playbook run finished, session changed, finding, feedback, integration ready, workflow finished) and dispatch events advance runs; the autopilot scan advances every active run as the fallback.
 
 ## The thread
@@ -76,7 +76,7 @@ It is driven by a change counter streamed over SSE (`/api/projects/[projectId]/w
 ## Safety and authorization
 
 - Server actions authorize inside. Enable/disable, retry limits and budgets: administrator or power user with project access. Editing the graph: administrator.
-- In **Change delivery** and **Release**, these are never applied directly and become a decision (`hard_stop:policy_change`): switching the workflow off, and any change to the steps (a step added or removed; its `needs`, `join`, `kind`, `role`, `uses`, `params`, `guard`, `slot` or loop targets). An approval applies only to the version it was asked about.
+- In **Change delivery** and **Release**, these are never applied directly and become a decision (`hard_stop:policy_change`): switching the workflow off, and any change to the steps (a step added or removed; its `needs`, `join`, `kind`, `role`, `uses`, `params`, `guard`, `slot` or loop targets). An approval applies only to the version it was asked about, and needs the same right as the edit (administrator for steps, else administrator or power user).
 - Retry limits, the budget, step names and triggers are **not** treated as loosening. Budget ($0.50 to $500) and retry limits (0 to 10) are range-checked on every change.
 - Acceptance reads every owner review upstream of it, however the steps are wired.
 - Thread evidence links must be paths inside the app (checked when stored and when shown). What steps say is redacted before it is stored, and again in the live view.
