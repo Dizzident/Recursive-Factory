@@ -71,6 +71,9 @@ export function ensureDeliveryRun(session: Session, trigger: "manual" | "upgrade
   if (awaitingPlan) {
     preset.approval = { status: "running", attempts: 1, awaitingPerson: true, ref: { decisionId: planDecision.id } };
   }
+  if (session.status === "executing") {
+    preset.develop = { status: "running", attempts: 1, ref: { sessionId: session.id } };
+  }
   const { run } = startRun({
     definition: deliveryDefinition(session.projectId),
     trigger: { kind: trigger, key: `session:${session.id}:${runs.length + 1}` },
