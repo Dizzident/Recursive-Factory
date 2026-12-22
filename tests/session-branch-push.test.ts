@@ -132,6 +132,7 @@ describe.skipIf(process.getuid?.() === 0)("pushSessionBranch with real git", () 
         githubRepoName: "r",
         defaultBranch: "main",
         fallbackBranch: "rf/session-s-1",
+        reviewBranches: ["rf/feature"],
         accessToken: "secret-token",
         mode: "real"
       });

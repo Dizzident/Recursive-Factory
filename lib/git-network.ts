@@ -8,10 +8,21 @@
 import { chmodSync, chownSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import {
+  defaultBranchHasHeld,
+  derivedCommits,
+  deriveReviewCommit,
+  findProtectedChanges,
+  holdsMissingDerivedCommit,
+  ProtectedPathsError,
+  recordDerivedCommit
+} from "@/lib/git-protected-paths";
+import type { MirrorGit } from "@/lib/git-protected-paths";
 import type { RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { ensureProjectUnixIdentity, resolveGitNetworkIdentity, runAsGitNetworkUser } from "@/lib/project-user-runtime";
 import { resolveGitMirrorRoot } from "@/lib/runtime-paths";
+import type { HeldFiles } from "@/lib/types";
 
 const logger = getLogger("git-network");
 
@@ -49,6 +60,12 @@ export interface GitNetworkContext {
 }
 
 type Outcome<T> = RuntimeResult<T> | RuntimeFailure;
+
+/** What a push did. `held` lists files left out of it; `pushed` is false when nothing else was left to review. */
+export interface PushReport {
+  pushed: boolean;
+  held?: HeldFiles;
+}
 
 export function githubRemoteUrl(repository: GitHubRepository): string {
   return `https://github.com/${repository.owner}/${repository.name}.git`;
@@ -239,13 +256,53 @@ function session(context: GitNetworkContext) {
     return !result.error && result.status === 0 && OBJECT_ID.test(id) ? id : undefined;
   };
 
-  /** Sends one branch of a checkout to the same branch on GitHub, never forced. */
-  const pushBranch = (repository: GitHubRepository, checkoutPath: string, branch: string, defaultBranch: string): void => {
+  /** git in a mirror for the protected-files checks: no key, no remote, no replacement refs. */
+  const offline = (mirrorPath: string): MirrorGit => (args, options) =>
+    mirrorRun(mirrorPath, ["-c", "core.useReplaceRefs=false", ...args], { input: options?.input });
+
+  /** The commit GitHub's branch is at, fetched into the mirror; undefined when GitHub has no such branch. */
+  const remoteTipOf = (repository: GitHubRepository, mirrorPath: string, branch: string): string | undefined => {
+    const ref = `refs/heads/${branch}`;
+    const id = mirror(mirrorPath, ["ls-remote", remoteUrl(repository), ref], { remote: true })
+      .split("\n")
+      .map((line) => line.split("\t"))
+      .find(([, name]) => name === ref)?.[0];
+    if (id) {
+      mirror(mirrorPath, ["fetch", "--no-tags", remoteUrl(repository), ref], { remote: true });
+    }
+    return id;
+  };
+
+  /**
+   * Sends one branch of a checkout to the same branch on GitHub, never forced. With `reviewBranches` this is a review
+   * push: the target must be one of them, and changes to protected files are left out (lib/git-protected-paths.ts).
+   * Without, it is the parent's default-branch push, which is refused whole when it would change one.
+   */
+  const pushBranch = (
+    repository: GitHubRepository,
+    checkoutPath: string,
+    branch: string,
+    defaultBranch: string,
+    reviewBranches?: readonly string[]
+  ): PushReport => {
     assertSafeConfig(checkoutPath);
     if (!SAFE_BRANCH.test(branch) || !SAFE_BRANCH.test(defaultBranch)) {
       throw new GitStepError(`Refusing to push branch "${branch}".`);
     }
+    // The only place a pushed refspec is made.
+    const refspec = (source: string): string => {
+      if (reviewBranches) {
+        assertReviewTarget(branch, defaultBranch, reviewBranches);
+      } else if (branch !== defaultBranch) {
+        throw new GitStepError(`Refusing to push branch "${branch}".`);
+      }
+      return `${source}:refs/heads/${branch}`;
+    };
+    if (reviewBranches) {
+      assertReviewTarget(branch, defaultBranch, reviewBranches);
+    }
     let mirrorPath: string;
+    let hasDefault = true;
     try {
       mirrorPath = fetchBranch(repository, defaultBranch);
     } catch (error) {
@@ -254,13 +311,18 @@ function session(context: GitNetworkContext) {
         throw error;
       }
       mirrorPath = openMirror(repository);
+      hasDefault = false;
+    }
+    if (mirrorRun(mirrorPath, ["check-ref-format", `refs/heads/${branch}`]).status !== 0) {
+      throw new GitStepError(`Refusing to push branch "${branch}".`);
     }
     const id = revision(context.checkout(checkoutPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]));
     if (!id) {
       throw new GitStepError(`The checkout has no branch "${branch}".`);
     }
+    const defaultTip = hasDefault ? revision(mirrorRun(mirrorPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${defaultBranch}^{commit}`])) : undefined;
     const tips = [
-      revision(mirrorRun(mirrorPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${defaultBranch}^{commit}`])),
+      defaultTip,
       revision(context.checkout(checkoutPath, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${defaultBranch}^{commit}`]))
     ];
     const shared = [...new Set(tips.filter((tip): tip is string => Boolean(tip)))].filter(
@@ -282,8 +344,49 @@ function session(context: GitNetworkContext) {
       });
     }
     const sent = mirror(mirrorPath, ["rev-parse", "--verify", `${staged}^{commit}`]).trim();
-    mirror(mirrorPath, ["push", "--no-verify", "--no-follow-tags", remoteUrl(repository), `${staged}:refs/heads/${branch}`], { remote: true });
-    checkout(checkoutPath, ["update-ref", `refs/remotes/origin/${branch}`, sent]);
+    const send = (source: string) => mirror(mirrorPath, ["push", "--no-verify", "--no-follow-tags", remoteUrl(repository), refspec(source)], { remote: true });
+
+    const git = offline(mirrorPath);
+    const changed = findProtectedChanges(git, sent, defaultTip);
+    let remoteTip: string | undefined;
+    let filtered = changed.length > 0;
+    if (!reviewBranches) {
+      if (filtered) {
+        throw new GitStepError("Refusing to push the default branch: it would change files under .github or CODEOWNERS, which a person must apply.");
+      }
+    } else if (filtered || derivedCommits(git).length) {
+      remoteTip = remoteTipOf(repository, mirrorPath, branch);
+      // A rewritten branch that dropped a filtered push's commit would otherwise be rejected as not fast-forward.
+      filtered = filtered || (remoteTip !== undefined && holdsMissingDerivedCommit(git, remoteTip, sent));
+    }
+    if (!filtered) {
+      send(staged);
+      checkout(checkoutPath, ["update-ref", `refs/remotes/origin/${branch}`, sent]);
+      return { pushed: true };
+    }
+
+    let derived: ReturnType<typeof deriveReviewCommit>;
+    try {
+      // A review push always fetched the default branch: only the parent's push can find none.
+      derived = deriveReviewCommit(git, { tip: sent, defaultTip: defaultTip!, defaultBranch, remoteTip, changed });
+    } catch (error) {
+      if (error instanceof ProtectedPathsError && error.reason === "diverged") {
+        // So that the session can merge it: the refusal tells it to.
+        exportToCheckout(mirrorPath, checkoutPath, [`refs/heads/${defaultBranch}`], () => `refs/remotes/origin/${defaultBranch}`);
+      }
+      throw error;
+    }
+    const held = derived.held && { ...derived.held, branch };
+    if (!derived.commit) {
+      return { pushed: false, held };
+    }
+    assertReviewTarget(branch, defaultBranch, reviewBranches!);
+    const ref = `refs/rf-filtered/${branch}`;
+    mirror(mirrorPath, ["update-ref", ref, derived.commit]);
+    send(ref);
+    recordDerivedCommit(git, derived.commit, sent);
+    // The checkout does not have the derived commit, so its origin/<branch> is left as it was.
+    return { pushed: true, held };
   };
 
   /** A repository at `path` inside `parent`, with its git directory under the parent's `modules/`. */
@@ -357,7 +460,35 @@ function session(context: GitNetworkContext) {
     }
   };
 
-  return { mirror, checkout, assertSafeConfig, openMirror, fetchBranch, fetchEverything, exportToCheckout, pushBranch, initSubmoduleRepository, updateNested };
+  /**
+   * The mirror's last-fetched default branch, without the key or the network: undefined when there is no mirror or
+   * branch to read.
+   */
+  const defaultBranchHas = (repository: GitHubRepository, defaultBranch: string, held: HeldFiles): boolean | undefined => {
+    if (!SAFE_OWNER.test(repository.owner) || !SAFE_REPOSITORY.test(repository.name) || !SAFE_BRANCH.test(defaultBranch)) {
+      return undefined;
+    }
+    const path = join(root, "mirrors", projectMirrorFolder(context.projectId), repositoryMirrorFolder(repository));
+    if (!existsSync(join(path, "HEAD"))) {
+      return undefined;
+    }
+    const tip = revision(mirrorRun(path, ["rev-parse", "--verify", "--quiet", `refs/heads/${defaultBranch}^{commit}`]));
+    return tip ? defaultBranchHasHeld(offline(path), tip, held) : undefined;
+  };
+
+  return {
+    mirror,
+    checkout,
+    assertSafeConfig,
+    openMirror,
+    fetchBranch,
+    fetchEverything,
+    exportToCheckout,
+    pushBranch,
+    initSubmoduleRepository,
+    updateNested,
+    defaultBranchHas
+  };
 }
 
 function perform<T>(context: GitNetworkContext, operation: string, run: (git: ReturnType<typeof session>) => T): Outcome<T> {
@@ -489,17 +620,38 @@ export function fetchBranchFromGitHub(
   });
 }
 
+/** A target a review push may write: a valid name, not the default branch in any case, and one the caller lists. */
+function assertReviewTarget(branch: string, defaultBranch: string, reviewBranches: readonly string[]): void {
+  if (
+    !SAFE_BRANCH.test(branch) ||
+    branch.toLowerCase() === defaultBranch.toLowerCase() ||
+    branch.toUpperCase() === "HEAD" ||
+    !reviewBranches.includes(branch)
+  ) {
+    throw new GitStepError(`Refusing to push branch "${branch}".`);
+  }
+}
+
+/**
+ * Whether the default branch, as last fetched, has the files a filtered push held back. Undefined when that cannot be
+ * read.
+ */
+export function mirrorDefaultHasHeld(
+  context: GitNetworkContext,
+  input: { repository: GitHubRepository; defaultBranch: string; held: HeldFiles }
+): boolean | undefined {
+  const result = perform(context, "read_held", (git) => git.defaultBranchHas(input.repository, input.defaultBranch, input.held));
+  return result.ok ? result.value : undefined;
+}
+
 /** A session or integration branch, for review. This path cannot push the default branch and cannot force. */
 export function pushReviewBranchToGitHub(
   context: GitNetworkContext,
-  input: { repository: GitHubRepository; checkoutPath: string; branch: string; defaultBranch: string }
-): Outcome<null> {
+  input: { repository: GitHubRepository; checkoutPath: string; branch: string; defaultBranch: string; reviewBranches: readonly string[] }
+): Outcome<PushReport> {
   return perform(context, "push_review_branch", (git) => {
-    if (input.branch === input.defaultBranch || input.branch === "HEAD") {
-      throw new GitStepError(`Refusing to push branch "${input.branch}".`);
-    }
-    git.pushBranch(input.repository, input.checkoutPath, input.branch, input.defaultBranch);
-    return null;
+    assertReviewTarget(input.branch, input.defaultBranch, input.reviewBranches);
+    return git.pushBranch(input.repository, input.checkoutPath, input.branch, input.defaultBranch, input.reviewBranches);
   });
 }
 
