@@ -67,6 +67,6 @@ Next.js may load a module more than once (instrumentation hook, routes, pages).
 | Maintenance commands run through `runAllowlistedCommand` (`lib/scheduler.ts`) get only an allowlisted environment, with no app secrets or Claude login; a new variable is added to the allowlist explicitly | `tests/scheduler-command-env.test.ts` |
 | Git commands that carry a GitHub key run only through the git-user path (`runAsGitNetworkUser`, `lib/git-network.ts`), never as a project user and never with the key in arguments | `tests/git-network.test.ts` (records every spawn); `runGit` refuses network commands, `tests/git-worktrees.test.ts` |
 | One-shots are read-only | `lib/claude/one-shot.ts` passes allow and deny tool lists |
-| `rm` and `sudo` are denied in sessions, and `AGENTS.md` says so | `DEFAULT_DISALLOWED_TOOLS`, `tests/agents-instructions.test.ts` |
+| `rm`, `sudo` and the paid smoke check are denied in sessions, and `AGENTS.md` says so | `DEFAULT_DISALLOWED_TOOLS`, `tests/agents-instructions.test.ts` |
 | Confirm an external CLI flag or JSON field before relying on it | **written only** |
 | A host protocol change older peers would misread bumps `PROTOCOL_VERSION` | peers refuse another version; the bump itself is **written only** |

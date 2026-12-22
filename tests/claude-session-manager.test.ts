@@ -43,7 +43,7 @@ describe("ClaudeSessionManager", () => {
     expect(argsFor()).not.toContain("--permission-mode");
   });
 
-  it("always denies rm and sudo: a custom list only adds rules", () => {
+  it("always denies rm, sudo and the paid smoke check: a custom list only adds rules", () => {
     const deniedFor = (disallowedTools?: string[]) => {
       const spawnImpl = vi.fn((..._args: unknown[]) => createFakeChild() as never);
       new ClaudeSessionManager({ cwd: process.cwd(), env: { ...process.env }, disallowedTools }, { mode: "api_key" }, spawnImpl).start("Go");
@@ -51,9 +51,10 @@ describe("ClaudeSessionManager", () => {
       return args[args.indexOf("--disallowedTools") + 1]!.split(",");
     };
 
-    expect(deniedFor(undefined)).toEqual(["Bash(rm *)", "Bash(sudo *)"]);
-    expect(deniedFor([])).toEqual(["Bash(rm *)", "Bash(sudo *)"]);
-    expect(deniedFor(["Bash(curl *)", "Bash(rm *)"])).toEqual(["Bash(rm *)", "Bash(sudo *)", "Bash(curl *)"]);
+    const defaults = ["Bash(rm *)", "Bash(sudo *)", "Bash(npm run smoke:reviewer-schemas *)", "Bash(node *smoke-reviewer-schemas.mjs*)"];
+    expect(deniedFor(undefined)).toEqual(defaults);
+    expect(deniedFor([])).toEqual(defaults);
+    expect(deniedFor(["Bash(curl *)", "Bash(rm *)"])).toEqual([...defaults, "Bash(curl *)"]);
   });
 
   it("spawns with exactly the env it was given, never the app's own environment", () => {
