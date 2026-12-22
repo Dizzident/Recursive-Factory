@@ -7,6 +7,7 @@ import { readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { runAllowlistedCommand } from "@/lib/scheduler";
 import { capText, oneLine } from "@/lib/playbooks/text";
 import { listRepoFiles, readTextFile, repoRootFor } from "./repo-files";
+import { blankNonCode, functionBody, isCall, localFunctions } from "./source-scan";
 import type { CollectorContext } from "./types";
 
 /**
@@ -148,7 +149,29 @@ export interface AuthzFinding {
   line: number;
 }
 
-/** Heuristic: exported server actions and route handlers whose body shows no authorization call. */
+const AUTH_CALLS = new RegExp(AUTH_CALL.source, "g");
+
+/**
+ * Whether a blanked function body itself calls one of AUTH_CALL. A `function` declared in the same file does not
+ * count by its name, only by what is in its own body.
+ */
+function callsCheck(body: string, declared: Set<string>): boolean {
+  return [...body.matchAll(AUTH_CALLS)].some((match) => {
+    const before = body.slice(0, match.index).trimEnd();
+    if (/\bfunction\s*\*?$/.test(before) || !isCall(body, match.index, match[1].length)) return false;
+    return !declared.has(match[1]) || (before.endsWith(".") && !before.endsWith("..."));
+  });
+}
+
+/**
+ * Heuristic: exported server actions and route handlers whose body shows no authorization call. A call to a
+ * `function` declared at the top level of the same file also counts when that function's own body makes one (one
+ * level only, never in .tsx files). Comments, strings and regular expressions are blanked first.
+ *
+ * Limits: it looks for the text of a call, not whether it runs or its result is enforced, so a check inside a closure
+ * that is never run counts. A check-like name that is not a `function` of this file (an arrow function, an object
+ * method) counts by its name.
+ */
 export function scanAuthz(file: string, text: string): AuthzFinding[] {
   const out: AuthzFinding[] = [];
   const isRoute = /(^|\/)route\.ts$/.test(file);
@@ -157,14 +180,23 @@ export function scanAuthz(file: string, text: string): AuthzFinding[] {
   const pattern = isRoute
     ? /export\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE)\b/g
     : /export\s+async\s+function\s+(\w+)/g;
-  const starts: Array<{ name: string; index: number }> = [];
-  for (let m = pattern.exec(text); m; m = pattern.exec(text)) starts.push({ name: m[1], index: m.index });
-  starts.forEach((start, i) => {
-    const body = text.slice(start.index, starts[i + 1]?.index ?? text.length);
-    if (!AUTH_CALL.test(body) && !PUBLIC_OK.test(`${file} ${start.name}`)) {
+  // Exports are found in the raw text, so a misread comment or string cannot hide a handler from the scan.
+  const starts: Array<{ name: string; index: number; keyword: number }> = [];
+  for (let m = pattern.exec(text); m; m = pattern.exec(text)) starts.push({ name: m[1], index: m.index, keyword: m.index + m[0].indexOf("function") });
+  const code = blankNonCode(text);
+  const local = code === undefined ? undefined : localFunctions(code);
+  // In .tsx, JSX text is indistinguishable from code here.
+  const helpers = local && !file.endsWith(".tsx")
+    ? [...local.helpers].filter(([, body]) => callsCheck(body, local.declared)).map(([name]) => name)
+    : [];
+  const helperCall = helpers.length ? new RegExp(`(?<![\\p{ID_Continue}$]|(?<!\\.\\.)\\.\\s*)(?:${helpers.map((name) => name.replace(/\$/g, "\\$")).join("|")})\\s*\\(`, "u") : undefined;
+  for (const start of starts) {
+    const body = code === undefined || !local ? undefined : functionBody(code, start.keyword);
+    const checked = body !== undefined && local !== undefined && (callsCheck(body, local.declared) || Boolean(helperCall?.test(body)));
+    if (!checked && !PUBLIC_OK.test(`${file} ${start.name}`)) {
       out.push({ file, exportName: start.name, line: text.slice(0, start.index).split("\n").length });
     }
-  });
+  }
   return out;
 }
 
@@ -179,8 +211,8 @@ export function collectAuthzScan(context: CollectorContext): string {
     scanned += 1;
     findings.push(...scanAuthz(file, text));
   }
-  const lines = [`Scanned ${scanned} server-action and route files (static heuristic: looks for a require*/can*/authorize call in each exported handler).`];
-  lines.push(findings.length ? `Handlers with no visible authorization (${findings.length}); verify each, it may check access in a helper:` : "Every exported handler shows an authorization call.");
+  const lines = [`Scanned ${scanned} server-action and route files (static heuristic: looks for a require*/can*/authorize call in each exported handler, or in a function of the same file that it calls).`];
+  lines.push(findings.length ? `Handlers with no visible authorization (${findings.length}); verify each, it may check access in an imported or deeper helper:` : "Every exported handler shows an authorization call.");
   for (const f of findings.slice(0, 40)) lines.push(`- ${f.file}:${f.line} ${f.exportName}`);
   return lines.join("\n");
 }

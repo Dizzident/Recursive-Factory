@@ -686,3 +686,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-657, it-660: `syncPlaybookSchedules` also removes stored `playbook:` schedule rows nothing wants; run history is kept (`tests/playbooks-schedule.test.ts`)
 - [x] it-658: the review collector places proposals and ungraded runs first and shares the 24,000 characters by need; config text gets what is left (`tests/playbooks-review-cap.test.ts`)
 - [x] it-663: redaction keeps the user `git` in an SSH remote with a repository path, a loosening approved by a person (`tests/playbooks-redaction.test.ts`, security policy §5, threat-model gap 25)
+## Improvement tasks from s-1284 and s-1283: scan helpers and the weakening check
+
+- [x] it-690: `scanAuthz` counts a call to a same-file `function` helper only when that helper's own body makes a recognised check, and reads only the handler's own body with comments and literals blanked (`tests/owners-security.test.ts`). Helper chains, arrow-function and imported helpers, and `.tsx` helpers stay flagged
+- it-694: declined by the deciding person (2026-12-22); the weakening check and decision 0012's threat-model rule are unchanged
