@@ -410,7 +410,13 @@ async function integrateOne(projectId: string, session: Session, path: string, d
       if (before) {
         git(["reset", "--hard", before]);
       }
-      logger.warn("integration merge conflict", { ...context, files });
+      logger.warn("integration merge conflict", {
+        ...context,
+        sourceSessionId: session.id,
+        sourceBranch: branch,
+        targetBranch: INTEGRATION_BRANCH,
+        files
+      });
       const detail = files.length ? `Conflicting files: ${files.join(", ")}.` : `The merge failed: ${merge.errorDescription.slice(0, 300)}`;
       return handBack(session, "conflict", detail, deps);
     }

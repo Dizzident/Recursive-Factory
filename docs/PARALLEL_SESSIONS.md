@@ -54,6 +54,8 @@ The limit governs what the autopilot starts. A person who opens an approved sess
 
 **What stays manual.** The app never merges into the default branch. With `merge_to_default_branch` = `ask` (p-recursive-factory) it only surfaces "ready"; with `auto` it still only surfaces it and says the operator merges. After a person merges `rf/integration` the next run notices its work is in the default branch and starts the branch again. A squash merge leaves the old commits unmerged; delete or reset `rf/integration` then.
 
+**Merging early.** The execution prompt asks a session with its own worktree to run `git merge rf/integration` (a merge, not a rebase) before it reports done, so a conflict surfaces in the session that caused it. It is a written rule; integration still hands a conflicting branch back. The `integration merge conflict` log entry names the source session, both branches and the files. `scripts/run-data-upgrades.mjs` and `lib/mock-db.ts` are one dispatch area, so schema work does not run side by side.
+
 ### Union merge of the plan file
 
 In this repository only (other projects are not changed), the root `.gitattributes` merges `IMPLEMENTATION_PLAN.md` and `docs/security/change-log.md` with git's built-in `union` driver, so sessions that each append a section, or add a change-log line at the top, no longer conflict there. The change log was added on 2026-12-22 by the operator as the deciding person: nearly every security session adds a line there, so work waiting for review kept being handed back (s-1288 three times); each line is still reviewed by the Security owner with its own session.

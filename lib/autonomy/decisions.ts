@@ -102,6 +102,10 @@ export function canAnswerDecision(user: Pick<User, "id" | "role">, item: Attenti
   if (item.decision.action.type === "workflow_change") {
     return user.role === "admin";
   }
+  // Closing a task changes the improvement queue, which only power users and admins manage.
+  if (item.decision.action.type === "close_task") {
+    return user.role === "admin" || (user.role === "power_user" && hasProjectAccess(user.id, item.projectId));
+  }
   return user.role === "admin" || hasProjectAccess(user.id, item.projectId);
 }
 

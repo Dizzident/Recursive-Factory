@@ -9,6 +9,8 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 - **Events** (`lib/dispatch/events.ts`: session ended, integrated, tasks queued, decision answered, settings changed, spend window, boot) run a pass after a 15 s debounce.
 - **Fallback timer** (`lib/dispatch/cadence.ts`): 3 minutes when there is work or after an event, else doubled up to 60; a known end of a hold or limit brings it forward.
 - **One pass per project**; passes, waiting-session starts and approved decisions share `lib/dispatch/lock.ts`.
+- **Queue triage** (`lib/autonomy/queue-triage.ts`) runs at the start of each project pass; an error is logged and dispatch goes on. A queued task that repeats an older one still going to be worked on (same project, type, approval, security labels and priority; never documentation or playbook tasks) is rejected with `mergedIntoTaskId`; workflow runs follow that link. Already-fixed flags are set before merging. A queued task that a deployed one probably fixed after its source looked at the code is held (`suspectedFixedByTaskId`) until a person answers `close_task`. Matching is by words and named files, so reworded duplicates can slip through. Requeue or Keep sets `triageKept`.
+- **Reflection** (`lib/claude/session-reflection.ts`): at most once per session, when it first ends; a later hand-back or resume is not reflected on. It runs on `RF_REFLECTION_MODEL` (default `sonnet`) capped at `RF_REFLECTION_MAX_BUDGET_USD` (default 0.50); a completed session with recorded session spend under 0.25 USD is `skipped`. A failed or interrupted run is only retried by a person.
 - **Batches**: queued tasks allowed by `task_dispatch`, grouped by type and area, at most 3 (`MAX_BATCH_SIZE`).
 - **Areas** (`lib/dispatch/areas.ts`): the files the plan lists as changing (`changedPaths`) are used first; only when that list is empty, paths or keywords in the brief and plan text. Overlapping areas do not run together; `AGENTS.md`, `CLAUDE.md`, `IMPLEMENTATION_PLAN.md` and `SPEC.md` never collide; an `unknown` batch waits only for another unknown one.
 - **Limits** (`lib/parallel/capacity.ts`): the project's `maxParallelSessions` (default 2, factory 3), never above the global cap (default 4). Starts reserve a slot.
@@ -66,7 +68,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 - Host update: drain pauses at a turn boundary; the app resumes with `claude --resume` (`lib/agent-host/update.ts`).
 - A conversation still paused after 5 minutes alerts the project's members (`lib/agent-host/paused.ts`, `../AGENT_HOST.md`).
 - Conversations the host does not have (crash, lost state): `lib/autonomy/recovery.ts` resumes executing sessions with a short message; repeated failures ask a person.
-- Background jobs: pending reflections are re-queued, running investigations and orphaned playbook runs are failed, worktrees of missing sessions are removed after a rescue commit (`lib/startup.ts`).
+- Background jobs: pending reflections are re-queued; running reflections, running investigations and orphaned playbook runs are failed, worktrees of missing sessions are removed after a rescue commit (`lib/startup.ts`).
 
 ## Playbooks and scheduler
 

@@ -84,7 +84,7 @@ export interface Session {
   refinement?: string;
   reflectionData?: string;
   /** Lifecycle of the session-end reflection hook. Absent on legacy records (treat reflectionData as final). */
-  reflectionStatus?: "pending" | "running" | "completed" | "failed";
+  reflectionStatus?: "pending" | "running" | "completed" | "failed" | "skipped";
   reflectionError?: string;
   /** Outcome of pushing the session's branch to GitHub when it was completed. */
   branchPush?: SessionBranchPushRecord;
@@ -364,6 +364,14 @@ export interface ImprovementTask {
   ownerNotes?: string[];
   /** How many plans for this task the owners sent back after their revisions ran out; at the limit a person is asked. */
   ownerReplans?: number;
+  /** Queue triage (lib/autonomy/queue-triage.ts): rejected as a duplicate of this older task, which carries the work. */
+  mergedIntoTaskId?: string;
+  /** A person closed it as already fixed by this deployed task. */
+  closedAsFixedByTaskId?: string;
+  /** Probably already fixed by this task: not dispatched until a person answers the close_task decision. */
+  suspectedFixedByTaskId?: string;
+  /** A person kept or requeued it: triage leaves it alone. */
+  triageKept?: boolean;
   status: "queued" | "testing" | "approved" | "deployed" | "rejected";
   autoVerified: boolean;
   createdAt: string;
@@ -746,6 +754,8 @@ export type DecisionAction =
   | { type: "agent_question"; sessionId: string }
   | { type: "resume_session"; sessionId: string }
   | { type: "dispatch_tasks"; taskIds: string[] }
+  /** Is the task already fixed by an earlier one? A person closes or keeps it. */
+  | { type: "close_task"; taskId: string; fixedByTaskId: string }
   | { type: "apply_proposal"; proposalId: string }
   | { type: "policy_change"; patch: Record<string, unknown>; requestedByUserId: string }
   | { type: "record_only"; topic: "merge" | "deploy"; sessionId?: string }

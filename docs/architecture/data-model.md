@@ -52,7 +52,7 @@ Tables are created by `initializeSchema()` with `CREATE TABLE IF NOT EXISTS`, ex
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"12"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"13"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version after each step.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -73,6 +73,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"12"`) in `lib/mock-db.
 | 10 | agent host columns |
 | 11 | dispatch holds, `baseCommit`, rejected sessions closed |
 | 12 | workflows (no stored change) |
+| 13 | queue triage and reflect-once (no stored change: `mergedIntoTaskId`, `closedAsFixedByTaskId`, `suspectedFixedByTaskId` and `triageKept` on improvement tasks, the `close_task` decision action and the `skipped` reflection status are optional) |
 
 ## Id allocation
 

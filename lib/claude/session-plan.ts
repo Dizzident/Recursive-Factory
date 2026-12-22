@@ -1,6 +1,7 @@
 import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
+import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { describePlanDrift } from "@/lib/plan-drift";
 import type { PlanDrift } from "@/lib/plan-drift";
 import { capText, redactText } from "@/lib/playbooks/text";
@@ -403,6 +404,11 @@ export function buildExecutionPrompt(
     "## Working rules",
     branchRule,
     "- Commit your finished work on that branch and leave the working tree clean.",
+    ...(session.worktreePath
+      ? [
+          `- Before reporting the work done, if the ${INTEGRATION_BRANCH} branch exists, bring it into yours with \`git merge ${INTEGRATION_BRANCH}\` (a merge, never a rebase). Resolve any conflict keeping what both sides intended, with particular care for data schema and migration files, then re-run the typecheck and tests.`
+        ]
+      : []),
     "- Commit on the session branch after each phase of the plan (or each logical step if there is no plan), not in one commit at the end; secret values still never go into commits, files, logs or messages, so check what you are staging before each commit.",
     "- After each commit, and before any full test run, write a one-line status message and carry on in the same turn without ending it just to report progress; this does not override the hard stops or any item you must hand to a person (credentials, secrets or tokens; payments or billing; deleting repositories, projects or data; user access or roles; force pushes or history rewrites; the intervention policy or host safety list; anything that needs a human decision), so stop and ask for those.",
     "- Do not push: you have no GitHub credentials. When the session is completed, Recursive Factory pushes your branch for review.",

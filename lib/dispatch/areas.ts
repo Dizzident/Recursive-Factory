@@ -60,6 +60,10 @@ export function areaOfPath(path: string): string {
   if (root === "tests" || root === "docs" || root === "lib") {
     return segments.join("/").replace(/\.(test\.)?(tsx?|mjs|md)$/, "");
   }
+  // The upgrade runner repeats the schema version and steps of lib/mock-db.ts: work on either is work on both.
+  if (segments.join("/") === "scripts/run-data-upgrades.mjs") {
+    return "lib/mock-db";
+  }
   const depth = root === "app" && segments[1]?.startsWith("(") ? 3 : 2;
   return segments.slice(0, depth).join("/").replace(/\.(tsx?|mjs|md|json)$/, "");
 }

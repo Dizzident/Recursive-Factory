@@ -283,6 +283,8 @@ export default async function SessionRunnerPage({
                   </PendingSubmitButton>
                 </form>
               </div>
+            ) : session.reflectionStatus === "skipped" ? (
+              <p className="border border-neutral-900 bg-black p-4 text-sm text-muted">{session.reflectionError ?? "Reflection skipped."}</p>
             ) : (
               <>
                 <pre className="whitespace-pre-wrap border border-neutral-900 bg-black p-4 text-sm text-muted">
