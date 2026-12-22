@@ -4,7 +4,9 @@ import { getSessionUser } from "@/lib/auth";
 import { createGithubRepositoryRemote, deleteGithubRepositoryRemote } from "@/lib/github";
 import { getLogger } from "@/lib/logging/logger";
 import { logRequestEnd, logRequestStart } from "@/lib/logging/request-log";
-import { initializeProjectWithGithub, listProjectsForUser } from "@/lib/mock-db";
+import { filterNames, pageSize, parseListParams } from "@/lib/list-query";
+import { memberScope } from "@/lib/list-scope";
+import { initializeProjectWithGithub, pageProjects } from "@/lib/mock-db";
 
 interface CreateProjectBody {
   name?: unknown;
@@ -14,7 +16,7 @@ interface CreateProjectBody {
 
 const logger = getLogger("api.projects");
 
-export async function GET() {
+export async function GET(request: Request) {
   const requestLog = logRequestStart(logger, { route: "/api/projects", method: "GET" });
   const user = await getSessionUser();
   if (!user) {
@@ -22,9 +24,13 @@ export async function GET() {
     return NextResponse.json({ error: "unauthorized", error_description: "Login is required." }, { status: 401 });
   }
 
-  logRequestEnd(logger, requestLog, 200, { userId: user.id });
+  // `limit` (default 50, at most 100), `cursor` and `q`; the filter names and the page size are all that is logged.
+  const { filters, page } = parseListParams("plain", new URL(request.url).searchParams);
+  const result = pageProjects(memberScope(user), filters, page);
+  logRequestEnd(logger, requestLog, 200, { userId: user.id, filters: filterNames(filters), pageSize: pageSize(page.limit) });
   return NextResponse.json({
-    projects: listProjectsForUser(user.id)
+    projects: result.items,
+    nextCursor: result.nextCursor ?? null
   });
 }
 

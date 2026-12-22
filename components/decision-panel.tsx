@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 
 import { WorkflowHistoryLink } from "@/components/workflow-history-link";
 
@@ -26,19 +27,26 @@ export function groupDecisionBatches(items: AttentionItem[]): Array<{ batchId: s
 export function DecisionPanel({
   items,
   projectNames,
-  returnTo = "/dashboard"
+  returnTo = "/dashboard",
+  total,
+  children
 }: {
   items: AttentionItem[];
   projectNames: Map<string, string>;
   returnTo?: string;
+  /** Questions in all pages, when `items` is one page. */
+  total?: number;
+  /** Filters above and page links below the questions. */
+  children?: { filters: ReactNode; pager: ReactNode };
 }) {
   const batches = groupDecisionBatches(items);
   return (
     <div className="rf-panel rf-clip border-warning p-6" id="decisions">
       <div className="mb-5 flex items-center justify-between">
         <h2 className="text-lg uppercase tracking-wider text-warning">Needs your decision</h2>
-        <span className="text-xs uppercase tracking-wider text-muted">{items.length} waiting</span>
+        <span className="text-xs uppercase tracking-wider text-muted">{total ?? items.length} waiting</span>
       </div>
+      {children?.filters}
       {items.length === 0 ? (
         <EmptyState title="Nothing needs you" description="The app is handling everything it can. It will ask here when it cannot proceed." />
       ) : (
@@ -87,6 +95,7 @@ export function DecisionPanel({
           ))}
         </div>
       )}
+      {children?.pager}
     </div>
   );
 }

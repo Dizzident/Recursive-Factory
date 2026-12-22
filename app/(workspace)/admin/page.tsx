@@ -2,9 +2,12 @@ import Link from "next/link";
 
 import { getAgentHostHealth } from "@/lib/agent-host/update";
 import { requireRole } from "@/lib/auth";
-import { getSystemSettings, listAllProjects, listFeedback, listUsers } from "@/lib/mock-db";
+import { ListPager } from "@/components/list-pager";
+import type { RawParams } from "@/components/list-filters";
+import { parseListParams } from "@/lib/list-query";
+import { adminScope } from "@/lib/list-scope";
+import { getSystemSettings, listAllProjects, listUsers, pageFeedback } from "@/lib/mock-db";
 import { FEEDBACK_STATUSES, FEEDBACK_SUBJECT_TYPES } from "@/lib/types";
-import type { Feedback } from "@/lib/types";
 import { deploymentPathOverrides } from "@/lib/runtime-paths";
 import { updateFeedbackStatusAction } from "../feedback/actions";
 import { inviteUserAction, editUserRoleAction, deactivateUserAction, saveSettingsAction, drainAgentHostAction, resumeAgentHostAction } from "./actions";
@@ -18,6 +21,10 @@ export default async function AdminPage({
     rating?: string;
     subjectType?: string;
     projectId?: string;
+    from?: string;
+    to?: string;
+    q?: string;
+    cursor?: string;
     modal?: "inviteUserModal" | "editUserRoleModal";
     editUserId?: string;
     toast?: string;
@@ -27,7 +34,7 @@ export default async function AdminPage({
     failed?: string;
   }>;
 }) {
-  await requireRole(["admin"]);
+  const actor = await requireRole(["admin"]);
   const users = listUsers();
   const settings = getSystemSettings();
   const pinnedPaths = deploymentPathOverrides();
@@ -35,15 +42,10 @@ export default async function AdminPage({
 
   const tab = params.tab ?? "userManagement";
   const agentHost = tab === "systemSettings" ? await getAgentHostHealth() : undefined;
-  const feedbackRows =
-    tab === "feedback"
-      ? listFeedback({
-          status: (FEEDBACK_STATUSES as readonly string[]).includes(params.status ?? "") ? (params.status as Feedback["status"]) : undefined,
-          rating: params.rating === "good" || params.rating === "bad" ? params.rating : undefined,
-          subjectType: (FEEDBACK_SUBJECT_TYPES as readonly string[]).includes(params.subjectType ?? "") ? (params.subjectType as Feedback["subjectType"]) : undefined,
-          projectId: params.projectId || undefined
-        }).slice(0, 200)
-      : [];
+  const rawQuery: RawParams = params;
+  const feedbackRequest = parseListParams("feedback", rawQuery);
+  const feedbackPage = tab === "feedback" ? pageFeedback(adminScope(actor), feedbackRequest.filters, feedbackRequest.page) : { items: [] };
+  const feedbackRows = feedbackPage.items;
   const editingUser = params.editUserId ? users.find((u) => u.id === params.editUserId) : undefined;
 
   return (
@@ -136,6 +138,18 @@ export default async function AdminPage({
                 ))}
               </select>
             </label>
+            <label>
+              From
+              <input type="date" name="from" defaultValue={params.from ?? ""} className="rf-input mt-1" />
+            </label>
+            <label>
+              To
+              <input type="date" name="to" defaultValue={params.to ?? ""} className="rf-input mt-1" />
+            </label>
+            <label>
+              Search
+              <input type="search" name="q" maxLength={100} defaultValue={params.q ?? ""} className="rf-input mt-1" />
+            </label>
             <button type="submit" className="rf-button-secondary">
               Filter
             </button>
@@ -169,6 +183,7 @@ export default async function AdminPage({
               </li>
             ))}
           </ul>
+          <ListPager path="/admin" params={rawQuery} page={feedbackPage} />
         </div>
       ) : null}
 

@@ -3,6 +3,8 @@ import { notFound, redirect } from "next/navigation";
 
 import { AutoRefresh } from "@/components/auto-refresh";
 import { EmptyState } from "@/components/empty-state";
+import { ListFilters, type RawParams } from "@/components/list-filters";
+import { ListPager, pageHref } from "@/components/list-pager";
 import { PlaybookForm } from "@/components/playbook-form";
 import { PlaybookRunStatusBadge } from "@/components/playbook-status-badge";
 import { requireRole } from "@/lib/auth";
@@ -12,12 +14,15 @@ import {
   getPlaybook,
   listAgents,
   listAllProjects,
-  listPlaybookProposals,
-  listPlaybookRuns,
+  getScopedPlaybookRun,
+  pagePlaybookProposals,
+  pagePlaybookRuns,
   listPlaybookVersions,
   listProjectsForUser,
   listReferenceExamples
 } from "@/lib/mock-db";
+import { LIST_SPECS, parseListParams } from "@/lib/list-query";
+import { managerScope } from "@/lib/list-scope";
 import { GRADE_CRITERION_LABELS } from "@/lib/playbooks/grading";
 import { compareProposalOutcome } from "@/lib/playbooks/proposals";
 import { computeRunSignals, describeSignals } from "@/lib/playbooks/signals";
@@ -37,7 +42,18 @@ export default async function PlaybookDetailPage({
   searchParams
 }: {
   params: Promise<{ playbookId: string }>;
-  searchParams: Promise<{ run?: string; error?: string; toast?: string }>;
+  searchParams: Promise<{
+    run?: string;
+    error?: string;
+    toast?: string;
+    run_status?: string;
+    run_type?: string;
+    run_from?: string;
+    run_to?: string;
+    run_q?: string;
+    run_cursor?: string;
+    prop_cursor?: string;
+  }>;
 }) {
   const user = await requireRole(["power_user", "admin"]);
   const { playbookId } = await params;
@@ -51,13 +67,19 @@ export default async function PlaybookDetailPage({
   }
 
   const projects = user.role === "admin" ? listAllProjects() : listProjectsForUser(user.id);
-  const runs = listPlaybookRuns(playbook.id, 30);
-  const selected = runs.find((run) => run.id === query.run) ?? runs[0];
-  const active = runs.some((run) => run.status === "queued" || run.status === "running");
+  const rawQuery: RawParams = query;
+  const scope = managerScope(user);
+  const runRequest = parseListParams("playbookRuns", rawQuery, "run_");
+  const runPage = pagePlaybookRuns(scope, playbook.id, runRequest.filters, runRequest.page);
+  const runs = runPage.items;
+  // A linked run is shown whatever page or filter the history is on, if it is this playbook's.
+  const selected = (query.run ? getScopedPlaybookRun(scope, playbook.id, query.run) : undefined) ?? runs[0];
+  const active = (["queued", "running"] as const).some((status) => pagePlaybookRuns(scope, playbook.id, { status }, { limit: 1 }).items.length > 0);
   const next = nextRunOf(playbook);
   const versions = listPlaybookVersions(playbook.id);
   const examples = listReferenceExamples(playbook.id);
-  const proposals = listPlaybookProposals({ playbookId: playbook.id });
+  const proposalPage = pagePlaybookProposals(scope, playbook.id, parseListParams("plain", rawQuery, "prop_").page);
+  const proposals = proposalPage.items;
   const signals = selected ? computeRunSignals(selected, playbook) : undefined;
   const selectedExample = selected ? examples.find((example) => example.runId === selected.id) : undefined;
   const finishedSelected = selected && selected.status !== "queued" && selected.status !== "running";
@@ -100,6 +122,15 @@ export default async function PlaybookDetailPage({
       <div className="grid gap-4 lg:grid-cols-[1fr_1.4fr]">
         <div className="rf-panel p-5">
           <h2 className="mb-3 text-lg font-semibold uppercase tracking-wider text-accent">Run history</h2>
+          <ListFilters
+            action={`/playbooks/${playbook.id}`}
+            params={rawQuery}
+            prefix="run_"
+            selects={[
+              { name: "status", label: "Status", options: LIST_SPECS.playbookRuns.statuses },
+              { name: "type", label: "Trigger", options: LIST_SPECS.playbookRuns.types }
+            ]}
+          />
           {runs.length === 0 ? (
             <EmptyState title="No runs yet" description="Runs appear here once the playbook has been triggered." />
           ) : (
@@ -107,7 +138,7 @@ export default async function PlaybookDetailPage({
               {runs.map((run) => (
                 <li key={run.id}>
                   <Link
-                    href={`/playbooks/${playbook.id}?run=${run.id}`}
+                    href={pageHref(`/playbooks/${playbook.id}`, { ...rawQuery, run: run.id }, "", undefined)}
                     className={`block border px-3 py-2 text-sm ${selected?.id === run.id ? "border-accent bg-black" : "border-neutral-900 bg-black hover:border-accent"}`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -123,6 +154,7 @@ export default async function PlaybookDetailPage({
               ))}
             </ul>
           )}
+          <ListPager path={`/playbooks/${playbook.id}`} params={rawQuery} page={runPage} prefix="run_" />
         </div>
 
         <div className="rf-panel p-5">
@@ -260,7 +292,7 @@ export default async function PlaybookDetailPage({
         </div>
       ) : null}
 
-      {proposals.length ? (
+      {proposals.length || query.prop_cursor ? (
         <div className="rf-panel p-5" id="proposals">
           <h2 className="mb-3 text-lg font-semibold uppercase tracking-wider text-accent">Proposed improvements</h2>
           <p className="mb-3 text-xs text-muted">Approve or reject them in the Improvement Pipeline. Highest priority first.</p>
@@ -271,6 +303,7 @@ export default async function PlaybookDetailPage({
               </li>
             ))}
           </ul>
+          <ListPager path={`/playbooks/${playbook.id}`} params={rawQuery} page={proposalPage} prefix="prop_" hash="#proposals" />
         </div>
       ) : null}
 

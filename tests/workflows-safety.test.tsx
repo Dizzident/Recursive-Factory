@@ -65,7 +65,7 @@ describe("secrets in what steps say", () => {
     expect(streamed).toContain(run.id);
 
     const stored = getRun(run.id)!;
-    const visible = [JSON.stringify(listThread(run.id)), JSON.stringify(workflowSnapshot(PROJECT)), streamed, stored.title, JSON.stringify(Object.values(stored.states).map((state) => [state.detail, state.reasons, state.data?.handBack]))];
+    const visible = [JSON.stringify(listThread(run.id)), JSON.stringify(workflowSnapshot(PROJECT, { projectIds: null, memberProjectIds: [] })), streamed, stored.title, JSON.stringify(Object.values(stored.states).map((state) => [state.detail, state.reasons, state.data?.handBack]))];
     for (const text of visible) {
       expect(text).not.toContain(secret);
       expect(text).not.toContain("verysecretvalue");

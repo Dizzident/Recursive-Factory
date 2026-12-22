@@ -1,10 +1,14 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { ListFilters, type RawParams } from "@/components/list-filters";
+import { ListPager } from "@/components/list-pager";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { SessionStatusBadge } from "@/components/status-badge";
 import { requireProjectAccess } from "@/lib/access-control";
-import { getAgentById, getProjectById, isProjectInitializationRequired, listAgents, listSessionsForProject } from "@/lib/mock-db";
+import { LIST_SPECS, parseListParams } from "@/lib/list-query";
+import { memberScope } from "@/lib/list-scope";
+import { countSessions, getAgentById, getProjectById, isProjectInitializationRequired, listAgents, pageSessions } from "@/lib/mock-db";
 import { sessionStatusLabel } from "@/lib/session-status";
 import { applyFiltersAction } from "./actions";
 
@@ -15,24 +19,23 @@ export default async function ProjectSessionsPage({
   searchParams
 }: {
   params: Promise<{ projectId: string }>;
-  searchParams: Promise<{ status?: string; agentId?: string }>;
+  searchParams: Promise<{ status?: string; agentId?: string; type?: string; from?: string; to?: string; q?: string; cursor?: string; limit?: string }>;
 }) {
   const { projectId } = await params;
-  await requireProjectAccess(projectId);
+  const user = await requireProjectAccess(projectId);
   const project = getProjectById(projectId);
   if (!project) {
     notFound();
   }
-  const paramsQuery = await searchParams;
+  const paramsQuery: RawParams = await searchParams;
   const allAgents = listAgents();
   const requiresInitialization = isProjectInitializationRequired(projectId);
-  const statusFilter = paramsQuery.status ?? "all";
-  const agentFilter = paramsQuery.agentId ?? "all";
-  const sessions = listSessionsForProject(projectId).filter((session) => {
-    const statusOk = statusFilter === "all" ? true : session.status === statusFilter;
-    const agentOk = agentFilter === "all" ? true : session.agentId === agentFilter;
-    return statusOk && agentOk;
-  });
+  // The project is the route's, never a URL filter.
+  const { filters, page: request } = parseListParams("sessions", paramsQuery);
+  const scoped = { ...filters, projectId };
+  const scope = memberScope(user);
+  const page = pageSessions(scope, scoped, request);
+  const total = countSessions(scope, scoped);
 
   return (
     <section className="space-y-6">
@@ -66,36 +69,17 @@ export default async function ProjectSessionsPage({
             </Link>
           </div>
 
-          <form action={applyFiltersAction} className="mb-4 grid gap-3 md:grid-cols-3">
-            <input type="hidden" name="projectId" value={projectId} />
-            <label className="text-xs uppercase tracking-wider text-accent">
-              Status
-              <select name="status" defaultValue={statusFilter} className="rf-input mt-2">
-                <option value="all">All</option>
-                {STATUS_FILTER_VALUES.map((status) => (
-                  <option key={status} value={status}>
-                    {sessionStatusLabel(status)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="text-xs uppercase tracking-wider text-accent">
-              Agent
-              <select name="agentId" defaultValue={agentFilter} className="rf-input mt-2">
-                <option value="all">All</option>
-                {allAgents.map((agent) => (
-                  <option key={agent.id} value={agent.id}>
-                    {agent.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="self-end">
-              <button type="submit" className="rf-button-secondary">
-                Apply Filters
-              </button>
-            </div>
-          </form>
+          <ListFilters
+            action={applyFiltersAction}
+            params={paramsQuery}
+            hidden={{ projectId }}
+            selects={[
+              { name: "status", label: "Status", options: STATUS_FILTER_VALUES.map((status) => ({ value: status, label: sessionStatusLabel(status) })) },
+              { name: "agentId", label: "Agent", options: allAgents.map((agent) => ({ value: agent.id, label: agent.name })) },
+              { name: "type", label: "Type", options: LIST_SPECS.sessions.types }
+            ]}
+          />
+          <p className="mb-2 text-xs uppercase tracking-wider text-muted">{total} matching</p>
 
           <div className="overflow-x-auto">
             <table className="w-full min-w-[980px] text-left text-sm">
@@ -111,7 +95,7 @@ export default async function ProjectSessionsPage({
                 </tr>
               </thead>
               <tbody>
-                {sessions.map((session) => {
+                {page.items.map((session) => {
                   const agent = getAgentById(session.agentId);
                   const endTime = session.status === "completed" || session.status === "failed" ? session.updatedAt : "In progress";
                   return (
@@ -137,6 +121,7 @@ export default async function ProjectSessionsPage({
               </tbody>
             </table>
           </div>
+          <ListPager path={`/projects/${projectId}/sessions`} params={paramsQuery} page={page} />
         </div>
       )}
     </section>

@@ -1,18 +1,26 @@
 import { WorkflowHistoryLink } from "@/components/workflow-history-link";
 import { requireRole } from "@/lib/auth";
 import { EmptyState } from "@/components/empty-state";
+import { ListFilters, TRANSIENT_PARAMS, type RawParams } from "@/components/list-filters";
+import { ListPager, pageHref } from "@/components/list-pager";
 import { ProposalCard } from "@/components/playbook-loop-panels";
-import { findDecisionByKey, getImprovementTask, improvementTaskProjectId, getPlaybook, getPlaybookProposal, listImprovementTasks } from "@/lib/mock-db";
+import { LIST_SPECS, parseListParams } from "@/lib/list-query";
+import { pipelineScope } from "@/lib/list-scope";
+import {
+  countImprovementTasks,
+  findDecisionByKey,
+  getImprovementTask,
+  improvementTaskProjectId,
+  getPlaybook,
+  getPlaybookProposal,
+  listProjectsForUser,
+  listTasksMergedInto,
+  pageImprovementTasks
+} from "@/lib/mock-db";
 import { compareProposalOutcome } from "@/lib/playbooks/proposals";
 import { computeRunSignals } from "@/lib/playbooks/signals";
 import type { ImprovementTask } from "@/lib/types";
 import { approvePlaybookProposalAction, rejectPlaybookProposalAction, updateTaskStatusAction } from "./actions";
-
-/** Pending playbook updates first, highest priority first; everything else keeps its order. */
-function sortTasks(tasks: ImprovementTask[]): ImprovementTask[] {
-  const priority = (task: ImprovementTask) => (task.type === "playbook_update" && task.status === "queued" ? (getPlaybookProposal(task.proposalId ?? "")?.grade.priority ?? 0) : -1);
-  return [...tasks].sort((a, b) => priority(b) - priority(a));
-}
 
 const TYPE_LABELS: Record<ImprovementTask["type"], string> = { scaffolding_update: "Scaffolding", application_update: "Code", playbook_update: "Playbook", documentation_update: "Docs" };
 
@@ -20,17 +28,33 @@ export default async function ImprovementPipelinePage({
   searchParams
 }: {
   searchParams: Promise<{
-    filter?: "all" | "queued" | "testing" | "deployed";
+    /** The status tab. */
+    filter?: string;
+    projectId?: string;
+    type?: string;
+    from?: string;
+    to?: string;
+    q?: string;
+    cursor?: string;
+    limit?: string;
     taskId?: string;
     error?: string;
     toast?: string;
   }>;
 }) {
-  await requireRole(["power_user", "admin"]);
-  const params = await searchParams;
-  const filter = params.filter ?? "all";
-  const tasks = sortTasks(listImprovementTasks(filter));
-  const selectedTask = params.taskId ? getImprovementTask(params.taskId) : tasks[0];
+  const user = await requireRole(["power_user", "admin"]);
+  const params: RawParams = await searchParams;
+  const text = (name: string) => (typeof params[name] === "string" ? (params[name] as string) : undefined);
+  const { filters, page: request } = parseListParams("tasks", { ...params, status: text("filter") });
+  const filter = filters.status ?? "all";
+  const scope = pipelineScope(user);
+  const page = pageImprovementTasks(scope, filters, request);
+  const tasks = page.items;
+  const total = countImprovementTasks(scope, filters);
+  const taskId = text("taskId");
+  const selectedTask = taskId ? getImprovementTask(taskId) : tasks[0];
+  const listParams: RawParams = Object.fromEntries(Object.entries(params).filter(([name]) => name !== "taskId" && !TRANSIENT_PARAMS.includes(name)));
+  const taskHref = (id: string) => `${pageHref("/improvement-pipeline", { ...listParams, filter }, "", text("cursor"))}&taskId=${encodeURIComponent(id)}`;
 
   return (
     <section className="space-y-6">
@@ -59,7 +83,7 @@ export default async function ImprovementPipelinePage({
         ].map((item) => (
           <a
             key={item.key}
-            href={`/improvement-pipeline?filter=${item.key}`}
+            href={pageHref("/improvement-pipeline", { ...listParams, filter: item.key }, "", undefined)}
             className={`px-3 py-1.5 text-xs font-bold uppercase tracking-wider ${
               filter === item.key ? "bg-accent text-black" : "text-text hover:bg-panelSoft"
             }`}
@@ -69,9 +93,19 @@ export default async function ImprovementPipelinePage({
         ))}
       </div>
 
+      <ListFilters
+        action="/improvement-pipeline"
+        params={listParams}
+        selects={[
+          { name: "projectId", label: "Project", options: listProjectsForUser(user.id).map((project) => ({ value: project.id, label: project.name })) },
+          { name: "type", label: "Type", options: LIST_SPECS.tasks.types.map((type) => ({ value: type, label: TYPE_LABELS[type as ImprovementTask["type"]] })) }
+        ]}
+      />
+
       <div className="grid gap-4 lg:grid-cols-[1.2fr_1fr]">
         <div className="rf-panel p-5">
           <h2 className="mb-3 text-lg font-semibold uppercase tracking-wider text-accent">Improvement Tasks</h2>
+          <p className="mb-2 text-xs uppercase tracking-wider text-muted">{total} matching</p>
           <ul className="space-y-2">
             {tasks.length === 0 ? (
               <li>
@@ -81,7 +115,7 @@ export default async function ImprovementPipelinePage({
               tasks.map((task) => (
                 <li key={task.id}>
                   <a
-                    href={`/improvement-pipeline?filter=${filter}&taskId=${task.id}`}
+                    href={taskHref(task.id)}
                     className={`block border px-3 py-3 text-sm ${
                       selectedTask?.id === task.id ? "border-accent bg-black" : "border-neutral-900 bg-black hover:border-accent"
                     }`}
@@ -98,6 +132,7 @@ export default async function ImprovementPipelinePage({
               ))
             )}
           </ul>
+          <ListPager path="/improvement-pipeline" params={listParams} page={page} />
         </div>
 
         <div className="rf-panel p-5">
@@ -159,7 +194,7 @@ function TriageDetail({ task }: { task: ImprovementTask }) {
   const closedBy = linked(task.closedAsFixedByTaskId);
   const suspected = linked(task.suspectedFixedByTaskId);
   const question = suspected ? findDecisionByKey(projectId!, `close_task:${task.id}:${suspected.id}`) : undefined;
-  const mergedHere = listImprovementTasks("all").filter((other) => other.mergedIntoTaskId === task.id && inProject(other));
+  const mergedHere = listTasksMergedInto(task.id).filter((other) => inProject(other));
   const link = (other: ImprovementTask) => (
     <a href={`/improvement-pipeline?filter=all&taskId=${other.id}`} className="text-accent">
       {other.id}: {other.description}

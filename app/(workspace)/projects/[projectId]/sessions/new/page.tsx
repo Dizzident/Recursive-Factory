@@ -3,7 +3,8 @@ import { redirect } from "next/navigation";
 
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
-import { getProjectById, isProjectInitializationRequired, listAgents, listServiceRepositories, listSessionsForProject } from "@/lib/mock-db";
+import { memberScope } from "@/lib/list-scope";
+import { getProjectById, isProjectInitializationRequired, listAgents, listServiceRepositories, pageSessions } from "@/lib/mock-db";
 import { sessionStatusLabel } from "@/lib/session-status";
 import { startSessionAction } from "./actions";
 
@@ -15,13 +16,11 @@ export default async function SessionCreatorPage({
   searchParams: Promise<{ error?: string }>;
 }) {
   const { projectId } = await params;
-  await requireProjectAccess(projectId);
+  const user = await requireProjectAccess(projectId);
   const project = getProjectById(projectId);
   const agents = listAgents().filter((a) => a.isActive);
-  // Every session can be linked, newest first. Ids break ties by their number (s-10 is newer than s-9).
-  const priorSessions = [...listSessionsForProject(projectId)].sort(
-    (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id, "en", { numeric: true })
-  );
+  // The newest sessions can be linked (a capped page).
+  const priorSessions = pageSessions(memberScope(user), { projectId }, {}).items;
   const repositories = listServiceRepositories(projectId);
   const query = await searchParams;
 

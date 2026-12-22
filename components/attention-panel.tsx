@@ -1,6 +1,8 @@
 import Link from "next/link";
 
 import { acknowledgeAttentionAction, dismissAttentionAction } from "@/app/(workspace)/playbooks/actions";
+import type { ReactNode } from "react";
+
 import { EmptyState } from "@/components/empty-state";
 import type { AttentionItem } from "@/lib/types";
 
@@ -15,24 +17,32 @@ export function AttentionPanel({
   items,
   projectNames,
   returnTo = "/dashboard",
-  title = "Needs your attention"
+  title = "Needs your attention",
+  total,
+  children
 }: {
   items: AttentionItem[];
   projectNames: Map<string, string>;
   returnTo?: string;
   title?: string;
+  /** Open items in all pages, when `items` is one page. Without it `items` is everything and the first 10 are shown. */
+  total?: number;
+  /** Filters above and page links below the items. */
+  children?: { filters: ReactNode; pager: ReactNode };
 }) {
+  const shown = total === undefined ? items.slice(0, 10) : items;
   return (
     <div className="rf-panel rf-clip p-6" id="attention">
       <div className="mb-5 flex items-center justify-between">
         <h2 className="text-lg uppercase tracking-wider text-accent">{title}</h2>
-        <span className="text-xs uppercase tracking-wider text-muted">{items.length} open</span>
+        <span className="text-xs uppercase tracking-wider text-muted">{total ?? items.length} open</span>
       </div>
+      {children?.filters}
       {items.length === 0 ? (
         <EmptyState title="All clear" description="No playbook has raised anything for you." />
       ) : (
         <ul className="space-y-3 text-sm">
-          {items.slice(0, 10).map((item) => (
+          {shown.map((item) => (
             <li key={item.id} className="border border-neutral-900 bg-black p-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className={`px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${SEVERITY_STYLES[item.severity]}`}>{item.severity}</span>
@@ -68,7 +78,8 @@ export function AttentionPanel({
           ))}
         </ul>
       )}
-      {items.length > 10 ? <p className="mt-3 text-xs text-muted">{items.length - 10} more open items.</p> : null}
+      {total === undefined && items.length > 10 ? <p className="mt-3 text-xs text-muted">{items.length - 10} more open items.</p> : null}
+      {children?.pager}
     </div>
   );
 }

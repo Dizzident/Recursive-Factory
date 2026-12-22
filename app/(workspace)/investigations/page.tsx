@@ -3,9 +3,13 @@ import Link from "next/link";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { EmptyState } from "@/components/empty-state";
 import { FeedbackSlot, isRecent } from "@/components/feedback-slot";
+import { ListFilters, type RawParams } from "@/components/list-filters";
+import { ListPager, pageHref } from "@/components/list-pager";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { requireSessionUser } from "@/lib/auth";
-import { getInvestigation, hasProjectAccess, listInvestigations, listProjectsForUser } from "@/lib/mock-db";
+import { LIST_SPECS, parseListParams } from "@/lib/list-query";
+import { memberScope } from "@/lib/list-scope";
+import { getInvestigation, hasProjectAccess, listProjectsForUser, pageInvestigations } from "@/lib/mock-db";
 import type { Investigation } from "@/lib/types";
 import { startInvestigationAction } from "./actions";
 
@@ -46,7 +50,8 @@ function buildMarkdownReport(investigation: Investigation, projectName: string):
 export default async function InvestigationsPage({
   searchParams
 }: {
-  searchParams: Promise<{ id?: string; projectId?: string; error?: string }>;
+  /** `projectId` preselects the form's project; the list's own filters are `list_*`. */
+  searchParams: Promise<{ id?: string; projectId?: string; error?: string } & Record<string, string | undefined>>;
 }) {
   const user = await requireSessionUser();
   const params = await searchParams;
@@ -56,7 +61,9 @@ export default async function InvestigationsPage({
   // Only show investigations for projects this user can access.
   const requested = params.id ? getInvestigation(params.id) : undefined;
   const investigation = requested && hasProjectAccess(user.id, requested.projectId) ? requested : undefined;
-  const recent = listInvestigations({ projectIds: projects.map((project) => project.id) }).slice(0, 5);
+  const rawQuery: RawParams = params;
+  const { filters, page: request } = parseListParams("investigations", rawQuery, "list_");
+  const list = pageInvestigations(memberScope(user), filters, request);
 
   const selectedProjectId = investigation?.projectId ?? params.projectId ?? projects[0]?.id ?? "";
   const errorMessage = params.error ? ERROR_MESSAGES[params.error] ?? "Could not start the investigation." : undefined;
@@ -216,13 +223,25 @@ export default async function InvestigationsPage({
         )}
       </div>
 
-      {recent.length ? (
-        <div className="rf-panel p-6">
-          <h2 className="text-lg font-semibold uppercase tracking-wider text-accent">Recent Investigations</h2>
+      <div className="rf-panel p-6" id="history">
+        <h2 className="text-lg font-semibold uppercase tracking-wider text-accent">Recent Investigations</h2>
+        <div className="mt-3">
+          <ListFilters
+            action="/investigations"
+            params={rawQuery}
+            prefix="list_"
+            selects={[
+              { name: "projectId", label: "Project", options: projects.map((project) => ({ value: project.id, label: project.name })) },
+              { name: "status", label: "Status", options: LIST_SPECS.investigations.statuses },
+              { name: "type", label: "Scope", options: LIST_SPECS.investigations.types.map((scope) => ({ value: scope, label: scopeLabel(scope as Investigation["scope"]) })) }
+            ]}
+          />
+        </div>
+        {list.items.length ? (
           <ul className="mt-3 space-y-2 text-sm">
-            {recent.map((entry) => (
+            {list.items.map((entry) => (
               <li key={entry.id} className="flex flex-wrap items-center justify-between gap-2 border border-neutral-900 bg-black px-3 py-2">
-                <Link href={`/investigations?id=${encodeURIComponent(entry.id)}`} className="text-text hover:text-accent">
+                <Link href={pageHref("/investigations", { ...rawQuery, id: entry.id }, "", undefined)} className="text-text hover:text-accent">
                   {entry.query}
                 </Link>
                 <span className="text-xs uppercase tracking-wider text-muted">
@@ -231,8 +250,11 @@ export default async function InvestigationsPage({
               </li>
             ))}
           </ul>
-        </div>
-      ) : null}
+        ) : (
+          <p className="mt-2 text-sm text-muted">No investigations match.</p>
+        )}
+        <ListPager path="/investigations" params={rawQuery} page={list} prefix="list_" hash="#history" />
+      </div>
     </section>
   );
 }

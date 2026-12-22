@@ -45,14 +45,16 @@ function AnimatedGraph({ name, steps, runs, projectId, showCounts }: { name: str
 }
 
 /** All workflows of a project at once, following the server's change stream. */
-export function LiveWorkflows({ projectId, initial, onlyActive = false }: { projectId: string; initial: WorkflowSnapshot; onlyActive?: boolean }) {
+export function LiveWorkflows({ projectId, initial, onlyActive = false, query = "" }: { projectId: string; initial: WorkflowSnapshot; onlyActive?: boolean; query?: string }) {
   const [snapshot, setSnapshot] = useState(initial);
 
   useEffect(() => {
-    const source = new EventSource(`/api/projects/${encodeURIComponent(projectId)}/workflows/stream`);
+    const source = new EventSource(`/api/projects/${encodeURIComponent(projectId)}/workflows/stream${query ? `?${query}` : ""}`);
     source.onmessage = (event) => setSnapshot(JSON.parse(event.data as string) as WorkflowSnapshot);
     return () => source.close();
-  }, [projectId]);
+  }, [projectId, query]);
+
+  useEffect(() => setSnapshot(initial), [initial]);
 
   const shown = snapshot.workflows.filter((workflow) => !onlyActive || tokensForRuns(workflow.runs).length);
   if (!shown.length) return <p className="text-sm text-muted">No workflow is running.</p>;
@@ -69,7 +71,7 @@ export function LiveWorkflows({ projectId, initial, onlyActive = false }: { proj
 }
 
 /** A run's graph: live while it runs, and steppable through its thread once it has finished. */
-export function RunGraph({ projectId, name, run, thread }: { projectId: string; name: string; run: RunView; thread: ThreadMessage[] }) {
+export function RunGraph({ projectId, name, run, thread, cut = false }: { projectId: string; name: string; run: RunView; thread: ThreadMessage[]; cut?: boolean }) {
   const finished = run.status !== "running" && run.status !== "waiting";
   const [position, setPosition] = useState<number | undefined>(undefined);
   const runs = useMemo(() => [position === undefined ? run : replayRun(run, thread, position)], [run, thread, position]);
@@ -77,6 +79,7 @@ export function RunGraph({ projectId, name, run, thread }: { projectId: string; 
   return (
     <div className="space-y-3">
       <AnimatedGraph name={name} steps={run.steps} runs={runs} projectId={projectId} />
+      {finished && cut ? <p className="text-xs text-warning">Replay covers the first {thread.length} thread messages only; the run has more.</p> : null}
       {finished && thread.length ? (
         <label className="block text-xs uppercase tracking-wider text-accent">
           Replay

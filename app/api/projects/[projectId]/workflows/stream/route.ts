@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 
 import { getSessionUser } from "@/lib/auth";
+import { filterNames, parseListParams } from "@/lib/list-query";
+import { adminOrMemberScope } from "@/lib/list-scope";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { logRequestEnd, logRequestStart } from "@/lib/logging/request-log";
 import { getProjectById, getWorkflowChangeCounter, listUsers } from "@/lib/mock-db";
@@ -28,6 +30,10 @@ export async function GET(request: Request, context: { params: Promise<{ project
     return NextResponse.json({ error: "not_found" }, { status: 404 });
   }
 
+  // Filters only narrow what the live view shows; the scope comes from the signed-in user.
+  const { filters } = parseListParams("workflowRuns", new URL(request.url).searchParams);
+  if (filterNames(filters).length) logger.info("workflow stream filtered", { requestId: requestLog.requestId, userId: user.id, projectId, filters: filterNames(filters) });
+
   const encoder = new TextEncoder();
   let timer: ReturnType<typeof setInterval> | undefined;
   const stream = new ReadableStream<Uint8Array>({
@@ -53,7 +59,7 @@ export async function GET(request: Request, context: { params: Promise<{ project
           const current = listUsers().find((entry) => entry.id === user.id);
           if (!current?.active || !getProjectById(projectId) || !canAccessPlaybookProject(current, projectId)) return close();
           if (getWorkflowChangeCounter(projectId) !== sent) {
-            const snapshot = workflowSnapshot(projectId);
+            const snapshot = workflowSnapshot(projectId, adminOrMemberScope(current), filters);
             sent = snapshot.version;
             quiet = 0;
             controller.enqueue(encoder.encode(`data: ${JSON.stringify(snapshot)}\n\n`));
