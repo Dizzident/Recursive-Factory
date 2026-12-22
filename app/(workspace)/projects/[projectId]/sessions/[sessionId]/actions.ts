@@ -90,7 +90,7 @@ export async function proposePlanAction(formData: FormData) {
       let owners: PlanConsult | undefined;
       try {
         // The plan reads the code the session will start from, not whatever the shared checkout has checked out.
-        checkout = preparePlanCheckout({ projectId, userId: user.id, brief: session.initialPrompt, baseBranch: session.baseBranch });
+        checkout = preparePlanCheckout({ projectId, userId: user.id, brief: session.initialPrompt, baseBranch: session.baseBranch, briefChoosesBranches: !session.dispatchedTaskIds?.length });
         if (checkout.ok) {
           owners = await consultPlanOwners({ projectId, brief: session.initialPrompt, asker: "planner", sessionId }, { repoRoot: checkout.cwd });
         }

@@ -72,7 +72,8 @@ async function doPrepare(sessionId: string, deps: WorkspaceDeps): Promise<Sessio
   if (!parent) {
     return { ok: false, reason: "The project has no parent repository." };
   }
-  const requested = parseBriefBranches(session.initialPrompt);
+  // Only a brief a person wrote names branches; a dispatched session's brief is built from task text and owners' notes.
+  const requested = session.dispatchedTaskIds?.length ? {} : parseBriefBranches(session.initialPrompt);
   const authorization = getGithubAuthorization(session.userId, parent.githubOrg);
   try {
     const create = deps.createWorktree ?? createSessionWorktree;

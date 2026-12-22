@@ -448,7 +448,7 @@ function makePlan(
   // Plans run in their own lane of the background job queue, so they never wait behind long playbook runs.
   return runInPlanLane(`plan:${projectId}:${tasks.map((task) => task.id).join(",")}`, async (): Promise<MadePlan> => {
     // Prepared when the plan's turn comes, so it reads the latest accepted work.
-    const checkout = preparePlanCheckout({ projectId, userId: actor, brief, mode: deps.gitMode });
+    const checkout = preparePlanCheckout({ projectId, userId: actor, brief, briefChoosesBranches: false, mode: deps.gitMode });
     if (!checkout.ok) {
       return failed(checkout.reason);
     }

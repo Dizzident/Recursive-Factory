@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 import {
   addSubmoduleFromGitHub,
@@ -160,6 +160,70 @@ export function runGit(input: {
 
 export function resolveGitMode(mode?: GitRuntimeMode): GitRuntimeMode {
   return resolveMode(mode);
+}
+
+/** Config keys that let git combine files by something other than its own rules, whichever scope sets them. */
+const MERGE_OVERRIDE_KEY = /^(merge\..+\.driver|merge\.default|branch\..+\.mergeoptions|attr\.tree)$/is;
+/** Files in the git directory that change how files combine, or which history a merge starts from. The app writes none. */
+const MERGE_OVERRIDE_FILES = ["info/attributes", "info/grafts", "shallow"];
+const MAX_OVERRIDE_FILE_BYTES = 256 * 1024;
+
+export type MergeOverrides = { ok: true; found: string[] } | { ok: false; reason: string };
+
+/**
+ * Whether a file has a line that is not blank or a comment; `undefined` when that cannot be told. Git reads the content
+ * as the project user; the app itself only asks for the file's type and size.
+ */
+function hasActiveLine(git: (args: string[]) => ReturnType<typeof runGit>, path: string): boolean | undefined {
+  try {
+    const file = statSync(path);
+    // A pipe or a device would keep git reading for ever.
+    if (!file.isFile() || file.size > MAX_OVERRIDE_FILE_BYTES) {
+      return undefined;
+    }
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : undefined;
+  }
+  // The project user may run git but not `cat`: git stores the bytes, following links as a merge would, and prints them.
+  const stored = git(["hash-object", "-w", "--no-filters", "--", path]);
+  const content = stored.ok ? git(["cat-file", "blob", stored.value.stdout.trim()]) : stored;
+  return content.ok ? content.value.stdout.split("\n").some((line) => !/^[ \t\r]*(#|$)/.test(line)) : undefined;
+}
+
+/**
+ * What in a worktree's git setup could change how a merge there combines files: merge drivers, `merge.default`, merge
+ * options of any branch and `attr.tree` in any config git reads there (includes followed), and any active line of
+ * `info/attributes`, `info/grafts` or `shallow`. `found` holds key names (never values) and those files' paths; they are
+ * repository text. Anything that cannot be read is a failure, never "nothing found". The answer is only true when it is
+ * given: an agent of the project can change all of these afterwards (threat-model gap 21).
+ */
+export function findMergeOverrides(input: { projectId: string; cwd: string; mode?: GitRuntimeMode }): MergeOverrides {
+  if (resolveMode(input.mode) === "mock") {
+    return { ok: true, found: [] };
+  }
+  // Without this, a replacement ref for a file's blob would show this check other content than the merge reads.
+  const git = (args: string[]) => runGit({ ...input, args: ["-c", "core.useReplaceRefs=false", ...args] });
+  const config = git(["config", "--list", "--includes", "--name-only", "-z"]);
+  if (!config.ok) {
+    return { ok: false, reason: "its git config could not be read" };
+  }
+  const found = [...new Set(config.value.stdout.split("\0").filter((key) => MERGE_OVERRIDE_KEY.test(key)))];
+
+  for (const name of MERGE_OVERRIDE_FILES) {
+    const located = git(["rev-parse", "--git-path", name]);
+    if (!located.ok || !located.value.stdout.trim()) {
+      return { ok: false, reason: `its ${name} file could not be located` };
+    }
+    const path = resolve(input.cwd, located.value.stdout.replace(/\n$/, ""));
+    const active = hasActiveLine(git, path);
+    if (active === undefined) {
+      return { ok: false, reason: `${path} could not be read` };
+    }
+    if (active) {
+      found.push(path);
+    }
+  }
+  return { ok: true, found };
 }
 
 export const SAFE_BRANCH_NAME = /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9._/-]{1,200}(?<![./])$/;
