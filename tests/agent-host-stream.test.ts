@@ -23,7 +23,9 @@ import { resetClaudeSessionStoreForTests } from "@/lib/claude/session-store";
 import type { ClaudeSseFrame } from "@/lib/claude/types";
 import { hasProjectAccess, listUsers } from "@/lib/mock-db";
 import { clearBusyProject, executingSession } from "./autonomy-helpers";
-import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
+import { MOCK_CLAUDE, startTestHost, isolateTempDir, waitUntil } from "./agent-host-harness";
+
+isolateTempDir();
 
 const admin = { id: "u-admin", username: "admin", email: "admin@recursive.factory", passwordHash: "", role: "admin", active: true, createdAt: "", updatedAt: "" } as never;
 

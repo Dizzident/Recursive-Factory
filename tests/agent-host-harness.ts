@@ -1,6 +1,8 @@
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+
+import { afterAll, beforeAll } from "vitest";
 
 import { HostClient, setHostClientForTests } from "@/lib/agent-host/client";
 import { AgentHost } from "@/lib/agent-host/host";
@@ -8,6 +10,28 @@ import type { AgentHostOptions } from "@/lib/agent-host/host";
 import { resolveRuntimeDataRoot } from "@/lib/runtime-paths";
 
 export const MOCK_CLAUDE = resolve(__dirname, "fixtures", "mock-claude.mjs");
+
+/**
+ * Call at the top of a test file: everything it (and its hosts) creates under os.tmpdir() goes into one folder that is
+ * removed when the file is done.
+ */
+export function isolateTempDir(): void {
+  let own = "";
+  let previous: string | undefined;
+  beforeAll(() => {
+    previous = process.env.TMPDIR;
+    own = mkdtempSync(join(tmpdir(), "rf-own-"));
+    process.env.TMPDIR = own;
+  });
+  afterAll(() => {
+    if (previous === undefined) {
+      delete process.env.TMPDIR;
+    } else {
+      process.env.TMPDIR = previous;
+    }
+    rmSync(own, { recursive: true, force: true });
+  });
+}
 
 export interface TestHost {
   host: AgentHost;

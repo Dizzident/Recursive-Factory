@@ -10,7 +10,9 @@ import type { HostSessionInfo } from "@/lib/agent-host/protocol";
 import type { ClaudeEvent } from "@/lib/claude/types";
 import { appendRuntimeEvent, resolveRuntimeSessionSnapshotDir } from "@/lib/claude/runtime-session-log";
 import { resolveRuntimeDataRoot } from "@/lib/runtime-paths";
-import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
+import { MOCK_CLAUDE, startTestHost, isolateTempDir, waitUntil } from "./agent-host-harness";
+
+isolateTempDir();
 
 let counter = 0;
 function conversation() {
