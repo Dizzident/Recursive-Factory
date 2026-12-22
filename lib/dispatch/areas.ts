@@ -81,6 +81,30 @@ export function predictAreasFromText(...texts: Array<string | undefined>): strin
   return [...found].sort();
 }
 
+/**
+ * Areas from the files a plan says it will change (the planner's `changedPaths`). Unlike reading the plan's text, a file it
+ * only reads or mentions ("leave docs/security alone", "reuse the helper in lib/mock-db.ts") does not count.
+ */
+export function areasFromPaths(paths: readonly string[]): string[] {
+  const found = new Set<string>();
+  for (const raw of paths) {
+    const path = raw.replace(/^\.?\//, "").replace(/\/+$/, "");
+    if (!path) continue;
+    if (!path.includes("/")) {
+      found.add(SHARED_DOCUMENTS.has(path) ? `${SHARED_AREA_PREFIX}${path}` : path);
+      continue;
+    }
+    found.add(areaOfPath(path));
+  }
+  return [...found].sort();
+}
+
+/** The "Files it will change:" list of a formatted plan (lib/claude/session-plan.ts formatPlanText), or []. */
+export function changedPathsFromPlanText(planText: string | undefined): string[] {
+  const match = (planText ?? "").match(/(?:^|\n)Files it will change:\n((?:- [^\n]+\n?)+)/);
+  return match ? match[1].split("\n").map((line) => line.replace(/^- /, "").trim()).filter(Boolean) : [];
+}
+
 /** Like predictAreasFromText, but "unknown" instead of an empty set. */
 export function predictAreas(...texts: Array<string | undefined>): string[] {
   const areas = predictAreasFromText(...texts);

@@ -15,7 +15,7 @@ import { generateSessionPlan } from "@/lib/claude/session-plan";
 import type { OneShotRunner, SessionPlanResult } from "@/lib/claude/session-plan";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
-import { firstOverlap, predictAreas } from "@/lib/dispatch/areas";
+import { areasFromPaths, changedPathsFromPlanText, firstOverlap, predictAreas } from "@/lib/dispatch/areas";
 import type { ReasonCode } from "@/lib/dispatch/cadence";
 import { isProjectLocked, withProjectLock } from "@/lib/dispatch/lock";
 import { backoffMs, clearStartFailure, noteStartFailure, startNotBefore } from "@/lib/dispatch/start-backoff";
@@ -157,7 +157,9 @@ export function defaultAgentFor(project: Pick<Project, "id">): string | undefine
 
 /** Parts of the code a session is predicted to touch: what it was recorded with, else its brief and plan. */
 export function sessionAreas(session: Session): string[] {
-  return session.areas?.length ? session.areas : predictAreas(session.initialPrompt, session.plan);
+  if (session.areas?.length) return session.areas;
+  const changed = changedPathsFromPlanText(session.plan);
+  return changed.length ? areasFromPaths(changed) : predictAreas(session.initialPrompt, session.plan);
 }
 
 export interface DispatchDeps {
@@ -405,7 +407,7 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
 
   const session: Session = createSession({ projectId, userId: actor, agentId, initialPrompt: brief });
   setSessionPlan(session.id, planResult.planText, { summary: planResult.summary, refinement: "" });
-  patchSession(session.id, { type: "improvement", dispatchedTaskIds: taskIds, areas: predictAreas(brief, planResult.planText) });
+  patchSession(session.id, { type: "improvement", dispatchedTaskIds: taskIds, areas: planAreas(brief, planResult) });
   for (const task of tasks) {
     patchImprovementTask(task.id, { status: "testing", dispatchSessionId: session.id, holdUntil: undefined, holdReason: undefined, spendApprovedAt: undefined });
   }
@@ -467,7 +469,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     facts = planFacts(revised);
     revisions += 1;
     setSessionPlan(sessionId, revised.planText, { summary: revised.summary, refinement: "" });
-    patchSession(sessionId, { areas: predictAreas(brief, revised.planText) });
+    patchSession(sessionId, { areas: planAreas(brief, revised) });
     recordAutopilotEvent({
       projectId,
       ruleId: "owner_review",
@@ -541,6 +543,12 @@ export async function startApprovedBatch(sessionId: string, ruleId: string, deps
     plan: started === "started" ? "approved" : "waiting",
     code: started === "started" ? "dispatched" : started === "failed" ? "start_failed" : "no_free_slot"
   };
+}
+
+/** The areas a planned session works on: the files its plan says it changes, else what the brief and plan mention. */
+export function planAreas(brief: string, plan: { plan: { changedPaths?: string[] }; planText: string }): string[] {
+  const changed = plan.plan.changedPaths ?? [];
+  return changed.length ? areasFromPaths(changed) : predictAreas(brief, plan.planText);
 }
 
 export function queuedTasksFor(projectId: string): ImprovementTask[] {
