@@ -342,3 +342,87 @@ describe.skipIf(process.getuid?.() === 0)("merging with real git", () => {
     expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([]);
   });
 });
+
+describe.skipIf(process.getuid?.() === 0)("data schema version collisions, with real git", () => {
+  const writeVersion = (repo: string, version: number) =>
+    writeFileSync(join(repo, "lib", "mock-db.ts"), `export const CURRENT_DATA_SCHEMA_VERSION = "${version}";\n`);
+
+  function setupSchemaRepo() {
+    const repo = setupRepo();
+    mkdirSync(join(repo, "lib"));
+    writeVersion(repo, 12);
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "schema 12");
+    git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, "HEAD");
+    return repo;
+  }
+
+  /** Commits `version` and a file of the branch's own on `branch`, creating it from the default branch if needed. */
+  function bump(repo: string, branch: string, version: number) {
+    const exists = git(repo, "branch", "--list", branch) !== "";
+    git(repo, "checkout", "-q", ...(exists ? [branch] : ["-b", branch, defaultBranch()]));
+    writeVersion(repo, version);
+    writeFileSync(join(repo, `${branch.replace("/", "-")}.txt`), `${version}\n`);
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", `schema ${version} on ${branch}`);
+    git(repo, "checkout", "-q", defaultBranch());
+  }
+
+  function mergeIntegrationInto(repo: string, branch: string) {
+    git(repo, "checkout", "-q", branch);
+    git(repo, "merge", "-q", "--no-ff", "rf/integration", "-m", "update onto integration");
+    git(repo, "checkout", "-q", defaultBranch());
+  }
+
+  async function integrate(sessionId: string, runner = fakeRunner().runner) {
+    enqueueIntegration(sessionId);
+    return runIntegration(PROJECT, deps({ runner }));
+  }
+
+  const integrationHead = () => git(integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT), "rev-parse", "HEAD");
+
+  it("hands back a branch that bumps to the number another one already took, until it renumbers", async () => {
+    const repo = setupSchemaRepo();
+    bump(repo, "rf/session-a", 13);
+    bump(repo, "rf/session-b", 13);
+    const a = acceptedSession("rf/session-a");
+    const b = acceptedSession("rf/session-b");
+    expect(await integrate(a)).toEqual([{ sessionId: a, result: "merged" }]);
+    const head = integrationHead();
+
+    const { runner, calls } = fakeRunner();
+    expect(await integrate(b, runner)).toEqual([expect.objectContaining({ sessionId: b, result: "conflict" })]);
+    expect(calls).toEqual([]);
+    expect(integrationHead()).toBe(head);
+    expect(getSessionById(b)).toMatchObject({ status: "executing", integrationState: { status: "conflict", attempts: 1 } });
+    const stored = getSessionById(b)!.integrationState!.message!;
+    expect(stored).toContain("this branch has 13 and rf/integration has 13");
+    expect(stored).toContain("Renumber to 14");
+    const sent = (startAgent.mock.calls[0] as unknown as [{ message: string }])[0].message;
+    expect(sent).toContain("git merge rf/integration");
+    expect(sent).toContain("applyUpgradeStep");
+    expect(sent).toContain("scripts/run-data-upgrades.mjs");
+    expect(sent).toContain("docs/architecture/data-model.md");
+
+    // Merging rf/integration is clean, so the merge base no longer shows two changes: still the same number.
+    mergeIntegrationInto(repo, "rf/session-b");
+    transitionSession(b, "completed");
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([expect.objectContaining({ sessionId: b, result: "conflict" })]);
+    expect(integrationHead()).toBe(head);
+
+    bump(repo, "rf/session-b", 14);
+    transitionSession(b, "completed");
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: b, result: "merged" }]);
+  });
+
+  it("merges a branch whose bump was reverted, next to one that kept its bump", async () => {
+    const repo = setupSchemaRepo();
+    bump(repo, "rf/session-a", 13);
+    bump(repo, "rf/session-b", 13);
+    bump(repo, "rf/session-b", 12);
+    const a = acceptedSession("rf/session-a");
+    const b = acceptedSession("rf/session-b");
+    expect(await integrate(a)).toEqual([{ sessionId: a, result: "merged" }]);
+    expect(await integrate(b)).toEqual([{ sessionId: b, result: "merged" }]);
+  });
+});

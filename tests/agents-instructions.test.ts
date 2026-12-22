@@ -51,6 +51,22 @@ describe("AGENTS.md session rules", () => {
     expect(section).not.toContain('TMPDIR="$t"');
   });
 
+  it("says to print only the tail of saved test output and check the test command's own status", () => {
+    expect(sessionSection()).toContain(
+      "Send test output to a file in this way and print only its tail, and check the test command's own exit status, not that of a pipe or `tail`, because a short tail can hide a failure.",
+    );
+  });
+
+  it("asks for a security change-log line in the same commit as a change Security reviews", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "A change that adds or alters a dependency in `package.json`, or otherwise changes something Security reviews (sign-in, secrets, sandbox, git, logging, containers, host scripts), adds one line at the top of the list in `docs/security/change-log.md` in the same commit.",
+      "The exact format is `- YYYY-MM-DD, <session id>: what changed; why it is acceptable`, with the session id taken from the branch `rf/session-<id>`.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("asks to reuse mock-db helpers without dropping their secret handling", () => {
     const section = sessionSection();
     expect(section).toContain(
@@ -112,6 +128,17 @@ describe("AGENTS.md session rules", () => {
       "After merging `rf/integration`, check that your upgrade step is still exactly one above the version there",
       "two identical bumps can merge without a conflict.",
       "To renumber, update the step's function name, its `applyUpgradeStep` entry, both version numbers, and the version text and table in `docs/architecture/data-model.md`.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
+  it("says how to seed test data and render pages in tests", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "`tests/setup.ts` resets the database in `beforeEach`, so seed in `beforeEach` or inside the test, not in `beforeAll`.",
+      "When a rendered page can include `AutoRefresh` (directly or through a shared component), mock `@/components/auto-refresh`, and mock `next/link` as the existing page tests do.",
+      "After changing a shared page or component, search `tests/` for its import and run those files; this does not replace the full `npm test` before committing.",
     ]) {
       expect(section).toContain(rule);
     }

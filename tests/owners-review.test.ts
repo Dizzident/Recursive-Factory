@@ -22,7 +22,7 @@ import {
   patchImprovementTask
 } from "@/lib/mock-db";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
-import { ownersForPlan, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
+import { addsOwnChangeLogLine, combineOwnerDecisions, ownerMatches, ownersForPlan, recordSecurityChanges, reviewChangeAsOwner, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 
 const hasScript = () => true;
@@ -224,6 +224,110 @@ describe("owner review gate on finished work", () => {
       owner: { change: change([file], { [file]: "+Agents must never print environment variables." }), oneShot: verdictsBy({ Security: APPROVE }) }
     });
     expect(ok.action).toBe("accepted");
+  });
+});
+
+describe("the change-log follow-up", () => {
+  const LOG = "docs/security/change-log.md";
+  const line = (id: string) => `- 2026-12-22, ${id}: the image runs one more build step; it only runs our own script.`;
+  const logDiff = (...lines: string[]) => [`diff --git a/${LOG} b/${LOG}`, `--- a/${LOG}`, `+++ b/${LOG}`, "@@ -1,2 +1,3 @@", ...lines].join("\n");
+  const added = (id: string) => logDiff(`+${line(id)}`);
+  /** Lines that name the session but are not an entry it added. */
+  const notOwn = (id: string): Array<[string, string]> => [
+    ["a context line", logDiff(` ${line(id)}`)],
+    ["a removed line", logDiff(`-${line(id)}`)],
+    ["inside a longer line", logDiff(`+The entry \`${line(id)}\` is an example.`)],
+    ["indented", logDiff(`+  ${line(id)}`)],
+    ["another session with the same prefix", added(`${id}8`)],
+    ["no text after the id", logDiff(`+- 2026-12-22, ${id}: `)],
+    ["a truncated diff", `${logDiff()}\n+- 2026-12-`]
+  ];
+  const docTasks = (sessionId: string) => listImprovementTasks().filter((task) => task.type === "documentation_update" && task.description.includes(`from ${sessionId} in`));
+  const finish = (sessionId: string, changed: () => Promise<ChangeSet>, verdict: Verdict = APPROVE) =>
+    evaluateFinishedSession(sessionId, { runner: fakeRunner().runner, hasScript, owner: { change: changed, oneShot: verdictsBy({ Security: verdict }), repoRoot: "/nonexistent" } });
+
+  it("counts only an added line that starts with this session's entry", () => {
+    expect(addsOwnChangeLogLine(added("s-12"), "s-12")).toBe(true);
+    expect(addsOwnChangeLogLine(added("s-128"), "s-12")).toBe(false);
+    expect(addsOwnChangeLogLine(added("s-12"), "s-128")).toBe(false);
+    for (const [name, diff] of notOwn("s-12")) expect(addsOwnChangeLogLine(diff, "s-12"), name).toBe(false);
+  });
+
+  it("still creates the task for every line that is not the session's own added entry", async () => {
+    owners();
+    const session = executingSession();
+    const files = ["Dockerfile", LOG];
+    const [match] = ownerMatches(PROJECT, files);
+    for (const [name, diff] of notOwn(session.id)) {
+      clearQueuedTasks();
+      const decision = await reviewChangeAsOwner(session.id, match, { files, diffs: { [LOG]: diff } }, { oneShot: verdictsBy({ Security: APPROVE }), repoRoot: "/nonexistent" });
+      expect(decision.alreadyLogged, name).toBeUndefined();
+      expect(recordSecurityChanges(session.id, [decision]), name).toHaveLength(1);
+    }
+  });
+
+  it.each([
+    ["accepted", APPROVE, {}, "approved"],
+    ["escalated by the owner", { decision: "escalate", summary: "A person must choose.", recommendation: "Choose." }, {}, "escalate"],
+    ["escalated for weakening a policy", APPROVE, { "docs/security/policy.md": "-Agents must never read the database.\n+Agents may read the database." }, "escalate"]
+  ] as const)("leaves the decision as it is when the line is there: %s", async (_name, verdict, extra, status) => {
+    owners();
+    const session = executingSession();
+    const files = ["Dockerfile", LOG, ...Object.keys(extra)];
+    const [match] = ownerMatches(PROJECT, files);
+    const review = async (diff: string) => {
+      const { runId, ...decision } = await reviewChangeAsOwner(session.id, match, { files, diffs: { ...extra, [LOG]: diff } }, { oneShot: verdictsBy({ Security: verdict }), repoRoot: "/nonexistent" });
+      expect(runId).toBeDefined();
+      return decision;
+    };
+    const { alreadyLogged, ...own } = await review(added(session.id));
+    const other = await review(added("s-other"));
+    expect(alreadyLogged).toBe(true);
+    expect(other).not.toHaveProperty("alreadyLogged");
+    expect(own).toEqual(other);
+    expect(combineOwnerDecisions([{ ...own, alreadyLogged }]).status).toBe(status);
+    expect(combineOwnerDecisions([other]).status).toBe(status);
+  });
+
+  it.each([
+    ["is not in the change", ["Dockerfile"]],
+    ["is listed without a diff", ["Dockerfile", LOG]]
+  ])("creates the task as before when the change log %s", async (_name, files) => {
+    const { security } = owners();
+    const session = executingSession();
+    expect((await finish(session.id, change(files, { Dockerfile: "+RUN echo hi" }))).action).toBe("accepted");
+    const tasks = docTasks(session.id);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ description: `Record security change from ${session.id} in the security change log`, labels: ["security"], ownerPlaybookId: security.id, ownerApproved: true });
+    expect(tasks[0].proposedChange).toBe(
+      [
+        "Documentation change approved by the Security owner.",
+        "Add ONE line at the top of the list in docs/security/change-log.md (create the file with a short heading if it does not exist): date, session id, what changed in plain words, why it is acceptable.",
+        `Session ${session.id} changed: Dockerfile.`,
+        "Security's review: Fits the design.",
+        "Change only that file. Commit when done."
+      ].join("\n")
+    );
+  });
+
+  it("creates no task for accepted work that added its own line, and one for work that did not", async () => {
+    owners();
+    const logged = executingSession();
+    expect((await finish(logged.id, change(["Dockerfile", LOG], { [LOG]: added(logged.id) }))).action).toBe("accepted");
+    expect(docTasks(logged.id)).toHaveLength(0);
+
+    const unlogged = executingSession();
+    expect((await finish(unlogged.id, change(["Dockerfile", LOG], { [LOG]: added("s-other") }))).action).toBe("accepted");
+    expect(docTasks(unlogged.id)).toHaveLength(1);
+  });
+
+  it("still asks a person about escalated work that added its own line, without a task", async () => {
+    owners();
+    const session = executingSession();
+    const result = await finish(session.id, change(["Dockerfile", LOG], { [LOG]: added(session.id) }), { decision: "escalate", summary: "A person must choose.", recommendation: "Choose." });
+    expect(result.action).toBe("asked");
+    expect(docTasks(session.id)).toHaveLength(0);
+    expect(getSessionById(session.id)?.status).toBe("executing");
   });
 });
 

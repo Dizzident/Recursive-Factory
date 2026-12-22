@@ -638,6 +638,11 @@ All four are instructions to agents: tests check the wording, nothing enforces i
 
 - [x] it-622: `AGENTS.md` says a session may or may not have a Claude login, forbids real `claude` calls from a session and plans them as a step a person runs (`tests/agents-instructions.test.ts`). A written rule only; nothing enforces it
 
+## Improvement tasks from s-1228 and s-1234
+
+- [x] it-610: `AGENTS.md` says to print only the tail of saved test output and to check the test command's own exit status. The proposed before-and-after /tmp comparison was deliberately left out: `AGENTS.md` forbids listing /tmp
+- [x] it-613: `AGENTS.md` asks for a security change-log line in the same commit; the app skips its follow-up task when the session's diff already adds its own line (`tests/owners-review.test.ts`)
+
 ## Improvement tasks from s-1249 and playbook run pr-0mxyap1bf01i0274
 
 - [x] it-640: only project members can acknowledge or dismiss `membersOnly` attention items, administrators included (`resolveAttention`, `tests/playbooks-actions.test.ts`)
@@ -659,3 +664,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## it-664: progress notes at set points
 
 - [x] it-664: the execution prompt asks for a one-line status message after each commit and before any full test run, replacing the request before long tool runs. Instruction wording only; not tried in a real Claude run, and not live until the operator redeploys
+
+## Improvement tasks from s-1249: planning prompt and testing note
+
+- [x] it-641: the planning prompt asks a change that limits who sees an item to list every read and write path, who is allowed for each, and a refusal test for acting on it (`tests/session-plan.test.ts`). Instruction wording only; nothing checks the returned plan, and not tried in a real Claude run
+- [x] it-642: `AGENTS.md` says the test database is reset in `beforeEach`, what page render tests mock, and to run the tests that import a changed shared page (`tests/agents-instructions.test.ts`). A written rule only

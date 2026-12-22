@@ -62,6 +62,13 @@ export function parseDocChange(raw: unknown, owner: Pick<Playbook, "ownedPaths">
   return { change: files.length && reason ? { files, reason } : undefined, rejectedPaths };
 }
 
+/** A block no line of the content can close, indented or not: its fence is longer than every backtick run inside. */
+function fenced(content: string, info = ""): string {
+  const longest = (content.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0);
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}${info}\n${content}\n${fence}`;
+}
+
 /** The brief a documentation session receives: exactly which files to write and what they should contain. */
 export function describeDocChange(change: ProposedDocChange): string {
   const lines = [
@@ -71,7 +78,7 @@ export function describeDocChange(change: ProposedDocChange): string {
   ];
   for (const file of change.files) {
     lines.push(`### ${file.path}`);
-    lines.push(file.content !== undefined ? `Write this full content:\n\`\`\`\n${file.content}\n\`\`\`` : `Apply this unified diff:\n\`\`\`diff\n${file.unifiedDiff}\n\`\`\``);
+    lines.push(file.content !== undefined ? `Write this full content:\n${fenced(file.content)}` : `Apply this unified diff:\n${fenced(file.unifiedDiff ?? "", "diff")}`);
   }
   return lines.join("\n");
 }

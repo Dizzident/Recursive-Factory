@@ -18,7 +18,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 
 - Dispatched plans run in their own lane (`runInPlanLane`, `lib/claude/background-jobs.ts`) as a read-only one-shot (`lib/claude/session-plan.ts`).
 - The plan reads a detached **plan checkout** of the commit the session will start from (`lib/plan-checkout.ts`, `lib/git-base.ts`): a branch the brief names, else local `rf/integration` when ahead of the default branch, else the default branch.
-- The prompt names which of the `test`, `typecheck` and `lint` scripts exist in the root `package.json` of that copy (`lib/package-scripts.ts`; names only, links not followed), and asks the plan to write "verify on the base branch" instead of schema version or plan section numbers. The planner is also told to follow the repository's verification rules. npm scripts named in the plan steps that are not in the plan copy's root `package.json` are noted as assumptions; the plan is not rewritten or blocked. This check runs only when there is a plan copy.
+- The prompt names which of the `test`, `typecheck` and `lint` scripts exist in the root `package.json` of that copy (`lib/package-scripts.ts`; names only, links not followed), and asks the plan to write "verify on the base branch" instead of schema version or plan section numbers. The planner is also told to follow the repository's verification rules, and, when a change limits who can see an item, to cover who is allowed to read and act on it, with a refusal test. npm scripts named in the plan steps that are not in the plan copy's root `package.json` are noted as assumptions; the plan is not rewritten or blocked. This check runs only when there is a plan copy.
 - **Gate** (`decidePlanApproval`): `auto`, `ask` or `ask_when_risky`. Risky: a new repository, the file-count limit, or text about sign-in, secrets, the git runtime, the sandbox or data migrations.
 - **Owner consult** (`lib/playbooks/plan-owners.ts`): before the first plan, inside the plan lane; the answers are reused for revisions. An owner that cannot be consulted makes the gate ask.
 - **Owner plan review** (`lib/playbooks/owner-review.ts`): for risky or hard-stop plans unless the policy is "ask every plan", and always for plans touching security documents or the policy engine. All approving replaces asking, except on a hard stop the Security owner did not find only mentioned (or one that is never cleared; `../security/policy.md` §1). Concrete change requests regenerate the plan, at most `RF_MAX_PLAN_REVISIONS` (2) times; objectors keep reviewing until they approve. Otherwise a decision carries what the owners said (rules: `../OWNERS.md`).
@@ -26,6 +26,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 ## Sessions in worktrees
 
 - `prepareSessionWorkspace` (`lib/session-workspace.ts`) creates `code/<project>/worktrees/<session>` (`lib/git-worktrees.ts`) and records branch and `baseCommit`. Without a worktree the session does not start (legacy conversations keep the shared checkout `code/<project>/repo`).
+- A plan records the commit it was written against (`planCommit`). If the base has moved by the time a new conversation starts, the execution prompt lists the changed paths, or says the comparison could not run (`lib/plan-drift.ts`). It only informs: approval and owner review are not run again, and sessions planned before this have no recorded commit and get no notice.
 - The app starts the conversation through `HostSessionLink` (`lib/claude/background-runtime.ts`, or `app/api/claude/stream/route.ts` for a browser). The host spawns `claude` as the project user with `withProjectEnv`; only Claude credentials travel in the request.
 - The host logs every event with an offset; the app's **runtime recorder** (`lib/claude/runtime-recorder.ts`) applies them to the database from `host_last_offset`. Browsers get them as SSE and replay with `Last-Event-ID`.
 - The execution prompt is sent only to a conversation that never existed; the host refuses it otherwise.
@@ -39,7 +40,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 2. Work handed back from integration must contain `rf/integration`.
 3. In the worktree, as the project user without a Claude login: commits since `baseCommit`, clean tree, `npm run typecheck`, `npm test`.
 4. If all pass, owners whose `ownedPaths` or `reviewPaths` match the diff review it, in parallel (see Workflows); all must approve. `request_changes` resumes the session with the reasons (counted against the failure limit); `escalate` or an unavailable review asks a person. A change that weakens a security document, or touches the host safety list or `lib/autonomy/policy*.ts`, asks a person.
-5. `session_acceptance` gate: accept (`transitionSession` to completed) or raise a decision.
+5. `session_acceptance` gate: accept (`transitionSession` to completed) or raise a decision. After automatic acceptance of work the Security owner approved, a task to add the security change-log line is queued, unless the session's diff already adds its own; work a person accepts gets no such task.
 
 ## GitHub traffic
 
@@ -53,6 +54,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 `lib/integration.ts`, only when the project's parallel limit is above 1.
 
 - One worker per project merges accepted branches in acceptance order, `--no-ff`, in `code/<project>/integration`, then runs typecheck and tests (missing scripts are skipped). It does **not** run its own owner review.
+- Before merging, a branch whose `CURRENT_DATA_SCHEMA_VERSION` bump (`lib/mock-db.ts`) collides with one on `rf/integration` is handed back as a conflict to renumber.
 - Conflict or failing checks: `rf/integration` is restored and the session is resumed with a message to merge `rf/integration` into its branch. After 3 hand-backs (`MAX_INTEGRATION_RETRIES`) a person is asked.
 - When the queue is empty, `rf/integration` is pushed (no force) and reported as ready. A person merges it.
 

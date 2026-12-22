@@ -1,6 +1,6 @@
 # Conventions
 
-Owner: Architect. The rules a change must follow. "Enforced by" names what catches a break; **written only** means nothing does and reviewers must look. CI (`.github/workflows/ci.yml`) builds the image and runs `npm test` on pull requests and pushes to `main`; it does not run `npm run typecheck` as a separate step (the image build runs `next build`).
+Owner: Architect. The rules a change must follow. "Enforced by" names what catches a break; **written only** means nothing does and reviewers must look. CI (`.github/workflows/ci.yml`) builds the image, smoke-starts the built agent host until its socket answers and runs `npm test`, on pull requests and pushes to `main` and `rf/**`; it does not run `npm run typecheck` as a separate step (the image build runs `next build`).
 
 ## Before committing
 
@@ -24,7 +24,7 @@ Owner: Architect. The rules a change must follow. "Enforced by" names what catch
 | Database access uses `better-sqlite3` through `lib/db/connection.ts` | **written only** (`AGENTS.md`) |
 | A data schema bump changes both `lib/mock-db.ts` and `scripts/run-data-upgrades.mjs` | `tests/data-schema-version.test.ts` |
 | Upgrade steps are idempotent; old databases are upgraded, newer ones refused | `runDataUpgrades`, `tests/data-upgrades.test.ts` |
-| A schema step stays renumberable: latest-version assertions use `CURRENT_DATA_SCHEMA_VERSION`, and after merging `rf/integration` the step is still one above its version | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
+| A schema step stays renumberable: latest-version assertions use `CURRENT_DATA_SCHEMA_VERSION`, and after merging `rf/integration` the step is still one above its version | `lib/integration.ts` hands back a branch whose bump collides with `rf/integration` (parallel projects; the number only, not the step), `tests/integration-branch.test.ts`; latest-version assertions are **written only** (`AGENTS.md`) |
 | Before adding an exported helper to `lib/mock-db.ts`, search for an existing one and keep its hashing, encryption and redaction | `AGENTS.md`; `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
 | Ids come from `nextSequentialId` | `tests/record-ids.test.ts` covers the function; use of it is **written only** |
 

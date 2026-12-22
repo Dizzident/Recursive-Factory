@@ -9,6 +9,7 @@ import { resolveStartOffset, resolveTail } from "@/lib/agent-host/stream-offset"
 import { noteHostReachable, noteHostUnreachable } from "@/lib/agent-host/backoff";
 import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { initialExecutionPrompt } from "@/lib/claude/session-plan";
+import { detectPlanDrift } from "@/lib/plan-drift";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -192,7 +193,9 @@ export async function GET(request: Request) {
   // start one. A paused conversation (host update) stays paused and is resumed by the host's update flow.
   // One list for the prompt that names the denied commands and for the CLI that denies them.
   const disallowedTools = resolveDisallowedTools();
-  const initialPrompt = initialExecutionPrompt(getSessionById(appSessionId) ?? appSession, runtimeSession.claudeSessionId, disallowedTools);
+  const startingSession = getSessionById(appSessionId) ?? appSession;
+  const drift = detectPlanDrift(startingSession, runtimeSession.claudeSessionId);
+  const initialPrompt = initialExecutionPrompt(startingSession, runtimeSession.claudeSessionId, disallowedTools, drift);
   let mode: "attached" | "started" | "paused";
   try {
     mode = await runtimeSession.manager.attachOrStart({
