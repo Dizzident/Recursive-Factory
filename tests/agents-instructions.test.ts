@@ -133,6 +133,17 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("says how to seed test data and render pages in tests", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "`tests/setup.ts` resets the database in `beforeEach`, so seed in `beforeEach` or inside the test, not in `beforeAll`.",
+      "When a rendered page can include `AutoRefresh` (directly or through a shared component), mock `@/components/auto-refresh`, and mock `next/link` as the existing page tests do.",
+      "After changing a shared page or component, search `tests/` for its import and run those files; this does not replace the full `npm test` before committing.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("names every command that sessions deny by default", () => {
     const denied = sessionSection()
       .split("\n")
