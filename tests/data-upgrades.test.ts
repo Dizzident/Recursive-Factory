@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 
 import { getRuntimeSessionById, upsertRuntimeSessionByComposite } from "@/lib/claude/runtime-session-repo";
 import { CURRENT_DATA_SCHEMA_VERSION, getDataSchemaVersionForTests, runDataUpgrades } from "@/lib/mock-db";
-import { getDb } from "@/lib/db/connection";
+import { getDb, resolveDatabasePath } from "@/lib/db/connection";
 import { getProjectById, getProjectMaxParallelSessions, getSystemSettings, listAllProjects } from "@/lib/mock-db";
 
 describe("data upgrades", () => {
@@ -97,5 +99,51 @@ describe("data upgrades", () => {
     // Running the upgrade again changes nothing (fresh databases already have the columns).
     db.prepare("INSERT INTO metadata (key, value) VALUES ('data_schema_version', '9') ON CONFLICT(key) DO UPDATE SET value = '9'").run();
     expect(() => runDataUpgrades()).not.toThrow();
+  });
+
+  const listIndexes = () =>
+    (getDb().prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_list_%' ORDER BY name").all() as Array<{ name: string }>).map((row) => row.name);
+
+  function backToBeforeListIndexes() {
+    for (const name of listIndexes()) getDb().exec(`DROP INDEX ${name}`);
+    getDb().prepare("UPDATE metadata SET value = '13' WHERE key = 'data_schema_version'").run();
+  }
+
+  const storedRecords = () => getDb().prepare("SELECT type, id, json, created_at, updated_at FROM records ORDER BY type, id").all();
+
+  it("v14 adds the list indexes without changing a record, and can run twice", () => {
+    const expected = listIndexes();
+    expect(expected.length).toBeGreaterThan(20);
+    backToBeforeListIndexes();
+    const before = storedRecords();
+
+    runDataUpgrades();
+    expect(listIndexes()).toEqual(expected);
+    expect(storedRecords()).toEqual(before);
+
+    getDb().prepare("UPDATE metadata SET value = '13' WHERE key = 'data_schema_version'").run();
+    runDataUpgrades();
+    expect(listIndexes()).toEqual(expected);
+  });
+
+  it("v14 runs on a database with no records", () => {
+    backToBeforeListIndexes();
+    getDb().prepare("DELETE FROM records").run();
+    runDataUpgrades();
+    expect(getDataSchemaVersionForTests()).toBe(CURRENT_DATA_SCHEMA_VERSION);
+    expect(listIndexes().length).toBeGreaterThan(20);
+  });
+
+  it("loading lib/mock-db creates the list indexes, and the container's startup check accepts the result", async () => {
+    backToBeforeListIndexes();
+    vi.resetModules();
+    await import("@/lib/mock-db");
+    expect(listIndexes().length).toBeGreaterThan(20);
+    expect(() =>
+      execFileSync(process.execPath, [join(process.cwd(), "scripts/run-data-upgrades.mjs")], {
+        env: { PATH: process.env.PATH, RF_DB_PATH: resolveDatabasePath() } as unknown as NodeJS.ProcessEnv,
+        stdio: "pipe"
+      })
+    ).not.toThrow();
   });
 });

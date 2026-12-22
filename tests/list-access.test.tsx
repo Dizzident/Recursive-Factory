@@ -475,3 +475,25 @@ describe("attention parity", () => {
     expect(countOpenAttentionForUser(viewer.id)).toBeGreaterThan(0);
   });
 });
+
+describe("links keep the view", () => {
+  it("in the page and task links of the pipeline and the sessions list", async () => {
+    for (let index = 0; index < 3; index += 1) {
+      createImprovementTaskFromPlaybook({ projectId: CORE, runId: run.id, title: `needle ${index}`, detail: "d", recommendation: "r" });
+      createSession({ projectId: CORE, userId: "u-admin", agentId: "a-fullstack", initialPrompt: `needle ${index}` });
+    }
+    await signIn("admin");
+    const pipeline = await renderPage(PipelinePage({ searchParams: params({ filter: "queued", q: "needle", limit: "2", toast: "task_updated" }) }));
+    const next = pipeline.match(/href="(\/improvement-pipeline\?[^"]*cursor=[^"]*)"[^>]*>Next</)![1]!.replaceAll("&amp;", "&");
+    const query = new URL(next, "http://test").searchParams;
+    expect([query.get("filter"), query.get("q"), query.get("limit"), query.get("toast")]).toEqual(["queued", "needle", "2", null]);
+    expect(pipeline).toContain("3 matching");
+    expect(pipeline).toMatch(/href="\/improvement-pipeline\?filter=queued&amp;q=needle&amp;limit=2&amp;taskId=it-\d+"/);
+
+    const sessions = await renderPage(SessionsPage({ params: params({ projectId: CORE }), searchParams: params({ status: "refining", q: "needle", limit: "2" }) }));
+    expect(sessions).toContain("3 matching");
+    const sessionsNext = sessions.match(new RegExp(`href="(/projects/${CORE}/sessions\\?[^"]*cursor=[^"]*)"[^>]*>Next<`))![1]!.replaceAll("&amp;", "&");
+    expect(new URL(sessionsNext, "http://test").searchParams.get("status")).toBe("refining");
+    expect(new URL(sessionsNext, "http://test").searchParams.get("q")).toBe("needle");
+  });
+});

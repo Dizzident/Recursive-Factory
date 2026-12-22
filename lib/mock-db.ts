@@ -1409,7 +1409,8 @@ function listIndexStatements(): string[] {
     ["feedback_subject", "feedback", [json("subjectId")]],
     ["usage_ref", "claude_usage", [json("projectId"), json("refId")]]
   ];
-  return indexes.map(([name, type, columns]) => `CREATE INDEX IF NOT EXISTS idx_list_${name} ON records(${columns.join(", ")}) WHERE type = '${type}'`);
+  // `type` leads every index, so SQLite prefers them to the plain type index, which would have to sort.
+  return indexes.map(([name, type, columns]) => `CREATE INDEX IF NOT EXISTS idx_list_${name} ON records(type, ${columns.join(", ")}) WHERE type = '${type}'`);
 }
 
 /** v14: list indexes only; no stored record changes. Safe to run twice and on an empty database. */
