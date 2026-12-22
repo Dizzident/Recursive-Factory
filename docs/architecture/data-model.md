@@ -25,6 +25,7 @@ One file: `RF_DB_PATH` (default `<data root>/recursive-factory.sqlite`); tests u
 | Repositories | `service_repository`, `parent_repository`, `repository_generated_file`, `github_authorization`, `github_org`, `github_remote_repo` |
 | Playbooks | `playbook`, `playbook_run`, `playbook_version`, `playbook_proposal`, `reference_example`, `attention_item`, `claude_usage` |
 | Autopilot | `intervention_policy`, `autopilot_audit`, `autopilot_counter` |
+| Workflows | `workflow_definition`, `workflow_version`, `workflow_run`, `workflow_message` |
 
 A decision request is an `attention_item` of kind `decision`.
 
@@ -51,7 +52,7 @@ Tables are created by `initializeSchema()` with `CREATE TABLE IF NOT EXISTS`, ex
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"11"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"12"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version after each step.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -71,6 +72,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"11"`) in `lib/mock-db.
 | 9 | owner playbooks (no stored change) |
 | 10 | agent host columns |
 | 11 | dispatch holds, `baseCommit`, rejected sessions closed |
+| 12 | workflows (no stored change) |
 
 ## Id allocation
 

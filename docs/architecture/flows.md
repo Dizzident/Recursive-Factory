@@ -36,7 +36,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 1. A final message that asks or reports a blocker becomes a decision.
 2. Work handed back from integration must contain `rf/integration`.
 3. In the worktree, as the project user without a Claude login: commits since `baseCommit`, clean tree, `npm run typecheck`, `npm test`.
-4. If all pass, owners whose `ownedPaths` or `reviewPaths` match the diff review it one after another; all must approve. `request_changes` resumes the session with the reasons (counted against the failure limit); `escalate` or an unavailable review asks a person. A change that weakens a security document, or touches the host safety list or `lib/autonomy/policy*.ts`, asks a person.
+4. If all pass, owners whose `ownedPaths` or `reviewPaths` match the diff review it, in parallel (see Workflows); all must approve. `request_changes` resumes the session with the reasons (counted against the failure limit); `escalate` or an unavailable review asks a person. A change that weakens a security document, or touches the host safety list or `lib/autonomy/policy*.ts`, asks a person.
 5. `session_acceptance` gate: accept (`transitionSession` to completed) or raise a decision.
 
 ## Integration and hand-backs
@@ -60,3 +60,11 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 - Autopilot scan (`lib/autonomy/autopilot.ts`): reconcile the host, recover, check finished work, route proposals, start waiting sessions, resume integration, sweep worktrees.
 - A playbook run (`lib/playbooks/runner.ts`) collects redacted context, runs a read-only one-shot with budget and turn limits, and turns findings into attention items or queued tasks.
 - Owner runs (`lib/playbooks/owner-run.ts`) answer consults and reviews, with owned documents loaded first (12,000 characters per file, 36,000 per owner: `lib/playbooks/collectors/owned-documents.ts`).
+
+## Workflows
+
+`lib/workflows/`; details in `../WORKFLOWS.md`, decision `../decisions/0009-playbook-workflows.md`.
+
+- A definition is a per-project, versioned graph of steps; a run stores the state of each step and one shared thread.
+- The engine asks each running step's handler again on every advance, so a restart needs no replay. Signals, dispatch events and the autopilot scan advance runs.
+- **Change delivery** is the run behind planning, execution, checks, owner review, acceptance and integration above; the **daily cycle** orders the daily playbooks by dependency.

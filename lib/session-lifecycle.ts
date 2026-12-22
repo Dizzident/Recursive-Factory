@@ -5,6 +5,7 @@ import { pushSessionWork, transitionSessionStatus } from "@/lib/mock-db";
 import { enqueueIntegration } from "@/lib/integration";
 import { cleanupSessionWorktree } from "@/lib/session-workspace";
 import type { Session } from "@/lib/types";
+import { emitWorkflowSignal } from "@/lib/workflows/signals";
 
 /**
  * Changes a session's status and runs the Session End hook: entering `completed` or `failed`
@@ -36,6 +37,9 @@ export function transitionSession(
     onSessionAccepted(sessionId);
   } else if (updated && status === "failed") {
     onSessionFailed(sessionId);
+  }
+  if (updated) {
+    emitWorkflowSignal({ kind: "session_changed", projectId: updated.projectId, sessionId });
   }
   return updated;
 }

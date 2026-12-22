@@ -49,7 +49,7 @@ The only way the app interrupts the user. An attention item of kind `decision` h
 
 ## Autopilot
 
-Runs in the app process. The scheduler job `autopilot_scan` runs every 5 minutes, one at a time (`globalThis.__rfAutopilotBusy`), and once ~30 s after boot (`RF_AUTOPILOT_BOOT_DELAY_MS`). Queued work is started by the dispatch controller (below), not by a fixed tick.
+Runs in the app process. The scheduler job `autopilot_scan` (which also advances active workflow runs) runs every 5 minutes, one at a time (`globalThis.__rfAutopilotBusy`), and once ~30 s after boot (`RF_AUTOPILOT_BOOT_DELAY_MS`). Queued work is started by the dispatch controller (below), not by a fixed tick.
 
 1. **Agent without a browser.** `runtime-recorder.ts` is attached to every Claude manager: it records the event log, permission requests, the conversation id, cost and the agent's turn state (`Session.agentTurn`) whether or not a browser is attached. The stream route only forwards frames and attaches to a live process instead of starting a second one. Since section 29 the process is owned by the **agent host** (`docs/AGENT_HOST.md`): the recorder is attached to a `HostSessionLink` that follows the host's event log from a stored cursor, so recording continues across web restarts. `background-runtime.ts` starts or reuses the process exactly as the stream route would (same project user, in the session's own worktree); the execution prompt is only sent to a conversation that never existed.
 2. **Finished-work detection** (`finished-work.ts`). When a turn ends successfully (and on every scan), as the project user: current branch, commits ahead of the default branch, clean tree, then `npm run typecheck` and `npm test`. Apply `session_acceptance`: complete the session (which pushes the branch for review) or raise a decision with the check results. If the agent's last message asks a question or reports a blocker, a decision with that question replaces acceptance. Each idle turn is evaluated at most once.
@@ -88,6 +88,10 @@ Owner playbooks (`docs/OWNERS.md`) take decisions off the user's plate inside th
 - **Hard stops** still always reach the user; a change to `docs/security/host-safety-list.md` or the policy engine is one. The decision carries the owners' summary and recommendation.
 - **Weakening** a security policy is escalated even if the owner approved; tightening is the owner's call (`lib/playbooks/policy-diff.ts`).
 - Every owner decision is an audit entry (`owner_review`) and a run in the owner's history.
+
+## Workflows
+
+Change delivery now runs as a workflow run (`docs/WORKFLOWS.md`): the gates above are its steps, and each batch or session has a thread with its whole history. Gates, hard stops, spend and escalation limits are unchanged. Removing or bypassing a review or check in delivery or release is a change of policy and always a person's decision.
 
 ## Data
 

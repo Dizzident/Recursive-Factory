@@ -10,6 +10,7 @@ import {
   findDecisionByKey,
   getAttentionItem,
   hasProjectAccess,
+  listUsers,
   setDecisionOutcome,
   withdrawDecisionItem
 } from "@/lib/mock-db";
@@ -87,7 +88,10 @@ export function withdrawDecision(projectId: string, dedupeKey: string): void {
   }
 }
 
-/** Who may answer: members of the project and administrators; policy changes need someone allowed to change the policy. */
+/**
+ * Who may answer: members of the project and administrators. Policy changes need someone allowed to change the policy,
+ * a workflow change an administrator.
+ */
 export function canAnswerDecision(user: Pick<User, "id" | "role">, item: AttentionItem): boolean {
   if (item.kind !== "decision" || !item.decision) {
     return false;
@@ -95,7 +99,15 @@ export function canAnswerDecision(user: Pick<User, "id" | "role">, item: Attenti
   if (item.decision.action.type === "policy_change") {
     return canChangePolicy(user, item.projectId);
   }
+  if (item.decision.action.type === "workflow_change") {
+    return user.role === "admin";
+  }
   return user.role === "admin" || hasProjectAccess(user.id, item.projectId);
+}
+
+/** The person who asked for a workflow change may approve it only when there is no other active administrator. */
+function isOwnRequest(userId: string, action: DecisionAction): boolean {
+  return action.type === "workflow_change" && action.requestedByUserId === userId && listUsers().some((user) => user.role === "admin" && user.active && user.id !== userId);
 }
 
 export type AnswerResult =
@@ -125,6 +137,9 @@ export async function answerDecision(input: {
   const option = item.decision.options.find((candidate) => candidate.id === input.optionId);
   if (!option) {
     return { ok: false, error: "invalid_option" };
+  }
+  if (option.id === "approve" && isOwnRequest(input.user.id, item.decision.action)) {
+    return { ok: false, error: "forbidden" };
   }
   // Free text goes on to an agent or a log: anything that looks like a secret is stripped first.
   const text = input.text ? redactText(input.text.trim()).slice(0, 4000) : undefined;

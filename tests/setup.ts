@@ -11,6 +11,7 @@ import { resetSchedulerForTests } from "@/lib/scheduler";
 import { resetStartBackoffForTests } from "@/lib/dispatch/start-backoff";
 import { resetDispatchListenersForTests } from "@/lib/dispatch/events";
 import { resetProjectLocksForTests } from "@/lib/dispatch/lock";
+import { resetWorkflowListenersForTests } from "@/lib/workflows/signals";
 
 afterEach(async () => {
   // Hosts started by a test (in-process) are stopped here; the dynamic import keeps tests that do not use one light.
@@ -31,4 +32,5 @@ beforeEach(() => {
   resetStartBackoffForTests();
   resetDispatchListenersForTests();
   resetProjectLocksForTests();
+  resetWorkflowListenersForTests();
 });

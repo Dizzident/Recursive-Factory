@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { LiveWorkflows } from "@/app/components/workflows/live-workflows";
 import { AttentionPanel } from "@/components/attention-panel";
 import { DecisionPanel } from "@/components/decision-panel";
 import { requireSessionUser } from "@/lib/auth";
@@ -13,6 +14,8 @@ import {
   listSessionsForUserProjects
 } from "@/lib/mock-db";
 import { sessionStatusLabel } from "@/lib/session-status";
+import { tokensForRuns } from "@/lib/workflows/view/model";
+import { workflowSnapshot } from "@/lib/workflows/view/snapshot";
 
 export default async function DashboardPage({
   searchParams
@@ -83,6 +86,23 @@ export default async function DashboardPage({
       <DecisionPanel items={decisions} projectNames={projectNames} />
 
       <AttentionPanel items={attentionItems} projectNames={projectNames} title="For your information" />
+
+      {/* Only the signed-in user's projects: `projects` is listProjectsForUser, so no other run title or step shows here. */}
+      {projects
+        .map((project) => ({ project, snapshot: workflowSnapshot(project.id) }))
+        .filter(({ snapshot }) => snapshot.workflows.some((workflow) => tokensForRuns(workflow.runs).length))
+        .slice(0, 4)
+        .map(({ project, snapshot }) => (
+          <div key={project.id} className="rf-panel rf-clip p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-lg uppercase tracking-wider text-accent">Factory floor · {project.name}</h2>
+              <Link href={`/projects/${project.id}/workflows`} className="text-xs uppercase tracking-wider text-muted hover:text-accent">
+                View All
+              </Link>
+            </div>
+            <LiveWorkflows projectId={project.id} initial={snapshot} onlyActive />
+          </div>
+        ))}
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="rf-panel rf-clip p-6 lg:col-span-2">

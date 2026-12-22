@@ -11,6 +11,7 @@ import { GRADE_CRITERION_LABELS, reviewTargetsOf } from "@/lib/playbooks/grading
 import { compareProposalOutcome, describeChange } from "@/lib/playbooks/proposals";
 import { computeRunSignals, describeSignals } from "@/lib/playbooks/signals";
 import { capText, oneLine, redactText } from "@/lib/playbooks/text";
+import { cycleRunsOf } from "@/lib/workflows/cycle";
 import { GRADE_CRITERIA } from "@/lib/types";
 import type { Playbook, PlaybookRun } from "@/lib/types";
 import { COLLECTOR_MAX_CHARS_BY_ID } from "./types";
@@ -114,5 +115,9 @@ export function collectPlaybookReview(context: CollectorContext): string {
   const total = COLLECTOR_MAX_CHARS_BY_ID.playbook_review ?? 24_000;
   const perPlaybook = Math.max(1200, Math.floor((total - 800) / targets.length));
   const sections = targets.map((playbook) => capText(reviewPlaybook(playbook), perPlaybook, `${playbook.name} review data`));
-  return [`Reviewing ${targets.length} playbook(s). "UNGRADED" runs need a grade from you.`, ...sections].join("\n\n");
+  const cycle = context.cycle ? cycleRunsOf(context.cycle.runId) : undefined;
+  const today = cycle
+    ? [`Grade today's runs first: ${[...cycle.runs.values()].map((run) => run.id).join(", ") || "none"}.${cycle.missing.length ? ` Missing today: ${cycle.missing.join("; ")}.` : ""}`]
+    : [];
+  return [`Reviewing ${targets.length} playbook(s). "UNGRADED" runs need a grade from you.`, ...today, ...sections].join("\n\n");
 }

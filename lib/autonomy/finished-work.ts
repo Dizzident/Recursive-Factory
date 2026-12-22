@@ -9,9 +9,9 @@ import type { AcceptanceChecks, GateOutcome } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { buildHandBackMessage, INTEGRATION_BRANCH } from "@/lib/integration-state";
-import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, recordSecurityChanges, reviewFinishedWork } from "@/lib/playbooks/owner-review";
+import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, recordSecurityChanges } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
-import type { OwnerGateDeps } from "@/lib/playbooks/owner-review";
+import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { findDecisionByKey, getParentRepositoryByProjectId, getSessionById, listSessionsForProject, patchSession } from "@/lib/mock-db";
 import { areasFromPaths, changedPathsFromPlanText } from "@/lib/dispatch/areas";
@@ -21,6 +21,7 @@ import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import { sessionWorkingDirectory, sharedCheckoutPath } from "@/lib/session-workspace";
 import { transitionSession } from "@/lib/session-lifecycle";
 import type { Session } from "@/lib/types";
+import { evaluateDeliveryTurn } from "@/lib/workflows/delivery";
 
 const logger = getLogger("autonomy.finished-work");
 
@@ -222,11 +223,30 @@ export type FinishedWorkResult =
 
 const evaluating = new Set<string>();
 
+/** The finished turn being evaluated. */
+export interface FinishedTurn {
+  endedAt: string;
+  lastText?: string;
+}
+
+/** Logger and names shared by the phases of one finished turn. */
+function turnContext(sessionId: string, turn: FinishedTurn) {
+  const session = getSessionById(sessionId)!;
+  const projectId = session.projectId;
+  return {
+    session,
+    projectId,
+    title: titleOf(session),
+    link: `/projects/${projectId}/sessions/${sessionId}`,
+    log: logger.withRequestContext({ projectId, sessionId, userId: session.userId, requestId: `autopilot-${sessionId}-${turn.endedAt}` })
+  };
+}
+
 /**
  * Applies the session_acceptance rule to a session whose agent has finished its turn: auto-complete it (which pushes
  * the branch as before) or raise a decision. An agent that ended by asking a question gets that question raised in
  * plain language instead. Each idle turn is evaluated at most once: every outcome except acceptance leaves a decision
- * whose dedupe key names the turn.
+ * whose dedupe key names the turn. The order of the phases below is the change delivery workflow's (lib/workflows).
  */
 export async function evaluateFinishedSession(sessionId: string, deps: FinishedWorkDeps = {}): Promise<FinishedWorkResult> {
   const session = getSessionById(sessionId);
@@ -249,209 +269,232 @@ export async function evaluateFinishedSession(sessionId: string, deps: FinishedW
     return { action: "skipped", reason: "already decided for this turn" };
   }
   evaluating.add(sessionId);
-  const projectId = session.projectId;
-  const title = titleOf(session);
-  const link = `/projects/${projectId}/sessions/${sessionId}`;
-  const log = logger.withRequestContext({ projectId, sessionId, userId: session.userId, requestId: `autopilot-${sessionId}-${turn.endedAt}` });
   try {
-    const messageKind = classifyAgentMessage(turn.lastText);
-    if (messageKind !== "done") {
-      const excerpt = redactText((turn.lastText ?? "").trim()).slice(-1200);
-      const { item, created } = requestDecision({
-        projectId,
-        dedupeKey: `agent_question:${sessionId}:${turn.endedAt}`,
-        title: messageKind === "question" ? `The agent has a question: ${title}` : `The agent is stuck: ${title}`,
-        question:
-          messageKind === "question"
-            ? "The agent working on this stopped to ask you something. What should it do?"
-            : "The agent working on this says it cannot continue without a person. What should it do?",
-        context: `What the agent said:\n"${excerpt}"\n\nThe app cannot answer this for you. Your answer is sent to the agent and it carries on.`,
-        options: [
-          { id: "answer", label: "Answer the agent", description: "Send your answer and let the agent continue.", needsText: true },
-          { id: "stop", label: "Stop this work", description: "Mark the session as failed. Nothing is published." }
-        ],
-        ruleId: messageKind === "blocker" ? "hard_stop:agent_requested" : "agent_question",
-        link,
-        action: { type: "agent_question", sessionId }
-      });
-      log.info("agent question raised", { decisionId: item.id, created, kind: messageKind });
-      return { action: "asked", sessionId, decisionId: item.id, created };
-    }
+    return await evaluateDeliveryTurn(sessionId, { endedAt: turn.endedAt, lastText: turn.lastText }, deps);
+  } finally {
+    evaluating.delete(sessionId);
+  }
+}
 
-    const policy = loadPolicy(projectId);
+export type TurnCheck = { proceed: false; result: FinishedWorkResult } | { proceed: true; inspection: CheckoutInspection };
 
-    // Work sent back because it conflicted with (or broke) the integration branch is only done once the branch contains
-    // that branch. Without this check an agent that answered something else (e.g. a restart's "continue the plan") went
-    // straight to the owners' review and was accepted with the conflict still there.
-    const handedBack = session.integrationState?.status;
-    if (handedBack === "conflict" || handedBack === "checks_failed") {
-      const runner = deps.runner ?? defaultCheckoutRunner;
-      const contains = await runner({
-        projectId,
-        cwd: sessionWorkingDirectory(session),
-        command: "git",
-        args: ["merge-base", "--is-ancestor", INTEGRATION_BRANCH, "HEAD"],
-        timeoutMs: GIT_TIMEOUT_MS
-      });
-      if (contains.status !== 0) {
-        const attempts = recordFailure("integration_update", sessionId);
-        const detail = session.integrationState?.message ?? "";
-        if (attempts <= policy.rules.escalation.maxFailures) {
-          const started = await (deps.startAgent ?? startAgentInBackground)({
-            sessionId,
-            message: `Your branch does not contain the latest ${INTEGRATION_BRANCH} yet, so this is not finished.\n\n${buildHandBackMessage(handedBack, detail)}`
-          });
-          if (started.ok) {
-            recordAutopilotEvent({
-              projectId,
-              ruleId: "session_acceptance",
-              kind: "automatic",
-              summary: `Asked ${sessionId} again to update onto ${INTEGRATION_BRANCH}`,
-              outcome: "The agent finished without merging the integration branch it was sent back for.",
-              refs: { sessionId }
-            });
-            return { action: "integration_update_requested", sessionId };
-          }
-          log.warn("could not hand work back to update onto the integration branch", { reason: started.reason });
-        }
-        const { item, created } = requestDecision({
-          projectId,
-          dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
-          title: `Review finished work: ${title}`,
-          question: "The agent says it has finished, but its branch still does not include the other accepted work it conflicted with. What should happen?",
-          context: `It was asked ${attempts} time${attempts === 1 ? "" : "s"} to merge ${INTEGRATION_BRANCH} into its branch.\n\n${detail}`,
-          options: acceptOptions(),
-          ruleId: "session_acceptance",
-          link,
-          action: { type: "accept_work", sessionId }
+/** Phase 1: a question or blocker, an unfinished integration hand-back, then the checkout's state and checks. */
+export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, deps: FinishedWorkDeps = {}): Promise<TurnCheck> {
+  const { session, projectId, title, link, log } = turnContext(sessionId, turn);
+  const messageKind = classifyAgentMessage(turn.lastText);
+  if (messageKind !== "done") {
+    const excerpt = redactText((turn.lastText ?? "").trim()).slice(-1200);
+    const { item, created } = requestDecision({
+      projectId,
+      dedupeKey: `agent_question:${sessionId}:${turn.endedAt}`,
+      title: messageKind === "question" ? `The agent has a question: ${title}` : `The agent is stuck: ${title}`,
+      question:
+        messageKind === "question"
+          ? "The agent working on this stopped to ask you something. What should it do?"
+          : "The agent working on this says it cannot continue without a person. What should it do?",
+      context: `What the agent said:\n"${excerpt}"\n\nThe app cannot answer this for you. Your answer is sent to the agent and it carries on.`,
+      options: [
+        { id: "answer", label: "Answer the agent", description: "Send your answer and let the agent continue.", needsText: true },
+        { id: "stop", label: "Stop this work", description: "Mark the session as failed. Nothing is published." }
+      ],
+      ruleId: messageKind === "blocker" ? "hard_stop:agent_requested" : "agent_question",
+      link,
+      action: { type: "agent_question", sessionId }
+    });
+    log.info("agent question raised", { decisionId: item.id, created, kind: messageKind });
+    return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
+  }
+
+  const policy = loadPolicy(projectId);
+
+  // Work sent back because it conflicted with (or broke) the integration branch is only done once the branch contains
+  // that branch. Without this check an agent that answered something else (e.g. a restart's "continue the plan") went
+  // straight to the owners' review and was accepted with the conflict still there.
+  const handedBack = session.integrationState?.status;
+  if (handedBack === "conflict" || handedBack === "checks_failed") {
+    const runner = deps.runner ?? defaultCheckoutRunner;
+    const contains = await runner({
+      projectId,
+      cwd: sessionWorkingDirectory(session),
+      command: "git",
+      args: ["merge-base", "--is-ancestor", INTEGRATION_BRANCH, "HEAD"],
+      timeoutMs: GIT_TIMEOUT_MS
+    });
+    if (contains.status !== 0) {
+      const attempts = recordFailure("integration_update", sessionId);
+      const detail = session.integrationState?.message ?? "";
+      if (attempts <= policy.rules.escalation.maxFailures) {
+        const started = await (deps.startAgent ?? startAgentInBackground)({
+          sessionId,
+          message: `Your branch does not contain the latest ${INTEGRATION_BRANCH} yet, so this is not finished.\n\n${buildHandBackMessage(handedBack, detail)}`
         });
-        return { action: "asked", sessionId, decisionId: item.id, created };
+        if (started.ok) {
+          recordAutopilotEvent({
+            projectId,
+            ruleId: "session_acceptance",
+            kind: "automatic",
+            summary: `Asked ${sessionId} again to update onto ${INTEGRATION_BRANCH}`,
+            outcome: "The agent finished without merging the integration branch it was sent back for.",
+            refs: { sessionId }
+          });
+          return { proceed: false, result: { action: "integration_update_requested", sessionId } };
+        }
+        log.warn("could not hand work back to update onto the integration branch", { reason: started.reason });
       }
-      clearFailures("integration_update", sessionId);
-    }
-
-    let inspection: CheckoutInspection;
-    try {
-      inspection = await inspectCheckout(projectId, deps, sessionId);
-    } catch (error) {
-      log.error("checkout inspection failed", { error: serializeError(error) });
       const { item, created } = requestDecision({
         projectId,
         dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
         title: `Review finished work: ${title}`,
-        question: "The agent says it has finished, but the app could not check its work. Do you want to accept it?",
-        context: "The app could not inspect the project's files, so it cannot vouch for the work. Open the session to look at it yourself.",
+        question: "The agent says it has finished, but its branch still does not include the other accepted work it conflicted with. What should happen?",
+        context: `It was asked ${attempts} time${attempts === 1 ? "" : "s"} to merge ${INTEGRATION_BRANCH} into its branch.\n\n${detail}`,
         options: acceptOptions(),
         ruleId: "session_acceptance",
         link,
         action: { type: "accept_work", sessionId }
       });
-      return { action: "asked", sessionId, decisionId: item.id, created };
+      return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
     }
+    clearFailures("integration_update", sessionId);
+  }
 
-    await recordChangedAreas(session, inspection, deps);
+  let inspection: CheckoutInspection;
+  try {
+    inspection = await inspectCheckout(projectId, deps, sessionId);
+  } catch (error) {
+    log.error("checkout inspection failed", { error: serializeError(error) });
+    const { item, created } = requestDecision({
+      projectId,
+      dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
+      title: `Review finished work: ${title}`,
+      question: "The agent says it has finished, but the app could not check its work. Do you want to accept it?",
+      context: "The app could not inspect the project's files, so it cannot vouch for the work. Open the session to look at it yourself.",
+      options: acceptOptions(),
+      ruleId: "session_acceptance",
+      link,
+      action: { type: "accept_work", sessionId }
+    });
+    return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
+  }
 
-    if (inspection.typecheck === "failed" || inspection.tests === "failed") {
-      recordFailure("checks", sessionId);
-    } else if (inspection.typecheck === "passed" && inspection.tests === "passed") {
-      clearFailures("checks", sessionId);
-    }
-    const askForDecision = (reason: string, ruleId: string, more: string): FinishedWorkResult => {
-      const { item, created } = requestDecision({
-        projectId,
-        dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
-        title: `Review finished work: ${title}`,
-        question: "The agent says it has finished. Do you want to accept its work?",
-        context: `${reason}\n\n${plainChecks(inspection)}${more ? `\n\n${more}` : ""}`,
-        options: acceptOptions(),
-        ruleId,
-        link,
-        action: { type: "accept_work", sessionId }
-      });
-      log.info("finished work needs a decision (owner review)", { decisionId: item.id, created, rule: ruleId });
-      return { action: "asked", sessionId, decisionId: item.id, created, inspection };
-    };
+  await recordChangedAreas(session, inspection, deps);
 
-    // Owners of the areas this work touches review the diff before it is accepted (only work that passes its checks).
-    let ownerNote = "";
-    let ownerHardStop = false;
-    let ownerDecisions: OwnerDecisionSummary[] = [];
-    if (inspection.commitsAhead > 0 && inspection.clean && inspection.typecheck === "passed" && inspection.tests === "passed") {
-      const review = await reviewFinishedWork(sessionId, deps.runner ?? defaultCheckoutRunner, deps.owner);
-      if (review.status !== "none") {
-        ownerNote = describeOwnerDecisions(review.decisions);
-        ownerDecisions = review.decisions;
-        ownerHardStop = diffHardStopPaths(review.files ?? []).length > 0;
-      }
-      if (review.status === "changes_requested") {
-        const attempts = recordFailure("owner_review", sessionId);
-        if (attempts <= policy.rules.escalation.maxFailures) {
-          const started = await (deps.startAgent ?? startAgentInBackground)({ sessionId, message: buildOwnerHandBackMessage(review.reasons) });
-          if (started.ok) {
-            recordAutopilotEvent({ projectId, ruleId: "owner_review", kind: "automatic", summary: `Sent ${sessionId} back to the owners' requested changes`, outcome: review.reasons.join(" | "), refs: { sessionId } });
-            return { action: "owner_changes_requested", sessionId, reasons: review.reasons };
-          }
-          log.warn("could not hand work back to its session", { reason: started.reason });
-        }
-        return askForDecision(
-          `The owners asked for changes ${attempts} time${attempts === 1 ? "" : "s"} and the work is not there yet, or the agent could not be restarted.`,
-          "owner_review",
-          `${review.reasons.join("\n")}${ownerNote}`
-        );
-      }
-      if (review.status === "escalate") {
-        return askForDecision(review.summary, "owner_review", `${review.recommendation}${ownerNote}`);
-      }
-      clearFailures("owner_review", sessionId);
-    }
-    if (ownerHardStop) {
-      return askForDecision("This work changes the intervention policy or the host safety list, which always needs a person.", "hard_stop:policy_change", ownerNote);
-    }
+  if (inspection.typecheck === "failed" || inspection.tests === "failed") {
+    recordFailure("checks", sessionId);
+  } else if (inspection.typecheck === "passed" && inspection.tests === "passed") {
+    clearFailures("checks", sessionId);
+  }
+  return { proceed: true, inspection };
+}
 
-    const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });
-    const actor = autopilotActorUserId(projectId);
+/** Only work that passes its checks goes to the owners. */
+export function isReviewable(inspection: AcceptanceChecks): boolean {
+  return inspection.commitsAhead > 0 && inspection.clean && inspection.typecheck === "passed" && inspection.tests === "passed";
+}
 
-    if (gate.outcome === "auto" && actor) {
-      transitionSession(sessionId, "completed", { actorUserId: actor });
-      recordAutopilotEvent({
-        projectId,
-        ruleId: gate.ruleId,
-        kind: "automatic",
-        summary: `Accepted finished work: ${title}`,
-        outcome: `${inspection.commitsAhead} commit${inspection.commitsAhead === 1 ? "" : "s"} on ${inspection.branch}; type check and tests passed. Branch published for review.`,
-        refs: { sessionId }
-      });
-      log.info("finished work accepted automatically", { branch: inspection.branch, commits: inspection.commitsAhead });
-      recordMergeDeployDecisions(sessionId);
-      recordSecurityChanges(sessionId, ownerDecisions);
-      return { action: "accepted", sessionId, gate, inspection };
-    }
-
-    const repeated = failureCount("checks", sessionId);
-    const escalation =
-      repeated >= policy.rules.escalation.maxFailures
-        ? `\n\nThe checks have failed ${repeated} times in a row for this work, so the app is not trying again by itself.`
-        : "";
-    const reason = gate.outcome === "auto" ? "The app has no user to publish the branch as, so it cannot accept this on its own." : gate.reason;
+/**
+ * Phase 3, after the owners' reviews (`review`; "none" when no owner is affected): hand back once with every reason,
+ * ask a person, or accept per the session_acceptance rule.
+ */
+export async function concludeFinishedTurn(
+  sessionId: string,
+  turn: FinishedTurn,
+  inspection: CheckoutInspection,
+  review: OwnerGateResult,
+  deps: FinishedWorkDeps = {}
+): Promise<FinishedWorkResult> {
+  const { projectId, title, link, log } = turnContext(sessionId, turn);
+  const policy = loadPolicy(projectId);
+  const askForDecision = (reason: string, ruleId: string, more: string): FinishedWorkResult => {
     const { item, created } = requestDecision({
       projectId,
       dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
       title: `Review finished work: ${title}`,
       question: "The agent says it has finished. Do you want to accept its work?",
-      context: `${reason}\n\n${plainChecks(inspection)}${inspection.typecheckOutput && inspection.typecheck === "failed" ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
-        inspection.testsOutput && inspection.tests === "failed" ? `\n\nTest output:\n${inspection.testsOutput}` : ""
-      }${escalation}${ownerNote}`,
+      context: `${reason}\n\n${plainChecks(inspection)}${more ? `\n\n${more}` : ""}`,
       options: acceptOptions(),
-      ruleId: gate.ruleId,
+      ruleId,
       link,
-      severity: inspection.typecheck === "failed" || inspection.tests === "failed" ? "warning" : "info",
       action: { type: "accept_work", sessionId }
     });
-    log.info("finished work needs a decision", { decisionId: item.id, created, rule: gate.ruleId });
-    return { action: "asked", sessionId, decisionId: item.id, created, gate, inspection };
-  } finally {
-    evaluating.delete(sessionId);
+    log.info("finished work needs a decision (owner review)", { decisionId: item.id, created, rule: ruleId });
+    return { action: "asked", sessionId, decisionId: item.id, created, inspection };
+  };
+
+  let ownerNote = "";
+  let ownerHardStop = false;
+  let ownerDecisions: OwnerDecisionSummary[] = [];
+  if (isReviewable(inspection)) {
+    if (review.status !== "none") {
+      ownerNote = describeOwnerDecisions(review.decisions);
+      ownerDecisions = review.decisions;
+      ownerHardStop = diffHardStopPaths(review.files ?? []).length > 0;
+    }
+    if (review.status === "changes_requested") {
+      const attempts = recordFailure("owner_review", sessionId);
+      if (attempts <= policy.rules.escalation.maxFailures) {
+        const started = await (deps.startAgent ?? startAgentInBackground)({ sessionId, message: buildOwnerHandBackMessage(review.reasons) });
+        if (started.ok) {
+          recordAutopilotEvent({ projectId, ruleId: "owner_review", kind: "automatic", summary: `Sent ${sessionId} back to the owners' requested changes`, outcome: review.reasons.join(" | "), refs: { sessionId } });
+          return { action: "owner_changes_requested", sessionId, reasons: review.reasons };
+        }
+        log.warn("could not hand work back to its session", { reason: started.reason });
+      }
+      return askForDecision(
+        `The owners asked for changes ${attempts} time${attempts === 1 ? "" : "s"} and the work is not there yet, or the agent could not be restarted.`,
+        "owner_review",
+        `${review.reasons.join("\n")}${ownerNote}`
+      );
+    }
+    if (review.status === "escalate") {
+      return askForDecision(review.summary, "owner_review", `${review.recommendation}${ownerNote}`);
+    }
+    clearFailures("owner_review", sessionId);
   }
+  if (ownerHardStop) {
+    return askForDecision("This work changes the intervention policy or the host safety list, which always needs a person.", "hard_stop:policy_change", ownerNote);
+  }
+
+  const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });
+  const actor = autopilotActorUserId(projectId);
+
+  if (gate.outcome === "auto" && actor) {
+    transitionSession(sessionId, "completed", { actorUserId: actor });
+    recordAutopilotEvent({
+      projectId,
+      ruleId: gate.ruleId,
+      kind: "automatic",
+      summary: `Accepted finished work: ${title}`,
+      outcome: `${inspection.commitsAhead} commit${inspection.commitsAhead === 1 ? "" : "s"} on ${inspection.branch}; type check and tests passed. Branch published for review.`,
+      refs: { sessionId }
+    });
+    log.info("finished work accepted automatically", { branch: inspection.branch, commits: inspection.commitsAhead });
+    recordMergeDeployDecisions(sessionId);
+    recordSecurityChanges(sessionId, ownerDecisions);
+    return { action: "accepted", sessionId, gate, inspection };
+  }
+
+  const repeated = failureCount("checks", sessionId);
+  const escalation =
+    repeated >= policy.rules.escalation.maxFailures
+      ? `\n\nThe checks have failed ${repeated} times in a row for this work, so the app is not trying again by itself.`
+      : "";
+  const reason = gate.outcome === "auto" ? "The app has no user to publish the branch as, so it cannot accept this on its own." : gate.reason;
+  const { item, created } = requestDecision({
+    projectId,
+    dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
+    title: `Review finished work: ${title}`,
+    question: "The agent says it has finished. Do you want to accept its work?",
+    context: `${reason}\n\n${plainChecks(inspection)}${inspection.typecheckOutput && inspection.typecheck === "failed" ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
+      inspection.testsOutput && inspection.tests === "failed" ? `\n\nTest output:\n${inspection.testsOutput}` : ""
+    }${escalation}${ownerNote}`,
+    options: acceptOptions(),
+    ruleId: gate.ruleId,
+    link,
+    severity: inspection.typecheck === "failed" || inspection.tests === "failed" ? "warning" : "info",
+    action: { type: "accept_work", sessionId }
+  });
+  log.info("finished work needs a decision", { decisionId: item.id, created, rule: gate.ruleId });
+  return { action: "asked", sessionId, decisionId: item.id, created, gate, inspection };
 }
 
 function acceptOptions() {

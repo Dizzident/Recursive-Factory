@@ -60,3 +60,10 @@ Detection reads words, not meaning (`lib/autonomy/hard-stops.ts`): a mention is 
 ## 7. Changes to this policy
 
 Tightening is the Security owner's call. Weakening, or removing a host safety list entry, is a person's decision. Accepted security changes are recorded in `change-log.md`.
+
+## Workflows
+
+- Edits of the change delivery and release workflows wait for a person as listed in the table in `../WORKFLOWS.md` (`lib/workflows/loosening.ts`, `editing.ts`). An administrator approves, never the one who asked unless there is no other active administrator (`lib/autonomy/decisions.ts`).
+- A diff to `lib/workflows/templates.ts` or `loosening.ts` asks a person (`diffHardStopPaths`).
+- Thread text is redacted before storage and in the live view; its links must be app paths (`lib/workflows/thread.ts`, `links.ts`). The live stream re-checks access before every push.
+- Cancelling a run does **not** stop agent activity (`cancelRun`, `lib/workflows/engine.ts`): stop the session itself.

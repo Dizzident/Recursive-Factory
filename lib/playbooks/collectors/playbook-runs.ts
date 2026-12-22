@@ -1,6 +1,7 @@
 import { getLatestPlaybookRun, getPlaybook, listAttentionItems, listPlaybookProposals, listPlaybooks } from "@/lib/mock-db";
 import { describeChange } from "@/lib/playbooks/proposals";
 import { capText, oneLine } from "@/lib/playbooks/text";
+import { cycleRunsOf } from "@/lib/workflows/cycle";
 import { COLLECTOR_MAX_CHARS } from "./types";
 import type { CollectorContext } from "./types";
 
@@ -9,11 +10,17 @@ export function collectPlaybookRuns(context: CollectorContext): string {
   const others = listPlaybooks({ projectIds: [context.project.id] }).filter((playbook) => playbook.id !== context.playbook.id);
   const lines: string[] = [];
 
+  const cycle = context.cycle ? cycleRunsOf(context.cycle.runId) : undefined;
+  if (cycle) {
+    lines.push("Only the runs of today's cycle are listed. Say in your report which inputs are missing and why.");
+    for (const missing of cycle.missing) lines.push(`- MISSING ${missing}`);
+  }
   if (!others.length) {
     lines.push("There are no other playbooks in this project.");
   }
   for (const playbook of others) {
-    const run = getLatestPlaybookRun(playbook.id);
+    const run = cycle ? cycle.runs.get(playbook.id) : getLatestPlaybookRun(playbook.id);
+    if (!run && cycle) continue;
     if (!run) {
       lines.push(`- ${playbook.name} (${playbook.category}, ${playbook.enabled ? "enabled" : "disabled"}): never run`);
       continue;
