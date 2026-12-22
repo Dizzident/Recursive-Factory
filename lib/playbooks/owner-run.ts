@@ -24,7 +24,7 @@ import type { CollectorFn } from "@/lib/playbooks/collectors/types";
 import { DOC_CHANGE_SCHEMA, describeDocChange, parseDocChange } from "@/lib/playbooks/doc-change";
 import { OWNER_TASK_LABELS } from "@/lib/playbooks/owner-templates";
 import { capText, redactText } from "@/lib/playbooks/text";
-import { HARD_STOPS } from "@/lib/autonomy/policy";
+import { hasVisibleText, HARD_STOPS } from "@/lib/autonomy/policy";
 import type { ConsultAnswer, HardStopFinding, OwnerRunRecord, OwnerVerdict, Playbook, PlaybookCollectorId, PlaybookRun } from "@/lib/types";
 
 const logger = getLogger("playbooks.owner-run");
@@ -115,7 +115,7 @@ export const VERDICT_SCHEMA = {
         type: "object",
         properties: {
           category: { type: "string", enum: Object.keys(HARD_STOPS) },
-          finding: { type: "string", enum: ["mentions_only", "acts"] },
+          finding: { type: "string", enum: ["mentions_only", "tightens", "acts"] },
           reason: { type: "string", description: "Why, quoting the plan's words." }
         },
         required: ["category", "finding", "reason"]
@@ -125,16 +125,22 @@ export const VERDICT_SCHEMA = {
   required: ["decision", "summary"]
 };
 
-/** Findings on hard stops; an entry without a known category, a finding or a reason is dropped (it clears nothing). */
+/**
+ * Findings on hard stops. An entry without a known category is dropped (it clears nothing). For a known category, only an
+ * exact `mentions_only` or `tightens` with a reason that has visible text is taken as given; anything else (`acts`, an
+ * unknown or misspelt finding, a blank reason) counts as `acts`, so a malformed finding can only keep a stop. Every entry is
+ * read, so an `acts` after many others still counts.
+ */
 function parseStopFindings(value: unknown): HardStopFinding[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const findings: HardStopFinding[] = [];
-  for (const entry of value.slice(0, 12)) {
+  for (const entry of value) {
     const item = (entry ?? {}) as Record<string, unknown>;
     const category = typeof item.category === "string" && Object.hasOwn(HARD_STOPS, item.category) ? item.category : "";
-    const finding = item.finding === "mentions_only" || item.finding === "acts" ? item.finding : undefined;
+    if (!category) continue;
     const reason = str(item.reason, 600);
-    if (category && finding && reason) findings.push({ category, finding, reason });
+    const clears = (item.finding === "mentions_only" || item.finding === "tightens") && hasVisibleText(reason);
+    findings.push({ category, finding: clears ? (item.finding as "mentions_only" | "tightens") : "acts", reason: hasVisibleText(reason) ? reason : "The owner gave no usable finding or reason." });
   }
   return findings.length ? findings : undefined;
 }
@@ -213,7 +219,8 @@ const ROLE_SUFFIX: Record<OwnerRunRecord["kind"], string> = {
   plan_review: [
     "You are REVIEWING a plan before it runs. Judge it against your documents. Decide: approve; request_changes (concrete reasons; the plan is revised); or escalate (only when a person must decide, with a plain-language summary and your recommendation).",
     "When the question lists hard stops, give one `hardStops` entry per listed stop. They were found by a keyword check that reads words, not meaning. Use `acts` when the plan does the thing: it reads, stores, adds, changes, rotates, prints or moves a credential, secret or token, or changes how one is kept or who gets it; it deletes or overwrites data, repositories, projects, branches or files other than its own temporary ones, or changes what deleting does; it changes who has access, a role or a membership, or how access is checked; it changes the intervention policy, its presets or gates, the hard stops or the host safety list, or how any of them is applied. Use `mentions_only` when the plan names the thing only to keep it out, guard, redact, test or document it without changing how it works, or the word means something else (a temporary folder its own tests remove, the Unix user a project runs as). Quote the plan's words in `reason`. If you cannot tell, it `acts`.",
-    "Only the Security owner's `mentions_only` clears a stop, and only for credentials, deleting things, user access and the intervention policy; with every owner approving, the plan then runs without asking a person, and your finding is recorded for the person to check later. Payments, force pushes and an agent asking for a human always reach a person, whatever you find. Other owners: judge the design, and report `acts` only when you see it."
+    "Use `tightens` only for credentials, user access or the intervention policy, when the plan does the thing but every effect is stricter than today: it removes access, adds a check or a stop, or keeps a credential out. It is never `tightens` when the plan reads, prints, stores, copies, rotates or moves a credential value (even to check that it is gone), grants anyone access, adds, removes or changes a person's account, membership or role, turns a check off, adds an exception or a switch that turns a protection off, or when any part loosens something: then it `acts`. Name in `reason` what becomes stricter and confirm that nothing becomes allowed.",
+    "Only the Security owner's `mentions_only`, or its `tightens` for credentials, user access and the intervention policy, clears a stop; `mentions_only` also clears deleting things. With every owner approving, the plan then runs without asking a person, and your finding is recorded for the person to check later. Payments, force pushes and an agent asking for a human always reach a person, whatever you find. Other owners: judge the design, and report `acts` only when you see it."
   ].join("\n\n")
 };
 

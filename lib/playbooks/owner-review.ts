@@ -70,25 +70,25 @@ export async function readSessionChange(sessionId: string, runner: GitRunner): P
   // The integration branch first: sessions merge it in, so measured from the default branch (which lags behind) a change
   // also showed every other session's accepted work, and owners reviewed, or stopped on, files it never touched.
   let base: string = INTEGRATION_BRANCH;
-  let names = await git(["diff", "--name-only", `${base}...HEAD`]);
+  let names = await git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]);
   // Else the session's own starting commit when known (it may be ahead of the default branch), else the default branch.
   if (names.status !== 0) {
     base = session.baseCommit ?? `origin/${defaultBranch}`;
-    names = await git(["diff", "--name-only", `${base}...HEAD`]);
+    names = await git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]);
   }
   if (names.status !== 0 && session.baseCommit) {
     base = `origin/${defaultBranch}`;
-    names = await git(["diff", "--name-only", `${base}...HEAD`]);
+    names = await git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]);
   }
   if (names.status !== 0) {
     base = defaultBranch;
-    names = await git(["diff", "--name-only", `${base}...HEAD`]);
+    names = await git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]);
   }
   if (names.status !== 0) return undefined;
   const files = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
   const diffs: Record<string, string> = {};
   for (const file of files.slice(0, 200)) {
-    const diff = await git(["diff", `${base}...HEAD`, "--", file]);
+    const diff = await git(["diff", "--no-renames", `${base}...HEAD`, "--", file]);
     if (diff.status === 0) diffs[file] = diff.stdout;
   }
   return { files, diffs };
@@ -388,7 +388,7 @@ export function describeOwnerDecisions(decisions: readonly OwnerDecisionSummary[
     .map(
       (d) =>
         `- ${d.ownerName} (${d.decision.replace("_", " ")}): ${d.summary}${d.reasons?.length ? ` Concerns: ${d.reasons.join("; ")}` : ""}${d.recommendation ? ` Recommendation: ${d.recommendation}` : ""}${
-          d.hardStops?.length ? ` Hard stops: ${d.hardStops.map((f) => `${f.category} ${f.finding === "acts" ? "is done" : "only mentioned"} (${f.reason})`).join("; ")}` : ""
+          d.hardStops?.length ? ` Hard stops: ${d.hardStops.map((f) => `${f.category} ${f.finding === "acts" ? "is done" : f.finding === "tightens" ? "is done, only stricter" : "only mentioned"} (${f.reason})`).join("; ")}` : ""
         }`
     )
     .join("\n")}`;

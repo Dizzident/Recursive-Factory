@@ -589,7 +589,11 @@ export interface ConsultAnswer {
 export interface HardStopFinding {
   /** A `HardStopCategory` (kept as a string here; `lib/types.ts` does not import the policy). */
   category: string;
-  finding: "mentions_only" | "acts";
+  /**
+   * `acts`: the plan does it. `tightens`: it does it, but only makes things stricter (nothing becomes allowed that was not,
+   * no credential value is read, printed, stored or moved, nobody gains access). `mentions_only`: it only names it.
+   */
+  finding: "mentions_only" | "tightens" | "acts";
   /** Why, quoting the plan: shown in the audit list and the digest. */
   reason: string;
 }
