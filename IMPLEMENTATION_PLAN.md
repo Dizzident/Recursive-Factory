@@ -601,6 +601,7 @@ Not done or not verified:
 ## Improvement tasks from s-1226 and s-1230: temp directories
 
 - [x] it-582, it-601, it-604: already in place through it-579 and it-569; no test code changed. Verified 2026-12-22: the full suite (1220 passed, 3 skipped) left nothing in a private TMPDIR, and typecheck passed (lint: 0 errors, 4 warnings)
+- [x] it-608: already in place through it-579 and it-569; no test code changed. Verified 2026-12-22: the full suite (1235 passed, 3 skipped) left nothing in a private TMPDIR, and typecheck passed (lint: 0 errors, 4 warnings)
 
 ## it-589: environment of maintenance commands
 
