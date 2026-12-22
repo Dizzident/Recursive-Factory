@@ -64,3 +64,7 @@ Schema v8 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a
 ## Security
 
 Agents still never get GitHub credentials, app secrets, the database or logs. Pushes are branch-only (never the default branch, never forced, explicit URL, no hooks). Every git command of a worktree goes through the hardened runner; `extensions.worktreeConfig` in a checkout's config now blocks authenticated commands (per-worktree config is not covered by the config check).
+
+## What holds a slot
+
+Only a session whose agent is working (or starting) holds one of the project's slots. A session whose agent finished its turn and waits for checks, owner review or a person's decision does not, so waiting work never keeps the factory idle; its areas still count until its change is merged, and if it is sent back to work it may briefly run above the limit. A dispatched session whose planning was interrupted by a restart (no plan decision after 10 minutes, not waiting to start) is closed at the next dispatch pass and its tasks go back in the queue without a hold (`releaseInterruptedPlans`).

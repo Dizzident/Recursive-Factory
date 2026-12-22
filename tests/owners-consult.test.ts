@@ -60,7 +60,7 @@ describe("owned documents collector", () => {
     writeFileSync(join(repoRoot, "docs/architecture/big.md"), "x".repeat(55_000));
     const out = await runCollectors(["owned_documents"], { project, playbook: architect, now: new Date(), repoRoot });
     expect(out.owned_documents.length).toBeLessThan(41_000);
-  });
+  }, 30_000); // Reads real documents from disk: under a busy machine it took over 5 s (s-1226 failed its checks on this).
 });
 
 describe("consult", () => {

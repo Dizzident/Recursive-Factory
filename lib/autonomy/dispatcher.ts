@@ -21,6 +21,7 @@ import { noteUsageLimit, usageLimitedUntil } from "@/lib/dispatch/usage-limit";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   createSession,
+  findDecisionByKey,
   getAgentById,
   getImprovementTask,
   getPlaybookProposal,
@@ -38,6 +39,7 @@ import {
   writeMetadataValue
 } from "@/lib/mock-db";
 import {
+  activeSessions,
   describeCapacityShortfall,
   inFlightSessions,
   isSlotReserved,
@@ -173,7 +175,7 @@ export function startBlocker(session: Session): string | undefined {
     return describeCapacityShortfall(capacity);
   }
   const areas = sessionAreas(session);
-  for (const other of runningSessions(session.projectId, session.id)) {
+  for (const other of activeSessions(session.projectId, session.id)) {
     const overlap = firstOverlap(areas, sessionAreas(other));
     if (overlap) {
       return overlap === "unknown"
@@ -500,7 +502,43 @@ export function queuedTasksFor(projectId: string): ImprovementTask[] {
  * One dispatcher pass for a project: starts up to min(project limit, global capacity) sessions at once. Batches are
  * chosen so that no two running batches change the same part of the code; the rest wait, with the reason recorded.
  */
+/** How long a planned session may sit without its plan decision before it counts as interrupted. */
+const INTERRUPTED_PLAN_MS = 10 * 60_000;
+
+/**
+ * Sessions whose planning was cut off (the app restarted between creating the session and asking about or starting its
+ * plan): approved or refining, not waiting to start, no plan decision ever raised. They hold a planning slot and their
+ * tasks forever. They are closed and their tasks go straight back to the queue (no hold: nothing was wrong with them).
+ */
+export function releaseInterruptedPlans(projectId: string, now: Date = new Date()): string[] {
+  const released: string[] = [];
+  for (const session of listSessionsForProject(projectId)) {
+    if (!session.dispatchedTaskIds?.length || (session.status !== "approved" && session.status !== "refining") || session.autoStart) continue;
+    if (now.getTime() - Date.parse(session.updatedAt) < INTERRUPTED_PLAN_MS || findDecisionByKey(projectId, `plan:${session.id}`)) continue;
+    transitionSessionStatus(session.id, "failed", { errorSummary: "Planning was interrupted (the app restarted); its tasks went back in the queue.", skipReflection: true });
+    patchSession(session.id, { autoStart: false, waitReason: undefined });
+    cleanupSessionWorktree(session.id);
+    for (const taskId of session.dispatchedTaskIds) {
+      if (getImprovementTask(taskId)?.dispatchSessionId === session.id) {
+        patchImprovementTask(taskId, { status: "queued", dispatchSessionId: undefined, holdUntil: undefined, holdReason: undefined });
+      }
+    }
+    recordAutopilotEvent({
+      projectId,
+      ruleId: "escalation",
+      kind: "automatic",
+      summary: `Closed ${session.id}: its planning was interrupted`,
+      outcome: "No plan decision was ever raised for it; its tasks went back in the queue.",
+      refs: { sessionId: session.id }
+    });
+    logger.info("interrupted plan released", { projectId, sessionId: session.id });
+    released.push(session.id);
+  }
+  return released;
+}
+
 export async function dispatchProject(projectId: string, deps: DispatchDeps = {}): Promise<DispatchResult> {
+  releaseInterruptedPlans(projectId);
   const policy = loadPolicy(projectId);
   const queued = queuedTasksFor(projectId);
   if (!queued.length) {

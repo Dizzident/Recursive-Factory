@@ -2,13 +2,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { dispatchProject, getWaitingBatches, groupTasks, startOrQueueSession, startWaitingSessions } from "@/lib/autonomy/dispatcher";
+import { dispatchProject, getWaitingBatches, groupTasks, releaseInterruptedPlans, startBlocker, startOrQueueSession, startWaitingSessions } from "@/lib/autonomy/dispatcher";
+import { requestDecision } from "@/lib/autonomy/decisions";
 import { enqueueBackgroundJob, waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
 import { areaOfPath, areasFromPaths, areasOverlap, changedPathsFromPlanText, firstOverlap, isExclusive, predictAreas, predictAreasFromText } from "@/lib/dispatch/areas";
 import {
   createImprovementTaskFromPlaybook,
   createSession,
+  getImprovementTask,
   getSessionById,
+  patchImprovementTask,
   listSessionsForProject,
   patchSession,
   setProjectMaxParallelSessions,
@@ -257,5 +260,51 @@ describe("areas from the files a plan changes", () => {
     // Reading the text instead would have counted lib/mock-db and docs/security.
     expect(predictAreas(planText)).toEqual(expect.arrayContaining(["lib/mock-db", "docs/security"]));
     expect(changedPathsFromPlanText("Steps:\n1. x")).toEqual([]);
+  });
+});
+
+describe("slots held only by working agents", () => {
+  beforeEach(() => {
+    clearBusyProject();
+    clearQueuedTasks();
+  });
+
+  it("does not count a session whose agent finished its turn (waiting for review or a decision)", () => {
+    setProjectMaxParallelSessions(PROJECT, 2);
+    executingSession({ idle: false });
+    const finished = executingSession({ idle: true });
+    expect(sessionCapacity(PROJECT)).toMatchObject({ projectRunning: 1, available: 1 });
+    // Its changes are not merged yet, so its areas still keep overlapping work waiting.
+    patchSession(finished.id, { areas: ["lib/aaa"] });
+    const waiting = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Change lib/aaa/x.ts" });
+    patchSession(waiting.id, { areas: ["lib/aaa"] });
+    expect(startBlocker(getSessionById(waiting.id)!)).toContain(`Waiting for ${finished.id}: both change lib/aaa`);
+  });
+
+  it("closes a planned session whose planning was interrupted, and puts its tasks back without a hold", () => {
+    const queued = task("Tidy lib/aaa/one.ts");
+    const orphan = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Tidy lib/aaa/one.ts" });
+    setSessionPlan(orphan.id, "Steps:\n1. Tidy");
+    patchSession(orphan.id, { type: "improvement", dispatchedTaskIds: [queued.id] });
+    patchImprovementTask(queued.id, { status: "testing", dispatchSessionId: orphan.id });
+    const later = new Date(Date.now() + 11 * 60_000);
+    expect(releaseInterruptedPlans(PROJECT, new Date())).toEqual([]);
+    expect(releaseInterruptedPlans(PROJECT, later)).toEqual([orphan.id]);
+    expect(getSessionById(orphan.id)?.status).toBe("failed");
+    const back = getImprovementTask(queued.id)!;
+    expect(back.status).toBe("queued");
+    expect(back.dispatchSessionId).toBeUndefined();
+    expect(back.holdUntil).toBeUndefined();
+  });
+
+  it("leaves planned sessions alone that have a plan decision or are waiting to start", () => {
+    const withDecision = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "A" });
+    setSessionPlan(withDecision.id, "Steps:\n1. A");
+    patchSession(withDecision.id, { type: "improvement", dispatchedTaskIds: ["it-x1"] });
+    requestDecision({ projectId: PROJECT, dedupeKey: `plan:${withDecision.id}`, title: "Approve a plan", question: "?", context: "", options: [{ id: "approve", label: "Approve", description: "" }], ruleId: "plan_approval", link: "/", action: { type: "approve_plan", sessionId: withDecision.id } });
+    const waitingToStart = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "B" });
+    setSessionPlan(waitingToStart.id, "Steps:\n1. B");
+    patchSession(waitingToStart.id, { type: "improvement", dispatchedTaskIds: ["it-x2"], autoStart: true });
+    expect(releaseInterruptedPlans(PROJECT, new Date(Date.now() + 60 * 60_000))).toEqual([]);
   });
 });
