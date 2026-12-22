@@ -3349,7 +3349,8 @@ export function updateSessionReflectionStatus(
   const updated: Session = {
     ...session,
     reflectionStatus: status,
-    reflectionError: status === "failed" ? error || "Reflection failed." : undefined,
+    // Why it failed, or why it was skipped.
+    reflectionError: status === "failed" ? error || "Reflection failed." : status === "skipped" ? error : undefined,
     updatedAt: new Date().toISOString()
   };
   upsertRecord(TYPE_SESSION, sessionId, updated);
@@ -3542,11 +3543,10 @@ export function transitionSessionStatus(
     updatedAt: new Date().toISOString()
   };
 
-  if ((status === "completed" || status === "failed") && !options?.skipReflection) {
-    // Session End hook: the reflection itself runs in the background (lib/session-lifecycle.ts).
+  // Session End hook: the reflection itself runs in the background (lib/session-lifecycle.ts). A session is reflected
+  // on once: one that already has a status or a result (handed back, resumed) keeps it.
+  if ((status === "completed" || status === "failed") && !options?.skipReflection && !session.reflectionStatus && !session.reflectionData) {
     updated.reflectionStatus = "pending";
-    updated.reflectionData = undefined;
-    updated.reflectionError = undefined;
   }
 
   upsertRecord(TYPE_SESSION, sessionId, updated);

@@ -84,7 +84,7 @@ export interface Session {
   refinement?: string;
   reflectionData?: string;
   /** Lifecycle of the session-end reflection hook. Absent on legacy records (treat reflectionData as final). */
-  reflectionStatus?: "pending" | "running" | "completed" | "failed";
+  reflectionStatus?: "pending" | "running" | "completed" | "failed" | "skipped";
   reflectionError?: string;
   /** Outcome of pushing the session's branch to GitHub when it was completed. */
   branchPush?: SessionBranchPushRecord;

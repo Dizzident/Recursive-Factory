@@ -2,13 +2,16 @@ import { mkdirSync, rmSync } from "node:fs";
 
 import { describe, expect, it, vi } from "vitest";
 
+import * as backgroundJobs from "@/lib/claude/background-jobs";
 import { waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import {
   buildReflectionPrompt,
   formatReflectionText,
   parseReflectionResponse,
+  recoverPendingReflections,
   REFLECTION_SCHEMA,
+  reflectionMaxBudgetUsd,
   runSessionReflection,
   scheduleSessionReflection
 } from "@/lib/claude/session-reflection";
@@ -17,9 +20,11 @@ import {
   getSessionById,
   getSystemSettings,
   listImprovementTasks,
+  recordClaudeUsage,
   setSessionPlan,
   transitionSessionStatus,
-  updateSessionClaudeRuntime
+  updateSessionClaudeRuntime,
+  updateSessionReflectionStatus
 } from "@/lib/mock-db";
 import { integrationWorktreePath } from "@/lib/integration-state";
 
@@ -139,6 +144,7 @@ describe("runSessionReflection", () => {
     expect(runner.mock.calls[0]![0].prompt).not.toContain(checkout);
 
     mkdirSync(checkout, { recursive: true });
+    updateSessionReflectionStatus(sessionId, "pending");
     try {
       await runSessionReflection(sessionId, runner);
       expect(runner.mock.calls[1]![0].prompt).toContain(`\`${checkout}\``);
@@ -153,25 +159,109 @@ describe("runSessionReflection", () => {
     await runSessionReflection(sessionId, runnerReturning({ ok: false, code: "auth_unavailable", reason: "Not signed in" }));
     expect(getSessionById(sessionId)).toMatchObject({ reflectionStatus: "failed", reflectionError: "Not signed in" });
 
+    updateSessionReflectionStatus(sessionId, "pending");
     await runSessionReflection(sessionId, runnerReturning({ ok: true, text: "no json here" }));
     expect(getSessionById(sessionId)?.reflectionError).toContain("expected format");
   });
 
-  it("reflects again when the session ends again during a run", async () => {
+  it("reflects once when the session is handed back and completed again", async () => {
+    const sessionId = endedSession();
+    const runner = runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) });
+    await runSessionReflection(sessionId, runner);
+    const first = getSessionById(sessionId)!.reflectionData;
+
+    transitionSessionStatus(sessionId, "executing");
+    transitionSessionStatus(sessionId, "completed");
+    await runSessionReflection(sessionId, runner);
+
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(getSessionById(sessionId)).toMatchObject({ reflectionStatus: "completed", reflectionData: first });
+  });
+
+  it("reflects once when the session ends again during a run", async () => {
     const sessionId = endedSession();
     const runner = vi.fn(async () => {
-      if (runner.mock.calls.length === 1) {
-        // Session resumed and re-completed while the first reflection was in flight.
-        transitionSessionStatus(sessionId, "executing");
-        transitionSessionStatus(sessionId, "completed");
-      }
+      transitionSessionStatus(sessionId, "executing");
+      transitionSessionStatus(sessionId, "completed");
       return { ok: true as const, text: JSON.stringify(reflectionJson) };
     });
 
     await runSessionReflection(sessionId, runner);
 
-    expect(runner).toHaveBeenCalledTimes(2);
+    expect(runner).toHaveBeenCalledTimes(1);
     expect(getSessionById(sessionId)?.reflectionStatus).toBe("completed");
+  });
+
+  it("does not reflect again after a failure, a resume and a completion, until a person retries", async () => {
+    const sessionId = endedSession("failed");
+    await runSessionReflection(sessionId, runnerReturning({ ok: false, code: "claude_error", stopReason: "budget", reason: "spend limit" }));
+    transitionSessionStatus(sessionId, "executing");
+    transitionSessionStatus(sessionId, "completed");
+    const runner = runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) });
+    await runSessionReflection(sessionId, runner);
+
+    expect(runner).not.toHaveBeenCalled();
+    expect(getSessionById(sessionId)).toMatchObject({ reflectionStatus: "failed", reflectionError: "spend limit" });
+
+    updateSessionReflectionStatus(sessionId, "pending"); // what the Retry button does
+    await runSessionReflection(sessionId, runner);
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the cheaper model and a spend cap, both configurable", async () => {
+    const runner = runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) });
+    await runSessionReflection(endedSession(), runner);
+    expect(runner.mock.calls[0]![0]).toMatchObject({ model: "sonnet", maxBudgetUsd: 0.5 });
+
+    vi.stubEnv("RF_REFLECTION_MODEL", "haiku");
+    vi.stubEnv("RF_REFLECTION_MAX_BUDGET_USD", "1.25");
+    try {
+      await runSessionReflection(endedSession(), runner);
+      expect(runner.mock.calls[1]![0]).toMatchObject({ model: "haiku", maxBudgetUsd: 1.25 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    for (const value of ["0", "-1", "none", ""]) {
+      expect(reflectionMaxBudgetUsd({ RF_REFLECTION_MAX_BUDGET_USD: value } as unknown as NodeJS.ProcessEnv)).toBe(0.5);
+    }
+  });
+
+  it("skips a completed session with little recorded work, and no other", async () => {
+    const run = async (status: "completed" | "failed", costUsd?: number) => {
+      const sessionId = endedSession(status);
+      if (costUsd !== undefined) {
+        recordClaudeUsage({ projectId: "p-recursive-core", source: "session", costUsd, refId: sessionId });
+        recordClaudeUsage({ projectId: "p-recursive-core", source: "plan", costUsd: 5, refId: sessionId });
+      }
+      const runner = runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) });
+      await runSessionReflection(sessionId, runner);
+      return { ran: runner.mock.calls.length === 1, session: getSessionById(sessionId)! };
+    };
+
+    const trivial = await run("completed", 0.24);
+    expect(trivial.ran).toBe(false);
+    expect(trivial.session.reflectionStatus).toBe("skipped");
+    expect(trivial.session.reflectionError).toContain("under $0.25");
+    expect((await run("completed", 0.25)).ran).toBe(true);
+    expect((await run("failed", 0.01)).ran).toBe(true);
+    expect((await run("completed")).ran).toBe(true);
+  });
+
+  it("after a restart queues pending reflections and marks interrupted ones failed", async () => {
+    const pending = endedSession();
+    const interrupted = endedSession();
+    updateSessionReflectionStatus(interrupted, "running");
+    vi.spyOn(backgroundJobs, "processBootTimeIso").mockReturnValue("2999-01-01T00:00:00.000Z");
+    const enqueue = vi.spyOn(backgroundJobs, "enqueueBackgroundJob").mockReturnValue(true);
+    try {
+      expect(recoverPendingReflections()).toBeGreaterThanOrEqual(1);
+      const keys = enqueue.mock.calls.map((call) => call[0]);
+      expect(keys).toContain(`reflection:${pending}`);
+      expect(keys).not.toContain(`reflection:${interrupted}`);
+      expect(getSessionById(interrupted)).toMatchObject({ reflectionStatus: "failed", reflectionError: expect.stringContaining("interrupted") });
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("runs through the background queue and deduplicates per session", async () => {
