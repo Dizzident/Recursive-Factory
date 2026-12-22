@@ -575,6 +575,7 @@ Not done or not verified:
 - [x] it-569: a test run fails when anything is left in its per-run TMPDIR; tests create directories with `makeTempDir` (`tests/temp.ts`, removed after each test) and await the children they start
 - [x] it-571: every session's execution prompt asks for typecheck and tests before each commit, no leftover artifacts, and names the denied commands from the same list as `--disallowedTools`; `rm` and `sudo` are always denied
 - [x] it-588: the GitHub token is given only to git running as the separate `rf-git` user in private mirrors (`lib/git-network.ts`, decision 0010). Not verified: the two-user isolation check (`scripts/check-git-token-isolation.mjs`), Docker build and deployment (operator)
+- [x] it-559: already in place through it-557; only the unused `RunningSessionView` type in `lib/types.ts`, which still said `pending`, was removed
 
 ## it-560: see a regression-guard test fail
 
