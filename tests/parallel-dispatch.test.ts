@@ -20,7 +20,7 @@ import {
   updateSystemSettings,
   getSystemSettings
 } from "@/lib/mock-db";
-import { planningSlots, sessionCapacity } from "@/lib/parallel/capacity";
+import { inFlightSessions, planningSlots, plansWaitingForArea, sessionCapacity, sessionsHoldingAreas } from "@/lib/parallel/capacity";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession } from "./autonomy-helpers";
 
@@ -340,6 +340,45 @@ describe("plans waiting for a person", () => {
     for (let n = 1; n <= 3; n += 1) waitingPlan(n);
     expect(planningSlots(PROJECT)).toBeGreaterThan(0);
     waitingPlan(4);
+    expect(planningSlots(PROJECT)).toBe(0);
+  });
+});
+
+describe("plans waiting for another session's area", () => {
+  beforeEach(() => {
+    clearBusyProject();
+    clearQueuedTasks();
+    setProjectMaxParallelSessions(PROJECT, 2);
+    setGlobalCap(5);
+  });
+
+  const plannedIn = (areas: string[], n: number) => {
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: `Planned ${n}` });
+    patchSession(session.id, { type: "improvement", dispatchedTaskIds: [`it-a${n}`], areas });
+    return session;
+  };
+
+  it("do not hold the slots other work needs, but their areas stay taken", () => {
+    const busy = executingSession();
+    patchSession(busy.id, { areas: ["lib/claude"] });
+    const before = planningSlots(PROJECT);
+    const waiting = plannedIn(["lib/claude", "tests/session-plan"], 1);
+    expect(plansWaitingForArea(PROJECT).map((session) => session.id)).toEqual([waiting.id]);
+    expect(planningSlots(PROJECT)).toBe(before);
+    expect(inFlightSessions(PROJECT).map((session) => session.id)).not.toContain(waiting.id);
+    // New batches still avoid what the waiting plan will change.
+    expect(sessionsHoldingAreas(PROJECT).map((session) => session.id)).toContain(waiting.id);
+    // A planned session that can start still counts.
+    plannedIn(["lib/other"], 2);
+    expect(planningSlots(PROJECT)).toBe(before - 1);
+  });
+
+  it("stop new planning once two per slot are waiting", () => {
+    const busy = executingSession();
+    patchSession(busy.id, { areas: ["lib/claude"] });
+    for (let n = 1; n <= 3; n += 1) plannedIn(["lib/claude"], n);
+    expect(planningSlots(PROJECT)).toBeGreaterThan(0);
+    plannedIn(["lib/claude"], 4);
     expect(planningSlots(PROJECT)).toBe(0);
   });
 });

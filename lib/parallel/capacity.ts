@@ -1,4 +1,5 @@
 import { findDecisionByKey, getProjectMaxParallelSessions, getSystemSettings, listAllProjects, listSessionsForProject } from "@/lib/mock-db";
+import { firstOverlap } from "@/lib/dispatch/areas";
 import { clampToGlobalCap } from "@/lib/parallel/limits";
 import type { Session } from "@/lib/types";
 
@@ -67,15 +68,37 @@ export function planWaitsForPerson(session: Pick<Session, "id" | "projectId">): 
   return findDecisionByKey(session.projectId, `plan:${session.id}`)?.status === "open";
 }
 
+/** A planned session that cannot start because an unmerged session changes the same code. */
+function waitsForArea(session: Session, active: readonly Session[]): boolean {
+  const areas = session.areas ?? [];
+  return areas.length > 0 && active.some((other) => other.id !== session.id && firstOverlap(areas, other.areas ?? []) !== undefined);
+}
+
 /**
- * Sessions the dispatcher counts as taking part in the project's work: running, plus autopilot sessions that are
- * planned but not started (waiting for a slot or an area). New batches are not planned past the limit. A plan waiting for
- * a person does not count: four such plans held every slot overnight and nothing else ran (see `plansWaitingForPerson`).
+ * Sessions whose areas new batches must avoid: running, plus autopilot sessions that are planned but not started
+ * (waiting for a slot or an area), except plans that wait for a person.
  */
-export function inFlightSessions(projectId: string, exceptSessionId?: string): Session[] {
+export function sessionsHoldingAreas(projectId: string, exceptSessionId?: string): Session[] {
   return listSessionsForProject(projectId).filter(
     (session) => session.id !== exceptSessionId && (holdsSlot(session) || (plannedNotStarted(session) && !planWaitsForPerson(session)))
   );
+}
+
+/**
+ * Sessions the dispatcher counts against the limit when planning: running, plus planned sessions that can start. A plan
+ * waiting for a person does not count: four such plans held every slot overnight and nothing else ran. Nor does a plan
+ * waiting for another session's area: five of them held every slot while one agent worked (2026-12-22). Both kinds are
+ * capped instead (`WAITING_PLANS_PER_SLOT`).
+ */
+export function inFlightSessions(projectId: string, exceptSessionId?: string): Session[] {
+  const active = activeSessions(projectId);
+  return sessionsHoldingAreas(projectId, exceptSessionId).filter((session) => holdsSlot(session) || !waitsForArea(session, active));
+}
+
+/** Planned sessions that wait for another session working on the same code. */
+export function plansWaitingForArea(projectId: string): Session[] {
+  const active = activeSessions(projectId);
+  return listSessionsForProject(projectId).filter((session) => !holdsSlot(session) && plannedNotStarted(session) && !planWaitsForPerson(session) && waitsForArea(session, active));
 }
 
 /** Planned sessions whose plan waits for a person. */
@@ -83,7 +106,10 @@ export function plansWaitingForPerson(projectId: string): Session[] {
   return listSessionsForProject(projectId).filter((session) => !holdsSlot(session) && plannedNotStarted(session) && planWaitsForPerson(session));
 }
 
-/** How many plans may wait for a person, per slot, before no new batch is planned: questions must not pile up unread. */
+/**
+ * How many plans may wait for a person, and separately for another session's area, per slot, before no new batch is
+ * planned: questions must not pile up unread, and plans must not pile up behind one busy area.
+ */
 export const WAITING_PLANS_PER_SLOT = 2;
 
 /** The project's limit, never above the global cap. Evaluated at dispatch time, so lowering the cap applies at once. */
@@ -122,6 +148,7 @@ export function planningSlots(projectId: string): number {
   const globalInFlight = listAllProjects().reduce((total, project) => total + inFlightSessions(project.id).length, 0) + globalPlanned;
   const limit = effectiveSessionLimit(projectId);
   if (plansWaitingForPerson(projectId).length >= limit * WAITING_PLANS_PER_SLOT) return 0;
+  if (plansWaitingForArea(projectId).length >= limit * WAITING_PLANS_PER_SLOT) return 0;
   return Math.max(0, Math.min(limit - inFlight, globalCap - globalInFlight));
 }
 

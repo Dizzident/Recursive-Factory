@@ -48,6 +48,7 @@ import {
   activeSessions,
   describeCapacityShortfall,
   inFlightSessions,
+  sessionsHoldingAreas,
   isSlotReserved,
   planningSlots,
   releasePlanning,
@@ -903,7 +904,7 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
 
   if (ready.length) {
     // Choose batches in priority order: each must be independent of what is in progress and of the batches already chosen.
-    const active = inFlightSessions(projectId).map((session) => ({ id: session.id, areas: sessionAreas(session) }));
+    const active = sessionsHoldingAreas(projectId).map((session) => ({ id: session.id, areas: sessionAreas(session) }));
     const chosen: TaskBatch[] = [];
     const waiting: WaitingBatch[] = [];
     for (const batch of groupTasks(ready)) {
