@@ -1,4 +1,4 @@
-import { getProjectMaxParallelSessions, getSystemSettings, listAllProjects, listSessionsForProject } from "@/lib/mock-db";
+import { findDecisionByKey, getProjectMaxParallelSessions, getSystemSettings, listAllProjects, listSessionsForProject } from "@/lib/mock-db";
 import { clampToGlobalCap } from "@/lib/parallel/limits";
 import type { Session } from "@/lib/types";
 
@@ -57,17 +57,34 @@ export function activeSessions(projectId: string, exceptSessionId?: string): Ses
   return listSessionsForProject(projectId).filter((session) => session.id !== exceptSessionId && (session.status === "executing" || reserved.has(session.id)));
 }
 
+/** A planned autopilot session that has not started. */
+function plannedNotStarted(session: Session): boolean {
+  return Boolean(session.dispatchedTaskIds?.length) && (session.status === "approved" || session.status === "refining" || session.status === "pending_input");
+}
+
+/** Its plan waits for a person's decision. */
+export function planWaitsForPerson(session: Pick<Session, "id" | "projectId">): boolean {
+  return findDecisionByKey(session.projectId, `plan:${session.id}`)?.status === "open";
+}
+
 /**
  * Sessions the dispatcher counts as taking part in the project's work: running, plus autopilot sessions that are
- * planned but not started (waiting for a slot or for the plan to be approved). New batches are not planned past the limit.
+ * planned but not started (waiting for a slot or an area). New batches are not planned past the limit. A plan waiting for
+ * a person does not count: four such plans held every slot overnight and nothing else ran (see `plansWaitingForPerson`).
  */
 export function inFlightSessions(projectId: string, exceptSessionId?: string): Session[] {
   return listSessionsForProject(projectId).filter(
-    (session) =>
-      session.id !== exceptSessionId &&
-      (holdsSlot(session) || (Boolean(session.dispatchedTaskIds?.length) && (session.status === "approved" || session.status === "refining" || session.status === "pending_input")))
+    (session) => session.id !== exceptSessionId && (holdsSlot(session) || (plannedNotStarted(session) && !planWaitsForPerson(session)))
   );
 }
+
+/** Planned sessions whose plan waits for a person. */
+export function plansWaitingForPerson(projectId: string): Session[] {
+  return listSessionsForProject(projectId).filter((session) => !holdsSlot(session) && plannedNotStarted(session) && planWaitsForPerson(session));
+}
+
+/** How many plans may wait for a person, per slot, before no new batch is planned: questions must not pile up unread. */
+export const WAITING_PLANS_PER_SLOT = 2;
 
 /** The project's limit, never above the global cap. Evaluated at dispatch time, so lowering the cap applies at once. */
 export function effectiveSessionLimit(projectId: string): number {
@@ -103,7 +120,9 @@ export function planningSlots(projectId: string): number {
   const inFlight = inFlightSessions(projectId).length + (planning.get(projectId) ?? 0);
   const globalPlanned = [...planning.values()].reduce((total, count) => total + count, 0);
   const globalInFlight = listAllProjects().reduce((total, project) => total + inFlightSessions(project.id).length, 0) + globalPlanned;
-  return Math.max(0, Math.min(effectiveSessionLimit(projectId) - inFlight, globalCap - globalInFlight));
+  const limit = effectiveSessionLimit(projectId);
+  if (plansWaitingForPerson(projectId).length >= limit * WAITING_PLANS_PER_SLOT) return 0;
+  return Math.max(0, Math.min(limit - inFlight, globalCap - globalInFlight));
 }
 
 export function describeCapacityShortfall(capacity: Capacity): string {

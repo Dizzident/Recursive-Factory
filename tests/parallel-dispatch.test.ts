@@ -308,3 +308,38 @@ describe("slots held only by working agents", () => {
     expect(releaseInterruptedPlans(PROJECT, new Date(Date.now() + 60 * 60_000))).toEqual([]);
   });
 });
+
+describe("plans waiting for a person", () => {
+  beforeEach(() => {
+    clearBusyProject();
+    clearQueuedTasks();
+    setProjectMaxParallelSessions(PROJECT, 2);
+    setGlobalCap(5);
+  });
+
+  const waitingPlan = (n: number) => {
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: `Plan ${n}` });
+    setSessionPlan(session.id, `Steps:\n1. ${n}`);
+    patchSession(session.id, { type: "improvement", dispatchedTaskIds: [`it-w${n}`] });
+    requestDecision({ projectId: PROJECT, dedupeKey: `plan:${session.id}`, title: "Approve a plan", question: "?", context: "", options: [{ id: "approve", label: "Approve", description: "" }], ruleId: "plan_approval", link: "/", action: { type: "approve_plan", sessionId: session.id } });
+    return session;
+  };
+
+  it("do not hold the slots other work needs", () => {
+    const before = planningSlots(PROJECT);
+    waitingPlan(1);
+    waitingPlan(2);
+    expect(planningSlots(PROJECT)).toBe(before);
+    // A planned session without a decision (waiting for a slot or an area) still counts.
+    const planned = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "C" });
+    patchSession(planned.id, { type: "improvement", dispatchedTaskIds: ["it-c"] });
+    expect(planningSlots(PROJECT)).toBe(before - 1);
+  });
+
+  it("stop new planning once two per slot are waiting", () => {
+    for (let n = 1; n <= 3; n += 1) waitingPlan(n);
+    expect(planningSlots(PROJECT)).toBeGreaterThan(0);
+    waitingPlan(4);
+    expect(planningSlots(PROJECT)).toBe(0);
+  });
+});
