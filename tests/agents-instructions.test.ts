@@ -120,6 +120,19 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("asks to check security claims against the code, assuming agent-writable paths can change", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "When app code that runs as root reads a path an agent can write (such as a session worktree or the shared checkout), assume the agent can change it between the check and the use.",
+      "Before finishing, verify against the code each absolute security claim your change adds or affects",
+      "code comments, `docs/security/change-log.md` and owner documents",
+      "including under such a change.",
+      "State any remaining race or exception where the claim is made, and record it under Known gaps in `docs/security/threat-model.md`.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("warns about schema-version collisions between parallel sessions", () => {
     const section = sessionSection();
     for (const rule of [
