@@ -140,6 +140,7 @@ export function buildPlanPrompt(input: SessionPlanInput, packageScripts?: Packag
       ? `The current working directory is a read-only copy of the project's parent repository at the code this session will start from: branch ${input.checkout.baseBranch}${input.checkout.baseCommit ? ` (commit ${input.checkout.baseCommit.slice(0, 12)})` : ""}. Plan against what is here; service repository submodules are not checked out in this copy.`
       : "The current working directory is the project's parent repository; service repositories are git submodules inside it.",
     "The base branch can move before the session starts. Name an existing file only after confirming it is in the code you are reading. If the work touches stored data in a project with data schema versions, or a plan document with numbered sections, read the current state here, but write \"verify on the base branch\" in the plan instead of a version or section number. If the work does not touch stored data, do not mention schema versions.",
+    "For verification steps such as leftover checks, follow the repository's agent instructions (for example AGENTS.md), and do not add steps that contradict them.",
     "Inspect the code as needed, then respond with ONLY a JSON object (no prose, no code fence) of this shape:",
     "{",
     '  "summary": "one sentence describing the outcome",',

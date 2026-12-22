@@ -218,6 +218,15 @@ describe("buildExecutionPrompt working rules", () => {
   });
 });
 
+describe("buildPlanPrompt verification steps", () => {
+  it("tells the planner to follow the repository's agent instructions", () => {
+    const prompt = buildPlanPrompt({ projectId: "p-1", projectName: "Demo", prompt: "Do it", refinement: "" });
+    expect(prompt.slice(prompt.indexOf("## Instructions"))).toContain(
+      "For verification steps such as leftover checks, follow the repository's agent instructions (for example AGENTS.md), and do not add steps that contradict them."
+    );
+  });
+});
+
 describe("initialExecutionPrompt", () => {
   const session = { id: "s-1", initialPrompt: "Build it", plan: "Steps:\n1. Build" };
 
