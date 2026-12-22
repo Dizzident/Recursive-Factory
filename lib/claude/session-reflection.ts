@@ -10,6 +10,7 @@ import {
   getAgentById,
   getSessionById,
   getSystemSettings,
+  listClaudeUsage,
   listImprovementTasks,
   listSessionsAwaitingReflection,
   recordSessionReflection,
@@ -29,6 +30,33 @@ export const MAX_NEW_TASKS = 3;
 export const MAX_NEW_TASKS_FROM_IMPROVEMENT = 1;
 /** Open tasks shown to the reflection so it does not file them again. */
 const MAX_OPEN_TASKS_SHOWN = 60;
+/** Reflection runs on a cheaper model than the sessions, with a hard spend cap per run. */
+export const DEFAULT_REFLECTION_MODEL = "sonnet";
+export const DEFAULT_REFLECTION_MAX_BUDGET_USD = 0.5;
+/** A completed session whose recorded execution spend is below this is not reflected on. */
+export const TRIVIAL_SESSION_USD = 0.25;
+
+export function reflectionModel(env: NodeJS.ProcessEnv = process.env): string {
+  return env.RF_REFLECTION_MODEL?.trim() || DEFAULT_REFLECTION_MODEL;
+}
+
+/** RF_REFLECTION_MAX_BUDGET_USD: a positive number; anything else falls back to the default, never to no cap. */
+export function reflectionMaxBudgetUsd(env: NodeJS.ProcessEnv = process.env): number {
+  const value = Number(env.RF_REFLECTION_MAX_BUDGET_USD?.trim() || Number.NaN);
+  return Number.isFinite(value) && value > 0 ? value : DEFAULT_REFLECTION_MAX_BUDGET_USD;
+}
+
+/** Why a session is too small to reflect on. Failed sessions and sessions with no recorded cost are never skipped. */
+function trivialReason(session: Session): string | undefined {
+  if (session.status !== "completed") {
+    return undefined;
+  }
+  const entries = listClaudeUsage(session.projectId, "").filter((record) => record.source === "session" && record.refId === session.id);
+  const spent = entries.reduce((total, record) => total + record.costUsd, 0);
+  return entries.length && spent < TRIVIAL_SESSION_USD
+    ? `Short session ($${spent.toFixed(2)} of work, under $${TRIVIAL_SESSION_USD.toFixed(2)}), so it was not reflected on.`
+    : undefined;
+}
 
 function openTasks() {
   return listImprovementTasks("all").filter((task) => task.status === "queued" || task.status === "testing");
@@ -235,12 +263,20 @@ export function formatReflectionText(reflection: StructuredReflection): string {
 }
 
 /**
- * Runs the Session End reflection for one session and stores the result.
+ * Runs the Session End reflection for one session and stores the result. Only a `pending` reflection runs, so each
+ * session is reflected on at most once unless a person retries a failed one.
  * Resumes a fork of the execution session when available so the agent reflects with full context.
  */
 export async function runSessionReflection(sessionId: string, runner: OneShotRunner = runClaudeOneShot): Promise<void> {
   const session = getSessionById(sessionId);
-  if (!session || (session.status !== "completed" && session.status !== "failed")) {
+  if (!session || (session.status !== "completed" && session.status !== "failed") || session.reflectionStatus !== "pending") {
+    return;
+  }
+
+  const skip = trivialReason(session);
+  if (skip) {
+    updateSessionReflectionStatus(sessionId, "skipped", skip);
+    logger.info("reflection skipped", { sessionId, projectId: session.projectId });
     return;
   }
 
@@ -259,18 +295,16 @@ export async function runSessionReflection(sessionId: string, runner: OneShotRun
     jsonSchema: REFLECTION_SCHEMA,
     usageSource: "reflection",
     usageRefId: sessionId,
+    model: reflectionModel(),
+    maxBudgetUsd: reflectionMaxBudgetUsd(),
     maxTurns: 10,
     timeoutMs: 240_000
   });
 
-  // The session may have been resumed or re-terminated while Claude was thinking; a newer run owns the result.
+  // The record may have been changed while Claude was thinking; then this result is not stored.
   const current = getSessionById(sessionId);
   if (!current || current.reflectionStatus !== "running") {
     logger.info("reflection result discarded", { sessionId, projectId: session.projectId, reflectionStatus: current?.reflectionStatus });
-    if (current?.reflectionStatus === "pending") {
-      // Re-terminated during this run; this job still holds the queue slot, so reflect again here.
-      await runSessionReflection(sessionId, runner);
-    }
     return;
   }
 
@@ -297,14 +331,18 @@ export function scheduleSessionReflection(sessionId: string, runner?: OneShotRun
   return enqueueBackgroundJob(`reflection:${sessionId}`, () => runSessionReflection(sessionId, runner));
 }
 
-/** Re-queues reflections that were pending or running when the process stopped. */
+/**
+ * Re-queues reflections that were still pending when the process stopped. One that was running is marked failed, not
+ * run again (it may already have been paid for); the session page offers a retry.
+ */
 export function recoverPendingReflections(): number {
   const bootTime = processBootTimeIso();
   let count = 0;
   // Only records untouched since before this process started can have lost their job.
   for (const session of listSessionsAwaitingReflection().filter((candidate) => candidate.updatedAt < bootTime)) {
     if (session.reflectionStatus === "running") {
-      updateSessionReflectionStatus(session.id, "pending");
+      updateSessionReflectionStatus(session.id, "failed", "The reflection was interrupted by a restart. Retry it if you want it.");
+      continue;
     }
     if (scheduleSessionReflection(session.id)) {
       count += 1;

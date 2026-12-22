@@ -44,6 +44,7 @@ vi.mock("@/lib/mock-db", async (importOriginal) => {
 
 import { deactivateUserAction, drainAgentHostAction, editUserRoleAction, inviteUserAction, resumeAgentHostAction, saveSettingsAction } from "@/app/(workspace)/admin/actions";
 import { createAgentAction, runTestSuiteAction } from "@/app/(workspace)/agents/actions";
+import { answerDecisionAction } from "@/app/(workspace)/autonomy/actions";
 import { updateTaskStatusAction } from "@/app/(workspace)/improvement-pipeline/actions";
 import { startInvestigationAction } from "@/app/(workspace)/investigations/actions";
 import { createProjectAction, saveGithubSettingsAction } from "@/app/(workspace)/projects/actions";
@@ -56,11 +57,16 @@ import {
 import { startSessionAction } from "@/app/(workspace)/projects/[projectId]/sessions/new/actions";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
+import { canAnswerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { scheduleInvestigation } from "@/lib/claude/investigation";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
 import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
 import {
+  createImprovementTaskFromPlaybook,
   createSession,
+  getAttentionItem,
+  getImprovementTask,
+  patchImprovementTask,
   getGithubAppSettingsSummary,
   getProjectSettings,
   getSessionById,
@@ -210,6 +216,68 @@ describe("agent and improvement pipeline actions", () => {
     await signInAs("power");
     await expectRedirect(updateTaskStatusAction(form({ taskId: task.id, status: "hacked" })), "/improvement-pipeline");
     expect(listImprovementTasks("all").find((candidate) => candidate.id === task.id)?.status).toBe(task.status);
+  });
+});
+
+describe("improvement task status access", () => {
+  const playbookTask = (projectId: string, title: string) =>
+    createImprovementTaskFromPlaybook({ projectId, runId: "pr-access", title, detail: "why", recommendation: "change" })!;
+  const statusOf = (id: string) => getImprovementTask(id);
+
+  it("refuses a power user on another project's task, and a task with no project, changing nothing", async () => {
+    const own = playbookTask("p-recursive-core", "Task of the member's project");
+    const other = playbookTask("p-outside", "Task of another project");
+    const orphan = playbookTask("", "Task of no project");
+    await signInAs("power");
+
+    await expectRedirect(updateTaskStatusAction(form({ taskId: other.id, status: "rejected" })), "/projects");
+    expect(statusOf(other.id)).toEqual(other);
+    await expectRedirect(updateTaskStatusAction(form({ taskId: orphan.id, status: "rejected" })), "/improvement-pipeline");
+    expect(statusOf(orphan.id)).toEqual(orphan);
+    await expectRedirect(updateTaskStatusAction(form({ taskId: own.id, status: "rejected" })), "/improvement-pipeline");
+    expect(statusOf(own.id)?.status).toBe("rejected");
+  });
+
+  it("refuses to requeue a merged or closed task for a non-member, and requeues it for a member", async () => {
+    for (const [link, projectId] of [["mergedIntoTaskId", "p-outside"], ["closedAsFixedByTaskId", "p-outside"]] as const) {
+      const task = playbookTask(projectId, `Outside ${link}`);
+      patchImprovementTask(task.id, { status: "rejected", [link]: "it-1" });
+      await signInAs("power");
+      await expectRedirect(updateTaskStatusAction(form({ taskId: task.id, status: "queued" })), "/projects");
+      expect(statusOf(task.id)).toMatchObject({ status: "rejected", [link]: "it-1" });
+    }
+    for (const link of ["mergedIntoTaskId", "closedAsFixedByTaskId"] as const) {
+      const task = playbookTask("p-recursive-core", `Inside ${link}`);
+      patchImprovementTask(task.id, { status: "rejected", [link]: "it-1" });
+      await signInAs("power");
+      await expectRedirect(updateTaskStatusAction(form({ taskId: task.id, status: "queued" })), "/improvement-pipeline");
+      expect(statusOf(task.id)).toMatchObject({ status: "queued", triageKept: true });
+      expect(statusOf(task.id)?.[link]).toBeUndefined();
+    }
+  });
+
+  it("refuses a non-member's answer to close_task before the decision or the task changes", async () => {
+    const task = playbookTask("p-outside", "Possibly fixed");
+    const fix = playbookTask("p-outside", "The fix");
+    patchImprovementTask(task.id, { suspectedFixedByTaskId: fix.id });
+    const { item } = requestDecision({
+      projectId: "p-outside",
+      dedupeKey: `close_task:${task.id}:${fix.id}`,
+      title: "Already fixed?",
+      question: "Close it?",
+      context: "",
+      options: [{ id: "close", label: "Close", description: "Close" }, { id: "keep", label: "Keep", description: "Keep" }],
+      ruleId: "task_dispatch",
+      action: { type: "close_task", taskId: task.id, fixedByTaskId: fix.id }
+    });
+    const user = await signInAs("power");
+
+    expect(canAnswerDecision(user, item)).toBe(false);
+    for (const optionId of ["close", "keep"]) {
+      await expectRedirect(answerDecisionAction(form({ itemId: item.id, optionId })), "/dashboard");
+    }
+    expect(getAttentionItem(item.id)).toEqual(item);
+    expect(statusOf(task.id)).toMatchObject({ status: "queued", suspectedFixedByTaskId: fix.id });
   });
 });
 

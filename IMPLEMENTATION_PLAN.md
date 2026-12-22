@@ -690,3 +690,10 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-690: `scanAuthz` counts a call to a same-file `function` helper only when that helper's own body makes a recognised check, and reads only the handler's own body with comments and literals blanked (`tests/owners-security.test.ts`). Helper chains, arrow-function and imported helpers, and `.tsx` helpers stay flagged
 - it-694: declined by the deciding person (2026-12-22); the weakening check and decision 0012's threat-model rule are unchanged
+## Improvement tasks from s-1287: integration conflicts, reflection cost, queue triage
+
+- [x] it-646 / it-650: the conflict log entry names the session, branches and files (playbook log summaries pass a restricted subset), worktree sessions merge `rf/integration` before reporting done, and `run-data-upgrades.mjs` shares the schema dispatch area. The merge step is a written rule only
+- [x] it-647: reflection at most once per session, on `sonnet` with a 0.50 USD cap, skipped under 0.25 USD of session work; the cost summary compares it with the tasks reflections filed. Not tried in a real Claude run
+- [x] it-672: duplicates merge before dispatch; likely already-fixed tasks wait for a person (`close_task`). Matching is by words and files, without a model call
+- [x] Owner notes: every task status change requires membership of the task's project
+- [ ] A person: merge `rf/integration` into main once it is clean and deploy; compare real reflection cost and accepted tasks before and after

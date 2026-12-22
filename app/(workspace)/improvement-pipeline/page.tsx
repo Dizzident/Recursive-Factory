@@ -2,7 +2,7 @@ import { WorkflowHistoryLink } from "@/components/workflow-history-link";
 import { requireRole } from "@/lib/auth";
 import { EmptyState } from "@/components/empty-state";
 import { ProposalCard } from "@/components/playbook-loop-panels";
-import { getImprovementTask, getPlaybook, getPlaybookProposal, listImprovementTasks } from "@/lib/mock-db";
+import { findDecisionByKey, getImprovementTask, improvementTaskProjectId, getPlaybook, getPlaybookProposal, listImprovementTasks } from "@/lib/mock-db";
 import { compareProposalOutcome } from "@/lib/playbooks/proposals";
 import { computeRunSignals } from "@/lib/playbooks/signals";
 import type { ImprovementTask } from "@/lib/types";
@@ -116,6 +116,7 @@ export default async function ImprovementPipelinePage({
                   {selectedTask.proposedChange}
                 </p>
               </div>
+              <TriageDetail task={selectedTask} />
               {selectedTask.type === "playbook_update" ? <PlaybookUpdateDetail task={selectedTask} /> : null}
               <div className="flex flex-wrap gap-2">
                 {selectedTask.type === "playbook_update" ? null : selectedTask.autoVerified ? (
@@ -146,6 +147,61 @@ export default async function ImprovementPipelinePage({
         </div>
       </div>
     </section>
+  );
+}
+
+/** What queue triage did with a task: its merge and close links (same project only) and any question it is waiting on. */
+function TriageDetail({ task }: { task: ImprovementTask }) {
+  const projectId = improvementTaskProjectId(task);
+  const inProject = (other: ImprovementTask | undefined) => (other && projectId && improvementTaskProjectId(other) === projectId ? other : undefined);
+  const linked = (id: string | undefined) => inProject(id ? getImprovementTask(id) : undefined);
+  const mergedInto = linked(task.mergedIntoTaskId);
+  const closedBy = linked(task.closedAsFixedByTaskId);
+  const suspected = linked(task.suspectedFixedByTaskId);
+  const question = suspected ? findDecisionByKey(projectId!, `close_task:${task.id}:${suspected.id}`) : undefined;
+  const mergedHere = listImprovementTasks("all").filter((other) => other.mergedIntoTaskId === task.id && inProject(other));
+  const link = (other: ImprovementTask) => (
+    <a href={`/improvement-pipeline?filter=all&taskId=${other.id}`} className="text-accent">
+      {other.id}: {other.description}
+    </a>
+  );
+  if (!mergedInto && !closedBy && !suspected && !mergedHere.length) {
+    return null;
+  }
+  return (
+    <div className="space-y-2 border border-neutral-900 bg-black p-3 text-xs text-muted">
+      {mergedInto ? <p>Merged as a duplicate into {link(mergedInto)}</p> : null}
+      {closedBy ? <p>Closed as already fixed by {link(closedBy)}</p> : null}
+      {suspected ? (
+        <p>
+          Probably already fixed by {link(suspected)}.{" "}
+          {question?.status === "open" ? (
+            <a href="/dashboard#decisions" className="text-warning">
+              Answer the question to close or keep it
+            </a>
+          ) : null}
+        </p>
+      ) : null}
+      {mergedHere.length ? (
+        <div>
+          <p>Duplicates merged into this task:</p>
+          <ul>
+            {mergedHere.map((other) => (
+              <li key={other.id}>{link(other)}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {task.mergedIntoTaskId || task.closedAsFixedByTaskId ? (
+        <form action={updateTaskStatusAction}>
+          <input type="hidden" name="taskId" value={task.id} />
+          <input type="hidden" name="status" value="queued" />
+          <button type="submit" className="rf-button-secondary">
+            Requeue
+          </button>
+        </form>
+      ) : null}
+    </div>
   );
 }
 

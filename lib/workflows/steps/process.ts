@@ -75,9 +75,22 @@ export const queueFix: StepHandler = ({ run, step, thread }) => {
   return { status: "done", outcome: "pass", summary: `Queued ${task.id} for change delivery.`, data: { taskIds: [task.id] } };
 };
 
+/** The task that now carries the work: queue triage may have merged it into another or closed it as already fixed. */
+function carrierOf(taskId: string) {
+  const seen = new Set<string>();
+  let task = getImprovementTask(taskId);
+  while (task && !seen.has(task.id)) {
+    seen.add(task.id);
+    const next = task.status === "rejected" ? task.mergedIntoTaskId ?? task.closedAsFixedByTaskId : undefined;
+    if (!next) break;
+    task = getImprovementTask(next) ?? task;
+  }
+  return task;
+}
+
 export const tasksDelivered: StepHandler = ({ run, step }) => {
   const ids = step.needs.flatMap((need) => (run.states[need]?.data?.taskIds as string[] | undefined) ?? []);
-  const tasks = ids.map((id) => getImprovementTask(id)).filter((task) => task !== undefined);
+  const tasks = ids.map(carrierOf).filter((task) => task !== undefined);
   if (tasks.some((task) => task.status === "rejected" || task.dispatchState === "declined")) {
     return { status: "done", outcome: "failed", summary: "A task of this work was rejected." };
   }

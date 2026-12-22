@@ -11,6 +11,7 @@ import { onDispatchEvent } from "@/lib/dispatch/events";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { buildHandBackMessage, enqueueIntegration, integrationEnabled, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
 import { getProjectIntegrationState } from "@/lib/integration-state";
+import { getLogger } from "@/lib/logging/logger";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import {
   connectGithubForUserOrg,
@@ -225,8 +226,14 @@ describe.skipIf(process.getuid?.() === 0)("merging with real git", () => {
     patchSession(b, { integrationState: { ...getSessionById(b)!.integrationState!, queuedAt: "2030-01-01T00:00:02.000Z" } });
 
     const { runner } = fakeRunner();
+    const warn = vi.spyOn(Object.getPrototypeOf(getLogger("integration")) as ReturnType<typeof getLogger>, "warn");
     const outcomes = await runIntegration(PROJECT, deps({ runner }));
     expect(outcomes.map((outcome) => [outcome.sessionId, outcome.result])).toEqual([[a, "merged"], [b, "conflict"]]);
+    expect(warn).toHaveBeenCalledWith(
+      "integration merge conflict",
+      expect.objectContaining({ projectId: PROJECT, sourceSessionId: b, sourceBranch: "rf/session-b", targetBranch: "rf/integration", files: ["shared.txt"] })
+    );
+    warn.mockRestore();
 
     const integration = integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
     expect(git(integration, "status", "--porcelain")).toBe("");

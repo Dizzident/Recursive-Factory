@@ -1,9 +1,29 @@
-import { listClaudeUsage, listPlaybookRunsForProject, listPlaybooks } from "@/lib/mock-db";
+import { improvementTaskProjectId, listClaudeUsage, listImprovementTasks, listPlaybookRunsForProject, listPlaybooks } from "@/lib/mock-db";
 import { capText } from "@/lib/playbooks/text";
 import { COLLECTOR_MAX_CHARS } from "./types";
 import type { CollectorContext } from "./types";
 
 const usd = (value: number) => `$${value.toFixed(4)}`;
+
+/**
+ * What reflection cost in the window against what became of the tasks it filed in the same window. A recent task has had
+ * little time to be deployed, so read short windows with care.
+ */
+function reflectionValue(projectId: string, since: string, runs: number, spend: number): string[] {
+  const tasks = listImprovementTasks("all").filter(
+    (task) => task.createdAt >= since && !task.sourceSessionId.startsWith("playbook-run:") && improvementTaskProjectId(task) === projectId
+  );
+  const deployed = tasks.filter((task) => task.status === "deployed").length;
+  const rejected = tasks.filter((task) => task.status === "rejected");
+  const merged = rejected.filter((task) => task.mergedIntoTaskId).length;
+  const fixed = rejected.filter((task) => task.closedAsFixedByTaskId).length;
+  return [
+    "Reflection cost against value:",
+    `  - runs: ${runs}, spend: ${usd(spend)}`,
+    `  - tasks filed: ${tasks.length} (deployed ${deployed}, rejected ${rejected.length - merged - fixed}, merged as duplicates ${merged}, closed as already fixed ${fixed}, open ${tasks.length - deployed - rejected.length})`,
+    `  - spend per deployed task: ${deployed ? usd(spend / deployed) : "n/a (none deployed)"}`
+  ];
+}
 
 /**
  * Claude spend over the window, from the cost ledger (playbook runs, execution sessions, plans, investigations,
@@ -47,7 +67,8 @@ export function collectCosts(context: CollectorContext): string {
       ? [...perPlaybook.entries()]
           .sort((a, b) => b[1].cost - a[1].cost)
           .map(([id, entry]) => `  - ${names.get(id) ?? id}: ${usd(entry.cost)} over ${entry.runs} runs${entry.budgetStops ? `, ${entry.budgetStops} stopped by budget` : ""}`)
-      : ["  - none"])
+      : ["  - none"]),
+    ...reflectionValue(context.project.id, since, usage.filter((record) => record.source === "reflection").length, bySource.get("reflection") ?? 0)
   ];
   return capText(lines.join("\n"), COLLECTOR_MAX_CHARS, "cost summary");
 }

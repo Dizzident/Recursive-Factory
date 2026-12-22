@@ -3,7 +3,14 @@ import { clearFailures } from "@/lib/autonomy/guards";
 import { allowOverBudget, declineTasks, dispatchApprovedTasks, holdTasksForBudget, onSessionFailed, releaseRejectedSession, startOrQueueSession } from "@/lib/autonomy/dispatcher";
 import { RESTART_MESSAGE } from "@/lib/autonomy/recovery";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
-import { getPlaybookProposal, getSessionById } from "@/lib/mock-db";
+import {
+  getImprovementTask,
+  getPlaybookProposal,
+  getSessionById,
+  improvementTaskProjectId,
+  patchImprovementTask,
+  updateImprovementTaskStatus
+} from "@/lib/mock-db";
 import { approveProposalAndSchedule, rejectProposal } from "@/lib/playbooks/service";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { applyApprovedWorkflowChange } from "@/lib/workflows/editing";
@@ -84,6 +91,29 @@ export async function runDecisionContinuation(
         : result.status === "failed"
           ? `Could not start: ${result.reason}`
           : "The tasks are no longer queued.";
+    }
+    case "close_task": {
+      const task = getImprovementTask(action.taskId);
+      const fix = getImprovementTask(action.fixedByTaskId);
+      if (
+        !task ||
+        !fix ||
+        (option.id === "close" && fix.status !== "deployed") ||
+        improvementTaskProjectId(task) !== item.projectId ||
+        improvementTaskProjectId(fix) !== item.projectId ||
+        task.status !== "queued" ||
+        task.dispatchSessionId ||
+        task.suspectedFixedByTaskId !== fix.id
+      ) {
+        return "The task is no longer waiting for this answer; nothing to do.";
+      }
+      if (option.id === "close") {
+        updateImprovementTaskStatus(task.id, "rejected");
+        patchImprovementTask(task.id, { closedAsFixedByTaskId: fix.id });
+        return `Closed ${task.id} as already fixed by ${fix.id}.`;
+      }
+      patchImprovementTask(task.id, { suspectedFixedByTaskId: undefined, triageKept: true });
+      return `Kept ${task.id} in the queue.`;
     }
     case "apply_proposal": {
       if (!getPlaybookProposal(action.proposalId)) {
