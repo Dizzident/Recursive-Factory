@@ -24,6 +24,8 @@ afterEach(async () => {
 });
 
 beforeEach(() => {
+  // The second check of hard stops would start a real `claude` call; tests of it switch it on with a fake runner.
+  process.env.RF_HARD_STOP_JUDGE = "0";
   resetHostBackoffForTests();
   resetAuthTerminalStoreForTests();
   resetBackgroundJobsForTests();

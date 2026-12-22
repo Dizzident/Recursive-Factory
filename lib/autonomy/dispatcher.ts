@@ -1,6 +1,8 @@
 import { AUTOPILOT_ACTOR, recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { triageQueue } from "@/lib/autonomy/queue-triage";
+import { createIntentJudge, describeIntentFinding } from "@/lib/autonomy/policy-intent";
+import type { IntentJudge } from "@/lib/autonomy/policy-intent";
 import { checkSpend, clearFailures, estimateSessionCostUsd, failureCount, projectSpend, recordFailure } from "@/lib/autonomy/guards";
 import { describeOwnerDecisions, diffHardStopPaths, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary, PlanObjection, PlanReviewResult } from "@/lib/playbooks/owner-review";
@@ -192,6 +194,8 @@ export interface DispatchDeps {
   gitMode?: GitRuntimeMode;
   /** Owner plan review: fakes for the one-shot and collectors. */
   owner?: OwnerRunDeps;
+  /** The second check of set-aside mentions: a fake for its one-shot. */
+  judgeRunner?: OneShotRunner;
 }
 
 /** Why a session cannot start right now: no free slot, or another running session changes the same area. */
@@ -490,6 +494,26 @@ function planHardStops(facts: PlanFacts, paths: string[]): HardStopCategory[] {
   return [...new Set<HardStopCategory>([...detectHardStops(facts.planText), ...(diffHardStopPaths(paths).length ? (["policy_change"] as const) : [])])];
 }
 
+/**
+ * The stops of one plan version: what the words and files say, then what the second check could not clear of the mentions
+ * the words set aside. The check only adds to `stops`.
+ */
+async function addPlanStops(stops: Set<HardStopCategory>, facts: PlanFacts, paths: string[], judge: IntentJudge, notes: Set<string>): Promise<void> {
+  planHardStops(facts, paths).forEach((stop) => stops.add(stop));
+  const finding = await judge(facts.planText, stops);
+  if (finding.stops.length) notes.add(describeIntentFinding(finding));
+  finding.stops.forEach((stop) => stops.add(stop));
+}
+
+function intentJudge(sessionId: string, deps: DispatchDeps): IntentJudge {
+  const projectId = getSessionById(sessionId)!.projectId;
+  return createIntentJudge({ projectId, sessionId, rules: loadPolicy(projectId).rules, runner: deps.judgeRunner });
+}
+
+function withNotes(gate: GateOutcome, notes: ReadonlySet<string>): GateOutcome {
+  return notes.size ? { ...gate, reason: `${gate.reason} ${[...notes].join(" ")}` } : gate;
+}
+
 /** What keeps a plan from starting on its own, whatever the policy says and whoever approved it. */
 function planBlockers(projectId: string, facts: PlanFacts, sensitive: boolean): string[] {
   const blockers: string[] = [];
@@ -507,7 +531,7 @@ function withBlockers(gate: GateOutcome, blockers: string[]): GateOutcome {
 }
 
 /** The plan gate when the workflow has no owner review step: the same stops apply, without any owner's approval. */
-export function gatePlanWithoutReview(sessionId: string, facts: PlanFacts): GateOutcome {
+export async function gatePlanWithoutReview(sessionId: string, facts: PlanFacts, deps: DispatchDeps = {}): Promise<GateOutcome> {
   const session = getSessionById(sessionId)!;
   const projectId = session.projectId;
   const rules = loadPolicy(projectId).rules;
@@ -517,7 +541,10 @@ export function gatePlanWithoutReview(sessionId: string, facts: PlanFacts): Gate
   const sensitive = paths.some(isSensitivePath);
   const blockers = planBlockers(projectId, facts, sensitive);
   if (sensitive) blockers.push("No owner reviewed this change to security documents or the policy engine.");
-  return withBlockers(decidePlanApproval(rules, risk, { hardStops: planHardStops(facts, paths) }), blockers);
+  const stops = new Set<HardStopCategory>();
+  const notes = new Set<string>();
+  await addPlanStops(stops, facts, paths, intentJudge(sessionId, deps), notes);
+  return withBlockers(withNotes(decidePlanApproval(rules, risk, { hardStops: [...stops] }), notes), blockers);
 }
 
 export interface PlanReviewPhase {
@@ -555,17 +582,19 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   let sensitive = false;
   let protectedFiles = false;
   let gateCode = false;
-  const assess = () => {
+  const judge = intentJudge(sessionId, deps);
+  const notes = new Set<string>();
+  const assess = async () => {
     const paths = plannedPaths(tasks, facts);
     risk = assessPlanRisk({ newRepositories: facts.newRepositories, filesToModify: facts.filesToModify, text: `${facts.planText}\n${brief}` }, policy.rules.risk);
-    planHardStops(facts, paths).forEach((stop) => stops.add(stop));
+    await addPlanStops(stops, facts, paths, judge, notes);
     sensitive ||= paths.some(isSensitivePath);
     // A plan that lists a protected file (policy engine, host safety list, workflow rules) changes it: owners never clear that.
     protectedFiles ||= diffHardStopPaths(paths).length > 0;
     gateCode ||= changesGateCode(paths);
-    return decidePlanApproval(policy.rules, risk, { hardStops: [...stops] });
+    return withNotes(decidePlanApproval(policy.rules, risk, { hardStops: [...stops] }), notes);
   };
-  let gate = assess();
+  let gate = await assess();
   let ownerNote = "";
   let revisions = 0;
   let last: PlanReviewResult | undefined;
@@ -628,7 +657,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
       outcome: review.reasons.join(" | ").slice(0, 1000),
       refs: { sessionId }
     });
-    gate = assess();
+    gate = await assess();
   }
 
   const blockers = planBlockers(projectId, facts, sensitive);

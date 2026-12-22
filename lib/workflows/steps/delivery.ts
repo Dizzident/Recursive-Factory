@@ -69,8 +69,8 @@ export const planReview = guarded(async (context, bag) => {
   };
 });
 
-export const approval = guarded((context, bag) => {
-  const { run, state } = context;
+export const approval = guarded(async (context, bag) => {
+  const { run, state, deps } = context;
   const sessionId = run.subject.sessionId;
   const session = sessionId ? getSessionById(sessionId) : undefined;
   if (!sessionId || !session || session.status === "failed") return { status: "done", outcome: "failed", summary: "The plan was not approved; the session is closed." };
@@ -85,7 +85,7 @@ export const approval = guarded((context, bag) => {
   if (!review) {
     // The review step was removed from this workflow (a person's decision): the gate alone applies.
     const facts = run.states.plan.data?.facts as PlanReviewPhase["facts"];
-    review = { gate: gatePlanWithoutReview(sessionId, facts), ownerNote: "", facts };
+    review = { gate: await gatePlanWithoutReview(sessionId, facts, deps.dispatch), ownerNote: "", facts };
   }
   if (review.replan?.length) {
     replanAfterOwnerReview(sessionId, review.replan);

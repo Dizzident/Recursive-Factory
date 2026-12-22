@@ -56,6 +56,11 @@ describe("policy loosening", () => {
     expect(loosenings(daily, { ...daily, enabled: false, budgetUsd: 500, steps: daily.steps.slice(1) }, 20)).toEqual([]);
   });
 
+  it("has the code that reads and gates plans behind a hard stop too", () => {
+    const guarded = ["lib/autonomy/hard-stops.ts", "lib/autonomy/policy-intent.ts", "lib/autonomy/dispatcher.ts", "lib/playbooks/owner-review.ts"];
+    expect(diffHardStopPaths([...guarded, "lib/autonomy/guards.ts", "lib/playbooks/owner-run.ts"])).toEqual(guarded);
+  });
+
   it("is itself behind a hard stop", () => {
     expect(diffHardStopPaths(["lib/workflows/templates.ts", "lib/workflows/loosening.ts", "lib/workflows/engine.ts"])).toEqual(["lib/workflows/templates.ts", "lib/workflows/loosening.ts"]);
   });
