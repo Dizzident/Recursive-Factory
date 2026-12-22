@@ -10,8 +10,12 @@ import {
   getPlaybook,
   getPlaybookRun,
   getProjectById,
+  getSessionById,
+  getSystemSettings,
   updatePlaybookRun
 } from "@/lib/mock-db";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { runCollectors } from "@/lib/playbooks/collectors";
 import type { CollectorFn } from "@/lib/playbooks/collectors/types";
 import { DOC_CHANGE_SCHEMA, describeDocChange, parseDocChange } from "@/lib/playbooks/doc-change";
@@ -29,6 +33,19 @@ export interface OwnerRunDeps {
   collectors?: Partial<Record<PlaybookCollectorId, CollectorFn>>;
   repoRoot?: string;
   now?: () => Date;
+}
+
+/**
+ * The code an owner reads: the reviewed session's worktree, else the integration branch's worktree (the latest accepted
+ * work), else the project's checkout. The checkout follows the default branch, which lags behind: owners reading it
+ * reported their own merged documents and new files as missing.
+ */
+export function ownerCodeRoot(projectId: string, sessionId?: string): string | undefined {
+  const session = sessionId ? getSessionById(sessionId) : undefined;
+  if (session?.worktreePath && existsSync(join(session.worktreePath, ".git"))) return session.worktreePath;
+  const integration = join(getSystemSettings().sourceCodeRoot, projectId, "integration");
+  if (existsSync(join(integration, ".git"))) return integration;
+  return undefined;
 }
 
 /** Diff or plan text for a review run, handed over in memory (a run record only keeps what it needs to show). */
@@ -198,7 +215,8 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
       return finishFailed(!project ? "The project no longer exists." : "The playbook's agent no longer exists.");
     }
     // The owner's documents are always loaded first and on their own: nothing else runs before them.
-    const collected = await runCollectors(["owned_documents"], { project, playbook, now: clock(), repoRoot: deps.repoRoot }, deps.collectors);
+    const codeRoot = deps.repoRoot ?? ownerCodeRoot(playbook.projectId, record.sessionId);
+    const collected = await runCollectors(["owned_documents"], { project, playbook, now: clock(), repoRoot: codeRoot }, deps.collectors);
     const prompt = buildOwnerPrompt({
       kind: record.kind,
       documents: collected.owned_documents ?? "(documents unavailable)",
@@ -209,6 +227,7 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
     });
     const result = await (deps.oneShot ?? runClaudeOneShot)({
       projectId: playbook.projectId,
+      cwd: codeRoot,
       prompt,
       systemPrompt: buildOwnerSystemPrompt(agent.systemPrompt, playbook, record.kind),
       jsonSchema: record.kind === "consult" ? CONSULT_SCHEMA : VERDICT_SCHEMA,

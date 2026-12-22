@@ -60,7 +60,7 @@ describe("owned documents collector", () => {
     writeFileSync(join(repoRoot, "docs/architecture/big.md"), "x".repeat(55_000));
     const out = await runCollectors(["owned_documents"], { project, playbook: architect, now: new Date(), repoRoot });
     expect(out.owned_documents.length).toBeLessThan(41_000);
-  });
+  }, 30_000); // Reads real documents from disk: under a busy machine it took over 5 s (s-1226 failed its checks on this).
 });
 
 describe("consult", () => {
@@ -130,5 +130,26 @@ describe("consult", () => {
     expect(parseConsultAnswer("nope", { ownedPaths: ["docs/**"] }).answer).toBeUndefined();
     const parsed = parseConsultAnswer(JSON.stringify({ answer: "a", confidence: "weird", sources: [{ path: "x" }, {}] }), { ownedPaths: ["docs/**"] });
     expect(parsed.answer).toEqual({ answer: "a", confidence: "low", sources: [{ kind: "document", path: "x" }] });
+  });
+});
+
+describe("the code an owner reads", () => {
+  it("is the reviewed session's worktree, else the integration worktree, else the default checkout", async () => {
+    const { ownerCodeRoot } = await import("@/lib/playbooks/owner-run");
+    const { createSession, getSystemSettings, patchSession } = await import("@/lib/mock-db");
+    const root = getSystemSettings().sourceCodeRoot;
+    const projectId = `p-owner-root-${Date.now()}`;
+    expect(ownerCodeRoot(projectId)).toBeUndefined();
+    const integration = join(root, projectId, "integration");
+    mkdirSync(join(integration, ".git"), { recursive: true });
+    expect(ownerCodeRoot(projectId)).toBe(integration);
+    const worktree = mkdtempSync(join(tmpdir(), "rf-owner-wt-"));
+    writeFileSync(join(worktree, ".git"), "gitdir: elsewhere\n");
+    const session = createSession({ projectId: "p-recursive-factory", userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+    patchSession(session.id, { worktreePath: worktree });
+    expect(ownerCodeRoot(projectId, session.id)).toBe(worktree);
+    // A session whose worktree is gone falls back to the integration worktree.
+    patchSession(session.id, { worktreePath: join(worktree, "gone") });
+    expect(ownerCodeRoot(projectId, session.id)).toBe(integration);
   });
 });

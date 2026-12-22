@@ -32,6 +32,8 @@ export interface CheckoutState {
   throwOn?: string;
   /** Exit status of `git merge-base --is-ancestor rf/integration HEAD` (0: the branch contains the integration branch). */
   containsIntegration?: number;
+  /** Output of `git diff --name-only <base>...HEAD`. */
+  changedFiles?: string;
 }
 
 /** A checkout runner that answers git and npm like a real checkout in the given state, recording what it ran. */
@@ -47,6 +49,7 @@ export function fakeRunner(state: CheckoutState = {}): { runner: CheckoutRunner;
     if (line.startsWith("git rev-parse")) return ok(`${state.branch ?? "rf/session-x"}\n`);
     if (line.startsWith("git rev-list")) return ok(`${state.ahead ?? 2}\n`);
     if (line.startsWith("git status")) return ok(state.dirty ?? "");
+    if (line.startsWith("git diff --name-only")) return ok(state.changedFiles ?? "");
     if (line.startsWith("git merge-base --is-ancestor")) return { status: state.containsIntegration ?? 0, stdout: "", stderr: "", timedOut: false };
     if (line === "npm run typecheck") return { status: state.typecheck ?? 0, stdout: "src/a.ts(1,1): error TS2322", stderr: "", timedOut: false };
     if (line === "npm test") return { status: state.tests ?? 0, stdout: "1 failed", stderr: "", timedOut: false };

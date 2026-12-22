@@ -38,14 +38,23 @@ export function resetReservedSlotsForTests(): void {
   planning.clear();
 }
 
-/** A session holds a slot while its agent works, or while its start is in progress. */
-export function holdsSlot(session: Pick<Session, "id" | "status">): boolean {
-  return session.status === "executing" || reserved.has(session.id);
+/**
+ * A session holds a slot while its agent works, or while its start is in progress. An executing session whose agent has
+ * finished its turn (waiting for checks, owner review or a person's decision) uses nothing: counting it kept the factory
+ * at "4 of 4" with no agent running. If it is sent back to work, it may briefly run above the limit.
+ */
+export function holdsSlot(session: Pick<Session, "id" | "status"> & { agentTurn?: Session["agentTurn"] }): boolean {
+  return (session.status === "executing" && session.agentTurn?.state !== "idle") || reserved.has(session.id);
 }
 
-/** Executing (or starting) sessions of one project. */
+/** Sessions of one project whose agent is working (or starting). */
 export function runningSessions(projectId: string, exceptSessionId?: string): Session[] {
   return listSessionsForProject(projectId).filter((session) => session.id !== exceptSessionId && holdsSlot(session));
+}
+
+/** Executing (or starting) sessions, working or finished: their changes are not merged yet, so their areas still count. */
+export function activeSessions(projectId: string, exceptSessionId?: string): Session[] {
+  return listSessionsForProject(projectId).filter((session) => session.id !== exceptSessionId && (session.status === "executing" || reserved.has(session.id)));
 }
 
 /**
