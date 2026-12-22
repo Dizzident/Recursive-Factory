@@ -633,3 +633,7 @@ Not done or not verified:
 - [x] it-677: the send-back message asks for an ancestor check against `rf/integration` and the SHA merged
 
 All four are instructions to agents: tests check the wording, nothing enforces it.
+
+## Improvement tasks from s-1240
+
+- [x] it-622: `AGENTS.md` says a session may or may not have a Claude login, forbids real `claude` calls from a session and plans them as a step a person runs (`tests/agents-instructions.test.ts`). A written rule only; nothing enforces it
