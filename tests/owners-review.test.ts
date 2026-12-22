@@ -342,13 +342,17 @@ describe("the change-log follow-up", () => {
     expect(combineOwnerDecisions([other]).status).toBe(status);
   });
 
-  it.each([
-    ["is not in the change", ["Dockerfile"]],
-    ["is listed without a diff", ["Dockerfile", LOG]]
-  ])("creates the task as before when the change log %s", async (_name, files) => {
+  it("asks a person when the change log is listed without a diff: it cannot be checked", async () => {
+    owners();
+    const session = executingSession();
+    expect((await finish(session.id, change(["Dockerfile", LOG], { Dockerfile: "+RUN echo hi" }))).action).toBe("asked");
+    expect(docTasks(session.id)).toHaveLength(0);
+  });
+
+  it("creates the task as before when the change log is not in the change", async () => {
     const { security } = owners();
     const session = executingSession();
-    expect((await finish(session.id, change(files, { Dockerfile: "+RUN echo hi" }))).action).toBe("accepted");
+    expect((await finish(session.id, change(["Dockerfile"], { Dockerfile: "+RUN echo hi" }))).action).toBe("accepted");
     const tasks = docTasks(session.id);
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({ description: `Record security change from ${session.id} in the security change log`, labels: ["security"], ownerPlaybookId: security.id, ownerApproved: true });
