@@ -33,11 +33,13 @@ import {
   createSession,
   findDecisionByKey,
   getAgentById,
+  getAutopilotCounter,
   getImprovementTask,
   getPlaybookProposal,
   getProjectById,
   getSessionById,
   improvementTaskProjectId,
+  incrementAutopilotCounter,
   listAgents,
   listAttentionItems,
   listImprovementTasks,
@@ -53,6 +55,7 @@ import {
   activeSessions,
   describeCapacityShortfall,
   inFlightSessions,
+  plansWaitingForArea,
   sessionsHoldingAreas,
   isSlotReserved,
   planningSlots,
@@ -187,6 +190,18 @@ export function sessionAreas(session: Session): string[] {
   if (session.areas?.length) return session.areas;
   const changed = changedPathsFromPlanText(session.plan);
   return changed.length ? areasFromPaths(changed) : predictAreas(session.initialPrompt, session.plan);
+}
+
+/**
+ * How many batches may use the areas of one planned session while it waits for a running session. Bounded so the plan
+ * is not starved: after that its areas hold again, and it waits at most for those batches.
+ */
+export const BACKFILLS_PER_WAITING_PLAN = 2;
+
+const backfillKey = (sessionId: string) => `backfill:${sessionId}`;
+
+function backfillCount(sessionId: string): number {
+  return getAutopilotCounter(backfillKey(sessionId));
 }
 
 export interface DispatchDeps {
@@ -1017,10 +1032,14 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
 
   if (ready.length) {
     // Choose batches in priority order: each must be independent of what is in progress and of the batches already chosen.
-    const active = sessionsHoldingAreas(projectId).map((session) => ({ id: session.id, areas: sessionAreas(session) }));
+    // A planned session that waits for a running one is not changing anything yet: a few batches may use its areas
+    // meanwhile (BACKFILLS_PER_WAITING_PLAN each), so one long session does not hold back everything that plan touches.
+    const yielding = new Set(plansWaitingForArea(projectId).filter((session) => backfillCount(session.id) < BACKFILLS_PER_WAITING_PLAN).map((session) => session.id));
+    const holders = sessionsHoldingAreas(projectId).map((session) => ({ id: session.id, areas: sessionAreas(session) }));
     const chosen: TaskBatch[] = [];
     const waiting: WaitingBatch[] = [];
     for (const batch of groupTasks(ready)) {
+      const active = holders.filter((holder) => !yielding.has(holder.id) || backfillCount(holder.id) >= BACKFILLS_PER_WAITING_PLAN);
       const others = [...active, ...chosen.map((other) => ({ id: titleOfBatch(other.tasks), areas: other.areas }))];
       const found = firstConflict(batch.areas, others.map((other) => other.areas));
       const conflict = found && { other: others[found.index], overlap: found.overlap };
@@ -1039,6 +1058,10 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
         waiting.push({ taskIds: batch.tasks.map((task) => task.id), title: titleOfBatch(batch.tasks), areas: batch.areas, reason });
       } else {
         chosen.push(batch);
+        for (const holder of holders.filter((candidate) => yielding.has(candidate.id) && firstConflict(batch.areas, [candidate.areas]))) {
+          incrementAutopilotCounter(backfillKey(holder.id));
+          logger.info("batch uses the areas of a waiting plan", { projectId, waitingSessionId: holder.id, batch: titleOfBatch(batch.tasks) });
+        }
       }
     }
     recordWaitingBatches(projectId, waiting);
