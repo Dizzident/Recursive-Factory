@@ -143,6 +143,7 @@ export function buildPlanPrompt(input: SessionPlanInput, packageScripts?: Packag
       : "The current working directory is the project's parent repository; service repositories are git submodules inside it.",
     "The base branch can move before the session starts. Name an existing file only after confirming it is in the code you are reading. If the work touches stored data in a project with data schema versions, or a plan document with numbered sections, read the current state here, but write \"verify on the base branch\" in the plan instead of a version or section number. If the work does not touch stored data, do not mention schema versions.",
     "For verification steps such as leftover checks, follow the repository's agent instructions (for example AGENTS.md), and do not add steps that contradict them.",
+    "If the change limits who can see an item, list every way to read it and act on it (list, count, detail, server actions, API routes, where they exist), state who is allowed for each, and include a test that a refused user cannot act on it.",
     "Inspect the code as needed, then respond with ONLY a JSON object (no prose, no code fence) of this shape:",
     "{",
     '  "summary": "one sentence describing the outcome",',
