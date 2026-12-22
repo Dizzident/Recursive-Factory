@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, chownSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 
@@ -516,13 +516,18 @@ export function applyProjectOwnership(projectId: string, targetPath: string): vo
   if (!isRootRuntime()) {
     return;
   }
+  const projectRoot = resolveSourceCodeRootForProject(projectId);
+  // The project user can replace a path inside its folder with a link, and `chmod -R` follows a link it is given:
+  // as root that would change the modes of whatever it points to. The project folder itself is the operator's.
+  if (resolve(targetPath) !== projectRoot && lstatSync(targetPath).isSymbolicLink()) {
+    return;
+  }
   const sharedGid = sharedGroupId() ?? identity.gid;
   const chownResult = runSystem("chown", ["-R", `${identity.uid}:${sharedGid}`, targetPath]);
   if (chownResult.status !== 0) {
     throw new Error(chownResult.stderr || chownResult.stdout || "Failed to apply project ownership.");
   }
-  runSystem("chmod", ["-R", "g+rwX", targetPath]);
-  const projectRoot = resolveSourceCodeRootForProject(projectId);
+  runSystem("chmod", ["-R", "g+rwX,o-rwx", targetPath]);
   if (existsSync(projectRoot)) {
     chmodSync(projectRoot, PROJECT_DIR_MODE);
   }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import Database from "better-sqlite3";
@@ -134,9 +134,13 @@ function ensurePermissions(identity, projectId) {
   run("chmod", ["700", identity.homeDir]);
 
   const projectRoot = resolve(sourceCodeRoot, sanitizeProjectId(projectId));
-  mkdirSync(projectRoot, { recursive: true, mode: 0o2775 });
+  // A code root created on the way must stay passable for project users; only the project folders are closed.
+  mkdirSync(sourceCodeRoot, { recursive: true, mode: 0o755 });
+  mkdirSync(projectRoot, { recursive: true, mode: 0o2770 });
   run("chown", ["-R", `${identity.uid}:${identity.gid}`, projectRoot]);
-  run("chmod", ["-R", "g+rwX", projectRoot]);
+  run("chmod", ["-R", "g+rwX,o-rwx", projectRoot]);
+  // The mkdir mode is filtered by the umask and ignored for an existing folder.
+  chmodSync(projectRoot, 0o2770);
 }
 
 function loadProjectIds() {
