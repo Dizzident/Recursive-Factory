@@ -1,5 +1,5 @@
-import { existsSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { defaultCheckoutRunner, summarizeCheckOutput } from "@/lib/autonomy/finished-work";
@@ -282,15 +282,32 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
   return { ok: true, path };
 }
 
-/** Whether git, run in `path`, works on the files there and on the shared checkout's repository. */
+/**
+ * Whether git, run in `path`, works on the files there, with the git directory the shared checkout keeps for that path.
+ * Belonging to the same repository is not enough: the shared checkout's own git directory, or a session worktree's,
+ * would let the preparation switch that checkout to rf/integration.
+ */
 function isOwnWorktree(git: Git, path: string, sharedRepoPath: string): boolean {
-  const found = git(["rev-parse", "--show-toplevel", "--git-common-dir"]);
+  const found = git(["rev-parse", "--show-toplevel", "--git-common-dir", "--absolute-git-dir"]);
   if (!found.ok) {
     return false;
   }
-  const [top, common] = found.value.stdout.split("\n");
+  const [top, common, gitDir] = found.value.stdout.split("\n");
   try {
-    return realpathSync(top) === realpathSync(path) && realpathSync(resolve(path, common)) === realpathSync(join(sharedRepoPath, ".git"));
+    const shared = realpathSync(join(sharedRepoPath, ".git"));
+    const pointerFile = join(gitDir, "gitdir");
+    if (
+      realpathSync(top) !== realpathSync(path) ||
+      realpathSync(resolve(path, common)) !== shared ||
+      dirname(realpathSync(gitDir)) !== join(shared, "worktrees") ||
+      !statSync(pointerFile).isFile()
+    ) {
+      return false;
+    }
+    // The path this git directory was made for, read by git as the project user (no `cat` on the allowlist).
+    const stored = git(["hash-object", "-w", "--no-filters", "--", pointerFile]);
+    const pointer = stored.ok ? git(["cat-file", "blob", stored.value.stdout.trim()]) : stored;
+    return pointer.ok && realpathSync(resolve(gitDir, pointer.value.stdout.trim())) === realpathSync(join(path, ".git"));
   } catch {
     return false;
   }

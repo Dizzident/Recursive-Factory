@@ -1004,6 +1004,24 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
     expect(getSessionById(b)?.integrationState?.status).toBe("queued");
   });
 
+  it.each(["the shared checkout", "another session's worktree"])("does not switch %s when the integration worktree is pointed at it", async (which) => {
+    const { repo, b } = await mergedAndWaiting();
+    let victim = repo;
+    let gitDir = join(repo, ".git");
+    if (which === "another session's worktree") {
+      victim = join(makeTempDir("rf-merge-session-"), "s-other");
+      git(repo, "worktree", "add", "-q", "-b", "rf/session-other", victim, defaultBranch());
+      gitDir = git(victim, "rev-parse", "--absolute-git-dir");
+    }
+    const branch = git(victim, "symbolic-ref", "HEAD");
+    // Without its registration, git no longer says rf/integration is checked out elsewhere.
+    rmSync(join(repo, ".git", "worktrees", "integration"), { recursive: true });
+    writeFileSync(join(integration(), ".git"), `gitdir: ${gitDir}\n`);
+    expect(await run()).toEqual([]);
+    expect(git(victim, "symbolic-ref", "HEAD")).toBe(branch);
+    expect(getSessionById(b)?.integrationState?.status).toBe("queued");
+  });
+
   it("runs no garbage-collection program as part of a merge", async () => {
     const { repo, b } = await mergedAndWaiting();
     const dir = makeTempDir("rf-merge-gc-");
