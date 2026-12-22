@@ -23,11 +23,12 @@ export function descriptionWords(text: string): Set<string> {
 
 /** Share of the shorter description's words that the other one also has (0..1). */
 export function descriptionOverlap(a: string, b: string): number {
-  // "Record security change from s-1240" and "… from s-1246" are separate tasks: different ids are never one idea.
+  // "Record security change from s-1240" and "… from s-1246" (or one without an id) are separate tasks: a description
+  // that names a session, task or decision is one idea only with another that names the same one.
   const ids = (text: string) => new Set(text.toLowerCase().match(/\b(?:s|it|dec|pr)-[0-9a-z]+\b/g) ?? []);
   const leftIds = ids(a);
   const rightIds = ids(b);
-  if (leftIds.size && rightIds.size && ![...leftIds].some((id) => rightIds.has(id))) return 0;
+  if ((leftIds.size || rightIds.size) && ![...leftIds].some((id) => rightIds.has(id))) return 0;
   const left = descriptionWords(a);
   const right = descriptionWords(b);
   const smaller = left.size <= right.size ? left : right;
