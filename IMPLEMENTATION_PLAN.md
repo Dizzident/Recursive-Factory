@@ -532,4 +532,3 @@ Documentation only; see `docs/OWNERS.md`. Branch `rf/owner-docs`.
 
 Remaining
 - [ ] Not verified on the live host or with the real `claude` CLI: statements describe the repository's code only
-- [ ] The Architect template calls the flows document `flows.md` (`lib/playbooks/owner-templates.ts`); the document is `key-flows.md`

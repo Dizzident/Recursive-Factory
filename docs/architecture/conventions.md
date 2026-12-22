@@ -7,6 +7,7 @@ Owner: Architect. The rules a change must follow. "Enforced by" names what catch
 | Rule | Enforced by |
 |---|---|
 | `npm run typecheck` and `npm test` pass | finished-work checks (`lib/autonomy/finished-work.ts`) and integration (`lib/integration.ts`) |
+| `npm run lint` passes | **written only** (`AGENTS.md`); finished-work checks, integration and CI do not run it (`tests/lint-config.test.ts` checks only the lint configuration) |
 | Tests leave nothing outside their temp dir; check `/tmp` | **written only** (`AGENTS.md`); test paths point at a per-run temp dir (`tests/global-setup.ts`) |
 | Stay in your worktree and branch; never push; never set git config | no GitHub credentials in sessions; the rest **written only** |
 | A production build is followed by building and deploying the app container | **written only** (`AGENTS.md`); the operator deploys |

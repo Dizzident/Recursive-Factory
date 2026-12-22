@@ -1,6 +1,6 @@
 # Architecture overview
 
-Owner: Architect. Read with `data-model.md`, `key-flows.md`, `conventions.md` and `../decisions/`. Behaviour is specified in `SPEC.md`.
+Owner: Architect. Read with `data-model.md`, `flows.md`, `conventions.md` and `../decisions/`. Behaviour is specified in `SPEC.md`.
 
 Recursive Factory is a web app (Next.js, React, TypeScript, SQLite) in which people describe changes and Claude agents plan, build and check them in the project's GitHub repositories. It also operates and improves itself (project `p-recursive-factory`).
 
@@ -58,4 +58,4 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 7. **Integrate**: with a parallel limit above 1, the branch is merged and re-checked on `rf/integration`.
 8. **Merge and deploy**: a person merges into the default branch; the operator deploys (`scripts/deploy-web.sh`, `scripts/deploy-agent-host.sh`).
 
-Details: `key-flows.md`.
+Details: `flows.md`.
