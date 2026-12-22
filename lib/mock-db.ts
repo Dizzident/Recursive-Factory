@@ -500,6 +500,10 @@ function setMetadata(key: string, value: string): void {
   db().prepare("INSERT INTO metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
 }
 
+function deleteMetadata(key: string): void {
+  db().prepare("DELETE FROM metadata WHERE key = ?").run(key);
+}
+
 function getMetadata(key: string): string | undefined {
   const row = db().prepare("SELECT value FROM metadata WHERE key = ?").get(key) as { value: string } | undefined;
   return row?.value;
@@ -2078,7 +2082,13 @@ function rollbackProjectCreation(projectId: string): void {
   }
 
   deleteRecord(TYPE_PROJECT_SETTINGS, projectId);
+  // A retry with the same name reuses the id, so nothing keyed by it may stay, except the audit entries.
+  // A project being created has no sessions.
+  deleteAutonomyDataForProject(projectId, new Set(), { keepAudit: true });
   deletePlaybookDataForProject(projectId);
+  for (const { templateKey } of OWNER_TEMPLATES) {
+    deleteMetadata(ownerTemplateMarker(projectId, templateKey));
+  }
 }
 
 export async function initializeProjectWithGithub(input: {
@@ -4142,7 +4152,7 @@ function deletePlaybookDataForProject(projectId: string): void {
 }
 
 /** Must run while the project's sessions, playbooks and improvement tasks still exist. */
-function deleteAutonomyDataForProject(projectId: string, sessionIds: Set<string>): void {
+function deleteAutonomyDataForProject(projectId: string, sessionIds: Set<string>, options?: { keepAudit?: boolean }): void {
   const refIds = new Set([
     ...sessionIds,
     ...listPlaybooks({ projectIds: [projectId] }).map((playbook) => playbook.id),
@@ -4157,8 +4167,10 @@ function deleteAutonomyDataForProject(projectId: string, sessionIds: Set<string>
       deleteRecord(TYPE_AUTOPILOT_COUNTER, counter.key);
     }
   }
-  for (const entry of listRecords<AutopilotAuditEntry>(TYPE_AUTOPILOT_AUDIT).filter((row) => row.projectId === projectId)) {
-    deleteRecord(TYPE_AUTOPILOT_AUDIT, entry.id);
+  if (!options?.keepAudit) {
+    for (const entry of listRecords<AutopilotAuditEntry>(TYPE_AUTOPILOT_AUDIT).filter((row) => row.projectId === projectId)) {
+      deleteRecord(TYPE_AUTOPILOT_AUDIT, entry.id);
+    }
   }
   deleteRecord(TYPE_INTERVENTION_POLICY, projectId);
 }
@@ -4335,6 +4347,10 @@ export function seedPlaybookTemplates(): number {
   return created;
 }
 
+function ownerTemplateMarker(projectId: string, templateKey: string): string {
+  return `owner_template_installed:${projectId}:${templateKey}`;
+}
+
 /**
  * Installs the owner playbooks (Architect, Security) for a project, once per template: new projects get them enabled,
  * existing projects with schedules disabled (still consultable). Never overwrites an edited playbook, resurrects a
@@ -4352,7 +4368,7 @@ export function installOwnerTemplatesForProject(projectId: string, options: { en
   }
   let created = 0;
   for (const template of OWNER_TEMPLATES) {
-    const marker = `owner_template_installed:${projectId}:${template.templateKey}`;
+    const marker = ownerTemplateMarker(projectId, template.templateKey);
     if (getMetadata(marker)) {
       continue;
     }

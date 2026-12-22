@@ -15,6 +15,21 @@ function sessionSection(): string {
 }
 
 describe("AGENTS.md session rules", () => {
+  it("says a session may lack a Claude login and leaves real CLI calls to a person", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "may or may not have a Claude login",
+      "The checks the app runs itself",
+      "Not logged in",
+      "Do not run `claude` to find out",
+      "step a person runs",
+    ]) {
+      expect(section).toContain(rule);
+    }
+    expect(section).not.toContain("holds only `HOME`, `PATH` and the Claude login");
+    expect(section).not.toContain("typecheck and test runs never get one");
+  });
+
   it("asks for typecheck and tests before committing, without leftover files", () => {
     const section = sessionSection();
     expect(section).toContain("Run `npm run lint`, `npm run typecheck` and `npm test` before committing.");
@@ -73,6 +88,20 @@ describe("AGENTS.md session rules", () => {
     expect(sessionSection()).toContain(
       "For edits spanning several files, run `npx tsc --noEmit` after editing each file, not after a batch of scripted (for example Python) replacements.",
     );
+  });
+
+  it("asks for adversarial tests and an unanchored review when a safety check is loosened", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "When a change makes a safety gate, hard stop, redaction, access or authorization check ask, refuse or redact less often",
+      "first write tests for sentences or inputs that try to slip through it",
+      "including ones that remove a protection",
+      "negated safeguards such as `will not require a password`, and double negations",
+      "showing what must still be caught.",
+      "Before finishing, have an unanchored review pass (given the rule and the diff, not your reasoning) try to get past it.",
+    ]) {
+      expect(section).toContain(rule);
+    }
   });
 
   it("warns about schema-version collisions between parallel sessions", () => {

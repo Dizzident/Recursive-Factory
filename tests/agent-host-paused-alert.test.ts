@@ -1,6 +1,4 @@
 import { readFileSync, readdirSync } from "node:fs";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,9 +24,9 @@ import {
   resolveAttentionItem
 } from "@/lib/mock-db";
 import { PROJECT, clearBusyProject, executingSession } from "./autonomy-helpers";
-import { MOCK_CLAUDE, closeTestHosts, isolateTempDir, startTestHost, waitUntil } from "./agent-host-harness";
+import { MOCK_CLAUDE, closeTestHosts, startTestHost, waitUntil } from "./agent-host-harness";
+import { makeTempDir } from "./temp";
 
-isolateTempDir();
 afterAll(closeTestHosts);
 beforeEach(() => {
   clearBusyProject();
@@ -58,7 +56,7 @@ function view(overrides: { draining?: boolean; running?: number; manual?: string
   };
 }
 
-const missingHost = () => new HostClient({ socketPath: join(mkdtempSync(join(tmpdir(), "rf-gone-")), "none.sock"), connectTimeoutMs: 300 });
+const missingHost = () => new HostClient({ socketPath: join(makeTempDir("rf-gone-"), "none.sock"), connectTimeoutMs: 300 });
 
 describe("the paused conversation alert", () => {
   it("waits for the threshold, then raises one warning linking to the session", () => {
@@ -133,7 +131,7 @@ describe("the paused conversation alert", () => {
   });
 
   it("carries no conversation content or errors, and closes itself when the conversation resumes", async () => {
-    const log = join(mkdtempSync(join(tmpdir(), "rf-log-")), "claude.log");
+    const log = join(makeTempDir("rf-log-"), "claude.log");
     const env = { PATH: process.env.PATH, MOCK_CLAUDE_LOG: log };
     const host = await startTestHost({ buildEnv: () => ({ ...env }) as unknown as NodeJS.ProcessEnv });
     const session = executingSession({ idle: false, prompt: "DISTINCTIVE-PROMPT-TEXT" });

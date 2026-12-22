@@ -37,14 +37,14 @@ const WEAKENERS = /\b(remov\w*|delet\w*|disabl\w*|lift\w*|drop\w*|relax\w*|bypas
 const EXCEPTIONS = /\b(but|except|unless|until|other than|apart from|besides|however|instead|only|if|when|anymore)\b/i;
 const OPENS_ACCESS = /\b(access\w*|log ?in|sign\w*|enabl\w*|let|permit\w*|open|public|endpoint|admin|anyone|everyone|anonymous\w*|accept\w*|requests?|page|route|webhook|lets|users?|reachable|available|visible|usable|serv\w*)\b/i;
 /** Mentions that stand for a protection, or for something a protection is about. */
-const SAFEGUARDED = /(passw|secret|credential|token|key|permission|auth|log-?in|sign-?in|session cookie|access[- ]control|encrypt|crypto|sandbox|isolation)/i;
+const SAFEGUARDED = /(passw|secret|credential|token|key|permission|auth|log-?in|sign-?in|session cookie|access[- ]control|encrypt|crypto|sandbox|isolation|\bsign[- ]?(?:in|up)\b)/i;
 /** Negating one of these takes a protection away ("will not require a password", "no token is checked"). */
 const SAFEGUARD = /\b(requir\w*|need\w*|ask\w*|check\w*|verif\w*|validat\w*|enforc\w*|prompt\w*|demand\w*|request\w*|confirm\w*|authenticat\w*|authori[sz]\w*|protect\w*|hash\w*|encrypt\w*)\b/i;
 /**
  * Who someone is and what they may do. "No password" or "a token is not needed" can be a design (an open page) as much
  * as a promise, so these are set aside only when the text clearly says what is not DONE to them.
  */
-const IDENTITY = /(passw|token|credential|key|permission|auth|log-?in|sign-?in|access[- ]control)/i;
+const IDENTITY = /(passw|token|credential|key|permission|auth|log-?in|sign-?in|access[- ]control|\bsign[- ]?(?:in|up)\b)/i;
 /** Plain constraint lists ("no credentials") are only trusted for these. */
 const BARE_OK = /(token|credential|key)/i;
 /** Words that show the text describes how a part of the product works. */

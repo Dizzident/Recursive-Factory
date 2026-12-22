@@ -1,6 +1,4 @@
 /** The paused/resuming banner on the project and session pages, and who gets to see it. */
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { renderToStaticMarkup } from "react-dom/server";
@@ -41,9 +39,7 @@ import { loginWithInternalOAuth } from "@/lib/auth";
 import { updateRuntimeSession, upsertRuntimeSessionByComposite } from "@/lib/claude/runtime-session-repo";
 import { createProject } from "@/lib/mock-db";
 import { PROJECT, executingSession } from "./autonomy-helpers";
-import { isolateTempDir } from "./agent-host-harness";
-
-isolateTempDir();
+import { makeTempDir } from "./temp";
 
 async function signInAs(account: "admin" | "power" | "dev") {
   cookieStore.clear();
@@ -78,7 +74,7 @@ let privateSession: string;
 const banner = /role="status"/;
 
 beforeEach(() => {
-  setHostClientForTests(new HostClient({ socketPath: join(mkdtempSync(join(tmpdir(), "rf-gone-")), "none.sock"), connectTimeoutMs: 300 }));
+  setHostClientForTests(new HostClient({ socketPath: join(makeTempDir("rf-gone-"), "none.sock"), connectTimeoutMs: 300 }));
   mine = paused(PROJECT).id;
   other = paused("p-security-audit").id;
   privateProject = createProject({ name: "Paused Pages", description: "x", githubOrg: "acme", createdByUserId: "u-power" }).id;

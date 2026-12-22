@@ -212,3 +212,41 @@ describe("access stops for people, not for the project's Unix user", () => {
     );
   });
 });
+
+describe("sign-in and sign-up wording", () => {
+  const risk = (text: string) => assessPlanRisk({ newRepositories: 0, filesToModify: 1, text }, { maxFiles: 15, maxLines: 800 }).reasons;
+
+  it.each(["sign-in", "sign in", "signin", "sign-up", "sign up", "signup", "Sign-In", "SIGN UP", "SignUp"])("is risky: %s", (word) => {
+    expect(risk(`Change the ${word} flow.`)).toEqual(["it touches sign-in and authorization"]);
+  });
+
+  it.each(["Fix the design in the UI.", "Agree the design up front.", "We are signing the release."])("matches whole words only: %s", (text) => {
+    expect(risk(text)).toEqual([]);
+  });
+
+  it.each(["No sign-in changes.", "No sign in changes.", "No sign-up changes."])("ignores a negated mention: %s", (text) => {
+    expect(risk(text)).toEqual([]);
+  });
+
+  // Here the negation takes a protection away.
+  it.each(["The admin page has no sign in.", "The admin page has no sign-up.", "The admin page has no sign up.", "The admin page has no signup."])("counts a removed safeguard: %s", (text) => {
+    expect(risk(text)).toEqual(["it touches sign-in and authorization"]);
+  });
+
+  it("keeps a sign-in that is not required risky", () => {
+    expect(risk("Sign in is not required for this route.")).toEqual(["it touches sign-in and authorization"]);
+  });
+
+  it("adds no hard stop for sign-in alone", () => {
+    expect(detectHardStops("Change the sign-in page.")).toEqual([]);
+  });
+
+  it.each([
+    ["The sign in page has no password.", "credentials"],
+    ["Store the password at sign up.", "credentials"],
+    // The access match runs from "Remove" to "members", so "sign up" is inside it.
+    ["Remove sign up for project members.", "access"]
+  ])("still stops: %s", (text, category) => {
+    expect(detectHardStops(text)).toContain(category);
+  });
+});
