@@ -195,7 +195,9 @@ describe("project folder modes at runtime", () => {
   });
 });
 
-describe("project folder modes from the bootstrap script", () => {
+// These replace chown, useradd and getent with stand-ins, which is a run as an ordinary user. As root the script also
+// switches to the project's user for chmod, which the stand-ins cannot fake (that user does not own the stand-in tree).
+describe.skipIf(process.getuid?.() === 0)("project folder modes from the bootstrap script", () => {
   function runBootstrap() {
     const dbPath = join(root, "app.sqlite");
     const db = new Database(dbPath);

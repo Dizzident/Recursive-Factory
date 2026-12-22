@@ -80,7 +80,8 @@ describe("per-run temp folder", () => {
   });
 
   it("is private, as are test directories and a test host's socket folder", async () => {
-    expect(mode(tmpdir())).toBe(0o700);
+    // As root it can be passed through, never listed or written, by the project users the tests create.
+    expect(mode(tmpdir())).toBe(process.getuid?.() === 0 ? 0o711 : 0o700);
     expect(mode(makeTempDir("rf-guard-"))).toBe(0o700);
     const host = await startTestHost();
     expect(mode(host.dir)).toBe(0o700);
