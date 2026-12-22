@@ -126,4 +126,14 @@ export interface ClaudeSseFrame {
   offset?: number;
   /** Last frame of the stream (the conversation ended or cannot continue): the browser must not reconnect. */
   final?: boolean;
+  /**
+   * First frame of a stream that starts at the latest events (`?tail=N`), on a heartbeat: what the header needs from
+   * the part of the conversation that is not replayed.
+   */
+  history?: {
+    startOffset: number;
+    claudeSessionId: string | null;
+    totalCostUsd: number | null;
+    authMode: "subscription" | "api key";
+  };
 }

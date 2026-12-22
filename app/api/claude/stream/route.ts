@@ -5,7 +5,7 @@ import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import { HostUnreachable, ProtocolMismatch, getHostClient } from "@/lib/agent-host/client";
 import type { HostSubscription } from "@/lib/agent-host/client";
 import { HostSessionLink, credentialEnvOnly } from "@/lib/agent-host/session-link";
-import { resolveStartOffset } from "@/lib/agent-host/stream-offset";
+import { resolveStartOffset, resolveTail } from "@/lib/agent-host/stream-offset";
 import { noteHostReachable, noteHostUnreachable } from "@/lib/agent-host/backoff";
 import { initialExecutionPrompt } from "@/lib/claude/session-plan";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
@@ -238,7 +238,44 @@ export async function GET(request: Request) {
     }
   }
 
-  const startOffset = resolveStartOffset(request);
+  // Latest events only: the host says how long the log is, and what the header needs from the part left out.
+  let history: ClaudeSseFrame["history"];
+  let startOffset = resolveStartOffset(request);
+  if (resolveTail(request) !== undefined) {
+    try {
+      const info = (await getHostClient().status(runtimeSessionId)).sessions[0];
+      if (!info) {
+        throw new Error("The agent host has no status for this conversation.");
+      }
+      startOffset = resolveStartOffset(request, info.nextOffset);
+      history = {
+        startOffset,
+        claudeSessionId: info.claudeSessionId || runtimeSession.claudeSessionId || null,
+        totalCostUsd: info.costUsd > 0 ? info.costUsd : null,
+        authMode: runtimeSession.auth.mode === "api_key" ? "api key" : "subscription"
+      };
+    } catch (error) {
+      const mismatch = error instanceof ProtocolMismatch;
+      if (mismatch || error instanceof HostUnreachable) {
+        noteHostUnreachable();
+      }
+      scopedRequestLogger.error("agent host status failed", { runtimeSessionId, error: serializeError(error) });
+      logRequestEnd(logger, requestLog, 200, { userId: user.id, streamEvent: "agent_host_unreachable" });
+      return buildSingleEventStream({
+        runtimeSessionId,
+        appSessionId,
+        projectId,
+        event: {
+          type: "error",
+          message: error instanceof Error ? error.message : "The agent host did not answer.",
+          fatal: false,
+          code: mismatch ? "agent_host_protocol_mismatch" : "agent_host_unreachable",
+          auth: runtimeSession.auth
+        }
+      }, true);
+    }
+  }
+
   const encoder = new TextEncoder();
   let subscription: HostSubscription | undefined;
   let cleanupStream: (() => void) | undefined;
@@ -269,6 +306,17 @@ export async function GET(request: Request) {
         };
         controller.enqueue(encoder.encode(buildSseFrame(frame, offset)));
       };
+
+      if (history) {
+        const frame: ClaudeSseFrame = {
+          runtimeSessionId,
+          appSessionId,
+          projectId,
+          event: { type: "heartbeat", at: new Date().toISOString() },
+          history
+        };
+        controller.enqueue(encoder.encode(buildSseFrame(frame)));
+      }
 
       const heartbeatTimer = setInterval(() => {
         touchRuntimeSessionActivity(runtimeSessionId);

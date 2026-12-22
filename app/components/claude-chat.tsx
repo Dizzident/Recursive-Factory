@@ -32,7 +32,9 @@ export function ClaudeChat({ projectId, appSessionId }: { projectId: string; app
     claudeSessionId,
     error,
     hostStatus,
-    restartSession
+    restartSession,
+    hasEarlier,
+    loadEarlier
   } = useClaude({
     projectId,
     appSessionId,
@@ -69,6 +71,11 @@ export function ClaudeChat({ projectId, appSessionId }: { projectId: string; app
 
       <div className="h-80 space-y-3 overflow-y-auto border border-accentAlt bg-black p-4">
         {messages.length === 0 ? <p className="text-xs text-muted">Waiting for Claude stream...</p> : null}
+        {hasEarlier ? (
+          <button type="button" onClick={loadEarlier} className="rf-button-secondary">
+            Load earlier messages
+          </button>
+        ) : null}
         {messages.map((message) =>
           message.role === "tool" ? (
             <ToolCallDisplay key={message.id} toolName={message.toolName || "Tool"} payload={message.text} />

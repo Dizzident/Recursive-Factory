@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,7 +8,7 @@ import { HostRequestError } from "@/lib/agent-host/client";
 import type { HostClient } from "@/lib/agent-host/client";
 import type { HostSessionInfo } from "@/lib/agent-host/protocol";
 import type { ClaudeEvent } from "@/lib/claude/types";
-import { resolveRuntimeSessionSnapshotDir } from "@/lib/claude/runtime-session-log";
+import { appendRuntimeEvent, resolveRuntimeSessionSnapshotDir } from "@/lib/claude/runtime-session-log";
 import { resolveRuntimeDataRoot } from "@/lib/runtime-paths";
 import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
 
@@ -101,6 +101,48 @@ describe("agent host: start, send, subscribe, replay", () => {
     subscription.close();
     expect(received[0]!.offset).toBe(next);
     expect(received.map((entry) => entry.offset)).toEqual(received.map((_, index) => next + index));
+  });
+
+  it("replays a long conversation in pages, with live events arriving meanwhile, and recounts it after a restart", async () => {
+    const host = await startTestHost();
+    const c = conversation();
+    await host.client.request(startRequest(c));
+    await collect(host.client, c.runtimeSessionId, 0, (events) => hasResult(events));
+    const ids = { sessionId: "s-1201", runtimeSessionId: c.runtimeSessionId };
+    // Older history, written straight to the log: the restarted host counts it from there.
+    for (let index = 0; index < 2300; index += 1) {
+      appendRuntimeEvent(c.snapshotDir, { type: "assistant_text", text: `old-${index}` }, ids);
+    }
+    const restarted = await host.restart();
+    const total = (await restarted.client.status(c.runtimeSessionId)).sessions[0]!.nextOffset;
+    expect(total).toBeGreaterThan(2300);
+    await restarted.client.request({ op: "resume", runtimeSessionId: c.runtimeSessionId, env: { MOCK_CLAUDE_LOG: c.log } });
+
+    const received: Array<{ offset: number; event: ClaudeEvent }> = [];
+    let sent: Promise<unknown> | undefined;
+    const subscription = restarted.client.subscribe(c.runtimeSessionId, 0, {
+      onEvent: (offset, _at, event) => {
+        received.push({ offset, event });
+        sent ??= restarted.client.request({ op: "send", runtimeSessionId: c.runtimeSessionId, text: "during replay" });
+      }
+    });
+    await subscription.ready;
+    const answered = () => {
+      const at = received.findIndex((entry) => entry.event.type === "user_message" && entry.event.text === "during replay");
+      return at >= 0 && hasResult(received.slice(at));
+    };
+    await waitUntil(answered, 5000, "the live result");
+    subscription.close();
+    expect(received.map((entry) => entry.offset)).toEqual(received.map((_, index) => index));
+    expect(received.length).toBeGreaterThan(total);
+
+    // The index is derived: without it the next host process builds it again and counts the same.
+    const after = (await restarted.client.status(c.runtimeSessionId)).sessions[0]!.nextOffset;
+    unlinkSync(join(c.snapshotDir, "events.idx"));
+    const again = await restarted.restart();
+    expect((await again.client.status(c.runtimeSessionId)).sessions[0]!.nextOffset).toBeGreaterThanOrEqual(after);
+    const tail = await collect(again.client, c.runtimeSessionId, after - 3, (events) => events.length >= 3);
+    expect(tail.events[0]!.offset).toBe(after - 3);
   });
 
   it("persists events and the raw stdin/stdout lines under the conversation's log folder", async () => {
