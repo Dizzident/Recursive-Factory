@@ -85,6 +85,7 @@ export default async function InvestigationsPage({
             <FeedbackSlot
               subjectType="investigation"
               subjectId={investigation.id}
+              projectId={investigation.projectId}
               pagePath="/investigations"
               promptKey={investigation.status !== "running" && isRecent(investigation.updatedAt) ? investigation.status : undefined}
             />

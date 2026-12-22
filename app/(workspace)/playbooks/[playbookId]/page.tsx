@@ -251,6 +251,7 @@ export default async function PlaybookDetailPage({
               <FeedbackSlot
                 subjectType="playbook_run"
                 subjectId={selected.id}
+                projectId={selected.projectId}
                 pagePath={`/playbooks/${playbook.id}`}
                 promptKey={finishedSelected && isRecent(selected.finishedAt) ? selected.status : undefined}
               />

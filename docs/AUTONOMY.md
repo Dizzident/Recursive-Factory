@@ -17,7 +17,7 @@ Each gate resolves to `auto` or `ask` (`lib/autonomy/policy.ts`, pure and unit-t
 | `merge_to_default_branch`, `deploy` | `ask` / `auto` | Stored and recorded in the audit list only; the app does not merge or deploy yet. With parallel sessions, accepted branches are combined in `rf/integration` and "ready" is surfaced; the merge into the default branch stays with a person |
 | `spend` | daily and monthly USD | Anything that would exceed it asks (sum of the Claude cost ledger plus an estimate for the action) |
 | `escalation` | N failures in a row | Stop retrying the same session / playbook / task and ask |
-| notifications | `digest` or `immediate`, feedback check-ins | In-app only. Digest batches a project's decisions per day |
+| notifications | `digest` or `immediate`, feedback check-ins | In-app only. Digest batches a project's decisions per day. Check-ins off stops the "How is this going?" prompt for the project; "Report a problem" stays |
 
 A policy is a **preset plus per-rule overrides**. Overrides equal to the preset are dropped, so the label is the preset until a rule really differs; then it shows **Custom** (and "based on Balanced"). Out-of-range numbers are clamped and unknown values fall back to `ask`.
 
