@@ -655,3 +655,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## it-644: leftover check sees the agent-host core and stream test files
 
 - [x] it-644: `isolateTempDir` is removed; the harness's users create directories with `makeTempDir`, including the stream test's mocked workspace (`tests/temp-guard.test.ts` guards this). The first full run after the change reported no leftovers, so there was nothing further to fix
+
+## it-664: progress notes at set points
+
+- [x] it-664: the execution prompt asks for a one-line status message after each commit and before any full test run, replacing the request before long tool runs. Instruction wording only; not tried in a real Claude run, and not live until the operator redeploys
