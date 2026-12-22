@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -239,5 +239,83 @@ describe("execution prompts list only owner documents that exist in the worktree
     } finally {
       chmodSync(join(root, "docs/security"), 0o700);
     }
+  });
+});
+
+describe("authorization scan and same-file helpers", () => {
+  const flagged = (source: string, file = "app/a/actions.ts") => scanAuthz(file, `"use server";\nimport { imported } from "@/lib/x";\n${source}\n`).map((finding) => finding.exportName);
+  const handler = (body: string) => `export async function act(formData: FormData) {\n  ${body}\n}`;
+
+  it.each([
+    ["a plain helper", "function guard() { requireRole(['admin']); }"],
+    ["an async helper", "async function guard() { const a = await requireSessionUser(); return a; }"],
+    [
+      "a multi-line typed signature",
+      "async function guard<T extends Record<string, () => void>>(\n  projectId: string,\n  setMeta: (meta: { a: string }) => void\n): Promise<{ id: string; ok: (x: number) => { y: number } }> {\n  return requireProjectAccess(projectId);\n}"
+    ],
+    ["an object return type", "function guard(): { id: string } | null {\n  requireSessionUser();\n  return null;\n}"],
+    ["strings and regexes holding braces before the check", "function guard(x: string) {\n  const a = '}'; const b = /[}'\"`]\\//g; const c = `}${x ? '{' : `}`}//`;\n  requireSessionUser();\n}"]
+  ])("does not flag a handler calling %s with a check", (_label, helper) => {
+    expect(flagged(`${helper}\n${handler("await guard('p');")}`)).toEqual([]);
+  });
+
+  it("credits a helper declared after the handler", () => {
+    expect(flagged(`${handler("await guard();")}\nasync function guard() { await requireSessionUser(); }`)).toEqual([]);
+  });
+
+  it.each<[string, string, string]>([
+    ["a helper with no check", "function guard() { return 1; }", "guard();"],
+    ["an imported unknown helper", "", "await imported();"],
+    ["a line-commented call", "", "// requireRole(['admin']);"],
+    ["a block-commented call", "", "/* requireRole(['admin']); */"],
+    ["a line-commented call in the helper", "function guard() {\n  // requireSessionUser();\n}", "guard();"],
+    ["a block-commented call in the helper", "function guard() {\n  /*\n  requireSessionUser();\n  */\n}", "guard();"],
+    ["a commented call to a real helper", "function guard() { requireSessionUser(); }", "// guard();"],
+    ["a check only named in a string", "function guard() { log('requireSessionUser()'); log(`canAccessProject(${1}) requireRole()`); }", "guard();"],
+    ["a check only named in the handler's string", "", "log(\"requireSessionUser()\");"],
+    ["a check only in the helper's name", "function canManageX() { return true; }", "canManageX();"],
+    ["a check-like default in the helper's signature", "function guard(check = requireSessionUser()) { return check; }", "guard();"],
+    ["a check-like member of the helper's return type", "function guard(): { requireRole(): void } { return null as never; }", "guard();"],
+    ["a check-like member of an arrow return type", "function guard(): () => { requireRole(): void } { return null as never; }", "guard();"],
+    ["a method sharing the helper's name", "function guard() { requireSessionUser(); }", "service.guard(); service?.guard();"],
+    ["a method shorthand sharing the helper's name", "function guard() { requireSessionUser(); }", "const s = { guard() { return 1; } };"],
+    ["a local variable shadowing the helper", "function guard() { requireSessionUser(); }", "const guard = imported; guard();"],
+    ["a destructured name shadowing the helper", "function guard() { requireSessionUser(); }", "const { guard } = imported(); guard();"],
+    ["a helper that only calls another helper", "function inner() { requireSessionUser(); }\nfunction guard() { inner(); }", "guard();"],
+    ["a helper that only calls a check-like local helper", "function canManageX() { return true; }\nfunction guard() { canManageX(); }", "guard();"],
+    ["an arrow-function helper", "const guard = async () => { await requireSessionUser(); };", "await guard();"],
+    ["a nested function of another function", "function other() { function guard() { requireSessionUser(); } }", "guard();"],
+    ["a named function expression", "const other = function guard() { requireSessionUser(); };", "guard();"],
+    ["a regex with a quote and comment opener", "", "const a = /'\\/*/; // */ requireSessionUser();"],
+    ["a regex after a condition", "", "if (x) /\"/.test(x); const a = \"; requireSessionUser()\";"],
+    ["a division that is not a regex", "", "const a = x! / 2 + \"/requireSessionUser()\";"],
+    ["a comment opener in a template", "", "const a = `/*`; /* requireSessionUser(); */"],
+    ["a nested template", "", "const a = `${`}`} requireSessionUser()`;"]
+  ])("still flags %s", (_label, helper, body) => {
+    expect(flagged(`${helper}\n${handler(body)}`)).toContain("act");
+  });
+
+  it("does not credit a later helper's check to the earlier handler", () => {
+    expect(flagged(`${handler("return;")}\nfunction guard() { requireSessionUser(); }\nexport async function other() { guard(); }`)).toEqual(["act"]);
+  });
+
+  it("flags every handler it cannot read", () => {
+    expect(flagged(`${handler("requireSessionUser();")}\nconst a = "unterminated;`)).toEqual(["act"]);
+    expect(flagged(`${handler("requireSessionUser();")}\n/* unterminated`)).toEqual(["act"]);
+    expect(flagged(`${handler("requireSessionUser();")}\nfunction open() {`)).toEqual(["act"]);
+  });
+
+  it("does not credit helpers in a .tsx file, where JSX text reads like code", () => {
+    expect(flagged(`function guard() { return <p>requireSessionUser()</p>; }\n${handler("guard();")}`, "app/a/actions.tsx")).toEqual(["act"]);
+  });
+
+  it("applies the same rules to route handlers", () => {
+    const route = "function guard() { requireSessionUser(); }\nexport async function GET() { guard(); }\nexport async function POST() { /* guard(); */ }";
+    expect(scanAuthz("app/api/x/route.ts", route).map((finding) => finding.exportName)).toEqual(["POST"]);
+  });
+
+  it("finds nothing to report in the real playbook actions", () => {
+    const file = "app/(workspace)/playbooks/actions.ts";
+    expect(scanAuthz(file, readFileSync(join(process.cwd(), file), "utf8"))).toEqual([]);
   });
 });

@@ -680,3 +680,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-675: integration keeps both sides' additions to `docs/security/change-log.md` and this file; anything else goes back to the session, except that this repository now union-merges both files in git itself, so the app's rule acts only in projects without those attributes (`lib/integration-additions.ts`, `tests/integration-branch.test.ts`, real git, skipped as root). Not live until the operator redeploys the web app
 - [ ] it-653: non-root app user and published port. Proposal only (`docs/proposals/non-root-app.md`): a person and the Security owner decide; the port is the operator's change
 - [ ] it-671: unprivileged user for the Claude update and npm audit. Task plan only (`docs/proposals/maintenance-user.md`): someone has to queue it
+
+## Improvement tasks from s-1284 and s-1283: scan helpers and the weakening check
+
+- [x] it-690: `scanAuthz` counts a call to a same-file `function` helper only when that helper's own body makes a recognised check, and reads only the handler's own body with comments and literals blanked (`tests/owners-security.test.ts`). Helper chains, arrow-function and imported helpers, and `.tsx` helpers stay flagged
+- it-694: declined by the deciding person (2026-12-22); the weakening check and decision 0012's threat-model rule are unchanged
