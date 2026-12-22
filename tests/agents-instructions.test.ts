@@ -62,6 +62,9 @@ describe("AGENTS.md session rules", () => {
     for (const rule of [
       "A change that adds or alters a dependency in `package.json`, or otherwise changes something Security reviews (sign-in, secrets, sandbox, git, logging, containers, host scripts), adds one line at the top of the list in `docs/security/change-log.md` in the same commit.",
       "The exact format is `- YYYY-MM-DD, <session id>: what changed; why it is acceptable`, with the session id taken from the branch `rf/session-<id>`.",
+      "A line for a change that weakens a check also says that it is a weakening (`docs/security/policy.md` §7), and who accepted it and when (for example, a person at plan approval, with the date).",
+      "If no person has accepted it yet, the line says so; never record an approval that did not happen.",
+      'Any count or "all X do Y" claim in the line names how it was measured (the command or function, and the commits compared) or lists the items.',
     ]) {
       expect(section).toContain(rule);
     }
