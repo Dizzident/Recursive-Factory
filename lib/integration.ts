@@ -231,6 +231,67 @@ function hasScript(cwd: string, name: string, deps: IntegrationDeps): boolean {
   return (deps.hasScript ?? hasPackageScript)(cwd, name);
 }
 
+type Git = (args: string[]) => ReturnType<typeof runGit>;
+
+const SCHEMA_FILE = "lib/mock-db.ts";
+const SCHEMA_LINE = "^export const CURRENT_DATA_SCHEMA_VERSION";
+
+interface SchemaCollision {
+  branchVersion: number;
+  integrationVersion: number;
+}
+
+function schemaVersionIn(line: string): number | undefined {
+  const match = line.match(/CURRENT_DATA_SCHEMA_VERSION\D*(\d+)/);
+  return match ? Number(match[1]) : undefined;
+}
+
+/** `undefined` for a project without the file or the line, which switches the check off. */
+function schemaVersionAt(git: Git, ref: string): number | undefined {
+  const found = git(["grep", "-h", "-e", SCHEMA_LINE, ref, "--", SCHEMA_FILE]);
+  return found.ok ? schemaVersionIn(found.value.stdout) : undefined;
+}
+
+/** How far the branch's own (non-merge) commits moved the version: a bump it later reverted nets to zero. */
+function ownSchemaBump(git: Git, head: string, branch: string): number {
+  const log = git(["log", "--no-merges", "--no-ext-diff", "--no-textconv", "-p", "-U0", "--format=", `-G${SCHEMA_LINE}`, `${head}..${branch}`, "--", SCHEMA_FILE]);
+  let net = 0;
+  for (const line of log.ok ? log.value.stdout.split("\n") : []) {
+    if (/^[+-]export const CURRENT_DATA_SCHEMA_VERSION/.test(line)) {
+      net += (line.startsWith("+") ? 1 : -1) * (schemaVersionIn(line) ?? 0);
+    }
+  }
+  return net;
+}
+
+/**
+ * The branch and rf/integration took the same schema step: either both changed the number since their merge base, or
+ * the branch merged rf/integration and kept its own bump without moving above the integration number.
+ */
+function schemaCollision(git: Git, head: string, branch: string): SchemaCollision | undefined {
+  const integrationVersion = schemaVersionAt(git, head);
+  const branchVersion = schemaVersionAt(git, branch);
+  const mergeBase = git(["merge-base", head, branch]);
+  if (integrationVersion === undefined || branchVersion === undefined || !mergeBase.ok) {
+    return undefined;
+  }
+  const baseVersion = schemaVersionAt(git, mergeBase.value.stdout.trim());
+  const bothChanged = baseVersion !== undefined && integrationVersion !== baseVersion && branchVersion !== baseVersion;
+  const keptNumber = branchVersion <= integrationVersion && ownSchemaBump(git, head, branch) > 0;
+  return bothChanged || keptNumber ? { branchVersion, integrationVersion } : undefined;
+}
+
+/** The first line is all that is stored on the session, so it carries both numbers and the number to take. */
+function schemaCollisionDetail({ branchVersion, integrationVersion }: SchemaCollision): string {
+  return [
+    `Data schema version collision: this branch has ${branchVersion} and ${INTEGRATION_BRANCH} has ${integrationVersion}. Renumber to ${integrationVersion + 1}, one above ${INTEGRATION_BRANCH}.`,
+    `After merging ${INTEGRATION_BRANCH}, update:`,
+    "- the upgrade step's function name and its `applyUpgradeStep` entry",
+    `- the version number in \`${SCHEMA_FILE}\` and in \`scripts/run-data-upgrades.mjs\``,
+    "- the version text and table in `docs/architecture/data-model.md`"
+  ].join("\n");
+}
+
 async function integrateOne(projectId: string, session: Session, path: string, deps: IntegrationDeps): Promise<IntegrationOutcome> {
   const mode = resolveGitMode(deps.mode);
   const runner = deps.runner ?? defaultCheckoutRunner;
@@ -255,6 +316,14 @@ async function integrateOne(projectId: string, session: Session, path: string, d
 
   const previousHead = git(["rev-parse", "HEAD"]);
   const before = previousHead.ok ? previousHead.value.stdout.trim() : "";
+
+  // Two branches that bump to the same number merge without a conflict, so git cannot be relied on to stop them.
+  const collision = mode === "mock" ? undefined : schemaCollision(git, before, `refs/heads/${branch}`);
+  if (collision) {
+    logger.warn("integration schema version collision", { ...context, ...collision });
+    return handBack(session, "conflict", schemaCollisionDetail(collision), deps);
+  }
+
   const merge = git(["merge", "--no-ff", "--no-edit", "-m", `Integrate ${session.id} (${branch})`, `refs/heads/${branch}`]);
   if (!merge.ok) {
     const conflicted = git(["diff", "--name-only", "--diff-filter=U"]);

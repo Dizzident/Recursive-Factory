@@ -53,6 +53,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 `lib/integration.ts`, only when the project's parallel limit is above 1.
 
 - One worker per project merges accepted branches in acceptance order, `--no-ff`, in `code/<project>/integration`, then runs typecheck and tests (missing scripts are skipped). It does **not** run its own owner review.
+- Before merging, a branch whose `CURRENT_DATA_SCHEMA_VERSION` bump (`lib/mock-db.ts`) collides with one on `rf/integration` is handed back as a conflict to renumber.
 - Conflict or failing checks: `rf/integration` is restored and the session is resumed with a message to merge `rf/integration` into its branch. After 3 hand-backs (`MAX_INTEGRATION_RETRIES`) a person is asked.
 - When the queue is empty, `rf/integration` is pushed (no force) and reported as ready. A person merges it.
 
