@@ -15,6 +15,21 @@ function sessionSection(): string {
 }
 
 describe("AGENTS.md session rules", () => {
+  it("says a session may lack a Claude login and leaves real CLI calls to a person", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "may or may not have a Claude login",
+      "The checks the app runs itself",
+      "Not logged in",
+      "Do not run `claude` to find out",
+      "step a person runs",
+    ]) {
+      expect(section).toContain(rule);
+    }
+    expect(section).not.toContain("holds only `HOME`, `PATH` and the Claude login");
+    expect(section).not.toContain("typecheck and test runs never get one");
+  });
+
   it("asks for typecheck and tests before committing, without leftover files", () => {
     const section = sessionSection();
     expect(section).toContain("Run `npm run lint`, `npm run typecheck` and `npm test` before committing.");
