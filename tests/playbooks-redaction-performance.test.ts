@@ -6,7 +6,8 @@ import { BENIGN_CASES, SECRET_CASES } from "./fixtures/redaction-corpus";
 import { referenceRedactText, referenceRedactTokenShapes, referenceTokenShapePatterns } from "./fixtures/redaction-reference";
 
 const MB = 1024 * 1024;
-// Generous on purpose: each input takes well under 1 s, the patterns before it-716 took minutes or hours.
+// The speed limit is 5 seconds per input, generous on purpose so a loaded machine does not fail it. It is not a 1 second
+// guarantee. Before it-716, 1 MB of letters took 900 s.
 const LIMIT_MS = 5_000;
 
 const fill = (unit: string, length: number) => unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
