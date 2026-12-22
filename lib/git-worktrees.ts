@@ -6,6 +6,7 @@ import { resolveGitMode, runGit, SAFE_BRANCH_NAME } from "@/lib/git-runtime";
 import type { GitRuntimeMode, RuntimeFailure } from "@/lib/git-runtime";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { runAsProjectUser, runAsProjectUserAsync } from "@/lib/project-user-runtime";
+import { stripUntrusted } from "@/lib/untrusted-text";
 
 const logger = getLogger("git-worktrees");
 
@@ -35,8 +36,9 @@ export interface BriefBranches {
   base?: string;
 }
 
-/** Branch names a brief asks for ("create your branch `rf/x` from the local branch `rf/y`"). Unsafe names are ignored. */
-export function parseBriefBranches(text: string): BriefBranches {
+/** Branch names a brief asks for ("create your branch `rf/x` from the local branch `rf/y`"). Unsafe names are ignored, as are lines marked as text from outside the app (lib/untrusted-text.ts). */
+export function parseBriefBranches(brief: string): BriefBranches {
+  const text = stripUntrusted(brief);
   const result: BriefBranches = {};
   const branch = /\b(?:create|use|work on)\b[^\n`]{0,40}\bbranch\b[^\n`]{0,20}`(rf\/[A-Za-z0-9._/-]+)`/i.exec(text) ?? /\bbranch\s+(rf\/[A-Za-z0-9._/-]+)\s+from\b/i.exec(text);
   if (branch && SAFE_BRANCH_NAME.test(branch[1])) {
