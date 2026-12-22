@@ -1,0 +1,64 @@
+# Conventions
+
+Owner: Architect. The rules a change must follow. "Enforced by" names what catches a break; **written only** means nothing does and reviewers must look. CI (`.github/workflows/ci.yml`) builds the image and runs `npm test` on pull requests and pushes to `main`; it does not run `npm run typecheck` as a separate step (the image build runs `next build`).
+
+## Before committing
+
+| Rule | Enforced by |
+|---|---|
+| `npm run typecheck` and `npm test` pass | finished-work checks (`lib/autonomy/finished-work.ts`) and integration (`lib/integration.ts`) |
+| Tests leave nothing outside their temp dir; check `/tmp` | **written only** (`AGENTS.md`); test paths point at a per-run temp dir (`tests/global-setup.ts`) |
+| Stay in your worktree and branch; never push; never set git config | no GitHub credentials in sessions; the rest **written only** |
+| A production build is followed by building and deploying the app container | **written only** (`AGENTS.md`); the operator deploys |
+| Tick `IMPLEMENTATION_PLAN.md`; follow `SPEC.md` for behaviour | **written only** |
+
+## Data
+
+| Rule | Enforced by |
+|---|---|
+| Database access uses `better-sqlite3` through `lib/db/connection.ts` | **written only** (`AGENTS.md`) |
+| A data schema bump changes both `lib/mock-db.ts` and `scripts/run-data-upgrades.mjs` | `tests/data-schema-version.test.ts` |
+| Upgrade steps are idempotent; old databases are upgraded, newer ones refused | `runDataUpgrades`, `tests/data-upgrades.test.ts` |
+| Ids come from `nextSequentialId` | `tests/record-ids.test.ts` covers the function; use of it is **written only** |
+
+## Next.js module copies
+
+Next.js may load a module more than once (instrumentation hook, routes, pages).
+
+| Rule | Enforced by |
+|---|---|
+| Process-wide state (queues, timers, locks, listeners, reservations) lives on `globalThis.__rf*`, never in a plain module variable | **written only**; pattern in `lib/scheduler.ts`, `lib/startup.ts`, `lib/claude/background-jobs.ts`, `lib/dispatch/events.ts`, `lib/parallel/capacity.ts` |
+| Do not rely on `instanceof` for errors that cross module copies | `tests/agent-host-error-copies.test.ts` (agent host errors only) |
+| Data layer code notifies the dispatcher through `emitDispatchEvent`, not by importing it | **written only** (`lib/dispatch/events.ts`: avoids an import cycle) |
+| Change session status with `transitionSession`, which runs the session-end steps | **written only** (`lib/session-lifecycle.ts`) |
+
+## Access
+
+| Rule | Enforced by |
+|---|---|
+| Every server action and API route checks who is calling inside its own body (actions are public POST endpoints) | `tests/server-action-auth.test.ts` and other tests for the actions they cover; the Security audit's authorization scan; no blanket guard |
+| Project data needs membership (`requireProjectAccess`, `hasProjectAccess`) | per call site |
+| Playbook management needs `admin` or `power_user` and project access | `lib/playbooks/access.ts`, `tests/playbooks-actions.test.ts` |
+
+## Logging
+
+| Rule | Enforced by |
+|---|---|
+| Server code logs with `getLogger("<scope>")`; no `console.*` | **written only** (`AGENTS.md`) |
+| Browser code logs with `lib/logging/client-logger.ts` | **written only** |
+| Route handlers and server actions log `request.start`, `request.end`, `request.error` (`lib/logging/request-log.ts`, `lib/actions/run-action.ts`) | `tests/request-log.test.ts` covers the helpers; use is **written only** |
+| Include `requestId`, and `userId`, `projectId`, `sessionId`, `runtimeSessionId` when they apply | **written only** |
+| Errors are logged with `serializeError(error)` | **written only** |
+| Files `app-%DATE%.log`, daily, 14 days (`RF_LOG_RETENTION_DAYS`), plus console | `lib/logging/logger.ts`, `tests/logger.test.ts` |
+| Secret keys and token shapes are redacted | `redactMeta`, `tests/logger.test.ts`, `tests/playbooks-redaction.test.ts`; see `../security/policy.md` |
+| Logging changes come with tests for rotation, redaction and error serialisation | **written only** |
+
+## Agent runs
+
+| Rule | Enforced by |
+|---|---|
+| Spawn project processes with the environment from `withProjectEnv`, never `process.env` | `tests/project-user-runtime.test.ts`; call sites reviewed by Security |
+| One-shots are read-only | `lib/claude/one-shot.ts` passes allow and deny tool lists |
+| `rm` and `sudo` are denied in sessions, and `AGENTS.md` says so | `DEFAULT_DISALLOWED_TOOLS`, `tests/agents-instructions.test.ts` |
+| Confirm an external CLI flag or JSON field before relying on it | **written only** |
+| A host protocol change older peers would misread bumps `PROTOCOL_VERSION` | peers refuse another version; the bump itself is **written only** |
