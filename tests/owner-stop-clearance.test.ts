@@ -54,3 +54,13 @@ describe("an owner's findings on hard stops", () => {
     expect(prompt).toContain("Payments, force pushes and an agent asking for a human always reach a person");
   });
 });
+
+describe("the Security owner's review area", () => {
+  it("covers the policy engine and the rules that keep reviews in the workflows", async () => {
+    const { SECURITY_TEMPLATE } = await import("@/lib/playbooks/owner-templates");
+    const { matchesAny } = await import("@/lib/playbooks/ownership");
+    for (const file of ["lib/autonomy/policy.ts", "lib/autonomy/policy-store.ts", "lib/autonomy/hard-stops.ts", "lib/playbooks/policy-diff.ts", "lib/workflows/templates.ts", "lib/workflows/loosening.ts"]) {
+      expect(matchesAny(SECURITY_TEMPLATE.reviewPaths, file), file).toBe(true);
+    }
+  });
+});
