@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 // Agent host entry point: the long-lived process that owns the Claude CLI processes of the agents' conversations.
-// It runs the app's TypeScript directly (Node strips the types; scripts/ts-register.mjs resolves the "@/" alias):
+// This source imports the app's TypeScript, so node does not run it directly: scripts/build-agent-host.mjs bundles it,
+// with its lib/ dependencies, into dist/agent-host.js:
 //
-//   node --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON \
-//        --import ./scripts/ts-register.mjs scripts/agent-host.mjs
+//   npm run build:agent-host && node dist/agent-host.js
 //
 // See docs/AGENT_HOST.md. It needs root (it starts processes as the project users) and holds no app secrets.
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// One level up is the repository root, both from scripts/ and from the bundle in dist/.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const { AgentHost } = await import("@/lib/agent-host/host");
 const { resolveAgentHostSocketPath, resolveAgentHostStatePath } = await import("@/lib/agent-host/paths");

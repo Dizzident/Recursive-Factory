@@ -44,14 +44,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    command:
-      - node
-      - --experimental-transform-types
-      - --disable-warning=ExperimentalWarning
-      - --disable-warning=MODULE_TYPELESS_PACKAGE_JSON
-      - --import
-      - ./scripts/ts-register.mjs
-      - scripts/agent-host.mjs
+    command: ["node", "dist/agent-host.js"]
     environment:
       RF_ROLE: agent-host
       RF_RUNTIME_DATA_ROOT: /srv/recursive-factory/data

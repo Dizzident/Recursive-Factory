@@ -43,9 +43,11 @@ turn state follows the last event).
 
 ## Processes and environment
 
-The host runs `scripts/agent-host.mjs` as root in its own compose service (`agent-host`, same image). It runs the app's
-TypeScript directly (`--experimental-transform-types`, loader in `scripts/ts-loader.mjs` resolves `@/`), so the host
-shares `ClaudeSessionManager`, `runtime-session-log` and `withProjectEnv` with the app instead of duplicating them.
+The host runs as root in its own compose service (`agent-host`, same image): `node dist/agent-host.js`. The image build
+bundles `scripts/agent-host.mjs` with the `lib/` code it uses (`npm run build:agent-host`,
+`scripts/build-agent-host.mjs`; npm packages stay external and load from `node_modules`), so the host shares
+`ClaudeSessionManager`, `runtime-session-log` and `withProjectEnv` with the app instead of duplicating them. A change to
+that code reaches the host only after the bundle is rebuilt and the host is redeployed.
 
 - **Same environment rules as before.** The host builds each conversation's environment with `withProjectEnv`: no
   `SESSION_SECRET`, `APP_ENCRYPTION_KEY`, `GITHUB_*`, `NODE_ENV`, `npm_*` or `RF_*`. The host container does not even
@@ -124,7 +126,7 @@ The socket can start a process as any project user, so it is reachable by root o
   inside the host and app containers as unprivileged users.
 
 Tested in `tests/agent-host-socket.test.ts`: folder 0700, socket 0600, owner, no group/other bits, detection of loosened
-modes or a wrong owner, refusal to start with wrong permissions, stale socket removal, the real entry script. The check
+modes or a wrong owner, refusal to start with wrong permissions, stale socket removal, the real bundled entry point. The check
 that a project user's connect fails with `EACCES` needs root (`it.skipIf(!root)`): it runs only when the suite runs as
 root (for example `npm run docker:test`); elsewhere the mode and owner checks stand in for it.
 
@@ -177,14 +179,19 @@ print the host status as the new app sees it. The host and every conversation ke
 the socket, follows each conversation from its cursor, and browsers reconnect with `Last-Event-ID`. `RF_HOST_PORT`
 behaviour is unchanged.
 
-**Agent host** — `scripts/deploy-agent-host.sh`: build; `agent-host-ctl drain` (stops on failure, host untouched);
+**Agent host** — `scripts/deploy-agent-host.sh`: build; check that the app container has the control tool;
+`agent-host-ctl drain` (stops on failure, host untouched);
 `up -d --no-deps --force-recreate agent-host`; `agent-host-ctl wait-ready`; `agent-host-ctl resume-all`; final status.
 Each step has its own failure message with the recovery command; `DRAIN_TURN_TIMEOUT` (default 600 s per turn) and
 `READY_TIMEOUT` (120 s) are tunable. If a step fails after the drain, the pause set is still on the data volume and the
 app resumes it by itself once a host is up.
 
-`agent-host-ctl.mjs` runs inside the app container (it needs the socket and the database):
-`docker compose exec app node --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/ts-register.mjs scripts/agent-host-ctl.mjs status|drain|resume-all|wait-ready`.
+`agent-host-ctl.mjs`, bundled the same way, runs inside the app container (it needs the socket and the database):
+`docker compose exec app node dist/agent-host-ctl.js status|drain|resume-all|wait-ready`.
+
+Rollout of the change to bundled entry points: run `deploy-web.sh` **first**, then `deploy-agent-host.sh`. The host
+deploy runs the control tool in the app container, so it stops before draining if that container has no
+`dist/agent-host-ctl.js` yet. The protocol is unchanged, so the new app works with the old host in between.
 
 First deployment of this change: the app and host come up together (`docker compose up -d --build`); a conversation that
 was running in the old (in-process) app is interrupted by that one restart as before and is resumed by section 27

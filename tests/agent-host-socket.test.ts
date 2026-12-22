@@ -1,12 +1,13 @@
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { HostClient, HostUnreachable } from "@/lib/agent-host/client";
 import { checkSocketPermissions } from "@/lib/agent-host/socket-security";
+import { buildAgentHostBundle } from "./agent-host-build";
 import { startTestHost, waitUntil } from "./agent-host-harness";
 
 const uid = process.getuid?.() ?? 0;
@@ -80,16 +81,21 @@ describe("agent host control socket permissions", () => {
   });
 });
 
-describe("the agent host entry point (scripts/agent-host.mjs) runs the app's TypeScript", () => {
+describe("the bundled agent host entry point (dist/agent-host.js) runs with plain node", () => {
+  let bundle: ReturnType<typeof buildAgentHostBundle>;
+  beforeAll(() => {
+    bundle = buildAgentHostBundle();
+  }, 60_000);
+  afterAll(() => bundle?.remove());
+
   it("starts, answers hello with its version and protocol, keeps the socket private, and stops on SIGTERM", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "rf-entry-"));
+    const dir = mkdtempSync(join(bundle.dir, "entry-"));
     const socketPath = join(dir, "run", "agent-host.sock");
-    const root = resolve(__dirname, "..");
     const child = spawn(
       process.execPath,
-      ["--experimental-transform-types", "--disable-warning=ExperimentalWarning", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--import", "./scripts/ts-register.mjs", "scripts/agent-host.mjs"],
+      [bundle.host],
       {
-        cwd: root,
+        cwd: bundle.dir,
         env: {
           ...({} as Record<string, string>),
           PATH: process.env.PATH as string,
@@ -125,11 +131,11 @@ describe("the agent host entry point (scripts/agent-host.mjs) runs the app's Typ
     if (isRoot) {
       return;
     }
-    const dir = mkdtempSync(join(tmpdir(), "rf-entry-"));
+    const dir = mkdtempSync(join(bundle.dir, "entry-"));
     const result = spawnSync(
       process.execPath,
-      ["--experimental-transform-types", "--disable-warning=ExperimentalWarning", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--import", "./scripts/ts-register.mjs", "scripts/agent-host.mjs"],
-      { cwd: resolve(__dirname, ".."), env: { PATH: process.env.PATH, RF_AGENT_HOST_SOCKET: join(dir, "x.sock"), RF_LOG_DIR: join(dir, "logs"), RF_LOG_ENABLE_CONSOLE: "0" } as unknown as NodeJS.ProcessEnv, encoding: "utf8", timeout: 20_000 }
+      [bundle.host],
+      { cwd: bundle.dir, env: { PATH: process.env.PATH, RF_AGENT_HOST_SOCKET: join(dir, "x.sock"), RF_LOG_DIR: join(dir, "logs"), RF_LOG_ENABLE_CONSOLE: "0" } as unknown as NodeJS.ProcessEnv, encoding: "utf8", timeout: 20_000 }
     );
     expect(result.status).toBe(1);
     expect(existsSync(join(dir, "x.sock"))).toBe(false);

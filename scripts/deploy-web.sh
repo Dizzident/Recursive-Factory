@@ -22,7 +22,7 @@ for _ in $(seq 1 60); do
 done
 
 echo "==> Agent host status as the new app sees it"
-AGENT_CTL=(node --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/ts-register.mjs scripts/agent-host-ctl.mjs)
+AGENT_CTL=(node dist/agent-host-ctl.js)
 if ! $COMPOSE exec -T app "${AGENT_CTL[@]}" status; then
   echo "WARNING: the app cannot reach the agent host (conversations keep running in it; the app retries by itself)." >&2
   echo "         Check: $COMPOSE ps agent-host && $COMPOSE logs --tail=50 agent-host" >&2

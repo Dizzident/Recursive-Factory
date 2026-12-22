@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Operator tool for the agent host, run INSIDE the app container (it needs the root-only socket and the app's database):
+// Bundled by scripts/build-agent-host.mjs into dist/agent-host-ctl.js:
 //
-//   docker compose exec app node --experimental-transform-types --disable-warning=ExperimentalWarning \
-//     --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/ts-register.mjs scripts/agent-host-ctl.mjs <command>
+//   docker compose exec app node dist/agent-host-ctl.js <command>
 //
 // Commands (JSON on stdout, exit code 0 = success):
 //   status               host health (reachable, version, protocol, uptime, conversation counts)
