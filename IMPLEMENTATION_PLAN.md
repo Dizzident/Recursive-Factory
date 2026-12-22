@@ -454,7 +454,7 @@ Remaining (what was not done or not verified)
 - [ ] Known limit: the host's own crash loses running conversations' processes (state `exited`, reason `host_restarted`); section 27 recovery resumes those sessions through the host
 - [ ] Known limit: a conversation paused for a drain is resumed only if its session is still `executing`; otherwise it is stopped
 - [ ] Known limit: the 30-minute idle expiry now stops the idle process through the host (best effort; an unreachable host keeps it until the next maintenance pass)
-- [ ] Known limit: replay reads the whole `events.ndjson` of a conversation on every (re)connect from offset 0; very long conversations will want an index or paging
+- [x] Replay of long conversations: `events.ndjson` has a checked byte-offset index (`events.idx`), the host replays in pages, and the chat opens on the latest 1000 events with "Load earlier messages" (`docs/AGENT_HOST.md`)
 - [ ] Next: show a paused/resuming notice and the host health on the project and session pages beyond the stream banner; alert (attention item) when conversations stay paused longer than a few minutes
 
 ### 30) Owner playbooks (2026-12-21)

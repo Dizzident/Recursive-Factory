@@ -1,6 +1,8 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { EVENT_LOG_FILE, prepareEventAppend } from "@/lib/claude/event-log-index";
+import type { EventLogContext } from "@/lib/claude/event-log-index";
 import type { ClaudeEvent } from "@/lib/claude/types";
 
 interface SnapshotMeta {
@@ -51,11 +53,13 @@ export function appendRuntimeStdout(snapshotDir: string, rawLine: string, at?: s
   });
 }
 
-export function appendRuntimeEvent(snapshotDir: string, event: ClaudeEvent, at?: string): void {
-  appendNdjson(join(snapshotDir, "events.ndjson"), {
+export function appendRuntimeEvent(snapshotDir: string, event: ClaudeEvent, context: EventLogContext, at?: string): void {
+  const recordStart = prepareEventAppend(snapshotDir, context);
+  appendNdjson(join(snapshotDir, EVENT_LOG_FILE), {
     at: at || new Date().toISOString(),
     event
   });
+  recordStart();
 }
 
 export function writeRuntimeSnapshotMeta(snapshotDir: string, meta: SnapshotMeta): void {

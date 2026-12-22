@@ -45,7 +45,14 @@ export interface UseClaudeReturn {
   /** The app cannot reach the agent host right now; the conversation is safe and this page reconnects by itself. */
   hostStatus: "ok" | "unreachable" | "protocol_mismatch";
   restartSession: () => void;
+  /** The conversation has events before the ones shown. */
+  hasEarlier: boolean;
+  loadEarlier: () => void;
 }
+
+/** Events the page asks for at first; "Load earlier messages" adds as many again. */
+export const HISTORY_WINDOW_EVENTS = 1000;
+
 const logger = createClientLogger("claude.stream.client");
 
 function createClientTabId(): string {
@@ -66,6 +73,8 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
   const [error, setError] = useState<string | null>(null);
   const [hostStatus, setHostStatus] = useState<"ok" | "unreachable" | "protocol_mismatch">("ok");
   const [connectionNonce, setConnectionNonce] = useState(0);
+  const [windowSize, setWindowSize] = useState(HISTORY_WINDOW_EVENTS);
+  const [hasEarlier, setHasEarlier] = useState(false);
 
   const tabIdRef = useRef<string>(createClientTabId());
   const terminalEventReceivedRef = useRef(false);
@@ -82,14 +91,16 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
 
     setIsStreaming(true);
     setError(null);
-    // A new connection replays the whole conversation from the host's log.
+    // A new connection replays the latest part of the conversation from the host's log.
     setMessages([]);
+    setHasEarlier(false);
     terminalEventReceivedRef.current = false;
 
     const url = new URL("/api/claude/stream", window.location.origin);
     url.searchParams.set("projectId", input.projectId);
     url.searchParams.set("sessionId", input.appSessionId);
     url.searchParams.set("tabId", tabIdRef.current);
+    url.searchParams.set("tail", String(windowSize));
 
     const source = new EventSource(url.toString());
 
@@ -105,6 +116,17 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
       setRuntimeSessionId(frame.runtimeSessionId || null);
 
       const { event } = frame;
+      const { history } = frame;
+      if (history) {
+        setHasEarlier(history.startOffset > 0);
+        setAuthMode(history.authMode === "subscription" ? "cli_login" : "api_key");
+        if (history.claudeSessionId) {
+          setClaudeSessionId(history.claudeSessionId);
+        }
+        if (history.totalCostUsd !== null) {
+          setTotalCost(history.totalCostUsd);
+        }
+      }
       if (event.type === "heartbeat") {
         return;
       }
@@ -252,7 +274,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
     return () => {
       source.close();
     };
-  }, [connectionNonce, input.appSessionId, input.enabled, input.projectId, nextMessageId]);
+  }, [connectionNonce, input.appSessionId, input.enabled, input.projectId, nextMessageId, windowSize]);
 
   const sendMessage = useCallback(
     async (text: string) => {
@@ -362,6 +384,11 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
     setConnectionNonce((value) => value + 1);
   }, []);
 
+  // Reconnects with a larger window: a new connection replays it from the start.
+  const loadEarlier = useCallback(() => {
+    setWindowSize((value) => value + HISTORY_WINDOW_EVENTS);
+  }, []);
+
   return useMemo(
     () => ({
       messages,
@@ -376,8 +403,10 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
       authMode,
       error,
       hostStatus,
-      restartSession
+      restartSession,
+      hasEarlier,
+      loadEarlier
     }),
-    [messages, isStreaming, pendingPermission, sendMessage, approvePermission, denyPermission, runtimeSessionId, claudeSessionId, totalCost, authMode, error, hostStatus, restartSession]
+    [messages, isStreaming, pendingPermission, sendMessage, approvePermission, denyPermission, runtimeSessionId, claudeSessionId, totalCost, authMode, error, hostStatus, restartSession, hasEarlier, loadEarlier]
   );
 }

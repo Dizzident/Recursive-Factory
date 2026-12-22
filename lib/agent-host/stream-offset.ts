@@ -1,5 +1,23 @@
-/** Where a (re)connecting browser continues: the SSE Last-Event-ID header, or ?from=, else the whole conversation. */
-export function resolveStartOffset(request: Request): number {
+/** The `?tail=N` a browser asks for, unless it says where to continue (Last-Event-ID or ?from=). Invalid values are ignored. */
+export function resolveTail(request: Request): number | undefined {
+  const url = new URL(request.url);
+  if (request.headers.get("last-event-id") !== null || url.searchParams.get("from") !== null) {
+    return undefined;
+  }
+  const raw = url.searchParams.get("tail")?.trim() ?? "";
+  const tail = Number(raw);
+  return /^\d+$/.test(raw) && Number.isSafeInteger(tail) && tail > 0 ? tail : undefined;
+}
+
+/**
+ * Where a (re)connecting browser continues: the SSE Last-Event-ID header, or ?from=, else the latest ?tail= events of
+ * the `nextOffset` logged ones, else the whole conversation.
+ */
+export function resolveStartOffset(request: Request, nextOffset?: number): number {
+  const tail = resolveTail(request);
+  if (tail !== undefined && nextOffset !== undefined) {
+    return Math.max(0, nextOffset - tail);
+  }
   const url = new URL(request.url);
   const raw = request.headers.get("last-event-id") ?? url.searchParams.get("from") ?? "";
   const last = Number(raw);

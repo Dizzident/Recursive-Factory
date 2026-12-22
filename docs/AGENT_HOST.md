@@ -104,13 +104,36 @@ Errors have a `code` (`not_found`, `already_running`, `not_running`, `draining`,
 
 ### Replay and offsets
 
-The log is the truth. `subscribe(fromOffset)` pushes every event from the offset, then registers the subscriber in the
-same synchronous step, so no event falls between replay and live tail. Offsets never go backwards, also across
-pause/resume and across a host restart (the host recounts `events.ndjson` on start).
+The log is the truth. `subscribe(fromOffset)` pushes the events from the offset in pages of 500, waiting for the socket
+to drain between pages. When the cursor reaches the end of the log it pushes the state and registers the subscriber in
+the same synchronous step, so no event falls between replay and live tail. An unsubscribe or a closed connection stops a
+replay. Offsets never go backwards, also across pause/resume and across a host restart (the host recounts the log on
+start).
+
+#### The offset index
+
+`events.idx` next to `events.ndjson` holds one 8-byte start offset per event (a non-empty line), so a replay reads only
+the bytes it needs and the count is the file size / 8 (`lib/claude/event-log-index.ts`). Both are root-only (0600 in the
+0700 session folder). The index holds offsets only, is used only with the log of its own folder and is never sent
+anywhere. It is derived data, so deleting it is safe:
+
+- the whole index is compared with a scan of the log the first time a host process uses a folder, and again when either
+  file changed other than by the host's own append;
+- before an append the last indexed line must end at the end of the log, and on a read every entry of the range must
+  start a line and bound exactly one complete line;
+- any difference rebuilds it (temporary file, then rename) before events are returned; conversations from before the
+  index get one the same way;
+- a torn last line (a crash mid-write) is ended with a newline and reported as an unreadable event;
+- when the index cannot be written it is dropped and reads scan the log.
+
+The logger scope is `claude.event-log-index`: ids and offsets, never event contents.
 
 The stream route (`/api/claude/stream`) turns this into SSE: each event frame has `id: <offset>`; a browser reconnecting
-sends `Last-Event-ID` and continues after it; a fresh page load replays from 0, so the whole conversation is visible
-after a web restart. Replayed `exit` events are informational: only the frame with `final: true` ends the stream.
+sends `Last-Event-ID` and continues after it (or `?from=`). A fresh page load asks for `?tail=1000`: the route takes the
+log's length from `status`, subscribes from there and first sends a `history` frame (start offset, Claude session id,
+total cost, auth mode label) on a heartbeat. "Load earlier messages" reconnects with a window 1000 events larger.
+Without `tail` the replay starts at 0. The route's sign-in, project and session ownership checks come before any of
+this. Replayed `exit` events are informational: only the frame with `final: true` ends the stream.
 
 ## Socket security
 

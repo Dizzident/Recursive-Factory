@@ -15,13 +15,17 @@ vi.mock("@/lib/session-workspace", async (importOriginal) => ({
 }));
 
 import { GET } from "@/app/api/claude/stream/route";
-import { HostClient, setHostClientForTests } from "@/lib/agent-host/client";
-import { resolveStartOffset } from "@/lib/agent-host/stream-offset";
+import { HostClient, HostUnreachable, setHostClientForTests } from "@/lib/agent-host/client";
+import { resolveStartOffset, resolveTail } from "@/lib/agent-host/stream-offset";
 import { getSessionUser } from "@/lib/auth";
+import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import { resetClaudeSessionStoreForTests } from "@/lib/claude/session-store";
 import type { ClaudeSseFrame } from "@/lib/claude/types";
+import { hasProjectAccess, listUsers } from "@/lib/mock-db";
 import { clearBusyProject, executingSession } from "./autonomy-helpers";
-import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
+import { MOCK_CLAUDE, startTestHost, isolateTempDir, waitUntil } from "./agent-host-harness";
+
+isolateTempDir();
 
 const admin = { id: "u-admin", username: "admin", email: "admin@recursive.factory", passwordHash: "", role: "admin", active: true, createdAt: "", updatedAt: "" } as never;
 
@@ -103,6 +107,101 @@ describe("GET /api/claude/stream (host-backed)", () => {
     await waitUntil(async () => (await host.client.status(runtimeSessionId)).sessions[0]!.state === "idle", 3000, "idle");
   });
 
+  /** A conversation started by its owner through the route, idle again, with `total` logged events. */
+  async function idleConversation() {
+    clearBusyProject();
+    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, ...(env ?? {}) }) as NodeJS.ProcessEnv });
+    const session = executingSession({ idle: false });
+    vi.mocked(getSessionUser).mockResolvedValue(admin);
+    process.env.PATH = `${join(__dirname, "fixtures", "bin")}:${process.env.PATH}`;
+    const first = await readStream(await get(session.id), hasResult);
+    const runtimeSessionId = first[0]!.frame.runtimeSessionId;
+    await waitUntil(async () => (await host.client.status(runtimeSessionId)).sessions[0]!.state === "idle", 3000, "idle");
+    const total = first.filter((entry) => entry.id !== undefined).length;
+    return { host, session, first, total };
+  }
+
+  const eventIds = (frames: Parsed[]) => frames.filter((entry) => entry.id !== undefined).map((entry) => entry.id!);
+  const atLeast = (count: number) => (frames: Parsed[]) => eventIds(frames).length >= count;
+
+  it("refuses ?tail= from a signed-in user who does not own the session: 403, no events, no history", async () => {
+    const { host, session, first } = await idleConversation();
+    expect(first.some((entry) => entry.frame.history)).toBe(false);
+    const status = vi.spyOn(host.client, "status");
+    const subscribe = vi.spyOn(host.client, "subscribe");
+    // A standard user with access to the project.
+    const member = listUsers().find((user) => user.id !== session.userId && hasProjectAccess(user.id, "p-recursive-core"));
+    expect(member).toBeDefined();
+    vi.mocked(getSessionUser).mockResolvedValue(member!);
+
+    const refused = await get(session.id, {}, "&tail=2");
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get("content-type")).toBe("application/json");
+    // The whole body: nothing of the conversation is in it.
+    expect(await refused.json()).toEqual({ error: "forbidden", error_description: "Session ownership mismatch." });
+    expect(status).not.toHaveBeenCalled();
+    expect(subscribe).not.toHaveBeenCalled();
+  });
+
+  it("serves the latest events on ?tail= after a history frame with four fields", async () => {
+    const { session, total } = await idleConversation();
+    const tail = await readStream(await get(session.id, {}, "&tail=2"), atLeast(2));
+    expect(tail[0]!.id).toBeUndefined();
+    expect(Object.keys(tail[0]!.frame).sort()).toEqual(["appSessionId", "event", "history", "projectId", "runtimeSessionId"]);
+    expect(tail[0]!.frame.event.type).toBe("heartbeat");
+    expect(Object.keys(tail[0]!.frame.history!).sort()).toEqual(["authMode", "claudeSessionId", "startOffset", "totalCostUsd"]);
+    expect(tail[0]!.frame.history).toMatchObject({ startOffset: total - 2, claudeSessionId: expect.stringMatching(/^mock-/), totalCostUsd: expect.any(Number) });
+    expect(tail[0]!.frame.history!.authMode).toBe("api key");
+    expect(eventIds(tail)).toEqual([total - 2, total - 1]);
+  });
+
+  it("names the auth mode only as a label, with no token, environment value or home path in the history frame", async () => {
+    const logins = [
+      { mode: "cli_login", variable: "CLAUDE_CODE_OAUTH_TOKEN", value: "oauth-test-value", label: "subscription" },
+      { mode: "api_key", variable: "ANTHROPIC_API_KEY", value: "sk-test-value", label: "api key" }
+    ] as const;
+    for (const login of logins) {
+      vi.mocked(resolveClaudeRuntimeAuth).mockResolvedValue({ mode: login.mode, env: { [login.variable]: login.value } as unknown as NodeJS.ProcessEnv, info: { mode: login.mode } });
+      resetClaudeSessionStoreForTests();
+      const { session } = await idleConversation();
+      const [frame] = await readStream(await get(session.id, {}, "&tail=2"), (frames) => frames.length > 0);
+      expect(frame!.frame.history!.authMode).toBe(login.label);
+      const text = JSON.stringify(frame);
+      for (const hidden of [login.value, login.variable, process.env.HOME!, tmpdir()]) {
+        expect(text).not.toContain(hidden);
+      }
+    }
+    vi.mocked(resolveClaudeRuntimeAuth).mockResolvedValue({ mode: "api_key", env: { ANTHROPIC_API_KEY: "sk-test" } as unknown as NodeJS.ProcessEnv, info: { mode: "api_key" } });
+  });
+
+  it("replays from 0 for a tail that is not a positive whole number, and lets Last-Event-ID and ?from= win over it", async () => {
+    const { session, total } = await idleConversation();
+    for (const bad of ["0", "-1", "abc", "1e9", "1.5"]) {
+      const frames = await readStream(await get(session.id, {}, `&tail=${bad}`), atLeast(total));
+      expect(frames.some((entry) => entry.frame.history), bad).toBe(false);
+      expect(eventIds(frames)[0], bad).toBe(0);
+    }
+    const from = await readStream(await get(session.id, {}, "&tail=2&from=1"), atLeast(total - 1));
+    expect(from.some((entry) => entry.frame.history)).toBe(false);
+    expect(eventIds(from)[0]).toBe(1);
+    const resumed = await readStream(await get(session.id, { "Last-Event-ID": "0" }, "&tail=2"), atLeast(total - 1));
+    expect(resumed.some((entry) => entry.frame.history)).toBe(false);
+    expect(eventIds(resumed)[0]).toBe(1);
+  });
+
+  it("asks the browser to retry when the host cannot say how long the conversation is", async () => {
+    clearBusyProject();
+    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, ...(env ?? {}) }) as NodeJS.ProcessEnv });
+    const session = executingSession({ idle: false });
+    vi.mocked(getSessionUser).mockResolvedValue(admin);
+    const status = vi.spyOn(host.client, "status").mockRejectedValue(new HostUnreachable("The agent host went away."));
+    const frames = await readStream(await get(session.id, {}, "&tail=10"), (list) => list.length > 0);
+    expect(frames).toHaveLength(1);
+    expect(frames[0]!.retry).toBe(5000);
+    expect(frames[0]!.frame.event).toMatchObject({ type: "error", code: "agent_host_unreachable", fatal: false });
+    status.mockRestore();
+  });
+
   it("tells the browser the agent host is unreachable, asks it to retry, and is not fatal", async () => {
     clearBusyProject();
     setHostClientForTests(new HostClient({ socketPath: join(mkdtempSync(join(tmpdir(), "rf-nohost-")), "none.sock"), connectTimeoutMs: 300 }));
@@ -127,5 +226,16 @@ describe("resolveStartOffset", () => {
     expect(resolveStartOffset(request({}, "?from=7"))).toBe(7);
     expect(resolveStartOffset(request({ "last-event-id": "nonsense" }))).toBe(0);
     expect(resolveStartOffset(request({ "last-event-id": "-3" }))).toBe(0);
+  });
+
+  it("starts at the latest ?tail= events unless the browser says where to continue", () => {
+    expect(resolveStartOffset(request({}, "?tail=10"), 25)).toBe(15);
+    expect(resolveStartOffset(request({}, "?tail=100"), 25)).toBe(0);
+    expect(resolveStartOffset(request({}, "?tail=10&from=3"), 25)).toBe(3);
+    expect(resolveStartOffset(request({ "last-event-id": "4" }, "?tail=10&from=3"), 25)).toBe(5);
+    for (const bad of ["0", "-1", "1.5", "abc", "", "1e3", "1e9"]) {
+      expect(resolveTail(request({}, `?tail=${bad}`))).toBeUndefined();
+      expect(resolveStartOffset(request({}, `?tail=${bad}`), 25)).toBe(0);
+    }
   });
 });
