@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, chownSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 
@@ -78,9 +78,10 @@ function numericFromHash(hash: string): number {
   return UID_MIN + (value % UID_RANGE);
 }
 
-function runSystem(command: string, args: string[]): { status: number | null; stdout: string; stderr: string } {
+function runSystem(command: string, args: string[], as?: { uid: number; gid: number }): { status: number | null; stdout: string; stderr: string } {
   const result = spawnSync(command, args, {
-    encoding: "utf8"
+    encoding: "utf8",
+    ...as
   });
   return {
     status: result.status,
@@ -516,13 +517,24 @@ export function applyProjectOwnership(projectId: string, targetPath: string): vo
   if (!isRootRuntime()) {
     return;
   }
+  const projectRoot = resolveSourceCodeRootForProject(projectId);
+  // The project user can replace a path inside its folder with a link. One that is already there is left alone (the
+  // project folder itself is the operator's); one swapped in later is why `chmod` below runs as the project user.
+  if (resolve(targetPath) !== projectRoot && lstatSync(targetPath).isSymbolicLink()) {
+    return;
+  }
   const sharedGid = sharedGroupId() ?? identity.gid;
-  const chownResult = runSystem("chown", ["-R", `${identity.uid}:${sharedGid}`, targetPath]);
+  // -h: this runs as root, and a link swapped in after the check above must not hand over what it points to.
+  const chownResult = runSystem("chown", ["-R", "-h", `${identity.uid}:${sharedGid}`, targetPath]);
   if (chownResult.status !== 0) {
     throw new Error(chownResult.stderr || chownResult.stdout || "Failed to apply project ownership.");
   }
-  runSystem("chmod", ["-R", "g+rwX", targetPath]);
-  const projectRoot = resolveSourceCodeRootForProject(projectId);
+  // Not as root: `chmod -R` follows a link it is given, and the project user can only change what the project owns.
+  // u+rX: as the owner, a folder it had locked itself would otherwise fail the whole run.
+  const chmodResult = runSystem("chmod", ["-R", "u+rX,g+rwX,o-rwx", targetPath], { uid: identity.uid, gid: sharedGid });
+  if (chmodResult.status !== 0) {
+    throw new Error(chmodResult.stderr || chmodResult.stdout || "Failed to apply project file modes.");
+  }
   if (existsSync(projectRoot)) {
     chmodSync(projectRoot, PROJECT_DIR_MODE);
   }

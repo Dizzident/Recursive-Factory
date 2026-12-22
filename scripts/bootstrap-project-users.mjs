@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import Database from "better-sqlite3";
@@ -12,8 +12,8 @@ const uidMin = Number(process.env.RF_PROJECT_UID_MIN || "20000");
 const uidRange = Number(process.env.RF_PROJECT_UID_RANGE || "40000");
 const maxRetries = 128;
 
-function run(command, args) {
-  const result = spawnSync(command, args, { encoding: "utf8" });
+function run(command, args, as) {
+  const result = spawnSync(command, args, { encoding: "utf8", ...as });
   return {
     status: result.status,
     stdout: result.stdout || "",
@@ -134,9 +134,21 @@ function ensurePermissions(identity, projectId) {
   run("chmod", ["700", identity.homeDir]);
 
   const projectRoot = resolve(sourceCodeRoot, sanitizeProjectId(projectId));
-  mkdirSync(projectRoot, { recursive: true, mode: 0o2775 });
-  run("chown", ["-R", `${identity.uid}:${identity.gid}`, projectRoot]);
-  run("chmod", ["-R", "g+rwX", projectRoot]);
+  // A code root created on the way must stay passable for project users; only the project folders are closed.
+  mkdirSync(sourceCodeRoot, { recursive: true, mode: 0o755 });
+  mkdirSync(projectRoot, { recursive: true, mode: 0o2770 });
+  // -h: as root, change a link itself and never what it points to; agents may be changing this tree.
+  run("chown", ["-R", "-h", `${identity.uid}:${identity.gid}`, projectRoot]);
+  // As the project user when we are root: agents may be changing this tree, and a link they swap in mid-way must not
+  // make root change modes elsewhere.
+  const asProject = process.getuid?.() === 0 ? { uid: identity.uid, gid: identity.gid } : undefined;
+  // u+rX: as the owner, a folder it had locked itself would otherwise fail the whole run.
+  const closed = run("chmod", ["-R", "u+rX,g+rwX,o-rwx", projectRoot], asProject);
+  // The mkdir mode is filtered by the umask and ignored for an existing folder.
+  chmodSync(projectRoot, 0o2770);
+  if (closed.status !== 0) {
+    throw new Error(closed.stderr || closed.stdout || `Failed closing ${projectRoot} to other users`);
+  }
 }
 
 function loadProjectIds() {
@@ -154,11 +166,20 @@ function loadProjectIds() {
 
 function main() {
   const projects = loadProjectIds();
+  const failures = [];
   for (const projectId of projects) {
     const identity = resolveIdentity(projectId);
     ensureGroup(identity.gid, identity.username);
     ensureUser(identity);
-    ensurePermissions(identity, projectId);
+    // One project's failure must not leave the projects after it open.
+    try {
+      ensurePermissions(identity, projectId);
+    } catch (error) {
+      failures.push(error.message);
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(failures.join("\n"));
   }
 }
 
