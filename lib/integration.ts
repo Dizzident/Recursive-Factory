@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
@@ -14,6 +14,7 @@ import { defaultSessionBranch, projectCheckoutPaths } from "@/lib/git-worktrees"
 import { buildHandBackMessage, getProjectIntegrationState, INTEGRATION_BRANCH, saveProjectIntegrationState } from "@/lib/integration-state";
 export { buildHandBackMessage } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { hasPackageScript } from "@/lib/package-scripts";
 import {
   createAttentionItem,
   getGithubAuthorization,
@@ -232,15 +233,7 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
 }
 
 function hasScript(cwd: string, name: string, deps: IntegrationDeps): boolean {
-  if (deps.hasScript) {
-    return deps.hasScript(cwd, name);
-  }
-  try {
-    const scripts = (JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { scripts?: Record<string, unknown> }).scripts;
-    return typeof scripts?.[name] === "string";
-  } catch {
-    return false;
-  }
+  return (deps.hasScript ?? hasPackageScript)(cwd, name);
 }
 
 async function integrateOne(projectId: string, session: Session, path: string, deps: IntegrationDeps): Promise<IntegrationOutcome> {

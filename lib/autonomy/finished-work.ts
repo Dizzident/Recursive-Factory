@@ -1,6 +1,3 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { APPROVE_OPTION, requestDecision } from "@/lib/autonomy/decisions";
 import { clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
@@ -14,6 +11,7 @@ import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { findDecisionByKey, getParentRepositoryByProjectId, getSessionById, listSessionsForProject, patchSession } from "@/lib/mock-db";
+import { hasPackageScript } from "@/lib/package-scripts";
 import { areasFromPaths, changedPathsFromPlanText } from "@/lib/dispatch/areas";
 import { redactText } from "@/lib/playbooks/text";
 import { runAsProjectUserAsync } from "@/lib/project-user-runtime";
@@ -52,19 +50,6 @@ export interface FinishedWorkDeps {
   startAgent?: typeof startAgentInBackground;
 }
 
-function defaultHasScript(cwd: string, name: string): boolean {
-  const file = join(cwd, "package.json");
-  if (!existsSync(file)) {
-    return false;
-  }
-  try {
-    const scripts = (JSON.parse(readFileSync(file, "utf8")) as { scripts?: Record<string, unknown> }).scripts;
-    return typeof scripts?.[name] === "string";
-  } catch {
-    return false;
-  }
-}
-
 // Terminal colour/cursor codes (ESC [ ... letter) that test runners print.
 const ANSI_PATTERN = /\u001b\[[0-9;?]*[A-Za-z]/g;
 
@@ -99,7 +84,7 @@ function tail(output: string): string {
  */
 export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps = {}, sessionId?: string): Promise<CheckoutInspection> {
   const runner = deps.runner ?? defaultCheckoutRunner;
-  const hasScript = deps.hasScript ?? defaultHasScript;
+  const hasScript = deps.hasScript ?? hasPackageScript;
   // A session is inspected in its own worktree; the shared checkout only for legacy sessions or when no session is named.
   const session = sessionId ? getSessionById(sessionId) : undefined;
   const cwd = session ? sessionWorkingDirectory(session) : sharedCheckoutPath(projectId);
