@@ -201,7 +201,9 @@ appended as "Sample of the expected output" when the template has no placeholder
 (good / bad; bad or "Tell us more" opens "What went wrong?"; dismissible): session completed/failed, plan proposed,
 investigation finished, playbook run finished while on its page (only for completions in the last 10 minutes). Sampling
 (default 1 in 4) happens in the browser with state in `localStorage`; the server enforces the per-user cooldown (default 30
-minutes) and never asking twice for the same item. Rate and cooldown are admin settings (System Settings). A permanent
+minutes) and never asking twice for the same item. Rate and cooldown are admin settings (System Settings). A project's
+intervention policy can switch the prompt off ("Show feedback check-ins", see [AUTONOMY.md](AUTONOMY.md)): the page then
+starts no sampling, the server refuses the claim without recording anything, and other projects are unaffected. A permanent
 "Report a problem" link on session, investigation and playbook run pages opens the same form. Admins browse feedback under
 Admin → Feedback (filters: status, rating, subject, project). Submitting checks that the user can see the subject.
 

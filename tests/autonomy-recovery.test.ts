@@ -183,3 +183,16 @@ describe("recovering interrupted sessions", () => {
     expect(checkEscalation(loadPolicy(PROJECT).rules, "resume", session.id).outcome).toBe("auto");
   });
 });
+
+describe("restart message", () => {
+  it("repeats the outstanding integration hand-back instead of only 'continue the approved plan'", async () => {
+    const { buildRestartMessage } = await import("@/lib/autonomy/recovery");
+    const base = { integrationState: undefined } as unknown as Parameters<typeof buildRestartMessage>[0];
+    expect(buildRestartMessage(base)).toBe(RESTART_MESSAGE);
+    const handed = { integrationState: { status: "conflict", attempts: 1, message: "Conflicting files: app/page.tsx." } } as unknown as Parameters<typeof buildRestartMessage>[0];
+    const message = buildRestartMessage(handed);
+    expect(message.startsWith(RESTART_MESSAGE)).toBe(true);
+    expect(message).toContain("git merge rf/integration");
+    expect(message).toContain("Conflicting files: app/page.tsx.");
+  });
+});

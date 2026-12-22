@@ -16,6 +16,8 @@ export interface StructuredPlan {
   steps: string[];
   newRepositories: ProposedRepository[];
   filesToModify: number;
+  /** Repository-relative files or directories the session will create or change (not ones it only reads). */
+  changedPaths: string[];
   testSuites: number;
   assumptions: string[];
 }
@@ -94,6 +96,7 @@ export function buildPlanPrompt(input: SessionPlanInput): string {
     '  "steps": ["ordered, concrete implementation step", "..."],',
     '  "newRepositories": [{ "name": "kebab-case-name", "reason": "why this needs its own repository" }],',
     '  "filesToModify": <integer estimate of files created or modified>,',
+    '  "changedPaths": ["repository-relative path of each file or directory you will create or modify, e.g. lib/foo.ts or app/(workspace)/x/; not files you only read", "..."],',
     '  "testSuites": <integer number of test suites to run>,',
     '  "assumptions": ["assumption made or question the user should confirm", "..."]',
     "}",
@@ -176,9 +179,26 @@ export function parsePlanResponse(text: string): StructuredPlan | undefined {
     steps,
     newRepositories,
     filesToModify: toCount(raw.filesToModify),
+    changedPaths: toChangedPaths(raw.changedPaths),
     testSuites: toCount(raw.testSuites),
     assumptions: toStringList(raw.assumptions, MAX_LIST_ITEMS)
   };
+}
+
+const MAX_CHANGED_PATHS = 80;
+
+/** Keeps plain repository-relative paths only: no absolute paths, no "..", no globs beyond a trailing slash. */
+function toChangedPaths(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const paths = new Set<string>();
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const path = entry.trim().replace(/^`|`$/g, "").replace(/^\.\//, "");
+    if (!path || path.startsWith("/") || path.split("/").includes("..") || /[*?\s]/.test(path) || path.length > 200) continue;
+    paths.add(path);
+    if (paths.size >= MAX_CHANGED_PATHS) break;
+  }
+  return [...paths];
 }
 
 export function summarizePlan(plan: StructuredPlan): PlanSummary {
@@ -197,6 +217,11 @@ export function formatPlanText(plan: StructuredPlan): string {
 
   lines.push("Steps:");
   plan.steps.forEach((step, index) => lines.push(`${index + 1}. ${step}`));
+
+  if (plan.changedPaths.length) {
+    lines.push("", "Files it will change:");
+    plan.changedPaths.forEach((path) => lines.push(`- ${path}`));
+  }
 
   lines.push("");
   if (plan.newRepositories.length) {
@@ -228,6 +253,7 @@ export const PLAN_SCHEMA = {
       items: { type: "object", properties: { name: { type: "string" }, reason: { type: "string" } }, required: ["name", "reason"] }
     },
     filesToModify: { type: "integer" },
+    changedPaths: { type: "array", items: { type: "string" } },
     testSuites: { type: "integer" },
     assumptions: { type: "array", items: { type: "string" } }
   },

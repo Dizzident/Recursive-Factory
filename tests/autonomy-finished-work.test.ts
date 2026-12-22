@@ -4,6 +4,7 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 
 import { classifyAgentMessage, evaluateFinishedSession, inspectCheckout, scanFinishedSessions , summarizeCheckOutput } from "@/lib/autonomy/finished-work";
 import { listAutopilotAudit, getSessionById, listAttentionItems, noteAgentWorkingFor } from "./autonomy-db";
+import { patchSession, recordAgentTurn } from "@/lib/mock-db";
 import { PROJECT, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 
 const hasScript = () => true;
@@ -155,5 +156,48 @@ describe("summarizing check output for a decision", () => {
     expect(summary.startsWith("Failing:\n- FAIL tests/playbooks-runner.test.ts > loop > queues a review")).toBe(true);
     expect(summary).toContain("Tests  1 failed | 534 passed (535)");
     expect(summary).toContain("AssertionError: expected 'completed' to be 'failed'");
+  });
+});
+
+describe("work sent back to update onto the integration branch", () => {
+  const handedBack = (status: "conflict" | "checks_failed" = "conflict") => {
+    setPolicy("balanced");
+    const session = executingSession();
+    patchSession(session.id, { integrationState: { status, attempts: 1, message: "Conflicting files: app/page.tsx.", queuedAt: new Date().toISOString(), updatedAt: new Date().toISOString() } });
+    return session;
+  };
+
+  it("sends it back again, without checks or owner review, when the branch still lacks the integration branch", async () => {
+    const session = handedBack();
+    const { runner, calls } = fakeRunner({ containsIntegration: 1 });
+    const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
+    const result = await evaluateFinishedSession(session.id, { runner, hasScript, startAgent: startAgent as never });
+    expect(result).toMatchObject({ action: "integration_update_requested" });
+    const message = (startAgent.mock.calls[0] as unknown as [{ message: string }])[0].message;
+    expect(message).toContain("git merge rf/integration");
+    expect(message).toContain("Conflicting files: app/page.tsx.");
+    expect(calls.some((line) => line.startsWith("npm"))).toBe(false);
+    expect(getSessionById(session.id)?.status).toBe("executing");
+  });
+
+  it("carries on to the usual checks once the branch contains the integration branch", async () => {
+    const session = handedBack("checks_failed");
+    const { runner, calls } = fakeRunner({ containsIntegration: 0 });
+    const startAgent = vi.fn();
+    await evaluateFinishedSession(session.id, { runner, hasScript, startAgent: startAgent as never });
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(calls).toContain("npm test");
+  });
+
+  it("asks a person after the retry limit instead of handing back forever", async () => {
+    const session = handedBack();
+    const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
+    let last;
+    for (let i = 0; i < 6; i += 1) {
+      recordAgentTurn(session.id, { state: "idle", subtype: "success", endedAt: new Date(Date.now() + (i + 1) * 1000).toISOString(), lastText: "Done." });
+      last = await evaluateFinishedSession(session.id, { runner: fakeRunner({ containsIntegration: 1 }).runner, hasScript, startAgent: startAgent as never });
+    }
+    expect(last).toMatchObject({ action: "asked" });
+    expect(startAgent.mock.calls.length).toBeLessThan(6);
   });
 });

@@ -13,7 +13,7 @@ import { generateSessionPlan } from "@/lib/claude/session-plan";
 import type { OneShotRunner, SessionPlanResult } from "@/lib/claude/session-plan";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
-import { firstOverlap, predictAreas } from "@/lib/dispatch/areas";
+import { areasFromPaths, changedPathsFromPlanText, firstOverlap, predictAreas } from "@/lib/dispatch/areas";
 import type { ReasonCode } from "@/lib/dispatch/cadence";
 import { isProjectLocked, withProjectLock } from "@/lib/dispatch/lock";
 import { backoffMs, clearStartFailure, noteStartFailure, startNotBefore } from "@/lib/dispatch/start-backoff";
@@ -59,6 +59,8 @@ export const MAX_BATCH_SIZE = 3;
 /** A rejected plan's tasks are not planned again for this long, so the same question is not asked straight away. */
 export const REJECTION_HOLD_MS = 24 * 60 * 60_000;
 const DEFAULT_PRIORITY = 50;
+/** How many times a plan is revised with the owners' requested changes before a person is asked. */
+export const MAX_PLAN_REVISIONS = Number(process.env.RF_MAX_PLAN_REVISIONS || "2");
 const SESSION_TASK_TYPES: ReadonlySet<ImprovementTask["type"]> = new Set(["application_update", "scaffolding_update", "documentation_update"]);
 
 /** Task priority 0-100: a playbook proposal carries its grade; other tasks have no grade and rank in the middle. */
@@ -150,7 +152,9 @@ export function defaultAgentFor(project: Pick<Project, "id">): string | undefine
 
 /** Parts of the code a session is predicted to touch: what it was recorded with, else its brief and plan. */
 export function sessionAreas(session: Session): string[] {
-  return session.areas?.length ? session.areas : predictAreas(session.initialPrompt, session.plan);
+  if (session.areas?.length) return session.areas;
+  const changed = changedPathsFromPlanText(session.plan);
+  return changed.length ? areasFromPaths(changed) : predictAreas(session.initialPrompt, session.plan);
 }
 
 export interface DispatchDeps {
@@ -334,19 +338,25 @@ export async function launchBatch(
 
   const brief = buildSessionBrief(tasks);
   // Plans run in their own lane of the background job queue, so they never wait behind long playbook runs.
-  const planned = await runInPlanLane(`plan:${projectId}:${taskIds.join(",")}`, async (): Promise<SessionPlanResult> => {
-    // Prepared when the plan's turn comes, so it reads the latest accepted work.
-    const checkout = preparePlanCheckout({ projectId, userId: actor, brief, mode: deps.gitMode });
-    if (!checkout.ok) {
-      return { ok: false, reason: checkout.reason, authUnavailable: false };
-    }
-    try {
-      return await generateSessionPlan({ projectId, projectName: project.name, prompt: brief, refinement: "", agent: getAgentById(agentId), checkout }, deps.planRunner);
-    } finally {
-      checkout.release();
-    }
-  }).catch((error): SessionPlanResult => ({ ok: false, reason: `Plan generation failed: ${error instanceof Error ? error.message : "unexpected error"}`, authUnavailable: false }));
-  const planResult: SessionPlanResult = planned ?? { ok: false, reason: "These tasks are already being planned.", authUnavailable: false };
+  const makePlan = async (revision?: { refinement: string; rejectedPlan: string }): Promise<SessionPlanResult> => {
+    const planned = await runInPlanLane(`plan:${projectId}:${taskIds.join(",")}`, async (): Promise<SessionPlanResult> => {
+      // Prepared when the plan's turn comes, so it reads the latest accepted work.
+      const checkout = preparePlanCheckout({ projectId, userId: actor, brief, mode: deps.gitMode });
+      if (!checkout.ok) {
+        return { ok: false, reason: checkout.reason, authUnavailable: false };
+      }
+      try {
+        return await generateSessionPlan(
+          { projectId, projectName: project.name, prompt: brief, refinement: revision?.refinement ?? "", rejectedPlan: revision?.rejectedPlan, agent: getAgentById(agentId), checkout },
+          deps.planRunner
+        );
+      } finally {
+        checkout.release();
+      }
+    }).catch((error): SessionPlanResult => ({ ok: false, reason: `Plan generation failed: ${error instanceof Error ? error.message : "unexpected error"}`, authUnavailable: false }));
+    return planned ?? { ok: false, reason: "These tasks are already being planned.", authUnavailable: false };
+  };
+  let planResult: SessionPlanResult = await makePlan();
   if (!planResult.ok) {
     const limit = noteUsageLimit(planResult.reason);
     // A used-up subscription is not the task's fault: it waits, and nothing counts against its retry limit.
@@ -368,29 +378,62 @@ export async function launchBatch(
 
   const session: Session = createSession({ projectId, userId: actor, agentId, initialPrompt: brief });
   setSessionPlan(session.id, planResult.planText, { summary: planResult.summary, refinement: "" });
-  patchSession(session.id, { type: "improvement", dispatchedTaskIds: taskIds, areas: predictAreas(brief, planResult.planText) });
+  patchSession(session.id, { type: "improvement", dispatchedTaskIds: taskIds, areas: planAreas(brief, planResult) });
   for (const task of tasks) {
     patchImprovementTask(task.id, { status: "testing", dispatchSessionId: session.id, holdUntil: undefined, holdReason: undefined, spendApprovedAt: undefined });
   }
   hooks.onSessionCreated?.();
 
-  const risk = assessPlanRisk(
+  let risk = assessPlanRisk(
     { newRepositories: planResult.plan.newRepositories.length, filesToModify: planResult.plan.filesToModify, text: `${planResult.planText}\n${brief}` },
     policy.rules.risk
   );
-  const hardStops = detectHardStops(planResult.planText);
+  let hardStops = detectHardStops(planResult.planText);
   let gate = decidePlanApproval(policy.rules, risk, { hardStops });
   let ownerNote = "";
   // Owners review a risky plan in their area first. Under Balanced their approval replaces asking the user, unless a hard
   // stop applies: then the user is still asked, with what the owners said. Under "ask every plan" the user decides anyway.
-  if (gate.outcome === "ask" && policy.rules.planApproval !== "ask" && (risk.risky || hardStops.length)) {
+  // When the owners only ask for concrete changes, the plan is revised with their reasons and reviewed again (a bounded
+  // number of times) instead of handing the user a decision the owners could settle among themselves.
+  for (let revision = 0; gate.outcome === "ask" && policy.rules.planApproval !== "ask" && (risk.risky || hardStops.length); revision += 1) {
     const review = await reviewPlanWithOwners({ projectId, sessionId: session.id, planText: planResult.planText, brief, riskReasons: risk.reasons }, deps.owner);
-    if (review.status !== "none") {
-      ownerNote = describeOwnerDecisions(review.decisions) + (review.status === "needs_user" ? `\n\nOwner recommendation: ${review.recommendation}` : "");
-      if (review.status === "approved" && !hardStops.length) {
+    if (review.status === "none") break;
+    ownerNote = describeOwnerDecisions(review.decisions) + (review.status === "needs_user" ? `\n\nOwner recommendation: ${review.recommendation}` : "");
+    if (review.status === "approved") {
+      if (!hardStops.length) {
         gate = { outcome: "auto", ruleId: "plan_approval", reason: "The owners of the affected areas approved this plan, so you were not asked." };
       }
+      break;
     }
+    if (!review.reasons?.length || revision >= MAX_PLAN_REVISIONS) break;
+    const revised = await makePlan({
+      refinement: [
+        "The owners of the affected areas reviewed the previous plan and asked for these changes. Address every one of them in the revised plan:",
+        ...review.reasons.map((reason) => `- ${reason}`)
+      ].join("\n"),
+      rejectedPlan: planResult.planText
+    });
+    if (!revised.ok) {
+      logger.warn("could not revise a plan after owner review", { projectId, sessionId: session.id, reason: revised.reason });
+      break;
+    }
+    planResult = revised;
+    setSessionPlan(session.id, planResult.planText, { summary: planResult.summary, refinement: "" });
+    patchSession(session.id, { areas: planAreas(brief, planResult) });
+    recordAutopilotEvent({
+      projectId,
+      ruleId: "owner_review",
+      kind: "automatic",
+      summary: `Revised the plan of ${session.id} with the owners' requested changes`,
+      outcome: review.reasons.join(" | ").slice(0, 1000),
+      refs: { sessionId: session.id }
+    });
+    risk = assessPlanRisk(
+      { newRepositories: planResult.plan.newRepositories.length, filesToModify: planResult.plan.filesToModify, text: `${planResult.planText}\n${brief}` },
+      policy.rules.risk
+    );
+    hardStops = detectHardStops(planResult.planText);
+    gate = decidePlanApproval(policy.rules, risk, { hardStops });
   }
   const documentationOnly = tasks.every((task) => task.type === "documentation_update" && task.ownerApproved);
   if (gate.outcome === "ask" && documentationOnly && !hardStops.length && policy.rules.planApproval !== "ask") {
@@ -439,6 +482,12 @@ export async function launchBatch(
     plan: started === "started" ? "approved" : "waiting",
     code: started === "started" ? "dispatched" : started === "failed" ? "start_failed" : "no_free_slot"
   };
+}
+
+/** The areas a planned session works on: the files its plan says it changes, else what the brief and plan mention. */
+export function planAreas(brief: string, plan: { plan: { changedPaths?: string[] }; planText: string }): string[] {
+  const changed = plan.plan.changedPaths ?? [];
+  return changed.length ? areasFromPaths(changed) : predictAreas(brief, plan.planText);
 }
 
 export function queuedTasksFor(projectId: string): ImprovementTask[] {

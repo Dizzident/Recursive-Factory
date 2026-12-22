@@ -52,6 +52,7 @@ export default async function SessionRunnerPage({
       <FeedbackSlot
         subjectType={feedbackSubject}
         subjectId={session.id}
+        projectId={session.projectId}
         pagePath={`/projects/${projectId}/sessions/${session.id}`}
         promptKey={feedbackPromptKey}
       />

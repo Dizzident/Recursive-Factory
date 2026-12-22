@@ -21,6 +21,16 @@ describe("AGENTS.md session rules", () => {
     expect(section).toContain("Tests must not leave files outside their own temp dir");
   });
 
+  it("asks to reuse mock-db helpers without dropping their secret handling", () => {
+    const section = sessionSection();
+    expect(section).toContain(
+      "Before adding an exported helper to `lib/mock-db.ts`, grep `lib/mock-db.ts` for the name and for similar existing functions, and reuse what is there.",
+    );
+    expect(section).toContain(
+      "A reused helper must keep its existing password hashing, encryption and redaction; never add a parallel helper that skips them.",
+    );
+  });
+
   it("names every command that sessions deny by default", () => {
     const denied = sessionSection()
       .split("\n")

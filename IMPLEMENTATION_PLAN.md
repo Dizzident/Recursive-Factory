@@ -369,7 +369,7 @@ Not part of `SPEC.md`; see `docs/AUTONOMY.md`. Branch `rf/autonomy-autopilot`, b
 - [x] Verification: `npm run typecheck`, `npm test`, `npm run build` (no Docker build or deploy from the session; the operator deploys after review)
 - [ ] Not done: nothing here was run against the real `claude` CLI (no login inside a session): plan generation by the dispatcher, background start/resume, the restart message and the agent-question detection are covered with fakes only
 - [ ] Not done: in manual permission mode an agent that asks for a tool permission with no browser attached just waits; the autopilot does not raise a decision for it
-- [ ] Not done: the policy's "feedback check-ins" switch is stored and shown but the check-in prompt still follows the admin-wide rate (section 26)
+- [x] The policy's "feedback check-ins" switch turns the check-in prompt off for its project (server claim and page render); "Report a problem" stays
 - [ ] Not done: merge and deploy are recorded in the audit list only; decisions are in-app only (no email/Slack); the spend guard checks dispatches, not resumes or plan generation
 - [ ] Not done: finished-work checks need `typecheck` and `test` npm scripts in the project; without them the app asks. Per-project check commands are a follow-up
 - [ ] Not done: deleting a project does not remove its policy, audit and counter records
@@ -520,6 +520,7 @@ Remaining (what was not done or not verified)
 - [ ] Known limit: answering a decision that starts work waits for a pass of the same project that is already planning
 - [ ] Known limit (unchanged): if the work of an approved "Start work on queued improvements" question fails to plan, the same question is not asked again
 
-### 31b) Agent session rules (it-512, it-513)
+### 31b) Agent session rules (it-512, it-513, it-543)
 - [x] it-512: AGENTS.md session section asks for `npm run typecheck` and `npm test` before committing and no test artifacts left behind
 - [x] it-513: AGENTS.md session section says `rm` and `sudo` are denied; a test keeps this in step with `DEFAULT_DISALLOWED_TOOLS`
+- [x] it-543: AGENTS.md session section says to grep `lib/mock-db.ts` for existing helpers before adding an exported one, keeping their hashing, encryption and redaction
