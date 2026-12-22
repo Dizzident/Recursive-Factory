@@ -74,5 +74,6 @@ Next.js may load a module more than once (instrumentation hook, routes, pages).
 | Git commands that carry a GitHub key run only through the git-user path (`runAsGitNetworkUser`, `lib/git-network.ts`), never as a project user and never with the key in arguments | `tests/git-network.test.ts` (records every spawn); `runGit` refuses network commands, `tests/git-worktrees.test.ts` |
 | One-shots are read-only | `lib/claude/one-shot.ts` passes allow and deny tool lists |
 | `rm`, `sudo` and the paid smoke check are denied in sessions, and `AGENTS.md` says so | `DEFAULT_DISALLOWED_TOOLS`, `tests/agents-instructions.test.ts` |
+| Text from outside the app (CI logs) is marked with `lib/untrusted-text.ts` where it enters a task or brief, and never chooses a branch or a starting point | `parseBriefBranches` ignores marked lines, `tests/git-worktrees.test.ts`; that a new source is marked is **written only** |
 | Confirm an external CLI flag or JSON field before relying on it | **written only** |
 | A host protocol change older peers would misread bumps `PROTOCOL_VERSION` | peers refuse another version; the bump itself is **written only** |

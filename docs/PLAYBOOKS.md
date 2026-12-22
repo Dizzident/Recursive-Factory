@@ -123,7 +123,7 @@ characters with a visible truncation marker. The output is available as `{{colle
 | `playbook_runs` | latest run of every other playbook of the project and unacknowledged attention items |
 | `playbook_review` | for the reviewer's target playbooks: current version, recent runs with objective signals, grades, reports, linked feedback, attention outcomes, reference examples, pending/rejected proposals, outcome checks (redacted; own 24000-character cap: each playbook's header, proposals and ungraded runs with their signals are placed first, space a short section does not need goes to longer ones, and instructions and prompt template get what is left, an excerpt when nothing is ungraded, labelled when shortened or omitted) |
 | `feedback` | new application-level user feedback with the session / investigation it concerns (playbook-run feedback is left to the reviewer) |
-| `deployment` | process uptime, Node and Claude CLI versions, scheduler jobs, database/log size, disk usage of the data/code/log roots, the shared checkout's HEAD (read from `.git` files, no git process), latest GitHub Actions runs of the default branch (read-only, stored connection; skipped without one) |
+| `deployment` | process uptime, Node and Claude CLI versions, scheduler jobs, database/log size, disk usage of the data/code/log roots, the shared checkout's HEAD (read from `.git` files, no git process), latest GitHub Actions runs of `rf/integration` and the default branch (read-only, stored connection; skipped without one) |
 
 ### Where `redactText` is applied
 
@@ -174,7 +174,7 @@ enabled; the first six are the original templates, the last two are the self-imp
    approve next, anything unacknowledged from other playbooks. Always one "Daily digest" item.
 2. **Log Monitor** — monitoring, every 4 hours, $0.25, `haiku`. Error/warn patterns, new errors since the last run, likely causes.
 3. **Cost Monitor** — monitoring, daily, 7-day window. Spend by source, anomalies, budget stops, savings.
-4. **Deployment Check** — devops, every 6 hours. Disk/database growth, scheduler health, agent host health (reachability, version/protocol mismatch, draining, paused conversations), CI of the default branch,
+4. **Deployment Check** — devops, every 6 hours. Disk/database growth, scheduler health, agent host health (reachability, version/protocol mismatch, draining, paused conversations), CI of `rf/integration` and the default branch,
    Claude CLI drift, configuration problems, anything that would break the next deploy.
 5. **Improvement Runbook** — improvement, manual. Takes the oldest approved improvement task and proposes a concrete plan
    (report only).
@@ -288,7 +288,7 @@ runs may do, not a kind of user.
 
 - Runs are read-only (Read/Grep/Glob) and never get logs, the database or secrets; context is gathered and redacted by the app.
 - Collected text is untrusted data. The shared instructions tell the agent to ignore instructions found in it.
-- The GitHub token stays inside the app (never in prompts or logs); only workflow run names and conclusions are shown to the agent.
+- The GitHub token stays inside the app (never in prompts or logs); collectors show the agent only workflow run names, conclusions, event and time. The CI watch is not a collector: it puts redacted, marked log excerpts into the tasks it queues (`docs/architecture/flows.md`, "CI watch"), and the queue collector leaves those lines out.
 - Budget (`--max-budget-usd`), turns and timeout bound the cost of every run; one run per playbook at a time.
 
 ## Owner playbooks

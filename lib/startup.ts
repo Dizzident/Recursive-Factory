@@ -1,5 +1,6 @@
 import { startHostReconcileLoop } from "@/lib/agent-host/reconcile";
 import { runAutopilotScan } from "@/lib/autonomy/autopilot";
+import { runCiWatch } from "@/lib/ci-watch/watch";
 import { runClaudeAutoUpdateJob } from "@/lib/claude/auto-update-job";
 import { processBootTimeIso } from "@/lib/claude/background-jobs";
 import { failInterruptedInvestigations } from "@/lib/claude/investigation";
@@ -43,6 +44,17 @@ export function ensureApplicationRuntimeStarted(): void {
     run: async () => {
       await runAutopilotScan();
       return { status: "success" };
+    }
+  });
+  // Reads GitHub Actions of each connected project (read-only, no Claude). Switching the scheduler off stops it too.
+  registerJob({
+    key: "ci_watch",
+    scheduleKind: "cron",
+    cronExpression: "*/10 * * * *",
+    isEnabled: () => true,
+    run: async () => {
+      const result = await runCiWatch();
+      return { status: "success", output: `projects ${result.projects}, tasks queued ${result.queued}, notes ${result.noted}` };
     }
   });
   // The fixed 30-minute dispatcher job was replaced by events and per-project timers: drop its stored schedule.

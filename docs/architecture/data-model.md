@@ -41,7 +41,7 @@ Screens, counts and list APIs of record types that grow (tasks, sessions, audit,
 
 | Table | Holds |
 |---|---|
-| `metadata` | key/value: schema version, id counters, dispatch status, waiting batches, integration state |
+| `metadata` | key/value: schema version, id counters, dispatch status, waiting batches, integration state, latest CI result per branch (`ci_state:<project>`, deleted with the project) and the CI watch's place in the project list (`ci_watch_cursor`) |
 | `secure_settings` | encrypted settings (GitHub app client id, client secret, callback URL) |
 | `repositories` | project repositories (one `parent` per project, any number of `module`) |
 | `claude_runtime_sessions` | one row per user, project, app session and browser tab; host state and `host_last_offset` |

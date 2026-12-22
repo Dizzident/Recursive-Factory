@@ -731,3 +731,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## it-716: redaction time on long text (s-1326)
 
 - [x] it-716: `redactText` and the log token shapes redact 1 MB of unbroken text quickly, with the same output as before (`tests/playbooks-redaction-performance.test.ts`)
+## Application update it-712 (s-1322): GitHub CI watch
+
+- [x] it-712: scheduled read-only CI watch of `rf/integration` and the default branch, one deduplicated fix task per failing test set with marked excerpts, result on the project page, deployment collector reads both branches (`lib/ci-watch/`, `lib/untrusted-text.ts`, `tests/ci-watch*.test.*`)
+- [ ] it-712, for a person: after deploy, check the watch against real GitHub (nothing was tried against it), including that the log redirect host is one `lib/github.ts` allows
