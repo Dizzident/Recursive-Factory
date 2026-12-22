@@ -186,7 +186,14 @@ const HARD_STOP_PATTERNS: Array<{ category: HardStopCategory; pattern: RegExp }>
     category: "deletion",
     pattern: /\b(delete|drop|remove|destroy|wipe|purge)\b[^.\n]{0,40}?\b(repositor(y|ies)|repos?|projects?|databases?|tables?|data|backups?|branches)\b/i
   },
-  { category: "access", pattern: /\b(user (access|roles?|permissions?)|grant (access|admin)|change (a |the )?(user'?s? )?roles?|promote .{0,20}admin|project users?)\b/i },
+  // People's access. "project user" was dropped (2026-12-22, approved by the project's owner): here it names the Unix
+  // account a project runs as, so every sandbox plan stopped; sandbox changes stay risky ("project users and the
+  // sandbox"). Adding or removing people from a project still stops.
+  {
+    category: "access",
+    pattern:
+      /\b(user (access|roles?|permissions?)|grant (access|admin)|change (a |the )?(user'?s? )?roles?|promote .{0,20}admin|(add|remov|invit|grant|revok)\w* .{0,30}\b(project )?(members?|membership)|project membership)\b/i
+  },
   { category: "history_rewrite", pattern: /(force[- ]push|push --force|--force-with-lease|rewrit(e|ing) (git )?history|git filter-branch|filter-repo|reset --hard origin)/i },
   { category: "policy_change", pattern: /\b(intervention polic(y|ies)|autonomy (level|polic)|host safety list|safety list)\b/i },
   {

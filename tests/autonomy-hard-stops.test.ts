@@ -189,3 +189,26 @@ describe("credentials stop only when the plan does something with them", () => {
     expect(detectHardStops(text)).toContain("credentials");
   });
 });
+
+describe("access stops for people, not for the project's Unix user", () => {
+  it.each([
+    "Do not use withProjectEnv (it creates project user directories).",
+    "A normal project user passes.",
+    "Start the conversation as the project user in the worktree."
+  ])("names the Unix user: %s", (text) => {
+    expect(detectHardStops(text)).not.toContain("access");
+  });
+
+  it.each(["Add Sam to the project members.", "Remove a user from the project membership.", "Invite new members to the project.", "Change user roles so Sam becomes admin."])(
+    "changes who has access: %s",
+    (text) => {
+      expect(detectHardStops(text)).toContain("access");
+    }
+  );
+
+  it("still treats the sandbox as risky", () => {
+    expect(assessPlanRisk({ newRepositories: 0, filesToModify: 1, text: "Change the project user runtime." }, { maxFiles: 15, maxLines: 800 }).reasons).toContain(
+      "it touches project users and the sandbox"
+    );
+  });
+});
