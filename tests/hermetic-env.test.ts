@@ -53,7 +53,7 @@ describe("hermetic test environment", () => {
     expect(tmpdir().split(sep).some((part) => part.startsWith("rf-run-"))).toBe(true);
   });
 
-  it("removes every temp directory created during the run and restores the environment", () => {
+  it("fails on a leftover, still removes every temp directory of the run and restores the environment", () => {
     const scratch = mkdtempSync(join(tmpdir(), "rf-scratch-"));
     created.push(scratch);
     const saved = [...NAMES, "TMPDIR"].map((name) => [name, process.env[name]] as const);
@@ -65,7 +65,7 @@ describe("hermetic test environment", () => {
       const teardown = setup();
       // What a test that never cleans up after itself leaves behind.
       mkdtempSync(join(tmpdir(), "rf-leftover-"));
-      teardown();
+      expect(teardown).toThrow(/left 1 entries.*rf-leftover-/);
 
       expect(readdirSync(scratch).filter((entry) => entry.startsWith("rf-"))).toEqual([]);
       expect(process.env.TMPDIR).toBe(scratch);

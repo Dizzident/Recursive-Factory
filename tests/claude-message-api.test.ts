@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -14,6 +14,7 @@ import { resolveRuntimeSessionSnapshotDir } from "@/lib/claude/runtime-session-l
 import { getRuntimeSessionById, updateRuntimeSession, upsertRuntimeSessionByComposite, upsertPermissionRequest } from "@/lib/claude/runtime-session-repo";
 import { resolveRuntimeDataRoot } from "@/lib/runtime-paths";
 import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
+import { makeTempDir } from "./temp";
 
 const admin = { id: "u-admin", username: "admin", email: "admin@recursive.factory", passwordHash: "", role: "admin", active: true, createdAt: "", updatedAt: "" } as never;
 
@@ -30,7 +31,7 @@ function post(body: Record<string, unknown>) {
 /** A runtime session row the host owns, with a mock Claude process running in the host. */
 async function hostedConversation(userId = "u-admin") {
   const host = await startTestHost();
-  const log = join(mkdtempSync(join(tmpdir(), "rf-msg-")), "claude.log");
+  const log = join(makeTempDir("rf-msg-"), "claude.log");
   const runtimeSessionId = `runtime-${Math.random().toString(16).slice(2)}`;
   const snapshotDir = resolveRuntimeSessionSnapshotDir(resolveRuntimeDataRoot(), runtimeSessionId);
   upsertRuntimeSessionByComposite({

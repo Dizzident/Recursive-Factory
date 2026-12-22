@@ -1,5 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -11,11 +10,12 @@ import { SECURITY_TEMPLATE } from "@/lib/playbooks/owner-templates";
 import { installOwnerTemplatesForProject, listImprovementTasks, listPlaybooks } from "@/lib/mock-db";
 import { PLAYBOOK_COLLECTOR_IDS } from "@/lib/types";
 import { makeFactoryProject } from "./playbooks-helpers";
+import { makeTempDir } from "./temp";
 
 const PLANTED = ["sk-ant-api03-PLANTEDSECRET0123456789", "ghp_PLANTEDTOKEN0123456789abcdefghij", "hunter2-super-secret-value-xyz", "PLANTED_ENCRYPTION_KEY_VALUE_1234567890"];
 
 function repo() {
-  const root = mkdtempSync(join(tmpdir(), "rf-sec-"));
+  const root = makeTempDir("rf-sec-");
   mkdirSync(join(root, "app/x"), { recursive: true });
   mkdirSync(join(root, "app/api/open"), { recursive: true });
   mkdirSync(join(root, "docs/security"), { recursive: true });

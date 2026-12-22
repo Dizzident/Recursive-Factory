@@ -1,5 +1,5 @@
 import { PLAYBOOK_COLLECTOR_IDS } from "@/lib/types";
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -24,6 +24,7 @@ import {
 } from "@/lib/mock-db";
 import { startTestHost } from "./agent-host-harness";
 import { makePlaybook } from "./playbooks-helpers";
+import { makeTempDir } from "./temp";
 
 const NOW = new Date("2026-12-21T12:00:00.000Z");
 const project = () => getProjectById("p-recursive-core")!;
@@ -34,7 +35,7 @@ function logLine(level: string, message: string, timestamp: string, extra: Recor
 }
 
 function logDir(lines: Record<string, string[]>): string {
-  const dir = mkdtempSync(join(tmpdir(), "rf-logs-"));
+  const dir = makeTempDir("rf-logs-");
   for (const [name, content] of Object.entries(lines)) {
     writeFileSync(join(dir, name), `${content.join("\n")}\n`);
   }
@@ -232,7 +233,7 @@ describe("deployment collector", () => {
   });
 
   it("reads the checkout HEAD without running git", () => {
-    const repo = mkdtempSync(join(tmpdir(), "rf-repo-"));
+    const repo = makeTempDir("rf-repo-");
     mkdirSync(join(repo, ".git", "refs", "heads"), { recursive: true });
     writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
     writeFileSync(join(repo, ".git", "refs", "heads", "main"), "0123456789abcdef0123456789abcdef01234567\n");

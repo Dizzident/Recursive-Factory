@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +28,7 @@ import { transitionSession } from "@/lib/session-lifecycle";
 import { PROJECT, clearBusyProject, executingSession } from "./autonomy-helpers";
 import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
 import type { TestHost } from "./agent-host-harness";
+import { makeTempDir } from "./temp";
 
 const authOk = async () => ({ mode: "api_key" as const, env: { ANTHROPIC_API_KEY: "sk-test", SESSION_SECRET: "must-not-travel" } as unknown as NodeJS.ProcessEnv, info: { mode: "api_key" as const } });
 const later = new Date(Date.now() + 10 * 60_000);
@@ -37,8 +38,8 @@ const lines = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\
 const starts = () => lines().filter((entry) => entry.started);
 
 async function mockHost(): Promise<TestHost> {
-  log = join(mkdtempSync(join(tmpdir(), "rf-app-")), "claude.log");
-  return startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, MOCK_CLAUDE_LOG: log, ...(env ?? {}) }) as NodeJS.ProcessEnv });
+  log = join(makeTempDir("rf-app-"), "claude.log");
+  return startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), MOCK_CLAUDE_LOG: log, ...(env ?? {}) }) as NodeJS.ProcessEnv });
 }
 const deps = (host: TestHost) => ({ resolveAuth: authOk, client: host.client, claudeBinary: MOCK_CLAUDE });
 const turnText = (sessionId: string) => getSessionById(sessionId)?.agentTurn;
@@ -135,7 +136,7 @@ describe("web restart survival", () => {
 });
 
 describe("agent host unreachable", () => {
-  const missing = () => new HostClient({ socketPath: join(mkdtempSync(join(tmpdir(), "rf-gone-")), "none.sock"), connectTimeoutMs: 300 });
+  const missing = () => new HostClient({ socketPath: join(makeTempDir("rf-gone-"), "none.sock"), connectTimeoutMs: 300 });
 
   it("starting reports it plainly, notes the backoff and creates no process", async () => {
     const session = executingSession({ idle: false });
@@ -165,7 +166,7 @@ describe("agent host unreachable", () => {
   });
 
   it("a host that speaks another protocol version is a mismatch, not an outage", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "rf-v2-"));
+    const dir = makeTempDir("rf-v2-");
     const socketPath = join(dir, "v2.sock");
     const server = createServer((socket) => {
       socket.on("data", () => socket.write(`${JSON.stringify({ v: PROTOCOL_VERSION + 1, id: "x", ok: true, result: {} })}\n`));
@@ -225,7 +226,7 @@ describe("recovery and the host (section 27)", () => {
     const { host, session, runtimeSessionId } = await conversationInHost();
     await host.host.killAllProcessesForTests();
     // The host's state file is gone with its container: the new host knows nothing about the conversation.
-    const fresh = await startTestHost({ socketPath: join(mkdtempSync(join(tmpdir(), "rf-fresh-")), "run", "h.sock") });
+    const fresh = await startTestHost({ socketPath: join(makeTempDir("rf-fresh-"), "run", "h.sock") });
     const result = await reconcileHost({ client: fresh.client });
     expect(result.markedExited).toEqual([runtimeSessionId]);
     expect(hasLiveRuntimeForAppSession(session.id)).toBe(false);
@@ -245,7 +246,7 @@ describe("recovery and the host (section 27)", () => {
     const whileDraining = await reconcileHost({ client: host.client, resolveEnv: async () => ({}) });
     expect(whileDraining.resumed).toEqual([]);
 
-    const updated = await host.restart({ hostVersion: "test-2", buildEnv: (_project, env) => ({ PATH: process.env.PATH, MOCK_CLAUDE_LOG: log, ...(env ?? {}) }) as NodeJS.ProcessEnv });
+    const updated = await host.restart({ hostVersion: "test-2", buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), MOCK_CLAUDE_LOG: log, ...(env ?? {}) }) as NodeJS.ProcessEnv });
     const resolveEnv = vi.fn(async () => ({}));
     // Two reconcile passes at the same time resume it exactly once.
     const [a, b] = await Promise.all([reconcileHost({ client: updated.client, resolveEnv }), reconcileHost({ client: updated.client, resolveEnv })]);

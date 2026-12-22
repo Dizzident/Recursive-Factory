@@ -22,6 +22,7 @@ import {
   updateSystemSettings,
   updateParentRepositoryGuideContent
 } from "@/lib/mock-db";
+import { makeTempDir } from "./temp";
 
 describe("github integration", () => {
   it("creates a parent repository for each new project", () => {
@@ -226,7 +227,7 @@ describe("github integration", () => {
     const settings = getSystemSettings();
     updateSystemSettings({
       defaultAiModel: settings.defaultAiModel,
-      storagePath: join(tmpdir(), "recursive-factory"),
+      storagePath: makeTempDir("rf-storage-"),
       githubAppSettings: settings.githubAppSettings
     });
 

@@ -78,7 +78,7 @@ const hasResult = (frames: Parsed[]) => frames.some((entry) => entry.frame.event
 describe("GET /api/claude/stream (host-backed)", () => {
   it("starts the conversation in the host, replays it from offset 0 on reconnect and continues after Last-Event-ID", async () => {
     clearBusyProject();
-    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, ...(env ?? {}) }) as NodeJS.ProcessEnv });
+    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), ...(env ?? {}) }) as NodeJS.ProcessEnv });
     const session = executingSession({ idle: false });
     vi.mocked(getSessionUser).mockResolvedValue(admin);
     // The conversation's process is the mock (the route starts it with the default binary: point the host at the mock).
@@ -110,7 +110,7 @@ describe("GET /api/claude/stream (host-backed)", () => {
   /** A conversation started by its owner through the route, idle again, with `total` logged events. */
   async function idleConversation() {
     clearBusyProject();
-    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, ...(env ?? {}) }) as NodeJS.ProcessEnv });
+    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), ...(env ?? {}) }) as NodeJS.ProcessEnv });
     const session = executingSession({ idle: false });
     vi.mocked(getSessionUser).mockResolvedValue(admin);
     process.env.PATH = `${join(__dirname, "fixtures", "bin")}:${process.env.PATH}`;
@@ -191,7 +191,7 @@ describe("GET /api/claude/stream (host-backed)", () => {
 
   it("asks the browser to retry when the host cannot say how long the conversation is", async () => {
     clearBusyProject();
-    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, ...(env ?? {}) }) as NodeJS.ProcessEnv });
+    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), ...(env ?? {}) }) as NodeJS.ProcessEnv });
     const session = executingSession({ idle: false });
     vi.mocked(getSessionUser).mockResolvedValue(admin);
     const status = vi.spyOn(host.client, "status").mockRejectedValue(new HostUnreachable("The agent host went away."));
