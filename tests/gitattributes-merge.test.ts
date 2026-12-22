@@ -1,5 +1,6 @@
-// The root .gitattributes merges IMPLEMENTATION_PLAN.md with git's built-in union driver, so sessions that each append a
-// section do not conflict at integration. Any other merge driver needs a separate Security decision.
+// The root .gitattributes merges IMPLEMENTATION_PLAN.md and the security change log with git's built-in union driver, so
+// sessions that each append a section or a line do not conflict at integration. Any other merge driver needs a separate
+// Security decision.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -11,6 +12,9 @@ import { makeTempDir } from "./temp";
 const ROOT = process.cwd();
 const ATTRIBUTES = join(ROOT, ".gitattributes");
 const PLAN = "IMPLEMENTATION_PLAN.md";
+const CHANGE_LOG = "docs/security/change-log.md";
+/** The only files merged with git's union driver. */
+const UNION_FILES = [PLAN, CHANGE_LOG];
 
 // No inherited repository, config or attributes: only the .gitattributes under test can change the merge.
 const env: NodeJS.ProcessEnv = {
@@ -58,6 +62,34 @@ describe("merging sections appended by parallel sessions", () => {
     expect(merged).not.toMatch(/^(<{7}|={7}|>{7})/m);
   });
 
+  it("keeps both lines two sessions add at the top of the security change log", () => {
+    const repo = makeTempDir("rf-gitattributes-log-");
+    const git = (...args: string[]) => execFileSync("git", [...SETTINGS, ...args], { cwd: repo, env, encoding: "utf8", stdio: "pipe" });
+    const head = "# Security change log\n\nOwner: Security.\n\n";
+    const write = (content: string, message: string) => {
+      execFileSync("mkdir", ["-p", join(repo, "docs/security")]);
+      writeFileSync(join(repo, CHANGE_LOG), content);
+      git("add", "-A");
+      git("commit", "-m", message);
+    };
+    git("init", "--template=", "-b", "main");
+    writeFileSync(join(repo, ".gitattributes"), readFileSync(ATTRIBUTES));
+    write(`${head}- 2026-12-21, s-1: older line.\n`, "base");
+    for (const name of ["first", "second"]) {
+      git("checkout", "-b", name, "main");
+      write(`${head}- 2026-12-22, ${name}: new line.\n- 2026-12-21, s-1: older line.\n`, name);
+    }
+    git("checkout", "-b", "integration", "main");
+    git("merge", "--no-ff", "--no-edit", "first");
+    const second = spawnSync("git", [...SETTINGS, "merge", "--no-ff", "--no-edit", "second"], { cwd: repo, env, encoding: "utf8" });
+    expect(second.status, second.stdout).toBe(0);
+    const merged = readFileSync(join(repo, CHANGE_LOG), "utf8");
+    expect(merged).toContain("- 2026-12-22, first: new line.");
+    expect(merged).toContain("- 2026-12-22, second: new line.");
+    expect(merged.match(/older line/g)).toHaveLength(1);
+    expect(merged).not.toMatch(/^(<{7}|={7}|>{7})/m);
+  });
+
   it("still conflicts for another file", () => {
     const { status, output, merged } = mergeAppendedSections("SPEC.md");
     expect(status, output).toBe(1);
@@ -66,10 +98,12 @@ describe("merging sections appended by parallel sessions", () => {
   });
 });
 
-/** Whether the content sets the union merge of the plan file and nothing else. */
+/** Whether the content sets the union merge of the plan file (and optionally the change log), and nothing else. */
 function setsOnlyThePlanUnion(content: string): boolean {
   const lines = content.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
-  return lines.length === 1 && lines[0].split(/\s+/).join(" ") === `${PLAN} merge=union`;
+  const allowed = new Set(UNION_FILES.map((file) => `${file} merge=union`));
+  const seen = lines.map((line) => line.split(/\s+/).join(" "));
+  return seen.includes(`${PLAN} merge=union`) && seen.every((line) => allowed.has(line)) && new Set(seen).size === seen.length;
 }
 
 /** Every .gitattributes file under the directory, found on disk: CI checks out without history. */
@@ -82,9 +116,10 @@ function attributeFiles(dir: string): string[] {
 }
 
 describe("what .gitattributes may set", () => {
-  it("is one root file with only the plan's union merge", () => {
+  it("is one root file with only the plan's and the change log's union merge", () => {
     expect(attributeFiles(ROOT)).toEqual([".gitattributes"]);
     expect(setsOnlyThePlanUnion(readFileSync(ATTRIBUTES, "utf8"))).toBe(true);
+    expect(readFileSync(ATTRIBUTES, "utf8")).toContain(`${CHANGE_LOG} merge=union`);
   });
 
   it("accepts comments and blank lines around that line", () => {
@@ -97,6 +132,10 @@ describe("what .gitattributes may set", () => {
     ["a second driver line", `${PLAN} merge=union\nSPEC.md merge=ours`],
     ["a later override", `${PLAN} merge=union\n${PLAN} merge=ours`],
     ["another path", "SPEC.md merge=union"],
+    ["another security document", `${PLAN} merge=union\ndocs/security/policy.md merge=union`],
+    ["the change log with ours", `${PLAN} merge=union\n${CHANGE_LOG} merge=ours`],
+    ["the change log twice", `${PLAN} merge=union\n${CHANGE_LOG} merge=union\n${CHANGE_LOG} merge=union`],
+    ["a wildcard over the security documents", `${PLAN} merge=union\ndocs/security/*.md merge=union`],
     ["a wildcard", "*.md merge=union"],
     ["an extra attribute", `${PLAN} merge=union filter=x`],
     ["a macro", `[attr]plan merge=union\n${PLAN} plan`],

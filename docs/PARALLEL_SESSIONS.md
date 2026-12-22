@@ -56,7 +56,7 @@ The limit governs what the autopilot starts. A person who opens an approved sess
 
 ### Union merge of the plan file
 
-In this repository only (other projects are not changed), the root `.gitattributes` merges `IMPLEMENTATION_PLAN.md` with git's built-in `union` driver, so sessions that each append a section no longer conflict there.
+In this repository only (other projects are not changed), the root `.gitattributes` merges `IMPLEMENTATION_PLAN.md` and `docs/security/change-log.md` with git's built-in `union` driver, so sessions that each append a section, or add a change-log line at the top, no longer conflict there. The change log was added on 2026-12-22 by the operator as the deciding person: nearly every security session adds a line there, so work waiting for review kept being handed back (s-1288 three times); each line is still reviewed by the Security owner with its own session.
 
 **A union-merged `IMPLEMENTATION_PLAN.md` must be checked by a person or the owner before it is used as a task list.** This is a written rule only. The app does not enforce it, and new sessions can start from `rf/integration` before anyone has looked.
 
