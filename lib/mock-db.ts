@@ -3557,8 +3557,11 @@ export function transitionSessionStatus(
 
   // Session End hook: the reflection itself runs in the background (lib/session-lifecycle.ts). A session is reflected
   // on once: one that already has a status or a result (handed back, resumed) keeps it.
-  if ((status === "completed" || status === "failed") && !options?.skipReflection && !session.reflectionStatus && !session.reflectionData) {
+  // A skipped one never ran, so it is looked at again.
+  const reflected = Boolean(session.reflectionData) || (Boolean(session.reflectionStatus) && session.reflectionStatus !== "skipped");
+  if ((status === "completed" || status === "failed") && !options?.skipReflection && !reflected) {
     updated.reflectionStatus = "pending";
+    updated.reflectionError = undefined;
   }
 
   upsertRecord(TYPE_SESSION, sessionId, updated);

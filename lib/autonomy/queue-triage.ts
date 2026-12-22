@@ -31,6 +31,8 @@ const SHARED_FILE_OVERLAP = 0.5;
 const PLAYBOOK_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const FILE_PATTERN = /\b(?:lib|app|components|tests|docs|scripts)\/[\w\-.()[\]/]*\.(?:tsx?|mjs|md|json|css|ya?ml|sh)\b/g;
 const COMMIT = /^[0-9a-f]{7,64}$/;
+/** Words that turn a change around: "cache the tokens" and "do not cache the tokens" share every other word. */
+const REVERSING = /\b(?:not|no|never|without|stop|remove|delete|disable|drop|revert)\b/i;
 
 export interface TriageDeps {
   gitMode?: GitRuntimeMode;
@@ -52,6 +54,7 @@ function namedFiles(task: ImprovementTask): Set<string> {
  * second comparison: "Fix one in lib/x.ts" and "Fix two in lib/x.ts" share a file, not a problem.
  */
 export function sameProblem(a: ImprovementTask, b: ImprovementTask): boolean {
+  if (REVERSING.test(a.description) !== REVERSING.test(b.description)) return false;
   if (descriptionOverlap(a.description, b.description) >= DUPLICATE_OVERLAP) return true;
   const words = (task: ImprovementTask) => task.description.replace(FILE_PATTERN, " ");
   if (descriptionOverlap(words(a), words(b)) < SHARED_FILE_OVERLAP) return false;
@@ -59,11 +62,25 @@ export function sameProblem(a: ImprovementTask, b: ImprovementTask): boolean {
   return [...namedFiles(a)].some((file) => files.has(file));
 }
 
-/** Approval and security labels change who may run a task, so tasks that differ in them are never merged. */
+/**
+ * Approval and security labels change who may run a task, and priority how soon, so tasks that differ in them are never
+ * merged.
+ */
 function sameGate(a: ImprovementTask, b: ImprovementTask): boolean {
   const securityLabels = (task: ImprovementTask) =>
     (task.labels ?? []).map((label) => label.toLowerCase()).filter((label) => label.includes("security")).sort().join();
-  return Boolean(a.ownerApproved) === Boolean(b.ownerApproved) && securityLabels(a) === securityLabels(b);
+  return Boolean(a.ownerApproved) === Boolean(b.ownerApproved) && securityLabels(a) === securityLabels(b) && a.priority === b.priority;
+}
+
+/** A documentation task carries its own document change, which a merge would lose; a playbook update its own proposal. */
+function mergeable(task: ImprovementTask): boolean {
+  return task.type !== "playbook_update" && task.type !== "documentation_update";
+}
+
+/** Still going to be worked on: waiting for dispatch, or in a session. Nothing is merged into any other task. */
+function workable(task: ImprovementTask): boolean {
+  if (task.dispatchState || task.suspectedFixedByTaskId) return false;
+  return (task.status === "queued" && !task.dispatchSessionId) || (task.status === "testing" && Boolean(task.dispatchSessionId));
 }
 
 /** Waiting in the queue with nothing decided or started about it. */
@@ -85,14 +102,13 @@ function mergeDuplicates(projectId: string): TriageResult["merged"] {
   const merged: TriageResult["merged"] = [];
   const survivors: ImprovementTask[] = [];
   for (const task of projectTasks(projectId)) {
-    if (task.status !== "queued" && task.status !== "testing" && task.status !== "approved") continue;
+    if (!mergeable(task)) continue;
     const survivor =
       untouched(task) && !task.triageKept && !task.suspectedFixedByTaskId
         ? survivors.find((older) => older.type === task.type && sameGate(older, task) && sameProblem(older, task))
         : undefined;
     if (!survivor) {
-      // A declined or blocked task is not being worked on, so nothing is merged into it.
-      if (!task.dispatchState && task.type !== "playbook_update") survivors.push(task);
+      if (workable(task)) survivors.push(task);
       continue;
     }
     updateImprovementTaskStatus(task.id, "rejected");
@@ -188,8 +204,9 @@ function flagFixed(projectId: string, isAncestor: NonNullable<TriageDeps["isAnce
 
 export function triageQueue(projectId: string, deps: TriageDeps = {}): TriageResult {
   releaseUnasked(projectId);
-  const merged = mergeDuplicates(projectId);
+  // Flag first: a report raised after a fix must not be merged into a task that fix may have solved, and closed with it.
   const suspected = flagFixed(projectId, deps.isAncestor ?? defaultIsAncestor(deps.gitMode));
+  const merged = mergeDuplicates(projectId);
   if (merged.length || suspected.length) {
     logger.info("queue triaged", { projectId, merged, suspected });
   }

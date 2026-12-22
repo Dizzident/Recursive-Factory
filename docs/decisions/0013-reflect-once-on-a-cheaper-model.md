@@ -9,7 +9,7 @@ Reflection was 34% of all spend (51.11 USD against 57.28 USD for the sessions). 
 
 ## Decision
 
-A session is reflected on at most once, when it first ends. The run uses `sonnet` (`RF_REFLECTION_MODEL`) with a 0.50 USD cap (`RF_REFLECTION_MAX_BUDGET_USD`). Completed sessions whose recorded session spend is under 0.25 USD are skipped; failed sessions and sessions with no recorded cost are not. A run stopped by the cap or a restart is `failed` and only a person retries it.
+A session is reflected on at most once, when it first ends (a skipped one is looked at again when it next ends). The run uses `sonnet` (`RF_REFLECTION_MODEL`) with a 0.50 USD cap (`RF_REFLECTION_MAX_BUDGET_USD`). Completed sessions whose recorded session spend is under 0.25 USD are skipped; failed sessions and sessions with no recorded cost are not. A run stopped by the cap or a restart is `failed` and only a person retries it.
 
 ## Consequences
 

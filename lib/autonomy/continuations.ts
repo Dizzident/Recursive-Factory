@@ -98,6 +98,7 @@ export async function runDecisionContinuation(
       if (
         !task ||
         !fix ||
+        (option.id === "close" && fix.status !== "deployed") ||
         improvementTaskProjectId(task) !== item.projectId ||
         improvementTaskProjectId(fix) !== item.projectId ||
         task.status !== "queued" ||

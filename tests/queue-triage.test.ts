@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +11,7 @@ import { dispatchApprovedTasks, dispatchProject, queuedTasksFor } from "@/lib/au
 import { triageQueue } from "@/lib/autonomy/queue-triage";
 import type { TriageDeps } from "@/lib/autonomy/queue-triage";
 import {
+  createDocumentationTask,
   createImprovementTaskFromPlaybook,
   createSession,
   findDecisionByKey,
@@ -19,10 +20,13 @@ import {
   patchImprovementTask,
   patchSession,
   recordSessionReflection,
-  updateImprovementTaskStatus
+  updateImprovementTaskStatus,
+  updateSystemSettings
 } from "@/lib/mock-db";
+import { tasksDelivered } from "@/lib/workflows/steps/process";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
-import { PROJECT, clearQueuedTasks } from "./autonomy-helpers";
+import { PROJECT, clearQueuedTasks, setPolicy } from "./autonomy-helpers";
+import { makeTempDir } from "./temp";
 
 const ADMIN = { id: "u-admin", role: "admin" as const };
 const POWER = { id: "u-power", role: "power_user" as const };
@@ -161,9 +165,9 @@ describe("flagging already-fixed tasks", () => {
     try {
       const fresh = task(`${TITLE} again today`);
       const suspected = triageQueue(PROJECT).suspected;
-      // The older duplicate was raised within a week of the fix; the newer one was merged into it first.
+      // Only the one raised within a week of the fix is asked about; the later report is not merged into it.
       expect(suspected).toEqual([{ taskId: stale.id, fixedByTaskId: fixId }]);
-      expect(get(fresh.id).mergedIntoTaskId).toBe(stale.id);
+      expect(get(fresh.id).status).toBe("queued");
       updateImprovementTaskStatus(stale.id, "rejected");
       const late = task(TITLE);
       expect(triageQueue(PROJECT).suspected.map((entry) => entry.taskId)).not.toContain(late.id);
@@ -173,8 +177,9 @@ describe("flagging already-fixed tasks", () => {
   });
 
   it("asks git whether the fix is contained in the source session's base commit", () => {
+    // Its own code root: other test files build repositories under the shared one at the same time.
+    updateSystemSettings({ ...getSystemSettings(), sourceCodeRoot: makeTempDir("rf-code-") });
     const repo = join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
-    rmSync(join(repo, ".."), { recursive: true, force: true });
     mkdirSync(repo, { recursive: true });
     writeDefaultGitIdentity(ensureProjectUnixIdentity(PROJECT));
     const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd: repo, encoding: "utf8" }).trim();
@@ -210,6 +215,81 @@ describe("flagging already-fixed tasks", () => {
     expect(await dispatchProject(PROJECT)).toMatchObject({ status: "idle", code: "nothing_queued" });
     expect(await dispatchApprovedTasks([id])).toMatchObject({ status: "idle" });
     expect(get(id)).toMatchObject({ status: "queued", suspectedFixedByTaskId: expect.any(String) });
+  });
+});
+
+describe("cases an independent review found", () => {
+  it("lets a workflow follow a task triage merged to the one that carries the work", () => {
+    const first = task(TITLE);
+    const second = task(`${TITLE} code`);
+    triageQueue(PROJECT);
+    const check = () =>
+      tasksDelivered({ run: { states: { fix: { data: { taskIds: [second.id] } } } }, step: { needs: ["fix"] } } as never);
+    expect(check()).toMatchObject({ status: "waiting" });
+    patchImprovementTask(first.id, { status: "deployed" });
+    expect(check()).toMatchObject({ status: "done", outcome: "pass" });
+  });
+
+  const notContained: TriageDeps = { isAncestor: () => false };
+
+  it("asks about starting a task again when it was held after that question was answered", async () => {
+    setPolicy("guided");
+    const first = task("Add a dark mode switch to the settings page");
+    const asked = await dispatchProject(PROJECT);
+    expect(asked).toMatchObject({ status: "asked" });
+    deployedFix(COMMIT_A, "Add a dark mode switch to the settings page code");
+    const fixId = triageQueue(PROJECT).suspected[0]!.fixedByTaskId;
+    const dispatchId = (asked as { decisionIds: string[] }).decisionIds[0]!;
+    await answerDecision({ itemId: dispatchId, user: ADMIN, optionId: "approve" });
+    await answerDecision({ itemId: findDecisionByKey(PROJECT, `close_task:${first.id}:${fixId}`)!.id, user: ADMIN, optionId: "keep" });
+    const again = await dispatchProject(PROJECT);
+    expect(again).toMatchObject({ status: "asked" });
+    expect((again as { decisionIds: string[] }).decisionIds[0]).not.toBe(dispatchId);
+  });
+
+  it("does not merge a report raised after a fix into a task that the fix may have solved", () => {
+    const old = reflected(COMMIT_A);
+    deployedFix(COMMIT_B, `${TITLE} code`);
+    const later = reflected(COMMIT_B);
+    const result = triageQueue(PROJECT, { isAncestor: (_project, _commit, base) => base === COMMIT_B });
+    expect(result.suspected.map((entry) => entry.taskId)).toEqual([old.id]);
+    expect(get(later.id).status).toBe("queued");
+  });
+
+  it("never merges documentation changes, opposite changes or an urgent task", () => {
+    const docs = (title: string) => {
+      const created = createDocumentationTask({ projectId: PROJECT, ownerPlaybookId: "pb-s", runId: "pr-d", title, proposedChange: "c", docChange: { path: "docs/x.md", reason: "r" } as never })!;
+      return created.id;
+    };
+    docs("Update Security documents: Document the sandbox rule");
+    docs("Update Security documents: Document the token rule");
+    task("Cache the session tokens between page requests");
+    task("Do not cache the session tokens between page requests");
+    task("Add the retry step to webhook delivery");
+    task("Remove the retry step from webhook delivery");
+    task("Restore the broken nightly export job");
+    const urgent = task("Restore the broken nightly export job now");
+    patchImprovementTask(urgent.id, { priority: 100 });
+    expect(triageQueue(PROJECT).merged).toEqual([]);
+  });
+
+  it("does not merge into a task nobody will work on", () => {
+    const stuck = task(TITLE);
+    patchImprovementTask(stuck.id, { status: "approved" });
+    const stale = task("Sort the audit list by date on the project page");
+    patchImprovementTask(stale.id, { dispatchSessionId: "s-gone" });
+    task(`${TITLE} code`);
+    task("Sort the audit list by date on the project page again");
+    expect(triageQueue(PROJECT).merged).toEqual([]);
+  });
+
+  it("does not close a task over a fix that is no longer deployed", async () => {
+    const fixId = deployedFix(COMMIT_A);
+    const { id } = reflected(COMMIT_B);
+    triageQueue(PROJECT, notContained);
+    patchImprovementTask(fixId, { status: "rejected" });
+    await answerDecision({ itemId: findDecisionByKey(PROJECT, `close_task:${id}:${fixId}`)!.id, user: ADMIN, optionId: "close" });
+    expect(get(id).status).toBe("queued");
   });
 });
 

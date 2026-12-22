@@ -24,9 +24,11 @@ import {
   setSessionPlan,
   transitionSessionStatus,
   updateSessionClaudeRuntime,
-  updateSessionReflectionStatus
+  updateSessionReflectionStatus,
+  updateSystemSettings
 } from "@/lib/mock-db";
 import { integrationWorktreePath } from "@/lib/integration-state";
+import { makeTempDir } from "./temp";
 
 const reflectionJson = {
   wentWell: ["Plan matched the code layout"],
@@ -137,6 +139,8 @@ describe("runSessionReflection", () => {
 
   it("names the project's integration checkout only when it exists", async () => {
     const sessionId = endedSession();
+    // Its own code root: other test files create integration checkouts under the shared one at the same time.
+    updateSystemSettings({ ...getSystemSettings(), sourceCodeRoot: makeTempDir("rf-code-") });
     const checkout = integrationWorktreePath(getSystemSettings().sourceCodeRoot, "p-recursive-core");
     const runner = runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) });
 
@@ -245,6 +249,17 @@ describe("runSessionReflection", () => {
     expect((await run("completed", 0.25)).ran).toBe(true);
     expect((await run("failed", 0.01)).ran).toBe(true);
     expect((await run("completed")).ran).toBe(true);
+  });
+
+  it("still reflects when a skipped session is resumed and then fails", async () => {
+    const sessionId = endedSession();
+    recordClaudeUsage({ projectId: "p-recursive-core", source: "session", costUsd: 0.1, refId: sessionId });
+    const runner = runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) });
+    await runSessionReflection(sessionId, runner);
+    transitionSessionStatus(sessionId, "executing");
+    transitionSessionStatus(sessionId, "failed", { errorSummary: "Broke" });
+    await runSessionReflection(sessionId, runner);
+    expect(runner).toHaveBeenCalledTimes(1);
   });
 
   it("after a restart queues pending reflections and marks interrupted ones failed", async () => {

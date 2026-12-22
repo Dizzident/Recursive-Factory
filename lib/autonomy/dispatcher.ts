@@ -1042,7 +1042,8 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     const gate = decideTaskDispatch(policy.rules, { type: batch.type, priority: taskPriority(batch.tasks[0]) });
     const { item } = requestDecision({
       projectId,
-      dedupeKey: `dispatch:${ids.join(",")}`,
+      // A task a person kept or requeued may have dropped out of the earlier answer: ask once more.
+      dedupeKey: `dispatch:${ids.join(",")}${batch.tasks.some((task) => task.triageKept) ? ":kept" : ""}`,
       title: `Start work on queued improvements: ${titleOfBatch(batch.tasks)}`,
       question: "There are queued improvements the app could start working on. Should it?",
       context: `${gate.reason}\n\n${batch.tasks.map((task) => `- ${task.id}: ${task.description}`).join("\n")}\n\nApproving makes a plan and starts the work (a plan approval may follow). Rejecting leaves these tasks alone.`,
