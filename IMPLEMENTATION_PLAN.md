@@ -588,3 +588,4 @@ Not done or not verified:
 ## Improvement tasks from s-1213: working rules
 
 - [x] it-551: `AGENTS.md` warns that parallel sessions can take the same data schema version: version-agnostic assertions, self-contained steps, and a renumber check after merging `rf/integration`
+- [x] it-552: the execution prompt asks for a commit per plan phase and a one-line status before long tool runs, keeping the secret and hard-stop limits
