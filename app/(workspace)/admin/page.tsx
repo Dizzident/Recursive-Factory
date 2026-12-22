@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { getAgentHostHealth } from "@/lib/agent-host/update";
 import { requireRole } from "@/lib/auth";
+import { requireSessionUser } from "@/lib/auth";
 import { ListPager } from "@/components/list-pager";
 import type { RawParams } from "@/components/list-filters";
 import { parseListParams } from "@/lib/list-query";
@@ -34,7 +35,8 @@ export default async function AdminPage({
     failed?: string;
   }>;
 }) {
-  const actor = await requireRole(["admin"]);
+  await requireRole(["admin"]);
+  const actor = await requireSessionUser();
   const users = listUsers();
   const settings = getSystemSettings();
   const pinnedPaths = deploymentPathOverrides();

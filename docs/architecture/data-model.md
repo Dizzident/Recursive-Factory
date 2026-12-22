@@ -16,7 +16,7 @@ One file: `RF_DB_PATH` (default `<data root>/recursive-factory.sqlite`); tests u
 
 ### The `records` table
 
-`(type, id, json, created_at, updated_at)`, primary key `(type, id)`, index on `type`. Objects are stored as JSON; queries read all records of a type and filter in code. Record types (the `TYPE_*` constants in `lib/mock-db.ts`):
+`(type, id, json, created_at, updated_at)`, primary key `(type, id)`, index on `type`, and partial expression indexes `idx_list_*` for the lists (below). Objects are stored as JSON; most queries read all records of a type and filter in code, except the paged lists and their counts. Record types (the `TYPE_*` constants in `lib/mock-db.ts`):
 
 | Group | Types |
 |---|---|
@@ -28,6 +28,14 @@ One file: `RF_DB_PATH` (default `<data root>/recursive-factory.sqlite`); tests u
 | Workflows | `workflow_definition`, `workflow_version`, `workflow_run`, `workflow_message` |
 
 A decision request is an `attention_item` of kind `decision`.
+
+### Paged lists
+
+Screens, counts and list APIs of record types that grow (tasks, sessions, audit, playbook runs and proposals, workflow runs and threads, attention items, investigations, feedback) and the two list APIs filter, sort, count and limit in SQLite (`pageSegments` in `lib/mock-db.ts`; `../decisions/0017-paged-lists-in-sqlite.md`):
+
+- Keyset pagination on the sort values and id; a cursor carries the position only (`lib/list-query.ts`). Newest first by `created_at`, except: attention items by severity first; threads by `seq`; proposals by grade priority; the pipeline shows queued playbook updates first by grade priority (that segment sorts the queued updates).
+- Indexes (`listIndexStatements`) are partial per type and lead with `type`, so SQLite prefers them to the plain type index. A query must write the type as a literal and each `json_extract` expression exactly as the index does.
+- `tests/list-scale.test.ts` checks with 20,000 records per busy type that a page is one bounded, indexed read.
 
 ### Other tables
 
@@ -52,7 +60,7 @@ Tables are created by `initializeSchema()` with `CREATE TABLE IF NOT EXISTS`, ex
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"13"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"14"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version after each step.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -74,6 +82,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"13"`) in `lib/mock-db.
 | 11 | dispatch holds, `baseCommit`, rejected sessions closed |
 | 12 | workflows (no stored change) |
 | 13 | queue triage and reflect-once (no stored change: `mergedIntoTaskId`, `closedAsFixedByTaskId`, `suspectedFixedByTaskId` and `triageKept` on improvement tasks, the `close_task` decision action and the `skipped` reflection status are optional) |
+| 14 | list indexes (`idx_list_*`); no stored record changes |
 
 ## Id allocation
 

@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
+import { requireSessionUser } from "@/lib/auth";
 import { memberScope } from "@/lib/list-scope";
 import { getProjectById, isProjectInitializationRequired, listAgents, listServiceRepositories, pageSessions } from "@/lib/mock-db";
 import { sessionStatusLabel } from "@/lib/session-status";
@@ -16,7 +17,8 @@ export default async function SessionCreatorPage({
   searchParams: Promise<{ error?: string }>;
 }) {
   const { projectId } = await params;
-  const user = await requireProjectAccess(projectId);
+  await requireProjectAccess(projectId);
+  const user = await requireSessionUser();
   const project = getProjectById(projectId);
   const agents = listAgents().filter((a) => a.isActive);
   // The newest sessions can be linked (a capped page).

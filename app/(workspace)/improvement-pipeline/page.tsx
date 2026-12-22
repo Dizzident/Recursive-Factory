@@ -1,5 +1,6 @@
 import { WorkflowHistoryLink } from "@/components/workflow-history-link";
 import { requireRole } from "@/lib/auth";
+import { requireSessionUser } from "@/lib/auth";
 import { EmptyState } from "@/components/empty-state";
 import { ListFilters, TRANSIENT_PARAMS, type RawParams } from "@/components/list-filters";
 import { ListPager, pageHref } from "@/components/list-pager";
@@ -42,7 +43,8 @@ export default async function ImprovementPipelinePage({
     toast?: string;
   }>;
 }) {
-  const user = await requireRole(["power_user", "admin"]);
+  await requireRole(["power_user", "admin"]);
+  const user = await requireSessionUser();
   const params: RawParams = await searchParams;
   const text = (name: string) => (typeof params[name] === "string" ? (params[name] as string) : undefined);
   const { filters, page: request } = parseListParams("tasks", { ...params, status: text("filter") });

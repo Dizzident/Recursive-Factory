@@ -7,6 +7,7 @@ import { ProjectSubNav } from "@/components/project-sub-nav";
 import { SessionStatusBadge } from "@/components/status-badge";
 import { requireProjectAccess } from "@/lib/access-control";
 import { LIST_SPECS, parseListParams } from "@/lib/list-query";
+import { requireSessionUser } from "@/lib/auth";
 import { memberScope } from "@/lib/list-scope";
 import { countSessions, getAgentById, getProjectById, isProjectInitializationRequired, listAgents, pageSessions } from "@/lib/mock-db";
 import { sessionStatusLabel } from "@/lib/session-status";
@@ -22,7 +23,8 @@ export default async function ProjectSessionsPage({
   searchParams: Promise<{ status?: string; agentId?: string; type?: string; from?: string; to?: string; q?: string; cursor?: string; limit?: string }>;
 }) {
   const { projectId } = await params;
-  const user = await requireProjectAccess(projectId);
+  await requireProjectAccess(projectId);
+  const user = await requireSessionUser();
   const project = getProjectById(projectId);
   if (!project) {
     notFound();
