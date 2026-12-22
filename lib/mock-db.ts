@@ -13,6 +13,7 @@ import {
   resetParentWorkingTree
 } from "@/lib/git-runtime";
 import type { RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
+import { removeGitMirrors, type GitHubRepository } from "@/lib/git-network";
 
 import { demoNow, seededIso } from "@/lib/demo-seed";
 import { getDb } from "@/lib/db/connection";
@@ -37,7 +38,7 @@ import {
   normalizeLimit
 } from "@/lib/parallel/limits";
 import { OWNER_TEMPLATES } from "@/lib/playbooks/owner-templates";
-import { detectOwnershipOverlap, parsePatterns } from "@/lib/playbooks/ownership";
+import { detectOwnershipOverlap, matchesAny, MAX_PATTERNS, parsePatterns } from "@/lib/playbooks/ownership";
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type {
   Agent,
@@ -119,7 +120,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "14";
+export const CURRENT_DATA_SCHEMA_VERSION = "15";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1420,6 +1421,34 @@ function applyUpgradeToV14(): void {
   }
 }
 
+/**
+ * v15: the Security owner reviews lib/git-network.ts, which handles GitHub keys. Installed owners get the path appended.
+ * One whose review paths are full is left as it is and a person is told in the inbox. Deleted owners stay deleted.
+ * Safe to run twice and on an empty database.
+ */
+function applyUpgradeToV15(): void {
+  const path = "lib/git-network.ts";
+  for (const playbook of listRecords<Playbook>(TYPE_PLAYBOOK)) {
+    if (playbook.templateKey !== "security-owner" || matchesAny(playbook.ownedPaths, path) || matchesAny(playbook.reviewPaths, path)) {
+      continue;
+    }
+    const reviewPaths = playbook.reviewPaths ?? [];
+    if (reviewPaths.length < MAX_PATTERNS) {
+      upsertRecord(TYPE_PLAYBOOK, playbook.id, { ...playbook, reviewPaths: [...reviewPaths, path], updatedAt: new Date().toISOString() });
+      continue;
+    }
+    const projectName = getProjectById(playbook.projectId)?.name ?? playbook.projectId;
+    logger.warn("owner review path not added: the list is full", { projectId: playbook.projectId, playbookId: playbook.id, path });
+    createAttentionItem({
+      projectId: playbook.projectId,
+      severity: "warning",
+      title: `${playbook.name} (${projectName}) does not review ${path}`,
+      detail: `The owner playbook "${playbook.name}" of project "${projectName}" does not review ${path}, which handles GitHub keys: its list of review paths is full. Make room in the list and add ${path}.`,
+      link: `/playbooks/${playbook.id}`
+    });
+  }
+}
+
 /** New and migrated projects start at 2; the factory's own project is seeded with 3. */
 export function defaultMaxParallelSessionsFor(projectId: string): number {
   return projectId === TEMPLATE_PROJECT_ID ? 3 : DEFAULT_MAX_PARALLEL_SESSIONS;
@@ -1494,6 +1523,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 13) {
     applyUpgradeToV14();
+    return;
+  }
+  if (fromVersion === 14) {
+    applyUpgradeToV15();
     return;
   }
 
@@ -2130,6 +2163,23 @@ function deleteGithubRepository(githubOrg: string, githubRepoName: string): void
   deleteRecord(TYPE_GITHUB_REMOTE_REPO, githubRepositoryKey(githubOrg, githubRepoName));
 }
 
+/**
+ * Best effort, once the records are gone: the mirrors are a rebuildable cache, and a refused or failed removal
+ * (removeGitMirrors logs it) never fails the deletion. A repository's mirror is kept while a remaining record of the
+ * project names the same GitHub repository; mirror folder names are lower case, so case is ignored.
+ */
+function removeMirrorsAfterDeletion(projectId: string, repository?: GitHubRepository): void {
+  try {
+    const key = (owner: string, name: string) => `${owner}/${name}`.toLowerCase();
+    if (repository && listRepositoriesForProject(projectId).some((other) => key(other.githubOrg, other.githubRepoName) === key(repository.owner, repository.name))) {
+      return;
+    }
+    removeGitMirrors({ projectId, repository, otherProjectIds: listAllProjects().map((project) => project.id) });
+  } catch (error) {
+    logger.warn("git mirror cleanup failed", { projectId, error: serializeError(error) });
+  }
+}
+
 function rollbackProjectCreation(projectId: string): void {
   const parent = getParentRepositoryByProjectId(projectId);
   const modules = listServiceRepositories(projectId);
@@ -2155,6 +2205,7 @@ function rollbackProjectCreation(projectId: string): void {
   for (const { templateKey } of OWNER_TEMPLATES) {
     deleteMetadata(ownerTemplateMarker(projectId, templateKey));
   }
+  removeMirrorsAfterDeletion(projectId);
 }
 
 export async function initializeProjectWithGithub(input: {
@@ -2558,6 +2609,9 @@ export async function deleteProjectWithOptions(input: {
     };
   }
 
+  // Also when the GitHub repositories are kept, an imported parent's included.
+  removeMirrorsAfterDeletion(input.projectId);
+
   return {
     ok: true,
     value: {
@@ -2808,6 +2862,9 @@ export async function deleteProjectRepositoryWithOptions(input: {
       errorDescription: error instanceof Error ? error.message : "Repository deletion failed due to storage error."
     };
   }
+
+  // Last: the git steps above can create the mirror again.
+  removeMirrorsAfterDeletion(project.id, { owner: repository.githubOrg, name: repository.githubRepoName });
 
   return {
     ok: true,
