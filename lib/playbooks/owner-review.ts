@@ -256,7 +256,7 @@ const REASON_OWNER_AREAS: Array<{ pattern: RegExp; templateKey: string }> = [
 /** Owners that must look at a plan: those whose paths it names, and the owners of the risk areas it touches. */
 export function ownersForPlan(projectId: string, planText: string, riskReasons: readonly string[]): Playbook[] {
   const owners = ownersOf(projectId);
-  const mentioned = [...planText.matchAll(/[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]{1,5}|[A-Za-z0-9_\-]+(?:\/[A-Za-z0-9_.\-]+)+\/?|\b(?:Dockerfile)\b/g)].map((m) => m[0]);
+  const mentioned = [...planText.matchAll(/[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]{1,5}|[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_.-]+)+\/?|\b(?:Dockerfile)\b/g)].map((m) => m[0]);
   const selected = new Map<string, Playbook>();
   for (const match of findOwnersForPaths(owners, mentioned)) selected.set(match.playbook.id, match.playbook as Playbook);
   for (const { pattern, templateKey } of REASON_OWNER_AREAS) {

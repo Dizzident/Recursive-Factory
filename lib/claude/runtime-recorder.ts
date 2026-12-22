@@ -12,7 +12,6 @@ import { noteAgentTurnEnded, noteAgentWorking } from "@/lib/autonomy/turns";
 
 /** What the recorder needs from a conversation handle (the host link; tests use small fakes). */
 export interface RecordableManager {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   on(event: string, listener: (...args: any[]) => void): unknown;
   getClaudeSessionId(): string | undefined;
 }

@@ -1,0 +1,21 @@
+# Decision records
+
+Owner: Architect. One short record per significant decision. These first records were written afterwards from the code; dates are those of the commit that introduced the decision.
+
+## Format
+
+File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted`, `superseded by NNNN`, `proposed`), **Date**, **Context**, **Decision**, **Consequences**. A decision is changed by a new record that supersedes it.
+
+## Index
+
+| Record | Decision |
+|---|---|
+| `0001-sqlite-generic-records.md` | SQLite with one generic records table |
+| `0002-project-unix-users.md` | A Unix user per project |
+| `0003-worktrees-and-integration-branch.md` | A worktree per session, one integration branch |
+| `0004-agent-host-process.md` | Agent conversations live in a separate process |
+| `0005-owner-review-by-area.md` | Owners review by area |
+| `0006-event-driven-dispatch.md` | Event-driven dispatch with a fallback timer |
+| `0007-auto-permission-mode.md` | Auto permission mode with denied tools |
+| `0008-no-github-credentials-for-agents.md` | Agents hold no GitHub credentials |
+| `0009-playbook-workflows.md` | Ordered playbook workflows on an engine of our own |

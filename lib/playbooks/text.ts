@@ -32,7 +32,6 @@ export function capText(text: string, maxChars: number, what = "output"): string
 
 /** Redacts, collapses control characters and caps one value for single-line display. */
 export function oneLine(text: string, maxChars: number): string {
-  // eslint-disable-next-line no-control-regex
   const flat = redactText(text).replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
   return flat.length > maxChars ? `${flat.slice(0, maxChars)}…` : flat;
 }

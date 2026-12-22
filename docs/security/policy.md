@@ -1,30 +1,69 @@
 # Security policy
 
-Short rules; the code they describe is linked. Changes that weaken a rule go to a person (`lib/playbooks/policy-diff.ts`).
+Owner: Security. The expectations as the code enforces them today. Known weaknesses are in `threat-model.md`; host rules for agents are in `host-safety-list.md`.
 
-## Authorization
-- Every server action and route handler must authorize inside itself; identity comes from the session, never from the request.
-- Project data must only be shown to users with access to the project (`requireProjectAccess` in `lib/access-control.ts`, `canAccessPlaybookProject` in `lib/playbooks/access.ts`).
-- A long-lived response must re-check access before it sends again (`app/api/projects/[projectId]/workflows/stream/route.ts`).
+## 1. A person is always asked (hard stops)
 
-## Secrets, logging and stored text
-- Secrets must never be logged; secret-named fields are redacted (`lib/logging/logger.ts`, `lib/logging/redaction-patterns.ts`).
-- Text from agents, users and logs must be redacted before it is shown or reused (`lib/playbooks/text.ts`).
-- Links built from stored data must stay inside the app (`lib/workflows/links.ts`).
+Whatever the intervention preset or override (`applyHardStops`, `lib/autonomy/policy.ts`):
 
-## Agents
-- Agents must never get GitHub credentials, app secrets, the database or logs (`lib/project-user-runtime.ts`); pushes stay branch-only (`lib/git-runtime.ts`).
-- Removing or rewiring a review or check must be a person's decision (see Workflow edits below). Hard stops on plans, work and policy text are a separate rule (`lib/autonomy/hard-stops.ts`, `lib/autonomy/policy.ts`).
+- credentials, secrets or tokens;
+- payments, plan or billing changes;
+- deleting repositories, projects or data;
+- changing user access or roles;
+- force pushes or rewriting history;
+- changing the intervention policy or the host safety list;
+- anything an agent says needs a human decision.
 
-## Workflow edits
-Change delivery and release only; other workflows apply every valid edit at once. `loosenings()` in `lib/workflows/loosening.ts` decides, `changeWorkflow()` in `lib/workflows/editing.ts` enforces. Administrators get no exception.
+Detection reads words, not meaning (`lib/autonomy/hard-stops.ts`): a mention is set aside only when clearly negated or protective. Finished work that changes `docs/security/host-safety-list.md` or `lib/autonomy/policy.ts` / `policy-store.ts` asks a person (`diffHardStopPaths`, `lib/playbooks/owner-review.ts`). A change that weakens a security document is escalated even if the owner approved it (`lib/playbooks/policy-diff.ts`).
 
-| Edit | Who may make it | Effect |
-|---|---|---|
-| Retry limits, run budget, switching on | administrator or power user | applies at once |
-| Step names, triggers | administrator (graph JSON) | applies at once |
-| Switching the workflow off | administrator or power user | decision |
-| A step added or removed; its `needs`, `join`, `kind`, `role`, `uses`, `params`, `guard`, `slot` or loop targets | administrator (graph JSON) | decision |
+## 2. What agents may and may not do
 
-- A decision applies only to the version it was asked about.
-- Approving one needs the same right as the edit: an administrator for steps, else an administrator or a power user of the project (`canAnswerDecision` in `lib/autonomy/decisions.ts`). The person who asked may approve their own.
+- Project processes (sessions, one-shots, checks, git) run as the project's Unix user (`lib/project-user-runtime.ts`). With `RF_STRICT_PROJECT_USERS=1` (set in the image) the app refuses to run them without root.
+- Their environment has the app's secrets removed: `SESSION_SECRET`, `APP_ENCRYPTION_KEY`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_TOKEN`, `GH_TOKEN`, names containing `SECRET`, `ENCRYPTION`, `PASSWORD` or `PRIVATE_KEY`, and `RF_*`, `npm_*`, `NODE_ENV` (`stripAppSecrets`).
+- A **Claude credential may be present** (`CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_*`). It must never be written to files, logs, commits or messages. Nothing blocks an agent from reading it.
+- Sessions deny `Bash(rm *)` and `Bash(sudo *)` (`DEFAULT_DISALLOWED_TOOLS`, `lib/claude/claude-session.ts`); permission mode is `auto` unless an administrator sets `manual`.
+- One-shots (plans, reviews, playbooks, investigations) are read-only: `Read`, `Grep`, `Glob`; shell, edit and web tools denied (`lib/claude/one-shot.ts`).
+- Typecheck and test runs get no Claude login (`withoutClaudeLogin`).
+- Agents cannot read the database or the app's log files, and get no GitHub credentials: app data and log folders are root-only (`scripts/container-entrypoint.sh`).
+
+## 3. GitHub
+
+- Agents never hold GitHub credentials; the app pushes (`lib/git-runtime.ts`).
+- Session and integration branches are pushed branch-only: never the default branch, never forced, to an explicit URL, without hooks (`pushSessionBranch`). The app never merges into the default branch.
+- Exception in the code: parent-repository bookkeeping (submodule add, remove, path migration) commits and pushes the parent's default branch (`commitAndPushParent`, `migrateLegacySubmodulePaths`).
+- The token is given only to network git commands. Every git command runs with hooks, fsmonitor, credential helpers and askpass off and non-HTTPS protocols refused (except local files). A checkout whose config could run programs or reroute traffic is refused before authentication (`findUnsafeGitConfigKeys`).
+
+## 4. Stored secrets
+
+- GitHub access tokens and GitHub app settings are encrypted with AES-256-GCM keyed from `APP_ENCRYPTION_KEY` (`lib/security/secrets.ts`); required in production. A development fallback key exists outside production.
+- `SESSION_SECRET` signs login cookies; required in production (`lib/auth.ts`).
+- User passwords are hashed with scrypt and a per-user salt (`lib/mock-db.ts`). A changed password has at least 12 characters and is not a default.
+- A project's own Claude token is a 0600 file in the project user's home (`lib/claude/oauth-token-store.ts`), readable by that project's agents.
+- `.env` files are ignored by git and the Docker build (`.gitignore`, `.dockerignore`).
+
+## 5. Logging and redaction
+
+- Server code logs through `getLogger`; values under keys containing `token`, `password`, `passwd`, `secret`, `authorization`, `cookie` or an API key, and known token shapes, are redacted (`lib/logging/logger.ts`, `redaction-patterns.ts`).
+- Text given to agents from the app (collectors, review material, decision answers) is redacted (`lib/playbooks/text.ts`).
+- Secret values are never put in documents, findings, commits or messages. The Security collectors report presence, length and age only.
+- Conversation logs are **not** redacted; they are root-only (folders 0700, files 0600).
+
+## 6. Access control
+
+- Sign-in: signed, `httpOnly`, `sameSite=lax` cookie, 12 hours; deactivated users are rejected (`lib/auth.ts`).
+- Every server action and API route does its own check: `requireSessionUser`, `requireRole`, `requireProjectAccess`, `getSessionUser` plus `hasProjectAccess`. Server actions are public POST endpoints. There is no middleware that does it for them.
+- Admin pages require `admin`; agent and playbook management require `admin` or `power_user`; deleting a project requires membership and `admin` or `power_user`; deleting a repository requires membership and `admin`.
+- The session stream and message routes also require that the session belongs to the caller.
+- Policy changes: administrators and power users of the project (`canChangePolicy`). Anyone else's change becomes a decision only those people can answer.
+- The agent host socket is root-only (folder 0700, socket 0600), and the host refuses to start otherwise (`lib/agent-host/socket-security.ts`). It checks that working and log folders are inside their roots (`lib/agent-host/host.ts`).
+
+## 7. Changes to this policy
+
+Tightening is the Security owner's call. Weakening, or removing a host safety list entry, is a person's decision. Accepted security changes are recorded in `change-log.md`.
+
+## Workflows
+
+- Edits of the change delivery and release workflows wait for a person as listed in the table in `../WORKFLOWS.md` (`lib/workflows/loosening.ts`, `editing.ts`). An administrator approves, never the one who asked unless there is no other active administrator (`lib/autonomy/decisions.ts`).
+- A diff to `lib/workflows/templates.ts` or `loosening.ts` asks a person (`diffHardStopPaths`).
+- Thread text is redacted before storage and in the live view; its links must be app paths (`lib/workflows/thread.ts`, `links.ts`). The live stream re-checks access before every push.
+- Cancelling a run does **not** stop agent activity (`cancelRun`, `lib/workflows/engine.ts`): stop the session itself.

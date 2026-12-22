@@ -158,10 +158,18 @@ export function classifyAgentMessage(text: string | undefined): AgentMessageKind
   if (!message) {
     return "done";
   }
-  if (BLOCKER_PATTERN.test(message) || detectHardStops(message).includes("agent_requested")) {
+  // A blocker is said up front or at the end. The body of a long final report describes the work and the app ("a release
+  // needs a person's approval"), which matched as a blocker four times on finished sessions; quoted lines are not the
+  // agent speaking either.
+  const paragraphs = message
+    .split(/\n\s*\n/)
+    .map((paragraph) => paragraph.split("\n").filter((line) => !/^\s*>/.test(line)).join("\n").trim())
+    .filter(Boolean);
+  const lastParagraph = paragraphs[paragraphs.length - 1] ?? message;
+  const spoken = paragraphs.length > 2 ? `${paragraphs[0]}\n\n${lastParagraph}` : paragraphs.join("\n\n");
+  if (BLOCKER_PATTERN.test(spoken) || detectHardStops(spoken).includes("agent_requested")) {
     return "blocker";
   }
-  const lastParagraph = message.split(/\n\s*\n/).pop() ?? message;
   if (/\?\s*$/.test(lastParagraph.trim()) || QUESTION_PATTERN.test(lastParagraph)) {
     return "question";
   }

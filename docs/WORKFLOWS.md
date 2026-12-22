@@ -75,9 +75,23 @@ It is driven by a change counter streamed over SSE (`/api/projects/[projectId]/w
 
 ## Safety and authorization
 
-- Server actions authorize inside. Enable/disable, retry limits and budgets: administrator or power user with project access. Editing the graph: administrator.
-- In **Change delivery** and **Release**, these are never applied directly and become a decision (`hard_stop:policy_change`): switching the workflow off, and any change to the steps (a step added or removed; its `needs`, `join`, `kind`, `role`, `uses`, `params`, `guard`, `slot` or loop targets). An approval applies only to the version it was asked about, and needs the same right as the edit (administrator for steps, else administrator or power user).
-- Retry limits, the budget, step names and triggers are **not** treated as loosening. Budget ($0.50 to $500) and retry limits (0 to 10) are range-checked on every change.
+- Server actions authorize inside. Asking to change settings (on/off, retry limits, budget): administrator or power user with project access. Editing the graph: administrator.
+- Edits of **Change delivery** and **Release** (other workflows apply every valid edit at once):
+
+| Edit | Takes effect |
+|---|---|
+| Removing a step | after a person's decision |
+| Reordering steps (their `needs` or their listing order) | after a person's decision |
+| Adding a step, or changing its `join`, `kind`, `role`, `uses`, `params`, `guard`, `slot` or loop target | after a person's decision |
+| Switching the workflow off | after a person's decision |
+| Changing triggers | after a person's decision |
+| Changing retry limits | after a person's decision |
+| Run budget within the project's spend limits (daily and monthly) | at once |
+| Run budget above either spend limit | after a person's decision |
+| Switching on, step names | at once |
+
+- The decision is an administrator's. The person who asked cannot approve it unless there is no other active administrator, in which case it is their decision. It applies only to the version it was asked about.
+- Budgets ($0.50 to $500) and retry limits (0 to 10) are range-checked on every change.
 - Acceptance reads every owner review upstream of it, however the steps are wired.
 - Thread evidence links must be paths inside the app (checked when stored and when shown). What steps say is redacted before it is stored, and again in the live view.
 - A diff touching `lib/workflows/templates.ts` or `lib/workflows/loosening.ts` always asks a person.

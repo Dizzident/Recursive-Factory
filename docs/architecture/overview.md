@@ -1,0 +1,62 @@
+# Architecture overview
+
+Owner: Architect. Read with `data-model.md`, `flows.md`, `conventions.md` and `../decisions/`. Behaviour is specified in `SPEC.md`.
+
+Recursive Factory is a web app (Next.js, React, TypeScript, SQLite) in which people describe changes and Claude agents plan, build and check them in the project's GitHub repositories. It also operates and improves itself (project `p-recursive-factory`).
+
+## Design rules that must survive change
+
+1. **One writer per store.** Only the web app writes the database. The agent host writes files (conversation logs, its state file) and never opens SQLite (`lib/agent-host/host.ts`, `../AGENT_HOST.md`).
+2. **The web app owns no conversation process.** Execution sessions run in the agent host, so a web restart or deploy does not touch them (`lib/agent-host/session-link.ts`). Short read-only one-shots still run in the app (`lib/claude/one-shot.ts`).
+3. **Project code runs as the project's Unix user** with app secrets stripped (`lib/project-user-runtime.ts`).
+4. **Only the app talks to GitHub with credentials** (`lib/git-runtime.ts`).
+5. **Each session works in its own git worktree**; accepted work is combined on `rf/integration`. The app does not merge into the default branch (`lib/integration.ts`).
+6. **The app asks a person only through decision requests** (`lib/autonomy/decisions.ts`), and hard stops always ask (`lib/autonomy/policy.ts`).
+
+## Processes
+
+| Process | Started by | Does | Holds |
+|---|---|---|---|
+| `app` | `docker-compose.yml`, `npm run start` | UI, server actions, API routes, scheduler, autopilot, dispatcher, integration, one-shots | database, app secrets, GitHub tokens |
+| `agent-host` | `scripts/agent-host.mjs` (same image) | owns the Claude CLI processes of execution sessions; control socket only, no TCP port | no database, no app secrets |
+| `test` | `npm run docker:test` | runs the test suite on its own data volume | test data only |
+
+Both long-lived containers run as root and switch to a project user to spawn project processes. They share the code, data, homes, run and log volumes (`docker-compose.yml`). The app talks to the host over the Unix socket `agent-host.sock` (JSON lines, `lib/agent-host/protocol.ts`).
+
+Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, installs playbook and owner templates, recovers background jobs, reconciles worktrees, starts the host reconcile loop and the dispatcher). Container start runs `scripts/container-entrypoint.sh`.
+
+## Component map
+
+| Directory / file | Responsibility |
+|---|---|
+| `app/(workspace)/**`, `app/(auth)/**` | pages and server actions |
+| `app/api/**` | session stream and messages, projects and repositories, Claude login, GitHub connect, OAuth |
+| `components/` | shared React components |
+| `lib/mock-db.ts` | the data layer (the name is historical: it is the real SQLite store) |
+| `lib/db/connection.ts` | the SQLite connection |
+| `lib/autonomy/` | intervention policy, hard stops, decisions, dispatcher, finished work, recovery, proposals |
+| `lib/dispatch/` | when and what to dispatch: events, areas, cadence, locks, backoff, usage limits |
+| `lib/parallel/` | session slots and limits |
+| `lib/workflows/` | playbook workflows: definitions, engine, threads, live view |
+| `lib/claude/` | Claude runtime: auth, one-shots, plans, background jobs, recorder, runtime sessions |
+| `lib/agent-host/` | host process, protocol, client, reconcile, drain |
+| `lib/playbooks/` | playbooks, owners, collectors, proposals, grading |
+| `lib/git-runtime.ts`, `git-worktrees.ts`, `git-base.ts`, `plan-checkout.ts`, `session-workspace.ts`, `integration.ts` | git |
+| `lib/auth.ts`, `access-*.ts`, `oauth.ts`, `security/`, `project-user-runtime.ts` | sign-in, access, encryption, sandbox |
+| `lib/logging/`, `lib/scheduler.ts`, `lib/startup.ts`, `lib/feedback/` | logging, scheduled jobs, boot, user feedback |
+| `scripts/` | container entrypoint, data upgrade check, agent host, operator deploy scripts |
+| `tests/` | Vitest suite |
+| `screens/` | design mockups: visual reference only |
+
+## From task to merged change
+
+1. **Task**: a person starts a session with a brief, or an improvement task is queued (reflection, feedback, playbook, owner consult).
+2. **Dispatch**: queued tasks the policy allows are batched by type and area (`lib/autonomy/dispatcher.ts`).
+3. **Plan**: a read-only one-shot plans against the commit the session will start from; risky plans go to the owners and/or a person.
+4. **Execute**: the agent host runs Claude in the session's own worktree on `rf/session-<id>` or the branch the brief names.
+5. **Check**: clean tree, commits, `npm run typecheck`, `npm test`, then owner review (`lib/autonomy/finished-work.ts`).
+6. **Accept**: the session is completed, its branch pushed, its reflection queued (`lib/session-lifecycle.ts`).
+7. **Integrate**: with a parallel limit above 1, the branch is merged and re-checked on `rf/integration`.
+8. **Merge and deploy**: a person merges into the default branch; the operator deploys (`scripts/deploy-web.sh`, `scripts/deploy-agent-host.sh`).
+
+Details: `flows.md`.

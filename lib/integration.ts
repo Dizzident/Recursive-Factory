@@ -408,7 +408,7 @@ async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeo
   }
   const mode = resolveGitMode(deps.mode);
   const path = integrationWorktreePath(getSystemSettings().sourceCodeRoot, projectId);
-  let pushNote = "";
+  let pushNote: string;
   const actor = autopilotActorUserId(projectId);
   const authorization = actor ? getGithubAuthorization(actor, parent.githubOrg) : undefined;
   if (authorization) {

@@ -14,13 +14,15 @@ import { cancelRunAction, saveWorkflowGraphAction, saveWorkflowSettingsAction } 
 import { GET } from "@/app/api/projects/[projectId]/workflows/stream/route";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
+import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { answerDecision } from "@/lib/autonomy/decisions";
-import { listAttentionItems, listProjectsForUser, listUsers } from "@/lib/mock-db";
+import { listAttentionItems, listProjectsForUser, listUsers, updateUserRole } from "@/lib/mock-db";
 import * as access from "@/lib/playbooks/access";
 import { changeWorkflow } from "@/lib/workflows/editing";
+import type { WorkflowPatch } from "@/lib/workflows/editing";
 import { startRun } from "@/lib/workflows/engine";
 import { getDefinition, getRun } from "@/lib/workflows/store";
-import type { StepDefinition } from "@/lib/workflows/types";
+import type { StepDefinition, WorkflowDefinition } from "@/lib/workflows/types";
 import { PROJECT } from "./autonomy-helpers";
 
 async function signInAs(account: "admin" | "power" | "dev") {
@@ -86,24 +88,27 @@ describe("changing workflows", () => {
     await answerAll();
   });
 
-  it("lets only those who could make the edit approve it", async () => {
-    await signInAs("admin");
+  it("needs another administrator than the one who asked", async () => {
     await answerAll();
-    const approveAs = async (id: string, role: "standard" | "power_user") => answerDecision({ itemId: openChanges()[0].id, user: { id, role }, optionId: "approve" });
+    const answer = (id: string, role: "admin" | "power_user" | "standard", optionId = "approve") => answerDecision({ itemId: openChanges()[0].id, user: { id, role }, optionId });
+    const ask = () => changeWorkflow(PROJECT, "change-delivery", { retryLimits: { acceptance: 2 } }, "u-admin");
 
-    const current = delivery();
-    await run(saveWorkflowGraphAction, form({ templateKey: "change-delivery", graph: JSON.stringify({ steps: without(current.steps, "security_review"), triggers: current.triggers }) }));
-    for (const [id, role] of [["u-standard", "standard"], ["u-power", "power_user"]] as const) {
-      expect(await approveAs(id, role)).toMatchObject({ ok: false, error: "forbidden" });
+    ask();
+    updateUserRole("u-power", "admin");
+    try {
+      expect(await answer("u-admin", "admin")).toMatchObject({ ok: false, error: "forbidden" });
+      expect(await answer("u-standard", "standard")).toMatchObject({ ok: false, error: "forbidden" });
+      expect(await answer("u-power", "admin")).toMatchObject({ ok: true });
+      expect(delivery().steps.find((step) => step.id === "acceptance")?.loop?.request_changes?.limit).toBe(2);
+    } finally {
+      updateUserRole("u-power", "power_user");
     }
-    await answerAll();
 
-    await run(saveWorkflowSettingsAction, form({ templateKey: "change-delivery" }));
-    expect(await approveAs("u-standard", "standard")).toMatchObject({ ok: false, error: "forbidden" });
-    expect(delivery()).toMatchObject({ enabled: true, version: current.version });
-    expect(await approveAs("u-power", "power_user")).toMatchObject({ ok: true });
-    expect(delivery().enabled).toBe(false);
-    changeWorkflow(PROJECT, "change-delivery", { enabled: true }, "u-admin");
+    // No other administrator: it is the requester's own decision. Nobody below administrator may approve.
+    changeWorkflow(PROJECT, "change-delivery", { retryLimits: { acceptance: 4 } }, "u-admin");
+    expect(await answer("u-power", "power_user")).toMatchObject({ ok: false, error: "forbidden" });
+    expect(await answer("u-admin", "admin")).toMatchObject({ ok: true });
+    expect(delivery().steps.find((step) => step.id === "acceptance")?.loop?.request_changes?.limit).toBe(4);
   });
 
   it("does not apply an approval given for an older version", async () => {
@@ -112,9 +117,9 @@ describe("changing workflows", () => {
     const current = delivery();
     await run(saveWorkflowGraphAction, form({ templateKey: "change-delivery", graph: JSON.stringify({ steps: edit(current.steps, "develop", { join: true }), triggers: current.triggers }) }));
     const [decision] = openChanges();
-    await run(saveWorkflowSettingsAction, form({ templateKey: "change-delivery", enabled: "on", budgetUsd: "30" }));
+    await run(saveWorkflowSettingsAction, form({ templateKey: "change-delivery", enabled: "on", budgetUsd: "15" }));
     await answerDecision({ itemId: decision.id, user: { id: "u-admin", role: "admin" }, optionId: "approve" });
-    expect(delivery()).toMatchObject({ budgetUsd: 30, version: current.version + 1 });
+    expect(delivery()).toMatchObject({ budgetUsd: 15, version: current.version + 1 });
     expect(delivery().steps.find((step) => step.id === "develop")?.join).toBeUndefined();
   });
 
@@ -134,11 +139,50 @@ describe("changing workflows", () => {
   });
 
 
-  it("saves limits and budgets as a new version", async () => {
-    await signInAs("admin");
-    await run(saveWorkflowSettingsAction, form({ templateKey: "change-delivery", enabled: "on", budgetUsd: "20", "limit:acceptance": "3" }));
-    expect(delivery()).toMatchObject({ budgetUsd: 20, version: 2 });
+  const spendLimit = () => Math.min(loadPolicy(PROJECT).rules.spend.dailyUsd, loadPolicy(PROJECT).rules.spend.monthlyUsd);
+  const approveLast = () => answerDecision({ itemId: openChanges()[0].id, user: { id: "u-admin", role: "admin" }, optionId: "approve" });
+
+  // One case per row of the table in docs/WORKFLOWS.md, for both protected workflows.
+  type Definition = WorkflowDefinition;
+  const graph = (definition: Definition) => ({ steps: definition.steps, triggers: definition.triggers });
+  const rows: Array<[string, "asked" | "saved", (definition: Definition) => WorkflowPatch]> = [
+    ["removing a step", "asked", (d) => ({ steps: without(d.steps, d.steps.find((entry) => entry.guard)!.id) })],
+    ["reordering the listing", "asked", (d) => ({ steps: [d.steps[1], d.steps[0], ...d.steps.slice(2)] })],
+    ["reordering dependencies", "asked", (d) => ({ steps: edit(d.steps, d.steps.at(-1)!.id, { needs: [d.steps[0].id] }) })],
+    ["adding a step", "asked", (d) => ({ steps: [...d.steps, { id: "extra", name: "Extra", role: "checks", kind: "gate", uses: "report", needs: [d.steps[0].id] }] })],
+    ["changing a join flag", "asked", (d) => ({ steps: edit(d.steps, d.steps[1].id, { join: !d.steps[1].join }) })],
+    ["switching off", "asked", () => ({ enabled: false })],
+    ["changing triggers", "asked", (d) => ({ triggers: [...graph(d).triggers, { kind: "cron", cron: "0 3 * * *" }] })],
+    ["a budget within the spend limits", "saved", () => ({ budgetUsd: spendLimit() })],
+    ["a budget above the spend limits", "asked", () => ({ budgetUsd: spendLimit() + 1 })],
+    ["step names", "saved", (d) => ({ steps: d.steps.map((entry) => ({ ...entry, name: `${entry.name}.` })) })]
+  ];
+
+  describe.each(["change-delivery", "release"])("%s edits", (templateKey) => {
+    it.each(rows)("%s: %s", async (_row, expected, patch) => {
+      await answerAll();
+      changeWorkflow(PROJECT, templateKey, { enabled: true }, "u-admin");
+      const current = getDefinition(PROJECT, templateKey)!;
+      expect(changeWorkflow(PROJECT, templateKey, patch(current), "u-admin").status).toBe(expected);
+      expect(getDefinition(PROJECT, templateKey)!.version).toBe(current.version + (expected === "saved" ? 1 : 0));
+      await answerAll();
+    });
+  });
+
+  it("asks about retry limits", async () => {
+    await answerAll();
+    const current = delivery();
+    expect(changeWorkflow(PROJECT, "change-delivery", { retryLimits: { acceptance: 3 } }, "u-admin").status).toBe("asked");
+    expect(delivery().version).toBe(current.version);
+    await approveLast();
     expect(delivery().steps.find((step) => step.id === "acceptance")?.loop?.request_changes?.limit).toBe(3);
+  });
+
+  it("switches a workflow on at once", async () => {
+    await answerAll();
+    expect(changeWorkflow(PROJECT, "change-delivery", { enabled: false }, "u-admin").status).toBe("asked");
+    await approveLast();
+    expect(changeWorkflow(PROJECT, "change-delivery", { enabled: true }, "u-admin").status).toBe("saved");
   });
 
   it("asks a person before a review is removed, and applies it only on approval", async () => {

@@ -1,11 +1,68 @@
 # Threat model
 
-| Threat | Protection | Where |
-|---|---|---|
-| An agent is steered by text in logs, feedback or a diff | Read-only owner runs; collected text is marked as data; reviews and hard stops | `lib/playbooks/runner.ts`, `lib/autonomy/hard-stops.ts` |
-| An agent reaches secrets or the host | Per-project Unix user, stripped environment, denied commands, root-only agent host socket | `lib/project-user-runtime.ts`, `lib/claude/claude-session.ts`, `docs/AGENT_HOST.md` |
-| A member sees another project | Access checked in each page, action and route | `lib/access-control.ts` |
-| Stored text carries a secret or a hostile link to a browser | Redaction before storage and in the live view (only known secret shapes and key names, so an unrecognised secret gets through); app-only links | `lib/workflows/thread.ts`, `lib/workflows/engine.ts`, `lib/workflows/links.ts` |
-| A workflow edit removes a review | Any step edit of delivery or release is a decision, bound to one version and approved only by someone who may make it | `lib/workflows/loosening.ts`, `lib/workflows/editing.ts`, `lib/autonomy/decisions.ts` |
+Owner: Security. Mitigations name their code. Gaps are open weaknesses; none is linked to a task ID because the repository records none for them (tasks live in the app database).
 
-Limits: redaction recognises known secret shapes and key names only (`lib/logging/redaction-patterns.ts`).
+## Assets
+
+| Asset | Where |
+|---|---|
+| App secrets (`SESSION_SECRET`, `APP_ENCRYPTION_KEY`) | environment of `app` |
+| GitHub tokens and app credentials | database, encrypted |
+| Claude credentials | environment or project user's home |
+| Database, conversation logs, app logs | data and log volumes |
+| Project source code and the factory's own code | code volume, GitHub |
+| Claude spend and subscription limits | cost ledger, budgets |
+
+## Actors
+
+- **Users**: `admin`, `power_user`, `standard`; project members.
+- **Agents**: Claude sessions and one-shots running as a project user. Treated as able to make mistakes and to be steered by text.
+- **Third-party content in prompts**: repository files, task text, feedback, logs, CI results. May contain instructions.
+- **Network attackers** reaching the published port.
+
+## Trust boundaries
+
+| Boundary | Control |
+|---|---|
+| Browser → app | signed cookie, per-action and per-route checks (`lib/auth.ts`, `lib/access-control.ts`) |
+| App ↔ agent host | root-only Unix socket, versioned protocol, path checks (`lib/agent-host/`) |
+| Agent ↔ host filesystem | per-project Unix user, stripped environment, root-only data (`lib/project-user-runtime.ts`) |
+| App → GitHub | encrypted token, hardened git runner, branch-only push (`lib/git-runtime.ts`) |
+| App → Claude | read-only one-shots, redaction of collected context, budgets and turn limits (`lib/claude/one-shot.ts`, `lib/playbooks/text.ts`) |
+
+## Threats and existing mitigations
+
+| Threat | Mitigation |
+|---|---|
+| Agent reads app secrets or data | stripped environment; 0700 root folders |
+| Agent reaches another project | separate users and folder modes |
+| Agent publishes or rewrites code | no GitHub credentials; app-only push, never forced |
+| Agent's checkout tricks the app's git (hooks, config, proxies) | `HARDENING_ARGS`, `findUnsafeGitConfigKeys` |
+| Prompt injection through collected content | owners and playbooks are read-only and told the content is data; output is schema-checked; hard stops; owner review |
+| Harmful change accepted automatically | checks, owner review, weakening classifier, hard stops, a person merges |
+| Secrets in logs | redaction by key and token shape |
+| Forged login or stolen token store | HMAC cookie; AES-256-GCM for GitHub secrets; scrypt passwords |
+| Runaway spend or retries | spend limits, failure limits, backoff (`lib/autonomy/guards.ts`) |
+| A workflow edit removes or bypasses a review | edits of delivery and release are another administrator's decision, bound to one version (`lib/workflows/loosening.ts`, `editing.ts`, `lib/autonomy/decisions.ts`) |
+| Stored step text carries a secret or a hostile link to a browser | redaction of known secret shapes and key names only, so others get through; app-only links (`lib/workflows/thread.ts`, `links.ts`) |
+
+## Known gaps
+
+Highest first. None has a task ID.
+
+1. **GitHub token visible while git runs.** It is passed as a `-c http.…extraheader` argument to a git process running as the project user (`lib/git-runtime.ts`). Process arguments are normally readable by the same user (that project's agents) and, without `hidepid`, by others. Encoding is not protection.
+2. **Claude auto-update runs as root with the app's environment.** The daily job runs `npm install -g <package>@latest` with all of `process.env`, including app secrets (`lib/claude/auto-update-job.ts`, `runAllowlistedCommand` in `lib/scheduler.ts`). The image build also installs `@latest`.
+3. **Default passwords.** Seeded accounts and invitations have known passwords; nothing forces a change (admins see a warning). An agent that can reach the app's port could try them.
+4. **No sign-in rate limit or lockout.** The cookie lacks the `secure` flag; sessions cannot be revoked except by deactivating the user (`lib/auth.ts`).
+5. **Built-in OAuth provider** (`lib/oauth.ts`): a client secret is hard-coded in the source, tokens are stored in plain text, token introspection needs no client authentication, PKCE is optional.
+6. **Narrow tool denial.** Only `rm` and `sudo` are denied in sessions; other deletions within the project user's reach are possible.
+7. **No network, CPU, memory or disk limits for agents.** They run inside the `app` and `agent-host` containers with outbound network access; one can exhaust the host or send data out.
+8. **Sessions of one project share a Unix user.** One can read or change another's worktree, the shared checkout and the project's Claude token, or stop its processes.
+9. **Environment filtering is a deny list.** A new app secret whose name does not match the patterns would reach agents.
+10. **No secret scan before a branch is pushed**; the daily audit looks afterwards.
+11. **Parent-repository bookkeeping pushes the default branch** (`commitAndPushParent`).
+12. **Conversation logs are unredacted** and hold whatever a tool printed.
+13. **Hard-stop and risk detection is keyword based**; unusual wording can pass.
+14. **No backups** of the database or volumes (`../architecture/data-model.md`).
+15. **Route role rules are per page and action.** `canAccessRoute` (`lib/access-rules.ts`) is not used as a gate.
+16. **Cancelling a workflow run does not stop its agents.** Its session and playbook runs carry on, and a delivery session that then finishes gets a new run that can accept and integrate its work (`lib/workflows/engine.ts`, `delivery.ts`). Do not treat cancel as a stop.

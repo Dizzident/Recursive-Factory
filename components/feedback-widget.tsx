@@ -57,6 +57,10 @@ export function FeedbackWidget({
         setStatus(result.ok ? "sent" : "error");
         logger.info("feedback submitted", { subjectType, rating: nextRating, ok: result.ok });
         if (result.ok) {
+          // The one-click "Good" sends no text, so it must leave an unsent draft alone.
+          if (text) {
+            setComment("");
+          }
           setMode("closed");
         }
       } catch (error) {

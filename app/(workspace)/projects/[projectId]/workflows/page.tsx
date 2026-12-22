@@ -34,7 +34,7 @@ export default async function WorkflowsPage({
       </div>
       <ProjectSubNav projectId={projectId} active="workflows" />
       {query.saved ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Workflow saved.</p> : null}
-      {query.asked ? <p className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">This removes or weakens a check, so it waits for your decision on the dashboard.</p> : null}
+      {query.asked ? <p className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">This change waits for a decision on the dashboard: another administrator has to approve it.</p> : null}
       {query.error ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Not done: {query.error.replace(/_/g, " ")}</p> : null}
 
       <div className="rf-panel p-6">

@@ -49,6 +49,11 @@ export function classifyDocPolicyChange(path: string, removed: readonly string[]
 
 /** Classifies a unified diff of one file of the owner's security documents. */
 export function classifyDiffPolicyChange(path: string, diff: string): PolicyDiffResult {
+  // A document that did not exist cannot relax an earlier rule: its first version describes the rules (and the known gaps)
+  // as they are, and its owner reviews that content. Bootstrap documents were flagged as "weakening" for listing gaps.
+  if (/^new file mode /m.test(diff) || /^--- \/dev\/null$/m.test(diff)) {
+    return { direction: "neutral", reasons: [`${path} is a new document; its owner reviews its content`] };
+  }
   const { removed, added } = splitDiffLines(diff);
   return classifyDocPolicyChange(path, removed, added);
 }

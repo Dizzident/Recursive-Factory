@@ -4,6 +4,10 @@ Not part of `SPEC.md`. An **owner** is a playbook that owns part of the project'
 
 Code: `lib/playbooks/ownership.ts` (globs, owners, overlap), `owner-run.ts` (the one-shot core), `consult.ts`, `owner-review.ts` (review gate, plan review), `policy-diff.ts` (tighten vs weaken), `owner-templates.ts`, `owner-guidance.ts` (what agents are told), `collectors/owned-documents.ts` and `collectors/security.ts`. Hooks: `lib/autonomy/finished-work.ts` (review gate), `lib/autonomy/dispatcher.ts` (plan review, owner-approved tasks), `lib/mock-db.ts` (installation, documentation tasks). UI: project page → **Owners**.
 
+## The documents
+
+This repository's owner documents exist, written from the code on 2026-12-22: `docs/architecture/` (`overview.md`, `data-model.md`, `flows.md`, `conventions.md`), `docs/decisions/` (start at `README.md`) and `docs/security/` (`policy.md`, `threat-model.md`, `host-safety-list.md`, `change-log.md`).
+
 ## Ownership
 
 A playbook with `owner: true` can set `ownedPaths` and `reviewPaths`: repository-relative glob patterns, CODEOWNERS style (`*` within a segment, `**` across segments, `?`, a plain directory owns everything below it). They are validated like every other playbook field (intake, edit, approving a proposal): no `..`, no absolute paths, no empty patterns, at most 50. **No two playbooks of a project may own the same path** (overlapping `ownedPaths` are refused; `reviewPaths` may overlap anything). Owned documents live in the repository, so session agents read them and they are versioned with the code.

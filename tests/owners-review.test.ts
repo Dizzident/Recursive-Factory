@@ -212,6 +212,10 @@ describe("policy diff classifier", () => {
   it("classifies document changes", () => {
     expect(classifyDiffPolicyChange("docs/security/host-safety-list.md", "-- `rm -rf /`\n+- `mkfs`").direction).toBe("weakens");
     expect(classifyDiffPolicyChange("docs/security/host-safety-list.md", "+- `mkfs`").direction).toBe("tightens");
+    // A new document (bootstrap) describes the rules and known gaps as they are: not a weakening; its owner reviews it.
+    const created = "diff --git a/docs/security/threat-model.md b/docs/security/threat-model.md\nnew file mode 100644\n--- /dev/null\n+++ b/docs/security/threat-model.md\n+4. **No sign-in rate limit.** Requests are allowed without a lockout.";
+    expect(classifyDiffPolicyChange("docs/security/threat-model.md", created).direction).toBe("neutral");
+    expect(classifyDiffPolicyChange("docs/security/policy.md", "--- a/docs/security/policy.md\n+++ b/docs/security/policy.md\n-Agents must never read the database.\n+Agents may read the database.").direction).toBe("weakens");
     expect(classifyDiffPolicyChange("docs/security/policy.md", "+Secrets are listed by presence only.").direction).toBe("neutral");
     expect(classifyDiffPolicyChange("docs/security/policy.md", "+Agents must never log tokens.").direction).toBe("tightens");
     expect(classifyDiffPolicyChange("docs/security/policy.md", "+Exception: agents are allowed to read logs.").direction).toBe("weakens");

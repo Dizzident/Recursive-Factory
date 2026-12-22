@@ -32,26 +32,28 @@ describe("policy loosening", () => {
   it("flags every change to the steps of delivery, and switching it off", () => {
     const before = delivery();
     const without = edit(before, (steps) => steps.filter((entry) => entry.id !== "security_review").map((entry) => ({ ...entry, needs: entry.needs.filter((need) => need !== "security_review") })));
-    expect(loosenings(before, without).join()).toMatch(/Removes "Security review"/);
+    expect(loosenings(before, without, 20).join()).toMatch(/Removes "Security review"/);
     const slot = edit(before, (steps) => steps.map((entry) => (entry.id === "architect_review" ? { ...entry, uses: "slot", slot: "later" } : entry)));
-    expect(loosenings(before, slot).join()).toMatch(/Architect review/);
+    expect(loosenings(before, slot, 20).join()).toMatch(/Architect review/);
     const bypass = edit(before, (steps) => steps.map((entry) => (entry.id === "integrate" ? { ...entry, needs: ["develop"] } : entry)));
-    expect(loosenings(before, bypass).join()).toMatch(/Changes "Integrate": needs/);
+    expect(loosenings(before, bypass, 20).join()).toMatch(/Changes "Integrate": needs/);
     const early = edit(before, (steps) => steps.map((entry) => (entry.id === "security_review" ? { ...entry, needs: [] } : entry)));
-    expect(loosenings(before, early).join()).toMatch(/Changes "Security review": needs/);
-    expect(loosenings(before, { ...before, enabled: false }).join()).toMatch(/Switches off/);
+    expect(loosenings(before, early, 20).join()).toMatch(/Changes "Security review": needs/);
+    expect(loosenings(before, { ...before, enabled: false }, 20).join()).toMatch(/Switches off/);
   });
 
-  it("asks about added steps, but lets limits, budgets, names and triggers through, and ignores unprotected workflows", () => {
+  it("asks about added steps, triggers and retry limits; lets names and budgets within the spend limit through", () => {
     const before = delivery();
     const extra = edit(before, (steps) => [...steps, step("extra", ["checks"])]);
-    expect(loosenings(before, extra).join()).toMatch(/Adds "/);
-    const harmless = edit(before, (steps) =>
-      steps.map((entry) => ({ ...entry, name: `${entry.name}!`, needs: [...entry.needs].reverse(), loop: entry.loop && { request_changes: { to: entry.loop.request_changes!.to, limit: 1 } } }))
-    );
-    expect(loosenings(before, { ...harmless, budgetUsd: 1, triggers: [] })).toEqual([]);
+    expect(loosenings(before, extra, 20).join()).toMatch(/Adds "/);
+    const harmless = edit(before, (steps) => steps.map((entry) => ({ ...entry, name: `${entry.name}!`, needs: [...entry.needs].reverse() })));
+    expect(loosenings(before, { ...harmless, budgetUsd: 20 }, 20)).toEqual([]);
+    const limits = edit(before, (steps) => steps.map((entry) => ({ ...entry, loop: entry.loop && { request_changes: { to: entry.loop.request_changes!.to, limit: 1 } } })));
+    expect(loosenings(before, limits, 20).join()).toMatch(/retry limit/);
+    expect(loosenings(before, { ...before, triggers: [] }, 20).join()).toMatch(/starts it/);
+    expect(loosenings(before, { ...before, budgetUsd: 21 }, 20).join()).toMatch(/spend limit/);
     const daily = builtinDefinition("p-x", "daily-cycle")!;
-    expect(loosenings(daily, { ...daily, enabled: false, steps: daily.steps.slice(1) })).toEqual([]);
+    expect(loosenings(daily, { ...daily, enabled: false, budgetUsd: 500, steps: daily.steps.slice(1) }, 20)).toEqual([]);
   });
 
   it("is itself behind a hard stop", () => {

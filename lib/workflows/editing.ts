@@ -1,6 +1,7 @@
-/** Changes people make to a project's workflows. Callers authorise; loosening goes through a decision. */
+/** Changes people make to a project's workflows. Callers authorise; protected edits go through a decision. */
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision } from "@/lib/autonomy/decisions";
+import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { getLogger } from "@/lib/logging/logger";
 import { syncPlaybookSchedules } from "@/lib/playbooks/schedule";
 import { loosenings } from "@/lib/workflows/loosening";
@@ -72,16 +73,17 @@ export function changeWorkflow(projectId: string, templateKey: string, patch: Wo
   const next = applyPatch(current, patch);
   const validated = validateDefinition(next);
   if (validated.length) return { status: "invalid", errors: validated };
-  const reasons = loosenings(current, next);
+  const { spend } = loadPolicy(projectId).rules;
+  const reasons = loosenings(current, next, Math.min(spend.dailyUsd, spend.monthlyUsd));
   if (!reasons.length) return save(next, userId, "Edited.");
   const { item } = requestDecision({
     projectId,
     dedupeKey: `workflow_change:${current.id}:${current.version}:${Date.now().toString(36)}`,
-    title: `Loosen the ${current.name} workflow?`,
-    question: "This change alters which reviews and checks work goes through. Should it be applied?",
+    title: `Change the ${current.name} workflow?`,
+    question: "This change needs a second person: another administrator has to approve it. Should it be applied?",
     context: reasons.map((reason) => `- ${reason}`).join("\n"),
     options: [
-      { id: "approve", label: "Apply it", description: "Work goes through the changed steps from now on." },
+      { id: "approve", label: "Apply it", description: "The change takes effect for new runs." },
       { id: "reject", label: "Keep as it is", description: "Nothing changes." }
     ],
     ruleId: "hard_stop:policy_change",
@@ -96,6 +98,6 @@ export function applyApprovedWorkflowChange(projectId: string, workflowId: strin
   if (!current) return "The workflow no longer exists.";
   // The question was about the version of that moment; applying it to a later one could undo later edits.
   if (current.version !== version) return "The workflow was changed after this question was asked, so nothing was applied. Make the edit again.";
-  const result = save(applyPatch(current, patch as WorkflowPatch), userId, "Loosened after a person's approval.");
+  const result = save(applyPatch(current, patch as WorkflowPatch), userId, "Applied after a person's approval.");
   return result.status === "saved" ? `Applied as version ${result.definition.version}.` : "The change was no longer valid and was not applied.";
 }
