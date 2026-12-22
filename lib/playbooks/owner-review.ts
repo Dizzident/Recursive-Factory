@@ -40,6 +40,8 @@ export interface OwnerDecisionSummary {
   files?: string[];
   /** Set when the owner approved a change that weakens a security policy and the gate escalated it. */
   weakens?: string[];
+  /** Set on the Security owner's decision when the session's diff already adds its own change-log line. */
+  alreadyLogged?: boolean;
   /** Plan reviews: the owner's finding on each hard stop the question listed. */
   hardStops?: HardStopFinding[];
 }
@@ -90,6 +92,16 @@ export async function readSessionChange(sessionId: string, runner: GitRunner): P
     if (diff.status === 0) diffs[file] = diff.stdout;
   }
   return { files, diffs };
+}
+
+const CHANGE_LOG = "docs/security/change-log.md";
+
+/** Whether the diff adds a change-log line for this session. Context, removed and indented lines do not count. */
+export function addsOwnChangeLogLine(diff: string, sessionId: string): boolean {
+  const id = sessionId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const entry = new RegExp(`^- \\d{4}-\\d{2}-\\d{2}, ${id}:\\s*\\S`);
+  // Not splitDiffLines: it trims, which would let an indented line match.
+  return diff.split("\n").some((line) => line.startsWith("+") && !line.startsWith("+++") && entry.test(line.slice(1)));
 }
 
 function recordDecision(projectId: string, sessionId: string | undefined, owner: Playbook, summary: OwnerDecisionSummary, subject: string): void {
@@ -251,6 +263,10 @@ export async function reviewChangeAsOwner(sessionId: string, match: OwnerMatch, 
     }
   }
   recordDecision(projectId, sessionId, match.playbook as Playbook, decision, `session ${sessionId}`);
+  // Set last, so it cannot influence the verdict: it only spares the follow-up task that would add the same line.
+  if ((match.playbook as Playbook).templateKey === "security-owner" && addsOwnChangeLogLine(change.diffs[CHANGE_LOG] ?? "", sessionId)) {
+    decision.alreadyLogged = true;
+  }
   return decision;
 }
 
@@ -388,7 +404,7 @@ export function recordSecurityChanges(sessionId: string, decisions: readonly Own
   const created: string[] = [];
   for (const decision of decisions) {
     const owner = getPlaybook(decision.ownerId);
-    if (!owner || decision.decision !== "approve" || owner.templateKey !== "security-owner" || !decision.files?.length) continue;
+    if (!owner || decision.decision !== "approve" || owner.templateKey !== "security-owner" || !decision.files?.length || decision.alreadyLogged) continue;
     // Edits of the log itself are not a security change to be logged.
     const files = decision.files.filter((file) => !/^docs\/security\/change-log\.md$/i.test(file));
     if (!files.length) continue;

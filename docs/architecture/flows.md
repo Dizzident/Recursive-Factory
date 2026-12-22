@@ -39,7 +39,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 2. Work handed back from integration must contain `rf/integration`.
 3. In the worktree, as the project user without a Claude login: commits since `baseCommit`, clean tree, `npm run typecheck`, `npm test`.
 4. If all pass, owners whose `ownedPaths` or `reviewPaths` match the diff review it, in parallel (see Workflows); all must approve. `request_changes` resumes the session with the reasons (counted against the failure limit); `escalate` or an unavailable review asks a person. A change that weakens a security document, or touches the host safety list or `lib/autonomy/policy*.ts`, asks a person.
-5. `session_acceptance` gate: accept (`transitionSession` to completed) or raise a decision.
+5. `session_acceptance` gate: accept (`transitionSession` to completed) or raise a decision. After automatic acceptance of work the Security owner approved, a task to add the security change-log line is queued, unless the session's diff already adds its own; work a person accepts gets no such task.
 
 ## GitHub traffic
 
@@ -53,6 +53,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 `lib/integration.ts`, only when the project's parallel limit is above 1.
 
 - One worker per project merges accepted branches in acceptance order, `--no-ff`, in `code/<project>/integration`, then runs typecheck and tests (missing scripts are skipped). It does **not** run its own owner review.
+- Before merging, a branch whose `CURRENT_DATA_SCHEMA_VERSION` bump (`lib/mock-db.ts`) collides with one on `rf/integration` is handed back as a conflict to renumber.
 - Conflict or failing checks: `rf/integration` is restored and the session is resumed with a message to merge `rf/integration` into its branch. After 3 hand-backs (`MAX_INTEGRATION_RETRIES`) a person is asked.
 - When the queue is empty, `rf/integration` is pushed (no force) and reported as ready. A person merges it.
 
