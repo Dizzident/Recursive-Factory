@@ -596,3 +596,9 @@ Not done or not verified:
 - [x] it-517: `docs/PLAYBOOKS.md` states that only the `standard`, `power_user` and `admin` roles exist (no read-only project role; a role that is read-only would need its own approved task), with an exhaustive role test
 - [x] it-518: `docs/PLAYBOOKS.md` lists where `redactText` is applied; a test checks that ordinary session text survives redaction while email addresses are removed
 - [x] it-521: the failure-triggered review runner test injects `startReview` and no longer launches a real reviewer run
+
+## Improvement tasks from s-1215, s-1214 and s-1217
+
+- [x] it-539: the planner is told which of the root `package.json` test, typecheck and lint scripts exist, and names the missing ones
+- [x] it-542: the planner is asked to confirm file names in the base code and to write "verify on the base branch" instead of schema version or plan section numbers
+- [x] it-558: proof that a new regression test can fail (already in place under it-560; no change)
