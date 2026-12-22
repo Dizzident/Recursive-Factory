@@ -564,3 +564,10 @@ Not done or not verified:
 - [ ] Team Manager and Quality Manager steps (added by their own work; slots today)
 - [ ] Cancel also stops the run's session and playbook runs
 - [ ] Prune or index old runs and thread messages
+
+## 34. Improvement queue (2026-12-22)
+
+- [x] it-527: deleting a project removes its intervention policy, autopilot audit entries and failure counters (decision items were already removed with its attention items; now covered by a test)
+- [x] it-557: the running-session view returns Session status values (`pending_input`), and the dashboard no longer converts them
+- [x] it-579: the test run uses one per-run temp root (`rf-run-*`) as TMPDIR and removes it afterwards
+

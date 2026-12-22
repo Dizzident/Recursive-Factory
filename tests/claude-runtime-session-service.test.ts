@@ -1,3 +1,5 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { ensureRuntimeSession } from "@/lib/claude/runtime-session-service";
@@ -34,7 +36,7 @@ describe("runtime session service", () => {
       projectId: "p-recursive-core",
       appSessionId: "s-1201",
       tabId: "tab-recover",
-      storagePath: "/tmp/recursive-factory",
+      storagePath: join(tmpdir(), "recursive-factory"),
       cwd: "/tmp/workspace",
       auth: { mode: "api_key" },
       createManager: () => manager as never
