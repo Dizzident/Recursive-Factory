@@ -673,7 +673,7 @@ function clearStopsOnPlan(
   const security = new Set(securityOwners(projectId).map((owner) => owner.id));
   const architects = new Set(architectOwners(projectId).map((owner) => owner.id));
   const missing: string[] = [];
-  if (protectedFiles) missing.push("it lists a protected file (the policy engine, the host safety list or the workflow rules)");
+  if (protectedFiles) missing.push("it lists a protected file (the policy engine, the host safety list, the workflow rules or a .gitattributes file)");
   if (!decisions.some((decision) => security.has(decision.ownerId))) missing.push("no Security owner reviewed it");
   if (!decisions.some((decision) => architects.has(decision.ownerId))) missing.push("no Architect reviewed it");
   const findings = decisions.flatMap((decision) =>

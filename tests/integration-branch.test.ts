@@ -481,6 +481,22 @@ describe.skipIf(process.getuid?.() === 0)("additions to the shared logs, with re
     expect(startAgent).not.toHaveBeenCalled();
   });
 
+  /** This repository's own setup: git unions the plan file, so only the change log is left to the app. */
+  const unionPlan = write(".gitattributes", `${PLAN} merge=union\n`);
+
+  it("resolves the change log where git already unions the plan file", async () => {
+    const { results, read } = await integrateBoth([addEntry("a"), addSection("A")], [addEntry("b"), addSection("B")], [unionPlan]);
+    expect(results).toEqual(["merged", "merged"]);
+    expect(read(CHANGE_LOG)).toBe("# Security change log\n\n- entry b\n- entry a\n- old entry\n");
+    for (const line of ["## A", "- [x] A done", "## B", "- [x] B done"]) expect(read(PLAN)).toContain(line);
+  });
+
+  it("still sends back an edited change log line where git unions the plan file", async () => {
+    const edit = (name: string) => [write(CHANGE_LOG, LOG_BASE.replace("old entry", `old entry, ${name}`)), addSection(name)];
+    const { results } = await integrateBoth(edit("a"), edit("b"), [unionPlan]);
+    expect(results).toEqual(["merged", "conflict"]);
+  });
+
   it("still undoes the whole merge when the checks fail afterwards", async () => {
     let tests = 0;
     const { results, a, path } = await integrateBoth([addEntry("a")], [addEntry("b")], [], fakeRunner({ failTests: () => (tests += 1) > 1 }).runner);

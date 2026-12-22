@@ -310,7 +310,8 @@ function onlyContentConflicts(mergeOutput: string, files: string[]): boolean {
  * Finishes a conflicted merge when every conflicted file is one of the shared logs and every hunk is two additions
  * (lib/integration-additions.ts). The conflict text is built from the stored versions, which merge drivers and
  * attributes do not touch, and the worktree is written only by git, as the project user. On any doubt it returns false,
- * and the caller undoes the merge.
+ * and the caller undoes the merge. An agent of the project changing the repository during the merge is not guarded
+ * against (threat-model gap 22).
  */
 function resolveSharedLogConflicts(input: { projectId: string; path: string; files: string[]; mergeOutput: string; branch: string; message: string; mode: GitRuntimeMode }): boolean {
   const { projectId, path, files, mode } = input;

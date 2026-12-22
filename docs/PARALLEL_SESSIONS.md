@@ -36,7 +36,7 @@ All are whole numbers from 1 to 32 (anything else is rejected in the form and cl
 
 The dispatcher (`lib/autonomy/dispatcher.ts`) starts up to `min(project limit, global capacity)` sessions per project in one pass. In-flight sessions (running, or planned and able to start) count against the limit, so a pass does not plan past it. A plan waiting for a person's decision does not count, so it never holds back work that needs nobody; nor does a plan waiting for an unmerged session that changes the same code, though new batches still avoid its areas (`sessionsHoldingAreas`). Once two plans per slot wait for a person, or two per slot wait for an area, no new batch is planned (`planningSlots`, `lib/parallel/capacity.ts`). Starting is guarded by a reservation, so two simultaneous starts cannot take the last slot.
 
-**Area separation** (`lib/dispatch/areas.ts`). Each batch gets predicted areas: paths named in the task text, proposed change and source reflection (`lib/autonomy` for `lib/autonomy/x.ts`, `app/(workspace)/projects` for pages, whole files for `tests/` and `docs/`), else a keyword-to-directory map; nothing recognised means `unknown`. Two batches never run together when their areas overlap (equal or one inside the other); `unknown` overlaps everything, so such a batch runs alone. A batch that is planned holds a slot before its session exists. The waiting batches and the reason (a slot limit, or "changes lib/x, like … which is in progress") are recorded and shown on the project page. A session approved while a conflicting one runs waits with a `waitReason` and is started by the scan when the other finishes. Hot code files (`lib/mock-db`, `lib/types`, `package.json`) are areas like any other, so tasks that name them are serialised. Shared documents (`AGENTS.md`, `CLAUDE.md`, `IMPLEMENTATION_PLAN.md`, `SPEC.md`) and everything under `docs/` never keep two batches apart: concurrent edits are resolved at integration (the second session is handed back), and a document's owner reviews the result. A plan that lists the whole `tests/` folder collides only through the test files it names.
+**Area separation** (`lib/dispatch/areas.ts`). Each batch gets predicted areas: paths named in the task text, proposed change and source reflection (`lib/autonomy` for `lib/autonomy/x.ts`, `app/(workspace)/projects` for pages, whole files for `tests/` and `docs/`), else a keyword-to-directory map; nothing recognised means `unknown`. Two batches never run together when their areas overlap (equal or one inside the other); `unknown` overlaps everything, so such a batch runs alone. A batch that is planned holds a slot before its session exists. The waiting batches and the reason (a slot limit, or "changes lib/x, like … which is in progress") are recorded and shown on the project page. A session approved while a conflicting one runs waits with a `waitReason` and is started by the scan when the other finishes. Hot code files (`lib/mock-db`, `lib/types`, `package.json`) are areas like any other, so tasks that name them are serialised. Shared documents (`AGENTS.md`, `CLAUDE.md`, `IMPLEMENTATION_PLAN.md`, `SPEC.md`) and everything under `docs/` never keep two batches apart: concurrent edits are resolved at integration (the second session is handed back; `IMPLEMENTATION_PLAN.md` is the exception, see "Union merge of the plan file" below), and a document's owner reviews the result. A plan that lists the whole `tests/` folder collides only through the test files it names.
 
 The limit governs what the autopilot starts. A person who opens an approved session and starts it from the browser is not blocked (that session counts as running for everything else).
 
@@ -53,6 +53,22 @@ The limit governs what the autopilot starts. A person who opens an approved sess
 6. When the queue is empty and something was merged, `rf/integration` is pushed (branch-only, no force) for review when the project's acting user has a GitHub connection, and an attention item "rf/integration is ready to merge into main" is raised with an audit entry.
 
 **What stays manual.** The app never merges into the default branch. With `merge_to_default_branch` = `ask` (p-recursive-factory) it only surfaces "ready"; with `auto` it still only surfaces it and says the operator merges. After a person merges `rf/integration` the next run notices its work is in the default branch and starts the branch again. A squash merge leaves the old commits unmerged; delete or reset `rf/integration` then.
+
+### Union merge of the plan file
+
+In this repository only (other projects are not changed), the root `.gitattributes` merges `IMPLEMENTATION_PLAN.md` with git's built-in `union` driver, so sessions that each append a section no longer conflict there.
+
+**A union-merged `IMPLEMENTATION_PLAN.md` must be checked by a person or the owner before it is used as a task list.** This is a written rule only. The app does not enforce it, and new sessions can start from `rf/integration` before anyone has looked.
+
+Limits:
+
+- Edits to the same or neighbouring lines keep both versions, so a checkbox can end up both ticked and unticked.
+- Blank lines between sections can blur.
+- Two sessions can pick the same section number without git flagging it.
+- The first integration after this change can still conflict, and checkouts and branches without the file get no protection.
+- A merge made in GitHub's web interface may not honour the setting (not verified).
+
+`merge=union` is the only merge driver allowed here; any other driver needs a separate Security decision (`tests/gitattributes-merge.test.ts`). Finished work that adds or changes any `.gitattributes` asks a person. Git config or `.git/info/attributes` can still replace the driver (`docs/security/threat-model.md`, known gap 21).
 
 ## When a pass runs
 
