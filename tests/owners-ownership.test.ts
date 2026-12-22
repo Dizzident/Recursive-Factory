@@ -78,7 +78,7 @@ describe("owner templates", () => {
     for (const path of ["lib/mock-db.ts", "lib/scheduler.ts", "lib/startup.ts", "lib/claude/one-shot.ts", "SPEC.md", "IMPLEMENTATION_PLAN.md", "package.json"]) {
       expect(findOwnersForPaths([{ id: "x", projectId: "p", ...architect }], [path]), path).toHaveLength(1);
     }
-    for (const path of ["lib/project-user-runtime.ts", "lib/git-runtime.ts", "Dockerfile", "docker-compose.yml", "package-lock.json", "app/(workspace)/x/actions.ts", "lib/logging/logger.ts", "scripts/container-entrypoint.sh", "lib/auth.ts"]) {
+    for (const path of ["lib/project-user-runtime.ts", "lib/git-runtime.ts", "lib/git-network.ts", "Dockerfile", "docker-compose.yml", "package-lock.json", "app/(workspace)/x/actions.ts", "lib/logging/logger.ts", "scripts/container-entrypoint.sh", "lib/auth.ts"]) {
       expect(findOwnersForPaths([{ id: "x", projectId: "p", ...security }], [path]), path).toHaveLength(1);
     }
     expect(security.collectors[0]).toBe("owned_documents");

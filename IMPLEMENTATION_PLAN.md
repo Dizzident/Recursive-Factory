@@ -722,3 +722,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-701: the integration merge refuses while git config or `.git/info/attributes` can replace how files combine, keeps the session queued and asks a person
 - [x] it-701: the merge command pins the remaining merge settings and reads `.gitattributes` from the committed tree
 - [x] it-701: threat model, policy, flows, decision 0003, parallel-sessions note and change log updated
+
+## Application updates it-665 and it-666 (s-1321): git mirror cleanup and review of lib/git-network.ts
+
+- [x] it-665: deleting a project or repository, and rolling back a failed creation or import, removes its git mirrors (`lib/git-network.ts`, `tests/git-mirror-removal.test.ts`). Not verified with two real users or in the deployed container
+- [x] it-666: the Security owner reviews `lib/git-network.ts` (template and data upgrade), and the git runtime risk and area patterns name it
