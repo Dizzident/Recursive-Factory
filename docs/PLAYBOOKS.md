@@ -248,6 +248,12 @@ Feedback about playbook runs is left to the Playbook Reviewer.
 
 ## UI and authorization
 
+The only roles are `standard`, `power_user` and `admin` (`UserRole` in `lib/types.ts`). There is **no read-only project
+role**: project membership is yes or no. `standard` is not a read-only role: standard users cannot open the playbook
+pages or run the management actions, but as project members they can acknowledge or dismiss that project's attention
+items. Admins reach every project; power users need membership. "Read-only" in the introduction describes what playbook
+runs may do, not a kind of user.
+
 - `/playbooks` (admin and power users): list with category, trigger / next run, last run status, last and 30-day cost,
   enabled toggle, Run now. `/playbooks/new`, `/playbooks/[id]`: all fields, collectors, budget, model/effort, run history
   with report, findings, cost, tokens and stop reason.
