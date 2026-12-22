@@ -45,7 +45,8 @@ export default async function AdminPage({
   const tab = params.tab ?? "userManagement";
   const agentHost = tab === "systemSettings" ? await getAgentHostHealth() : undefined;
   const rawQuery: RawParams = params;
-  const feedbackRequest = parseListParams("feedback", rawQuery);
+  // This form calls the subject type "subjectType", as its links did before.
+  const feedbackRequest = parseListParams("feedback", { ...rawQuery, type: params.subjectType });
   const feedbackPage = tab === "feedback" ? pageFeedback(adminScope(actor), feedbackRequest.filters, feedbackRequest.page) : { items: [] };
   const feedbackRows = feedbackPage.items;
   const editingUser = params.editUserId ? users.find((u) => u.id === params.editUserId) : undefined;

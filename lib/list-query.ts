@@ -67,7 +67,9 @@ function isDay(value: string): boolean {
 
 /** The day after `day`, for an inclusive "to" filter. */
 export function nextDay(day: string): string {
-  return new Date(Date.parse(`${day}T00:00:00Z`) + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const next = new Date(Date.parse(`${day}T00:00:00Z`) + 24 * 60 * 60 * 1000).toISOString();
+  // After year 9999 the text starts with "+", which sorts before every date: "~" sorts after them.
+  return next.startsWith("+") ? "~" : next.slice(0, 10);
 }
 
 /** Filters and page of one list. `prefix` lets several lists share a page's URL ("att_status"). */

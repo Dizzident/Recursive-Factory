@@ -21,8 +21,9 @@ export default async function SessionCreatorPage({
   const user = await requireSessionUser();
   const project = getProjectById(projectId);
   const agents = listAgents().filter((a) => a.isActive);
-  // The newest sessions can be linked (a capped page).
-  const priorSessions = pageSessions(memberScope(user), { projectId }, {}).items;
+  // The newest sessions can be linked (a capped page). Ids break ties by their number (s-10 is newer than s-9).
+  const priorPage = pageSessions(memberScope(user), { projectId }, {});
+  const priorSessions = [...priorPage.items].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id, "en", { numeric: true }));
   const repositories = listServiceRepositories(projectId);
   const query = await searchParams;
 
@@ -118,6 +119,7 @@ export default async function SessionCreatorPage({
                       <p className="text-xs text-muted">No prior sessions available.</p>
                     )}
                   </div>
+                  {priorPage.nextCursor ? <p className="mt-1 text-xs text-muted">Only the {priorSessions.length} newest sessions can be linked.</p> : null}
                 </div>
                 <div>
                   <p className="mb-2 text-xs uppercase tracking-wider text-muted">Link Repositories</p>

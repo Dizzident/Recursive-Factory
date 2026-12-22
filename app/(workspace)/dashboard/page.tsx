@@ -7,7 +7,7 @@ import { ListFilters, type RawParams } from "@/components/list-filters";
 import { ListPager } from "@/components/list-pager";
 import { requireSessionUser } from "@/lib/auth";
 import { hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
-import { LIST_SPECS, parseListParams } from "@/lib/list-query";
+import { LIST_SPECS, MAX_PAGE_SIZE, parseListParams } from "@/lib/list-query";
 import type { ListFilters as Filters } from "@/lib/list-query";
 import { attentionScope, memberScope, pipelineScope } from "@/lib/list-scope";
 import {
@@ -39,9 +39,16 @@ export default async function DashboardPage({
     stalled: session.status === "executing" && !hasLiveRuntimeForAppSession(session.sessionId)
   }));
   const scope = memberScope(user);
-  // The list is a capped page; the count covers every running session.
-  const stalledCount = pageSessions(scope, { status: "executing" }, { limit: 100 }).items.filter((session) => !hasLiveRuntimeForAppSession(session.id)).length;
-  const liveCount = countSessions(scope, { statuses: ["executing", "pending_input"] }) - stalledCount;
+  // The list is a capped page; the counts cover every running session. Only the executing ones are read for "stalled".
+  let stalledCount = 0;
+  let cursor: string | undefined;
+  do {
+    const executing = pageSessions(scope, { status: "executing" }, { limit: MAX_PAGE_SIZE, cursor });
+    stalledCount += executing.items.filter((session) => !hasLiveRuntimeForAppSession(session.id)).length;
+    cursor = executing.nextCursor;
+  } while (cursor);
+  const runningCount = countSessions(scope, { statuses: ["executing", "pending_input"] });
+  const liveCount = runningCount - stalledCount;
   const plansAwaitingApproval = countSessions(scope, { status: "approved" });
   const queuedImprovements = countImprovementTasks(pipelineScope(user), { status: "queued" });
   const pendingApprovals = plansAwaitingApproval + queuedImprovements;
@@ -173,6 +180,7 @@ export default async function DashboardPage({
               <li className="text-muted">No active sessions.</li>
             )}
           </ul>
+          {runningCount > running.length ? <p className="mt-3 text-xs text-muted">{runningCount - running.length} more running sessions are not listed here; each project&apos;s Sessions page lists them.</p> : null}
         </div>
         <div className="rf-panel rf-clip p-6">
           <h2 className="mb-4 text-lg uppercase tracking-wider text-accent">Quick Actions</h2>

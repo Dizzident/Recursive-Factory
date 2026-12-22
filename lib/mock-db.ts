@@ -5337,10 +5337,11 @@ export function countImprovementTasks(scope: ListScope, filters: ListFilters): n
   return countRows(taskSegment(scope, filters));
 }
 
-export function listTasksMergedInto(taskId: string, limit = 100): ImprovementTask[] {
+/** All of them: the page then keeps those of its own project, so a cap here could drop some without saying so. */
+export function listTasksMergedInto(taskId: string): ImprovementTask[] {
   const rows = db()
-    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'improvement_task' AND ${field("mergedIntoTaskId")} = ? ORDER BY r.created_at, r.id LIMIT ?`)
-    .all(taskId, limit) as Row[];
+    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'improvement_task' AND ${field("mergedIntoTaskId")} = ? ORDER BY r.created_at, r.id`)
+    .all(taskId) as Row[];
   return rows.map(parseJson<ImprovementTask>);
 }
 

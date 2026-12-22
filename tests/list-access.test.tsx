@@ -32,6 +32,7 @@ vi.mock("next/link", () => ({
 vi.mock("@/lib/startup", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/startup")>()), ensureApplicationRuntimeStarted: vi.fn() }));
 
 import { updateFeedbackStatusAction } from "@/app/(workspace)/feedback/actions";
+import AdminPage from "@/app/(workspace)/admin/page";
 import DashboardPage from "@/app/(workspace)/dashboard/page";
 import { approvePlaybookProposalAction, rejectPlaybookProposalAction, updateTaskStatusAction } from "@/app/(workspace)/improvement-pipeline/actions";
 import PipelinePage from "@/app/(workspace)/improvement-pipeline/page";
@@ -495,5 +496,33 @@ describe("links keep the view", () => {
     const sessionsNext = sessions.match(new RegExp(`href="(/projects/${CORE}/sessions\\?[^"]*cursor=[^"]*)"[^>]*>Next<`))![1]!.replaceAll("&amp;", "&");
     expect(new URL(sessionsNext, "http://test").searchParams.get("status")).toBe("refining");
     expect(new URL(sessionsNext, "http://test").searchParams.get("q")).toBe("needle");
+  });
+});
+
+describe("nothing is silently lost on the screens", () => {
+  it("the admin feedback list filters by what the feedback is about", async () => {
+    createFeedbackRecord({ userId: "u-admin", projectId: CORE, subjectType: "plan", subjectId: "p1", rating: "good", comment: "ABOUT-A-PLAN", pagePath: "/" });
+    createFeedbackRecord({ userId: "u-admin", projectId: CORE, subjectType: "session", subjectId: "s1", rating: "good", comment: "ABOUT-A-SESSION", pagePath: "/" });
+    await signIn("admin");
+    const html = await renderPage(AdminPage({ searchParams: params({ tab: "feedback" as const, subjectType: "plan" }) }));
+    expect(html).toContain("ABOUT-A-PLAN");
+    expect(html).not.toContain("ABOUT-A-SESSION");
+  });
+
+  it("the dashboard says how many running sessions its list leaves out, and the new-session page that its picker is capped", async () => {
+    for (let index = 0; index < 52; index += 1) {
+      const session = createSession({ projectId: CORE, userId: "u-admin", agentId: "a-fullstack", initialPrompt: `busy ${index}` });
+      patch("session", session.id, { status: "pending_input" });
+    }
+    await signIn("dev");
+    const dashboard = await renderPage(DashboardPage({ searchParams: none() }));
+    expect(dashboard).toMatch(/\d+ more running sessions are not listed here/);
+    const picker = await renderPage(NewSessionPage({ params: params({ projectId: CORE }), searchParams: none() }));
+    expect(picker).toContain("Only the 50 newest sessions can be linked.");
+  });
+
+  it("a last day at the end of the calendar still includes everything", () => {
+    createSession({ projectId: CORE, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "far" });
+    expect(pageSessions(memberScope(user("dev")), { to: "9999-12-31" }, {}).items.length).toBeGreaterThan(0);
   });
 });
