@@ -19,6 +19,7 @@ Owner: Architect. The rules a change must follow. "Enforced by" names what catch
 | Database access uses `better-sqlite3` through `lib/db/connection.ts` | **written only** (`AGENTS.md`) |
 | A data schema bump changes both `lib/mock-db.ts` and `scripts/run-data-upgrades.mjs` | `tests/data-schema-version.test.ts` |
 | Upgrade steps are idempotent; old databases are upgraded, newer ones refused | `runDataUpgrades`, `tests/data-upgrades.test.ts` |
+| Before adding an exported helper to `lib/mock-db.ts`, search for an existing one and keep its hashing, encryption and redaction | `AGENTS.md`; `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
 | Ids come from `nextSequentialId` | `tests/record-ids.test.ts` covers the function; use of it is **written only** |
 
 ## Next.js module copies
