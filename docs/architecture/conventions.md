@@ -18,6 +18,7 @@ Owner: Architect. The rules a change must follow. "Enforced by" names what catch
 | A test meant to catch a regression has been seen to fail; otherwise don't claim it would | **written only** (the execution prompt asks for it; `tests/session-plan.test.ts` checks only that the sentence is there) |
 | A change that makes a safety, hard-stop, redaction, access or authorization check ask, refuse or redact less often starts with tests of inputs that try to slip through, and gets an unanchored review pass before finishing | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
 | Assume an agent can change a path it can write between a root check and use; verify absolute security claims against the code, state remaining races or exceptions and record them as threat-model known gaps | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
+| No command waits on stdin with nothing feeding it; multi-step scripts run with `< /dev/null`; each step of a long loop has its own `timeout` | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
 
 ## Data
 
