@@ -1,15 +1,16 @@
 import { getLogger } from "@/lib/logging/logger";
 import { getPlaybook, listPlaybooks } from "@/lib/mock-db";
 import { startPlaybookRun } from "@/lib/playbooks/runner";
-import { listRegisteredJobKeys, registerJob, unregisterJob } from "@/lib/scheduler";
+import { listRegisteredJobKeys, listScheduledJobStatuses, registerJob, unregisterJob } from "@/lib/scheduler";
 import { playbooksScheduledByWorkflows } from "@/lib/workflows/schedule";
 
 const logger = getLogger("playbooks.schedule");
 export const PLAYBOOK_JOB_PREFIX = "playbook:";
 
 /**
- * Makes the scheduler's registry match the stored playbooks: one cron job per enabled cron playbook,
- * jobs of disabled, edited-away or deleted playbooks removed. Cheap and idempotent; call it after every change.
+ * Makes the scheduler's registry and stored schedules match the stored playbooks: one cron job per enabled cron playbook,
+ * jobs of disabled, edited-away or deleted playbooks removed. Stored `playbook:` rows left by an earlier process are
+ * removed too (the registry is empty after a restart); run history is kept. Cheap and idempotent; call it after every change.
  */
 export function syncPlaybookSchedules(): { registered: number; removed: number } {
   const desired = new Map<string, string>();
@@ -21,7 +22,8 @@ export function syncPlaybookSchedules(): { registered: number; removed: number }
   }
 
   let removed = 0;
-  for (const key of listRegisteredJobKeys()) {
+  const known = new Set([...listRegisteredJobKeys(), ...listScheduledJobStatuses().map((job) => job.jobKey)]);
+  for (const key of known) {
     if (key.startsWith(PLAYBOOK_JOB_PREFIX) && !desired.has(key)) {
       unregisterJob(key);
       removed += 1;

@@ -8,15 +8,51 @@ vi.mock("@/lib/claude/one-shot", async (importOriginal) => ({
 
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
+import { getDb } from "@/lib/db/connection";
 import { createPlaybookRun, listPlaybookRuns, updatePlaybookRun } from "@/lib/mock-db";
 import { syncPlaybookSchedules } from "@/lib/playbooks/schedule";
 import { createPlaybookAndSchedule, deletePlaybookAndSchedule, togglePlaybookAndSchedule, updatePlaybookAndSchedule } from "@/lib/playbooks/service";
-import { getScheduledJobNextRun, listRegisteredJobKeys, runDueJobsOnce } from "@/lib/scheduler";
-import { playbookInput } from "./playbooks-helpers";
+import { getScheduledJobNextRun, listRegisteredJobKeys, listScheduledJobStatuses, registerJob, runDueJobsOnce } from "@/lib/scheduler";
+import { makePlaybook, playbookInput } from "./playbooks-helpers";
 
 const jobs = () => listRegisteredJobKeys().filter((key) => key.startsWith("playbook:"));
 
+const NEXT_RUN = "2000-01-01T07:00:00.000Z";
+
+/** A row as an earlier process left it: stored, but with nothing registered for it. */
+function storedRow(jobKey: string) {
+  getDb()
+    .prepare("INSERT INTO scheduled_jobs (job_key, enabled, schedule_kind, cron_expression, timezone, next_run_at, updated_at) VALUES (?, 1, 'cron', '0 7 * * *', 'UTC', ?, ?)")
+    .run(jobKey, NEXT_RUN, NEXT_RUN);
+}
+
+const storedKeys = () => listScheduledJobStatuses().map((job) => job.jobKey);
+
 describe("playbook scheduling", () => {
+  it("removes a stored playbook row left over from before a restart and keeps its run history", () => {
+    storedRow("playbook:gone");
+    getDb().prepare("INSERT INTO job_runs (id, job_key, started_at, status) VALUES ('jr-1', 'playbook:gone', ?, 'success')").run(NEXT_RUN);
+    expect(listRegisteredJobKeys()).toEqual([]);
+
+    expect(syncPlaybookSchedules()).toEqual({ registered: 0, removed: 1 });
+    expect(storedKeys()).toEqual([]);
+    expect(getDb().prepare("SELECT id FROM job_runs WHERE job_key = 'playbook:gone'").all()).toEqual([{ id: "jr-1" }]);
+    expect(syncPlaybookSchedules()).toEqual({ registered: 0, removed: 0 });
+  });
+
+  it("removes only unwanted playbook rows and counts a registered and stored job once", () => {
+    const wanted = makePlaybook({ name: "Wanted", trigger: { kind: "cron", cron: "0 7 * * *" } });
+    const off = makePlaybook({ name: "Off", enabled: false, trigger: { kind: "cron", cron: "0 8 * * *" } });
+    const others = ["daily_backup", "playbooks_x", "xplaybook:y"];
+    for (const key of [`playbook:${wanted.id}`, `playbook:${off.id}`, "playbook:both", ...others]) storedRow(key);
+    registerJob({ key: "playbook:both", scheduleKind: "cron", cronExpression: "0 7 * * *", isEnabled: () => true, run: async () => ({ status: "success" }) });
+
+    expect(syncPlaybookSchedules()).toEqual({ registered: 1, removed: 2 });
+    expect(storedKeys().sort()).toEqual([`playbook:${wanted.id}`, ...others].sort());
+    expect(getScheduledJobNextRun(`playbook:${wanted.id}`)).toBe(NEXT_RUN);
+    expect(syncPlaybookSchedules()).toEqual({ registered: 1, removed: 0 });
+  });
+
   it("registers one job per enabled cron playbook and keeps the scheduler in step with edits", async () => {
     const cron = createPlaybookAndSchedule(playbookInput({ name: "Cron", trigger: { kind: "cron", cron: "0 7 * * *" } }));
     const manual = createPlaybookAndSchedule(playbookInput({ name: "Manual" }));
