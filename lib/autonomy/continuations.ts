@@ -6,6 +6,8 @@ import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { getPlaybookProposal, getSessionById } from "@/lib/mock-db";
 import { approveProposalAndSchedule, rejectProposal } from "@/lib/playbooks/service";
 import { transitionSession } from "@/lib/session-lifecycle";
+import { advanceRun } from "@/lib/workflows/engine";
+import { applyApprovedWorkflowChange } from "@/lib/workflows/editing";
 import type { AttentionItem, DecisionOption, PolicyOverrides, User } from "@/lib/types";
 
 /**
@@ -104,6 +106,17 @@ export async function runDecisionContinuation(
       }
       applyPolicyChange(item.projectId, { preset: patch.preset, overrides: patch.overrides ?? {} }, user.id);
       return "Policy changed.";
+    }
+    case "workflow_step": {
+      // The step reads the answer from the decision; moving the run is all there is to do.
+      const run = await advanceRun(action.runId);
+      return run ? `Answered; the workflow run is ${run.status}.` : "The workflow run no longer exists.";
+    }
+    case "workflow_change": {
+      if (option.id !== "approve") {
+        return "Change declined; the workflow stays as it was.";
+      }
+      return applyApprovedWorkflowChange(item.projectId, action.workflowId, action.patch, user.id);
     }
     case "record_only":
       return `Noted. The app does not ${action.topic === "merge" ? "merge" : "deploy"} yet, so nothing else happened.`;

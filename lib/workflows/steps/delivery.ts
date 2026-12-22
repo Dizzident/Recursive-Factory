@@ -1,0 +1,232 @@
+/** Change delivery steps: adapters over the dispatcher, finished-work, owner-review and integration services. */
+import { askForPlanApproval, planBatch, reviewBatchPlan, startApprovedBatch, startOrQueueSession } from "@/lib/autonomy/dispatcher";
+import type { PlanReviewPhase } from "@/lib/autonomy/dispatcher";
+import { checkFinishedTurn, concludeFinishedTurn, defaultCheckoutRunner, isReviewable } from "@/lib/autonomy/finished-work";
+import { assessPlanRisk, decidePlanApproval, detectHardStops } from "@/lib/autonomy/policy";
+import { loadPolicy } from "@/lib/autonomy/policy-store";
+import { integrationEnabled } from "@/lib/integration";
+import { getAttentionItem, getSessionById } from "@/lib/mock-db";
+import { isSlotReserved } from "@/lib/parallel/capacity";
+import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
+import type { ChangeSet, OwnerDecisionSummary, OwnerGateResult } from "@/lib/playbooks/owner-review";
+import { updateRun } from "@/lib/workflows/store";
+import type { DeliveryBag } from "@/lib/workflows/delivery";
+import type { StepContext, StepHandler, StepResult } from "@/lib/workflows/engine";
+
+/** An unexpected error fails the step and is rethrown to whoever called into the pipeline. */
+function guarded(handler: (context: StepContext, bag: DeliveryBag) => StepResult | Promise<StepResult>): StepHandler {
+  return async (context) => {
+    const bag = context.bag as DeliveryBag;
+    try {
+      return await handler(context, bag);
+    } catch (error) {
+      bag.error = error;
+      return { status: "done", outcome: "failed", summary: `${context.step.name} could not run.` };
+    }
+  };
+}
+
+const waiting = (context: StepContext): StepResult => ({
+  status: "waiting",
+  awaitingPerson: context.state.ref?.decisionId ? getAttentionItem(context.state.ref.decisionId)?.status === "open" : false,
+  detail: context.state.detail
+});
+
+const sessionEvidence = (projectId: string, sessionId: string) => [{ label: `Session ${sessionId}`, href: `/projects/${projectId}/sessions/${sessionId}` }];
+
+export const plan = guarded(async ({ run, deps }, bag) => {
+  if (run.subject.sessionId) return { status: "done", outcome: "pass", summary: "The plan exists already." };
+  // Only the dispatcher may plan: it holds the gates, the project lock and the capacity reservation.
+  if (!bag.launch) return { status: "done", outcome: "failed", summary: "Planning was interrupted; the tasks are still queued." };
+  const planned = await planBatch(run.projectId, bag.launch.tasks, deps.dispatch, bag.launch.hooks);
+  if (!planned.ok) {
+    bag.launchResult = planned.result;
+    return { status: "done", outcome: "failed", summary: planned.result.reason };
+  }
+  updateRun(run.id, (fresh) => void (fresh.subject.sessionId = planned.session.id));
+  return {
+    status: "done",
+    outcome: "pass",
+    summary: planned.facts.planText.slice(0, 2000),
+    ref: { sessionId: planned.session.id },
+    data: { facts: planned.facts },
+    evidence: sessionEvidence(run.projectId, planned.session.id)
+  };
+});
+
+export const planReview = guarded(async (context, bag) => {
+  const { run, deps } = context;
+  const facts = run.states.plan.data?.facts as PlanReviewPhase["facts"] | undefined;
+  if (!run.subject.sessionId || !facts) return { status: "skipped", detail: "There is no plan from the autopilot to review.", silent: true };
+  const review = await reviewBatchPlan(run.projectId, run.subject.sessionId, facts, { ...deps.dispatch, owner: deps.owner });
+  const data = { review: { gate: review.gate, ownerNote: review.ownerNote, facts: review.facts }, runIds: review.decisions.flatMap((decision) => (decision.runId ? [decision.runId] : [])) };
+  if (!review.decisions.length) return { status: "skipped", detail: "No owner review was needed for this plan.", data };
+  return {
+    status: "done",
+    outcome: "pass",
+    summary: review.decisions.map((decision) => `${decision.ownerName} ${decision.decision.replace("_", " ")}: ${decision.summary}`).join("\n"),
+    reasons: review.decisions.flatMap((decision) => decision.reasons ?? []),
+    data
+  };
+});
+
+export const approval = guarded((context, bag) => {
+  const { run, state } = context;
+  const sessionId = run.subject.sessionId;
+  const session = sessionId ? getSessionById(sessionId) : undefined;
+  if (!sessionId || !session || session.status === "failed") return { status: "done", outcome: "failed", summary: "The plan was not approved; the session is closed." };
+  if (state.ref?.decisionId) {
+    const decision = getAttentionItem(state.ref.decisionId);
+    if (decision?.decision?.answer?.optionId === "approve" || session.status !== "approved") {
+      return { status: "done", outcome: "pass", summary: "A person approved the plan." };
+    }
+    return waiting(context);
+  }
+  let review = run.states.plan_review?.data?.review as Pick<PlanReviewPhase, "gate" | "ownerNote" | "facts"> | undefined;
+  if (!review) {
+    // The review step was removed from this workflow (a person's decision): the gate alone applies.
+    const facts = run.states.plan.data?.facts as PlanReviewPhase["facts"];
+    const rules = loadPolicy(run.projectId).rules;
+    const risk = assessPlanRisk({ newRepositories: facts.newRepositories, filesToModify: facts.filesToModify, text: `${facts.planText}\n${session.initialPrompt}` }, rules.risk);
+    review = { gate: decidePlanApproval(rules, risk, { hardStops: detectHardStops(facts.planText) }), ownerNote: "", facts };
+  }
+  if (review.gate.outcome === "ask") {
+    const asked = askForPlanApproval(sessionId, review);
+    bag.launchResult = asked.result;
+    return { status: "waiting", awaitingPerson: true, ref: { decisionId: asked.decisionId }, detail: "Waiting for the plan to be approved." };
+  }
+  return { status: "done", outcome: "pass", summary: review.gate.reason, data: { ruleId: review.gate.ruleId } };
+});
+
+export const develop = guarded(async ({ run, deps }, bag) => {
+  const sessionId = run.subject.sessionId;
+  const session = sessionId ? getSessionById(sessionId) : undefined;
+  if (!sessionId || !session || session.status === "failed") return { status: "done", outcome: "failed", summary: "The developer session failed." };
+  if (session.status === "completed") return { status: "done", outcome: "pass", summary: "The session is completed." };
+  if (session.status === "approved") {
+    if (bag.launch) {
+      bag.launchResult = await startApprovedBatch(sessionId, (run.states.approval.data?.ruleId as string | undefined) ?? "plan_approval", deps.dispatch);
+    } else if (!session.autoStart && !isSlotReserved(sessionId)) {
+      // Approved but never started (interrupted in between): start it, or queue it for a free slot.
+      await startOrQueueSession(sessionId, deps.dispatch);
+    }
+  }
+  return { status: "waiting", ref: { sessionId }, detail: getSessionById(sessionId)?.waitReason ?? "The developer is working." };
+});
+
+export const checks = guarded(async (context, bag) => {
+  const { run, deps } = context;
+  const sessionId = run.subject.sessionId!;
+  const session = getSessionById(sessionId);
+  if (!session || session.status === "failed") return { status: "done", outcome: "failed", summary: "The work was stopped." };
+  if (!bag.turn) {
+    return session.status === "completed" ? { status: "skipped", detail: "The work was already accepted." } : waiting(context);
+  }
+  const checked = await checkFinishedTurn(sessionId, bag.turn, deps.finishedWork);
+  const data = { turn: bag.turn.endedAt };
+  if (!checked.proceed) {
+    const result = checked.result;
+    bag.turnResult = result;
+    if (result.action === "integration_update_requested") {
+      bag.turn = undefined;
+      return { status: "done", outcome: "request_changes", summary: "The branch does not contain the integration branch yet.", reasons: ["Merge rf/integration into the branch."], data };
+    }
+    return { status: "waiting", awaitingPerson: true, ref: result.action === "asked" ? { decisionId: result.decisionId } : undefined, detail: "Waiting for your answer.", data };
+  }
+  const { inspection } = checked;
+  bag.inspection = inspection;
+  return {
+    status: "done",
+    outcome: "pass",
+    summary: `${inspection.commitsAhead} commit(s) on ${inspection.branch || "(unknown)"}; ${inspection.clean ? "clean" : "unsaved changes"}; type check ${inspection.typecheck}; tests ${inspection.tests}.`,
+    data
+  };
+});
+
+/** Which owners a review step stands for: one named role, or every other owner of the changed files. */
+function selects(templateKey: string | undefined, ownerKey: string | undefined): boolean {
+  return templateKey === "*others" ? ownerKey !== "architect-owner" && ownerKey !== "security-owner" : ownerKey === templateKey;
+}
+
+export const ownerReview = guarded(async (context, bag) => {
+  const { run, step, deps } = context;
+  const sessionId = run.subject.sessionId!;
+  if (!bag.turn) {
+    return getSessionById(sessionId)?.status === "completed" ? { status: "skipped", detail: "The work was already accepted." } : waiting(context);
+  }
+  if (!bag.inspection || !isReviewable(bag.inspection)) return { status: "skipped", detail: "The work did not pass its checks, so there is nothing to review yet.", silent: true };
+  if (!hasOwners(run.projectId)) return { status: "skipped", skip: "unavailable", detail: "This project has no owner playbooks.", silent: true };
+  const runner = deps.finishedWork?.runner ?? defaultCheckoutRunner;
+  bag.change ??= (deps.finishedWork?.owner?.change ?? ((id: string) => readSessionChange(id, runner)))(sessionId).catch(() => undefined);
+  const change: ChangeSet | undefined = await bag.change;
+  if (!change) return { status: "done", outcome: "escalate", summary: "The app could not read what this work changed.", data: { unreadable: true } };
+  const matches = ownerMatches(run.projectId, change.files).filter((match) => selects(step.params?.templateKey, (match.playbook as { templateKey?: string }).templateKey));
+  if (!matches.length) return { status: "skipped", detail: `${step.role}: none of the changed files are in this area.`, silent: true };
+  const decisions: OwnerDecisionSummary[] = [];
+  const notes = context.thread();
+  for (const match of matches) {
+    decisions.push(await reviewChangeAsOwner(sessionId, match, change, deps.owner, notes));
+  }
+  const combined = combineOwnerDecisions(decisions);
+  return {
+    status: "done",
+    outcome: combined.status === "changes_requested" ? "request_changes" : combined.status === "escalate" ? "escalate" : "pass",
+    summary: decisions.map((decision) => `${decision.ownerName} ${decision.decision.replace("_", " ")}: ${decision.summary}`).join("\n"),
+    reasons: combined.status === "changes_requested" ? combined.reasons : undefined,
+    data: { decisions, files: change.files, runIds: decisions.flatMap((decision) => (decision.runId ? [decision.runId] : [])) }
+  };
+});
+
+export const acceptance = guarded(async (context, bag) => {
+  const { run, step, deps } = context;
+  const sessionId = run.subject.sessionId!;
+  const session = getSessionById(sessionId);
+  if (!session || session.status === "failed") return { status: "done", outcome: "failed", summary: "The work was stopped." };
+  if (!bag.turn) return session.status === "completed" ? { status: "done", outcome: "pass", summary: "The work was accepted." } : waiting(context);
+  if (!bag.inspection) return waiting(context);
+
+  const reviews = step.needs.map((need) => ({ definition: run.steps.find((entry) => entry.id === need)!, state: run.states[need] }));
+  const decisions: OwnerDecisionSummary[] = [];
+  const files = new Set<string>();
+  let unreadable = false;
+  for (const review of reviews) {
+    const data = review.state.data as { decisions?: OwnerDecisionSummary[]; files?: string[]; unreadable?: boolean } | undefined;
+    unreadable ||= Boolean(data?.unreadable);
+    decisions.push(...(data?.decisions ?? []));
+    data?.files?.forEach((file) => files.add(file));
+    // A review that crashed or ran out of budget is never an approval.
+    if (review.state.status === "done" && review.state.outcome === "failed" && !data?.decisions) {
+      decisions.push({ ownerId: review.definition.id, ownerName: review.definition.role, decision: "unavailable", summary: review.state.detail ?? "The review did not run." });
+    }
+  }
+  // The same order whichever review finished first.
+  const order = ownerMatches(run.projectId, [...files]).map((match) => match.playbook.id);
+  decisions.sort((a, b) => order.indexOf(a.ownerId) - order.indexOf(b.ownerId));
+  const review: OwnerGateResult = unreadable
+    ? { status: "escalate", decisions: [], summary: "The app could not read what this work changed, so the owners could not review it.", recommendation: "Look at the session's branch yourself." }
+    : decisions.length
+      ? ({ ...combineOwnerDecisions(decisions), files: [...files] } as OwnerGateResult)
+      : { status: "none" };
+
+  const result = await concludeFinishedTurn(sessionId, bag.turn, bag.inspection, review, deps.finishedWork);
+  bag.turnResult = result;
+  if (result.action === "accepted") return { status: "done", outcome: "pass", summary: "Accepted automatically: the checks and reviews passed." };
+  if (result.action === "owner_changes_requested") {
+    bag.turn = undefined;
+    return { status: "done", outcome: "request_changes", summary: "The owners asked for changes.", reasons: result.reasons };
+  }
+  return { status: "waiting", awaitingPerson: true, ref: result.action === "asked" ? { decisionId: result.decisionId } : undefined, detail: "Waiting for you to decide about the finished work." };
+});
+
+export const integrate = guarded(({ run }) => {
+  const sessionId = run.subject.sessionId!;
+  const session = getSessionById(sessionId);
+  if (!session) return { status: "done", outcome: "failed", summary: "The session no longer exists." };
+  if (!integrationEnabled(run.projectId)) return { status: "skipped", detail: "The project runs one session at a time: there is nothing to combine." };
+  const integration = session.integrationState;
+  if (!integration) return { status: "skipped", detail: "There is no branch to combine." };
+  if (integration.status === "merged") return { status: "done", outcome: "pass", summary: `Merged ${sessionId} into rf/integration.` };
+  if (integration.status === "escalated") return { status: "done", outcome: "failed", summary: integration.message ?? "Could not be combined." };
+  return { status: "waiting", detail: integration.status === "queued" || integration.status === "merging" ? "Waiting to be combined." : `Sent back: ${integration.message ?? integration.status}` };
+});
+

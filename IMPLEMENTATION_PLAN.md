@@ -523,3 +523,19 @@ Remaining (what was not done or not verified)
 ### 31b) Agent session rules (it-512, it-513)
 - [x] it-512: AGENTS.md session section asks for `npm run typecheck` and `npm test` before committing and no test artifacts left behind
 - [x] it-513: AGENTS.md session section says `rm` and `sudo` are denied; a test keeps this in step with `DEFAULT_DISALLOWED_TOOLS`
+
+## 33. Workflows
+
+Playbook workflows: ordered, dependent steps across playbooks, owners and sessions, each run with an owner and one shared thread. See `docs/WORKFLOWS.md`.
+
+- [ ] Model: definitions, validation, versioned per-project copies, data schema v12
+- [ ] Thread: ordered, redacted, capped messages per run
+- [ ] Engine: dependencies, joins, hand-back loops, retry limit, owner escalation, budget, cancel
+- [ ] Resume and triggers (cron, event, finding, completion, manual)
+- [ ] Daily cycle template
+- [ ] Change delivery on the engine, with parity tests and in-flight upgrade
+- [ ] Other templates: feedback to work, release, incident, new feature, process improvement
+- [ ] Live change counter, SSE stream, Workflows pages
+- [ ] Animated workflow view and dashboard overview
+- [ ] Editing: enable/disable, limits, admin graph edits, loosening as a user decision
+- [ ] Docs and final verification

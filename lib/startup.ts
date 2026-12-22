@@ -10,6 +10,7 @@ import { failOrphanedPlaybookRuns, installOwnerTemplatesForAllProjects, seedPlay
 import { syncPlaybookSchedules } from "@/lib/playbooks/schedule";
 import { ensureSchedulerStarted, registerJob, unregisterJob } from "@/lib/scheduler";
 import { reconcileAllWorktrees } from "@/lib/session-workspace";
+import { startWorkflows } from "@/lib/workflows/resume";
 
 // Shared across module copies: the instrumentation hook starts the runtime at boot, pages and routes call it again.
 const globalStartup = globalThis as typeof globalThis & { __rfRuntimeStarted?: boolean };
@@ -49,6 +50,8 @@ export function ensureApplicationRuntimeStarted(): void {
   // Playbook templates exist once the Recursive Factory project does; each enabled cron playbook is a scheduler job.
   const seededPlaybooks = seedPlaybookTemplates() + installOwnerTemplatesForAllProjects();
   const orphanedPlaybookRuns = failOrphanedPlaybookRuns(processBootTimeIso());
+  // Workflows first: an active daily cycle replaces the daily crons of its member playbooks.
+  startWorkflows();
   const playbookJobs = syncPlaybookSchedules();
   if (seededPlaybooks || orphanedPlaybookRuns) {
     logger.info("playbooks initialised", { seededPlaybooks, orphanedPlaybookRuns, ...playbookJobs });

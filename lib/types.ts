@@ -355,6 +355,8 @@ export interface ImprovementTask {
   sourcePlaybookRunId?: string;
   /** Set for "playbook_update" tasks: the structured proposal this task applies when approved. */
   proposalId?: string;
+  /** Set by a workflow that needs the task ahead of others (an incident fix); otherwise the proposal grade ranks it. */
+  priority?: number;
   /** Autopilot dispatch state: the session working on it, failed attempts, and whether it declined or blocked. */
   dispatchSessionId?: string;
   dispatchAttempts?: number;
@@ -614,6 +616,9 @@ export interface PlaybookRun {
   startedByUserId?: string;
   /** Free-text input given to a manual run. */
   input?: string;
+  /** Set for runs a workflow step started: "<runId>:<stepId>:<round>", and the thread it was given. */
+  workflowKey?: string;
+  workflowContext?: string;
   queuedAt: string;
   startedAt?: string;
   finishedAt?: string;
@@ -728,7 +733,10 @@ export type DecisionAction =
   | { type: "dispatch_tasks"; taskIds: string[] }
   | { type: "apply_proposal"; proposalId: string }
   | { type: "policy_change"; patch: Record<string, unknown>; requestedByUserId: string }
-  | { type: "record_only"; topic: "merge" | "deploy"; sessionId?: string };
+  | { type: "record_only"; topic: "merge" | "deploy"; sessionId?: string }
+  /** A workflow step is waiting for a person (retry limit, merge, deploy, clarification). */
+  | { type: "workflow_step"; runId: string; stepId: string }
+  | { type: "workflow_change"; workflowId: string; patch: Record<string, unknown>; requestedByUserId: string };
 
 export interface DecisionRecord {
   question: string;

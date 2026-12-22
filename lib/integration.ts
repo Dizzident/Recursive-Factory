@@ -27,6 +27,7 @@ import {
   transitionSessionStatus
 } from "@/lib/mock-db";
 import type { IntegrationState, Session } from "@/lib/types";
+import { emitWorkflowSignal } from "@/lib/workflows/signals";
 
 const logger = getLogger("integration");
 
@@ -62,6 +63,7 @@ function branchOf(session: Session): string {
 function setState(session: Session, patch: Partial<IntegrationState> & Pick<IntegrationState, "status">): Session | undefined {
   const previous = getSessionById(session.id)?.integrationState;
   const now = new Date().toISOString();
+  emitWorkflowSignal({ kind: "session_changed", projectId: session.projectId, sessionId: session.id });
   return patchSession(session.id, {
     integrationState: {
       attempts: previous?.attempts ?? 0,
@@ -432,6 +434,7 @@ async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeo
   const rules = loadPolicy(projectId).rules;
   const mergePolicy = rules.mergeToDefaultBranch;
   const sessions = state.mergedSessionIds.join(", ");
+  emitWorkflowSignal({ kind: "integration_ready", projectId, head: state.head });
   refreshBranchState(projectId, { status: "ready", note: `${state.mergedSessionIds.length} session${state.mergedSessionIds.length === 1 ? "" : "s"} merged; type check and tests passed.${pushNote}` });
   createAttentionItem({
     projectId,

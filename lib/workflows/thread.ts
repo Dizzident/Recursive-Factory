@@ -1,0 +1,69 @@
+/**
+ * One shared, ordered record per run: what each step found, hand-backs and the owner's notes. It is data, not a
+ * conversation: every step is its own run and reads the messages written before it started.
+ */
+import { randomBytes } from "node:crypto";
+
+import { oneLine, redactText } from "@/lib/playbooks/text";
+import { listWorkflowRecords, putWorkflowRecord } from "@/lib/workflows/records";
+import type { ThreadMessage, WorkflowRun } from "@/lib/workflows/types";
+
+export const MAX_SUMMARY_CHARS = 3000;
+export const MAX_CONTEXT_CHARS = 8000;
+
+export function listThread(runId: string): ThreadMessage[] {
+  return listWorkflowRecords<ThreadMessage>("workflow_message")
+    .filter((message) => message.runId === runId)
+    .sort((a, b) => a.seq - b.seq);
+}
+
+export function postMessage(
+  run: Pick<WorkflowRun, "id" | "projectId">,
+  input: Omit<ThreadMessage, "id" | "runId" | "projectId" | "seq" | "createdAt">
+): ThreadMessage {
+  const thread = listThread(run.id);
+  const seq = (thread[thread.length - 1]?.seq ?? 0) + 1;
+  return putWorkflowRecord<ThreadMessage>("workflow_message", {
+    ...input,
+    id: `wm-${run.id}-${seq}-${randomBytes(2).toString("hex")}`,
+    runId: run.id,
+    projectId: run.projectId,
+    seq,
+    role: oneLine(input.role, 80),
+    summary: redactText(input.summary).slice(0, MAX_SUMMARY_CHARS),
+    reasons: input.reasons?.map((reason) => redactText(reason).slice(0, 600)).slice(0, 30),
+    evidence: input.evidence?.slice(0, 10).map((entry) => ({ label: oneLine(entry.label, 120), href: entry.href })),
+    createdAt: new Date().toISOString()
+  });
+}
+
+function render(message: ThreadMessage): string {
+  const verdict = message.verdict ? ` [${message.verdict}]` : "";
+  const reasons = message.reasons?.length ? `\n${message.reasons.map((reason) => `  - ${reason}`).join("\n")}` : "";
+  return `${message.seq}. ${message.role}${verdict}: ${message.summary}${reasons}`;
+}
+
+/**
+ * What a step reads: the messages before `beforeSeq`, newest kept first when space runs out, hand-back reasons always
+ * kept. Redacted again on the way out.
+ */
+export function threadContext(runId: string, beforeSeq = Number.MAX_SAFE_INTEGER, maxChars = MAX_CONTEXT_CHARS): string {
+  const messages = listThread(runId).filter((message) => message.seq < beforeSeq);
+  const kept = new Map<number, string>();
+  let used = 0;
+  const add = (message: ThreadMessage) => {
+    if (kept.has(message.seq)) return true;
+    const text = render(message);
+    if (used + text.length > maxChars) return false;
+    kept.set(message.seq, text);
+    used += text.length + 1;
+    return true;
+  };
+  [...messages].reverse().filter((message) => message.kind === "handback").forEach(add);
+  for (const message of [...messages].reverse()) {
+    if (!add(message)) break;
+  }
+  const omitted = messages.length - kept.size;
+  const lines = [...kept.entries()].sort(([a], [b]) => a - b).map(([, text]) => text);
+  return redactText([...(omitted ? [`(${omitted} earlier message(s) omitted)`] : []), ...lines].join("\n"));
+}

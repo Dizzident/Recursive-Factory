@@ -6,6 +6,7 @@ import { recoverInterruptedSessions } from "@/lib/autonomy/recovery";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { resumeIntegrations } from "@/lib/integration";
 import { sweepFinishedWorktrees } from "@/lib/session-workspace";
+import { tickWorkflows } from "@/lib/workflows/controller";
 
 const logger = getLogger("autonomy.autopilot");
 
@@ -47,6 +48,8 @@ export function runAutopilotScan(): Promise<ScanSummary | undefined> {
     const proposals = routePendingProposals();
     const started = await startWaitingSessions();
     resumeIntegrations();
+    // Workflow runs waiting for something whose signal was lost (or that a restart interrupted).
+    await tickWorkflows();
     const cleaned = sweepFinishedWorktrees();
     if (cleaned.length) {
       logger.info("finished worktrees removed", { sessionIds: cleaned });

@@ -2,6 +2,8 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { checkSpend, clearFailures, estimateSessionCostUsd, failureCount, projectSpend, recordFailure } from "@/lib/autonomy/guards";
 import { describeOwnerDecisions, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
+import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
+import type { GateOutcome } from "@/lib/autonomy/policy";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { assessPlanRisk, decidePlanApproval, decideTaskDispatch, detectHardStops } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, listAutopilotProjectIds, loadPolicy } from "@/lib/autonomy/policy-store";
@@ -52,6 +54,9 @@ import {
 import { TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import { cleanupSessionWorktree } from "@/lib/session-workspace";
 import type { ImprovementTask, Project, Session } from "@/lib/types";
+import { launchDelivery } from "@/lib/workflows/delivery";
+
+type SessionPlanOk = Extract<SessionPlanResult, { ok: true }>;
 
 const logger = getLogger("autonomy.dispatcher");
 
@@ -66,7 +71,7 @@ const SESSION_TASK_TYPES: ReadonlySet<ImprovementTask["type"]> = new Set(["appli
 /** Task priority 0-100: a playbook proposal carries its grade; other tasks have no grade and rank in the middle. */
 export function taskPriority(task: ImprovementTask): number {
   const proposal = task.proposalId ? getPlaybookProposal(task.proposalId) : undefined;
-  return proposal?.grade.priority ?? DEFAULT_PRIORITY;
+  return task.priority ?? proposal?.grade.priority ?? DEFAULT_PRIORITY;
 }
 
 const PATH_PATTERN = /\b((?:lib|app|components|tests|docs|scripts|screens)\/[\w\-.()[\]]+(?:\/[\w\-.()[\]]+)?)/;
@@ -311,12 +316,13 @@ export type DispatchResult = (
   until?: string;
 };
 
-function titleOfBatch(tasks: ImprovementTask[]): string {
+export function titleOfBatch(tasks: ImprovementTask[]): string {
   return tasks.length === 1 ? tasks[0].description.slice(0, 80) : `${tasks[0].description.slice(0, 60)} (+${tasks.length - 1} more)`;
 }
 
 /**
- * Turns one batch of tasks into a session: brief, plan, plan_approval gate, then start (or wait for the checkout).
+ * Turns one batch of tasks into a session: brief, plan, owner plan review, plan_approval gate, then start (or wait for
+ * the checkout). The order is the change delivery workflow's (lib/workflows); the phases are below.
  * `approved` skips the task_dispatch and spend gates because a person already approved this batch.
  */
 export async function launchBatch(
@@ -326,35 +332,58 @@ export async function launchBatch(
   hooks: { onSessionCreated?: () => void } = {}
 ): Promise<DispatchResult> {
   const project = getProjectById(projectId);
-  const policy = loadPolicy(projectId);
   const actor = autopilotActorUserId(projectId);
   const agentId = project ? defaultAgentFor(project) : undefined;
-  const taskIds = tasks.map((task) => task.id);
   if (!project || !actor || !agentId) {
-    return { status: "failed", reason: "The project has no user or agent for the autopilot to work as.", taskIds };
+    return { status: "failed", reason: "The project has no user or agent for the autopilot to work as.", taskIds: tasks.map((task) => task.id) };
   }
+  return launchDelivery(projectId, tasks, deps, hooks);
+}
 
-  const brief = buildSessionBrief(tasks);
+/** What a plan says about its own risk, kept with the run so the later phases can reassess it after a restart. */
+export interface PlanFacts {
+  planText: string;
+  newRepositories: number;
+  filesToModify: SessionPlanOk["plan"]["filesToModify"];
+}
+
+function planFacts(plan: SessionPlanOk): PlanFacts {
+  return { planText: plan.planText, newRepositories: plan.plan.newRepositories.length, filesToModify: plan.plan.filesToModify };
+}
+
+function makePlan(projectId: string, taskIds: string[], brief: string, deps: DispatchDeps, revision?: { refinement: string; rejectedPlan: string }): Promise<SessionPlanResult> {
+  const project = getProjectById(projectId)!;
+  const actor = autopilotActorUserId(projectId)!;
+  const agentId = defaultAgentFor(project)!;
   // Plans run in their own lane of the background job queue, so they never wait behind long playbook runs.
-  const makePlan = async (revision?: { refinement: string; rejectedPlan: string }): Promise<SessionPlanResult> => {
-    const planned = await runInPlanLane(`plan:${projectId}:${taskIds.join(",")}`, async (): Promise<SessionPlanResult> => {
-      // Prepared when the plan's turn comes, so it reads the latest accepted work.
-      const checkout = preparePlanCheckout({ projectId, userId: actor, brief, mode: deps.gitMode });
-      if (!checkout.ok) {
-        return { ok: false, reason: checkout.reason, authUnavailable: false };
-      }
-      try {
-        return await generateSessionPlan(
-          { projectId, projectName: project.name, prompt: brief, refinement: revision?.refinement ?? "", rejectedPlan: revision?.rejectedPlan, agent: getAgentById(agentId), checkout },
-          deps.planRunner
-        );
-      } finally {
-        checkout.release();
-      }
-    }).catch((error): SessionPlanResult => ({ ok: false, reason: `Plan generation failed: ${error instanceof Error ? error.message : "unexpected error"}`, authUnavailable: false }));
-    return planned ?? { ok: false, reason: "These tasks are already being planned.", authUnavailable: false };
-  };
-  let planResult: SessionPlanResult = await makePlan();
+  return runInPlanLane(`plan:${projectId}:${taskIds.join(",")}`, async (): Promise<SessionPlanResult> => {
+    // Prepared when the plan's turn comes, so it reads the latest accepted work.
+    const checkout = preparePlanCheckout({ projectId, userId: actor, brief, mode: deps.gitMode });
+    if (!checkout.ok) {
+      return { ok: false, reason: checkout.reason, authUnavailable: false };
+    }
+    try {
+      return await generateSessionPlan(
+        { projectId, projectName: project.name, prompt: brief, refinement: revision?.refinement ?? "", rejectedPlan: revision?.rejectedPlan, agent: getAgentById(agentId), checkout },
+        deps.planRunner
+      );
+    } finally {
+      checkout.release();
+    }
+  })
+    .catch((error): SessionPlanResult => ({ ok: false, reason: `Plan generation failed: ${error instanceof Error ? error.message : "unexpected error"}`, authUnavailable: false }))
+    .then((planned) => planned ?? { ok: false, reason: "These tasks are already being planned.", authUnavailable: false });
+}
+
+export type PlanBatchResult = { ok: false; result: DispatchResult & { status: "failed" } } | { ok: true; session: Session; facts: PlanFacts };
+
+/** Phase 1: write the plan and create the session that carries it. */
+export async function planBatch(projectId: string, tasks: ImprovementTask[], deps: DispatchDeps = {}, hooks: { onSessionCreated?: () => void } = {}): Promise<PlanBatchResult> {
+  const taskIds = tasks.map((task) => task.id);
+  const actor = autopilotActorUserId(projectId)!;
+  const agentId = defaultAgentFor(getProjectById(projectId)!)!;
+  const brief = buildSessionBrief(tasks);
+  const planResult = await makePlan(projectId, taskIds, brief, deps);
   if (!planResult.ok) {
     const limit = noteUsageLimit(planResult.reason);
     // A used-up subscription is not the task's fault: it waits, and nothing counts against its retry limit.
@@ -371,7 +400,7 @@ export async function launchBatch(
       outcome: planResult.reason,
       refs: { taskIds: taskIds.join(",") }
     });
-    return { status: "failed", reason: planResult.reason, taskIds, code: limit ? "usage_limit" : "failures", until: limit?.until.toISOString() };
+    return { ok: false, result: { status: "failed", reason: planResult.reason, taskIds, code: limit ? "usage_limit" : "failures", until: limit?.until.toISOString() } };
   }
 
   const session: Session = createSession({ projectId, userId: actor, agentId, initialPrompt: brief });
@@ -381,21 +410,41 @@ export async function launchBatch(
     patchImprovementTask(task.id, { status: "testing", dispatchSessionId: session.id, holdUntil: undefined, holdReason: undefined, spendApprovedAt: undefined });
   }
   hooks.onSessionCreated?.();
+  return { ok: true, session, facts: planFacts(planResult) };
+}
 
-  let risk = assessPlanRisk(
-    { newRepositories: planResult.plan.newRepositories.length, filesToModify: planResult.plan.filesToModify, text: `${planResult.planText}\n${brief}` },
-    policy.rules.risk
-  );
-  let hardStops = detectHardStops(planResult.planText);
+export interface PlanReviewPhase {
+  gate: GateOutcome;
+  ownerNote: string;
+  facts: PlanFacts;
+  decisions: OwnerDecisionSummary[];
+  revisions: number;
+}
+
+/**
+ * Phase 2: owners review a risky plan in their area first. Under Balanced their approval replaces asking the user, unless
+ * a hard stop applies: then the user is still asked, with what the owners said. Under "ask every plan" the user decides
+ * anyway. When the owners only ask for concrete changes, the plan is revised with their reasons and reviewed again (a
+ * bounded number of times) instead of handing the user a decision the owners could settle among themselves.
+ */
+export async function reviewBatchPlan(projectId: string, sessionId: string, initial: PlanFacts, deps: DispatchDeps = {}): Promise<PlanReviewPhase> {
+  const policy = loadPolicy(projectId);
+  const session = getSessionById(sessionId)!;
+  const brief = session.initialPrompt;
+  const taskIds = session.dispatchedTaskIds ?? [];
+  let facts = initial;
+  const assess = () =>
+    assessPlanRisk({ newRepositories: facts.newRepositories, filesToModify: facts.filesToModify, text: `${facts.planText}\n${brief}` }, policy.rules.risk);
+  let risk = assess();
+  let hardStops = detectHardStops(facts.planText);
   let gate = decidePlanApproval(policy.rules, risk, { hardStops });
   let ownerNote = "";
-  // Owners review a risky plan in their area first. Under Balanced their approval replaces asking the user, unless a hard
-  // stop applies: then the user is still asked, with what the owners said. Under "ask every plan" the user decides anyway.
-  // When the owners only ask for concrete changes, the plan is revised with their reasons and reviewed again (a bounded
-  // number of times) instead of handing the user a decision the owners could settle among themselves.
+  let revisions = 0;
+  const decisions: OwnerDecisionSummary[] = [];
   for (let revision = 0; gate.outcome === "ask" && policy.rules.planApproval !== "ask" && (risk.risky || hardStops.length); revision += 1) {
-    const review = await reviewPlanWithOwners({ projectId, sessionId: session.id, planText: planResult.planText, brief, riskReasons: risk.reasons }, deps.owner);
+    const review = await reviewPlanWithOwners({ projectId, sessionId, planText: facts.planText, brief, riskReasons: risk.reasons }, deps.owner);
     if (review.status === "none") break;
+    decisions.push(...review.decisions);
     ownerNote = describeOwnerDecisions(review.decisions) + (review.status === "needs_user" ? `\n\nOwner recommendation: ${review.recommendation}` : "");
     if (review.status === "approved") {
       if (!hardStops.length) {
@@ -404,78 +453,90 @@ export async function launchBatch(
       break;
     }
     if (!review.reasons?.length || revision >= MAX_PLAN_REVISIONS) break;
-    const revised = await makePlan({
+    const revised = await makePlan(projectId, taskIds, brief, deps, {
       refinement: [
         "The owners of the affected areas reviewed the previous plan and asked for these changes. Address every one of them in the revised plan:",
         ...review.reasons.map((reason) => `- ${reason}`)
       ].join("\n"),
-      rejectedPlan: planResult.planText
+      rejectedPlan: facts.planText
     });
     if (!revised.ok) {
-      logger.warn("could not revise a plan after owner review", { projectId, sessionId: session.id, reason: revised.reason });
+      logger.warn("could not revise a plan after owner review", { projectId, sessionId, reason: revised.reason });
       break;
     }
-    planResult = revised;
-    setSessionPlan(session.id, planResult.planText, { summary: planResult.summary, refinement: "" });
-    patchSession(session.id, { areas: predictAreas(brief, planResult.planText) });
+    facts = planFacts(revised);
+    revisions += 1;
+    setSessionPlan(sessionId, revised.planText, { summary: revised.summary, refinement: "" });
+    patchSession(sessionId, { areas: predictAreas(brief, revised.planText) });
     recordAutopilotEvent({
       projectId,
       ruleId: "owner_review",
       kind: "automatic",
-      summary: `Revised the plan of ${session.id} with the owners' requested changes`,
+      summary: `Revised the plan of ${sessionId} with the owners' requested changes`,
       outcome: review.reasons.join(" | ").slice(0, 1000),
-      refs: { sessionId: session.id }
+      refs: { sessionId }
     });
-    risk = assessPlanRisk(
-      { newRepositories: planResult.plan.newRepositories.length, filesToModify: planResult.plan.filesToModify, text: `${planResult.planText}\n${brief}` },
-      policy.rules.risk
-    );
-    hardStops = detectHardStops(planResult.planText);
+    risk = assess();
+    hardStops = detectHardStops(facts.planText);
     gate = decidePlanApproval(policy.rules, risk, { hardStops });
   }
-  const documentationOnly = tasks.every((task) => task.type === "documentation_update" && task.ownerApproved);
+  const tasks = taskIds.map((id) => getImprovementTask(id)).filter((task) => task !== undefined);
+  const documentationOnly = tasks.length > 0 && tasks.every((task) => task.type === "documentation_update" && task.ownerApproved);
   if (gate.outcome === "ask" && documentationOnly && !hardStops.length && policy.rules.planApproval !== "ask") {
     gate = { outcome: "auto", ruleId: "plan_approval", reason: "The owner approved this documentation change." };
   }
-  const link = `/projects/${projectId}/sessions/${session.id}`;
-  if (gate.outcome === "ask") {
-    requestDecision({
-      projectId,
-      dedupeKey: `plan:${session.id}`,
-      title: `Approve a plan: ${titleOfBatch(tasks)}`,
-      question: "The app prepared a plan for these improvements. Should it go ahead?",
-      context: `${gate.reason}${ownerNote}\n\nPlan:\n${planResult.planText}\n\nApproving starts the work in the background. Rejecting puts the tasks back in the queue.`,
-      options: [
-        { id: "approve", label: "Approve the plan", description: "Start the agent on this plan." },
-        { id: "reject", label: "Reject", description: "Do not do this work now; the tasks go back in the queue." }
-      ],
-      ruleId: gate.ruleId,
-      link,
-      action: { type: "approve_plan", sessionId: session.id }
-    });
-    recordAutopilotEvent({
-      projectId,
-      ruleId: gate.ruleId,
-      kind: "automatic",
-      summary: `Planned ${titleOfBatch(tasks)}`,
-      outcome: "Waiting for the plan to be approved.",
-      refs: { sessionId: session.id, taskIds: taskIds.join(",") }
-    });
-    return { status: "dispatched", sessionId: session.id, taskIds, plan: "asked", code: "decision_pending" };
-  }
+  return { gate, ownerNote, facts, decisions, revisions };
+}
 
-  const started = await startOrQueueSession(session.id, deps);
+/** Phase 3: ask the user when the plan_approval gate says so. */
+export function askForPlanApproval(sessionId: string, review: Pick<PlanReviewPhase, "gate" | "ownerNote" | "facts">): { decisionId: string; result: DispatchResult } {
+  const session = getSessionById(sessionId)!;
+  const projectId = session.projectId;
+  const taskIds = session.dispatchedTaskIds ?? [];
+  const tasks = taskIds.map((id) => getImprovementTask(id)).filter((task) => task !== undefined);
+  const { item } = requestDecision({
+    projectId,
+    dedupeKey: `plan:${sessionId}`,
+    title: `Approve a plan: ${titleOfBatch(tasks)}`,
+    question: "The app prepared a plan for these improvements. Should it go ahead?",
+    context: `${review.gate.reason}${review.ownerNote}\n\nPlan:\n${review.facts.planText}\n\nApproving starts the work in the background. Rejecting puts the tasks back in the queue.`,
+    options: [
+      { id: "approve", label: "Approve the plan", description: "Start the agent on this plan." },
+      { id: "reject", label: "Reject", description: "Do not do this work now; the tasks go back in the queue." }
+    ],
+    ruleId: review.gate.ruleId,
+    link: `/projects/${projectId}/sessions/${sessionId}`,
+    action: { type: "approve_plan", sessionId }
+  });
   recordAutopilotEvent({
     projectId,
-    ruleId: gate.ruleId,
+    ruleId: review.gate.ruleId,
+    kind: "automatic",
+    summary: `Planned ${titleOfBatch(tasks)}`,
+    outcome: "Waiting for the plan to be approved.",
+    refs: { sessionId, taskIds: taskIds.join(",") }
+  });
+  return { decisionId: item.id, result: { status: "dispatched", sessionId, taskIds, plan: "asked", code: "decision_pending" } };
+}
+
+/** Phase 4: start the agent on an approved plan, or queue it. */
+export async function startApprovedBatch(sessionId: string, ruleId: string, deps: DispatchDeps = {}): Promise<DispatchResult> {
+  const session = getSessionById(sessionId)!;
+  const projectId = session.projectId;
+  const taskIds = session.dispatchedTaskIds ?? [];
+  const tasks = taskIds.map((id) => getImprovementTask(id)).filter((task) => task !== undefined);
+  const started = await startOrQueueSession(sessionId, deps);
+  recordAutopilotEvent({
+    projectId,
+    ruleId,
     kind: "automatic",
     summary: `Planned and approved the plan for ${titleOfBatch(tasks)}`,
-    outcome: started === "started" ? "Agent started in the background." : `Approved; waiting: ${getSessionById(session.id)?.waitReason ?? "no free session slot"}`,
-    refs: { sessionId: session.id, taskIds: taskIds.join(",") }
+    outcome: started === "started" ? "Agent started in the background." : `Approved; waiting: ${getSessionById(sessionId)?.waitReason ?? "no free session slot"}`,
+    refs: { sessionId, taskIds: taskIds.join(",") }
   });
   return {
     status: "dispatched",
-    sessionId: session.id,
+    sessionId,
     taskIds,
     plan: started === "started" ? "approved" : "waiting",
     code: started === "started" ? "dispatched" : started === "failed" ? "start_failed" : "no_free_slot"
