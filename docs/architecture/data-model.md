@@ -1,0 +1,81 @@
+# Data model
+
+Owner: Architect. Code: `lib/mock-db.ts` (all access), `lib/db/connection.ts`, `lib/types.ts`.
+
+## Rules
+
+1. All database access uses `better-sqlite3` (`AGENTS.md`), synchronously, through `getDb()`.
+2. A new kind of entity is a new record type in `records`, not a new table, unless it needs real columns or constraints.
+3. New ids come from `nextSequentialId`; never count records.
+4. A change to stored data needs a data schema version bump in **both** `lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`.
+5. Stored secrets are encrypted (`lib/security/secrets.ts`); see `../security/policy.md`.
+
+## Database
+
+One file: `RF_DB_PATH` (default `<data root>/recursive-factory.sqlite`); tests use `RF_TEST_DB_PATH` and refuse to share the path. WAL mode, `foreign_keys = ON`, `synchronous = NORMAL` (`lib/db/connection.ts`).
+
+### The `records` table
+
+`(type, id, json, created_at, updated_at)`, primary key `(type, id)`, index on `type`. Objects are stored as JSON; queries read all records of a type and filter in code. Record types (the `TYPE_*` constants in `lib/mock-db.ts`):
+
+| Group | Types |
+|---|---|
+| People and projects | `user`, `project`, `project_member`, `project_settings`, `system_settings` |
+| Work | `agent`, `agent_version_note`, `session`, `session_touchpoint`, `improvement_task`, `investigation`, `documentation_node`, `feedback` |
+| Repositories | `service_repository`, `parent_repository`, `repository_generated_file`, `github_authorization`, `github_org`, `github_remote_repo` |
+| Playbooks | `playbook`, `playbook_run`, `playbook_version`, `playbook_proposal`, `reference_example`, `attention_item`, `claude_usage` |
+| Autopilot | `intervention_policy`, `autopilot_audit`, `autopilot_counter` |
+
+A decision request is an `attention_item` of kind `decision`.
+
+### Other tables
+
+| Table | Holds |
+|---|---|
+| `metadata` | key/value: schema version, id counters, dispatch status, waiting batches, integration state |
+| `secure_settings` | encrypted settings (GitHub app client id, client secret, callback URL) |
+| `repositories` | project repositories (one `parent` per project, any number of `module`) |
+| `claude_runtime_sessions` | one row per user, project, app session and browser tab; host state and `host_last_offset` |
+| `claude_permission_requests` | open tool permission requests |
+| `scheduled_jobs`, `job_runs`, `scheduler_locks` | the scheduler (`lib/scheduler.ts`) |
+| `oauth_records` | authorization codes, access and refresh tokens (created by `lib/oauth.ts`) |
+
+Tables are created by `initializeSchema()` with `CREATE TABLE IF NOT EXISTS`, except `oauth_records`. Columns added later use a guarded `ALTER TABLE` (`ensureScheduledJobColumns`, `applyUpgradeToV10`).
+
+## Files next to the database
+
+| Path under the data root | Writer | Content |
+|---|---|---|
+| `runtime-sessions/<id>/` (`events.ndjson`, `stdin.ndjson`, `stdout.ndjson`, meta) | agent host and app | conversation logs, folders 0700, files 0600 (`lib/claude/runtime-session-log.ts`) |
+| `agent-host/state.json` | agent host | conversation states and the pause set |
+
+## Data schema version and upgrades
+
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"11"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+
+- `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version after each step.
+- A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
+- `tests/data-schema-version.test.ts` fails when the two numbers differ (a bump on one side once crash-looped a deploy).
+- Upgrade steps must be idempotent and safe on a fresh database (version 0 runs every step, including seeding).
+- There is no downgrade path and a step is not wrapped in one transaction.
+
+| Version | Change |
+|---|---|
+| 1 | schema, seed data, `repositories` backfill |
+| 2, 3 | system settings normalised |
+| 4 | `scheduled_jobs.cron_expression` |
+| 5 | GitHub access tokens encrypted |
+| 6 | playbook versions, feedback defaults |
+| 7 | intervention policy per project |
+| 8 | parallel session limits |
+| 9 | owner playbooks (no stored change) |
+| 10 | agent host columns |
+| 11 | dispatch holds, `baseCommit`, rejected sessions closed |
+
+## Id allocation
+
+`nextSequentialId(type, prefix, floor)` returns `<prefix><n>` (for example `s-…`, `u-…`, `it-…`). It takes the larger of the highest existing id and a stored counter `metadata.id_counter:<prefix>`, adds one and stores it. Ids are therefore not reused after a deletion (`tests/record-ids.test.ts`).
+
+## Backups
+
+**The app makes no backup of the database, the data root or the volumes**, and no backup is taken before an upgrade step. Backing up the `rf_data` volume is outside this repository. This is a gap (`../security/threat-model.md`). The git "rescue" branches protect uncommitted code only (`lib/git-worktrees.ts`, `lib/git-runtime.ts`).

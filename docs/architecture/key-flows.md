@@ -1,0 +1,62 @@
+# Key flows
+
+Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../AGENT_HOST.md`, `../PLAYBOOKS.md`, `../OWNERS.md`.
+
+## Dispatch
+
+`lib/dispatch/controller.ts`, `lib/autonomy/dispatcher.ts`. No Claude calls decide what runs.
+
+- **Events** (`lib/dispatch/events.ts`: session ended, integrated, tasks queued, decision answered, settings changed, spend window, boot) run a pass after a 15 s debounce.
+- **Fallback timer** (`lib/dispatch/cadence.ts`): 3 minutes when there is work or after an event, else doubled up to 60; a known end of a hold or limit brings it forward.
+- **One pass per project**; passes, waiting-session starts and approved decisions share `lib/dispatch/lock.ts`.
+- **Batches**: queued tasks allowed by `task_dispatch`, grouped by type and area, at most 3 (`MAX_BATCH_SIZE`).
+- **Areas** (`lib/dispatch/areas.ts`): paths in the text or plan, else keywords. Overlapping areas do not run together; `AGENTS.md`, `CLAUDE.md`, `IMPLEMENTATION_PLAN.md` and `SPEC.md` never collide; an `unknown` batch waits only for another unknown one.
+- **Limits** (`lib/parallel/capacity.ts`): the project's `maxParallelSessions` (default 2, factory 3), never above the global cap (default 4). Starts reserve a slot.
+- **Waits**: budget guard (`lib/autonomy/guards.ts`), failure holds (5 to 60 minutes), usage limit (`lib/dispatch/usage-limit.ts`), host backoff. A rejected plan closes its session and holds its tasks 24 hours.
+
+## Planning
+
+- Dispatched plans run in their own lane (`runInPlanLane`, `lib/claude/background-jobs.ts`) as a read-only one-shot (`lib/claude/session-plan.ts`).
+- The plan reads a detached **plan checkout** of the commit the session will start from (`lib/plan-checkout.ts`, `lib/git-base.ts`): a branch the brief names, else local `rf/integration` when ahead of the default branch, else the default branch.
+- **Gate** (`decidePlanApproval`): `auto`, `ask` or `ask_when_risky`. Risky: a new repository, the file-count limit, or text about sign-in, secrets, the git runtime, the sandbox or data migrations.
+- **Owner plan review** (`lib/playbooks/owner-review.ts`): for risky or hard-stop plans unless the policy is "ask every plan". All approving replaces asking, except on a hard stop. Concrete change requests regenerate the plan, at most `RF_MAX_PLAN_REVISIONS` (2) times. Otherwise a decision carries what the owners said.
+
+## Sessions in worktrees
+
+- `prepareSessionWorkspace` (`lib/session-workspace.ts`) creates `code/<project>/worktrees/<session>` (`lib/git-worktrees.ts`) and records branch and `baseCommit`. Without a worktree the session does not start (legacy conversations keep the shared checkout `code/<project>/repo`).
+- The app starts the conversation through `HostSessionLink` (`lib/claude/background-runtime.ts`, or `app/api/claude/stream/route.ts` for a browser). The host spawns `claude` as the project user with `withProjectEnv`; only Claude credentials travel in the request.
+- The host logs every event with an offset; the app's **runtime recorder** (`lib/claude/runtime-recorder.ts`) applies them to the database from `host_last_offset`. Browsers get them as SSE and replay with `Last-Event-ID`.
+- The execution prompt is sent only to a conversation that never existed; the host refuses it otherwise.
+- Idle conversations stop after 30 minutes; a completed or failed session stops at once (`lib/agent-host/release.ts`).
+
+## Finished work and owner review
+
+`lib/autonomy/finished-work.ts`, at the end of a successful turn and on every autopilot scan; each idle turn once.
+
+1. A final message that asks or reports a blocker becomes a decision.
+2. Work handed back from integration must contain `rf/integration`.
+3. In the worktree, as the project user without a Claude login: commits since `baseCommit`, clean tree, `npm run typecheck`, `npm test`.
+4. If all pass, owners whose `ownedPaths` or `reviewPaths` match the diff review it one after another; all must approve. `request_changes` resumes the session with the reasons (counted against the failure limit); `escalate` or an unavailable review asks a person. A change that weakens a security document, or touches the host safety list or `lib/autonomy/policy*.ts`, asks a person.
+5. `session_acceptance` gate: accept (`transitionSession` to completed) or raise a decision.
+
+## Integration and hand-backs
+
+`lib/integration.ts`, only when the project's parallel limit is above 1.
+
+- One worker per project merges accepted branches in acceptance order, `--no-ff`, in `code/<project>/integration`, then runs typecheck and tests (missing scripts are skipped). It does **not** run its own owner review.
+- Conflict or failing checks: `rf/integration` is restored and the session is resumed with a message to merge `rf/integration` into its branch. After 3 hand-backs (`MAX_INTEGRATION_RETRIES`) a person is asked.
+- When the queue is empty, `rf/integration` is pushed (no force) and reported as ready. A person merges it.
+
+## Restart recovery
+
+- Web restart: conversations keep running in the host; the app resubscribes (`lib/agent-host/reconcile.ts`, every 15 s and before each scan).
+- Host update: drain pauses at a turn boundary; the app resumes with `claude --resume` (`lib/agent-host/update.ts`).
+- Conversations the host does not have (crash, lost state): `lib/autonomy/recovery.ts` resumes executing sessions with a short message; repeated failures ask a person.
+- Background jobs: pending reflections are re-queued, running investigations and orphaned playbook runs are failed, worktrees of missing sessions are removed after a rescue commit (`lib/startup.ts`).
+
+## Playbooks and scheduler
+
+- `lib/scheduler.ts`: polls every 60 s, takes a lock in `scheduler_locks`, runs due jobs (`cron` in UTC, or `daily_midnight`). Jobs: `claude_auto_update`, `autopilot_scan` (every 5 minutes), `playbook:<id>`.
+- Autopilot scan (`lib/autonomy/autopilot.ts`): reconcile the host, recover, check finished work, route proposals, start waiting sessions, resume integration, sweep worktrees.
+- A playbook run (`lib/playbooks/runner.ts`) collects redacted context, runs a read-only one-shot with budget and turn limits, and turns findings into attention items or queued tasks.
+- Owner runs (`lib/playbooks/owner-run.ts`) answer consults and reviews, with owned documents loaded first (12,000 characters per file, 36,000 per owner: `lib/playbooks/collectors/owned-documents.ts`).
