@@ -21,7 +21,7 @@ One file: `RF_DB_PATH` (default `<data root>/recursive-factory.sqlite`); tests u
 | Group | Types |
 |---|---|
 | People and projects | `user`, `project`, `project_member`, `project_settings`, `system_settings` |
-| Work | `agent`, `agent_version_note`, `session`, `session_touchpoint`, `improvement_task`, `investigation`, `documentation_node`, `feedback` |
+| Work | `agent`, `agent_version_note`, `session`, `session_touchpoint`, `improvement_task`, `investigation`, `documentation_node`, `feedback`, `feedback_prompt_state` |
 | Repositories | `service_repository`, `parent_repository`, `repository_generated_file`, `github_authorization`, `github_org`, `github_remote_repo` |
 | Playbooks | `playbook`, `playbook_run`, `playbook_version`, `playbook_proposal`, `reference_example`, `attention_item`, `claude_usage` |
 | Autopilot | `intervention_policy`, `autopilot_audit`, `autopilot_counter` |
