@@ -111,7 +111,7 @@ orphaned by a restart are failed at boot.
 
 Agents do **not** get access to logs, the database or secrets (those are root-only on purpose). The app gathers context
 itself; each collector is failure-isolated (a failure becomes a note in the prompt), redacted (`lib/playbooks/text.ts`:
-bearer tokens, secret-looking keys, well-known token shapes, URL credentials, JWTs, private keys, email addresses), and capped at 6000
+bearer tokens, secret-looking keys, well-known token shapes, URL credentials, JWTs, private keys, email addresses except the user `git` in an SSH remote with a repository path), and capped at 6000
 characters with a visible truncation marker. The output is available as `{{collector_id}}`.
 
 | Collector | Content |
@@ -141,6 +141,9 @@ storage and other paths also redact.
 
 The token shapes and secret key names (`lib/logging/redaction-patterns.ts`) are shared with the server logger, so a change
 there also changes what is logged. The email and free-text `key=value` patterns in `text.ts` apply to `redactText` only.
+The email pattern keeps one form, so push errors stay readable: `git@host:owner/repo` (at the start of the text, after
+whitespace or `url=`, or inside quotes or brackets that do not follow a word) and `ssh://git@host[:port]/owner/repo`. Any other user, and `git@host`
+without a repository path, is redacted.
 
 Other variables: `{{now}}`, `{{project_name}}`, `{{window_hours}}`, `{{input}}`.
 
