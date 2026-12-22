@@ -589,3 +589,9 @@ Not done or not verified:
 
 - [x] it-551: `AGENTS.md` warns that parallel sessions can take the same data schema version: version-agnostic assertions, self-contained steps, and a renumber check after merging `rf/integration`
 - [x] it-552: the execution prompt asks for a commit per plan phase and a one-line status before long tool runs, keeping the secret and hard-stop limits
+
+## Improvement tasks from s-1209 and s-1210
+
+- [x] it-517: `docs/PLAYBOOKS.md` states that only the `standard`, `power_user` and `admin` roles exist (no read-only project role; a role that is read-only would need its own approved task), with an exhaustive role test
+- [x] it-518: `docs/PLAYBOOKS.md` lists where `redactText` is applied; a test checks that ordinary session text survives redaction while email addresses are removed
+- [x] it-521: the failure-triggered review runner test injects `startReview` and no longer launches a real reviewer run
