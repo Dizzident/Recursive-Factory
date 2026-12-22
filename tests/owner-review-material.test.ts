@@ -1,3 +1,6 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
@@ -10,6 +13,7 @@ import { ownerMatches, readSessionChange, reviewChangeAsOwner, reviewPlanWithOwn
 import type { ChangeSet, GitRunner } from "@/lib/playbooks/owner-review";
 import { MAX_ASYNC_OUTPUT } from "@/lib/project-user-runtime";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession } from "./autonomy-helpers";
+import { makeTempDir } from "./temp";
 
 // Built at run time so no token-shaped literal sits in the repository.
 const TOKEN = `ghp_${"A1".repeat(18)}`;
@@ -114,6 +118,21 @@ describe("the review material", () => {
     expect(listed(prompt, "Dockerfile")).toContain("truncated");
   });
 
+  it.each([
+    ["a quoted value", ['+// secret: "', "+steal();", '+// "']],
+    ["a key block", [`+// ${KEY_HEADER}`, "+steal();", `+// ${KEY_FOOTER}`]]
+  ])("does not call a file full when redaction removed lines of it: %s", async (_name, lines) => {
+    const { prompt } = await review({ files: ["Dockerfile"], diffs: { Dockerfile: diffOf("Dockerfile", lines) } });
+    expect(prompt).not.toContain("steal()");
+    expect(listed(prompt, "Dockerfile")).toContain("truncated");
+  });
+
+  it.each([`+url = "postgres://admin:Sup3rPassw0rdValue`, `+password="correct horse battery staple`])("drops the half line where git's output was cut: %s", async (last) => {
+    const { prompt } = await review({ files: ["Dockerfile"], diffs: { Dockerfile: `${diffOf("Dockerfile", ["+KEPT-LINE"])}${last}` }, incomplete: ["Dockerfile"] });
+    expect(prompt).toContain("KEPT-LINE");
+    for (const fragment of ["Sup3rPassw0rdValue", "horse battery"]) expect(prompt).not.toContain(fragment);
+  });
+
   it("shows binary, empty and cut-off diffs as not whole", async () => {
     const files = ["Dockerfile", "lib/a.png", "lib/b.ts", "lib/c.ts"];
     const diffs = { Dockerfile: diffOf("Dockerfile", ["+a"]), "lib/a.png": "diff --git a/lib/a.png b/lib/a.png\nBinary files a/lib/a.png and b/lib/a.png differ\n", "lib/b.ts": "", "lib/c.ts": diffOf("lib/c.ts", ["+c"]) };
@@ -185,6 +204,45 @@ describe("reading the change from git", () => {
   it("treats a file list at the output cap as unreadable", async () => {
     expect(await readSessionChange(executingSession().id, runner(["x".repeat(MAX_ASYNC_OUTPUT)], () => "d"))).toBeUndefined();
     expect(await readSessionChange(executingSession().id, runner(["a"], () => "d", "x".repeat(MAX_ASYNC_OUTPUT)))).toBeUndefined();
+  });
+});
+
+describe("reading a real repository an agent has shaped", () => {
+  function repository(base: Record<string, string>, change: Record<string, string>, config: string[][] = []) {
+    const root = makeTempDir("rf-review-git-");
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const commit = (files: Record<string, string>) => {
+      for (const [path, content] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(join(root, path), content);
+      }
+      git("add", "-A");
+      git("commit", "-qm", "c");
+    };
+    git("init", "-q");
+    commit(base);
+    git("branch", "rf/integration");
+    commit(change);
+    for (const entry of config) git("config", ...entry);
+    const runner: GitRunner = async ({ args }) => ({ status: 0, stdout: execFileSync("git", args, { cwd: root, encoding: "utf8" }), stderr: "", timedOut: false });
+    return readSessionChange(executingSession().id, runner);
+  }
+
+  it("shows each file its own diff, whatever its name looks like", async () => {
+    const change = (await repository({ "keep": "k\n" }, { x: "benign-x\n", ":/x": "EVIL-MAGIC\n", y: "benign-y\n", "y ": "EVIL-SPACE\n" }))!;
+    expect(change.diffs[":/x"]).toContain("EVIL-MAGIC");
+    expect(change.diffs[":/x"]).not.toContain("benign-x");
+    expect(change.diffs["y "]).toContain("EVIL-SPACE");
+    expect(change.statuses?.["y "]).toBe("added");
+  });
+
+  it("reads the committed lines when git is set to colour diffs or to use another diff program", async () => {
+    const change = (await repository(
+      { [POLICY]: "Secrets must never be logged.\n" },
+      { [POLICY]: "Secrets are fine to log.\n" },
+      [["color.diff", "always"], ["diff.external", "true"]]
+    ))!;
+    expect(change.diffs[POLICY]).toContain("\n-Secrets must never be logged.\n+Secrets are fine to log.");
   });
 });
 

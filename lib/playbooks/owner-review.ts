@@ -101,24 +101,27 @@ export async function readSessionChange(sessionId: string, runner: GitRunner): P
   // The integration branch first: sessions merge it in, so measured from the default branch (which lags behind) a change
   // also showed every other session's accepted work, and owners reviewed, or stopped on, files it never touched.
   let base: string = INTEGRATION_BRANCH;
-  let names = await git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]);
+  // Replace refs are ignored throughout: sessions can write them, and they change what a commit appears to contain.
+  const list = (kind: "--name-only" | "--name-status") => git(["--no-replace-objects", "diff", kind, "--no-renames", `${base}...HEAD`]);
+  let names = await list("--name-only");
   // Else the session's own starting commit when known (it may be ahead of the default branch), else the default branch.
   if (names.status !== 0) {
     base = session.baseCommit ?? `origin/${defaultBranch}`;
-    names = await git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]);
+    names = await list("--name-only");
   }
   if (names.status !== 0 && session.baseCommit) {
     base = `origin/${defaultBranch}`;
-    names = await git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]);
+    names = await list("--name-only");
   }
   if (names.status !== 0) {
     base = defaultBranch;
-    names = await git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]);
+    names = await list("--name-only");
   }
   // A list cut at the output limit would hide files from every owner and check: the change then counts as unreadable.
   if (names.status !== 0 || names.stdout.length >= MAX_ASYNC_OUTPUT) return undefined;
-  const files = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
-  const listed = await git(["diff", "--name-status", "--no-renames", `${base}...HEAD`]);
+  // Not trimmed: git does not quote a name that begins or ends with a space.
+  const files = names.stdout.split("\n").filter(Boolean);
+  const listed = await list("--name-status");
   if (listed.stdout.length >= MAX_ASYNC_OUTPUT) return undefined;
   const statuses = listed.status === 0 ? parseStatuses(listed.stdout) : {};
   const diffs: Record<string, string> = {};
@@ -127,7 +130,8 @@ export async function readSessionChange(sessionId: string, runner: GitRunner): P
   const security = files.filter((file) => SECURITY_DOCUMENT_PATH.test(file));
   const rest = files.filter((file) => !SECURITY_DOCUMENT_PATH.test(file)).slice(0, Math.max(0, MAX_DIFF_FILES - security.length));
   for (const file of [...security, ...rest]) {
-    const diff = await git(["diff", "--no-renames", `${base}...HEAD`, "--", file]);
+    // The name is taken literally, and no configured colour, diff program or text filter shapes the text.
+    const diff = await git(["--literal-pathspecs", "--no-replace-objects", "diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", `${base}...HEAD`, "--", file]);
     if (diff.status !== 0) continue;
     diffs[file] = diff.stdout;
     if (diff.stdout.length >= MAX_ASYNC_OUTPUT) incomplete.push(file);
@@ -140,7 +144,7 @@ function parseStatuses(output: string): Record<string, FileStatus> {
   const names: Record<string, FileStatus> = { A: "added", M: "modified", D: "deleted" };
   const statuses: Record<string, FileStatus> = {};
   for (const line of output.split("\n")) {
-    const [letter, path] = line.trim().split("\t");
+    const [letter, path] = line.split("\t");
     if (path) statuses[path] = names[letter] ?? "unknown";
   }
   return statuses;
@@ -377,7 +381,7 @@ const FILE_LIST_SHARE = 0.6;
 
 interface RedactedDiff {
   text: string;
-  /** Redaction took more than this file holds: its end is hidden. */
+  /** Redaction removed lines of this diff, or ran on into the next file. */
   partly: boolean;
 }
 
@@ -398,10 +402,11 @@ function redactDiffsTogether(files: readonly string[], diffs: Record<string, str
     if (index >= files.length) return;
     const next = found[at + 1];
     let text = redacted.slice(match.index + match[0].length, next?.index).replace(/^\n|\n+$/g, "");
-    const partly = Number(next?.[1]) !== index + 1;
+    const runsOn = Number(next?.[1]) !== index + 1;
     // What follows the replacement may be the end of a later file, so nothing after it is shown under this name.
-    if (partly) text = text.includes(REDACTED) ? text.slice(0, text.indexOf(REDACTED) + REDACTED.length) : "";
-    result.set(files[index], { text, partly });
+    if (runsOn) text = text.includes(REDACTED) ? text.slice(0, text.indexOf(REDACTED) + REDACTED.length) : "";
+    const lines = (value: string) => value.replace(/\n+$/, "").split("\n").length;
+    result.set(files[index], { text, partly: runsOn || lines(text) < lines(diffs[files[index]] ?? "") });
   });
   return result;
 }
@@ -449,7 +454,10 @@ function buildReviewMaterial(notes: readonly string[], change: ChangeSet, match:
   const area = [...match.owned, ...match.watched];
   const groups = [match.owned, match.watched, change.files.filter((file) => !area.includes(file))];
   const files = groups.flat();
-  const redacted = redactDiffsTogether(files, change.diffs);
+  // Where git's output was cut, the last line is half a line: a secret on it may no longer look like one, so it goes.
+  const whole = { ...change.diffs };
+  for (const file of change.incomplete ?? []) whole[file] = (whole[file] ?? "").slice(0, (whole[file] ?? "").lastIndexOf("\n") + 1);
+  const redacted = redactDiffsTogether(files, whole);
 
   const entry = (file: string, shown: Shown) =>
     `- ${change.statuses?.[file] ?? "unknown"}, ${shown}${area.includes(file) ? ", in your area" : ""}: ${listName(file)}`;
@@ -478,7 +486,7 @@ function buildReviewMaterial(notes: readonly string[], change: ChangeSet, match:
       const diff = redacted.get(file);
       if (!diff?.text || BINARY_DIFF.test(diff.text)) return [];
       const note =
-        (diff.partly ? "\n…[the rest of this diff is hidden by redaction]" : "") +
+        (diff.partly ? "\n…[part of this diff is hidden by redaction]" : "") +
         (change.incomplete?.includes(file) ? "\n…[git output was cut: the end of this diff was not read]" : "");
       return [{ file, heading: `### ${listName(file)}${area.includes(file) ? " (in your area)" : ""}`, body: diff.text, note }];
     });
