@@ -637,3 +637,8 @@ All four are instructions to agents: tests check the wording, nothing enforces i
 ## Improvement tasks from s-1240
 
 - [x] it-622: `AGENTS.md` says a session may or may not have a Claude login, forbids real `claude` calls from a session and plans them as a step a person runs (`tests/agents-instructions.test.ts`). A written rule only; nothing enforces it
+
+## Improvement tasks from s-1228 and s-1234
+
+- [x] it-610: `AGENTS.md` says to print only the tail of saved test output and to check the test command's own exit status. The proposed before-and-after /tmp comparison was deliberately left out: `AGENTS.md` forbids listing /tmp
+- [x] it-613: `AGENTS.md` asks for a security change-log line in the same commit; the app skips its follow-up task when the session's diff already adds its own line (`tests/owners-review.test.ts`)

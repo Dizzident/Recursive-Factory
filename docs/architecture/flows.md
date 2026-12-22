@@ -39,7 +39,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 2. Work handed back from integration must contain `rf/integration`.
 3. In the worktree, as the project user without a Claude login: commits since `baseCommit`, clean tree, `npm run typecheck`, `npm test`.
 4. If all pass, owners whose `ownedPaths` or `reviewPaths` match the diff review it, in parallel (see Workflows); all must approve. `request_changes` resumes the session with the reasons (counted against the failure limit); `escalate` or an unavailable review asks a person. A change that weakens a security document, or touches the host safety list or `lib/autonomy/policy*.ts`, asks a person.
-5. `session_acceptance` gate: accept (`transitionSession` to completed) or raise a decision.
+5. `session_acceptance` gate: accept (`transitionSession` to completed) or raise a decision. After automatic acceptance of work the Security owner approved, a task to add the security change-log line is queued, unless the session's diff already adds its own; work a person accepts gets no such task.
 
 ## GitHub traffic
 
