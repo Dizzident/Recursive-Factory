@@ -136,6 +136,24 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("keeps plan edits to the session's own task", () => {
+    expect(sessionSection()).toContain(
+      "In `IMPLEMENTATION_PLAN.md`, tick or edit only the checkbox lines of your own task. Never tick, reword, reorder or reformat another task's lines; record new work as new lines.",
+    );
+  });
+
+  it("asks to append Known gaps without renumbering them", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "Before adding a Known gap to `docs/security/threat-model.md`, run `git merge rf/integration` (if that branch exists).",
+      "Add the gap as a new last item with the next free number.",
+      "Never renumber or reorder existing gaps, which are cited by number; edit an existing gap only when your task changes that risk.",
+      "If a later merge conflicts there, keep both sides' gaps, give your own new gap the next number and update your references to it.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("warns about schema-version collisions between parallel sessions", () => {
     const section = sessionSection();
     for (const rule of [
