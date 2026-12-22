@@ -706,3 +706,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Improvement task it-711 (s-1311): integration conflicts on the plan and security documents
 
 - [x] it-711: `AGENTS.md` asks a session to edit only its own task's plan checkboxes and to append Known gaps without renumbering; tests check both rules, the gap numbering, and that integration never resolves the threat model or host safety list itself. The checkbox and gap rules are written only, not enforced by the app, and threat-model conflicts can still happen and go back to the session
+
+## Improvement task it-680 (s-1313): commands that wait on stdin
+
+- [x] it-680: the session notes in `AGENTS.md` say not to run a command that reads stdin with nothing feeding it, to run multi-step scripts with `< /dev/null`, and to give each step of a long loop its own `timeout` (`tests/agents-instructions.test.ts`). Written rule only; not enforced by the app and not tried in a real Claude run
