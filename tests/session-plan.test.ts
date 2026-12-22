@@ -58,6 +58,13 @@ describe("buildPlanPrompt", () => {
     expect(prompt).not.toContain("Advice from the owners");
   });
 
+  it("asks a plan that limits who sees an item to also cover who can act on it", () => {
+    const instructions = buildPlanPrompt(baseInput).split("## Instructions")[1];
+    expect(instructions).toContain(
+      "If the change limits who can see an item, list every way to read it and act on it (list, count, detail, server actions, API routes, where they exist), state who is allowed for each, and include a test that a refused user cannot act on it."
+    );
+  });
+
   it("adds the owners' advice, redacted and capped, and redacts the request, notes and rejected plan", () => {
     const secret = "sk-ant-abcdefghijklmnopqrstuvwx";
     const prompt = buildPlanPrompt({
