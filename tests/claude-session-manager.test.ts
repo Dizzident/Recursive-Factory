@@ -43,6 +43,19 @@ describe("ClaudeSessionManager", () => {
     expect(argsFor()).not.toContain("--permission-mode");
   });
 
+  it("always denies rm and sudo: a custom list only adds rules", () => {
+    const deniedFor = (disallowedTools?: string[]) => {
+      const spawnImpl = vi.fn((..._args: unknown[]) => createFakeChild() as never);
+      new ClaudeSessionManager({ cwd: process.cwd(), env: { ...process.env }, disallowedTools }, { mode: "api_key" }, spawnImpl).start("Go");
+      const args = spawnImpl.mock.calls[0][1] as string[];
+      return args[args.indexOf("--disallowedTools") + 1]!.split(",");
+    };
+
+    expect(deniedFor(undefined)).toEqual(["Bash(rm *)", "Bash(sudo *)"]);
+    expect(deniedFor([])).toEqual(["Bash(rm *)", "Bash(sudo *)"]);
+    expect(deniedFor(["Bash(curl *)", "Bash(rm *)"])).toEqual(["Bash(rm *)", "Bash(sudo *)", "Bash(curl *)"]);
+  });
+
   it("spawns with exactly the env it was given, never the app's own environment", () => {
     vi.stubEnv("SESSION_SECRET", "app-secret");
     try {

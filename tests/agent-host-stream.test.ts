@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -24,6 +24,7 @@ import type { ClaudeSseFrame } from "@/lib/claude/types";
 import { hasProjectAccess, listUsers } from "@/lib/mock-db";
 import { clearBusyProject, executingSession } from "./autonomy-helpers";
 import { MOCK_CLAUDE, startTestHost, isolateTempDir, waitUntil } from "./agent-host-harness";
+import { makeTempDir } from "./temp";
 
 isolateTempDir();
 
@@ -105,6 +106,22 @@ describe("GET /api/claude/stream (host-backed)", () => {
     expect(resumedIds[0]).toBe(lastSeen + 1);
     expect(resumed.some((entry) => entry.frame.event.type === "user_message" && entry.frame.event.text === "more work")).toBe(true);
     await waitUntil(async () => (await host.client.status(runtimeSessionId)).sessions[0]!.state === "idle", 3000, "idle");
+  });
+
+  it("starts the conversation with the deny list its execution prompt names", async () => {
+    clearBusyProject();
+    const log = join(makeTempDir("rf-stream-log-"), "claude.log");
+    await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), MOCK_CLAUDE_LOG: log, ...(env ?? {}) }) as NodeJS.ProcessEnv });
+    const session = executingSession({ idle: false });
+    vi.mocked(getSessionUser).mockResolvedValue(admin);
+    process.env.PATH = `${join(__dirname, "fixtures", "bin")}:${process.env.PATH}`;
+
+    await readStream(await get(session.id), hasResult);
+
+    const lines = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    const args: string[] = lines.find((entry) => entry.started).args;
+    expect(args[args.indexOf("--disallowedTools") + 1]).toBe("Bash(rm *),Bash(sudo *)");
+    expect(lines.find((entry) => entry.stdin).stdin).toContain("These are denied in this session: `rm`, `sudo`.");
   });
 
   /** A conversation started by its owner through the route, idle again, with `total` logged events. */

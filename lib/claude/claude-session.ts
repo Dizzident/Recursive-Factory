@@ -13,6 +13,11 @@ import type {
 const DEFAULT_ALLOWED_TOOLS = ["Read", "Grep", "Glob"];
 export const DEFAULT_DISALLOWED_TOOLS = ["Bash(rm *)", "Bash(sudo *)"];
 
+/** The only place a session's deny list is computed. The defaults are always kept: a custom list only adds to them. */
+export function resolveDisallowedTools(custom: readonly string[] = []): string[] {
+  return [...new Set([...DEFAULT_DISALLOWED_TOOLS, ...custom])];
+}
+
 interface SpawnFn {
   (
     command: string,
@@ -237,14 +242,12 @@ export class ClaudeSessionManager extends EventEmitter {
     ];
 
     const allowedTools = this.options.allowedTools?.length ? this.options.allowedTools : DEFAULT_ALLOWED_TOOLS;
-    const disallowedTools = this.options.disallowedTools?.length ? this.options.disallowedTools : DEFAULT_DISALLOWED_TOOLS;
+    const disallowedTools = resolveDisallowedTools(this.options.disallowedTools);
 
     if (allowedTools.length) {
       args.push("--allowedTools", allowedTools.join(","));
     }
-    if (disallowedTools.length) {
-      args.push("--disallowedTools", disallowedTools.join(","));
-    }
+    args.push("--disallowedTools", disallowedTools.join(","));
     if (this.options.permissionMode) {
       args.push("--permission-mode", this.options.permissionMode);
     }

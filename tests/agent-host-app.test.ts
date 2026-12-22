@@ -93,6 +93,17 @@ describe("web restart survival", () => {
     expect(replayed).toEqual(replayed.map((_, index) => index));
   });
 
+  it("tells the agent the same denied commands the CLI is started with, custom rules included", async () => {
+    const host = await mockHost();
+    const session = executingSession({ idle: false });
+    await startAgentInBackground({ sessionId: session.id }, { ...deps(host), disallowedTools: ["Bash(curl *)"] });
+    await waitUntil(() => lines().some((entry) => entry.stdin), 5000, "the prompt at the process");
+
+    const args: string[] = starts()[0]!.args;
+    expect(args[args.indexOf("--disallowedTools") + 1]).toBe("Bash(rm *),Bash(sudo *),Bash(curl *)");
+    expect(lines().find((entry) => entry.stdin)!.stdin).toContain("These are denied in this session: `rm`, `sudo`, `curl`.");
+  });
+
   it("the host receives credentials only, never the app's secrets", async () => {
     expect(credentialEnvOnly({ ANTHROPIC_API_KEY: "k", CLAUDE_CODE_OAUTH_TOKEN: "t", SESSION_SECRET: "s", APP_ENCRYPTION_KEY: "e", RF_DB_PATH: "/x", PATH: "/bin" } as unknown as NodeJS.ProcessEnv)).toEqual({ ANTHROPIC_API_KEY: "k", CLAUDE_CODE_OAUTH_TOKEN: "t" });
     const host = await mockHost();

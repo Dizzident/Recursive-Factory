@@ -1,3 +1,4 @@
+import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
 import { capText, redactText } from "@/lib/playbooks/text";
@@ -303,12 +304,18 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
   return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan) };
 }
 
+/** `Bash(rm *)` reads as `rm`; any other rule shape is quoted as it is. */
+function deniedName(rule: string): string {
+  return `\`${/^Bash\(([^\s()*]+) \*\)$/.exec(rule)?.[1] ?? rule}\``;
+}
+
 /**
  * Builds the first message for the execution run. Execution starts from the
  * approved plan rather than the raw initial prompt.
  */
 export function buildExecutionPrompt(
-  session: Pick<Session, "initialPrompt" | "plan" | "refinement"> & { id?: string; projectId?: string; worktreePath?: string; branchName?: string; baseBranch?: string }
+  session: Pick<Session, "initialPrompt" | "plan" | "refinement"> & { id?: string; projectId?: string; worktreePath?: string; branchName?: string; baseBranch?: string },
+  disallowedTools?: readonly string[]
 ): string {
   const approvedPlan = session.plan
     .split("\n")
@@ -327,6 +334,9 @@ export function buildExecutionPrompt(
     "- Commit your finished work on that branch and leave the working tree clean.",
     "- Do not push: you have no GitHub credentials. When the session is completed, Recursive Factory pushes your branch for review.",
     "- Do not change the repository's git config or hooks.",
+    "- Before each commit, run the project's typecheck and tests. If the project has none, or they fail, say so.",
+    "- Leave no temporary files or other artifacts behind. Report the full path of any you cannot remove.",
+    `- These are denied in this session: ${resolveDisallowedTools(disallowedTools).map(deniedName).join(", ")}. Do not work around a denial, for example with another command or script that does the same.`,
     "- Before starting, check `git status`, the current branch and `git log` for work that already matches the plan. If it is there and the tests pass, report it as done instead of repeating it (the task may have been re-submitted).",
     "- When a new test is meant to catch a regression, commit your work, temporarily revert the change it guards, confirm the test fails, then restore it, confirm the test passes and leave no temporary revert behind. Do not use `git stash` or `git reset --hard` for this. If you did not do this, do not claim the test would catch it.",
     ...buildOwnerGuidance(session.projectId)
@@ -358,10 +368,11 @@ export function buildExecutionPrompt(
  */
 export function initialExecutionPrompt(
   session: Pick<Session, "initialPrompt" | "plan" | "refinement" | "claudeSessionId"> & { id?: string; projectId?: string; worktreePath?: string; branchName?: string; baseBranch?: string },
-  runtimeClaudeSessionId?: string
+  runtimeClaudeSessionId?: string,
+  disallowedTools?: readonly string[]
 ): string {
   if (runtimeClaudeSessionId?.trim() || session.claudeSessionId?.trim()) {
     return "";
   }
-  return buildExecutionPrompt(session);
+  return buildExecutionPrompt(session, disallowedTools);
 }

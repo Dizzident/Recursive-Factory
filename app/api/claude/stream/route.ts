@@ -7,6 +7,7 @@ import type { HostSubscription } from "@/lib/agent-host/client";
 import { HostSessionLink, credentialEnvOnly } from "@/lib/agent-host/session-link";
 import { resolveStartOffset, resolveTail } from "@/lib/agent-host/stream-offset";
 import { noteHostReachable, noteHostUnreachable } from "@/lib/agent-host/backoff";
+import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { initialExecutionPrompt } from "@/lib/claude/session-plan";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
@@ -189,7 +190,9 @@ export async function GET(request: Request) {
 
   // The conversation lives in the agent host: attach to its process (a restart of this server did not touch it), or
   // start one. A paused conversation (host update) stays paused and is resumed by the host's update flow.
-  const initialPrompt = initialExecutionPrompt(getSessionById(appSessionId) ?? appSession, runtimeSession.claudeSessionId);
+  // One list for the prompt that names the denied commands and for the CLI that denies them.
+  const disallowedTools = resolveDisallowedTools();
+  const initialPrompt = initialExecutionPrompt(getSessionById(appSessionId) ?? appSession, runtimeSession.claudeSessionId, disallowedTools);
   let mode: "attached" | "started" | "paused";
   try {
     mode = await runtimeSession.manager.attachOrStart({
@@ -201,6 +204,7 @@ export async function GET(request: Request) {
       options: {
         maxTurns: EXECUTION_MAX_TURNS,
         permissionMode: settings.sessionPermissionMode,
+        disallowedTools,
         resumeSessionId: runtimeSession.claudeSessionId || appSession.claudeSessionId
       },
       message: initialPrompt || undefined,
