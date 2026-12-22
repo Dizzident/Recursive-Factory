@@ -71,13 +71,15 @@ The digest and the Playbook Reviewer start only after every input finished, fail
 
 The project's Workflows page draws each workflow as a graph with one token per active item: pulsing while worked on, waiting at a join, amber when waiting for a person, red when failed, sliding back on a hand-back (the reason is in the token's label and title). The dashboard shows the projects with active items. Finished runs can be replayed from their thread.
 
-It is driven by a change counter streamed over SSE (`/api/projects/[projectId]/workflows/stream`, project access required; a stream ends after 5 minutes and the browser reconnects). Every state has a symbol and a text label besides its colour, there is a list alternative, `prefers-reduced-motion` removes motion, a hidden tab catches up without animating, and at most 300 tokens are drawn.
+It is driven by a change counter streamed over SSE (`/api/projects/[projectId]/workflows/stream`, project access required and re-checked before every push; a stream ends after 5 minutes and the browser reconnects). Every state has a symbol and a text label besides its colour, there is a list alternative, `prefers-reduced-motion` removes motion, a hidden tab catches up without animating, and at most 300 tokens are drawn.
 
 ## Safety and authorization
 
 - Server actions authorize inside. Enable/disable, retry limits and budgets: administrator or power user with project access. Editing the graph: administrator.
-- In **Change delivery** and **Release**, disabling the workflow, removing or changing a guarded step, moving it after the point where work takes effect, or making it wait for less is a loosening. It is never applied directly: it becomes a decision (`hard_stop:policy_change`).
-- Raising a retry limit or a budget is **not** treated as a loosening.
+- In **Change delivery** and **Release**, these are never applied directly and become a decision (`hard_stop:policy_change`): switching the workflow off, and any change to the steps (a step added or removed; its `needs`, `join`, `kind`, `role`, `uses`, `params`, `guard`, `slot` or loop targets). An approval applies only to the version it was asked about.
+- Retry limits, the budget, step names and triggers are **not** treated as loosening. Budget ($0.50 to $500) and retry limits (0 to 10) are range-checked on every change.
+- Acceptance reads every owner review upstream of it, however the steps are wired.
+- Thread evidence links must be paths inside the app (checked when stored and when shown). What steps say is redacted before it is stored, and again in the live view.
 - A diff touching `lib/workflows/templates.ts` or `lib/workflows/loosening.ts` always asks a person.
 
 ## Data
