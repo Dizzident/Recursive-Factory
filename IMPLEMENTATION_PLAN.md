@@ -494,7 +494,9 @@ Remaining
 - [ ] Not verified with the real `claude` CLI (no login in a session): the consult / verdict `--json-schema` shapes, a real read-only investigation and the Haiku audit cost are exercised with fakes only
 - [ ] Not done: the integration step (section 28) does not run its own owner review; owners review at finished-work detection, so work that conflicts at integration is reviewed again only after the agent's update turn
 - [ ] Not done: an accept by a person (decision answer) does not record the security change log entry; only automatic acceptance does
-- [ ] Not done: the planner and dispatcher do not yet call `askOwner` themselves (the API exists and is tested); only plan review and the review gate consult owners automatically
+- [x] The dispatcher and manual planner call `askOwner` before planning (it-546), with budget and failure limits (`lib/playbooks/plan-owners.ts`)
+- [x] Owner `request_changes` on a plan re-plans up to `RF_MAX_PLAN_REVISIONS`; objectors, hard stops and unavailable owners keep the user in the loop (it-561)
+- [x] Plans and session worktrees start from the same commit (`resolveSessionBase`, it-556: already in place, parity test added)
 - [ ] Not done: the Architect weekly check sees recent work through the `sessions` collector only (no merge/commit log collector); the `npm audit` collector needs network from the app container
 - [ ] Not done: the container check reads the repository's compose file, not the live container; Claude Code permission settings are read from the repository's `.claude/settings*.json`, not from the project users' homes
 - [ ] Known limit: `request_changes` hand-backs count against the policy's failure limit, then a person is asked; ownership of a path by one playbook is exclusive per project but `reviewPaths` of the templates are fixed defaults (editable per project)

@@ -2,12 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { launchBatch, MAX_PLAN_REVISIONS } from "@/lib/autonomy/dispatcher";
+import { launchBatch, MAX_PLAN_REVISIONS, parseMaxPlanRevisions } from "@/lib/autonomy/dispatcher";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { classifyDiffPolicyChange, classifyRulesChange } from "@/lib/playbooks/policy-diff";
 import { presetRules } from "@/lib/autonomy/policy";
+import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
-import { listImprovementTasks, createImprovementTaskFromPlaybook, getSessionById, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listPlaybookRuns, listPlaybooks } from "@/lib/mock-db";
+import { listImprovementTasks, createDocumentationTask, createImprovementTaskFromPlaybook, getSessionById, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listPlaybookRuns, listPlaybooks } from "@/lib/mock-db";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { ownersForPlan, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
@@ -22,12 +23,17 @@ function owners() {
 
 type Verdict = Record<string, unknown>;
 
+/** Planning consults ask for an answer, reviews for a verdict: the fakes tell them apart by the output schema. */
+const isConsult = (input: ClaudeOneShotInput) => (input.jsonSchema as { required?: string[] } | undefined)?.required?.includes("answer") ?? false;
+const consultAnswer = { ok: true as const, text: JSON.stringify({ answer: "Follow the documents.", sources: [], confidence: "high" }), costUsd: 0.01 };
+const whoIs = (input: ClaudeOneShotInput) => ((input.systemPrompt ?? "").includes("docs/security/") ? "Security" : "Architect") as "Architect" | "Security";
+
 /** A fake Claude that answers each owner's review by name (taken from the system prompt's playbook instructions). */
 function verdictsBy(map: { Architect?: Verdict; Security?: Verdict }, seen: ClaudeOneShotInput[] = []) {
   return async (input: ClaudeOneShotInput) => {
+    if (isConsult(input)) return consultAnswer;
     seen.push(input);
-    const who = (input.systemPrompt ?? "").includes("docs/security/") ? "Security" : "Architect";
-    const verdict = map[who as "Architect" | "Security"];
+    const verdict = map[whoIs(input)];
     if (!verdict) return { ok: false as const, code: "claude_error" as const, reason: "down" };
     return { ok: true as const, text: JSON.stringify(verdict), costUsd: 0.05 };
   };
@@ -39,6 +45,7 @@ const APPROVE = { decision: "approve", summary: "Fits the design." };
 beforeEach(() => {
   clearBusyProject();
   clearQueuedTasks();
+  for (const owner of listPlaybooks({ projectIds: [PROJECT] })) clearFailures("playbook", owner.id);
 });
 
 describe("owner review gate on finished work", () => {
@@ -307,6 +314,7 @@ describe("owner plan review", () => {
     setPolicy("balanced");
     let reviews = 0;
     const oneShot = async (input: ClaudeOneShotInput) => {
+      if (isConsult(input)) return consultAnswer;
       reviews += 1;
       const verdict = reviews === 1 ? { decision: "request_changes", summary: "Too broad.", reasons: ["Keep per-project users"] } : APPROVE;
       return { ok: true as const, text: JSON.stringify(verdict), costUsd: 0.01, prompt: input.prompt };
@@ -335,6 +343,151 @@ describe("owner plan review", () => {
     });
     expect(prompts).toHaveLength(1);
     expect(result).toMatchObject({ plan: "asked" });
+  });
+});
+
+describe("the plan gate with owners", () => {
+  const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
+  const planJson = (step: string, changedPaths: string[] = []) => ({ ok: true, text: JSON.stringify({ summary: "Do it", steps: [step], newRepositories: [], filesToModify: 2, changedPaths, testSuites: 1, assumptions: [] }) }) as never;
+  /** Returns the plans in turn; the last one repeats. */
+  const plans = (seen: string[], ...versions: Array<ReturnType<typeof planJson> | "fail">) => async (input: ClaudeOneShotInput) => {
+    seen.push(input.prompt);
+    const version = versions[Math.min(seen.length, versions.length) - 1];
+    return version === "fail" ? ({ ok: false, reason: "no plan", code: "claude_error" } as never) : version;
+  };
+
+  let counter = 0;
+  const codeTask = (change: string) => {
+    counter += 1;
+    return createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: `g-${counter}`, title: `Gate ${counter}`, detail: "d", recommendation: change })!;
+  };
+  const docTask = (path: string, ownerId: string) => {
+    counter += 1;
+    return createDocumentationTask({ projectId: PROJECT, ownerPlaybookId: ownerId, runId: `d-${counter}`, title: `Doc ${counter}`, proposedChange: "Update the document.", docChange: { files: [{ path, content: "# Note\n" }], reason: "stale" } })!;
+  };
+  const decisionsOpen = () => listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision");
+
+  const ask = (reasons: string) => ({ decision: "request_changes", summary: "s", reasons: [reasons] });
+  const escalate = { decision: "escalate", summary: "A person must choose.", recommendation: "Choose." };
+
+  /** Consults answer; each review takes the next verdict of its owner (the last one repeats). */
+  const reviewers = (map: Partial<Record<"Architect" | "Security", Array<Verdict | "down">>>, calls: string[] = []) => async (input: ClaudeOneShotInput) => {
+    if (isConsult(input)) return consultAnswer;
+    const who = whoIs(input);
+    calls.push(who);
+    const list = map[who] ?? [];
+    const verdict = list[Math.min(calls.filter((name) => name === who).length, list.length) - 1];
+    if (!verdict || verdict === "down") return { ok: false as const, code: "claude_error" as const, reason: "down" };
+    return { ok: true as const, text: JSON.stringify(verdict) };
+  };
+
+  beforeEach(() => setPolicy("balanced"));
+
+  it("asks about a documentation-only plan when an owner escalates or cannot review it", async () => {
+    const { security } = owners();
+    for (const verdict of [escalate, "down" as const]) {
+      clearBusyProject();
+      clearFailures("playbook", security.id);
+      const result = await launchBatch(PROJECT, [docTask("docs/notes.md", security.id)], {
+        planRunner: plans([], planJson("Change the sandbox notes")),
+        startAgent,
+        owner: { oneShot: reviewers({ Security: [verdict], Architect: [APPROVE] }) }
+      });
+      expect(result).toMatchObject({ plan: "asked" });
+    }
+  });
+
+  it("keeps a hard stop when every owner approves, also after a revision drops the wording", async () => {
+    owners();
+    const seen: string[] = [];
+    const result = await launchBatch(PROJECT, [codeTask("Change lib/git-runtime.ts")], {
+      planRunner: plans(seen, planJson("Rotate the API key in lib/git-runtime.ts"), planJson("Tidy lib/git-runtime.ts")),
+      startAgent,
+      owner: { oneShot: reviewers({ Security: [ask("Keep it small"), APPROVE], Architect: [APPROVE] }) }
+    });
+    expect(seen).toHaveLength(2);
+    expect(result).toMatchObject({ plan: "asked" });
+    expect(decisionsOpen()[0].decision?.ruleId.startsWith("hard_stop:")).toBe(true);
+  });
+
+  it("treats a planned change to the policy engine as a hard stop and has Security review it", async () => {
+    owners();
+    const calls: string[] = [];
+    const result = await launchBatch(PROJECT, [codeTask("Tidy the gates")], {
+      planRunner: plans([], planJson("Tidy the gates", ["lib/autonomy/policy.ts"])),
+      startAgent,
+      owner: { oneShot: reviewers({ Security: [APPROVE] }, calls) }
+    });
+    expect(calls).toEqual(["Security"]);
+    expect(result).toMatchObject({ plan: "asked" });
+    expect(decisionsOpen()[0].decision?.ruleId).toBe("hard_stop:policy_change");
+  });
+
+  it("asks an objector again after a revision drops its paths, and starts once it approves", async () => {
+    owners();
+    const calls: string[] = [];
+    const result = await launchBatch(PROJECT, [codeTask("Tidy the helpers")], {
+      planRunner: plans([], planJson("Edit lib/project-user-runtime.ts sandbox"), planJson("Edit the README")),
+      startAgent,
+      owner: { oneShot: reviewers({ Security: [ask("Keep per-project users"), APPROVE] }, calls) }
+    });
+    expect(calls).toEqual(["Security", "Security"]);
+    expect(result).toMatchObject({ plan: "approved" });
+    expect(decisionsOpen()).toHaveLength(0);
+  });
+
+  it("does not start a revision that is no longer flagged while its objector still asks for changes", async () => {
+    owners();
+    const calls: string[] = [];
+    const result = await launchBatch(PROJECT, [codeTask("Tidy the helpers")], {
+      planRunner: plans([], planJson("Add a migration and edit the helpers"), planJson("Edit the helpers")),
+      startAgent,
+      owner: { oneShot: reviewers({ Architect: [ask("Explain the helper")] }, calls) }
+    });
+    expect(calls).toHaveLength(1 + MAX_PLAN_REVISIONS);
+    expect(result).toMatchObject({ plan: "asked" });
+    expect(decisionsOpen()[0].detail).toContain("Explain the helper");
+    expect(listAutopilotAudit(PROJECT).filter((entry) => entry.summary.startsWith("Revised the plan of")).length).toBeGreaterThan(0);
+  });
+
+  it("escalates instead of revising when one owner asks for changes and another escalates", async () => {
+    owners();
+    const seen: string[] = [];
+    const result = await launchBatch(PROJECT, [codeTask("Change lib/project-user-runtime.ts and lib/mock-db.ts")], {
+      planRunner: plans(seen, planJson("Edit lib/project-user-runtime.ts and lib/mock-db.ts")),
+      startAgent,
+      owner: { oneShot: reviewers({ Architect: [ask("Add a test")], Security: [escalate] }) }
+    });
+    expect(seen).toHaveLength(1);
+    expect(result).toMatchObject({ plan: "asked" });
+    expect(decisionsOpen()[0].detail).toContain("A person must choose.");
+    expect(decisionsOpen()[0].detail).toContain("Add a test");
+  });
+
+  it("asks when an objector cannot review the revision, or the revision cannot be written", async () => {
+    const { security } = owners();
+    const seen: string[] = [];
+    const unavailable = await launchBatch(PROJECT, [codeTask("Change lib/project-user-runtime.ts")], {
+      planRunner: plans(seen, planJson("Edit lib/project-user-runtime.ts"), planJson("Edit the README")),
+      startAgent,
+      owner: { oneShot: reviewers({ Security: [ask("Keep users"), "down"] }) }
+    });
+    expect(seen).toHaveLength(2);
+    expect(unavailable).toMatchObject({ plan: "asked" });
+
+    clearBusyProject();
+    clearFailures("playbook", security.id);
+    const unrevised = await launchBatch(PROJECT, [codeTask("Change lib/git-runtime.ts")], {
+      planRunner: plans([], planJson("Edit lib/git-runtime.ts"), "fail"),
+      startAgent,
+      owner: { oneShot: reviewers({ Security: [ask("Keep users")] }) }
+    });
+    expect(unrevised).toMatchObject({ plan: "asked" });
+  });
+
+  it("reads the revision limit as a whole number and falls back to 2 with a warning", () => {
+    expect([undefined, "", "0", "3"].map(parseMaxPlanRevisions)).toEqual([2, 2, 0, 3]);
+    expect(["x", "-1", "1.5", "Infinity"].map(parseMaxPlanRevisions)).toEqual([2, 2, 2, 2]);
   });
 });
 

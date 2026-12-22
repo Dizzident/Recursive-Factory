@@ -2,7 +2,7 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { createDocumentationTask, getParentRepositoryByProjectId, getPlaybook, getSessionById, listPlaybooks } from "@/lib/mock-db";
-import { createOwnerRun, executeOwnerRun } from "@/lib/playbooks/owner-run";
+import { createOwnerRun, executeOwnerRun, guardOwnerRun } from "@/lib/playbooks/owner-run";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { findOwnersForPaths, isOwnerPlaybook, matchesAny } from "@/lib/playbooks/ownership";
 import { classifyDiffPolicyChange } from "@/lib/playbooks/policy-diff";
@@ -124,6 +124,12 @@ async function reviewByOwner(
   input: { kind: "review" | "plan_review"; subject: string; question: string; material: string; sessionId?: string; files?: string[] },
   deps: OwnerRunDeps
 ): Promise<OwnerDecisionSummary> {
+  // Plan reviews start by themselves and may repeat, so they are limited; the review of finished work is not.
+  const refusal = input.kind === "plan_review" ? guardOwnerRun(owner) : undefined;
+  if (refusal) {
+    const why = refusal === "spend_limit" ? "it would go over your Claude budget" : "its last runs kept failing";
+    return { ownerId: owner.id, ownerName: owner.name, decision: "unavailable", summary: `The ${owner.name} was not asked to review this: ${why}.` };
+  }
   const run = createOwnerRun({
     playbookId: owner.id,
     record: { kind: input.kind, question: input.question, sessionId: input.sessionId, files: input.files?.slice(0, 50), asker: { type: "system" } },
@@ -279,24 +285,50 @@ export type PlanReviewResult =
   | { status: "approved"; decisions: OwnerDecisionSummary[] }
   | { status: "needs_user"; decisions: OwnerDecisionSummary[]; summary: string; recommendation: string; reasons?: string[] };
 
+/** An owner that asked for changes to an earlier version of a plan and has not approved one since. */
+export interface PlanObjection {
+  ownerId: string;
+  ownerName: string;
+  reasons: string[];
+}
+
 /**
- * Plan review: the owners of the plan's area review it before it runs. All approving replaces asking the user (the caller
- * decides when that is allowed: not for hard stops). Anything else becomes a decision that carries the owners' words.
+ * Plan review: the owners of the plan's area review it before it runs, together with every owner still objecting and
+ * every required one, whatever the new text mentions. All approving replaces asking the user (the caller decides when that
+ * is allowed: not for hard stops). Anything else becomes a decision that carries the owners' words. `reasons` is set only
+ * when every non-approval is a concrete change request.
  */
 export async function reviewPlanWithOwners(
-  input: { projectId: string; sessionId: string; planText: string; brief: string; riskReasons: readonly string[] },
+  input: {
+    projectId: string;
+    sessionId: string;
+    planText: string;
+    brief: string;
+    riskReasons: readonly string[];
+    objectors?: readonly PlanObjection[];
+    requiredOwnerIds?: readonly string[];
+  },
   deps: OwnerRunDeps = {}
 ): Promise<PlanReviewResult> {
-  const owners = ownersForPlan(input.projectId, `${input.planText}\n${input.brief}`, input.riskReasons);
-  if (!owners.length) return { status: "none" };
-  const decisions: OwnerDecisionSummary[] = [];
+  const objections = new Map((input.objectors ?? []).map((objection) => [objection.ownerId, objection]));
+  const carried = [...objections.keys(), ...(input.requiredOwnerIds ?? [])];
+  const wanted = new Set([...ownersForPlan(input.projectId, `${input.planText}\n${input.brief}`, input.riskReasons).map((owner) => owner.id), ...carried]);
+  const available = ownersOf(input.projectId);
+  const owners = available.filter((owner) => wanted.has(owner.id));
+  const gone = [...new Set(carried)].filter((id) => !available.some((owner) => owner.id === id));
+  if (!owners.length && !gone.length) return { status: "none" };
+  const decisions: OwnerDecisionSummary[] = gone.map((ownerId) => {
+    const ownerName = objections.get(ownerId)?.ownerName ?? "owner";
+    return { ownerId, ownerName, decision: "unavailable", summary: `The ${ownerName} can no longer be asked.` };
+  });
   for (const owner of owners) {
+    const earlier = objections.get(owner.id)?.reasons ?? [];
     const decision = await reviewByOwner(
       owner,
       {
         kind: "plan_review",
         subject: input.sessionId,
-        question: `Review this plan before it runs (session ${input.sessionId}). Why it is flagged: ${input.riskReasons.join("; ") || "it touches your area"}.`,
+        question: `Review this plan before it runs (session ${input.sessionId}). Why it is flagged: ${input.riskReasons.join("; ") || "it touches your area"}.${earlier.length ? ` You asked for these changes to the previous version; check each: ${earlier.join("; ")}` : ""}`,
         material: capText(redactText(input.planText), MAX_DIFF_CHARS, "plan"),
         sessionId: input.sessionId
       },
@@ -307,18 +339,25 @@ export async function reviewPlanWithOwners(
   }
   const combined = combineOwnerDecisions(decisions);
   if (combined.status === "approved") return { status: "approved", decisions };
-  if (combined.status === "changes_requested") {
+  // A person is needed as soon as one owner escalates or cannot answer, even if another only asks for changes.
+  const blocking = decisions.filter((d) => d.decision === "escalate" || d.decision === "unavailable");
+  const concerns = combined.status === "changes_requested" ? combined.reasons : [];
+  if (blocking.length) {
     return {
       status: "needs_user",
       decisions,
-      summary: combined.reasons.join("\n"),
-      recommendation: "Reject the plan so it can be revised, or approve it if you accept the concerns.",
-      // Only concrete change requests: the caller may revise the plan with them instead of asking a person.
-      reasons: combined.reasons
+      summary: [...blocking.map((d) => `${d.ownerName}: ${d.summary}`), ...concerns].join("\n"),
+      recommendation: blocking.map((d) => d.recommendation).filter(Boolean).join("\n") || "Look at the plan and decide."
     };
   }
-  if (combined.status === "escalate") return { status: "needs_user", decisions, summary: combined.summary, recommendation: combined.recommendation };
-  return { status: "none" };
+  return {
+    status: "needs_user",
+    decisions,
+    summary: concerns.join("\n"),
+    recommendation: "Reject the plan so it can be revised, or approve it if you accept the concerns.",
+    // Only concrete change requests: the caller may revise the plan with them instead of asking a person.
+    reasons: concerns
+  };
 }
 
 /** Text added to a decision request so the person sees what the owners said. */
