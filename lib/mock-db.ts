@@ -2487,6 +2487,10 @@ export async function deleteProjectWithOptions(input: {
 
       deleteRecord(TYPE_PROJECT_SETTINGS, input.projectId);
       deletePlaybookDataForProject(input.projectId);
+      // A project recreated with the same name reuses the id; a marker left behind would keep its owners from being installed.
+      for (const { templateKey } of OWNER_TEMPLATES) {
+        deleteMetadata(ownerTemplateMarker(input.projectId, templateKey));
+      }
       deleteRepositoriesForProject(input.projectId);
       deleteRecord(TYPE_PROJECT, input.projectId);
     });
