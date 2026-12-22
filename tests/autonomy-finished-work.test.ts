@@ -20,6 +20,21 @@ describe("classifying the agent's last message", () => {
   ])("%s -> %s", (text, kind) => {
     expect(classifyAgentMessage(text)).toBe(kind);
   });
+
+  const report = (middle: string, end = "Everything is committed on rf/workflows; typecheck and tests pass.") =>
+    ["The workflow engine is in place: seven commits on rf/workflows.", "## What changed\n- Runs, threads and the daily cycle.", middle, end].join("\n\n");
+
+  it("treats a finished report that describes the app's own approvals as done (real cases)", () => {
+    expect(classifyAgentMessage(report("**Where it falls short**\n- A release needs a human decision at each step; the app cannot merge or deploy."))).toBe("done");
+    expect(classifyAgentMessage(report("- Raising a budget does not need your approval; tell me if it should."))).toBe("done");
+    expect(classifyAgentMessage(report("Once merged, add this line to the change log:\n\n> Sessions cannot proceed without a person for hard stops."))).toBe("done");
+  });
+
+  it("still sees a blocker said at the start or at the end of a long report", () => {
+    expect(classifyAgentMessage(["I am blocked: the test database is missing.", "## Notes\n- a", "- b", "That is all."].join("\n\n"))).toBe("blocker");
+    expect(classifyAgentMessage(report("- Lint added.", "I cannot proceed without the GitHub token being reconnected."))).toBe("blocker");
+    expect(classifyAgentMessage(report("- Lint added.", "Should I also split the release workflow?"))).toBe("question");
+  });
 });
 
 describe("inspecting the checkout", () => {
