@@ -1022,6 +1022,41 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
     expect(getSessionById(b)?.integrationState?.status).toBe("queued");
   });
 
+  type Redirect = (input: { registration: string; session: string; sessionGitDir: string }) => void;
+  const linked = (target: string, at: string) => {
+    rmSync(at, { recursive: true });
+    symlinkSync(target, at);
+  };
+  it.each<[string, Redirect]>([
+    ["its folder is a link to a session's worktree", ({ session }) => linked(session, integration())],
+    ["its .git is a link to a session's", ({ session }) => linked(join(session, ".git"), join(integration(), ".git"))],
+    [
+      "it takes over a session's git directory, back-pointer included",
+      ({ sessionGitDir }) => {
+        writeFileSync(join(integration(), ".git"), `gitdir: ${sessionGitDir}\n`);
+        writeFileSync(join(sessionGitDir, "gitdir"), `${join(integration(), ".git")}\n`);
+      }
+    ],
+    ["its index is a link to the shared checkout's", ({ registration }) => linked(join("..", "..", "index"), join(registration, "index"))]
+  ])("touches no other checkout when %s", async (_name, redirect) => {
+    const { repo, b } = await mergedAndWaiting();
+    const session = join(makeTempDir("rf-merge-session-"), "s-other");
+    git(repo, "worktree", "add", "-q", "-b", "rf/session-other", session, defaultBranch());
+    writeFileSync(join(session, "draft.txt"), "not committed\n");
+    writeFileSync(join(repo, "staged.txt"), "staged\n");
+    git(repo, "add", "staged.txt");
+    const state = () => [repo, session].map((cwd) => `${git(cwd, "symbolic-ref", "HEAD")}\n${git(cwd, "status", "--porcelain")}`);
+    const before = state();
+    const registration = join(repo, ".git", "worktrees", "integration");
+    // Detached, so that git no longer refuses to check rf/integration out a second time.
+    writeFileSync(join(registration, "HEAD"), `${git(repo, "rev-parse", "rf/integration")}\n`);
+    redirect({ registration, session, sessionGitDir: git(session, "rev-parse", "--absolute-git-dir") });
+    expect(await run()).toEqual([]);
+    // The third case rewrites the session's git directory itself; its files and branch must still be its own.
+    expect(state()).toEqual(before);
+    expect(getSessionById(b)?.integrationState?.status).toBe("queued");
+  });
+
   it("runs no garbage-collection program as part of a merge", async () => {
     const { repo, b } = await mergedAndWaiting();
     const dir = makeTempDir("rf-merge-gc-");

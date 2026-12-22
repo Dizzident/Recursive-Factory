@@ -1,5 +1,5 @@
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { defaultCheckoutRunner, summarizeCheckOutput } from "@/lib/autonomy/finished-work";
@@ -285,7 +285,9 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
 /**
  * Whether git, run in `path`, works on the files there, with the git directory the shared checkout keeps for that path.
  * Belonging to the same repository is not enough: the shared checkout's own git directory, or a session worktree's,
- * would let the preparation switch that checkout to rf/integration.
+ * would let the preparation switch that checkout to rf/integration. So neither the folder, its `.git` nor anything at the
+ * top of its git directory may be a link, and that directory must have the name git gives this one. An agent of the
+ * project owns all of these, so this stops a redirect left behind, not one made while git runs.
  */
 function isOwnWorktree(git: Git, path: string, sharedRepoPath: string): boolean {
   const found = git(["rev-parse", "--show-toplevel", "--git-common-dir", "--absolute-git-dir"]);
@@ -300,7 +302,13 @@ function isOwnWorktree(git: Git, path: string, sharedRepoPath: string): boolean 
       realpathSync(top) !== realpathSync(path) ||
       realpathSync(resolve(path, common)) !== shared ||
       dirname(realpathSync(gitDir)) !== join(shared, "worktrees") ||
-      !statSync(pointerFile).isFile()
+      !statSync(pointerFile).isFile() ||
+      !lstatSync(path).isDirectory() ||
+      !lstatSync(join(path, ".git")).isFile() ||
+      // The back-pointer can be rewritten; a session's git directory does not have this name.
+      !/^integration\d*$/.test(basename(realpathSync(gitDir))) ||
+      // Git would write through a linked index or HEAD into another checkout's.
+      readdirSync(gitDir, { withFileTypes: true }).some((entry) => entry.isSymbolicLink())
     ) {
       return false;
     }
