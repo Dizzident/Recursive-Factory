@@ -17,13 +17,13 @@ describe("one pass over a mixed queue", () => {
   });
 
   it("splits one busy area into batches, runs one of them beside an unrelated batch and records the other as waiting", async () => {
-    for (const name of ["one", "two", "three", "four"]) {
+    for (const name of ["one", "two", "three", "four", "five"]) {
       createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: `r-${name}`, title: `Fix ${name} in lib/git-runtime.ts`, detail: "d", recommendation: `Fix ${name} in lib/git-runtime.ts` });
     }
     createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: "r-x", title: "Tidy lib/other/area.ts", detail: "d", recommendation: "Tidy lib/other/area.ts" });
     const queued = listImprovementTasks("queued").filter((task) => task.projectId === PROJECT);
     expect(groupTasks(queued).map((batch) => [batch.areas, batch.tasks.length])).toEqual([
-      [["lib/git-runtime"], 3],
+      [["lib/git-runtime"], 4],
       [["lib/git-runtime"], 1],
       [["lib/other"], 1]
     ]);
@@ -35,9 +35,9 @@ describe("one pass over a mixed queue", () => {
     const sessions = listSessionsForProject(PROJECT).filter((session) => session.dispatchedTaskIds?.length);
     expect(sessions.map((session) => session.areas)).toEqual([["lib/git-runtime"], ["lib/other"]]);
     expect(getWaitingBatches(PROJECT)).toEqual([
-      expect.objectContaining({ title: "Fix four in lib/git-runtime.ts", areas: ["lib/git-runtime"], reason: expect.stringContaining("Changes lib/git-runtime") })
+      expect.objectContaining({ title: "Fix five in lib/git-runtime.ts", areas: ["lib/git-runtime"], reason: expect.stringContaining("Changes lib/git-runtime") })
     ]);
     // The waiting batch's tasks stay queued for a later pass.
-    expect(getSessionById(sessions[0].id)?.dispatchedTaskIds).toHaveLength(3);
+    expect(getSessionById(sessions[0].id)?.dispatchedTaskIds).toHaveLength(4);
   });
 });
