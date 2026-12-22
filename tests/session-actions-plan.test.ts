@@ -128,6 +128,7 @@ describe("proposing a plan", () => {
     vi.mocked(consultPlanOwners).mockResolvedValueOnce({ advice: "Keep it small.", unavailable: [{ ownerId: "o", ownerName: "Security", why: "failed" }] });
     vi.mocked(generateSessionPlan).mockResolvedValue({
       ok: true,
+      planCommit: "d".repeat(40),
       planText: "Steps:\n1. Do it",
       summary: { createRepos: 0, modifyFiles: 1, runTests: 1 },
       plan: { summary: "", steps: ["Do it"], newRepositories: [], filesToModify: 1, changedPaths: [], testSuites: 1, assumptions: [] }
@@ -137,6 +138,7 @@ describe("proposing a plan", () => {
     await redirectOf(proposePlanAction, { projectId: PROJECT, sessionId: session.id });
     expect(consultPlanOwners).toHaveBeenLastCalledWith({ projectId: PROJECT, brief: "Plan me", asker: "planner", sessionId: session.id }, { repoRoot: checkout.cwd });
     expect(generateSessionPlan).toHaveBeenLastCalledWith(expect.objectContaining({ ownerAdvice: "Keep it small." }));
+    expect(getSessionById(session.id)?.planCommit).toBe("d".repeat(40));
     expect(getSessionById(session.id)?.plan).toContain("Note: Security could not be consulted before planning (its run failed).");
   });
 

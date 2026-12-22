@@ -1,6 +1,6 @@
 # Conventions
 
-Owner: Architect. The rules a change must follow. "Enforced by" names what catches a break; **written only** means nothing does and reviewers must look. CI (`.github/workflows/ci.yml`) builds the image and runs `npm test` on pull requests and pushes to `main`; it does not run `npm run typecheck` as a separate step (the image build runs `next build`).
+Owner: Architect. The rules a change must follow. "Enforced by" names what catches a break; **written only** means nothing does and reviewers must look. CI (`.github/workflows/ci.yml`) builds the image, smoke-starts the built agent host until its socket answers and runs `npm test`, on pull requests and pushes to `main` and `rf/**`; it does not run `npm run typecheck` as a separate step (the image build runs `next build`).
 
 ## Before committing
 
@@ -16,6 +16,7 @@ Owner: Architect. The rules a change must follow. "Enforced by" names what catch
 | Tick `IMPLEMENTATION_PLAN.md`; follow `SPEC.md` for behaviour | **written only** |
 | A test meant to catch a regression has been seen to fail; otherwise don't claim it would | **written only** (the execution prompt asks for it; `tests/session-plan.test.ts` checks only that the sentence is there) |
 | A change that makes a safety, hard-stop, redaction, access or authorization check ask, refuse or redact less often starts with tests of inputs that try to slip through, and gets an unanchored review pass before finishing | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
+| Assume an agent can change a path it can write between a root check and use; verify absolute security claims against the code, state remaining races or exceptions and record them as threat-model known gaps | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
 
 ## Data
 

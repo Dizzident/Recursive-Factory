@@ -120,6 +120,19 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("asks to check security claims against the code, assuming agent-writable paths can change", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "When app code that runs as root reads a path an agent can write (such as a session worktree or the shared checkout), assume the agent can change it between the check and the use.",
+      "Before finishing, verify against the code each absolute security claim your change adds or affects",
+      "code comments, `docs/security/change-log.md` and owner documents",
+      "including under such a change.",
+      "State any remaining race or exception where the claim is made, and record it under Known gaps in `docs/security/threat-model.md`.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("warns about schema-version collisions between parallel sessions", () => {
     const section = sessionSection();
     for (const rule of [
@@ -128,6 +141,17 @@ describe("AGENTS.md session rules", () => {
       "After merging `rf/integration`, check that your upgrade step is still exactly one above the version there",
       "two identical bumps can merge without a conflict.",
       "To renumber, update the step's function name, its `applyUpgradeStep` entry, both version numbers, and the version text and table in `docs/architecture/data-model.md`.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
+  it("says how to seed test data and render pages in tests", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "`tests/setup.ts` resets the database in `beforeEach`, so seed in `beforeEach` or inside the test, not in `beforeAll`.",
+      "When a rendered page can include `AutoRefresh` (directly or through a shared component), mock `@/components/auto-refresh`, and mock `next/link` as the existing page tests do.",
+      "After changing a shared page or component, search `tests/` for its import and run those files; this does not replace the full `npm test` before committing.",
     ]) {
       expect(section).toContain(rule);
     }

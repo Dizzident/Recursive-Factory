@@ -1,6 +1,8 @@
 import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
+import { describePlanDrift } from "@/lib/plan-drift";
+import type { PlanDrift } from "@/lib/plan-drift";
 import { capText, redactText } from "@/lib/playbooks/text";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { readPackageScripts } from "@/lib/package-scripts";
@@ -47,7 +49,7 @@ export interface SessionPlanInput {
 }
 
 export type SessionPlanResult =
-  | { ok: true; plan: StructuredPlan; planText: string; summary: PlanSummary }
+  | { ok: true; plan: StructuredPlan; planText: string; summary: PlanSummary; planCommit?: string }
   | { ok: false; reason: string; authUnavailable: boolean };
 
 export type OneShotRunner = (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
@@ -141,6 +143,7 @@ export function buildPlanPrompt(input: SessionPlanInput, packageScripts?: Packag
       : "The current working directory is the project's parent repository; service repositories are git submodules inside it.",
     "The base branch can move before the session starts. Name an existing file only after confirming it is in the code you are reading. If the work touches stored data in a project with data schema versions, or a plan document with numbered sections, read the current state here, but write \"verify on the base branch\" in the plan instead of a version or section number. If the work does not touch stored data, do not mention schema versions.",
     "For verification steps such as leftover checks, follow the repository's agent instructions (for example AGENTS.md), and do not add steps that contradict them.",
+    "If the change limits who can see an item, list every way to read it and act on it (list, count, detail, server actions, API routes, where they exist), state who is allowed for each, and include a test that a refused user cannot act on it.",
     "Inspect the code as needed, then respond with ONLY a JSON object (no prose, no code fence) of this shape:",
     "{",
     '  "summary": "one sentence describing the outcome",',
@@ -368,7 +371,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     plan.assumptions.push(...missingScriptNotes(plan.steps, packageScripts.scripts));
   }
 
-  return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan) };
+  return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan), planCommit: input.checkout?.baseCommit };
 }
 
 /** `Bash(rm *)` reads as `rm`; any other rule shape is quoted as it is. */
@@ -382,7 +385,8 @@ function deniedName(rule: string): string {
  */
 export function buildExecutionPrompt(
   session: Pick<Session, "initialPrompt" | "plan" | "refinement"> & { id?: string; projectId?: string; worktreePath?: string; branchName?: string; baseBranch?: string },
-  disallowedTools?: readonly string[]
+  disallowedTools?: readonly string[],
+  drift?: PlanDrift
 ): string {
   const approvedPlan = session.plan
     .split("\n")
@@ -408,7 +412,7 @@ export function buildExecutionPrompt(
     `- These are denied in this session: ${resolveDisallowedTools(disallowedTools).map(deniedName).join(", ")}. Do not work around a denial, for example with another command or script that does the same.`,
     "- Before starting, check `git status`, the current branch and `git log` for work that already matches the plan. If it is there and the tests pass, report it as done instead of repeating it (the task may have been re-submitted).",
     "- When a new test is meant to catch a regression, see it fail by writing and running it before the fix, or by another method that never disables or weakens a safety check in the working tree. If neither is possible, report the test as not seen to fail and do not claim the test would catch it. Do not use `git stash` or `git reset --hard` for this. Commits still need passing typecheck and tests, so do not commit a failing test on its own.",
-    ...buildOwnerGuidance(session.projectId)
+    ...buildOwnerGuidance(session.projectId, session.worktreePath)
   ];
 
   if (!approvedPlan) {
@@ -425,6 +429,7 @@ export function buildExecutionPrompt(
     approvedPlan,
     "",
     "Carry out the approved plan step by step. If you reach a blocker that needs a human decision, stop and explain it.",
+    ...(drift ? describePlanDrift(drift) : []),
     ...workingRules
   );
   return sections.join("\n");
@@ -438,10 +443,11 @@ export function buildExecutionPrompt(
 export function initialExecutionPrompt(
   session: Pick<Session, "initialPrompt" | "plan" | "refinement" | "claudeSessionId"> & { id?: string; projectId?: string; worktreePath?: string; branchName?: string; baseBranch?: string },
   runtimeClaudeSessionId?: string,
-  disallowedTools?: readonly string[]
+  disallowedTools?: readonly string[],
+  drift?: PlanDrift
 ): string {
   if (runtimeClaudeSessionId?.trim() || session.claudeSessionId?.trim()) {
     return "";
   }
-  return buildExecutionPrompt(session, disallowedTools);
+  return buildExecutionPrompt(session, disallowedTools, drift);
 }

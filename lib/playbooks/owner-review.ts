@@ -52,11 +52,19 @@ export type OwnerGateResult =
   | { status: "changes_requested"; decisions: OwnerDecisionSummary[]; reasons: string[]; files?: string[] }
   | { status: "escalate"; decisions: OwnerDecisionSummary[]; summary: string; recommendation: string; files?: string[] };
 
-/** Paths whose change is a hard stop for the user whatever the owner says: the intervention policy and the host safety list. */
+/**
+ * Paths whose change is a hard stop for the user whatever the owner says: the intervention policy, the host safety list,
+ * the workflow rules and any .gitattributes (it picks the merge driver integration uses).
+ */
 export function diffHardStopPaths(files: readonly string[]): string[] {
   // Workflow templates and the loosening rules are here so an agent cannot remove a review through a code change unnoticed.
   return files.filter(
-    (file) => /^docs\/security\/host-safety-list\.md$/i.test(file) || /^lib\/autonomy\/policy(-store)?\.ts$/.test(file) || /^lib\/workflows\/(templates|loosening)\.ts$/.test(file)
+    (file) =>
+      /^docs\/security\/host-safety-list\.md$/i.test(file) ||
+      /^lib\/autonomy\/policy(-store)?\.ts$/.test(file) ||
+      /^lib\/workflows\/(templates|loosening)\.ts$/.test(file) ||
+      // git quotes a path with unusual characters, hence the closing quote.
+      /(^|\/)\.gitattributes"?$/i.test(file)
   );
 }
 

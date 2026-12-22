@@ -470,7 +470,7 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
   }
 
   const session: Session = createSession({ projectId, userId: actor, agentId, initialPrompt: brief });
-  setSessionPlan(session.id, planResult.planText, { summary: planResult.summary, refinement: "" });
+  setSessionPlan(session.id, planResult.planText, { summary: planResult.summary, refinement: "", planCommit: planResult.planCommit });
   patchSession(session.id, { type: "improvement", dispatchedTaskIds: taskIds, areas: planAreas(brief, planResult) });
   for (const task of tasks) {
     patchImprovementTask(task.id, { status: "testing", dispatchSessionId: session.id, holdUntil: undefined, holdReason: undefined, spendApprovedAt: undefined });
@@ -617,7 +617,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     }
     facts = planFacts(revised, facts.owners);
     revisions += 1;
-    setSessionPlan(sessionId, revised.planText, { summary: revised.summary, refinement: "" });
+    setSessionPlan(sessionId, revised.planText, { summary: revised.summary, refinement: "", planCommit: revised.planCommit });
     patchSession(sessionId, { areas: planAreas(brief, revised) });
     recordAutopilotEvent({
       projectId,
@@ -695,7 +695,7 @@ function clearStopsOnPlan(
   const security = new Set(securityOwners(projectId).map((owner) => owner.id));
   const architects = new Set(architectOwners(projectId).map((owner) => owner.id));
   const missing: string[] = [];
-  if (protectedFiles) missing.push("it lists a protected file (the policy engine, the host safety list or the workflow rules)");
+  if (protectedFiles) missing.push("it lists a protected file (the policy engine, the host safety list, the workflow rules or a .gitattributes file)");
   if (!decisions.some((decision) => security.has(decision.ownerId))) missing.push("no Security owner reviewed it");
   if (!decisions.some((decision) => architects.has(decision.ownerId))) missing.push("no Architect reviewed it");
   const findings = decisions.flatMap((decision) =>

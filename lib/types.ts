@@ -107,6 +107,8 @@ export interface Session {
   areas?: string[];
   /** The commit the session's branch was created from: its own work is what comes after it. */
   baseCommit?: string;
+  /** The commit the current plan was written against (lib/plan-drift.ts). Absent on older sessions. */
+  planCommit?: string;
   /** Why an approved session has not started yet (no free slot, or an area conflict with a running session). */
   waitReason?: string;
   /** Where the session's accepted branch is in the integration flow. */
