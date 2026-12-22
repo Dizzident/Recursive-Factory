@@ -141,9 +141,13 @@ function ensurePermissions(identity, projectId) {
   // As the project user when we are root: agents may be changing this tree, and a link they swap in mid-way must not
   // make root change modes elsewhere.
   const asProject = process.getuid?.() === 0 ? { uid: identity.uid, gid: identity.gid } : undefined;
-  run("chmod", ["-R", "g+rwX,o-rwx", projectRoot], asProject);
+  // u+rX: as the owner, a folder it had locked itself would otherwise fail the whole run.
+  const closed = run("chmod", ["-R", "u+rX,g+rwX,o-rwx", projectRoot], asProject);
   // The mkdir mode is filtered by the umask and ignored for an existing folder.
   chmodSync(projectRoot, 0o2770);
+  if (closed.status !== 0) {
+    throw new Error(closed.stderr || closed.stdout || `Failed closing ${projectRoot} to other users`);
+  }
 }
 
 function loadProjectIds() {
@@ -161,11 +165,20 @@ function loadProjectIds() {
 
 function main() {
   const projects = loadProjectIds();
+  const failures = [];
   for (const projectId of projects) {
     const identity = resolveIdentity(projectId);
     ensureGroup(identity.gid, identity.username);
     ensureUser(identity);
-    ensurePermissions(identity, projectId);
+    // One project's failure must not leave the projects after it open.
+    try {
+      ensurePermissions(identity, projectId);
+    } catch (error) {
+      failures.push(error.message);
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(failures.join("\n"));
   }
 }
 

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import Database from "better-sqlite3";
@@ -16,12 +16,16 @@ vi.mock("node:fs", async (importOriginal) => {
 
 // A test cannot switch users, so the uid and gid a command was to run as are recorded and then dropped.
 const chmodRuns = vi.hoisted(() => [] as Array<{ uid?: number; gid?: number }>);
+const chmodFailure = vi.hoisted(() => ({ stderr: "" }));
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const spawnSync = (command: string, args: string[], options: Record<string, unknown> = {}) => {
     const { uid, gid, ...rest } = options as { uid?: number; gid?: number };
     if (command === "chmod") {
       chmodRuns.push({ uid, gid });
+      if (chmodFailure.stderr) {
+        return { status: 1, stdout: "", stderr: chmodFailure.stderr };
+      }
     }
     return actual.spawnSync(command, args, rest);
   };
@@ -81,6 +85,14 @@ beforeEach(() => {
   writeStubs(stubPath);
 });
 
+// A locked folder left by a failing test could not be removed (tests/setup.ts).
+afterEach(() => {
+  const locked = join(codeRoot, PROJECT_ID, "repo/src");
+  if (existsSync(locked)) {
+    chmodSync(locked, 0o700);
+  }
+});
+
 describe("project folder modes at runtime", () => {
   let applyProjectOwnership: (projectId: string, targetPath: string) => void;
 
@@ -96,6 +108,7 @@ describe("project folder modes at runtime", () => {
   });
 
   afterEach(() => {
+    chmodFailure.stderr = "";
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
@@ -133,6 +146,23 @@ describe("project folder modes at runtime", () => {
     expect(chmodRuns).toEqual([{ uid, gid }]);
   });
 
+  it("reports a chmod that fails", () => {
+    const projectRoot = makeOpenProject();
+    chmodFailure.stderr = "chmod: changing permissions failed";
+
+    expect(() => applyProjectOwnership(PROJECT_ID, join(projectRoot, "repo"))).toThrow("chmod: changing permissions failed");
+  });
+
+  // Running as the owner, a folder it cannot read would make `chmod -R` fail.
+  it("still closes a checkout holding a folder its owner locked", () => {
+    const projectRoot = makeOpenProject();
+    chmodSync(join(projectRoot, "repo/src"), 0o000);
+
+    applyProjectOwnership(PROJECT_ID, join(projectRoot, "repo"));
+
+    expect(pathsOpenToOthers(join(projectRoot, "repo"))).toEqual([]);
+  });
+
   it("does not follow a checkout replaced by a link to somewhere else", () => {
     const projectRoot = join(codeRoot, PROJECT_ID);
     const elsewhere = join(root, "elsewhere");
@@ -151,7 +181,7 @@ describe("project folder modes at runtime", () => {
 });
 
 describe("project folder modes from the bootstrap script", () => {
-  function bootstrap(): void {
+  function runBootstrap() {
     const dbPath = join(root, "app.sqlite");
     const db = new Database(dbPath);
     try {
@@ -160,7 +190,7 @@ describe("project folder modes from the bootstrap script", () => {
     } finally {
       db.close();
     }
-    const result = spawnSync(process.execPath, [resolve("scripts/bootstrap-project-users.mjs")], {
+    return spawnSync(process.execPath, [resolve("scripts/bootstrap-project-users.mjs")], {
       encoding: "utf8",
       env: {
         ...process.env,
@@ -170,6 +200,10 @@ describe("project folder modes from the bootstrap script", () => {
         RF_DB_PATH: dbPath
       }
     });
+  }
+
+  function bootstrap(): void {
+    const result = runBootstrap();
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
   }
@@ -180,6 +214,27 @@ describe("project folder modes from the bootstrap script", () => {
     expect(mode(join(codeRoot, PROJECT_ID))).toBe(0o2770);
     expect(mode(codeRoot) & 0o001).toBe(0o001);
     expect(mode(join(homeRoot, resolveProjectUnixIdentity(PROJECT_ID).username))).toBe(0o700);
+  });
+
+  it("exits non-zero when chmod fails, with the project folder itself closed", () => {
+    const projectRoot = makeOpenProject();
+    writeFileSync(join(stubPath, "chmod"), '#!/bin/sh\n[ "$1" = "-R" ] || exit 0\necho "chmod: stub failure" >&2\nexit 1\n');
+    chmodSync(join(stubPath, "chmod"), 0o755);
+
+    const result = runBootstrap();
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("chmod: stub failure");
+    expect(mode(projectRoot)).toBe(0o2770);
+  });
+
+  it("is not stopped by a folder its owner locked", () => {
+    const projectRoot = makeOpenProject();
+    chmodSync(join(projectRoot, "repo/src"), 0o000);
+
+    bootstrap();
+
+    expect(pathsOpenToOthers(projectRoot)).toEqual([]);
   });
 
   it("closes an existing open tree, and stays the same on a second run", () => {

@@ -529,7 +529,11 @@ export function applyProjectOwnership(projectId: string, targetPath: string): vo
     throw new Error(chownResult.stderr || chownResult.stdout || "Failed to apply project ownership.");
   }
   // Not as root: `chmod -R` follows a link it is given, and the project user can only change what the project owns.
-  runSystem("chmod", ["-R", "g+rwX,o-rwx", targetPath], { uid: identity.uid, gid: sharedGid });
+  // u+rX: as the owner, a folder it had locked itself would otherwise fail the whole run.
+  const chmodResult = runSystem("chmod", ["-R", "u+rX,g+rwX,o-rwx", targetPath], { uid: identity.uid, gid: sharedGid });
+  if (chmodResult.status !== 0) {
+    throw new Error(chmodResult.stderr || chmodResult.stdout || "Failed to apply project file modes.");
+  }
   if (existsSync(projectRoot)) {
     chmodSync(projectRoot, PROJECT_DIR_MODE);
   }
