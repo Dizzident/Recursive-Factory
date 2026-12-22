@@ -121,7 +121,7 @@ export function resolveGitMode(mode?: GitRuntimeMode): GitRuntimeMode {
   return resolveMode(mode);
 }
 
-export const SAFE_BRANCH_NAME = /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9._\/-]{1,200}(?<![./])$/;
+export const SAFE_BRANCH_NAME = /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9._/-]{1,200}(?<![./])$/;
 
 export function githubRepoUrl(githubOrg: string, githubRepoName: string): string {
   return sanitizedRepoUrl(githubOrg, githubRepoName);

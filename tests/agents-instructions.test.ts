@@ -17,7 +17,7 @@ function sessionSection(): string {
 describe("AGENTS.md session rules", () => {
   it("asks for typecheck and tests before committing, without leftover files", () => {
     const section = sessionSection();
-    expect(section).toContain("Run `npm run typecheck` and `npm test` before committing.");
+    expect(section).toContain("Run `npm run lint`, `npm run typecheck` and `npm test` before committing.");
     expect(section).toContain("Tests must not leave files outside their own temp dir");
   });
 
