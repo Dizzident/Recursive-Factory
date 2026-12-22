@@ -707,4 +707,5 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-674: send-back messages name the `rf/integration` commit and, for conflicts, the files as of that commit; the completion check also refuses grafts, shallow checkouts, replace refs and a missing saved commit (`lib/integration-handback.ts`, `tests/integration-handback.test.ts`)
 - [x] it-678: an operator check runs the Claude auto-update once in the deployed container and confirms the npm prefix (`scripts/maintenance-check.mjs`, README, `tests/maintenance-check.test.ts`)
+- [x] it-679, it-683: queued tasks that look already done get a verify-first note from deployed tasks, ticked plan entries and commit subjects; nothing is closed or skipped (`lib/autonomy/prior-work.ts`, `tests/prior-work.test.ts`). Closing without a session needs a person's written confirmation, as a separate change
 - [ ] A person: after deploying, run `docker compose exec app node dist/maintenance-check.js`

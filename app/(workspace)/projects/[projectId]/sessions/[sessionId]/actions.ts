@@ -106,6 +106,7 @@ export async function proposePlanAction(formData: FormData) {
           linkedRepositoryNames,
           linkedSessionPrompts,
           rejectedPlan: session.plan || undefined,
+          priorWork: session.priorWork,
           requestId: requestLog.requestId,
           sessionId
         });

@@ -95,6 +95,8 @@ export interface Session {
   agentTurn?: AgentTurnState;
   /** Set when the autopilot started this session from queued improvement tasks. */
   dispatchedTaskIds?: string[];
+  /** Earlier work that looks like one of those tasks: a verify-first note only, never read by a gate (lib/autonomy/prior-work.ts). */
+  priorWork?: PriorWorkReference[];
   /** The plan is approved and the autopilot starts the agent as soon as no other session of the project is executing. */
   autoStart?: boolean;
   /** The session's own git worktree (absolute path), set when the agent first starts. Absent on legacy sessions (shared checkout). */
@@ -117,6 +119,15 @@ export interface Session {
   logFilePath: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PriorWorkReference {
+  /** The queued task that looks done. */
+  taskId: string;
+  /** "task <id>", "plan line <n>" or "commit <id>". */
+  ref: string;
+  /** Redacted, capped text of the earlier work. */
+  excerpt: string;
 }
 
 export interface IntegrationState {

@@ -34,7 +34,7 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 | `components/` | shared React components |
 | `lib/mock-db.ts` | the data layer (the name is historical: it is the real SQLite store) |
 | `lib/db/connection.ts` | the SQLite connection |
-| `lib/autonomy/` | intervention policy, hard stops, decisions, dispatcher, finished work, recovery, proposals |
+| `lib/autonomy/` | intervention policy, hard stops, decisions, dispatcher, finished work, recovery, proposals, the possibly-already-done note (`prior-work.ts`) |
 | `lib/dispatch/` | when and what to dispatch: events, areas, cadence, locks, backoff, usage limits |
 | `lib/parallel/` | session slots and limits |
 | `lib/workflows/` | playbook workflows: definitions, engine, threads, live view |
