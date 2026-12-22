@@ -4386,14 +4386,18 @@ export function listAttentionItems(filter?: { projectIds?: string[]; status?: At
     .sort((a, b) => severityRank[a.severity] - severityRank[b.severity] || b.createdAt.localeCompare(a.createdAt));
 }
 
-/** Attention items visible to a user: admins see every project, others the projects they are a member of. */
+/**
+ * Attention items visible to a user: admins see every project, others the projects they are a member of. Items flagged
+ * `membersOnly` are shown to project members only, administrators included.
+ */
 export function listAttentionItemsForUser(userId: string, status?: AttentionItem["status"]): AttentionItem[] {
   const user = getUserById(userId);
   if (!user) {
     return [];
   }
-  const projectIds = user.role === "admin" ? undefined : listProjectsForUser(userId).map((project) => project.id);
-  return listAttentionItems({ projectIds, status });
+  const memberOf = new Set(listProjectsForUser(userId).map((project) => project.id));
+  const projectIds = user.role === "admin" ? undefined : Array.from(memberOf);
+  return listAttentionItems({ projectIds, status }).filter((item) => !item.membersOnly || memberOf.has(item.projectId));
 }
 
 export function countOpenAttentionForUser(userId: string): number {
@@ -4410,13 +4414,14 @@ export function createAttentionItem(input: {
   link?: string;
   sourceRunId?: string;
   sourcePlaybookId?: string;
+  membersOnly?: boolean;
 }): { item: AttentionItem; created: boolean } {
   const timestamp = new Date().toISOString();
   const title = input.title.trim().slice(0, 200);
   // One open item per title and project: the orchestrator re-raising what another playbook already flagged
   // refreshes that item instead of nagging twice.
   const duplicate = listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).find(
-    (item) => item.status === "open" && item.projectId === input.projectId && item.title.toLowerCase() === title.toLowerCase()
+    (item) => item.status === "open" && item.projectId === input.projectId && item.title.toLowerCase() === title.toLowerCase() && Boolean(item.membersOnly) === Boolean(input.membersOnly)
   );
   if (duplicate) {
     const severityRank: Record<AttentionItem["severity"], number> = { info: 0, warning: 1, critical: 2 };
@@ -4442,6 +4447,7 @@ export function createAttentionItem(input: {
     link: input.link,
     sourceRunId: input.sourceRunId,
     sourcePlaybookId: input.sourcePlaybookId,
+    ...(input.membersOnly ? { membersOnly: true } : {}),
     status: "open",
     createdAt: timestamp,
     updatedAt: timestamp
@@ -4453,12 +4459,23 @@ export function createAttentionItem(input: {
 export function resolveAttentionItem(itemId: string, status: "acknowledged" | "dismissed", userId: string): AttentionItem | undefined {
   const item = getAttentionItem(itemId);
   // Decision requests are answered (lib/autonomy/decisions.ts), never acknowledged or dismissed away.
-  if (!item || item.kind === "decision") {
+  if (!userId || !item || item.kind === "decision") {
     return undefined;
   }
   const updated: AttentionItem = { ...item, status, acknowledgedByUserId: userId, updatedAt: new Date().toISOString() };
   upsertRecord(TYPE_ATTENTION_ITEM, itemId, updated);
   return updated;
+}
+
+/**
+ * System only (lib/agent-host/reconcile.ts): closes a `membersOnly` alert whose cause is gone, recording no user. Never
+ * call this for a person's request; that is resolveAttentionItem.
+ */
+export function closeSystemAlert(itemId: string): void {
+  const item = getAttentionItem(itemId);
+  if (item?.membersOnly && item.kind !== "decision" && item.status === "open") {
+    upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...item, status: "acknowledged", updatedAt: new Date().toISOString() });
+  }
 }
 
 // --- Improvement tasks raised by playbooks ---

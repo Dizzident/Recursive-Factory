@@ -19,6 +19,9 @@ vi.mock("next/headers", () => ({
   }))
 }));
 
+// AutoRefresh needs a mounted app router.
+vi.mock("@/components/auto-refresh", () => ({ AutoRefresh: () => null }));
+
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode } & Record<string, unknown>) => (
     <a href={href} {...rest}>

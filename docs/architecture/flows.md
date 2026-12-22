@@ -52,6 +52,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 
 - Web restart: conversations keep running in the host; the app resubscribes (`lib/agent-host/reconcile.ts`, every 15 s and before each scan).
 - Host update: drain pauses at a turn boundary; the app resumes with `claude --resume` (`lib/agent-host/update.ts`).
+- A conversation still paused after 5 minutes alerts the project's members (`lib/agent-host/paused.ts`, `../AGENT_HOST.md`).
 - Conversations the host does not have (crash, lost state): `lib/autonomy/recovery.ts` resumes executing sessions with a short message; repeated failures ask a person.
 - Background jobs: pending reflections are re-queued, running investigations and orphaned playbook runs are failed, worktrees of missing sessions are removed after a rescue commit (`lib/startup.ts`).
 
