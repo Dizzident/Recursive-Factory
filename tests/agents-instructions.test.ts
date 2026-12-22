@@ -31,6 +31,14 @@ describe("AGENTS.md session rules", () => {
     );
   });
 
+  it("asks to prefer the file tools and to verify scripted edits", () => {
+    const section = sessionSection();
+    expect(section).toContain("Prefer the Write and Edit tools for creating and changing files.");
+    expect(section).toContain(
+      "After any bulk scripted edit or heredoc file creation, verify with `git status` and `ls` that every expected file exists, and with `git diff` that every intended change was applied",
+    );
+  });
+
   it("names every command that sessions deny by default", () => {
     const denied = sessionSection()
       .split("\n")
