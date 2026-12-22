@@ -570,6 +570,7 @@ Not done or not verified:
 - [x] it-527: deleting a project removes its intervention policy, autopilot audit entries and failure counters (decision items were already removed with its attention items; now covered by a test)
 - [x] it-557: the running-session view returns Session status values (`pending_input`), and the dashboard no longer converts them
 - [x] it-579: the test run uses one per-run temp root (`rf-run-*`) as TMPDIR and removes it afterwards
+- [x] it-570: `AGENTS.md` says to check for test leftovers with a private TMPDIR, counted by prefix, instead of listing the shared /tmp
 
 ## it-560: see a regression-guard test fail
 

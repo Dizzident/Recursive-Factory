@@ -21,6 +21,18 @@ describe("AGENTS.md session rules", () => {
     expect(section).toContain("Tests must not leave files outside their own temp dir");
   });
 
+  it("says to check for test leftovers in a private TMPDIR, not the shared /tmp", () => {
+    const section = sessionSection();
+    for (const rule of [
+      't=$(mktemp -d); NODE_DISABLE_COMPILE_CACHE=1 TMPDIR="$t" npm test',
+      "ls -A \"$t\" | sed 's/-[^-]*$//' | sort | uniq -c",
+      "count the entries in `$t` by prefix",
+      "Do not list /tmp, which other sessions share.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("asks to reuse mock-db helpers without dropping their secret handling", () => {
     const section = sessionSection();
     expect(section).toContain(
