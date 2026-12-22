@@ -30,6 +30,32 @@ export function capText(text: string, maxChars: number, what = "output"): string
   return `${text.slice(0, maxChars)}\n…[${what} truncated: ${dropped} more characters omitted]`;
 }
 
+/**
+ * Cuts prose a later step must act on (owner notes) at the last sentence end within the limit, else at whitespace, and
+ * says inline how much is missing. The text must already be redacted; the `[REDACTED]` marker is never split.
+ */
+export function truncateAtSentence(text: string, maxChars: number): string {
+  if (text.length <= maxChars) {
+    return text;
+  }
+  // One character past the limit, so a sentence or word that ends exactly at the limit counts.
+  const window = text.slice(0, maxChars + 1);
+  let end = 0;
+  for (const match of window.matchAll(/[.!?]["'`)\]]*(?=\s)/g)) {
+    end = match.index + match[0].length;
+  }
+  // A sentence end near the start would throw away most of the note: cut between words instead.
+  if (end < maxChars / 2) {
+    const space = window.search(/\s\S*$/);
+    end = space >= maxChars / 2 ? space : maxChars;
+  }
+  for (let at = text.indexOf(REDACTED); at !== -1 && at < end; at = text.indexOf(REDACTED, at + 1)) {
+    if (at + REDACTED.length > end) end = at;
+  }
+  const kept = text.slice(0, end).replace(/[\ud800-\udbff]$/, "").trimEnd();
+  return `${kept} …[truncated: ${text.length - kept.length} more characters omitted]`;
+}
+
 /** Redacts, collapses control characters and caps one value for single-line display. */
 export function oneLine(text: string, maxChars: number): string {
   const flat = redactText(text).replace(/[\u0000-\u001f\u007f]+/g, " ").trim();

@@ -23,7 +23,7 @@ import { runCollectors } from "@/lib/playbooks/collectors";
 import type { CollectorFn } from "@/lib/playbooks/collectors/types";
 import { DOC_CHANGE_SCHEMA, describeDocChange, parseDocChange } from "@/lib/playbooks/doc-change";
 import { OWNER_TASK_LABELS } from "@/lib/playbooks/owner-templates";
-import { capText, redactText } from "@/lib/playbooks/text";
+import { capText, redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import { HARD_STOPS } from "@/lib/autonomy/policy";
 import type { ConsultAnswer, HardStopFinding, OwnerRunRecord, OwnerVerdict, Playbook, PlaybookCollectorId, PlaybookRun } from "@/lib/types";
 
@@ -31,6 +31,8 @@ const logger = getLogger("playbooks.owner-run");
 
 export const MAX_QUESTION_CHARS = 4000;
 export const MAX_MATERIAL_CHARS = 40_000;
+/** One change an owner asks for. It reaches the plan or the session, so a normal note passes whole. */
+export const MAX_REASON_CHARS = 2000;
 
 export interface OwnerRunDeps {
   oneShot?: (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
@@ -133,7 +135,7 @@ function parseStopFindings(value: unknown): HardStopFinding[] | undefined {
     const item = (entry ?? {}) as Record<string, unknown>;
     const category = typeof item.category === "string" && Object.hasOwn(HARD_STOPS, item.category) ? item.category : "";
     const finding = item.finding === "mentions_only" || item.finding === "acts" ? item.finding : undefined;
-    const reason = str(item.reason, 600);
+    const reason = prose(item.reason, 600);
     if (category && finding && reason) findings.push({ category, finding, reason });
   }
   return findings.length ? findings : undefined;
@@ -156,10 +158,12 @@ function parseJson(raw: string): Record<string, unknown> | undefined {
 }
 
 const str = (value: unknown, max: number) => (typeof value === "string" ? redactText(value.trim()).slice(0, max) : "");
+/** Like `str`, for sentences people and agents act on: a cut is made between sentences and is visible. */
+const prose = (value: unknown, max: number) => (typeof value === "string" ? truncateAtSentence(redactText(value.trim()), max) : "");
 
 export function parseConsultAnswer(raw: string, owner: Pick<Playbook, "ownedPaths">): { answer?: ConsultAnswer; rejectedPaths: string[] } {
   const obj = parseJson(raw);
-  const answerText = obj ? str(obj.answer, 8000) : "";
+  const answerText = obj ? prose(obj.answer, 8000) : "";
   if (!obj || !answerText) return { rejectedPaths: [] };
   const sources: ConsultAnswer["sources"] = [];
   for (const entry of Array.isArray(obj.sources) ? obj.sources.slice(0, 30) : []) {
@@ -187,16 +191,16 @@ export function parseConsultAnswer(raw: string, owner: Pick<Playbook, "ownedPath
 export function parseVerdict(raw: string): OwnerVerdict | undefined {
   const obj = parseJson(raw);
   if (!obj) return undefined;
-  const summary = str(obj.summary, 2000);
+  const summary = prose(obj.summary, 2000);
   if (!summary) return undefined;
   const hardStops = parseStopFindings(obj.hardStops);
   const withStops = <T extends object>(verdict: T) => (hardStops ? { ...verdict, hardStops } : verdict);
   if (obj.decision === "approve") return withStops({ decision: "approve" as const, summary });
   if (obj.decision === "request_changes") {
-    const reasons = (Array.isArray(obj.reasons) ? obj.reasons : []).map((reason) => str(reason, 600)).filter(Boolean).slice(0, 12);
+    const reasons = (Array.isArray(obj.reasons) ? obj.reasons : []).map((reason) => prose(reason, MAX_REASON_CHARS)).filter(Boolean).slice(0, 12);
     return withStops({ decision: "request_changes" as const, summary, reasons: reasons.length ? reasons : [summary] });
   }
-  if (obj.decision === "escalate") return withStops({ decision: "escalate" as const, summary, recommendation: str(obj.recommendation, 1000) || "Review the change and decide." });
+  if (obj.decision === "escalate") return withStops({ decision: "escalate" as const, summary, recommendation: prose(obj.recommendation, 1000) || "Review the change and decide." });
   return undefined;
 }
 
