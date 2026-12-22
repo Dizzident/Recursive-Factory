@@ -5,7 +5,9 @@ import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy"
 import type { AcceptanceChecks, GateOutcome } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
-import { buildHandBackMessage, INTEGRATION_BRANCH } from "@/lib/integration-state";
+import { buildHandBackMessage, INTEGRATION_BRANCH, isCommitId } from "@/lib/integration-state";
+import { refreshHandBack } from "@/lib/integration-handback";
+import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, recordSecurityChanges } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
@@ -50,6 +52,8 @@ export interface FinishedWorkDeps {
   /** Owner review gate: fakes for the one-shot, collectors and the change set. */
   owner?: OwnerGateDeps;
   startAgent?: typeof startAgentInBackground;
+  /** Git mode for reading rf/integration before a hand-back is repeated (tests use real git). */
+  gitMode?: GitRuntimeMode;
 }
 
 // Terminal colour/cursor codes (ESC [ ... letter) that test runners print.
@@ -266,6 +270,40 @@ export async function evaluateFinishedSession(sessionId: string, deps: FinishedW
   }
 }
 
+/**
+ * Whether work sent back to update onto rf/integration contains it now. The current tip of rf/integration is required. The
+ * commit named in the hand-back only adds a condition while it is still on rf/integration; it never replaces the tip, and
+ * no older commit counts instead. Grafts, replace refs, a commit-graph file and a shallow clone could make a commit look
+ * reachable, so they are refused or ignored, and any git error means "not contained". Git runs as the project user.
+ * Agents of the project can write the repository, including the branch itself and during the check, so this is not
+ * tamper-proof (docs/security/threat-model.md, gap 27).
+ */
+async function containsIntegration(session: Session, deps: FinishedWorkDeps): Promise<boolean> {
+  const runner = deps.runner ?? defaultCheckoutRunner;
+  const cwd = sessionWorkingDirectory(session);
+  const git = (args: string[]) => runner({ projectId: session.projectId, cwd, command: "git", args, timeoutMs: GIT_TIMEOUT_MS });
+  const isAncestor = (commit: string, of: string) => git(["--no-replace-objects", "-c", "core.commitGraph=false", "merge-base", "--is-ancestor", commit, of]);
+  const tip = `refs/heads/${INTEGRATION_BRANCH}`;
+  try {
+    const common = await git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    if (common.status !== 0 || !common.stdout.trim()) return false;
+    // Listed by git itself, so the file is looked at as the project user; anything at that path counts.
+    const grafts = await git(["-C", common.stdout.trim(), "--git-dir=.", "--work-tree=.", "ls-files", "--others", "--cached", "--", "info/grafts"]);
+    if (grafts.status !== 0 || grafts.stdout.trim()) return false;
+    const shallow = await git(["rev-parse", "--is-shallow-repository"]);
+    if (shallow.status !== 0 || shallow.stdout.trim() !== "false") return false;
+    if ((await isAncestor(tip, "HEAD")).status !== 0) return false;
+    const saved = session.integrationState?.integrationCommit;
+    if (!isCommitId(saved)) return true;
+    const stillOnIntegration = await isAncestor(saved, tip);
+    if (stillOnIntegration.status === 1) return true;
+    return stillOnIntegration.status === 0 && (await isAncestor(saved, "HEAD")).status === 0;
+  } catch (error) {
+    logger.warn("could not check that a branch contains the integration branch", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
+    return false;
+  }
+}
+
 export type TurnCheck = { proceed: false; result: FinishedWorkResult } | { proceed: true; inspection: CheckoutInspection };
 
 /** Phase 1: a question or blocker, an unfinished integration hand-back, then the checkout's state and checks. */
@@ -302,21 +340,14 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
   // straight to the owners' review and was accepted with the conflict still there.
   const handedBack = session.integrationState?.status;
   if (handedBack === "conflict" || handedBack === "checks_failed") {
-    const runner = deps.runner ?? defaultCheckoutRunner;
-    const contains = await runner({
-      projectId,
-      cwd: sessionWorkingDirectory(session),
-      command: "git",
-      args: ["merge-base", "--is-ancestor", INTEGRATION_BRANCH, "HEAD"],
-      timeoutMs: GIT_TIMEOUT_MS
-    });
-    if (contains.status !== 0) {
+    if (!(await containsIntegration(session, deps))) {
       const attempts = recordFailure("integration_update", sessionId);
       const detail = session.integrationState?.message ?? "";
       if (attempts <= policy.rules.escalation.maxFailures) {
+        const info = refreshHandBack(session, { kind: handedBack, cwd: sessionWorkingDirectory(session), mode: deps.gitMode });
         const started = await (deps.startAgent ?? startAgentInBackground)({
           sessionId,
-          message: `Your branch does not contain the latest ${INTEGRATION_BRANCH} yet, so this is not finished.\n\n${buildHandBackMessage(handedBack, detail)}`
+          message: `Your branch does not contain the latest ${INTEGRATION_BRANCH} yet, so this is not finished.\n\n${buildHandBackMessage(handedBack, detail, info)}`
         });
         if (started.ok) {
           recordAutopilotEvent({

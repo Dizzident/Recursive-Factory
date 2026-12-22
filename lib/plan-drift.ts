@@ -25,9 +25,9 @@ export type PlanDrift =
   /** The comparison could not run: everything the plan assumed needs a recheck. */
   | { status: "unknown" };
 
-/** A file name is written by whoever committed it: one line, redacted, capped. */
-function cleanPath(path: string): string {
-  return oneLine(path.replace(/[\u0080-\u009f\u2028\u2029]/g, " "), MAX_PATH_CHARS);
+/** Text written by whoever committed it (a file name, a commit subject): one line, redacted, capped. */
+export function cleanRepositoryText(text: string, maxChars: number = MAX_PATH_CHARS): string {
+  return oneLine(text.replace(/[\u0080-\u009f\u2028\u2029]/g, " "), maxChars);
 }
 
 /**
@@ -79,7 +79,7 @@ export function detectPlanDrift(
       status: "moved",
       from: planCommit,
       to: tip,
-      paths: changed.slice(0, MAX_DRIFT_PATHS).map(cleanPath),
+      paths: changed.slice(0, MAX_DRIFT_PATHS).map((path) => cleanRepositoryText(path)),
       more: Math.max(0, changed.length - MAX_DRIFT_PATHS)
     };
   } catch (error) {

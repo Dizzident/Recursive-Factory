@@ -702,3 +702,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Improvement task it-706 (s-1305): commits gated on the checks
 
 - [x] it-706: the execution prompt's before-commit rule asks for typecheck and tests to be chained to the commit with `&&`, never separated by `;` or by only printing the exit code (`tests/session-plan.test.ts`). Instruction wording only; nothing checks how a commit was made, not tried in a real Claude run, and not live until the operator redeploys
+
+## Improvement tasks it-674, it-678, it-679, it-683 (s-1303)
+
+- [x] it-674: send-back messages name the `rf/integration` commit and, for conflicts, the files as of that commit; the completion check also refuses grafts, shallow checkouts, replace refs and a missing saved commit (`lib/integration-handback.ts`, `tests/integration-handback.test.ts`)

@@ -129,6 +129,11 @@ export interface IntegrationState {
   message?: string;
   /** Commit on rf/integration after a clean merge. */
   mergedCommit?: string;
+  /** The rf/integration commit named in the last hand-back message; the finished branch must contain it while it is still on rf/integration. */
+  integrationCommit?: string;
+  /** Files a trial merge at that commit reports as conflicting (cleaned, capped); absent when not looked for or unknown. */
+  conflictFiles?: string[];
+  conflictFilesOmitted?: number;
 }
 
 /** The project's integration branch (rf/integration): what has been merged into it and whether it can go to the default branch. */
