@@ -4,7 +4,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 
 ## Dispatch
 
-`lib/dispatch/controller.ts`, `lib/autonomy/dispatcher.ts`. No Claude calls decide what runs.
+`lib/dispatch/controller.ts`, `lib/autonomy/dispatcher.ts`. No Claude calls pick what is dispatched; at the plan gate a Claude one-shot can add a hard stop (below).
 
 - **Events** (`lib/dispatch/events.ts`: session ended, integrated, tasks queued, decision answered, settings changed, spend window, boot) run a pass after a 15 s debounce.
 - **Fallback timer** (`lib/dispatch/cadence.ts`): 3 minutes when there is work or after an event, else doubled up to 60; a known end of a hold or limit brings it forward.
@@ -22,6 +22,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 - The plan reads a detached **plan checkout** of the commit the session will start from (`lib/plan-checkout.ts`, `lib/git-base.ts`): a branch the brief names, else local `rf/integration` when ahead of the default branch, else the default branch.
 - The prompt names which of the `test`, `typecheck` and `lint` scripts exist in the root `package.json` of that copy (`lib/package-scripts.ts`; names only, links not followed), and asks the plan to write "verify on the base branch" instead of schema version or plan section numbers. The planner is also told to follow the repository's verification rules, and, when a change limits who can see an item, to cover who is allowed to read and act on it, with a refusal test. npm scripts named in the plan steps that are not in the plan copy's root `package.json` are noted as assumptions; the plan is not rewritten or blocked. This check runs only when there is a plan copy.
 - **Gate** (`decidePlanApproval`): `auto`, `ask` or `ask_when_risky`. Risky: a new repository, the file-count limit, or text about sign-in, secrets, the git runtime, the sandbox or data migrations.
+- **Second check of hard stops** (`lib/autonomy/policy-intent.ts`): before the gate, mentions the word rules set aside go to one `haiku` one-shot per plan version (no file tools, 0.05 USD cap, redacted). It can only add stops, and any failure adds them. `RF_HARD_STOP_JUDGE=0` turns it off (`../decisions/0014-second-check-of-set-aside-stops.md`).
 - **Owner consult** (`lib/playbooks/plan-owners.ts`): before the first plan, inside the plan lane; the answers are reused for revisions. An owner that cannot be consulted makes the gate ask.
 - **Owner plan review** (`lib/playbooks/owner-review.ts`): for risky or hard-stop plans unless the policy is "ask every plan", and always for plans touching security documents or the policy engine. All approving replaces asking, except on a hard stop the Security owner did not find only mentioned (or one that is never cleared; `../security/policy.md` §1). Concrete change requests regenerate the plan, at most `RF_MAX_PLAN_REVISIONS` (2) times; objectors keep reviewing until they approve. Otherwise a decision carries what the owners said (rules: `../OWNERS.md`).
 
