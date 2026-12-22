@@ -332,6 +332,8 @@ export function buildExecutionPrompt(
     "## Working rules",
     branchRule,
     "- Commit your finished work on that branch and leave the working tree clean.",
+    "- Commit on the session branch after each phase of the plan (or each logical step if there is no plan), not in one commit at the end; secret values still never go into commits, files, logs or messages, so check what you are staging before each commit.",
+    "- Before a long run of tool calls, write a one-line status and carry on in the same turn without ending it just to report progress; this does not override the hard stops or any item you must hand to a person (credentials, secrets or tokens; payments or billing; deleting repositories, projects or data; user access or roles; force pushes or history rewrites; the intervention policy or host safety list; anything that needs a human decision), so stop and ask for those.",
     "- Do not push: you have no GitHub credentials. When the session is completed, Recursive Factory pushes your branch for review.",
     "- Do not change the repository's git config or hooks.",
     "- Before each commit, run the project's typecheck and tests. If the project has none, or they fail, say so.",

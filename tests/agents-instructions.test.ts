@@ -72,6 +72,19 @@ describe("AGENTS.md session rules", () => {
     );
   });
 
+  it("warns about schema-version collisions between parallel sessions", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "In tests that expect the latest version, compare to `CURRENT_DATA_SCHEMA_VERSION`, not a literal number; setting an old number to simulate an old database is still fine.",
+      "Keep each upgrade step self-contained and safe to run twice and on an empty database, and bump the number in both `lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`.",
+      "After merging `rf/integration`, check that your upgrade step is still exactly one above the version there",
+      "two identical bumps can merge without a conflict.",
+      "To renumber, update the step's function name, its `applyUpgradeStep` entry, both version numbers, and the version text and table in `docs/architecture/data-model.md`.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("names every command that sessions deny by default", () => {
     const denied = sessionSection()
       .split("\n")

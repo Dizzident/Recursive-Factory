@@ -184,6 +184,18 @@ describe("buildExecutionPrompt working rules", () => {
     }
   });
 
+  it("asks for a commit per phase and a progress note, keeping the secret and hard-stop limits", () => {
+    for (const plan of ["Steps:\n1. Do it", ""]) {
+      const rules = rulesFor(plan);
+      expect(rules).toContain("Commit on the session branch after each phase of the plan (or each logical step if there is no plan), not in one commit at the end");
+      expect(rules).toContain("secret values still never go into commits, files, logs or messages, so check what you are staging before each commit.");
+      expect(rules).toContain("Before a long run of tool calls, write a one-line status");
+      expect(rules).toContain(
+        "- Before a long run of tool calls, write a one-line status and carry on in the same turn without ending it just to report progress; this does not override the hard stops or any item you must hand to a person (credentials, secrets or tokens; payments or billing; deleting repositories, projects or data; user access or roles; force pushes or history rewrites; the intervention policy or host safety list; anything that needs a human decision), so stop and ask for those."
+      );
+    }
+  });
+
   it("names rm and sudo whatever list it is given, and other rules as written", () => {
     expect(deniedLine(rulesFor("", []))).toContain("`rm`, `sudo`.");
     expect(deniedLine(rulesFor("", ["Bash(curl *)", "Bash(git push *)", "WebFetch"]))).toContain(
