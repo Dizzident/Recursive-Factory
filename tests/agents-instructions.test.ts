@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_DISALLOWED_TOOLS } from "@/lib/claude/claude-session";
+import { DEFAULT_DISALLOWED_TOOLS, resolveDisallowedTools } from "@/lib/claude/claude-session";
 
 const HEADING = "## Working in a Recursive Factory session";
 
@@ -28,6 +28,8 @@ describe("AGENTS.md session rules", () => {
       "Do not list /tmp, which other sessions share.",
       "report the full path it prints",
       "hard-coded paths outside TMPDIR",
+      "If you save the test output, write it to a file in a second `mktemp -d` directory, never to a path such as `\"$t.log\"` beside the scratch directory, since `rm` is denied and the file will stay.",
+      "The second directory keeps the leftover count clean; report its full path, because the log remains in it.",
     ]) {
       expect(section).toContain(rule);
     }
@@ -90,11 +92,25 @@ describe("AGENTS.md session rules", () => {
     const denied = sessionSection()
       .split("\n")
       .find((line) => line.includes(" are denied;"));
-    const commands = DEFAULT_DISALLOWED_TOOLS.map((rule) => /^Bash\((\S+) \*\)$/.exec(rule)?.[1]);
+    // A new default rule fails here until AGENTS.md names what it denies.
+    const names: Record<string, string> = {
+      "Bash(rm *)": "rm",
+      "Bash(sudo *)": "sudo",
+      "Bash(npm run smoke:reviewer-schemas *)": "npm run smoke:reviewer-schemas",
+      "Bash(node *smoke-reviewer-schemas.mjs*)": "scripts/smoke-reviewer-schemas.mjs"
+    };
 
-    expect(commands).not.toContain(undefined);
-    for (const command of commands) {
-      expect(denied).toContain(`\`${command}\``);
+    for (const rule of DEFAULT_DISALLOWED_TOOLS) {
+      expect(names[rule], rule).toBeDefined();
+      expect(denied).toContain(`\`${names[rule]}\``);
+    }
+    expect(denied).toContain("never run the smoke check by any route");
+  });
+
+  it("denies the paid smoke check in every session, whatever custom list is given", () => {
+    for (const rules of [resolveDisallowedTools(), resolveDisallowedTools([]), resolveDisallowedTools(["Bash(curl *)"])]) {
+      expect(rules).toContain("Bash(npm run smoke:reviewer-schemas *)");
+      expect(rules).toContain("Bash(node *smoke-reviewer-schemas.mjs*)");
     }
   });
 });

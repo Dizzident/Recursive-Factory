@@ -11,7 +11,13 @@ import type {
 } from "@/lib/claude/types";
 
 const DEFAULT_ALLOWED_TOOLS = ["Read", "Grep", "Glob"];
-export const DEFAULT_DISALLOWED_TOOLS = ["Bash(rm *)", "Bash(sudo *)"];
+export const DEFAULT_DISALLOWED_TOOLS = [
+  "Bash(rm *)",
+  "Bash(sudo *)",
+  // The paid smoke check (docs/PLAYBOOKS.md), run by a person only. These catch the usual spellings, not every one.
+  "Bash(npm run smoke:reviewer-schemas *)",
+  "Bash(node *smoke-reviewer-schemas.mjs*)"
+];
 
 /** The only place a session's deny list is computed. The defaults are always kept: a custom list only adds to them. */
 export function resolveDisallowedTools(custom: readonly string[] = []): string[] {

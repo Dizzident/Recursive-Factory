@@ -617,3 +617,19 @@ Not done or not verified:
 ## it-633: one script for the test leftover check
 
 - [x] `npm run test:leftovers` (`scripts/check-test-leftovers.mjs`) runs the tests in a private TMPDIR and fails on failed tests or leftovers; `AGENTS.md` points at it (`tests/check-test-leftovers.test.ts`). Run by hand: CI and the finished-work checks are unchanged
+
+## Improvement tasks from s-1273
+
+- [x] it-623: sessions deny two command patterns for the paid smoke check, and `AGENTS.md` names it. The patterns are not a wall, and are live only after the operator redeploys the app and agent host
+- [x] it-655: false positive. `scanTextForSecrets` on `lib/claude/oauth-token-store.ts` matches only line 5 ("secret-named key with a literal value"); nothing to move or rotate, no code change
+- [x] it-661: the planner is told to follow the repository's agent instructions for verification steps and not to add steps that contradict them
+- [x] it-681: npm scripts named in returned plan steps that the plan copy's root `package.json` lacks are noted as assumptions (plain text match; nothing is rewritten or blocked)
+
+## Improvement tasks from s-1275
+
+- [x] it-639: the execution prompt says to see a regression test fail by writing it before the fix, or another way that never weakens a safety check in the working tree, else to report it as not seen to fail
+- [x] it-645: `AGENTS.md` says saved test output goes in a second `mktemp -d` directory
+- [x] it-673: the reflection prompt asks to check the integration checkout for an existing fix before listing an application improvement. Not tried with a real Claude run; the 10-turn limit is unchanged; projects without an integration checkout get "could not be checked"
+- [x] it-677: the send-back message asks for an ancestor check against `rf/integration` and the SHA merged
+
+All four are instructions to agents: tests check the wording, nothing enforces it.

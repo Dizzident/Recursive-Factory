@@ -100,8 +100,8 @@ describe("web restart survival", () => {
     await waitUntil(() => lines().some((entry) => entry.stdin), 5000, "the prompt at the process");
 
     const args: string[] = starts()[0]!.args;
-    expect(args[args.indexOf("--disallowedTools") + 1]).toBe("Bash(rm *),Bash(sudo *),Bash(curl *)");
-    expect(lines().find((entry) => entry.stdin)!.stdin).toContain("These are denied in this session: `rm`, `sudo`, `curl`.");
+    expect(args[args.indexOf("--disallowedTools") + 1]).toBe("Bash(rm *),Bash(sudo *),Bash(npm run smoke:reviewer-schemas *),Bash(node *smoke-reviewer-schemas.mjs*),Bash(curl *)");
+    expect(lines().find((entry) => entry.stdin)!.stdin).toContain("These are denied in this session: `rm`, `sudo`, `Bash(npm run smoke:reviewer-schemas *)`, `Bash(node *smoke-reviewer-schemas.mjs*)`, `curl`.");
   });
 
   it("the host receives credentials only, never the app's secrets", async () => {

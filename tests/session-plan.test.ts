@@ -161,9 +161,13 @@ describe("buildExecutionPrompt", () => {
     for (const plan of ["Steps:\n1. Do it", ""]) {
       const prompt = buildExecutionPrompt({ initialPrompt: "Do it", plan });
       const rules = prompt.slice(prompt.indexOf("## Working rules"));
-      expect(rules).toContain("confirm the test fails");
-      expect(rules).toContain("Do not use `git stash` or `git reset --hard`");
+      expect(rules).toContain("see it fail by writing and running it before the fix");
+      expect(rules).toContain("never disables or weakens a safety check in the working tree");
+      expect(rules).toContain("report the test as not seen to fail");
       expect(rules).toContain("do not claim the test would catch it");
+      expect(rules).toContain("Do not use `git stash` or `git reset --hard`");
+      expect(rules).toContain("do not commit a failing test on its own");
+      expect(rules).not.toContain("temporarily revert");
     }
   });
 });
@@ -173,6 +177,7 @@ describe("buildExecutionPrompt working rules", () => {
     const prompt = buildExecutionPrompt({ initialPrompt: "Do it", plan }, disallowedTools);
     return prompt.slice(prompt.indexOf("## Working rules"));
   };
+  const smoke = "`Bash(npm run smoke:reviewer-schemas *)`, `Bash(node *smoke-reviewer-schemas.mjs*)`";
   const deniedLine = (rules: string) => rules.split("\n").find((line) => line.startsWith("- These are denied"))!;
 
   it("asks for typecheck and tests before each commit and for no leftovers, with or without a plan", () => {
@@ -180,7 +185,7 @@ describe("buildExecutionPrompt working rules", () => {
       const rules = rulesFor(plan);
       expect(rules).toContain("Before each commit, run the project's typecheck and tests. If the project has none, or they fail, say so.");
       expect(rules).toContain("Leave no temporary files or other artifacts behind. Report the full path of any you cannot remove.");
-      expect(deniedLine(rules)).toContain("`rm`, `sudo`. Do not work around a denial");
+      expect(deniedLine(rules)).toContain(`\`rm\`, \`sudo\`, ${smoke}. Do not work around a denial`);
     }
   });
 
@@ -197,9 +202,9 @@ describe("buildExecutionPrompt working rules", () => {
   });
 
   it("names rm and sudo whatever list it is given, and other rules as written", () => {
-    expect(deniedLine(rulesFor("", []))).toContain("`rm`, `sudo`.");
+    expect(deniedLine(rulesFor("", []))).toContain(`\`rm\`, \`sudo\`, ${smoke}.`);
     expect(deniedLine(rulesFor("", ["Bash(curl *)", "Bash(git push *)", "WebFetch"]))).toContain(
-      "`rm`, `sudo`, `curl`, `Bash(git push *)`, `WebFetch`."
+      `\`rm\`, \`sudo\`, ${smoke}, \`curl\`, \`Bash(git push *)\`, \`WebFetch\`.`
     );
   });
 
@@ -209,11 +214,20 @@ describe("buildExecutionPrompt working rules", () => {
     const spawnImpl = vi.fn((..._args: unknown[]) => child as never);
     new ClaudeSessionManager({ cwd: process.cwd(), env: { ...process.env }, disallowedTools: custom }, { mode: "api_key" }, spawnImpl).start("Go");
     const args = spawnImpl.mock.calls[0]![1] as string[];
-    const denied = args[args.indexOf("--disallowedTools") + 1]!.split(",").map((rule) => /^Bash\((\S+) \*\)$/.exec(rule)![1]);
+    const denied = args[args.indexOf("--disallowedTools") + 1]!.split(",").map((rule) => /^Bash\((\S+) \*\)$/.exec(rule)?.[1] ?? rule);
 
     const named = [...deniedLine(rulesFor("", custom)).split(". Do not")[0]!.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
     expect(named).toEqual(denied);
     expect(named).toContain("curl");
+  });
+});
+
+describe("buildPlanPrompt verification steps", () => {
+  it("tells the planner to follow the repository's agent instructions", () => {
+    const prompt = buildPlanPrompt({ projectId: "p-1", projectName: "Demo", prompt: "Do it", refinement: "" });
+    expect(prompt.slice(prompt.indexOf("## Instructions"))).toContain(
+      "For verification steps such as leftover checks, follow the repository's agent instructions (for example AGENTS.md), and do not add steps that contradict them."
+    );
   });
 });
 
