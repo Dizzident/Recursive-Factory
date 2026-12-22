@@ -641,3 +641,7 @@ All four are instructions to agents: tests check the wording, nothing enforces i
 ## Improvement tasks from s-1232, s-1234 and s-1244: temp directories
 
 - [x] it-586, it-612, it-626: already in place through it-579 and it-569 (`tests/global-setup.ts`, `tests/temp.ts`, `tests/setup.ts`, `isolateTempDir` in `tests/agent-host-harness.ts`, `tests/temp-guard.test.ts`); no test code changed. Verified 2026-12-22: the full suite (1296 passed, 3 skipped) passed with its leftover check on the per-run TMPDIR, and typecheck passed (lint: 0 errors, 4 warnings)
+
+## it-644: leftover check sees the agent-host core and stream test files
+
+- [x] it-644: `isolateTempDir` is removed; the harness's users create directories with `makeTempDir`, including the stream test's mocked workspace (`tests/temp-guard.test.ts` guards this). The first full run after the change reported no leftovers, so there was nothing further to fix
