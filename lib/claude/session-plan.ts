@@ -413,7 +413,7 @@ export function buildExecutionPrompt(
     "- After each commit, and before any full test run, write a one-line status message and carry on in the same turn without ending it just to report progress; this does not override the hard stops or any item you must hand to a person (credentials, secrets or tokens; payments or billing; deleting repositories, projects or data; user access or roles; force pushes or history rewrites; the intervention policy or host safety list; anything that needs a human decision), so stop and ask for those.",
     "- Do not push: you have no GitHub credentials. When the session is completed, Recursive Factory pushes your branch for review.",
     "- Do not change the repository's git config or hooks.",
-    "- Before each commit, run the project's typecheck and tests. If the project has none, or they fail, say so.",
+    "- Before each commit, run the project's typecheck and tests. If the project has none, or they fail, say so. Chain them to the commit with `&&` (for example `npm run typecheck && npm test > <log> 2>&1 && git commit ...`), and never separate a check from the commit with `;` or by only printing its exit code.",
     "- Leave no temporary files or other artifacts behind. Report the full path of any you cannot remove.",
     `- These are denied in this session: ${resolveDisallowedTools(disallowedTools).map(deniedName).join(", ")}. Do not work around a denial, for example with another command or script that does the same.`,
     "- Before starting, check `git status`, the current branch and `git log` for work that already matches the plan. If it is there and the tests pass, report it as done instead of repeating it (the task may have been re-submitted).",
