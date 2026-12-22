@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,7 +11,7 @@ vi.mock("@/lib/claude/auth-resolver", () => ({
 }));
 vi.mock("@/lib/session-workspace", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/session-workspace")>()),
-  prepareSessionWorkspace: vi.fn(async () => ({ ok: true, cwd: mkdtempSync(join(tmpdir(), "rf-stream-")) }))
+  prepareSessionWorkspace: vi.fn(async () => ({ ok: true, cwd: (await import("./temp")).makeTempDir("rf-stream-") }))
 }));
 
 import { GET } from "@/app/api/claude/stream/route";
@@ -23,10 +23,8 @@ import { resetClaudeSessionStoreForTests } from "@/lib/claude/session-store";
 import type { ClaudeSseFrame } from "@/lib/claude/types";
 import { hasProjectAccess, listUsers } from "@/lib/mock-db";
 import { clearBusyProject, executingSession } from "./autonomy-helpers";
-import { MOCK_CLAUDE, startTestHost, isolateTempDir, waitUntil } from "./agent-host-harness";
+import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
 import { makeTempDir } from "./temp";
-
-isolateTempDir();
 
 const admin = { id: "u-admin", username: "admin", email: "admin@recursive.factory", passwordHash: "", role: "admin", active: true, createdAt: "", updatedAt: "" } as never;
 
@@ -221,7 +219,7 @@ describe("GET /api/claude/stream (host-backed)", () => {
 
   it("tells the browser the agent host is unreachable, asks it to retry, and is not fatal", async () => {
     clearBusyProject();
-    setHostClientForTests(new HostClient({ socketPath: join(mkdtempSync(join(tmpdir(), "rf-nohost-")), "none.sock"), connectTimeoutMs: 300 }));
+    setHostClientForTests(new HostClient({ socketPath: join(makeTempDir("rf-nohost-"), "none.sock"), connectTimeoutMs: 300 }));
     const session = executingSession({ idle: false });
     vi.mocked(getSessionUser).mockResolvedValue(admin);
     const response = await get(session.id);
