@@ -17,13 +17,17 @@ import {
   createSession,
   deleteProjectWithOptions,
   getProjectById,
+  installOwnerTemplatesForProject,
   listDocumentationNodes,
   listImprovementTasks,
+  listPlaybooks,
   listProjectsForUser,
   listRepositoriesForProject,
   listSessionsForProject,
-  listTouchpointsForRepository
+  listTouchpointsForRepository,
+  readMetadataValue
 } from "@/lib/mock-db";
+import { OWNER_TEMPLATES } from "@/lib/playbooks/owner-templates";
 
 import { playbookInput } from "./playbooks-helpers";
 
@@ -245,5 +249,26 @@ describe("project deletion", () => {
     expect(failureCount("session", lookalike)).toBe(1);
     expect(findDecisionByKey(kept.projectId, "open")).toBeTruthy();
     expect(findDecisionByKey(kept.projectId, "answered")).toBeTruthy();
+  });
+
+  it("installs the owner playbooks again for a project recreated with the same name", async () => {
+    const create = () => createProject({ name: "Owner Reborn", description: "d", githubOrg: "recursive-factory", createdByUserId: "u-admin" }).id;
+    const projectId = create();
+    const markers = () => OWNER_TEMPLATES.map(({ templateKey }) => readMetadataValue(`owner_template_installed:${projectId}:${templateKey}`));
+    expect(installOwnerTemplatesForProject(projectId, { enableSchedules: false })).toBe(2);
+    expect(markers().every(Boolean)).toBe(true);
+
+    const result = await deleteProjectWithOptions({
+      projectId,
+      actorUserId: "u-admin",
+      projectNameConfirmation: "Owner Reborn",
+      deleteRepositories: false
+    });
+    expect(result.ok).toBe(true);
+    expect.soft(markers(), "markers").toEqual(OWNER_TEMPLATES.map(() => undefined));
+
+    expect(create()).toBe(projectId);
+    expect(installOwnerTemplatesForProject(projectId, { enableSchedules: false })).toBe(2);
+    expect(listPlaybooks({ projectIds: [projectId] }).map((playbook) => playbook.name)).toEqual(expect.arrayContaining(["Architect", "Security"]));
   });
 });
