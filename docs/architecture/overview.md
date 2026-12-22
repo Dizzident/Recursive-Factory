@@ -34,17 +34,18 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 | `components/` | shared React components |
 | `lib/mock-db.ts` | the data layer (the name is historical: it is the real SQLite store) |
 | `lib/db/connection.ts` | the SQLite connection |
-| `lib/autonomy/` | intervention policy, hard stops, decisions, dispatcher, finished work, recovery, proposals |
+| `lib/autonomy/` | intervention policy, hard stops, decisions, dispatcher, finished work, recovery, proposals, the possibly-already-done note (`prior-work.ts`) |
 | `lib/dispatch/` | when and what to dispatch: events, areas, cadence, locks, backoff, usage limits |
 | `lib/parallel/` | session slots and limits |
 | `lib/workflows/` | playbook workflows: definitions, engine, threads, live view |
 | `lib/claude/` | Claude runtime: auth, one-shots, plans, background jobs, recorder, runtime sessions |
 | `lib/agent-host/` | host process, protocol, client, reconcile, drain |
 | `lib/playbooks/` | playbooks, owners, collectors, proposals, grading |
-| `lib/git-runtime.ts`, `git-network.ts`, `git-worktrees.ts`, `git-base.ts`, `plan-checkout.ts`, `plan-drift.ts`, `session-workspace.ts`, `integration.ts`, `integration-additions.ts` | git |
+| `lib/git-runtime.ts`, `git-network.ts`, `git-worktrees.ts`, `git-base.ts`, `plan-checkout.ts`, `plan-drift.ts`, `session-workspace.ts`, `integration.ts`, `integration-additions.ts`, `integration-handback.ts` | git |
 | `lib/auth.ts`, `access-*.ts`, `oauth.ts`, `security/`, `project-user-runtime.ts` | sign-in, access, encryption, sandbox |
+| `lib/maintenance-command.ts` | allow-listed maintenance commands, without database imports (the Claude auto-update and its operator check) |
 | `lib/logging/`, `lib/scheduler.ts`, `lib/startup.ts`, `lib/feedback/` | logging, scheduled jobs, boot, user feedback |
-| `scripts/` | container entrypoint, data upgrade check, agent host, operator deploy scripts |
+| `scripts/` | container entrypoint, data upgrade check, agent host, operator deploy scripts and maintenance check (`build-agent-host.mjs` bundles the host, its control tool and the check) |
 | `tests/` | Vitest suite |
 | `screens/` | design mockups: visual reference only |
 

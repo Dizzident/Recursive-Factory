@@ -142,6 +142,24 @@ describe("proposing a plan", () => {
     expect(getSessionById(session.id)?.plan).toContain("Note: Security could not be consulted before planning (its run failed).");
   });
 
+  it("passes the saved earlier-work note to a member's replan, and nothing to a non-member", async () => {
+    vi.mocked(preparePlanCheckout).mockReturnValue(checkout);
+    vi.mocked(generateSessionPlan).mockResolvedValue({ ok: false, reason: "No.", authUnavailable: false });
+    const priorWork = [{ taskId: "it-2", ref: "task it-1", excerpt: "Done before" }];
+    const withNote = (projectId: string) => {
+      const session = createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Plan me" });
+      patchSession(session.id, { priorWork });
+      return { projectId, sessionId: session.id };
+    };
+
+    await signInAs("dev");
+    expect(await redirectOf(proposePlanAction, withNote("p-not-a-member"))).toContain("project_access_denied");
+    expect(generateSessionPlan).not.toHaveBeenCalled();
+
+    await redirectOf(proposePlanAction, withNote(PROJECT));
+    expect(generateSessionPlan).toHaveBeenCalledWith(expect.objectContaining({ priorWork }));
+  });
+
   it("releases the checkout when planning fails or throws", async () => {
     vi.mocked(preparePlanCheckout).mockReturnValue(checkout);
     vi.mocked(generateSessionPlan).mockRejectedValue(new Error("boom"));

@@ -8,6 +8,10 @@ import { hasHostOwnedRuntimeForAppSession, hasLiveRuntimeForAppSession } from "@
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { listAllProjects, listSessionsForProject } from "@/lib/mock-db";
 import { buildHandBackMessage } from "@/lib/integration-state";
+import type { HandBackInfo } from "@/lib/integration-state";
+import { refreshHandBack } from "@/lib/integration-handback";
+import type { GitRuntimeMode } from "@/lib/git-runtime";
+import { sessionWorkingDirectory } from "@/lib/session-workspace";
 import type { Session } from "@/lib/types";
 
 const logger = getLogger("autonomy.recovery");
@@ -22,10 +26,10 @@ export const RESTART_MESSAGE =
  * The restart message, plus the outstanding instruction when the session was sent back to update its branch: a generic
  * "continue the approved plan" made an agent report the plan as done and drop the conflict it had been handed.
  */
-export function buildRestartMessage(session: Session): string {
+export function buildRestartMessage(session: Session, info: HandBackInfo | undefined = session.integrationState): string {
   const handedBack = session.integrationState?.status;
   if (handedBack === "conflict" || handedBack === "checks_failed") {
-    return `${RESTART_MESSAGE}\n\nThe approved plan itself is finished; what you were doing when the app restarted is this:\n\n${buildHandBackMessage(handedBack, session.integrationState?.message ?? "")}`;
+    return `${RESTART_MESSAGE}\n\nThe approved plan itself is finished; what you were doing when the app restarted is this:\n\n${buildHandBackMessage(handedBack, session.integrationState?.message ?? "", info)}`;
   }
   return RESTART_MESSAGE;
 }
@@ -63,6 +67,7 @@ export type RecoveryOutcome = "resumed" | "asked" | "skipped";
 export interface RecoveryDeps {
   start?: typeof startAgentInBackground;
   now?: Date;
+  gitMode?: GitRuntimeMode;
 }
 
 /**
@@ -109,7 +114,12 @@ export async function recoverInterruptedSessions(deps: RecoveryDeps = {}): Promi
     }
 
     try {
-      const started = await start({ sessionId: session.id, message: buildRestartMessage(session) });
+      const handedBack = session.integrationState?.status;
+      const info =
+        handedBack === "conflict" || handedBack === "checks_failed"
+          ? refreshHandBack(session, { kind: handedBack, cwd: sessionWorkingDirectory(session), mode: deps.gitMode })
+          : undefined;
+      const started = await start({ sessionId: session.id, message: buildRestartMessage(session, info) });
       if (!started.ok && started.hostUnreachable) {
         // Not the session's fault and nothing is lost: the attempt does not count, and the rest wait for the host too.
         logger.warn("agent host unreachable, recovery postponed", { ...context, reason: started.reason });
