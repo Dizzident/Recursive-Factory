@@ -4,13 +4,15 @@
  */
 import { randomBytes } from "node:crypto";
 
-import { oneLine, redactText } from "@/lib/playbooks/text";
+import { oneLine, redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import { isAppPath } from "@/lib/workflows/links";
 import { listWorkflowRecords, putWorkflowRecord } from "@/lib/workflows/records";
 import type { ThreadMessage, WorkflowRun } from "@/lib/workflows/types";
 
 export const MAX_SUMMARY_CHARS = 3000;
 export const MAX_CONTEXT_CHARS = 8000;
+/** Above an owner's own per-reason limit, so a reason with the owner's name in front is not cut a second time. */
+export const MAX_THREAD_REASON_CHARS = 2200;
 
 export function listThread(runId: string): ThreadMessage[] {
   return listWorkflowRecords<ThreadMessage>("workflow_message")
@@ -32,7 +34,7 @@ export function postMessage(
     seq,
     role: oneLine(input.role, 80),
     summary: redactText(input.summary).slice(0, MAX_SUMMARY_CHARS),
-    reasons: input.reasons?.map((reason) => redactText(reason).slice(0, 600)).slice(0, 30),
+    reasons: input.reasons?.map((reason) => truncateAtSentence(redactText(reason), MAX_THREAD_REASON_CHARS)).slice(0, 30),
     evidence: input.evidence?.filter((entry) => isAppPath(entry.href) && redactText(entry.href) === entry.href).slice(0, 10).map((entry) => ({ label: oneLine(entry.label, 120), href: entry.href })),
     createdAt: new Date().toISOString()
   });

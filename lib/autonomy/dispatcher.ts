@@ -741,6 +741,9 @@ function noteClearedStop(projectId: string, sessionId: string, labels: string, s
   });
 }
 
+/** Owner notes a task keeps for its next plan; three owners with 12 reasons each. */
+const MAX_OWNER_NOTES = 36;
+
 /**
  * The owners still asked for changes after the revisions: close the session, put its tasks back with the owners' notes for
  * the next plan, and count it. After MAX_OWNER_REPLANS sends, a person is asked instead (`reviewBatchPlan`).
@@ -750,8 +753,10 @@ export function replanAfterOwnerReview(sessionId: string, notes: readonly string
   if (!session) return false;
   const tasks = (session.dispatchedTaskIds ?? []).map((id) => getImprovementTask(id)).filter((task): task is ImprovementTask => task?.dispatchSessionId === sessionId);
   if (!releaseRejectedSession(sessionId, AUTOPILOT_ACTOR, now, OWNER_REPLAN_HOLD_MS)) return false;
+  const omitted = notes.length - MAX_OWNER_NOTES;
+  const kept = omitted > 0 ? [...notes.slice(0, MAX_OWNER_NOTES), `…[${omitted} more owner notes omitted]`] : [...notes];
   for (const task of tasks) {
-    patchImprovementTask(task.id, { ownerNotes: notes.slice(0, 12), ownerReplans: (task.ownerReplans ?? 0) + 1 });
+    patchImprovementTask(task.id, { ownerNotes: kept, ownerReplans: (task.ownerReplans ?? 0) + 1 });
   }
   recordAutopilotEvent({
     projectId: session.projectId,

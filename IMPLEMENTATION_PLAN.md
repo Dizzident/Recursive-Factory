@@ -673,3 +673,10 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Improvement task from s-1294: security claims and agent-writable paths
 
 - [x] it-696: `AGENTS.md` says to assume an agent can change a path it can write between a root check and use, and before finishing to verify absolute security claims against the code, state remaining races or exceptions and record them as threat-model known gaps (`tests/agents-instructions.test.ts` checks only that the text is there). A written rule only: the app does not enforce it, and it has not been tried in a real Claude run
+
+## Improvement tasks from s-1251: owner notes and shared-log conflicts
+
+- [x] it-670: owner review text is cut between sentences with a visible marker, one reason may be 2,000 characters and a task keeps 36 owner notes (`truncateAtSentence`, `tests/owner-notes-truncation.test.ts`). The s-1251 cut is assumed to be the old 600-character limit; not reproduced from that run
+- [x] it-675: integration keeps both sides' additions to `docs/security/change-log.md` and this file; anything else goes back to the session, except that this repository now union-merges both files in git itself, so the app's rule acts only in projects without those attributes (`lib/integration-additions.ts`, `tests/integration-branch.test.ts`, real git, skipped as root). Not live until the operator redeploys the web app
+- [ ] it-653: non-root app user and published port. Proposal only (`docs/proposals/non-root-app.md`): a person and the Security owner decide; the port is the operator's change
+- [ ] it-671: unprivileged user for the Claude update and npm audit. Task plan only (`docs/proposals/maintenance-user.md`): someone has to queue it
