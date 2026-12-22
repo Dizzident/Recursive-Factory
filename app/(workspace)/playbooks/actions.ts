@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { runLoggedAction } from "@/lib/actions/run-action";
 import { requireSessionUser, safeNextPath } from "@/lib/auth";
 import { getLogger } from "@/lib/logging/logger";
-import { getAttentionItem, getPlaybook, getPlaybookRun, markReferenceExample, removeReferenceExample, listReferenceExamples, resolveAttentionItem } from "@/lib/mock-db";
+import { getAttentionItem, getPlaybook, getPlaybookRun, hasProjectAccess, markReferenceExample, removeReferenceExample, listReferenceExamples, resolveAttentionItem } from "@/lib/mock-db";
 import { parseGradeForm, setHumanGrade } from "@/lib/playbooks/grading";
 import { canAccessPlaybookProject, canManagePlaybooks } from "@/lib/playbooks/access";
 import { parsePlaybookForm } from "@/lib/playbooks/form";
@@ -121,11 +121,12 @@ export async function deletePlaybookAction(formData: FormData) {
 
 async function resolveAttention(formData: FormData, status: "acknowledged" | "dismissed", route: string) {
   await runLoggedAction(logger, { route }, async (_log, setMeta) => {
-    // Any member of the item's project may acknowledge or dismiss it.
+    // Any member of the item's project may acknowledge or dismiss it, and administrators may act on any project's item,
+    // except `membersOnly` items: those need membership for every role.
     const actor = await requireSessionUser();
     setMeta({ userId: actor.id });
     const item = getAttentionItem(String(formData.get("itemId") || ""));
-    if (!item || !canAccessPlaybookProject(actor, item.projectId)) {
+    if (!item || !(item.membersOnly ? hasProjectAccess(actor.id, item.projectId) : canAccessPlaybookProject(actor, item.projectId))) {
       redirect("/dashboard?error=access_denied");
     }
     resolveAttentionItem(item.id, status, actor.id);
