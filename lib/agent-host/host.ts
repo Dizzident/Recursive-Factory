@@ -7,6 +7,8 @@ import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 import { ClaudeSessionManager } from "@/lib/claude/claude-session";
 import type { ClaudeEvent } from "@/lib/claude/types";
+import { countEventLines, parseEventLine, readEventLines } from "@/lib/claude/event-log-index";
+import type { EventLogContext } from "@/lib/claude/event-log-index";
 import { appendRuntimeEvent, appendRuntimeStdin, appendRuntimeStdout, ensureRuntimeSnapshotDir } from "@/lib/claude/runtime-session-log";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { logRequestEnd, logRequestError, logRequestStart } from "@/lib/logging/request-log";
@@ -96,6 +98,8 @@ const DEFAULT_PAUSE_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_INTERRUPT_GRACE_MS = 15 * 1000;
 /** A subscriber that lets this much output pile up is cut off (it can resubscribe from its last offset). */
 const MAX_SUBSCRIBER_BACKLOG_BYTES = 64 * 1024 * 1024;
+/** Events read and sent at a time while replaying a conversation's log. */
+const REPLAY_PAGE_EVENTS = 500;
 const VERBOSE_FREE_OPS = new Set(["hello", "status"]);
 
 function nowIso(): string {
@@ -104,6 +108,26 @@ function nowIso(): string {
 
 function str(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+function logContext(info: { appSessionId: string; runtimeSessionId: string }): EventLogContext {
+  return { sessionId: info.appSessionId, runtimeSessionId: info.runtimeSessionId };
+}
+
+/** Resolves once the socket takes more output (or closed); otherwise just lets other work run first. */
+function nextTurn(socket: Socket): Promise<void> {
+  if (!socket.writableNeedDrain) {
+    return new Promise((resolveTurn) => setImmediate(resolveTurn));
+  }
+  return new Promise((resolveDrain) => {
+    const done = () => {
+      socket.off("drain", done);
+      socket.off("close", done);
+      resolveDrain();
+    };
+    socket.on("drain", done);
+    socket.on("close", done);
+  });
 }
 
 function emptyCounts(): HostInfo["sessions"] {
@@ -117,6 +141,8 @@ export class AgentHost {
   private readonly sessions = new Map<string, LiveSession>();
   private readonly connections = new Set<Socket>();
   private server?: Server;
+  /** Subscriptions still replaying the log (not yet following live events), by subscription id. */
+  private readonly replays = new Map<string, Socket>();
   private draining = false;
 
   constructor(options: AgentHostOptions) {
@@ -226,7 +252,7 @@ export class AgentHost {
       };
       session.emitter.setMaxListeners(0);
       // The event log is the truth for offsets; the state file may be a few events behind after a crash.
-      session.info.nextOffset = this.countEvents(session.info.snapshotDir);
+      session.info.nextOffset = countEventLines(session.info.snapshotDir, logContext(session.info));
       if (isLiveState(session.info.state)) {
         // The previous host's processes died with it. The conversation can still be resumed by its Claude session id.
         session.info.state = "exited";
@@ -259,35 +285,14 @@ export class AgentHost {
     }
   }
 
-  private countEvents(snapshotDir: string): number {
-    const file = resolve(snapshotDir, "events.ndjson");
-    if (!existsSync(file)) {
-      return 0;
-    }
-    const content = readFileSync(file, "utf8");
-    if (!content) {
-      return 0;
-    }
-    return content.split("\n").filter(Boolean).length;
-  }
-
-  private readEvents(session: LiveSession, fromOffset: number): Array<{ offset: number; at: string; event: ClaudeEvent }> {
-    const file = resolve(session.info.snapshotDir, "events.ndjson");
-    if (!existsSync(file)) {
-      return [];
-    }
-    const lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
-    const result: Array<{ offset: number; at: string; event: ClaudeEvent }> = [];
-    for (let offset = Math.max(0, fromOffset); offset < lines.length; offset += 1) {
-      try {
-        const parsed = JSON.parse(lines[offset] as string) as { at: string; event: ClaudeEvent };
-        result.push({ offset, at: parsed.at, event: parsed.event });
-      } catch {
-        // A torn last line (crash in the middle of a write) keeps its offset but carries nothing.
-        result.push({ offset, at: nowIso(), event: { type: "notice", code: "interrupted", message: "A log line was unreadable." } });
-      }
-    }
-    return result;
+  private readEvents(session: LiveSession, fromOffset: number, limit: number): Array<{ offset: number; at: string; event: ClaudeEvent }> {
+    const context = logContext(session.info);
+    return readEventLines(session.info.snapshotDir, fromOffset, limit, context).map((line, index) => {
+      const offset = fromOffset + index;
+      // An unreadable line (a torn write) keeps its offset but carries nothing.
+      const parsed = parseEventLine(line, offset, context) ?? { at: nowIso(), event: { type: "notice", code: "interrupted", message: "A log line was unreadable." } as const };
+      return { offset, at: parsed.at, event: parsed.event };
+    });
   }
 
   // ---- events and state --------------------------------------------------------------------------------------
@@ -303,7 +308,7 @@ export class AgentHost {
   private appendEvent(session: LiveSession, event: ClaudeEvent): number {
     const at = nowIso();
     const offset = session.info.nextOffset;
-    appendRuntimeEvent(session.info.snapshotDir, event, at);
+    appendRuntimeEvent(session.info.snapshotDir, event, logContext(session.info), at);
     session.info.nextOffset = offset + 1;
     this.broadcast(session, { push: "event", offset, at, event });
     return offset;
@@ -449,7 +454,12 @@ export class AgentHost {
         socket.write(buildOk(frame.id, result));
       }
       if (frame.op === "subscribe") {
-        this.replayAndAttach(socket, frame as unknown as SubscribeFrame);
+        const subscribe = frame as unknown as SubscribeFrame;
+        void this.replayAndAttach(socket, subscribe).catch((error) => {
+          logger.error("replay failed", { runtimeSessionId: str(subscribe.runtimeSessionId), error: serializeError(error) });
+          // The subscriber reconnects and asks again from its last offset.
+          socket.destroy();
+        });
       }
       if (requestLog) {
         logRequestEnd(logger, requestLog, 200);
@@ -618,7 +628,7 @@ export class AgentHost {
         snapshotDir,
         state: "starting",
         costUsd: 0,
-        nextOffset: this.countEvents(snapshotDir),
+        nextOffset: countEventLines(snapshotDir, { sessionId: appSessionId, runtimeSessionId }),
         startedAt: nowIso(),
         updatedAt: nowIso()
       },
@@ -800,23 +810,47 @@ export class AgentHost {
   }
 
   /**
-   * Called right after the subscribe response is written: pushes the logged events from the offset and registers the
-   * subscriber in the same synchronous step, so no event falls between the replay and the live tail.
+   * Called right after the subscribe response is written: pushes the logged events from the offset in pages, waiting for
+   * the socket between pages. Once the cursor reaches the end of the log, the state is pushed and the subscriber
+   * registered in the same synchronous step, so no event falls between the replay and the live tail.
    */
-  private replayAndAttach(socket: Socket, request: SubscribeFrame): void {
+  private async replayAndAttach(socket: Socket, request: SubscribeFrame): Promise<void> {
     const session = this.sessions.get(str(request.runtimeSessionId));
     if (!session || socket.destroyed) {
       return;
     }
-    const from = Math.min(Math.max(0, Math.floor(Number(request.fromOffset ?? 0)) || 0), session.info.nextOffset);
-    for (const entry of this.readEvents(session, from)) {
-      socket.write(encodeFrame({ v: PROTOCOL_VERSION, id: request.id, push: "event", offset: entry.offset, at: entry.at, event: entry.event }));
+    let cursor = Math.min(Math.max(0, Math.floor(Number(request.fromOffset ?? 0)) || 0), session.info.nextOffset);
+    this.replays.set(request.id, socket);
+    try {
+      while (cursor < session.info.nextOffset) {
+        const page = this.readEvents(session, cursor, REPLAY_PAGE_EVENTS);
+        if (!page.length) {
+          break;
+        }
+        for (const entry of page) {
+          socket.write(encodeFrame({ v: PROTOCOL_VERSION, id: request.id, push: "event", offset: entry.offset, at: entry.at, event: entry.event }));
+        }
+        cursor += page.length;
+        if (cursor >= session.info.nextOffset) {
+          break;
+        }
+        await nextTurn(socket);
+        // Cancelled (unsubscribe) or disconnected meanwhile.
+        if (socket.destroyed || this.replays.get(request.id) !== socket) {
+          return;
+        }
+      }
+      socket.write(encodeFrame({ v: PROTOCOL_VERSION, id: request.id, push: "state", state: session.info }));
+      session.subscribers.set(`${request.id}`, { socket, subscriptionId: request.id });
+    } finally {
+      if (this.replays.get(request.id) === socket) {
+        this.replays.delete(request.id);
+      }
     }
-    socket.write(encodeFrame({ v: PROTOCOL_VERSION, id: request.id, push: "state", state: session.info }));
-    session.subscribers.set(`${request.id}`, { socket, subscriptionId: request.id });
   }
 
   private opUnsubscribe(subscriptionId: string): { ok: true } {
+    this.replays.delete(subscriptionId);
     for (const session of this.sessions.values()) {
       session.subscribers.delete(subscriptionId);
     }

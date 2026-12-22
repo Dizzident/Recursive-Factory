@@ -1,5 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -11,12 +10,13 @@ import type { ClaudeEvent } from "@/lib/claude/types";
 import { resolveRuntimeSessionSnapshotDir } from "@/lib/claude/runtime-session-log";
 import { resolveRuntimeDataRoot } from "@/lib/runtime-paths";
 import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
+import { makeTempDir } from "./temp";
 
 let counter = 0;
 function conversation() {
   counter += 1;
   const runtimeSessionId = `rt-pause-${process.pid}-${counter}`;
-  const dir = mkdtempSync(join(tmpdir(), "rf-pause-"));
+  const dir = makeTempDir("rf-pause-");
   return { runtimeSessionId, snapshotDir: resolveRuntimeSessionSnapshotDir(resolveRuntimeDataRoot(), runtimeSessionId), log: join(dir, "claude.log"), cwd: dir };
 }
 type Conversation = ReturnType<typeof conversation>;

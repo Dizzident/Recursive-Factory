@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdtempSync, statSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -8,7 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HostClient, HostUnreachable } from "@/lib/agent-host/client";
 import { checkSocketPermissions } from "@/lib/agent-host/socket-security";
 import { buildAgentHostBundle } from "./agent-host-build";
-import { startTestHost, waitUntil } from "./agent-host-harness";
+import { killAndWait, startTestHost, waitUntil } from "./agent-host-harness";
+import { makeTempDir } from "./temp";
 
 const uid = process.getuid?.() ?? 0;
 const isRoot = uid === 0;
@@ -75,7 +76,7 @@ describe("agent host control socket permissions", () => {
   });
 
   it("the client reports a socket it may not use as unreachable, with a plain reason", async () => {
-    const client = new HostClient({ socketPath: join(mkdtempSync(join(tmpdir(), "rf-nosock-")), "missing.sock"), connectTimeoutMs: 500 });
+    const client = new HostClient({ socketPath: join(makeTempDir("rf-nosock-"), "missing.sock"), connectTimeoutMs: 500 });
     await expect(client.hello()).rejects.toBeInstanceOf(HostUnreachable);
     await expect(client.hello()).rejects.toThrow(/not running/);
   });
@@ -89,7 +90,7 @@ describe("the bundled agent host entry point (dist/agent-host.js) runs with plai
   afterAll(() => bundle?.remove());
 
   it("starts, answers hello with its version and protocol, keeps the socket private, and stops on SIGTERM", async () => {
-    const dir = mkdtempSync(join(bundle.dir, "entry-"));
+    const dir = makeTempDir("entry-", bundle.dir);
     const socketPath = join(dir, "run", "agent-host.sock");
     const child = spawn(
       process.execPath,
@@ -99,6 +100,7 @@ describe("the bundled agent host entry point (dist/agent-host.js) runs with plai
         env: {
           ...({} as Record<string, string>),
           PATH: process.env.PATH as string,
+          TMPDIR: tmpdir(),
           RF_AGENT_HOST_ALLOW_NON_ROOT: "1",
           RF_AGENT_HOST_SOCKET: socketPath,
           RF_AGENT_HOST_STATE: join(dir, "state", "state.json"),
@@ -123,7 +125,7 @@ describe("the bundled agent host entry point (dist/agent-host.js) runs with plai
       child.kill("SIGTERM");
       expect(await exited).toBe(0);
     } finally {
-      child.kill("SIGKILL");
+      await killAndWait(child);
     }
   }, 30_000);
 
@@ -131,11 +133,11 @@ describe("the bundled agent host entry point (dist/agent-host.js) runs with plai
     if (isRoot) {
       return;
     }
-    const dir = mkdtempSync(join(bundle.dir, "entry-"));
+    const dir = makeTempDir("entry-", bundle.dir);
     const result = spawnSync(
       process.execPath,
       [bundle.host],
-      { cwd: bundle.dir, env: { PATH: process.env.PATH, RF_AGENT_HOST_SOCKET: join(dir, "x.sock"), RF_LOG_DIR: join(dir, "logs"), RF_LOG_ENABLE_CONSOLE: "0" } as unknown as NodeJS.ProcessEnv, encoding: "utf8", timeout: 20_000 }
+      { cwd: bundle.dir, env: { PATH: process.env.PATH, TMPDIR: tmpdir(), RF_AGENT_HOST_SOCKET: join(dir, "x.sock"), RF_LOG_DIR: join(dir, "logs"), RF_LOG_ENABLE_CONSOLE: "0" } as unknown as NodeJS.ProcessEnv, encoding: "utf8", timeout: 20_000 }
     );
     expect(result.status).toBe(1);
     expect(existsSync(join(dir, "x.sock"))).toBe(false);

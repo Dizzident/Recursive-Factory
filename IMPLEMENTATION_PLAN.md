@@ -346,7 +346,7 @@ Not part of `SPEC.md`; see `docs/PLAYBOOKS.md` ("The self-improvement loop"). Br
 - [x] Tests: versioning and restore, signals, grade validation, proposal → task → apply/reject, outcome comparison, sampling/cooldown and action authorization, review collector redaction and caps, trigger debounce, seeding, schema-version equality
 - [x] Verification: `npm run typecheck`, `npm test`
 - [ ] Not done: no production build, Docker build or deploy from this session (the operator deploys after review); the Playbook Reviewer is seeded enabled, so the first real run happens at 06:30 UTC after deploy and its cost/quality is unverified against the real CLI
-- [ ] Not done: the `--json-schema` shapes for `grades` / `proposals` / `triage` have only been unit-tested, not exercised with the real CLI (a long `value` string for a full prompt may need a higher turn/budget limit)
+- [ ] Not done: the `--json-schema` shapes for `grades` / `proposals` / `triage` have still not been accepted or rejected by the real CLI. it-520 added `npm run smoke:reviewer-schemas` (see `docs/PLAYBOOKS.md`), tested with a fake CLI; the session had no Claude login, so no case ran and no fixture is recorded. Exercised with Claude Code 2.1.354: the flags in `--help`, and that `--tools ""` with `--strict-mcp-config` leaves only the structured-output tool (init event). Next: a person (not an agent session) runs it with `-- --record` and commits the two fixtures. A full-size reviewer prompt (a long `value` string may need a higher turn/budget limit) is not covered by it
 - [ ] Not done: the feedback prompt's browser behaviour (localStorage, dismiss, text box) is covered by logic tests and server-rendered markup only; no browser test was run
 - [ ] Next: the outcome check is computed by the app and shown to the reviewer; the reviewer's findings about it are not persisted separately
 - [ ] Next: "Report a problem" is on session, investigation and playbook run pages only (the form accepts `page` subjects for other pages)
@@ -454,8 +454,9 @@ Remaining (what was not done or not verified)
 - [ ] Known limit: the host's own crash loses running conversations' processes (state `exited`, reason `host_restarted`); section 27 recovery resumes those sessions through the host
 - [ ] Known limit: a conversation paused for a drain is resumed only if its session is still `executing`; otherwise it is stopped
 - [ ] Known limit: the 30-minute idle expiry now stops the idle process through the host (best effort; an unreachable host keeps it until the next maintenance pass)
-- [ ] Known limit: replay reads the whole `events.ndjson` of a conversation on every (re)connect from offset 0; very long conversations will want an index or paging
-- [ ] Next: show a paused/resuming notice and the host health on the project and session pages beyond the stream banner; alert (attention item) when conversations stay paused longer than a few minutes
+- [x] Replay of long conversations: `events.ndjson` has a checked byte-offset index (`events.idx`), the host replays in pages, and the chat opens on the latest 1000 events with "Load earlier messages" (`docs/AGENT_HOST.md`)
+- [x] Paused/resuming notice on the project and session pages, and an alert (attention item) when conversations stay paused longer than 5 minutes (it-554)
+- [ ] Next: show the host health on the project and session pages beyond the stream banner
 
 ### 30) Owner playbooks (2026-12-21)
 Not part of `SPEC.md`; see `docs/OWNERS.md`. Branch `rf/owner-playbooks`, built on `rf/base-for-lanes`. Order: ownership and data, consult, templates, review gate, audits and installation, docs.
@@ -564,3 +565,22 @@ Not done or not verified:
 - [ ] Team Manager and Quality Manager steps (added by their own work; slots today)
 - [ ] Cancel also stops the run's session and playbook runs
 - [ ] Prune or index old runs and thread messages
+
+## 34. Improvement queue (2026-12-22)
+
+- [x] it-527: deleting a project removes its intervention policy, autopilot audit entries and failure counters (decision items were already removed with its attention items; now covered by a test)
+- [x] it-557: the running-session view returns Session status values (`pending_input`), and the dashboard no longer converts them
+- [x] it-579: the test run uses one per-run temp root (`rf-run-*`) as TMPDIR and removes it afterwards
+- [x] it-570: `AGENTS.md` says to check for test leftovers with a private TMPDIR, counted by prefix, instead of listing the shared /tmp
+- [x] it-569: a test run fails when anything is left in its per-run TMPDIR; tests create directories with `makeTempDir` (`tests/temp.ts`, removed after each test) and await the children they start
+- [x] it-571: every session's execution prompt asks for typecheck and tests before each commit, no leftover artifacts, and names the denied commands from the same list as `--disallowedTools`; `rm` and `sudo` are always denied
+
+## it-560: see a regression-guard test fail
+
+- [x] The session execution prompt asks agents to see a new regression-guard test fail before claiming it guards something
+
+## Improvement tasks from s-1213
+
+- [x] it-553: the agent host runs a compiled bundle (already in place: `scripts/build-agent-host.mjs`, `dist/agent-host.js`; not verified in real Docker)
+- [x] it-555: replay reads through the event-log offset index (already in place: `lib/claude/event-log-index.ts`)
+- [x] it-554: paused conversation alert for project members, and paused/resuming state on the project and session pages

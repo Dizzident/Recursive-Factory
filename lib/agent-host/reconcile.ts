@@ -2,6 +2,8 @@ import { HostRequestError, HostUnreachable, ProtocolMismatch, getHostClient } fr
 import type { HostClient } from "@/lib/agent-host/client";
 import { ensureLinkForRow } from "@/lib/agent-host/links";
 import { noteHostReachable, noteHostUnreachable } from "@/lib/agent-host/backoff";
+import { clearResuming, findStalePausedAlerts, markResuming, raisePausedAlerts } from "@/lib/agent-host/paused";
+import type { HostView } from "@/lib/agent-host/paused";
 import { credentialEnvOnly } from "@/lib/agent-host/session-link";
 import { isLiveState } from "@/lib/agent-host/protocol";
 import type { HostInfo, HostSessionInfo } from "@/lib/agent-host/protocol";
@@ -10,7 +12,7 @@ import { getRuntimeSessionById, listHostOwnedRuntimeSessions, updateRuntimeSessi
 import { markRuntimeSessionStopped } from "@/lib/claude/runtime-session-service";
 import { destroyRuntimeManager } from "@/lib/claude/session-store";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { getSessionById } from "@/lib/mock-db";
+import { closeSystemAlert, getSessionById } from "@/lib/mock-db";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 
 const logger = getLogger("agent-host.reconcile");
@@ -32,6 +34,8 @@ export interface ReconcileDeps {
   client?: HostClient;
   /** Credentials for a resumed conversation (default: the project's Claude login, like a normal start). */
   resolveEnv?: (info: HostSessionInfo) => Promise<Record<string, string> | undefined>;
+  /** Clock for the paused alert (tests). */
+  now?: Date;
 }
 
 let inFlight: Promise<ReconcileResult> | undefined;
@@ -62,6 +66,19 @@ export function reconcileHost(deps: ReconcileDeps = {}): Promise<ReconcileResult
   return inFlight;
 }
 
+/** Raises and closes the "conversation paused" alerts. A failure here never stops reconcile. */
+function checkPausedAlerts(view: HostView | undefined, resumed: string[], now?: Date): void {
+  try {
+    const gone = new Set(resumed);
+    for (const itemId of findStalePausedAlerts(gone)) {
+      closeSystemAlert(itemId);
+    }
+    raisePausedAlerts(view, gone, now);
+  } catch (error) {
+    logger.error("paused conversation check failed", { error: serializeError(error) });
+  }
+}
+
 async function runReconcile(deps: ReconcileDeps): Promise<ReconcileResult> {
   const client = deps.client ?? getHostClient();
   const result: ReconcileResult = { reachable: false, followed: 0, markedExited: [], resumed: [], resumeFailed: [] };
@@ -73,6 +90,7 @@ async function runReconcile(deps: ReconcileDeps): Promise<ReconcileResult> {
       noteHostUnreachable();
       result.error = error.message;
       result.protocolMismatch = error instanceof ProtocolMismatch;
+      checkPausedAlerts(undefined, [], deps.now);
       return result;
     }
     throw error;
@@ -84,6 +102,9 @@ async function runReconcile(deps: ReconcileDeps): Promise<ReconcileResult> {
 
   for (const row of listHostOwnedRuntimeSessions()) {
     const info = byId.get(row.runtimeSessionId);
+    if (info?.state !== "starting") {
+      clearResuming(row.runtimeSessionId);
+    }
     if (!info || info.state === "exited") {
       updateRuntimeSession(row.runtimeSessionId, { hostState: "exited", pausedAt: null });
       markRuntimeSessionStopped(row.runtimeSessionId);
@@ -98,6 +119,7 @@ async function runReconcile(deps: ReconcileDeps): Promise<ReconcileResult> {
   }
 
   if (status.host.draining) {
+    checkPausedAlerts(status, [], deps.now);
     return result;
   }
   for (const info of status.sessions) {
@@ -114,6 +136,7 @@ async function runReconcile(deps: ReconcileDeps): Promise<ReconcileResult> {
       const env = await (deps.resolveEnv ?? defaultResolveEnv)(info);
       await client.request({ op: "resume", runtimeSessionId: info.runtimeSessionId, env });
       result.resumed.push(info.runtimeSessionId);
+      markResuming(info.runtimeSessionId);
       logger.info("conversation resumed after a host update", { runtimeSessionId: info.runtimeSessionId, sessionId: info.appSessionId, projectId: info.projectId });
     } catch (error) {
       if (error instanceof HostRequestError && error.hostCode === "already_running") {
@@ -123,6 +146,7 @@ async function runReconcile(deps: ReconcileDeps): Promise<ReconcileResult> {
       logger.warn("could not resume a conversation", { runtimeSessionId: info.runtimeSessionId, error: serializeError(error) });
     }
   }
+  checkPausedAlerts(status, result.resumed, deps.now);
   return result;
 }
 

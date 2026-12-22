@@ -60,7 +60,7 @@ export function AttentionPanel({
                 </form>
                 {item.link ? (
                   <Link href={item.link} className="text-xs uppercase tracking-wider text-muted hover:text-accent">
-                    View report
+                    {item.link.includes("/sessions/") ? "View session" : "View report"}
                   </Link>
                 ) : null}
               </div>

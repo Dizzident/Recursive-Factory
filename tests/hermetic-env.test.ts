@@ -1,11 +1,12 @@
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { getDefaultDbPath, getDefaultTestDbPath, resolveDatabasePath } from "@/lib/db/connection";
 import { resolveRuntimeDataRoot } from "@/lib/runtime-paths";
 import { HERMETIC_DEFAULTS, applyHermeticEnv } from "./env-setup-lib";
+import setup from "./global-setup";
 
 const NAMES = Object.keys(HERMETIC_DEFAULTS);
 const created: string[] = [];
@@ -46,5 +47,39 @@ describe("hermetic test environment", () => {
     expect(getDefaultDbPath()).not.toBe(getDefaultTestDbPath());
     expect(resolveDatabasePath()).toBe(getDefaultTestDbPath());
     expect(resolveRuntimeDataRoot()).toBe(process.env.RF_RUNTIME_DATA_ROOT!.trim());
+  });
+
+  it("runs inside the per-run temp root", () => {
+    expect(tmpdir().split(sep).some((part) => part.startsWith("rf-run-"))).toBe(true);
+  });
+
+  it("fails on a leftover, still removes every temp directory of the run and restores the environment", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "rf-scratch-"));
+    created.push(scratch);
+    const saved = [...NAMES, "TMPDIR"].map((name) => [name, process.env[name]] as const);
+    try {
+      for (const name of NAMES) {
+        delete process.env[name];
+      }
+      process.env.TMPDIR = scratch;
+      const teardown = setup();
+      // What a test that never cleans up after itself leaves behind.
+      mkdtempSync(join(tmpdir(), "rf-leftover-"));
+      expect(teardown).toThrow(/left 1 entries.*rf-leftover-/);
+
+      expect(readdirSync(scratch).filter((entry) => entry.startsWith("rf-"))).toEqual([]);
+      expect(process.env.TMPDIR).toBe(scratch);
+      for (const name of NAMES) {
+        expect(process.env[name], name).toBeUndefined();
+      }
+    } finally {
+      for (const [name, value] of saved) {
+        if (value === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = value;
+        }
+      }
+    }
   });
 });

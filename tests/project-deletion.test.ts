@@ -1,7 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { clearFailures, failureCount, recordFailure, type FailureKind } from "@/lib/autonomy/guards";
 import {
+  answerDecisionItem,
+  appendAutopilotAudit,
   connectGithubForUserOrg,
+  createDecisionItem,
+  createImprovementTaskFromPlaybook,
+  createPlaybook,
+  findDecisionByKey,
+  getInterventionPolicy,
+  listAutopilotAudit,
+  recordSessionReflection,
   createModuleRepository,
   createProject,
   createSession,
@@ -14,6 +24,52 @@ import {
   listSessionsForProject,
   listTouchpointsForRepository
 } from "@/lib/mock-db";
+
+import { playbookInput } from "./playbooks-helpers";
+
+/** A project with one of every autonomy record, including a failure counter for each kind of record it can point at. */
+function seedAutonomyData(name: string) {
+  const projectId = createProject({ name, description: name, githubOrg: "recursive-factory", createdByUserId: "u-admin" }).id;
+  const sessionId = createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: name }).id;
+  const playbook = createPlaybook(playbookInput({ projectId }));
+  if (!playbook.ok) {
+    throw new Error("playbook not created");
+  }
+  const reflectionTask = recordSessionReflection(sessionId, "reflection", [
+    { type: "application_update", description: `${name} from session`, proposedChange: "change" }
+  ])!.tasks[0];
+  const playbookTask = createImprovementTaskFromPlaybook({ projectId, runId: "pr-1", title: `${name} from run`, detail: "d", recommendation: "r" })!;
+
+  appendAutopilotAudit({ projectId, actor: "autopilot", ruleId: "plan_approval", kind: "automatic", summary: name, outcome: "approved" });
+  const counters: Array<[FailureKind, string]> = [
+    ["session", sessionId],
+    ["resume", sessionId],
+    ["checks", sessionId],
+    ["owner_review", sessionId],
+    ["integration_update", sessionId],
+    ["playbook", playbook.value.id],
+    ["task", reflectionTask.id],
+    ["task", playbookTask.id]
+  ];
+  for (const [kind, refId] of counters) {
+    recordFailure(kind, refId);
+  }
+
+  for (const dedupeKey of ["open", "answered"]) {
+    const item = createDecisionItem({
+      projectId,
+      title: `${name} ${dedupeKey}`,
+      detail: "d",
+      severity: "warning",
+      decision: { question: "q", options: [], ruleId: "plan_approval", dedupeKey, batchId: "b", action: { type: "approve_plan", sessionId } }
+    });
+    if (dedupeKey === "answered") {
+      answerDecisionItem(item.id, { optionId: "yes", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
+    }
+  }
+
+  return { projectId, counters };
+}
 
 describe("project deletion", () => {
   it("deletes only local project data when deleteRepositories=false", async () => {
@@ -159,5 +215,35 @@ describe("project deletion", () => {
     expect(getProjectById(project.id)).toBeTruthy();
     expect(listSessionsForProject(project.id).length).toBe(1);
     expect(listProjectsForUser("u-admin").some((row) => row.id === project.id)).toBe(true);
+  });
+
+  it("removes the project's autonomy records and leaves other projects' records", async () => {
+    const doomed = seedAutonomyData("Autonomy Doomed");
+    const kept = seedAutonomyData("Autonomy Kept");
+    // A counter whose id only starts like one of the deleted project's ids must survive.
+    const lookalike = `${doomed.counters[0][1]}0`;
+    clearFailures("session", lookalike);
+    recordFailure("session", lookalike);
+
+    const result = await deleteProjectWithOptions({
+      projectId: doomed.projectId,
+      actorUserId: "u-admin",
+      projectNameConfirmation: "Autonomy Doomed",
+      deleteRepositories: false
+    });
+    expect(result.ok).toBe(true);
+
+    expect.soft(getInterventionPolicy(doomed.projectId), "policy").toBeUndefined();
+    expect.soft(listAutopilotAudit(doomed.projectId), "audit").toEqual([]);
+    expect.soft(doomed.counters.filter(([kind, refId]) => failureCount(kind, refId) > 0), "counters").toEqual([]);
+    expect.soft(findDecisionByKey(doomed.projectId, "open"), "open decision").toBeUndefined();
+    expect.soft(findDecisionByKey(doomed.projectId, "answered"), "answered decision").toBeUndefined();
+
+    expect(getInterventionPolicy(kept.projectId)).toBeTruthy();
+    expect(listAutopilotAudit(kept.projectId)).toHaveLength(1);
+    expect(kept.counters.map(([kind, refId]) => failureCount(kind, refId))).toEqual(kept.counters.map(() => 1));
+    expect(failureCount("session", lookalike)).toBe(1);
+    expect(findDecisionByKey(kept.projectId, "open")).toBeTruthy();
+    expect(findDecisionByKey(kept.projectId, "answered")).toBeTruthy();
   });
 });

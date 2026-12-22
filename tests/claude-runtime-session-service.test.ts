@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ensureRuntimeSession } from "@/lib/claude/runtime-session-service";
 import { resetClaudeSessionStoreForTests } from "@/lib/claude/session-store";
 import { getRuntimeSessionById, upsertRuntimeSessionByComposite } from "@/lib/claude/runtime-session-repo";
+import { makeTempDir } from "./temp";
 
 describe("runtime session service", () => {
   it("recovers detached runtime from persisted active state after process restart", () => {
@@ -34,7 +35,7 @@ describe("runtime session service", () => {
       projectId: "p-recursive-core",
       appSessionId: "s-1201",
       tabId: "tab-recover",
-      storagePath: "/tmp/recursive-factory",
+      storagePath: makeTempDir("rf-storage-"),
       cwd: "/tmp/workspace",
       auth: { mode: "api_key" },
       createManager: () => manager as never

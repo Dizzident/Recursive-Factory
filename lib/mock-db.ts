@@ -1691,24 +1691,26 @@ export function getSessionById(sessionId: string): Session | undefined {
   return getRecord<Session>(TYPE_SESSION, sessionId);
 }
 
+type RunningSessionStatus = Extract<Session["status"], "executing" | "pending_input">;
+
 export function listRecentRunningSessionViews(userId: string): Array<{
   sessionId: string;
   projectId: string;
   projectName: string;
   agentName: string;
-  status: "executing" | "pending";
+  status: RunningSessionStatus;
 }> {
   const agentMap = new Map(listAgents().map((agent) => [agent.id, agent.name]));
   const projectMap = new Map(listAllProjects().map((project) => [project.id, project.name]));
 
   return listSessionsForUserProjects(userId)
-    .filter((session) => session.status === "executing" || session.status === "pending_input")
+    .filter((session): session is Session & { status: RunningSessionStatus } => session.status === "executing" || session.status === "pending_input")
     .map((session) => ({
       sessionId: session.id,
       projectId: session.projectId,
       projectName: projectMap.get(session.projectId) ?? "Unknown Project",
       agentName: agentMap.get(session.agentId) ?? "Unknown Agent",
-      status: session.status === "executing" ? "executing" : "pending"
+      status: session.status
     }));
 }
 
@@ -2419,6 +2421,8 @@ export async function deleteProjectWithOptions(input: {
       const moduleRepositories = listServiceRepositories(input.projectId);
       const moduleRepositoryIds = new Set(moduleRepositories.map((repository) => repository.id));
       const parentRepository = getParentRepositoryByProjectId(input.projectId);
+      // Read the ids before anything is deleted: failure counters are keyed by them, not by project.
+      deleteAutonomyDataForProject(input.projectId, sessionIds);
 
       for (const task of listRecords<ImprovementTask>(TYPE_IMPROVEMENT_TASK)) {
         if (sessionIds.has(task.sourceSessionId)) {
@@ -4131,6 +4135,28 @@ function deletePlaybookDataForProject(projectId: string): void {
   }
 }
 
+/** Must run while the project's sessions, playbooks and improvement tasks still exist. */
+function deleteAutonomyDataForProject(projectId: string, sessionIds: Set<string>): void {
+  const refIds = new Set([
+    ...sessionIds,
+    ...listPlaybooks({ projectIds: [projectId] }).map((playbook) => playbook.id),
+    ...listRecords<ImprovementTask>(TYPE_IMPROVEMENT_TASK)
+      .filter((task) => sessionIds.has(task.sourceSessionId) || task.projectId === projectId)
+      .map((task) => task.id)
+  ]);
+  for (const counter of listRecords<AutopilotCounter>(TYPE_AUTOPILOT_COUNTER)) {
+    // Keys are "failures:<kind>:<refId>" (lib/autonomy/guards.ts).
+    const [prefix, , refId] = counter.key.split(":");
+    if (prefix === "failures" && refIds.has(refId)) {
+      deleteRecord(TYPE_AUTOPILOT_COUNTER, counter.key);
+    }
+  }
+  for (const entry of listRecords<AutopilotAuditEntry>(TYPE_AUTOPILOT_AUDIT).filter((row) => row.projectId === projectId)) {
+    deleteRecord(TYPE_AUTOPILOT_AUDIT, entry.id);
+  }
+  deleteRecord(TYPE_INTERVENTION_POLICY, projectId);
+}
+
 // --- Workflows (see lib/workflows/store.ts) ---
 
 export const WORKFLOW_RECORD_TYPES = ["workflow_definition", "workflow_version", "workflow_run", "workflow_message"] as const;
@@ -4360,14 +4386,18 @@ export function listAttentionItems(filter?: { projectIds?: string[]; status?: At
     .sort((a, b) => severityRank[a.severity] - severityRank[b.severity] || b.createdAt.localeCompare(a.createdAt));
 }
 
-/** Attention items visible to a user: admins see every project, others the projects they are a member of. */
+/**
+ * Attention items visible to a user: admins see every project, others the projects they are a member of. Items flagged
+ * `membersOnly` are shown to project members only, administrators included.
+ */
 export function listAttentionItemsForUser(userId: string, status?: AttentionItem["status"]): AttentionItem[] {
   const user = getUserById(userId);
   if (!user) {
     return [];
   }
-  const projectIds = user.role === "admin" ? undefined : listProjectsForUser(userId).map((project) => project.id);
-  return listAttentionItems({ projectIds, status });
+  const memberOf = new Set(listProjectsForUser(userId).map((project) => project.id));
+  const projectIds = user.role === "admin" ? undefined : Array.from(memberOf);
+  return listAttentionItems({ projectIds, status }).filter((item) => !item.membersOnly || memberOf.has(item.projectId));
 }
 
 export function countOpenAttentionForUser(userId: string): number {
@@ -4384,13 +4414,14 @@ export function createAttentionItem(input: {
   link?: string;
   sourceRunId?: string;
   sourcePlaybookId?: string;
+  membersOnly?: boolean;
 }): { item: AttentionItem; created: boolean } {
   const timestamp = new Date().toISOString();
   const title = input.title.trim().slice(0, 200);
   // One open item per title and project: the orchestrator re-raising what another playbook already flagged
   // refreshes that item instead of nagging twice.
   const duplicate = listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).find(
-    (item) => item.status === "open" && item.projectId === input.projectId && item.title.toLowerCase() === title.toLowerCase()
+    (item) => item.status === "open" && item.projectId === input.projectId && item.title.toLowerCase() === title.toLowerCase() && Boolean(item.membersOnly) === Boolean(input.membersOnly)
   );
   if (duplicate) {
     const severityRank: Record<AttentionItem["severity"], number> = { info: 0, warning: 1, critical: 2 };
@@ -4416,6 +4447,7 @@ export function createAttentionItem(input: {
     link: input.link,
     sourceRunId: input.sourceRunId,
     sourcePlaybookId: input.sourcePlaybookId,
+    ...(input.membersOnly ? { membersOnly: true } : {}),
     status: "open",
     createdAt: timestamp,
     updatedAt: timestamp
@@ -4427,12 +4459,23 @@ export function createAttentionItem(input: {
 export function resolveAttentionItem(itemId: string, status: "acknowledged" | "dismissed", userId: string): AttentionItem | undefined {
   const item = getAttentionItem(itemId);
   // Decision requests are answered (lib/autonomy/decisions.ts), never acknowledged or dismissed away.
-  if (!item || item.kind === "decision") {
+  if (!userId || !item || item.kind === "decision") {
     return undefined;
   }
   const updated: AttentionItem = { ...item, status, acknowledgedByUserId: userId, updatedAt: new Date().toISOString() };
   upsertRecord(TYPE_ATTENTION_ITEM, itemId, updated);
   return updated;
+}
+
+/**
+ * System only (lib/agent-host/reconcile.ts): closes a `membersOnly` alert whose cause is gone, recording no user. Never
+ * call this for a person's request; that is resolveAttentionItem.
+ */
+export function closeSystemAlert(itemId: string): void {
+  const item = getAttentionItem(itemId);
+  if (item?.membersOnly && item.kind !== "decision" && item.status === "open") {
+    upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...item, status: "acknowledged", updatedAt: new Date().toISOString() });
+  }
 }
 
 // --- Improvement tasks raised by playbooks ---
