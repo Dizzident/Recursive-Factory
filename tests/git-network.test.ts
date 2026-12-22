@@ -245,7 +245,7 @@ describe.skipIf(process.getuid?.() === 0)("authenticated git through the git use
     expect(pushSession({ branch: "main" })).toMatchObject({ ok: false });
     const context = { projectId: PROJECT, accessToken: TOKEN, hardeningArgs: [], unsafeConfig: () => undefined, makeDirectory: () => ({ status: 0, stdout: "", stderr: "" }), checkout: () => ({ status: 0, stdout: "", stderr: "" }) };
     for (const branch of ["main", "HEAD", "+rf/x", "rf/x:refs/heads/main", "--force", "--mirror"]) {
-      expect(pushReviewBranchToGitHub(context, { repository: { owner: "o", name: "parent" }, checkoutPath: parentPath, branch, defaultBranch: "main" })).toMatchObject({ ok: false });
+      expect(pushReviewBranchToGitHub(context, { repository: { owner: "o", name: "parent" }, checkoutPath: parentPath, branch, defaultBranch: "main" }), branch).toMatchObject({ ok: false, errorDescription: `Refusing to push branch "${branch}".` });
     }
     expect(gitUserCommands().some((command) => / push /.test(command))).toBe(false);
     expect(remoteHead("parent", "main")).toBe(before);
