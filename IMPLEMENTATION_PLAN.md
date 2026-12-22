@@ -564,3 +564,7 @@ Not done or not verified:
 - [ ] Team Manager and Quality Manager steps (added by their own work; slots today)
 - [ ] Cancel also stops the run's session and playbook runs
 - [ ] Prune or index old runs and thread messages
+
+## it-560: see a regression-guard test fail
+
+- [x] The session execution prompt asks agents to see a new regression-guard test fail before claiming it guards something

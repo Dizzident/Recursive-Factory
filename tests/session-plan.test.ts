@@ -152,6 +152,16 @@ describe("buildExecutionPrompt", () => {
     expect(rules).toContain("`git log`");
     expect(rules).toContain("report it as done instead of repeating it");
   });
+
+  it("asks to see a regression-guard test fail before claiming it guards something", () => {
+    for (const plan of ["Steps:\n1. Do it", ""]) {
+      const prompt = buildExecutionPrompt({ initialPrompt: "Do it", plan });
+      const rules = prompt.slice(prompt.indexOf("## Working rules"));
+      expect(rules).toContain("confirm the test fails");
+      expect(rules).toContain("Do not use `git stash` or `git reset --hard`");
+      expect(rules).toContain("do not claim the test would catch it");
+    }
+  });
 });
 
 describe("initialExecutionPrompt", () => {

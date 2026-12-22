@@ -328,6 +328,7 @@ export function buildExecutionPrompt(
     "- Do not push: you have no GitHub credentials. When the session is completed, Recursive Factory pushes your branch for review.",
     "- Do not change the repository's git config or hooks.",
     "- Before starting, check `git status`, the current branch and `git log` for work that already matches the plan. If it is there and the tests pass, report it as done instead of repeating it (the task may have been re-submitted).",
+    "- When a new test is meant to catch a regression, commit your work, temporarily revert the change it guards, confirm the test fails, then restore it, confirm the test passes and leave no temporary revert behind. Do not use `git stash` or `git reset --hard` for this. If you did not do this, do not claim the test would catch it.",
     ...buildOwnerGuidance(session.projectId)
   ];
 
