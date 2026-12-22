@@ -37,6 +37,8 @@ export interface CheckoutInspection extends AcceptanceChecks {
   branch: string;
   defaultBranch: string;
   dirtyFiles: string[];
+  /** Files the session's commits change, from the integration branch; undefined when they could not be read. */
+  changedFiles?: string[];
   typecheckOutput?: string;
   testsOutput?: string;
 }
@@ -142,20 +144,23 @@ const QUESTION_PATTERN = /\b(should i|shall i|do you want|would you like|which (
  * Once a session has commits, the files it really changed are its areas (plus the files its plan declared): a guess from
  * a long brief that names many documents kept unrelated work waiting behind it (s-1230 held back three sessions).
  */
-async function recordChangedAreas(session: Session, inspection: CheckoutInspection, deps: FinishedWorkDeps): Promise<void> {
-  if (inspection.commitsAhead <= 0) return;
+async function recordChangedAreas(session: Session, inspection: CheckoutInspection, deps: FinishedWorkDeps): Promise<string[] | undefined> {
+  if (inspection.commitsAhead <= 0) return [];
   const runner = deps.runner ?? defaultCheckoutRunner;
   const git = (base: string) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args: ["diff", "--name-only", `${base}...HEAD`], timeoutMs: GIT_TIMEOUT_MS });
   try {
     // Measured from the integration branch, so other sessions' accepted work merged into this branch is not counted.
     let diff = await git(INTEGRATION_BRANCH);
     if (diff.status !== 0) diff = await git(session.baseCommit ?? `origin/${inspection.defaultBranch}`);
-    const files = diff.status === 0 ? diff.stdout.split("\n").map((line) => line.trim()).filter(Boolean) : [];
-    if (!files.length) return;
+    if (diff.status !== 0) return undefined;
+    const files = diff.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+    if (!files.length) return files;
     const areas = [...new Set([...areasFromPaths(files), ...areasFromPaths(changedPathsFromPlanText(session.plan))])].sort();
     patchSession(session.id, { areas });
+    return files;
   } catch (error) {
     logger.warn("could not record the files a session changed", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
+    return undefined;
   }
 }
 
@@ -361,7 +366,7 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
     return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
   }
 
-  await recordChangedAreas(session, inspection, deps);
+  inspection.changedFiles = await recordChangedAreas(session, inspection, deps);
 
   if (inspection.typecheck === "failed" || inspection.tests === "failed") {
     recordFailure("checks", sessionId);
@@ -435,8 +440,14 @@ export async function concludeFinishedTurn(
     }
     clearFailures("owner_review", sessionId);
   }
+  // From the session's own changed files too: when no owner's area matched, the owners' file list is empty, and s-1272
+  // changed lib/autonomy/policy.ts and was accepted without a person (2026-12-22).
+  ownerHardStop ||= diffHardStopPaths(inspection.changedFiles ?? []).length > 0;
   if (ownerHardStop) {
     return askForDecision("This work changes the intervention policy or the host safety list, which always needs a person.", "hard_stop:policy_change", ownerNote);
+  }
+  if (inspection.commitsAhead > 0 && inspection.changedFiles === undefined && review.status === "none") {
+    return askForDecision("The app could not read which files this work changes, so it cannot tell whether it changes the intervention policy or the host safety list.", "hard_stop:policy_change", ownerNote);
   }
 
   const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });

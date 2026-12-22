@@ -234,3 +234,24 @@ describe("areas from what a session really changed", () => {
     expect(getSessionById(session.id)?.areas).toEqual(["lib/zzz"]);
   });
 });
+
+describe("finished work that changes the policy engine", () => {
+  const decisionFor = (sessionId: string) => listAttentionItems({ status: "open" }).find((item) => item.decision?.action?.type === "accept_work" && "sessionId" in item.decision.action && item.decision.action.sessionId === sessionId);
+
+  it("asks a person from the session's own changed files, even when no owner reviewed them", async () => {
+    setPolicy("autonomous");
+    const session = executingSession();
+    const result = await evaluateFinishedSession(session.id, { runner: fakeRunner({ ahead: 2, changedFiles: "lib/autonomy/policy.ts\ntests/autonomy-hard-stops.test.ts\n" }).runner, hasScript });
+    expect(result).toMatchObject({ action: "asked" });
+    expect(decisionFor(session.id)?.decision?.ruleId).toBe("hard_stop:policy_change");
+  });
+
+  it("asks when the changed files cannot be read, and accepts ordinary work", async () => {
+    setPolicy("autonomous");
+    const unreadable = executingSession();
+    expect(await evaluateFinishedSession(unreadable.id, { runner: fakeRunner({ ahead: 2, throwOn: "git diff" }).runner, hasScript })).toMatchObject({ action: "asked" });
+    expect(decisionFor(unreadable.id)?.detail).toContain("could not read which files");
+    const ordinary = executingSession();
+    expect(await evaluateFinishedSession(ordinary.id, { runner: fakeRunner({ ahead: 2, changedFiles: "lib/aaa/x.ts\n" }).runner, hasScript })).toMatchObject({ action: "accepted" });
+  });
+});
