@@ -252,7 +252,7 @@ export async function GET(request: Request) {
         startOffset,
         claudeSessionId: info.claudeSessionId || runtimeSession.claudeSessionId || null,
         totalCostUsd: info.costUsd > 0 ? info.costUsd : null,
-        authMode: runtimeSession.auth.mode === "api_key" ? "api key" : "subscription"
+        authMode: runtimeSession.auth.mode === "cli_login" ? "subscription" : "api key"
       };
     } catch (error) {
       const mismatch = error instanceof ProtocolMismatch;

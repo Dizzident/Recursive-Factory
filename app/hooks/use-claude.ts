@@ -119,7 +119,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
       const { history } = frame;
       if (history) {
         setHasEarlier(history.startOffset > 0);
-        setAuthMode(history.authMode === "api key" ? "api_key" : "cli_login");
+        setAuthMode(history.authMode === "subscription" ? "cli_login" : "api_key");
         if (history.claudeSessionId) {
           setClaudeSessionId(history.claudeSessionId);
         }
