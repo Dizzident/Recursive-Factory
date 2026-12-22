@@ -39,6 +39,27 @@ describe("AGENTS.md session rules", () => {
     );
   });
 
+  it("keeps debug scratch files private, secret-free and cleaned up", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "Debug scratch files never go in the working tree.",
+      "Create a scratch directory only with `mktemp -d` (private, mode 0700) and write inside it;",
+      "never use a fixed or guessed path under /tmp, which other users on the host could read or replace.",
+      "Never put secret values, tokens, cookies or authorization headers in scratch files.",
+      "Write other sensitive debug output only from a script or test that deletes it itself before it exits, so it is gone before the session ends.",
+      "`rm` is denied, so have the code that uses a scratch directory remove it when the work is done.",
+      "If anything is left behind, do not work around the denial: report its full path to the user so a person can delete it, and say if it may hold sensitive data.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
+  it("asks to typecheck after each file of a multi-file edit", () => {
+    expect(sessionSection()).toContain(
+      "For edits spanning several files, run `npx tsc --noEmit` after editing each file, not after a batch of scripted (for example Python) replacements.",
+    );
+  });
+
   it("names every command that sessions deny by default", () => {
     const denied = sessionSection()
       .split("\n")
