@@ -62,6 +62,7 @@ Detection reads words, not meaning (`lib/autonomy/hard-stops.ts`): a mention is 
 
 - Server code logs through `getLogger`; values under keys containing `token`, `password`, `passwd`, `secret`, `authorization`, `cookie` or an API key, and known token shapes, are redacted (`lib/logging/logger.ts`, `redaction-patterns.ts`).
 - Text given to agents from the app (collectors, review material, decision answers) is redacted (`lib/playbooks/text.ts`).
+- One thing is no longer redacted there (accepted by a person on 2026-12-22): the user `git` in an SSH remote followed by a repository path, `git@host:owner/repo` or `ssh://git@host[:port]/owner/repo`, so that push errors name the repository. It is the fixed SSH account of git hosts, not a person or a credential. Every other email address, token and URL pattern is unchanged (threat model gap 25).
 - Secret values are never put in documents, findings, commits or messages. The Security collectors report presence, length and age only.
 - Conversation logs are **not** redacted; they are root-only (folders 0700, files 0600).
 

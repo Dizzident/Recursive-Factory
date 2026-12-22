@@ -111,7 +111,7 @@ orphaned by a restart are failed at boot.
 
 Agents do **not** get access to logs, the database or secrets (those are root-only on purpose). The app gathers context
 itself; each collector is failure-isolated (a failure becomes a note in the prompt), redacted (`lib/playbooks/text.ts`:
-bearer tokens, secret-looking keys, well-known token shapes, URL credentials, JWTs, private keys, email addresses), and capped at 6000
+bearer tokens, secret-looking keys, well-known token shapes, URL credentials, JWTs, private keys, email addresses except the user `git` in an SSH remote with a repository path), and capped at 6000
 characters with a visible truncation marker. The output is available as `{{collector_id}}`.
 
 | Collector | Content |
@@ -121,7 +121,7 @@ characters with a visible truncation marker. The output is available as `{{colle
 | `costs` | Claude spend in the window from the cost ledger, per day, source and playbook |
 | `improvement_queue` | open improvement tasks (queued, testing, approved), oldest first, with age |
 | `playbook_runs` | latest run of every other playbook of the project and unacknowledged attention items |
-| `playbook_review` | for the reviewer's target playbooks: current version, recent runs with objective signals, grades, reports, linked feedback, attention outcomes, reference examples, pending/rejected proposals, outcome checks (redacted; own 24000-character cap, split per playbook) |
+| `playbook_review` | for the reviewer's target playbooks: current version, recent runs with objective signals, grades, reports, linked feedback, attention outcomes, reference examples, pending/rejected proposals, outcome checks (redacted; own 24000-character cap: each playbook's header, proposals and ungraded runs with their signals are placed first, space a short section does not need goes to longer ones, and instructions and prompt template get what is left, an excerpt when nothing is ungraded, labelled when shortened or omitted) |
 | `feedback` | new application-level user feedback with the session / investigation it concerns (playbook-run feedback is left to the reviewer) |
 | `deployment` | process uptime, Node and Claude CLI versions, scheduler jobs, database/log size, disk usage of the data/code/log roots, the shared checkout's HEAD (read from `.git` files, no git process), latest GitHub Actions runs of the default branch (read-only, stored connection; skipped without one) |
 
@@ -141,6 +141,9 @@ storage and other paths also redact.
 
 The token shapes and secret key names (`lib/logging/redaction-patterns.ts`) are shared with the server logger, so a change
 there also changes what is logged. The email and free-text `key=value` patterns in `text.ts` apply to `redactText` only.
+The email pattern keeps one form, so push errors stay readable: `git@host:owner/repo` (at the start of the text, after
+whitespace or `url=`, or inside quotes or brackets that do not follow a word) and `ssh://git@host[:port]/owner/repo`. Any other user, and `git@host`
+without a repository path, is redacted.
 
 Other variables: `{{now}}`, `{{project_name}}`, `{{window_hours}}`, `{{input}}`.
 

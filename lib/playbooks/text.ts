@@ -7,10 +7,34 @@ const PATTERNS: Array<[RegExp, string]> = [
   [/\b(authorization["']?\s*[:=]\s*["']?)(?:Bearer|Basic|Token)?\s*[^\s"',;}]+(?:\s+[A-Za-z0-9._~+/=-]{8,})?/gi, `$1${REDACTED}`],
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REDACTED}`],
   // key=value, key: value and "key":"value" for secret-looking keys
-  [new RegExp(`(["']?${SECRET_KEY_SOURCE}["']?\\s*[:=]\\s*)(?:"[^"]*"|'[^']*'|[^\\s,;}]+)`, "gi"), `$1${REDACTED}`],
-  // Email addresses
-  [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g, REDACTED]
+  [new RegExp(`(["']?${SECRET_KEY_SOURCE}["']?\\s*[:=]\\s*)(?:"[^"]*"|'[^']*'|[^\\s,;}]+)`, "gi"), `$1${REDACTED}`]
 ];
+
+const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g;
+
+// What may stand before `git`: the start, whitespace, `url=`, or opening quotes and brackets that are not themselves
+// inside a word. `o'git@`, `jane=git@`, `a.git@`, `x-git@`, `user:git@` and `//git@` stay addresses.
+const BEFORE_SCP_REMOTE = /(?:^|\s|url=|(?:^|[\s:,]|url=)["'`([{<]{1,4})$/i;
+const BEFORE_SSH_URL = /(?:^|[\s"'`([{<=])ssh:\/\/$/;
+// Path segments hold a letter or digit, and the path must not run on into an `@`. A first segment of digits only is a port.
+const SEGMENT = "[\\w.~-]*[A-Za-z0-9][\\w.~-]*";
+const PATH_END = "(?![\\w.~/@-])";
+const SCP_PATH = new RegExp(`^:(?!\\d+/)${SEGMENT}(?:/${SEGMENT})+/?${PATH_END}`);
+const SSH_URL_PATH = new RegExp(`^(?::\\d{1,5})?(?:/${SEGMENT}){2,}/?${PATH_END}`);
+
+/**
+ * True for the one email-shaped text that is kept: the user `git` in an SSH remote with a repository path,
+ * `git@host:owner/repo` or `ssh://git@host[:port]/owner/repo` (docs/security/policy.md §5).
+ */
+function isGitRemote(address: string, offset: number, text: string): boolean {
+  if (!address.startsWith("git@")) {
+    return false;
+  }
+  // A short window: enough for the longest prefix above, and `^` can only match it at the real start of the text.
+  const before = text.slice(Math.max(0, offset - 16), offset);
+  const rest = text.slice(offset + address.length, offset + address.length + 300);
+  return BEFORE_SSH_URL.test(before) ? SSH_URL_PATH.test(rest) : BEFORE_SCP_REMOTE.test(before) && SCP_PATH.test(rest);
+}
 
 /** Removes secrets from free text before it is placed in a prompt. Defence in depth: logs are already redacted by key. */
 export function redactText(text: string): string {
@@ -18,7 +42,8 @@ export function redactText(text: string): string {
   for (const [pattern, replacement] of [...TOKEN_SHAPE_PATTERNS, ...PATTERNS]) {
     result = result.replace(pattern, replacement);
   }
-  return result;
+  // Email addresses last, so a remote under a secret key or with a token in it is already gone.
+  return result.replace(EMAIL_PATTERN, (address, offset: number, whole: string) => (isGitRemote(address, offset, whole) ? address : REDACTED));
 }
 
 /** Truncates to a character budget and says so, so the agent knows data is missing. */
