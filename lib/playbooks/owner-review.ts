@@ -7,6 +7,7 @@ import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { findOwnersForPaths, isOwnerPlaybook, matchesAny } from "@/lib/playbooks/ownership";
 import { classifyDiffPolicyChange } from "@/lib/playbooks/policy-diff";
 import { capText, redactText } from "@/lib/playbooks/text";
+import { changedLines, isVersionOnlyPackageChange } from "@/lib/playbooks/version-only";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import { sessionWorkingDirectory } from "@/lib/session-workspace";
 import type { HardStopFinding, OwnerVerdict, Playbook, Session } from "@/lib/types";
@@ -26,6 +27,8 @@ export interface ChangeSet {
   files: string[];
   /** Unified diff per file (may be truncated). */
   diffs: Record<string, string>;
+  /** Whole package.json before and after, when the change touches it and both could be read. */
+  packageJson?: { before: string; after: string };
 }
 
 export interface OwnerDecisionSummary {
@@ -42,6 +45,10 @@ export interface OwnerDecisionSummary {
   weakens?: string[];
   /** Set on the Security owner's decision when the session's diff already adds its own change-log line. */
   alreadyLogged?: boolean;
+  /** Files the Security owner looked at only because of the code rule (`ownerMatches`), not its own paths. */
+  codeRuleFiles?: string[];
+  /** Set when a code-rule file's diff touches password hashing, encryption or redaction, or cannot be told. */
+  sensitiveCode?: boolean;
   /** Plan reviews: the owner's finding on each hard stop the question listed. */
   hardStops?: HardStopFinding[];
 }
@@ -100,10 +107,30 @@ export async function readSessionChange(sessionId: string, runner: GitRunner): P
     const diff = await git(["diff", "--no-renames", `${base}...HEAD`, "--", file]);
     if (diff.status === 0) diffs[file] = diff.stdout;
   }
-  return { files, diffs };
+  const packageJson = files.includes(PACKAGE_JSON) ? await readPackageJson(base, git) : undefined;
+  return { files, diffs, ...(packageJson ? { packageJson } : {}) };
+}
+
+/** The committed blobs, so neither replace refs nor a diff driver shapes what is compared. */
+async function readPackageJson(base: string, git: (args: string[]) => Promise<AsyncRunResult>): Promise<ChangeSet["packageJson"]> {
+  const read = async (args: string[]) => {
+    const result = await git(["--no-replace-objects", ...args]);
+    return result.status === 0 ? result.stdout : undefined;
+  };
+  const head = (await read(["rev-parse", "HEAD"]))?.trim();
+  const from = head ? (await read(["merge-base", base, head]))?.trim() : undefined;
+  if (!head || !from) return undefined;
+  const before = await read(["show", "--no-textconv", `${from}:${PACKAGE_JSON}`]);
+  const after = await read(["show", "--no-textconv", `${head}:${PACKAGE_JSON}`]);
+  return before !== undefined && after !== undefined ? { before, after } : undefined;
 }
 
 const CHANGE_LOG = "docs/security/change-log.md";
+const PACKAGE_JSON = "package.json";
+/** Holds password hashing and stored secrets, so Security reviews it too (and the Architect, who has it in its paths). */
+const SECURITY_CODE_FILES = ["lib/mock-db.ts"];
+/** Read over the whole diff, hunk headers included. Deliberately broad: a match only adds a follow-up task. */
+const SENSITIVE_CODE = /password|passwd|hash|crypt|cipher|redact|salt|secret|pbkdf|hmac|timingsafe/i;
 
 /** Whether the diff adds a change-log line for this session. Context, removed and indented lines do not count. */
 export function addsOwnChangeLogLine(diff: string, sessionId: string): boolean {
@@ -201,7 +228,7 @@ export async function reviewFinishedWork(sessionId: string, runner: GitRunner, d
     // Without the diff no owner can vouch for the work; only matters when the project has owners.
     return { status: "escalate", decisions: [], summary: "The app could not read what this work changed, so the owners could not review it.", recommendation: "Look at the session's branch yourself." };
   }
-  const matches = findOwnersForPaths(owners, change.files);
+  const matches = ownerMatches(projectId, change.files, { sessionId, change, log: true });
   if (!matches.length) return { status: "none" };
 
   const decisions: OwnerDecisionSummary[] = [];
@@ -212,11 +239,37 @@ export async function reviewFinishedWork(sessionId: string, runner: GitRunner, d
   return { ...combineOwnerDecisions(decisions), files: change.files } as OwnerGateResult;
 }
 
-export type OwnerMatch = ReturnType<typeof findOwnersForPaths>[number];
+export type OwnerMatch = ReturnType<typeof findOwnersForPaths>[number] & { codeRuleFiles?: string[] };
 
-/** The owners of a project whose paths the changed files touch, in their fixed review order. */
-export function ownerMatches(projectId: string, files: string[]): OwnerMatch[] {
-  return findOwnersForPaths(ownersOf(projectId), files);
+/**
+ * The owners that review finished work changing these files, in their fixed review order: those whose paths match, and
+ * Security for `SECURITY_CODE_FILES`. With `skip` (a caller that knows Security reviews this work), the Architect is left
+ * out when all it would look at is a version-only package.json change that Security also sees. Never used for plans.
+ */
+export function ownerMatches(projectId: string, files: string[], skip?: { sessionId: string; change: ChangeSet; log?: boolean }): OwnerMatch[] {
+  const owners = ownersOf(projectId);
+  const byPaths = new Map(findOwnersForPaths(owners, files).map((match) => [match.playbook.id, match as OwnerMatch]));
+  const matches: OwnerMatch[] = [];
+  for (const owner of owners) {
+    let match = byPaths.get(owner.id);
+    if (owner.templateKey === "security-owner") {
+      const added = SECURITY_CODE_FILES.filter((file) => files.includes(file) && !match?.owned.includes(file) && !match?.watched.includes(file));
+      if (added.length) match = { playbook: owner, owned: match?.owned ?? [], watched: [...(match?.watched ?? []), ...added], codeRuleFiles: added };
+    }
+    if (match) matches.push(match);
+  }
+  if (!skip) return matches;
+  const templateOf = (match: OwnerMatch) => (match.playbook as Playbook).templateKey;
+  const seenBySecurity = matches.some((match) => templateOf(match) === "security-owner" && [...match.owned, ...match.watched].includes(PACKAGE_JSON));
+  if (!seenBySecurity || !isVersionOnlyPackageChange(skip.change.diffs[PACKAGE_JSON] ?? "", skip.change.packageJson)) return matches;
+  return matches.filter((match) => {
+    const own = [...match.owned, ...match.watched];
+    const skipped = templateOf(match) === "architect-owner" && own.length === 1 && own[0] === PACKAGE_JSON;
+    if (skipped && skip.log) {
+      logger.info("architect review skipped: only dependency versions changed", { projectId, sessionId: skip.sessionId, playbookId: match.playbook.id });
+    }
+    return !skipped;
+  });
 }
 
 export function hasOwners(projectId: string): boolean {
@@ -319,6 +372,11 @@ export async function reviewChangeAsOwner(sessionId: string, match: OwnerMatch, 
     deps
   );
   decision.files = files;
+  if (match.codeRuleFiles?.length) {
+    decision.codeRuleFiles = match.codeRuleFiles;
+    // A diff that is missing or cut short cannot be ruled out.
+    if (match.codeRuleFiles.some((file) => !changedLines(change.diffs[file] ?? "") || SENSITIVE_CODE.test(change.diffs[file]))) decision.sensitiveCode = true;
+  }
   // Weakening a security policy is never the owner's decision to wave through.
   if (decision.decision === "approve") {
     const weakens: string[] = [];
@@ -479,6 +537,8 @@ export function recordSecurityChanges(sessionId: string, decisions: readonly Own
     // Edits of the log itself are not a security change to be logged.
     const files = decision.files.filter((file) => !/^docs\/security\/change-log\.md$/i.test(file));
     if (!files.length) continue;
+    // Seen only because of the code rule, and nothing in it touches hashing, encryption or redaction: nothing to log.
+    if (!decision.sensitiveCode && files.every((file) => decision.codeRuleFiles?.includes(file))) continue;
     const task = createDocumentationTask({
       projectId: session.projectId,
       ownerPlaybookId: owner.id,

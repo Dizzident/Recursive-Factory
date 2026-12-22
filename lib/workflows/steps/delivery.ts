@@ -180,8 +180,13 @@ export const ownerReview = guarded(async (context, bag) => {
   bag.change ??= (deps.finishedWork?.owner?.change ?? ((id: string) => readSessionChange(id, runner)))(sessionId).catch(() => undefined);
   const change: ChangeSet | undefined = await bag.change;
   if (!change) return { status: "done", outcome: "escalate", summary: "The app could not read what this work changed.", data: { unreadable: true } };
-  const matches = ownerMatches(run.projectId, change.files).filter((match) => selects(step.params?.templateKey, (match.playbook as { templateKey?: string }).templateKey));
-  if (!matches.length) return { status: "skipped", detail: `${step.role}: none of the changed files are in this area.`, silent: true };
+  // The Architect may only be left out when this run's acceptance waits for a Security review.
+  const acceptanceStep = run.steps.find((entry) => entry.uses === "delivery.acceptance");
+  const upstream = acceptanceStep ? ancestorsOf(run.steps, acceptanceStep.id) : new Set<string>();
+  const securityReviews = run.steps.some((entry) => entry.uses === "delivery.owner_review" && entry.params?.templateKey === "security-owner" && upstream.has(entry.id));
+  const skip = securityReviews ? { sessionId, change, log: selects(step.params?.templateKey, "architect-owner") } : undefined;
+  const matches = ownerMatches(run.projectId, change.files, skip).filter((match) => selects(step.params?.templateKey, (match.playbook as { templateKey?: string }).templateKey));
+  if (!matches.length) return { status: "skipped", detail: `${step.role}: nothing in the change needs this review.`, silent: true };
   const decisions: OwnerDecisionSummary[] = [];
   const notes = context.thread();
   const previous = previousRound(run.steps, listThread(run.id));

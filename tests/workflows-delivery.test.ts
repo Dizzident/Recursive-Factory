@@ -159,6 +159,44 @@ describe("change delivery as a workflow", () => {
     for (const input of seen) for (const fragment of ["ghp_", "A1A1A1", "sk-ant-b"]) expect(input.prompt).not.toContain(fragment);
   });
 
+  const version = (value: string) => `{\n  "dependencies": {\n    "next": "${value}"\n  }\n}\n`;
+  const packageChange = (before: string, after: string, lines: string[]) => async (): Promise<ChangeSet> => ({
+    files: ["package.json"],
+    diffs: { "package.json": [`@@ -1,${lines.filter((l) => l[0] !== "+").length} +1,${lines.filter((l) => l[0] !== "-").length} @@`, ...lines].join("\n") },
+    packageJson: { before, after }
+  });
+  const bump = packageChange(version("1.0.0"), version("1.1.0"), ['-    "next": "1.0.0"', '+    "next": "1.1.0"']);
+  const added = packageChange(version("1.0.0"), version("1.0.0").replace('"1.0.0"', '"1.0.0",\n    "evil": "1.0.0"'), ['-    "next": "1.0.0"', '+    "next": "1.0.0",', '+    "evil": "1.0.0"']);
+  const reviewedBy = async (change: () => Promise<ChangeSet>) => {
+    const session = executingSession();
+    const seen: ClaudeOneShotInput[] = [];
+    const base = deps(ownerVerdicts({ architect: approve, security: approve }, seen));
+    expect(await evaluateFinishedSession(session.id, { ...base, owner: { ...base.owner, change } })).toMatchObject({ action: "accepted" });
+    return { session, reviews: seen.map((input) => ((input.systemPrompt ?? "").includes("docs/security/") ? "security" : "architect")).sort() };
+  };
+
+  it("sends a version-only package.json change to Security alone, and a dependency change to both", async () => {
+    installOwners();
+    const only = await reviewedBy(bump);
+    expect(only.reviews).toEqual(["security"]);
+    expect(statuses(only.session.id)).toMatchObject({ architect_review: "skipped", security_review: "pass", acceptance: "pass" });
+    expect((await reviewedBy(added)).reviews).toEqual(["architect", "security"]);
+  });
+
+  it("keeps the Architect review when the workflow has no Security review step", async () => {
+    installOwners();
+    const current = getDefinition(PROJECT, "change-delivery")!;
+    const steps = current.steps
+      .filter((step) => step.id !== "security_review")
+      .map((step) => ({ ...step, needs: step.needs.filter((need) => need !== "security_review") }));
+    expect(saveDefinition({ ...current, steps }, "test", "no security").ok).toBe(true);
+    try {
+      expect((await reviewedBy(bump)).reviews).toEqual(["architect"]);
+    } finally {
+      saveDefinition({ ...getDefinition(PROJECT, "change-delivery")!, steps: current.steps }, "test", "restored");
+    }
+  });
+
   it("waits at the plan approval and follows the answer", async () => {
     setPolicy("guided");
     const result = await launchBatch(PROJECT, [task("Tidy lib/b.ts")], { planRunner: plan(), startAgent: startAgent as never });
