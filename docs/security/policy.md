@@ -14,7 +14,7 @@ Whatever the intervention preset or override (`applyHardStops`, `lib/autonomy/po
 - changing the intervention policy or the host safety list;
 - anything an agent says needs a human decision.
 
-Detection reads words, not meaning (`lib/autonomy/hard-stops.ts`): a mention is set aside only when clearly negated or protective. Finished work that changes `docs/security/host-safety-list.md` or `lib/autonomy/policy.ts` / `policy-store.ts` asks a person (`diffHardStopPaths`, `lib/playbooks/owner-review.ts`). A change that weakens a security document is escalated even if the owner approved it (`lib/playbooks/policy-diff.ts`).
+Detection reads words, not meaning (`lib/autonomy/hard-stops.ts`): a mention is set aside only when clearly negated or protective. A credentials mention also counts only when the plan does something with it: a handling verb (read, store, add, rotate, use, need and so on) within a few words in the same clause, a negation just before it, or a negated safeguard after it ("the password is not required"); naming secrets only to guard or test them is not a stop (`actsOnMention`). The person who owns this project approved this narrowing on 2026-12-22. Finished work that changes `docs/security/host-safety-list.md` or `lib/autonomy/policy.ts` / `policy-store.ts` asks a person (`diffHardStopPaths`, `lib/playbooks/owner-review.ts`). A change that weakens a security document is escalated even if the owner approved it (`lib/playbooks/policy-diff.ts`).
 
 ## 2. What agents may and may not do
 

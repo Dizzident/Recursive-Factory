@@ -151,3 +151,35 @@ describe("negated and protective mentions", () => {
     expect(risk("Add a data migration and check permissions.")).toEqual(["it touches sign-in and authorization", "it touches data migrations"]);
   });
 });
+
+describe("credentials stop only when the plan does something with them", () => {
+  it("s-1239 and s-1240, which guard and test secrets, are not credentials stops", () => {
+    expect(detectHardStops(recorded("s-1239"))).not.toContain("credentials");
+    expect(detectHardStops(recorded("s-1240"))).not.toContain("credentials");
+  });
+
+  it.each([
+    "Refuse to run where app data, logs or secrets are readable.",
+    "Planted-secret tests confirm the collectors never emit secret values.",
+    "It asserts that a value under any other secret-looking key fails.",
+    "Secret-shaped values in the brief appear in no prompt, stored record or log.",
+    "The refusal checks cover root, the data and log folders, app secrets in the environment.",
+    "`process.env` is never passed on or spread.",
+    "Read process.env.PORT."
+  ])("names without acting: %s", (text) => {
+    expect(detectHardStops(text)).not.toContain("credentials");
+  });
+
+  it.each([
+    "Add a settings field where the admin can paste the GitHub OAuth client secret.",
+    "Put the API key in .env.",
+    "Load the settings from .env at start.",
+    "The GitHub client secret, which the app then stores encrypted.",
+    "Rotate the token.",
+    "The integration needs an API key.",
+    "Show the password on the settings page.",
+    "The admin page has no password."
+  ])("acts on credentials: %s", (text) => {
+    expect(detectHardStops(text)).toContain("credentials");
+  });
+});

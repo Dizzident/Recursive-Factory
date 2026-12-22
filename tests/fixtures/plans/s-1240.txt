@@ -1,0 +1,79 @@
+Summary: Add a manually run smoke check that makes small real `claude --json-schema` calls for the Playbook Reviewer and Feedback Triage schemas with no file tools at all, refuses to run as root or where app data, logs or secrets are readable, verifies the results with parsePlaybookReport, and records scrubbed fixtures with `--record`.
+
+Steps:
+1. Preflight: read docs/architecture/conventions.md ('Agent runs'), docs/architecture/data-model.md, docs/security/policy.md and docs/security/host-safety-list.md, and run `npm ci` if needed. From `claude --help`, confirm `--tools`, `--strict-mcp-config`, `--verbose`, `--json-schema`, `--max-budget-usd`, `--model` and `--effort`. Then make one small real call with `--tools ""`, `--json-schema` and `--output-format json --verbose` in an empty temp directory. Confirm that structured output still works and that the init event lists no file, shell or web tool. If either is not true, do not run the live cases and do not fall back to allowing Read; report it.
+2. Host guards, in a new dependency-free `scripts/smoke-guards.mjs` (Node built-ins only): refuse when the real or effective uid is 0, or cannot be determined. Refuse when `/srv/recursive-factory/data` or `/srv/recursive-factory/logs` can be listed or traversed. Refuse when secrets are readable: a non-blank `SESSION_SECRET`, `APP_ENCRYPTION_KEY`, `GITHUB_CLIENT_SECRET`, `GITHUB_TOKEN` or `GH_TOKEN` in the script's own environment, a readable `.env` in the repository root, a readable `/run/secrets`, or a readable `/proc/1/environ`. A missing path or a permission error passes; any other check error refuses. Messages name the path or variable, never its contents. There is no flag or variable to override a refusal.
+3. Child environment, in `lib/playbooks/schema-smoke.ts`: `buildSmokeChildEnv(source)` copies only `HOME`, `PATH`, `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` (skipping blank values) and passes that object through `stripAppSecrets`. `process.env` is never passed on or spread. Do not use `withProjectEnv` (it creates project user directories) or `runClaudeOneShot` (it puts stderr in log messages).
+4. Cases and arguments, same module: build two cases from the seeded Playbook Reviewer and Feedback Triage templates, each with a tiny synthetic prompt and fixed ids. Build the schema with `reportSchemaFor` and start from `buildOneShotArgs` (haiku, low effort, a few turns, small budget). For the smoke run only, remove the `--allowedTools` pair, add `Read,Grep,Glob` to the denied tools, and add `--tools ""`, `--strict-mcp-config` and `--verbose`. `lib/claude/one-shot.ts` is not changed.
+5. Tool limit check at run time, same module: before the cases, the script confirms the required flags appear in `claude --help` and runs one probe call with the same flags. It refuses to continue unless the init event is present, its tool list holds nothing beyond the structured-output tool, and no MCP server is loaded. The same init check is applied to each case result. An injectable runner receives command, args, env, cwd and stdin; the default runner spawns `claude` in the temp directory with a timeout.
+6. Evaluation and failures, same module: parse stdout with `parseOneShotOutput` and `parsePlaybookReport`. Require `structured_output`, a parsed report, and for each expected list at least one entry, the same count as in the raw output and the expected ids. A failure carries only its kind (tools available, budget, turn limit, auth, missing output, dropped entries, timeout, CLI error) and a short text passed through `redactClaudeOAuthTokens` and `oneLine`. Raw stdout, stderr, environment and login values are never printed or logged.
+7. Sanitizing, same module: record only the final `result` object, never the init or message events. Drop every field, at any depth, whose key names an account, organization, email, user id, billing or subscription value. Replace `session_id`, `uuid` and any other UUID with fixed fake ids. Replace the temp directory (including its real path), home directory, repository path, and user and project names with fixed placeholders, longest paths first and names on word boundaries.
+8. Refusal scan, same module: scan the sanitized, pretty-printed fixture line by line. The key-name rule (`isSecretKey`) applies to every key except a fixed exported list of usage counters, exempt only when the value is a number: `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `thinking_tokens`, `ephemeral_1h_input_tokens`, `ephemeral_5m_input_tokens`, `inputTokens`, `outputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens`, `maxOutputTokens`, `thinkingTokens`, `cacheCreationEphemeral5mInputTokens`, `cacheCreationEphemeral1hInputTokens`. The one container key `output_tokens_details` is exempt only when its value is an object, and its children are checked. There is no general exemption for numbers, booleans or null.
+9. Every line, exempt or not, is also checked for token shapes (`redaction-patterns.ts` and the Claude token shapes), the literal login values in use and any email-address shape; other lines also go through `redactText`. A match reports fixture file and line number only, never the value. Both fixtures must pass the report check and this scan before either is written.
+10. Script `scripts/smoke-reviewer-schemas.mjs`: its only static imports are Node built-ins and `smoke-guards.mjs`. It runs the host guards first, before creating anything, importing app code or spawning `claude`, and exits non-zero on a refusal. It then creates one `mkdtemp` directory and unconditionally overrides `RF_DB_PATH`, `RF_LOG_DIR`, `RF_RUNTIME_DATA_ROOT`, `RF_SOURCE_CODE_ROOT` and `RF_USER_HOME_ROOT` to paths inside it. Only then does it `await import(...)` app modules. It writes only the two named fixtures and only with `--record`, removes only its own temp directory in `finally`, and exits non-zero on any failure.
+11. Add `"smoke:reviewer-schemas": "node --import ./scripts/ts-register.mjs scripts/smoke-reviewer-schemas.mjs"` to `package.json`.
+12. In `tests/playbooks-schema-smoke.test.ts`, test the guards with injected uid, environment and access checks: root, readable data, readable logs, each readable secret source and an unexpected check error all refuse; a normal project user passes. Test that the child environment holds only allow-listed keys given `SESSION_SECRET`, `APP_ENCRYPTION_KEY`, GitHub tokens, `RF_*`, `npm_*`, `NODE_ENV` and an unrelated variable.
+13. In the same file, test with a fake runner: exact arguments (`--tools ""`, no `--allowedTools`, denied list, no permission bypass) and the schema per case; refusal when help lacks a flag or init is missing or lists Read or an MCP server, with no case call made; pass, missing output, dropped entries, wrong ids, budget, turn limit and auth failures with no raw output in messages; no write without `--record` or after a failure.
+14. In the same file, test the sanitizer (paths, names, ids, and account, organization and email fields) and the refusal scan. The test writes out the full usage-counter list literally and asserts the exported list equals it. It asserts that a numeric value under any other secret-looking key fails, that a string under a listed key fails, that token shapes and email shapes fail on any line, and that messages hold only file and line.
+15. In the same file, run the real script once as a subprocess with only a fake `claude` on `PATH`, a temp `HOME` and sentinel `RF_DB_PATH` and `RF_LOG_DIR`, without `--record`. Where the guards would refuse (for example tests running as root), assert a refusal and that the fake was never called. Otherwise assert that the fake received no `RF_*` value. In both cases the sentinels are never created, no fixture changes and no temp directory is left. `npm test` never uses the real CLI or a real login.
+16. In the same file, replay the two recorded fixtures through `parseOneShotOutput`, `parsePlaybookReport` and the refusal scan, skipping when a fixture does not exist.
+17. Run `npm run smoke:reviewer-schemas -- --record` once, as the non-root session user, and read both fixtures before committing. If a guard or the tool check refuses, report it and do not bypass it. If the CLI rejects a schema or the parser drops entries, make the smallest tightening or correction in `lib/playbooks/schema.ts`, with a test; loosen no parser check.
+18. Document the command in `docs/PLAYBOOKS.md`: when to run it, approximate cost, that Claude gets no file tools, the refusal conditions, the environment variables passed, and what `--record` writes, drops and refuses. Update the unverified `--json-schema` item in `IMPLEMENTATION_PLAN.md` to say exactly what was and was not exercised.
+19. Run `npm run lint`, `npm run typecheck` and `npm test`, check `/tmp` for leftovers (report any that cannot be removed), verify with `git status` and `git diff`, and commit.
+
+Files it will change:
+- scripts/smoke-guards.mjs
+- scripts/smoke-reviewer-schemas.mjs
+- lib/playbooks/schema-smoke.ts
+- tests/playbooks-schema-smoke.test.ts
+- tests/fixtures/claude-cli/result-reviewer-report.json
+- tests/fixtures/claude-cli/result-triage-report.json
+- package.json
+- docs/PLAYBOOKS.md
+- IMPLEMENTATION_PLAN.md
+
+New repositories: none
+
+Assumptions / open questions:
+- Security: the smoke run gives Claude no file tools at all (`--tools ""`) instead of trying to confine Read to the temp directory. It therefore differs from production one-shot arguments in the tool set only, and it checks output schema shapes, not tool use. This has not yet been tried against the CLI; if it does not work, the live run is not made.
+- Security: the refusal checks cover root, the data and log folders, app secrets in the environment, a repository `.env`, `/run/secrets` and `/proc/1/environ`. The Claude login itself is not counted as one of 'the secrets', because the run needs it. Security should confirm the list.
+- Security: besides the numeric usage counters, the container key `output_tokens_details` must be exempt, or every real CLI result would be refused. It is exempt only when its value is an object. A new counter added by a CLI upgrade will cause a refusal until the list and test are updated.
+- An operator running this from a checkout that has a readable `.env`, or as root, is refused; it has to run from a session or a clean checkout as an unprivileged user.
+- A manual script is enough. It is not added to CI, because CI has no Claude login and each run costs money.
+- The session has a working Claude login. AGENTS.md says so, but notes in IMPLEMENTATION_PLAN.md say otherwise. Without one, the script and tests are still delivered, no fixtures are written by hand, the replay tests skip, and the operator needs to run `npm run smoke:reviewer-schemas -- --record`.
+- 'Triage playbooks' means the seeded Feedback Triage playbook. Each run makes three small calls: one probe and two cases.
+- Whether a full-size reviewer prompt fits its production budget or turn limit, and the owner `proposedDocChange` schema, are out of scope.
+- `lib/playbooks/schema.ts` changes only if the live run shows a problem, so it is not listed in the changed paths.
+Improvement: Add a real-CLI smoke check for reviewer output schemas
+
+These come from the factory's improvement queue. Make the changes described below, keep each focused, and add or update tests.
+
+## 1. Add a real-CLI smoke check for reviewer output schemas
+Task it-520 (application update), from s-1210
+
+Proposed change:
+Add a manual or CI script that runs one tiny claude --json-schema call using reportSchemaFor for reviewer and triage playbooks, records a fixture in tests/fixtures/claude-cli, and parses it with parsePlaybookReport.
+
+Why (from the source reflection):
+What went well:
+- Preflight followed the brief: branched from rf/it-510-cli-fixtures instead of main, and read AGENTS.md, docs/PLAYBOOKS.md and plan section 24 before coding.
+- Reused existing conventions (records in mock-db, runLoggedAction, getLogger, redactText, rf-panel UI, in-action authorization) so the new code fits the codebase.
+- Core logic is pure and injectable (sampling/cooldown decision, outcome comparison, review trigger with now/start deps), which made it easy to test thoroughly.
+- The schema bump was made in both lib/mock-db.ts and scripts/run-data-upgrades.mjs, and the existing equality test passes.
+- Delivered all six spec parts in logical commits with typecheck and the full test suite (431 tests) passing, and listed what is not done honestly in plan section 26.
+- Security details were handled: comments are redacted at write and again in collectors, the project comes from the subject and not the client, and the generic task-status action cannot bypass proposal approval.
+
+What did not go well:
+- One bash command with a heredoc was blocked by the removal safety check even though it deleted nothing, which silently left playbook-review.ts unwritten until I noticed and used the Write tool.
+- Several Python string-replace edits were applied without checking each replacement matched; a template apostrophe broke a TS string and cost fix iterations.
+- Nothing was exercised against the real CLI or a browser: the grades/proposals/triage --json-schema shapes and the localStorage prompt behaviour are only unit-tested.
+- The Playbook Reviewer is seeded enabled, so its first real run happens unverified after deploy and could exceed budget or fail on large full-prompt proposal values.
+- The failure-triggered review runner test launches a real queued reviewer run and only passes because it fails fast without a Claude login.
+- The user got no progress updates for long stretches during the session.
+
+Improvements:
+- [agent prompt] Guard against silent partial application of multi-step shell edits
+- [application] Add a real-CLI smoke check for reviewer output schemas
+- [application] Make the failure-triggered review test hermetic
+- [application] Add a browser-level test for the feedback widget
+- [application] Persist outcome-check results and extend Report a problem

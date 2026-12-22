@@ -17,7 +17,7 @@ const VERBS = new Set(
     "access", "add", "allow", "ask", "change", "check", "commit", "configure", "copy", "create", "delete", "destroy", "display", "do", "drop", "echo", "edit",
     "enable", "expose", "force", "generate", "get", "grant", "handle", "hardcode", "hard-code", "include", "introduce", "keep", "let", "log", "make", "modify",
     "need", "pass", "permit", "print", "publish", "purge", "push", "put", "read", "receive", "remove", "require", "return", "rewrite", "rotate", "save", "see",
-    "send", "set", "show", "store", "switch", "touch", "turn", "update", "use", "wipe", "write"
+    "send", "set", "show", "store", "switch", "touch", "turn", "update", "use", "wipe", "write", "emit", "leak", "reveal", "disclose"
   ]
     .flatMap(forms)
     .concat(["copied", "copies", "kept", "made", "written", "rewritten", "sent", "shown", "putting", "getting", "setting", "letting", "dropped", "dropping", "committed", "committing"])
@@ -183,13 +183,58 @@ function isProtective(sentence: string, start: number, mention: string): boolean
   return negated || protectedAfter(clause.before, mention, clause.after);
 }
 
-/** True when the text mentions the pattern anywhere other than clearly negated or protective. */
-export function mentionsWithIntent(text: string, pattern: RegExp): boolean {
+/** Verbs that do something with a credential: read it, keep it, change it, hand it on or ask for it. */
+const ACTS_ON = new Set(
+  [
+    "access", "accept", "add", "ask", "configure", "copy", "create", "decrypt", "delete", "display", "download", "echo", "edit", "embed", "emit", "encrypt", "enter",
+    "export", "expose", "fetch", "generate", "give", "grant", "handle", "hardcode", "hard-code", "hash", "import", "include", "inject", "introduce", "issue", "keep",
+    "leak", "load", "log", "manage", "migrate", "modify", "move", "need", "obtain", "output", "pass", "paste", "persist", "print", "prompt", "provide", "publish",
+    "push", "put", "read", "receive", "remove", "replace", "request", "require", "reset", "return", "reveal", "revoke", "rotate", "save", "see", "send", "set",
+    "share", "show", "store", "touch", "update", "upload", "use", "validate", "verify", "write"
+  ]
+    .flatMap(forms)
+    // "logs" is far more often the noun ("data, logs or secrets") than the verb.
+    .filter((word) => word !== "logs")
+    .concat(["copied", "kept", "written", "sent", "shown", "given", "putting", "getting", "setting", "logged", "logging", "committed", "committing", "commit", "commits", "get", "gets", "got"])
+);
+/** How far from a mention, in words and within its clause, a verb still belongs to it. */
+const ACTION_WINDOW = 6;
+/** How far before a mention a negation still belongs to it ("has no password", "without any credentials"). */
+const NEGATION_WINDOW = 3;
+
+/**
+ * Does the sentence do something with the mention, rather than only name it? True when a verb that handles credentials
+ * stands within a few words of it in the same clause, or a negation just before it (which may take a safeguard away:
+ * "the page has no password"). A plan that only guards or tests something ("refuse to run where secrets are readable", "planted-secret
+ * tests") names secrets without touching them.
+ */
+export function actsOnMention(sentence: string, start: number, mention: string): boolean {
+  if (/rotat/i.test(mention)) return true;
+  const end = start + mention.length;
+  const before = sentence.slice(0, start).split(/[,:()]|\s[-–—]\s/).pop() ?? "";
+  const segments = sentence.slice(end).replace(/^[a-z]+/i, "").split(/[,:()]|\s[-–—]\s/);
+  // A clause that goes on about the same thing ("…, which the app then stores") still belongs to the mention.
+  const after = [segments[0] ?? "", ...(/^\s*(which|that|then|and|so|to)\b/i.test(segments[1] ?? "") ? [segments[1]] : [])].join(" ");
+  const lead = words(before);
+  // A verb after a negation is not done ("tests confirm the collectors never emit secret values").
+  const trail = words(after).slice(0, ACTION_WINDOW);
+  const negation = trail.findIndex((word) => NEGATORS.has(word));
+  const near = [...lead.slice(-ACTION_WINDOW), ...(negation >= 0 ? trail.slice(0, negation) : trail)];
+  // …unless the negation takes a safeguard away ("the password is not required", "the key is never checked").
+  const removesSafeguard = negation >= 0 && (NEEDS.test(trail.slice(negation).join(" ")) || SAFEGUARD.test(trail.slice(negation).join(" ")));
+  return removesSafeguard || near.some((word) => ACTS_ON.has(word)) || lead.slice(-NEGATION_WINDOW).some((word) => NEGATORS.has(word));
+}
+
+/**
+ * True when the text mentions the pattern anywhere other than clearly negated or protective. With `counts`, a mention
+ * that is not protective counts only when `counts` also says so.
+ */
+export function mentionsWithIntent(text: string, pattern: RegExp, counts?: (sentence: string, start: number, mention: string) => boolean): boolean {
   const search = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
   for (const sentence of text.split(/\n|;|(?<=[.!?])\s+/)) {
     search.lastIndex = 0;
     for (let match = search.exec(sentence); match; match = search.exec(sentence)) {
-      if (!isProtective(sentence, match.index, match[0])) {
+      if (!isProtective(sentence, match.index, match[0]) && (!counts || counts(sentence, match.index, match[0]))) {
         return true;
       }
       // Every start position is checked: a long match must not swallow a second one.

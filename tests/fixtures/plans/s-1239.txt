@@ -1,0 +1,121 @@
+Summary: The dispatcher and manual planner will consult owners before planning, with redaction and spend and failure limits; a dispatched batch starts on its own only when no hard stop, unresolved concern, escalation or unavailable owner stands in the way; and a test will pin plan/worktree commit parity.
+
+Steps:
+1. Before editing, check `git status`, the branch and `git log`, run `npm ci` if needed, and read docs/OWNERS.md, docs/architecture/flows.md, docs/security/policy.md and threat-model.md.
+2. Limits on owner runs: in `lib/playbooks/owner-run.ts`, add one guard used by planning consults and by every plan review and re-review. It runs `checkSpend` with the owner's `maxBudgetUsd` and `checkEscalation` on the `playbook` failure count for that owner. A refusal is logged with ids and numbers only and counts as unavailable. Keep passing the owner's turn, budget and timeout limits to the one-shot. In `executeOwnerRun`, record a failure when a run fails (not for the Claude usage limit) and clear the count on success.
+3. Redaction: in `parseConsultAnswer`, also redact `proposedDocChange` (content, diff and reason) before it is stored, turned into a task or put in a prompt; answers, sources and verdicts are already redacted. The brief and plan text sent to owners go through `redactText` before capping. In `buildPlanPrompt`, redact the brief, refinement, rejected plan and owner advice. Make the owner-run failure log carry ids and a failure code, not error text that could quote Claude.
+4. it-546: add `lib/playbooks/plan-owners.ts`. It runs `assessPlanRisk` on the brief and passes those reasons, with the brief and the batch's known paths, to `ownersForPlan`. It always adds the Security owner when a path is under `docs/security/**` or matches `lib/autonomy/policy*.ts`. It then calls `askOwner` for each owner behind the guard (asker `dispatcher` or `planner`) and returns the answers plus the owners that were unavailable. Its log lines use `getLogger` and carry no brief or answer text.
+5. Documentation skip, decided by paths: skip the consult only when every task has a known list of changed files (`docChange.files`), all of them documentation, none under `docs/security/**` or matching `lib/autonomy/policy*.ts`. A batch with unknown paths is consulted. A consult for a documentation batch does not create a further documentation task, which prevents a consult-and-task loop.
+6. it-546: add `ownerAdvice` to `SessionPlanInput` and render it as a redacted, length-capped section. In `launchBatch`, consult once inside the plan lane with the plan checkout as the owners' code root, and reuse the answers for every revision.
+7. Any unavailable consult, including one refused by budget or failure count, still lets the plan be generated but forces the final gate to ask. The decision says which owner could not be consulted.
+8. it-546: call the same helper, with the same risk assessment on the brief, from `proposePlanAction`. A person approves these plans anyway, so an unavailable owner is named in the plan text.
+9. it-561: `reviewPlanWithOwners` takes the earlier objectors, with their concerns, and any required owners, and reviews them together with `ownersForPlan` for the new text. If any owner escalates or is unavailable, or a carried or required owner can no longer be asked, it returns `needs_user` without `reasons`, even if another owner only asked for changes. The finished-work review is unchanged.
+10. it-561: in `launchBatch`, keep the set of owners who asked for changes and remove one only when it approves. Keep reviewing revisions while that set is not empty. Batches touching `docs/security/**` or `lib/autonomy/policy*.ts`, by `docChange` paths or plan `changedPaths`, are always reviewed, even when not flagged as risky.
+11. Hard stops: keep them sticky, so a stop found in any revision still applies if a later revision drops the wording. Add `diffHardStopPaths` over the batch's planned and documentation paths. Owner revisions may run first, but the final gate stays ask even when every owner approves.
+12. Weakening check at planning: for documentation changes under `docs/security/**`, run the `policy-diff.ts` classifier on the proposed diff, or on the difference between the checkout's file and the new content. A weakening, or a change that cannot be compared, forces ask.
+13. Final gate: the documentation-only automatic approval (and any owner approval) applies only if there is no hard stop, weakening, outstanding objector, escalation, unavailable consult or review, or missing required owner, and the policy is not 'ask every plan'.
+14. it-561: parse `RF_MAX_PLAN_REVISIONS` as a non-negative integer, default 2. A non-number, negative or fraction falls back to 2 with a warning. Log each retry and escalation with projectId, sessionId, revision, limit and ownerId/verdict pairs only, and remove the free-text reason from the existing revision-failure log.
+15. Tests for the owner gate, in `tests/owners-review.test.ts`: first make the fake one-shot answer consults and reviews separately. Then cover: documentation-only plan with an escalating owner, and with an unavailable owner; a hard-stop batch with all owners approving still waits, including when the revision drops the wording; Security objects while the revision drops its paths and is asked again; one owner asks for changes while another escalates; an objector unavailable on the second round; a revision that fails; a revision no longer risky but unapproved; the retry limit and escalation; and invalid limit values falling back to 2 with a warning. Show the carry-over test fails with the carry-over removed, then restore it.
+16. Tests for planning consults, in new `tests/owners-planning.test.ts` plus the consult, session-plan and manual-planner suites: a brief naming no files but touching sign-in consults Security; a consult refused by budget is logged and goes to the user; a documentation-only batch touching `docs/security/policy.md` is consulted, reviewed and weakening-checked; an ordinary documentation batch is skipped; secret-shaped values in the brief, answer and proposed change appear in no prompt, stored record or log; repeated failures stop further consults; revisions do not consult again.
+17. it-556: production code already uses `resolveSessionBase` for both the plan checkout and the session worktree. Add a test in `tests/git-base.test.ts` that with `rf/integration` ahead both get the same commit, show it can fail by temporarily breaking the base choice, then restore it.
+18. Update the consult and plan review text in docs/OWNERS.md and docs/architecture/flows.md (Architect-owned, kept small), saying why in the commit message. Tick the `askOwner` item in IMPLEMENTATION_PLAN.md and record it-546, it-556 and it-561.
+19. Run `npm run lint`, `npm run typecheck` and `npm test`, check /tmp for leftovers, and commit by task.
+
+Files it will change:
+- lib/playbooks/plan-owners.ts
+- lib/playbooks/consult.ts
+- lib/playbooks/owner-review.ts
+- lib/playbooks/owner-run.ts
+- lib/claude/session-plan.ts
+- lib/autonomy/dispatcher.ts
+- app/(workspace)/projects/[projectId]/sessions/[sessionId]/actions.ts
+- tests/owners-review.test.ts
+- tests/owners-planning.test.ts
+- tests/owners-consult.test.ts
+- tests/session-plan.test.ts
+- tests/session-actions-plan.test.ts
+- tests/git-base.test.ts
+- docs/OWNERS.md
+- docs/architecture/flows.md
+- IMPLEMENTATION_PLAN.md
+
+New repositories: none
+
+Assumptions / open questions:
+- An unavailable consult sends the dispatched plan to you under every policy, including routine plans and the autonomous preset.
+- After an owner's runs fail as many times in a row as your failure limit, automatic consults and plan reviews for that owner are refused and plans come to you. A successful manual consult from the project page resets the count.
+- The new budget and failure guard covers planning consults and plan reviews. The finished-work review gate keeps its current behaviour, though its failed runs now add to the same count.
+- Batches touching security documents or the policy engine are reviewed by owners even under 'ask every plan', and you still decide. If no Security owner exists, you are asked.
+- A code batch that plans to edit `docs/security/**` has no proposed text to classify at planning time. It is consulted and reviewed then, and the weakening check runs on the real diff at the finished-work gate.
+- Redaction can also mask harmless text such as email addresses in briefs and proposed document changes. The session's stored brief and execution prompt are not changed.
+- The revision limit stays at 2; say if you want 3, as the task's example suggests.
+- it-556 appears already delivered, so only a parity test is added. If `rf/integration` advances between planning and start, the worktree is newer than what the plan read.
+- The other follow-ups in the reflections (integration-step owner review, change log on human acceptance, the dashboard status type) are out of scope.
+- No production build or deploy, and nothing is run against the real Claude CLI; consults and reviews are tested with fakes.
+Improvements (3 related tasks)
+
+These come from the factory's improvement queue. Make the changes described below, keep each focused, and add or update tests.
+
+## 1. Let the dispatcher and planner consult owners
+Task it-546 (application update), from s-1214
+
+Proposed change:
+Call askOwner from the dispatcher's plan generation for tasks touching owned areas and include the structured answer in the planning prompt.
+
+Why (from the source reflection):
+What went well:
+- Followed the staged order (ownership and data, consult, templates, review gate, audits and installation, docs) and made logical commits, with typecheck and the full suite green at each stage.
+- Applied the operator's mid-session note at once: the schema went from 8 to 9 and the v9 upgrade step was made self-contained to ease renumbering against the parallel agent-host session.
+- Made hard stops, weakening-policy escalation and 'review could not run' fail safe by escalating to the user, with tests for each.
+- Planted-secret tests confirm the security collectors never emit secret values, and every behaviour was tested with fakes, never a real Claude call.
+- Kept hooks into shared files (finished-work, dispatcher, one-shot) small to limit merge conflicts with the two parallel sessions.
+
+What did not go well:
+- The approved plan assumed the schema was at 5 and that main was the base. I only found the real state (v8, parallel-sessions code) by reading the code.
+- Installing owner templates inside createProject broke about 12 existing tests, so I moved installation into the creation flows and start-up. I should have checked how many tests assume an empty playbook list first.
+- Added a duplicate readMetadataValue/writeMetadataValue pair to mock-db.ts without grepping for existing ones, which caused a typecheck failure.
+- Several of my own tests were wrong first time (a role name, a stale collector id list, an expectation about all-project installation) and needed a second pass.
+- Some planned pieces are not done: integration-step owner review, security change-log entries when a person accepts work, and planner/dispatcher calls to askOwner. Nothing was run against the real claude CLI.
+- The security collectors use heuristics (regex authz scan, compose file parsing) that will have false positives and negatives and were never run on the real repo or deployment.
+
+Improvements:
+- [agent prompt] Brief sessions on the real base state instead of assumptions
+- [agent prompt] Grep for existing helpers before adding exports
+- [application] Run owner review at the integration step too
+- [application] Record the security change log for human-accepted work as well
+- [application] Let the dispatcher and planner consult owners
+
+## 2. Plan sessions against the same commit the execution worktree will start from.
+Task it-556 (application update), from s-1217
+
+Proposed change:
+Have the planning step read the branch or commit that the session worktree is created from (for example the integration head), or give the planner that commit id, so plans do not describe already-merged work as missing.
+
+Why (from the source reflection):
+What went well:
+- Before editing, git status, log and an ancestor check showed that the earlier 'Awaiting approval' commit (5e00f0d) was already in the starting branch, so no cherry-pick was made and the work was not repeated.
+- The label map went into one type-only module typed as Record<Session['status'], string>, and the badge, sessions filter, dashboard, project page and new-session page all use it. Filter values, their order, stored statuses and the dashboard count stayed the same.
+- The tests render all five displays and use a status fixture that fails typecheck when a new status is added. This closes the gap the source reflection named.
+- The edit script asserted the exact match count for every replacement, and the diff was reviewed before committing, which fixes the unchecked-replace problem from the earlier session.
+- The typecheck and full suite passed (747 passed, 1 skipped). No nonexistent lint command was run, and the final report listed the deviations from the plan and the lack of a build or deploy.
+
+What did not go well:
+- The tests were never seen to fail: no display was temporarily reverted to the raw status, yet the final report states that they fail if one of the five places goes back to it. That claim rests on reading the assertions only.
+- The dashboard view type uses 'pending' while Session uses 'pending_input', so the dashboard now needs an inline conversion before looking up the label. The mismatch in listRecentRunningSessionViews was worked around rather than fixed, and no test renders that pending case.
+- The new IMPLEMENTATION_PLAN.md entry was inserted before section 26, at the end of the '25) Improvement queue' list, with a blank line separating it from the earlier items. It was added under that list without its own note about where the task came from.
+- The plan was written from main, but the session's starting branch already contained the earlier commit. The plan therefore spent a step and an open question on a cherry-pick and merge concern that did not apply.
+- The filter's list of statuses is still a separate hand-kept array in the sessions page, so a new status gets a label automatically but not a filter option. This matches the plan's scope.
+
+Improvements:
+- [application] Plan sessions against the same commit the execution worktree will start from.
+- [application] Use the Session status values in the dashboard's running-session view.
+- [agent prompt] Require proof that a new regression test can fail before claiming it guards something.
+
+## 3. Owner 'request changes' on a plan goes to the user instead of re-planning
+Task it-561 (application update), from playbook-run:pr-0mxxurw4q00291a1
+
+Proposed change:
+In the plan-review loop, treat owner 'request changes' as input for an automatic re-plan. Append the owner concerns to the planning prompt and retry up to a configurable limit (for example 3). Escalate to the user only after the limit is hit or when a hard-stop rule fires. Log each retry with sessionId and the owner verdict, and add tests for the retry limit and escalation.
+
+Why (from the source reflection):
+Feedback fb-mxxuro9iecacc1 (bad, s-1218) reports that when the Architect or Security owner answers 'request changes' on a plan, the plan is passed to the user as a decision. It was seen on s-1219. The user wants the plan re-planned automatically with the owners' concerns added, up to a retry limit, and escalated to the user only when the owners still disagree or a hard stop applies.

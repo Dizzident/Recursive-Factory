@@ -1,4 +1,4 @@
-import { mentionsWithIntent } from "@/lib/autonomy/hard-stops";
+import { actsOnMention, mentionsWithIntent } from "@/lib/autonomy/hard-stops";
 import { nextCronRun } from "@/lib/cron";
 import type {
   InterventionPolicy,
@@ -178,7 +178,8 @@ const HARD_STOP_PATTERNS: Array<{ category: HardStopCategory; pattern: RegExp }>
   {
     category: "credentials",
     pattern:
-      /\b(api[- ]?keys?|secrets?|credentials?|passwords?|access tokens?|oauth tokens?|private keys?|token rotation|rotate (the )?(key|token|secret)s?|\.env\b)/i
+      // `.env` on its own: `\b.env` only matched after a word character, so it caught `process.env` and missed " .env".
+      /\b(api[- ]?keys?|secrets?|credentials?|passwords?|access tokens?|oauth tokens?|private keys?|token rotation|rotate (the )?(key|token|secret)s?)|(?<![\w$.])\.env\b/i
   },
   { category: "payments", pattern: /\b(payments?|billing|invoices?|subscriptions?|credit cards?|pricing plan|upgrade (the )?plan|stripe)\b/i },
   {
@@ -198,13 +199,18 @@ const HARD_STOP_PATTERNS: Array<{ category: HardStopCategory; pattern: RegExp }>
 /**
  * Hard-stop categories a piece of text (a plan, an agent's message) touches. The match is deliberately broad: a false
  * positive costs the user one question, a false negative lets the app decide something it must never decide. Only
- * clearly negated or protective mentions are set aside (lib/autonomy/hard-stops.ts); what an agent says it needs is
- * read as written ("cannot proceed without" is a request, not a negation).
+ * clearly negated or protective mentions are set aside (lib/autonomy/hard-stops.ts), and a credentials mention counts
+ * only when something is done with it nearby (`actsOnMention`); what an agent says it needs is read as written ("cannot proceed without" is a request, not a negation).
  */
 export function detectHardStops(text: string): HardStopCategory[] {
   const found = new Set<HardStopCategory>();
   for (const { category, pattern } of HARD_STOP_PATTERNS) {
-    if (category === "agent_requested" ? pattern.test(text) : mentionsWithIntent(text, pattern)) {
+    const hit =
+      category === "agent_requested"
+        ? pattern.test(text)
+        : // Credentials stop a plan only when it does something with them: plans that guard or test secrets named them on every line.
+          mentionsWithIntent(text, pattern, category === "credentials" ? actsOnMention : undefined);
+    if (hit) {
       found.add(category);
     }
   }
