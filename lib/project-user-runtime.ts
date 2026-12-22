@@ -78,9 +78,10 @@ function numericFromHash(hash: string): number {
   return UID_MIN + (value % UID_RANGE);
 }
 
-function runSystem(command: string, args: string[]): { status: number | null; stdout: string; stderr: string } {
+function runSystem(command: string, args: string[], as?: { uid: number; gid: number }): { status: number | null; stdout: string; stderr: string } {
   const result = spawnSync(command, args, {
-    encoding: "utf8"
+    encoding: "utf8",
+    ...as
   });
   return {
     status: result.status,
@@ -517,8 +518,8 @@ export function applyProjectOwnership(projectId: string, targetPath: string): vo
     return;
   }
   const projectRoot = resolveSourceCodeRootForProject(projectId);
-  // The project user can replace a path inside its folder with a link, and `chmod -R` follows a link it is given:
-  // as root that would change the modes of whatever it points to. The project folder itself is the operator's.
+  // The project user can replace a path inside its folder with a link. One that is already there is left alone (the
+  // project folder itself is the operator's); one swapped in later is why `chmod` below runs as the project user.
   if (resolve(targetPath) !== projectRoot && lstatSync(targetPath).isSymbolicLink()) {
     return;
   }
@@ -527,7 +528,8 @@ export function applyProjectOwnership(projectId: string, targetPath: string): vo
   if (chownResult.status !== 0) {
     throw new Error(chownResult.stderr || chownResult.stdout || "Failed to apply project ownership.");
   }
-  runSystem("chmod", ["-R", "g+rwX,o-rwx", targetPath]);
+  // Not as root: `chmod -R` follows a link it is given, and the project user can only change what the project owns.
+  runSystem("chmod", ["-R", "g+rwX,o-rwx", targetPath], { uid: identity.uid, gid: sharedGid });
   if (existsSync(projectRoot)) {
     chmodSync(projectRoot, PROJECT_DIR_MODE);
   }

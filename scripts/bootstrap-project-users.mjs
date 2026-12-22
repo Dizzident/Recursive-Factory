@@ -12,8 +12,8 @@ const uidMin = Number(process.env.RF_PROJECT_UID_MIN || "20000");
 const uidRange = Number(process.env.RF_PROJECT_UID_RANGE || "40000");
 const maxRetries = 128;
 
-function run(command, args) {
-  const result = spawnSync(command, args, { encoding: "utf8" });
+function run(command, args, as) {
+  const result = spawnSync(command, args, { encoding: "utf8", ...as });
   return {
     status: result.status,
     stdout: result.stdout || "",
@@ -138,7 +138,10 @@ function ensurePermissions(identity, projectId) {
   mkdirSync(sourceCodeRoot, { recursive: true, mode: 0o755 });
   mkdirSync(projectRoot, { recursive: true, mode: 0o2770 });
   run("chown", ["-R", `${identity.uid}:${identity.gid}`, projectRoot]);
-  run("chmod", ["-R", "g+rwX,o-rwx", projectRoot]);
+  // As the project user when we are root: agents may be changing this tree, and a link they swap in mid-way must not
+  // make root change modes elsewhere.
+  const asProject = process.getuid?.() === 0 ? { uid: identity.uid, gid: identity.gid } : undefined;
+  run("chmod", ["-R", "g+rwX,o-rwx", projectRoot], asProject);
   // The mkdir mode is filtered by the umask and ignored for an existing folder.
   chmodSync(projectRoot, 0o2770);
 }

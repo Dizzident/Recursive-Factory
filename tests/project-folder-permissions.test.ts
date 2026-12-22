@@ -14,6 +14,20 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...actual, chownSync: () => undefined };
 });
 
+// A test cannot switch users, so the uid and gid a command was to run as are recorded and then dropped.
+const chmodRuns = vi.hoisted(() => [] as Array<{ uid?: number; gid?: number }>);
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const spawnSync = (command: string, args: string[], options: Record<string, unknown> = {}) => {
+    const { uid, gid, ...rest } = options as { uid?: number; gid?: number };
+    if (command === "chmod") {
+      chmodRuns.push({ uid, gid });
+    }
+    return actual.spawnSync(command, args, rest);
+  };
+  return { ...actual, spawnSync };
+});
+
 const PROJECT_ID = "p-folder-modes";
 
 let root: string;
@@ -104,6 +118,19 @@ describe("project folder modes at runtime", () => {
 
     expect(mode(projectRoot)).toBe(0o2770);
     expect(pathsOpenToOthers(projectRoot)).toEqual([]);
+  });
+
+  // As root, `chmod -R` follows a link swapped in after any check; as the project user it cannot change what
+  // the project does not own.
+  it("changes checkout modes as the project user, not as root", () => {
+    const projectRoot = makeOpenProject();
+    chmodRuns.length = 0;
+
+    applyProjectOwnership(PROJECT_ID, join(projectRoot, "repo"));
+
+    const { uid, gid } = resolveProjectUnixIdentity(PROJECT_ID);
+    expect(uid).toBeGreaterThan(0);
+    expect(chmodRuns).toEqual([{ uid, gid }]);
   });
 
   it("does not follow a checkout replaced by a link to somewhere else", () => {
