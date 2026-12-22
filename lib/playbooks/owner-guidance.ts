@@ -32,8 +32,8 @@ function isRealDirectory(root: string, relative: string): boolean {
  * prompt never wrongly says that there are no documents.
  *
  * The worktree is agent-writable. Links are not followed: each directory and those above it are checked with lstat just
- * before it is opened. That narrows the race with a session swapping one for a link but does not remove it (Node cannot
- * open a directory without following links), so only the yes/no answer leaves this function.
+ * before it is opened. That narrows the race with a session swapping one for a link but does not remove it (`opendir`
+ * follows links; threat-model gap 20), so only the yes/no answer leaves this function.
  */
 export function ownedPatternMayExist(root: string, pattern: string, maxEntries = MAX_ENTRIES): boolean {
   const segments = pattern.split("/");
