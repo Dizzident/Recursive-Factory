@@ -6,10 +6,8 @@ import { isOwnerPlaybook, matchesPattern } from "@/lib/playbooks/ownership";
 
 /** Directory entries looked at per pattern before the answer counts as unknown. */
 const MAX_ENTRIES = 10_000;
-/** Never hold documents. */
+/** Installed packages and git's own files are not the project's documents. Searched only if a pattern names them. */
 const DEPENDENCY_DIRS = new Set(["node_modules", ".git"]);
-/** Skipped only by a pattern that could start anywhere: under `docs/**` a `build` folder can be documentation. */
-const BUILD_DIRS = new Set([".next", "coverage", "dist", "build", ".data"]);
 
 function isMissing(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException).code;
@@ -17,9 +15,25 @@ function isMissing(error: unknown): boolean {
 }
 
 /**
- * Whether an owned pattern matches at least one regular file below `root`. The worktree is agent-writable, so no
- * symlink below the root is followed and only the yes/no answer leaves this function. When it cannot tell (entry limit,
- * unreadable directory) it says yes, so the prompt never wrongly says that there are no documents.
+ * Whether `root` and every directory from it down to `relative` is a real directory now, not a link. Throws when one of
+ * them cannot be looked at.
+ */
+function isRealDirectory(root: string, relative: string): boolean {
+  let current = root;
+  return ["", ...relative.split("/")].every((segment) => {
+    current = join(current, segment);
+    return lstatSync(current).isDirectory();
+  });
+}
+
+/**
+ * Whether an owned pattern matches at least one regular file below `root`. `node_modules` and `.git` do
+ * not count unless the pattern names them. When it cannot tell (entry limit, unreadable directory) it says yes, so the
+ * prompt never wrongly says that there are no documents.
+ *
+ * The worktree is agent-writable. Links are not followed: each directory and those above it are checked with lstat just
+ * before it is opened. That narrows the race with a session swapping one for a link but does not remove it (Node cannot
+ * open a directory without following links), so only the yes/no answer leaves this function.
  */
 export function ownedPatternMayExist(root: string, pattern: string, maxEntries = MAX_ENTRIES): boolean {
   const segments = pattern.split("/");
@@ -39,12 +53,14 @@ export function ownedPatternMayExist(root: string, pattern: string, maxEntries =
     if (!stat.isDirectory()) return stat.isFile() && index === segments.length - 1;
   }
 
-  const skipped = (name: string) => !segments.includes(name) && (DEPENDENCY_DIRS.has(name) || (!prefix.length && BUILD_DIRS.has(name)));
+  const skipped = (name: string) => DEPENDENCY_DIRS.has(name) && !segments.includes(name);
   const pending = [prefix.join("/")];
   let seen = 0;
   while (pending.length) {
     const relative = pending.pop()!;
     try {
+      // It may have been swapped for a link since it was listed.
+      if (!isRealDirectory(root, relative)) continue;
       const directory = opendirSync(join(root, relative));
       try {
         for (let entry = directory.readSync(); entry; entry = directory.readSync()) {

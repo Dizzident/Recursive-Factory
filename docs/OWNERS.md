@@ -12,7 +12,7 @@ This repository's owner documents exist, written from the code on 2026-12-22: `d
 
 A playbook with `owner: true` can set `ownedPaths` and `reviewPaths`: repository-relative glob patterns, CODEOWNERS style (`*` within a segment, `**` across segments, `?`, a plain directory owns everything below it). They are validated like every other playbook field (intake, edit, approving a proposal): no `..`, no absolute paths, no empty patterns, at most 50. **No two playbooks of a project may own the same path** (overlapping `ownedPaths` are refused; `reviewPaths` may overlap anything). Owned documents live in the repository, so session agents read them and they are versioned with the code.
 
-Every session's execution prompt lists the project's owners and tells the agent to read the owner documents that relate to its change before touching code, and that changing an owned document needs the owner's approval (the review gate below). Only owned paths that match a file in the session's worktree are listed (symlinks do not count); an owner with none is said to have no documents yet. A path that cannot be checked stays listed. `AGENTS.md` says the same.
+Every session's execution prompt lists the project's owners and tells the agent to read the owner documents that relate to its change before touching code, and that changing an owned document needs the owner's approval (the review gate below). Only owned paths that match a file in the session's worktree are listed (symlinks do not count, nor does anything in `node_modules` or `.git` unless the pattern names it); an owner with none is said to have no documents yet. A path that cannot be checked stays listed. `AGENTS.md` says the same.
 
 ## Consult: ask an owner
 

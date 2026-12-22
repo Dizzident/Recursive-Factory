@@ -214,11 +214,14 @@ describe("execution prompts list only owner documents that exist in the worktree
     expect(prompt).not.toContain("# doc");
   });
 
-  it("ignores dependency and build folders unless the pattern names them", () => {
-    const root = worktree("node_modules/pkg/SECURITY.md", "dist/SECURITY.md", ".git/SECURITY.md");
+  it("ignores dependencies and git's own files unless the pattern names them", () => {
+    const root = worktree("node_modules/pkg/SECURITY.md", ".git/SECURITY.md");
     expect(promptFor(customProject("**/SECURITY.md").id, root)).toContain("Keeper has no documents yet.");
-    expect(promptFor(customProject("**/dist/SECURITY.md").id, root)).toContain("Keeper owns **/dist/SECURITY.md.");
-    expect(promptFor(customProject("docs/**").id, worktree("docs/build/howto.md"))).toContain("Keeper owns docs/**.");
+    expect(promptFor(customProject("**/node_modules/**/SECURITY.md").id, root)).toContain("Keeper owns **/node_modules/**/SECURITY.md.");
+  });
+
+  it.each(["dist", "build", "coverage", ".data", ".next"])("counts a document in a %s folder for a pattern that starts with a glob", (folder) => {
+    expect(promptFor(customProject("**/SECURITY.md").id, worktree(`${folder}/SECURITY.md`))).toContain("Keeper owns **/SECURITY.md.");
   });
 
   it("counts a search that reaches the entry limit as unknown, so the pattern stays listed", () => {
