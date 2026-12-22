@@ -24,8 +24,7 @@ import {
   setSessionPlan,
   transitionSessionStatus,
   updateSessionClaudeRuntime,
-  updateSessionReflectionStatus,
-  updateSystemSettings
+  updateSessionReflectionStatus
 } from "@/lib/mock-db";
 import { integrationWorktreePath } from "@/lib/integration-state";
 import { makeTempDir } from "./temp";
@@ -139,8 +138,11 @@ describe("runSessionReflection", () => {
 
   it("names the project's integration checkout only when it exists", async () => {
     const sessionId = endedSession();
-    // Its own code root: other test files create integration checkouts under the shared one at the same time.
-    updateSystemSettings({ ...getSystemSettings(), sourceCodeRoot: makeTempDir("rf-code-") });
+    // Its own code root: other test files create integration checkouts under the shared one at the same time. The
+    // environment pins the root over the stored setting, so it is the variable that has to change.
+    const codeRoot = makeTempDir("rf-code-");
+    vi.stubEnv("RF_SOURCE_CODE_ROOT", codeRoot);
+    expect(getSystemSettings().sourceCodeRoot).toBe(codeRoot);
     const checkout = integrationWorktreePath(getSystemSettings().sourceCodeRoot, "p-recursive-core");
     const runner = runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) });
 
@@ -155,6 +157,7 @@ describe("runSessionReflection", () => {
       expect(runner.mock.calls[1]![0].cwd).toBeUndefined();
     } finally {
       rmSync(checkout, { recursive: true, force: true });
+      vi.unstubAllEnvs();
     }
   });
 

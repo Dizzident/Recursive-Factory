@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
@@ -20,8 +20,7 @@ import {
   patchImprovementTask,
   patchSession,
   recordSessionReflection,
-  updateImprovementTaskStatus,
-  updateSystemSettings
+  updateImprovementTaskStatus
 } from "@/lib/mock-db";
 import { tasksDelivered } from "@/lib/workflows/steps/process";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
@@ -76,6 +75,10 @@ function reflected(baseCommit: string | undefined, createdAt?: string, title = T
 
 beforeEach(() => {
   clearQueuedTasks();
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe("merging duplicates", () => {
@@ -177,8 +180,10 @@ describe("flagging already-fixed tasks", () => {
   });
 
   it("asks git whether the fix is contained in the source session's base commit", () => {
-    // Its own code root: other test files build repositories under the shared one at the same time.
-    updateSystemSettings({ ...getSystemSettings(), sourceCodeRoot: makeTempDir("rf-code-") });
+    // Its own code root: other test files build repositories under the shared one at the same time. The environment
+    // pins the root over the stored setting, so it is the variable that has to change.
+    const codeRoot = makeTempDir("rf-code-");
+    vi.stubEnv("RF_SOURCE_CODE_ROOT", codeRoot);
     const repo = join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
     mkdirSync(repo, { recursive: true });
     writeDefaultGitIdentity(ensureProjectUnixIdentity(PROJECT));
@@ -195,6 +200,7 @@ describe("flagging already-fixed tasks", () => {
     clearQueuedTasks();
     const { id } = reflected(before);
     expect(triageQueue(PROJECT, { gitMode: "real" }).suspected.map((entry) => entry.taskId)).toEqual([id]);
+    expect(repo.startsWith(codeRoot)).toBe(true);
   });
 
   it("frees a task whose question is no longer open, and does not ask it again", () => {
