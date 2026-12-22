@@ -40,6 +40,13 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 4. If all pass, owners whose `ownedPaths` or `reviewPaths` match the diff review it, in parallel (see Workflows); all must approve. `request_changes` resumes the session with the reasons (counted against the failure limit); `escalate` or an unavailable review asks a person. A change that weakens a security document, or touches the host safety list or `lib/autonomy/policy*.ts`, asks a person.
 5. `session_acceptance` gate: accept (`transitionSession` to completed) or raise a decision.
 
+## GitHub traffic
+
+`lib/git-network.ts`, called by `lib/git-runtime.ts`.
+
+- **In** (clone, refresh, base fetch, submodules): `rf-git` fetches from GitHub into the project's private mirror, then streams a bundle that the project user unpacks into the checkout.
+- **Out** (session, integration and parent pushes): the mirror fetches the default branch; the project user streams a bundle of one branch; `rf-git` verifies it, fetches that refspec and pushes it without force.
+
 ## Integration and hand-backs
 
 `lib/integration.ts`, only when the project's parallel limit is above 1.

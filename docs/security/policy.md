@@ -19,6 +19,7 @@ Detection reads words, not meaning (`lib/autonomy/hard-stops.ts`): a mention is 
 ## 2. What agents may and may not do
 
 - Project processes (sessions, one-shots, checks, git) run as the project's Unix user (`lib/project-user-runtime.ts`). With `RF_STRICT_PROJECT_USERS=1` (set in the image) the app refuses to run them without root.
+- One exception, accepted by a person on 2026-12-22: git that is given a GitHub key runs as the user `rf-git`, outside the project range, with an environment built from scratch, in private mirrors and never in a checkout (`runAsGitNetworkUser`; `../decisions/0010-authenticated-git-as-separate-user.md`). Strict mode refuses it without root.
 - Their environment has the app's secrets removed: `SESSION_SECRET`, `APP_ENCRYPTION_KEY`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_TOKEN`, `GH_TOKEN`, names containing `SECRET`, `ENCRYPTION`, `PASSWORD` or `PRIVATE_KEY`, and `RF_*`, `npm_*`, `NODE_ENV` (`stripAppSecrets`).
 - A **Claude credential may be present** (`CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_*`). It must never be written to files, logs, commits or messages. Nothing blocks an agent from reading it.
 - Sessions deny `Bash(rm *)` and `Bash(sudo *)` (`DEFAULT_DISALLOWED_TOOLS`, `lib/claude/claude-session.ts`); permission mode is `auto` unless an administrator sets `manual`.
@@ -29,9 +30,10 @@ Detection reads words, not meaning (`lib/autonomy/hard-stops.ts`): a mention is 
 ## 3. GitHub
 
 - Agents never hold GitHub credentials; the app pushes (`lib/git-runtime.ts`).
-- Session and integration branches are pushed branch-only: never the default branch, never forced, to an explicit URL, without hooks (`pushSessionBranch`). The app never merges into the default branch.
+- Session and integration branches are pushed branch-only: never the default branch, never forced, to an explicit URL, without hooks (`pushSessionBranch`; the git-user path checks the branch again, `pushReviewBranchToGitHub`). The app never merges into the default branch.
 - Exception in the code: parent-repository bookkeeping (submodule add, remove, path migration) commits and pushes the parent's default branch (`commitAndPushParent`, `migrateLegacySubmodulePaths`).
-- The token is given only to network git commands. Every git command runs with hooks, fsmonitor, credential helpers and askpass off and non-HTTPS protocols refused (except local files). A checkout whose config could run programs or reroute traffic is refused before authentication (`findUnsafeGitConfigKeys`).
+- The token is given only to network git commands run by `rf-git`, in its environment and never in arguments (`lib/git-network.ts`). Every git command runs with hooks, fsmonitor, credential helpers and askpass off and non-HTTPS protocols refused (except local files). A checkout whose config could run programs or reroute traffic is refused before a GitHub operation (`findUnsafeGitConfigKeys`).
+- Code from a mirror reaches a checkout only after a fetch with the current user's key succeeded in that operation. Bundles from checkouts are verified and fsck'ed. Submodules must be github.com `owner/repository` addresses from the committed `.gitmodules`.
 
 ## 4. Stored secrets
 

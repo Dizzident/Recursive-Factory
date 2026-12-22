@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 function isTestRuntime(): boolean {
   return process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
@@ -19,6 +19,11 @@ export function resolveSourceCodeRoot(): string {
     return join(process.cwd(), ".data", "code");
   }
   return "/srv/recursive-factory/code";
+}
+
+/** The git user's private mirrors and hand-over files (lib/git-network.ts): a rebuildable cache beside the code root. */
+export function resolveGitMirrorRoot(): string {
+  return process.env.RF_GIT_MIRROR_ROOT?.trim() || join(dirname(resolveSourceCodeRoot()), "git-mirrors");
 }
 
 export function resolveRuntimeDataRoot(): string {

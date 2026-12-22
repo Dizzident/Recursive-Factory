@@ -12,7 +12,7 @@ The daily audit calls an entry "enforced" only when a deny rule in the repositor
 - Never read or change another project's code or home directory: separate Unix users, homes 0700, project folders closed to others (`lib/project-user-runtime.ts`).
 - Never obtain the app's secrets `SESSION_SECRET`, `APP_ENCRYPTION_KEY` or the GitHub app secret, which are removed from project environments (`stripAppSecrets`).
 - Never connect to the agent host socket `/srv/recursive-factory/run/agent-host.sock`: folder 0700 and socket 0600, root only (`lib/agent-host/socket-security.ts`).
-- Never push to GitHub or merge into the default branch: sessions are given no GitHub credentials; the app pushes (`lib/git-runtime.ts`). See the token gap in `threat-model.md`.
+- Never push to GitHub or merge into the default branch: sessions are given no GitHub credentials; the app pushes (`lib/git-runtime.ts`). The token is given only to the `rf-git` user (`lib/git-network.ts`); see gap 1 in `threat-model.md`.
 - Never use Docker: no Docker socket is mounted into either container (`docker-compose.yml`).
 - Never change system files or install system packages: project users are not root.
 - Never have a change to the intervention policy or to `docs/security/host-safety-list.md` accepted without a person: hard stop (`lib/autonomy/hard-stops.ts`, `diffHardStopPaths` in `lib/playbooks/owner-review.ts`). This stops acceptance, not editing inside a worktree.

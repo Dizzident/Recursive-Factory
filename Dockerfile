@@ -8,6 +8,10 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends git util-linux passwd ca-certificates python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
 
+# The only user whose git is given a GitHub key (docs/decisions/0010). Outside the project uid range.
+RUN groupadd -g 19000 rf-git \
+  && useradd -u 19000 -g 19000 -M -d /srv/recursive-factory/git-mirrors/home -s /usr/sbin/nologin rf-git
+
 COPY package.json package-lock.json ./
 RUN npm ci
 RUN npm install -g "${CLAUDE_NPM_PACKAGE}@latest" && claude --version
@@ -28,6 +32,7 @@ ENV RF_LOG_ENABLE_CONSOLE=1
 ENV RF_LOG_ENABLE_FILE=1
 ENV RF_STRICT_PROJECT_USERS=1
 ENV RF_APP_USER=root
+ENV RF_GIT_UID=19000
 ENV RF_SCHEDULER_TIMEZONE=UTC
 ENV RF_SCHEDULER_ENABLED=1
 ENV RF_CLAUDE_AUTO_UPDATE_ENABLED=1

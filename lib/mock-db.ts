@@ -2638,6 +2638,8 @@ export async function deleteProjectRepositoryWithOptions(input: {
     : removeSubmoduleAndCommitParent({
         projectId: project.id,
         parentRepositoryPath: parentCheckout.value.parentRepositoryPath,
+        githubOrg: parentRepository.githubOrg,
+        githubRepoName: parentRepository.githubRepoName,
         submodulePath: repository.submodulePath || repository.name,
         repositoryName: repository.name,
         defaultBranch: parentRepository.defaultBranch,
@@ -2920,6 +2922,8 @@ export async function createModuleRepositoryWithGithub(input: {
       projectId: project.id,
       parentRepositoryPath,
       moduleRepositories: existingModules,
+      githubOrg: parentRepository.githubOrg,
+      githubRepoName: parentRepository.githubRepoName,
       accessToken: authorization.accessToken,
       defaultBranch: parentRepository.defaultBranch
     });
@@ -2997,6 +3001,8 @@ export async function createModuleRepositoryWithGithub(input: {
     const commitResult = commitAndPushParent({
       projectId: project.id,
       parentRepositoryPath,
+      githubOrg: parentRepository.githubOrg,
+      githubRepoName: parentRepository.githubRepoName,
       defaultBranch: parentRepository.defaultBranch,
       message: `chore: add submodule ${repositoryWithRemote.name}`,
       accessToken: authorization.accessToken

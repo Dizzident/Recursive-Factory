@@ -230,12 +230,11 @@ describe.skipIf(process.getuid?.() === 0)("session worktrees with real git", () 
     expect(git(sharedRepoPath, "show", `${rescue}:unsaved.txt`)).toBe("do not lose");
   });
 
-  it("redacts the access token from git errors", () => {
+  it("refuses network commands in a checkout, so none can fall back to running there", () => {
     const { sharedRepoPath, projectId } = setup();
-    const result = runGit({ projectId, cwd: sharedRepoPath, args: ["checkout", "no-such-branch-tok-123"], accessToken: "tok-123", mode: "real" });
-    expect(result.ok).toBe(false);
-    expect(!result.ok && result.errorDescription).not.toContain("tok-123");
-    expect(!result.ok && result.errorDescription).toContain("[REDACTED]");
+    for (const args of [["fetch", "origin"], ["push", "origin", "main"], ["ls-remote", "origin"], ["submodule", "update", "--init"]]) {
+      expect(runGit({ projectId, cwd: sharedRepoPath, args, mode: "real" })).toMatchObject({ ok: false, errorDescription: expect.stringContaining("cannot run in a checkout") });
+    }
   });
 
   describe("pushing a session's branch", () => {
