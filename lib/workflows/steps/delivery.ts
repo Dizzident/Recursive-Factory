@@ -219,6 +219,10 @@ export const acceptance = guarded(async (context, bag) => {
     bag.turn = undefined;
     return { status: "done", outcome: "request_changes", summary: "The owners asked for changes.", reasons: result.reasons };
   }
+  if (result.action === "unfinished_handed_back") {
+    bag.turn = undefined;
+    return { status: "done", outcome: "request_changes", summary: "The work was not finished; it went back to the agent.", reasons: result.reasons };
+  }
   return { status: "waiting", awaitingPerson: true, ref: result.action === "asked" ? { decisionId: result.decisionId } : undefined, detail: "Waiting for you to decide about the finished work." };
 });
 

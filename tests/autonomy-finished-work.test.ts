@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { classifyAgentMessage, evaluateFinishedSession, inspectCheckout, scanFinishedSessions , summarizeCheckOutput } from "@/lib/autonomy/finished-work";
+import { classifyAgentMessage, evaluateFinishedSession, inspectCheckout, MAX_UNFINISHED_HANDBACKS, scanFinishedSessions , summarizeCheckOutput } from "@/lib/autonomy/finished-work";
 import { listAutopilotAudit, getSessionById, listAttentionItems, noteAgentWorkingFor } from "./autonomy-db";
 import { patchSession, recordAgentTurn } from "@/lib/mock-db";
 import { PROJECT, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
@@ -72,15 +72,91 @@ describe("applying session_acceptance to finished work", () => {
     expect(listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision")).toHaveLength(0);
   });
 
+  const restarted = () => vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
+  const messageOf = (startAgent: ReturnType<typeof restarted>) => (startAgent.mock.calls.at(-1) as unknown as [{ message: string }])[0].message;
+
+  it.each([
+    ["unsaved changes", { dirty: " M lib/a.ts" }, "Some changes are not committed: M lib/a.ts."],
+    ["failing type check", { typecheck: 1 }, "The type check failed."],
+    ["failing tests", { tests: 1 }, "The tests failed."]
+  ])("sends unfinished work back to its agent without asking a person: %s", async (_name, state, problem) => {
+    const session = executingSession();
+    const startAgent = restarted();
+    const result = await evaluateFinishedSession(session.id, { runner: fakeRunner(state).runner, hasScript, startAgent: startAgent as never });
+    expect(result).toMatchObject({ action: "unfinished_handed_back", reasons: [problem] });
+    expect(messageOf(startAgent)).toContain(problem);
+    expect(messageOf(startAgent)).toContain("end your turn only when the working copy is clean and the checks pass");
+    expect(getSessionById(session.id)?.status).toBe("executing");
+    expect(listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision")).toHaveLength(0);
+    expect(listAutopilotAudit(PROJECT).some((entry) => entry.summary === `Sent ${session.id} back to finish its work (round 1)`)).toBe(true);
+  });
+
+  it("never puts a secret from a file name or check output into the hand-back", async () => {
+    const session = executingSession();
+    const startAgent = restarted();
+    const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    await evaluateFinishedSession(session.id, { runner: fakeRunner({ dirty: ` M config/${secret}.json` }).runner, hasScript, startAgent: startAgent as never });
+    expect(messageOf(startAgent)).not.toContain(secret);
+  });
+
+  it.each([
+    ["Guided policy", "guided", "Done.", { dirty: " M lib/a.ts" }],
+    ["the agent asked for a person", "autonomous", "I am blocked and this needs a human decision.", { dirty: " M lib/a.ts" }],
+    ["nothing was committed (maybe already done)", "balanced", "Done.", { ahead: 0 }]
+  ] as const)("still asks a person about unfinished work when %s", async (_name, preset, lastText, state) => {
+    setPolicy(preset);
+    const session = executingSession({ lastText });
+    const startAgent = restarted();
+    const result = await evaluateFinishedSession(session.id, { runner: fakeRunner(state).runner, hasScript, startAgent: startAgent as never });
+    expect(result.action).toBe("asked");
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it("asks a person after the retry limit instead of sending unfinished work back forever", async () => {
+    const session = executingSession();
+    const startAgent = restarted();
+    let last;
+    for (let i = 0; i < 6; i += 1) {
+      recordAgentTurn(session.id, { state: "idle", subtype: "success", endedAt: new Date(Date.now() + (i + 1) * 1000).toISOString(), lastText: "Done." });
+      last = await evaluateFinishedSession(session.id, { runner: fakeRunner({ tests: 1 }).runner, hasScript, startAgent: startAgent as never });
+    }
+    expect(last).toMatchObject({ action: "asked" });
+    expect(startAgent.mock.calls.length).toBe(MAX_UNFINISHED_HANDBACKS);
+  });
+
+  it.each([
+    ["a blocker in the middle of a long report", "I changed the dispatcher.\n\nI am blocked on the schema version: two sessions took 14.\n\nThe rest of the steps are done."],
+    ["a leftover a person must delete", "Done.\n\n`scratch.log` is left in the worktree because rm is denied; a person should delete it."],
+    ["leftovers it could not remove", "All steps are finished.\n\nThere are leftovers I could not remove in tmp/."]
+  ])("asks a person instead of sending it back when the agent's message says %s", async (_name, lastText) => {
+    const session = executingSession({ lastText });
+    const startAgent = restarted();
+    const result = await evaluateFinishedSession(session.id, { runner: fakeRunner({ dirty: "?? scratch.log" }).runner, hasScript, startAgent: startAgent as never });
+    expect(result.action).toBe("asked");
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it("asks a person when the same files are still uncommitted after a hand-back, and tells the agent not to commit leftovers", async () => {
+    const session = executingSession();
+    const startAgent = restarted();
+    const deps = { runner: fakeRunner({ dirty: "?? notes/debug.log" }).runner, hasScript, startAgent: startAgent as never };
+    expect((await evaluateFinishedSession(session.id, deps)).action).toBe("unfinished_handed_back");
+    expect(messageOf(startAgent)).toContain("Do not commit scratch output, leftovers or anything that may hold sensitive data");
+    recordAgentTurn(session.id, { state: "idle", subtype: "success", endedAt: new Date(Date.now() + 5000).toISOString(), lastText: "Done." });
+    expect((await evaluateFinishedSession(session.id, deps)).action).toBe("asked");
+    expect(startAgent).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ["no commits", { ahead: 0 }, /no saved changes/],
     ["unsaved changes", { dirty: " M lib/a.ts" }, /not clean/],
     ["failing type check", { typecheck: 1 }, /type check failed/],
     ["failing tests", { tests: 1 }, /tests failed/]
-  ])("raises a decision instead when there are %s", async (_name, state, reason) => {
+  ])("raises a decision instead when there are %s and the agent cannot be restarted", async (_name, state, reason) => {
     const session = executingSession();
     const { runner } = fakeRunner(state);
-    const result = await evaluateFinishedSession(session.id, { runner, hasScript });
+    const startAgent = vi.fn(async () => ({ ok: false as const, reason: "host down" }));
+    const result = await evaluateFinishedSession(session.id, { runner, hasScript, startAgent: startAgent as never });
     expect(result.action).toBe("asked");
     expect(getSessionById(session.id)?.status).toBe("executing");
     const [decision] = listAttentionItems({ status: "open" });
