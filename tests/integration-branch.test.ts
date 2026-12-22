@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,6 +28,7 @@ import {
 } from "@/lib/mock-db";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { PROJECT, clearBusyProject } from "./autonomy-helpers";
+import { makeTempDir } from "./temp";
 
 const shared = () => join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
 const defaultBranch = () => getParentRepositoryByProjectId(PROJECT)!.defaultBranch;
@@ -593,17 +594,22 @@ describe.skipIf(process.getuid?.() === 0)("additions to the shared logs, with re
     );
   });
 
-  it("does not take the conflict text from a merge driver the checkout's config names", async () => {
+  it("refuses to merge while the checkout's config names a merge driver for the logs", async () => {
     const forged = "<<<<<<< a\\nforged\\n||||||| b\\n=======\\nforged\\n>>>>>>> c\\n";
-    await expectHandBack(
+    const { results, a, b, path } = await integrateBoth(
       [plan(PLAN_BASE.replace("first", "first a"))],
       [plan(PLAN_BASE.replace("first", "first b"))],
       [],
+      fakeRunner().runner,
       (repo) => {
         git(repo, "config", "merge.default", "forge");
         git(repo, "config", "merge.forge.driver", `printf '${forged}' > %A; exit 1`);
       }
     );
+    expect(results).toEqual(["refused"]);
+    expect([a, b].map((id) => getSessionById(id)?.integrationState?.status)).toEqual(["queued", "queued"]);
+    expect(git(path, "log", "--merges", "--format=%s")).toBe("");
+    expect(startAgent).not.toHaveBeenCalled();
   });
 
   it("sends back a log so large that git's output is cut off, instead of committing part of it", async () => {
@@ -612,5 +618,265 @@ describe.skipIf(process.getuid?.() === 0)("additions to the shared logs, with re
     const big = `head\n${"\n".repeat(900_000)}LAST-ENTRY\n`;
     const added = (name: string) => write(CHANGE_LOG, big.replace("head\n", `head\n${Array.from({ length: 8000 }, (_, index) => `- ${name} entry ${index}\n`).join("")}`));
     await expectHandBack([added("a")], [added("b")], [write(CHANGE_LOG, big)]);
+  });
+});
+
+describe.skipIf(process.getuid?.() === 0)("git settings that replace how files combine, with real git", () => {
+  const lines = Array.from({ length: 20 }, (_, index) => `line ${index}\n`).join("");
+  const edit = (line: number, text: string) => lines.replace(`line ${line}\n`, `${text}\n`);
+  const integration = () => integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
+  const globalConfig = () => join(ensureProjectUnixIdentity(PROJECT).homeDir, ".gitconfig");
+  const attributesFile = () => join(shared(), ".git", "info", "attributes");
+  const writeAttributes = (text: string) => {
+    mkdirSync(dirname(attributesFile()), { recursive: true });
+    writeFileSync(attributesFile(), text);
+  };
+
+  function commitAll(repo: string, message: string) {
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", message);
+  }
+
+  type Files = Record<string, string | null>;
+  const apply = (repo: string, files: Files) => {
+    for (const [file, content] of Object.entries(files)) {
+      if (content === null) rmSync(join(repo, file));
+      else {
+        mkdirSync(dirname(join(repo, file)), { recursive: true });
+        writeFileSync(join(repo, file), content);
+      }
+    }
+  };
+
+  /** Session a is already merged; session b is accepted but not yet integrated. */
+  async function mergedAndWaiting(input: { base?: Files; a?: Files; b?: Files } = {}) {
+    const repo = setupRepo();
+    apply(repo, input.base ?? { "data.txt": lines });
+    commitAll(repo, "data");
+    git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, "HEAD");
+    const sides = { a: input.a ?? { "data.txt": edit(2, "from a") }, b: input.b ?? { "data.txt": edit(17, "from b") } };
+    for (const [name, files] of Object.entries(sides)) {
+      git(repo, "checkout", "-q", "-b", `rf/session-${name}`, defaultBranch());
+      apply(repo, files);
+      commitAll(repo, `work ${name}`);
+      git(repo, "checkout", "-q", defaultBranch());
+    }
+    const a = acceptedSession("rf/session-a");
+    enqueueIntegration(a);
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: a, result: "merged" }]);
+    const b = acceptedSession("rf/session-b");
+    enqueueIntegration(b);
+    return { repo, b, head: git(integration(), "rev-parse", "HEAD") };
+  }
+
+  const run = () => runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+  const openItems = () => listAttentionItems({ status: "open" }).filter((item) => item.title.includes("git settings"));
+  const driver = (marker: string) => `echo forged > %A; touch '${marker}'; exit 0`;
+
+  interface Forgery {
+    name: string;
+    setting: string;
+    forge: (repo: string, command: string) => void;
+    undo: (repo: string) => void;
+    base?: Files;
+  }
+  const unset = (repo: string, ...keys: string[]) => keys.forEach((key) => git(repo, "config", "--unset", key));
+
+  const forgeries: Forgery[] = [
+    {
+      name: "merge.default names a driver",
+      setting: "merge.default",
+      forge: (repo, command) => {
+        git(repo, "config", "merge.default", "forge");
+        git(repo, "config", "merge.forge.driver", command);
+      },
+      undo: (repo) => unset(repo, "merge.default", "merge.forge.driver")
+    },
+    {
+      name: "a driver replaces the built-in union",
+      setting: "merge.union.driver",
+      forge: (repo, command) => git(repo, "config", "merge.union.driver", command),
+      undo: (repo) => unset(repo, "merge.union.driver"),
+      base: { "data.txt": lines, ".gitattributes": "data.txt merge=union\n" }
+    },
+    {
+      name: "info/attributes selects a named driver",
+      setting: "merge.forge.driver",
+      forge: (repo, command) => {
+        git(repo, "config", "merge.forge.driver", command);
+        writeAttributes("data.txt merge=forge\n");
+      },
+      undo: (repo) => {
+        unset(repo, "merge.forge.driver");
+        rmSync(attributesFile());
+      }
+    },
+    {
+      name: "a committed .gitattributes selects a named driver",
+      setting: "merge.forge.driver",
+      forge: (repo, command) => git(repo, "config", "merge.forge.driver", command),
+      undo: (repo) => unset(repo, "merge.forge.driver"),
+      base: { "data.txt": lines, ".gitattributes": "data.txt merge=forge\n" }
+    },
+    {
+      name: "rf/integration has merge options",
+      setting: "branch.rf/integration.mergeoptions",
+      forge: (repo) => git(repo, "config", "branch.rf/integration.mergeoptions", "--strategy=ours"),
+      undo: (repo) => unset(repo, "branch.rf/integration.mergeoptions")
+    },
+    {
+      name: "another branch of the integration worktree has merge options",
+      setting: "branch.elsewhere.mergeoptions",
+      forge: (repo) => {
+        git(integration(), "checkout", "-q", "-b", "elsewhere");
+        git(repo, "config", "branch.elsewhere.mergeOptions", "--strategy=ours");
+      },
+      undo: (repo) => {
+        unset(repo, "branch.elsewhere.mergeoptions");
+        git(integration(), "checkout", "-q", "rf/integration");
+      }
+    },
+    {
+      name: "an included file names the driver",
+      setting: "merge.default",
+      forge: (repo, command) => {
+        const included = join(makeTempDir("rf-merge-include-"), "config");
+        git(repo, "config", "--file", included, "merge.default", "forge");
+        git(repo, "config", "--file", included, "merge.forge.driver", command);
+        git(repo, "config", "include.path", included);
+      },
+      undo: (repo) => unset(repo, "include.path")
+    },
+    {
+      name: "the project user's global config names the driver",
+      setting: "merge.default",
+      forge: (repo, command) => {
+        git(repo, "config", "--file", globalConfig(), "merge.default", "forge");
+        git(repo, "config", "--file", globalConfig(), "merge.forge.driver", command);
+      },
+      undo: (repo) => {
+        git(repo, "config", "--file", globalConfig(), "--unset", "merge.default");
+        git(repo, "config", "--file", globalConfig(), "--unset", "merge.forge.driver");
+      }
+    },
+    {
+      name: "attr.tree takes attributes from another commit",
+      setting: "attr.tree",
+      forge: (repo) => git(repo, "config", "attr.tree", defaultBranch()),
+      undo: (repo) => unset(repo, "attr.tree")
+    },
+    {
+      name: "info/attributes alone unions a file",
+      setting: "info/attributes",
+      forge: () => writeAttributes("# mine\ndata.txt merge=union\n"),
+      undo: () => rmSync(attributesFile())
+    },
+    {
+      name: "info/attributes alone unsets merging",
+      setting: "info/attributes",
+      forge: () => writeAttributes("data.txt -merge\n"),
+      undo: () => rmSync(attributesFile())
+    },
+    {
+      name: "info/attributes is a link to another file",
+      setting: "info/attributes",
+      forge: () => {
+        const target = join(makeTempDir("rf-merge-attrs-"), "attrs");
+        writeFileSync(target, "data.txt merge=union\n");
+        mkdirSync(dirname(attributesFile()), { recursive: true });
+        symlinkSync(target, attributesFile());
+      },
+      undo: () => rmSync(attributesFile())
+    },
+    {
+      name: "info/attributes is not a file",
+      setting: "info/attributes",
+      forge: () => mkdirSync(attributesFile(), { recursive: true }),
+      undo: () => rmSync(attributesFile(), { recursive: true })
+    }
+  ];
+
+  it.each(forgeries)("does not merge while $name, asks a person, and merges once it is gone", async ({ setting, forge, undo, base }) => {
+    const { repo, b, head } = await mergedAndWaiting({ base });
+    const marker = join(makeTempDir("rf-merge-marker-"), "ran");
+    const attempts = getSessionById(b)!.integrationState!.attempts;
+    forge(repo, driver(marker));
+    try {
+      expect(await run()).toEqual([expect.objectContaining({ sessionId: b, result: "refused" })]);
+      expect(git(integration(), "rev-parse", "HEAD")).toBe(head);
+      expect(git(repo, "rev-parse", "rf/integration")).toBe(head);
+      expect(existsSync(marker)).toBe(false);
+      expect(getSessionById(b)).toMatchObject({ status: "completed", integrationState: { status: "queued", attempts } });
+      expect(startAgent).not.toHaveBeenCalled();
+      expect(getProjectIntegrationState(PROJECT)).toMatchObject({ status: "attention", queuedSessionIds: [b] });
+      expect(getProjectIntegrationState(PROJECT).note).toContain(setting);
+
+      // The autopilot scan tries again: still one open item.
+      await run();
+      expect(openItems()).toHaveLength(1);
+      expect(openItems()[0].detail).toContain(setting);
+      expect(openItems()[0].detail).not.toContain("forged");
+    } finally {
+      undo(repo);
+    }
+    expect(await run()).toEqual([{ sessionId: b, result: "merged" }]);
+    expect(readFileSync(join(integration(), "data.txt"), "utf8")).toBe(edit(2, "from a").replace("line 17\n", "from b\n"));
+    expect(getProjectIntegrationState(PROJECT).status).toBe("ready");
+  });
+
+  it("merges a committed .gitattributes that names a driver nothing defines, as ordinary text", async () => {
+    const { b } = await mergedAndWaiting({ base: { "data.txt": lines, ".gitattributes": "data.txt merge=nothing\n" } });
+    expect(await run()).toEqual([{ sessionId: b, result: "merged" }]);
+  });
+
+  it("is not stopped by comments and blank lines in info/attributes", async () => {
+    const { b } = await mergedAndWaiting();
+    writeAttributes("# a note\n\n   \n\t# data.txt merge=union\r\n");
+    try {
+      expect(await run()).toEqual([{ sessionId: b, result: "merged" }]);
+    } finally {
+      rmSync(attributesFile());
+    }
+  });
+
+  const clash = { a: { "data.txt": edit(2, "from a") }, b: { "data.txt": edit(2, "from b") } };
+
+  it("takes no attributes from the integration worktree's uncommitted files", async () => {
+    const { repo, b } = await mergedAndWaiting(clash);
+    writeFileSync(join(repo, ".git", "info", "exclude"), ".gitattributes\n");
+    writeFileSync(join(integration(), ".gitattributes"), "data.txt merge=union\n");
+    expect(await run()).toEqual([expect.objectContaining({ sessionId: b, result: "conflict" })]);
+  });
+
+  it("ignores an attributes file the config points to", async () => {
+    const { repo, b } = await mergedAndWaiting(clash);
+    const file = join(makeTempDir("rf-merge-attrs-"), "attrs");
+    writeFileSync(file, "data.txt merge=union\n");
+    git(repo, "config", "core.attributesFile", file);
+    expect(await run()).toEqual([expect.objectContaining({ sessionId: b, result: "conflict" })]);
+  });
+
+  const other = (name: string) => Array.from({ length: 20 }, (_, index) => `${name} ${index}\n`).join("");
+
+  it("finds renames whatever merge.renames and merge.renameLimit say", async () => {
+    for (const [key, value] of [["merge.renames", "false"], ["merge.renameLimit", "1"]]) {
+      const { repo, b } = await mergedAndWaiting({
+        base: { "data.txt": lines, "other.txt": other("other") },
+        a: { "data.txt": null, "moved.txt": edit(2, "from a"), "other.txt": null, "moved-other.txt": `${other("other")}a\n` },
+        b: { "data.txt": edit(17, "from b"), "other.txt": other("other").replace("other 1\n", "b\n") }
+      });
+      git(repo, "config", key, value);
+      expect(await run()).toEqual([{ sessionId: b, result: "merged" }]);
+    }
+  });
+
+  it("does not let merge.directoryRenames move a file without asking", async () => {
+    const { repo, b } = await mergedAndWaiting({
+      base: { "d/one.txt": lines },
+      a: { "d/one.txt": null, "e/one.txt": lines },
+      b: { "d/new.txt": "new\n" }
+    });
+    git(repo, "config", "merge.directoryRenames", "true");
+    expect(await run()).toEqual([expect.objectContaining({ sessionId: b, result: "conflict" })]);
   });
 });

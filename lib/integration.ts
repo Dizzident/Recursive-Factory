@@ -8,8 +8,8 @@ import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
-import { pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
-import type { GitRuntimeMode } from "@/lib/git-runtime";
+import { findMergeOverrides, pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
+import type { GitRuntimeMode, MergeOverrides } from "@/lib/git-runtime";
 import { projectCheckoutPaths } from "@/lib/git-worktrees";
 import { buildHandBackMessage, conflictFileLines, getProjectIntegrationState, INTEGRATION_BRANCH, integrationWorktreePath, saveProjectIntegrationState } from "@/lib/integration-state";
 export { buildHandBackMessage, integrationWorktreePath } from "@/lib/integration-state";
@@ -41,6 +41,21 @@ const GIT_TIMEOUT_MS = 60_000;
 const INSTALL_TIMEOUT_MS = 10 * 60_000;
 const TYPECHECK_TIMEOUT_MS = 5 * 60_000;
 const TEST_TIMEOUT_MS = 10 * 60_000;
+const MAX_NAMED_OVERRIDES = 10;
+/**
+ * The merge's settings that decide how files combine, given on the command line so that config an agent can write does
+ * not. What a command-line value cannot replace (drivers, merge options) is refused first (`findMergeOverrides`).
+ */
+const PINNED_MERGE_CONFIG = [
+  "rerere.enabled=false", // a recorded resolution would settle a conflict with text from neither side
+  "merge.default=text",
+  "merge.renormalize=false",
+  "merge.renames=true",
+  "merge.renameLimit=7000",
+  "merge.directoryRenames=conflict",
+  "diff.algorithm=histogram",
+  "core.attributesFile=/dev/null"
+].flatMap((setting) => ["-c", setting]);
 
 export interface IntegrationDeps {
   runner?: CheckoutRunner;
@@ -122,7 +137,8 @@ function refreshBranchState(projectId: string, overrides: { status?: "empty" | "
 
 export interface IntegrationOutcome {
   sessionId: string;
-  result: "merged" | "conflict" | "checks_failed" | "escalated" | "failed";
+  /** `refused`: not merged because the checkout's git settings are unsafe; the session stays queued. */
+  result: "merged" | "conflict" | "checks_failed" | "escalated" | "failed" | "refused";
   detail?: string;
 }
 
@@ -161,6 +177,9 @@ export async function runIntegration(projectId: string, deps: IntegrationDeps = 
       }
       const outcome = await integrateOne(projectId, next, prepared.path, deps);
       outcomes.push(outcome);
+      if (outcome.result === "refused") {
+        return outcomes; // nothing is merged or pushed until a person has looked; finishRun would drop the warning
+      }
       if (outcome.result === "failed" && queuedSessions(projectId)[0]?.id === next.id) {
         break; // still queued after a failure: stop instead of looping on it
       }
@@ -361,12 +380,41 @@ function resolveSharedLogConflicts(input: { projectId: string; path: string; fil
   return run(["commit", "--no-edit", "-m", input.message]) !== undefined;
 }
 
+/**
+ * The session is not at fault, so it is not handed back: it stays queued and a person is asked. The autopilot scan tries
+ * again, so the merge happens once the setting is gone.
+ */
+function refuseMerge(session: Session, overrides: MergeOverrides, previousNote: string | undefined): IntegrationOutcome {
+  const projectId = session.projectId;
+  const names = overrides.ok ? overrides.found.map((name) => cleanRepositoryText(name)) : [];
+  const omitted = names.length - MAX_NAMED_OVERRIDES;
+  const what = overrides.ok
+    ? `the checkout's git settings can change how files are combined: ${names.slice(0, MAX_NAMED_OVERRIDES).join(", ")}${omitted > 0 ? `, and ${omitted} more` : ""}`
+    : `the app could not check the checkout's git settings: ${cleanRepositoryText(overrides.reason)}`;
+  const note = `Accepted work is not being combined because ${what}.`;
+  setState(session, { status: "queued" });
+  refreshBranchState(projectId, { status: "attention", note });
+  const context = { projectId, sessionId: session.id, settings: names.slice(0, MAX_NAMED_OVERRIDES) };
+  // The scan repeats this until a person acts: only a new reason is a warning.
+  logger[previousNote === note ? "debug" : "warn"]("integration merge refused", context);
+  createAttentionItem({
+    projectId,
+    severity: "warning",
+    title: "Accepted work is waiting: git settings can change how it is combined",
+    detail: `${note} Nothing was merged, and the sessions stay queued.`,
+    recommendation: `On the server, find each setting with \`git config --list --show-origin --includes\`, run as the project's user in its integration checkout (the shared checkout's .git/config, that user's global git config, or a file they include), and look at .git/info/attributes in the shared checkout. Remove them; the app then tries again.`,
+    link: `/projects/${projectId}`
+  });
+  return { sessionId: session.id, result: "refused", detail: note };
+}
+
 async function integrateOne(projectId: string, session: Session, path: string, deps: IntegrationDeps): Promise<IntegrationOutcome> {
   const mode = resolveGitMode(deps.mode);
   const runner = deps.runner ?? defaultCheckoutRunner;
   const git = (args: string[]) => runGit({ projectId, cwd: path, args, mode });
   const branch = handBackBranch(session);
   const context = { projectId, sessionId: session.id, branch };
+  const previousNote = getProjectIntegrationState(projectId).note;
   setState(session, { status: "merging" });
   refreshBranchState(projectId, { status: "merging" });
 
@@ -394,8 +442,13 @@ async function integrateOne(projectId: string, session: Session, path: string, d
   }
 
   const message = `Integrate ${session.id} (${branch})`;
-  // Without rerere: a recorded resolution would settle a conflict with text from neither side.
-  const merge = git(["-c", "rerere.enabled=false", "merge", "--no-ff", "--no-edit", "-m", message, `refs/heads/${branch}`]);
+  // Right before the merge: the checks of an earlier session in this run had time to change the settings.
+  const overrides = findMergeOverrides({ projectId, cwd: path, mode });
+  if (!overrides.ok || overrides.found.length) {
+    return refuseMerge(session, overrides, previousNote);
+  }
+  // `--attr-source`: attributes come from the commit merged into, not from files lying in the worktree.
+  const merge = git([...PINNED_MERGE_CONFIG, `--attr-source=${before || "HEAD"}`, "merge", "--strategy=ort", "--no-ff", "--no-edit", "-m", message, `refs/heads/${branch}`]);
   let keptBoth: string[] = [];
   if (!merge.ok) {
     const conflicted = git(["diff", "--name-only", "--diff-filter=U"]);

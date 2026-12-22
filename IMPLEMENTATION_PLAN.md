@@ -716,3 +716,9 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Improvement task it-680 (s-1313): commands that wait on stdin
 
 - [x] it-680: the session notes in `AGENTS.md` say not to run a command that reads stdin with nothing feeding it, to run multi-step scripts with `< /dev/null`, and to give each step of a long loop its own `timeout` (`tests/agents-instructions.test.ts`). Written rule only; not enforced by the app and not tried in a real Claude run
+
+## Application update it-701 (s-1315): the integration merge and agent-writable git config
+
+- [x] it-701: the integration merge refuses while git config or `.git/info/attributes` can replace how files combine, keeps the session queued and asks a person
+- [x] it-701: the merge command pins the remaining merge settings and reads `.gitattributes` from the committed tree
+- [ ] it-701: threat model, policy, flows, decision 0003, parallel-sessions note and change log updated
