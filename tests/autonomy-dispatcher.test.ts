@@ -44,12 +44,13 @@ describe("grouping queued tasks", () => {
       task("B in lib/git-runtime.ts two"),
       task("C in lib/git-runtime.ts three"),
       task("D in lib/git-runtime.ts four"),
+      task("F in lib/git-runtime.ts five"),
       task("E in app/(workspace)/dashboard/page.tsx")
     ];
     const batches = groupTasks(tasks);
     expect(batches.every((batch) => batch.tasks.length <= MAX_BATCH_SIZE)).toBe(true);
     const runtime = batches.filter((batch) => batch.area === "lib/git-runtime");
-    expect(runtime.map((batch) => batch.tasks.length).sort()).toEqual([1, 3]);
+    expect(runtime.map((batch) => batch.tasks.length).sort()).toEqual([1, MAX_BATCH_SIZE]);
     expect(batches.find((batch) => batch.area === "app/(workspace)")?.tasks).toHaveLength(1);
   });
 

@@ -64,7 +64,8 @@ type SessionPlanOk = Extract<SessionPlanResult, { ok: true }>;
 
 const logger = getLogger("autonomy.dispatcher");
 
-export const MAX_BATCH_SIZE = 3;
+// Four, not three: the queue grew faster than batches of two or three could take it (2026-12-22).
+export const MAX_BATCH_SIZE = 4;
 /** A rejected plan's tasks are not planned again for this long, so the same question is not asked straight away. */
 export const REJECTION_HOLD_MS = 24 * 60 * 60_000;
 const DEFAULT_PRIORITY = 50;

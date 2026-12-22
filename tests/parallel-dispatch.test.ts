@@ -139,8 +139,8 @@ describe("how many sessions run at once", () => {
 describe("keeping parallel sessions on unrelated areas", () => {
   it("does not run two batches that touch the same area, and records why", async () => {
     setProjectMaxParallelSessions(PROJECT, 3);
-    // Four tasks in one area become two batches (3 + 1) with the same area: only one may run.
-    for (const name of ["one", "two", "three", "four"]) {
+    // Five tasks in one area become two batches (4 + 1) with the same area: only one may run.
+    for (const name of ["one", "two", "three", "four", "five"]) {
       task(`Fix ${name} in lib/git-runtime.ts`);
     }
     task("Tidy lib/other/area.ts");
