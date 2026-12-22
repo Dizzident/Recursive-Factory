@@ -4,7 +4,7 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 
 import { dispatchProject, getWaitingBatches, groupTasks, startOrQueueSession, startWaitingSessions } from "@/lib/autonomy/dispatcher";
 import { enqueueBackgroundJob, waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
-import { areaOfPath, areasOverlap, firstOverlap, isExclusive, predictAreas, predictAreasFromText } from "@/lib/dispatch/areas";
+import { areaOfPath, areasFromPaths, areasOverlap, changedPathsFromPlanText, firstOverlap, isExclusive, predictAreas, predictAreasFromText } from "@/lib/dispatch/areas";
 import {
   createImprovementTaskFromPlaybook,
   createSession,
@@ -231,5 +231,31 @@ describe("plan proposals while playbooks run", () => {
     expect(result).toMatchObject({ status: "dispatched", plan: "approved" });
     release();
     await waitForBackgroundJobsForTests();
+  });
+});
+
+describe("areas from the files a plan changes", () => {
+  it("counts only changed paths, not files the plan reads or mentions", () => {
+    expect(areasFromPaths(["AGENTS.md", "tests/agents-instructions.test.ts", "IMPLEMENTATION_PLAN.md"])).toEqual([
+      "shared:AGENTS.md",
+      "shared:IMPLEMENTATION_PLAN.md",
+      "tests/agents-instructions"
+    ]);
+    expect(areasFromPaths(["lib/dispatch/areas.ts", "app/(workspace)/projects/[projectId]/page.tsx", "package.json", "./lib/claude/"])).toEqual([
+      "app/(workspace)/projects",
+      "lib/claude",
+      "lib/dispatch",
+      "package.json"
+    ]);
+  });
+
+  it("reads the list back from a formatted plan and lets an instructions-only plan run beside one changing lib/mock-db", () => {
+    const planText = "Summary: Add a rule\n\nSteps:\n1. Tell agents to reuse helpers in lib/mock-db.ts; leave docs/security alone\n\nFiles it will change:\n- AGENTS.md\n- tests/agents-instructions.test.ts\n\nNew repositories: none";
+    const changed = changedPathsFromPlanText(planText);
+    expect(changed).toEqual(["AGENTS.md", "tests/agents-instructions.test.ts"]);
+    expect(areasOverlap(areasFromPaths(changed), ["lib/mock-db", "lib/workflows"])).toBe(false);
+    // Reading the text instead would have counted lib/mock-db and docs/security.
+    expect(predictAreas(planText)).toEqual(expect.arrayContaining(["lib/mock-db", "docs/security"]));
+    expect(changedPathsFromPlanText("Steps:\n1. x")).toEqual([]);
   });
 });

@@ -72,6 +72,17 @@ describe("dispatching to a session", () => {
     expect(getImprovementTask(queued.id)).toMatchObject({ status: "testing", dispatchSessionId: sessionId });
   });
 
+  it("records the areas of the files the plan says it changes, not every file it mentions", async () => {
+    task("Add a rule to AGENTS.md about reusing lib/mock-db.ts helpers");
+    const result = await dispatchProject(PROJECT, {
+      planRunner: plan({ steps: ["Tell agents to reuse helpers in lib/mock-db.ts"], changedPaths: ["AGENTS.md", "tests/agents-instructions.test.ts", "/etc/passwd", "../x", "lib/*.ts"] }),
+      startAgent
+    });
+    const session = getSessionById((result as { sessionId: string }).sessionId)!;
+    expect(session.areas).toEqual(["shared:AGENTS.md", "tests/agents-instructions"]);
+    expect(session.plan).toContain("Files it will change:\n- AGENTS.md\n- tests/agents-instructions.test.ts");
+  });
+
   it("raises a plan decision for a risky plan and starts only after it is approved", async () => {
     const queued = task("Rework sign-in in lib/auth.ts");
     const result = await dispatchProject(PROJECT, { planRunner: plan({ steps: ["Change how users sign in (auth) and the session cookie"] }), startAgent });
