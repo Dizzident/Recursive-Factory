@@ -1,5 +1,6 @@
 import { AUTOPILOT_ACTOR, recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
+import { triageQueue } from "@/lib/autonomy/queue-triage";
 import { checkSpend, clearFailures, estimateSessionCostUsd, failureCount, projectSpend, recordFailure } from "@/lib/autonomy/guards";
 import { describeOwnerDecisions, diffHardStopPaths, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary, PlanObjection, PlanReviewResult } from "@/lib/playbooks/owner-review";
@@ -832,7 +833,13 @@ export function planAreas(brief: string, plan: { plan: { changedPaths?: string[]
 
 export function queuedTasksFor(projectId: string): ImprovementTask[] {
   return listImprovementTasks("queued").filter(
-    (task) => SESSION_TASK_TYPES.has(task.type) && improvementTaskProjectId(task) === projectId && !task.dispatchState && !task.dispatchSessionId
+    (task) =>
+      SESSION_TASK_TYPES.has(task.type) &&
+      improvementTaskProjectId(task) === projectId &&
+      !task.dispatchState &&
+      !task.dispatchSessionId &&
+      // Probably already fixed: waits for a person's answer (lib/autonomy/queue-triage.ts).
+      !task.suspectedFixedByTaskId
   );
 }
 
@@ -877,6 +884,11 @@ export function releaseInterruptedPlans(projectId: string, now: Date = new Date(
 
 export async function dispatchProject(projectId: string, deps: DispatchDeps = {}): Promise<DispatchResult> {
   releaseInterruptedPlans(projectId);
+  try {
+    triageQueue(projectId, { gitMode: deps.gitMode });
+  } catch (error) {
+    logger.error("queue triage failed", { projectId, error: serializeError(error) });
+  }
   const policy = loadPolicy(projectId);
   const queued = queuedTasksFor(projectId);
   if (!queued.length) {
@@ -1185,7 +1197,7 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
   }
   return withProjectLock(projectId, async () => {
     // Read again under the lock: a pass that was running may have taken them.
-    const tasks = taskIds.map((id) => getImprovementTask(id)).filter((task): task is ImprovementTask => task?.status === "queued" && !task.dispatchSessionId);
+    const tasks = taskIds.map((id) => getImprovementTask(id)).filter((task): task is ImprovementTask => task?.status === "queued" && !task.dispatchSessionId && !task.suspectedFixedByTaskId);
     if (!tasks.length) {
       return { status: "idle", reason: "the tasks are no longer queued" } satisfies DispatchResult;
     }

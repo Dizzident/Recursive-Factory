@@ -115,7 +115,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "12";
+export const CURRENT_DATA_SCHEMA_VERSION = "13";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1363,6 +1363,14 @@ function applyUpgradeToV12(): void {
   // Nothing to rewrite.
 }
 
+/**
+ * v13: queue triage and one reflection per session. The new improvement-task fields, the `close_task` decision action and
+ * the `skipped` reflection status are all optional, so no stored record changes.
+ */
+function applyUpgradeToV13(): void {
+  // Nothing to rewrite.
+}
+
 /** New and migrated projects start at 2; the factory's own project is seeded with 3. */
 export function defaultMaxParallelSessionsFor(projectId: string): number {
   return projectId === TEMPLATE_PROJECT_ID ? 3 : DEFAULT_MAX_PARALLEL_SESSIONS;
@@ -1429,6 +1437,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 11) {
     applyUpgradeToV12();
+    return;
+  }
+  if (fromVersion === 12) {
+    applyUpgradeToV13();
     return;
   }
 
@@ -3819,12 +3831,25 @@ export function updateImprovementTaskStatus(
   const updated: ImprovementTask = {
     ...task,
     status,
+    // Any status a person or the app sets ends a pending "already fixed?" question.
+    suspectedFixedByTaskId: undefined,
+    // Back to the queue means "do this after all": triage must not merge or flag it again.
+    ...(status === "queued" && task.status !== "queued" ? { mergedIntoTaskId: undefined, closedAsFixedByTaskId: undefined, triageKept: true } : {}),
     updatedAt: new Date().toISOString()
   };
 
   upsertRecord(TYPE_IMPROVEMENT_TASK, taskId, updated);
+  withdrawCloseTaskDecisions(taskId);
   announceRequeued(task, updated);
   return updated;
+}
+
+function withdrawCloseTaskDecisions(taskId: string): void {
+  for (const item of listRecords<AttentionItem>(TYPE_ATTENTION_ITEM)) {
+    if (item.decision?.action.type === "close_task" && item.decision.action.taskId === taskId) {
+      withdrawDecisionItem(item.id);
+    }
+  }
 }
 
 /** A task that goes back to the queue is work the dispatcher should look at. */
@@ -5052,7 +5077,7 @@ export function patchSession(
 
 export function patchImprovementTask(
   taskId: string,
-  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans">>
+  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept">>
 ): ImprovementTask | undefined {
   const task = getImprovementTask(taskId);
   if (!task) {

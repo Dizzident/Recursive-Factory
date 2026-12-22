@@ -3,9 +3,10 @@
 import { redirect } from "next/navigation";
 
 import { runLoggedAction } from "@/lib/actions/run-action";
+import { requireProjectAccess } from "@/lib/access-control";
 import { requireRole } from "@/lib/auth";
 import { getLogger } from "@/lib/logging/logger";
-import { getImprovementTask, getPlaybook, getPlaybookProposal, updateImprovementTaskStatus } from "@/lib/mock-db";
+import { getImprovementTask, improvementTaskProjectId, getPlaybook, getPlaybookProposal, updateImprovementTaskStatus } from "@/lib/mock-db";
 import { canAccessPlaybookProject } from "@/lib/playbooks/access";
 import { approveProposalAndSchedule, rejectProposal } from "@/lib/playbooks/service";
 import type { ImprovementTask } from "@/lib/types";
@@ -29,6 +30,13 @@ export async function updateTaskStatusAction(formData: FormData) {
     if (!task || !isTaskStatus(status)) {
       redirect("/improvement-pipeline?error=invalid_update");
     }
+    // Only members of the task's project change it; a task that belongs to no project cannot be changed here.
+    const projectId = improvementTaskProjectId(task);
+    if (!projectId) {
+      redirect("/improvement-pipeline?error=invalid_update");
+    }
+    setMeta({ projectId });
+    await requireProjectAccess(projectId);
     // Playbook updates change a live playbook: they are decided through their proposal (approve / reject with a reason).
     if (task.type === "playbook_update") {
       redirect(`/improvement-pipeline?taskId=${encodeURIComponent(taskId)}&error=use_proposal_actions`);

@@ -1,0 +1,258 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+
+import { answerDecision, canAnswerDecision } from "@/lib/autonomy/decisions";
+import { dispatchApprovedTasks, dispatchProject, queuedTasksFor } from "@/lib/autonomy/dispatcher";
+import { triageQueue } from "@/lib/autonomy/queue-triage";
+import type { TriageDeps } from "@/lib/autonomy/queue-triage";
+import {
+  createImprovementTaskFromPlaybook,
+  createSession,
+  findDecisionByKey,
+  getImprovementTask,
+  getSystemSettings,
+  patchImprovementTask,
+  patchSession,
+  recordSessionReflection,
+  updateImprovementTaskStatus
+} from "@/lib/mock-db";
+import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
+import { PROJECT, clearQueuedTasks } from "./autonomy-helpers";
+
+const ADMIN = { id: "u-admin", role: "admin" as const };
+const POWER = { id: "u-power", role: "power_user" as const };
+const OUTSIDE_POWER = { id: "u-outsider", role: "power_user" as const };
+const MEMBER = { id: "u-standard", role: "standard" as const };
+
+const TITLE = "Retry the branch push when GitHub returns a server error";
+const COMMIT_A = "a".repeat(40);
+const COMMIT_B = "b".repeat(40);
+
+let run = 0;
+function task(title: string, extra: { detail?: string; projectId?: string; ownerPlaybookId?: string; labels?: string[] } = {}) {
+  run += 1;
+  return createImprovementTaskFromPlaybook({
+    projectId: extra.projectId ?? PROJECT,
+    runId: `pr-${run}`,
+    title,
+    detail: "why",
+    recommendation: extra.detail ?? "change it",
+    ownerPlaybookId: extra.ownerPlaybookId,
+    labels: extra.labels
+  })!;
+}
+const get = (id: string) => getImprovementTask(id)!;
+
+/** A deployed task whose session was integrated at `mergedCommit`. */
+function deployedFix(mergedCommit?: string, title = TITLE) {
+  const fix = task(title);
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "fix" });
+  const now = new Date().toISOString();
+  patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: now, updatedAt: now, mergedCommit } });
+  patchImprovementTask(fix.id, { status: "deployed", dispatchSessionId: session.id });
+  return fix.id;
+}
+
+/** A task a session's reflection filed. */
+function reflected(baseCommit: string | undefined, createdAt?: string, title = TITLE) {
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "work" });
+  patchSession(session.id, { ...(baseCommit ? { baseCommit } : {}) });
+  if (createdAt) {
+    // Only the creation time matters for the fallback.
+    Object.assign(session, { createdAt });
+  }
+  const stored = recordSessionReflection(session.id, "reflection", [{ type: "application_update", description: title, proposedChange: "change" }])!;
+  return { id: stored.tasks[0].id, sessionId: session.id };
+}
+
+beforeEach(() => {
+  clearQueuedTasks();
+});
+
+describe("merging duplicates", () => {
+  it("merges a newer task into the older one and keeps its text", () => {
+    const first = task(TITLE);
+    const second = task(`${TITLE} code`);
+    expect(triageQueue(PROJECT).merged).toEqual([{ taskId: second.id, intoTaskId: first.id }]);
+    expect(get(second.id)).toMatchObject({ status: "rejected", mergedIntoTaskId: first.id, description: `${TITLE} code` });
+    expect(get(first.id).status).toBe("queued");
+    expect(triageQueue(PROJECT).merged).toEqual([]);
+  });
+
+  it("merges fairly similar tasks only when both name the same file", () => {
+    const a = "Retry branch push after transient GitHub failures";
+    const b = "Retry branch push when the network drops";
+    task(a, { detail: "change lib/git-runtime.ts" });
+    task(b, { detail: "change lib/github.ts" });
+    expect(triageQueue(PROJECT).merged).toEqual([]);
+    clearQueuedTasks();
+    task(a, { detail: "change lib/git-runtime.ts" });
+    task(b, { detail: "also lib/git-runtime.ts" });
+    expect(triageQueue(PROJECT).merged).toHaveLength(1);
+  });
+
+  it("does not merge short titles that only share a file name", () => {
+    task("Fix one in lib/git-runtime.ts", { detail: "Fix one in lib/git-runtime.ts" });
+    task("Fix two in lib/git-runtime.ts", { detail: "Fix two in lib/git-runtime.ts" });
+    expect(triageQueue(PROJECT).merged).toEqual([]);
+  });
+
+  it("never merges across projects, approval, security labels, a kept task or a different type", () => {
+    task(TITLE);
+    task(`${TITLE} one`, { projectId: "p-security-audit" });
+    task(`${TITLE} two`, { ownerPlaybookId: "pb-x" });
+    task(`${TITLE} three`, { labels: ["security"] });
+    const kept = task(`${TITLE} four`);
+    patchImprovementTask(kept.id, { triageKept: true });
+    expect(triageQueue(PROJECT).merged).toEqual([]);
+  });
+
+  it("leaves a requeued task alone", () => {
+    task(TITLE);
+    const second = task(`${TITLE} code`);
+    triageQueue(PROJECT);
+    updateImprovementTaskStatus(second.id, "queued");
+    expect(get(second.id)).toMatchObject({ status: "queued", triageKept: true });
+    expect(get(second.id).mergedIntoTaskId).toBeUndefined();
+    expect(triageQueue(PROJECT).merged).toEqual([]);
+  });
+});
+
+describe("flagging already-fixed tasks", () => {
+  const ancestor = (value: boolean | undefined): TriageDeps => ({ isAncestor: () => value });
+
+  it("flags a task whose source session started without the fix, and asks", () => {
+    const fixId = deployedFix(COMMIT_A);
+    const { id } = reflected(COMMIT_B);
+    expect(triageQueue(PROJECT, ancestor(false)).suspected).toEqual([{ taskId: id, fixedByTaskId: fixId }]);
+    expect(get(id)).toMatchObject({ status: "queued", suspectedFixedByTaskId: fixId });
+    expect(queuedTasksFor(PROJECT).map((entry) => entry.id)).not.toContain(id);
+    expect(findDecisionByKey(PROJECT, `close_task:${id}:${fixId}`)).toMatchObject({
+      status: "open",
+      decision: { action: { type: "close_task", taskId: id, fixedByTaskId: fixId }, options: [{ id: "close" }, { id: "keep" }] }
+    });
+  });
+
+  it("does not flag when the source session already had the fix", () => {
+    deployedFix(COMMIT_A);
+    reflected(COMMIT_B);
+    expect(triageQueue(PROJECT, ancestor(true)).suspected).toEqual([]);
+  });
+
+  it("falls back to times when a commit is missing or git cannot say", () => {
+    deployedFix(undefined);
+    const after = reflected(undefined, undefined);
+    // The source session was created after the fix was integrated.
+    patchSession(after.sessionId, { createdAt: "2999-01-01T00:00:00.000Z" } as never);
+    expect(triageQueue(PROJECT, ancestor(false)).suspected).toEqual([]);
+    patchSession(after.sessionId, { createdAt: "2000-01-01T00:00:00.000Z" } as never);
+    expect(triageQueue(PROJECT, ancestor(false)).suspected).toHaveLength(1);
+  });
+
+  it("uses a week before creation for a task no session raised", () => {
+    const fixId = deployedFix(COMMIT_A);
+    const stale = task(`${TITLE} code`);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 8 * 24 * 60 * 60_000 });
+    try {
+      const fresh = task(`${TITLE} again today`);
+      const suspected = triageQueue(PROJECT).suspected;
+      // The older duplicate was raised within a week of the fix; the newer one was merged into it first.
+      expect(suspected).toEqual([{ taskId: stale.id, fixedByTaskId: fixId }]);
+      expect(get(fresh.id).mergedIntoTaskId).toBe(stale.id);
+      updateImprovementTaskStatus(stale.id, "rejected");
+      const late = task(TITLE);
+      expect(triageQueue(PROJECT).suspected.map((entry) => entry.taskId)).not.toContain(late.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks git whether the fix is contained in the source session's base commit", () => {
+    const repo = join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
+    rmSync(join(repo, ".."), { recursive: true, force: true });
+    mkdirSync(repo, { recursive: true });
+    writeDefaultGitIdentity(ensureProjectUnixIdentity(PROJECT));
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd: repo, encoding: "utf8" }).trim();
+    execFileSync("git", ["init", "-q", repo]);
+    git("commit", "-q", "--allow-empty", "-m", "one");
+    const before = git("rev-parse", "HEAD");
+    git("commit", "-q", "--allow-empty", "-m", "fix");
+    const fixed = git("rev-parse", "HEAD");
+
+    deployedFix(fixed);
+    reflected(fixed);
+    expect(triageQueue(PROJECT, { gitMode: "real" }).suspected).toEqual([]);
+    clearQueuedTasks();
+    const { id } = reflected(before);
+    expect(triageQueue(PROJECT, { gitMode: "real" }).suspected.map((entry) => entry.taskId)).toEqual([id]);
+  });
+
+  it("frees a task whose question is no longer open, and does not ask it again", () => {
+    deployedFix(COMMIT_A);
+    const { id } = reflected(COMMIT_B);
+    triageQueue(PROJECT, ancestor(false));
+    updateImprovementTaskStatus(id, "rejected");
+    updateImprovementTaskStatus(id, "queued");
+    expect(get(id).suspectedFixedByTaskId).toBeUndefined();
+    patchImprovementTask(id, { triageKept: undefined });
+    expect(triageQueue(PROJECT, ancestor(false)).suspected).toEqual([]);
+  });
+
+  it("is run by dispatch, which leaves the flagged task and survives a triage error", async () => {
+    deployedFix(COMMIT_A);
+    const { id } = reflected(undefined);
+    patchSession(get(id).sourceSessionId, { createdAt: "2000-01-01T00:00:00.000Z" } as never);
+    expect(await dispatchProject(PROJECT)).toMatchObject({ status: "idle", code: "nothing_queued" });
+    expect(await dispatchApprovedTasks([id])).toMatchObject({ status: "idle" });
+    expect(get(id)).toMatchObject({ status: "queued", suspectedFixedByTaskId: expect.any(String) });
+  });
+});
+
+describe("answering close_task", () => {
+  function flagged() {
+    const fixId = deployedFix(COMMIT_A);
+    const { id } = reflected(COMMIT_B);
+    triageQueue(PROJECT, { isAncestor: () => false });
+    return { id, fixId, item: findDecisionByKey(PROJECT, `close_task:${id}:${fixId}`)! };
+  }
+
+  it("refuses non-members and standard members before anything changes", async () => {
+    const { id, fixId, item } = flagged();
+    for (const user of [OUTSIDE_POWER, MEMBER]) {
+      expect(canAnswerDecision(user, item)).toBe(false);
+      expect(await answerDecision({ itemId: item.id, user, optionId: "close" })).toEqual({ ok: false, error: "forbidden" });
+    }
+    expect(get(id)).toMatchObject({ status: "queued", suspectedFixedByTaskId: fixId });
+    expect(findDecisionByKey(PROJECT, `close_task:${id}:${fixId}`)?.status).toBe("open");
+    expect(canAnswerDecision(POWER, item)).toBe(true);
+    expect(canAnswerDecision(ADMIN, item)).toBe(true);
+  });
+
+  it("Close rejects the task as fixed", async () => {
+    const { id, fixId, item } = flagged();
+    await answerDecision({ itemId: item.id, user: POWER, optionId: "close" });
+    expect(get(id)).toMatchObject({ status: "rejected", closedAsFixedByTaskId: fixId });
+    expect(get(id).suspectedFixedByTaskId).toBeUndefined();
+  });
+
+  it("Keep returns it to the queue for good", async () => {
+    const { id, item } = flagged();
+    await answerDecision({ itemId: item.id, user: POWER, optionId: "keep" });
+    expect(get(id)).toMatchObject({ status: "queued", triageKept: true });
+    expect(get(id).suspectedFixedByTaskId).toBeUndefined();
+    expect(triageQueue(PROJECT, { isAncestor: () => false }).suspected).toEqual([]);
+  });
+
+  it("does nothing once the task has moved on", async () => {
+    const { id, item } = flagged();
+    patchImprovementTask(id, { status: "testing" });
+    const result = await answerDecision({ itemId: item.id, user: ADMIN, optionId: "close" });
+    expect(result).toMatchObject({ ok: true, outcome: expect.stringContaining("nothing to do") });
+    expect(get(id).status).toBe("testing");
+  });
+});
