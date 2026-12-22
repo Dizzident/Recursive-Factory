@@ -584,3 +584,7 @@ Not done or not verified:
 - [x] it-553: the agent host runs a compiled bundle (already in place: `scripts/build-agent-host.mjs`, `dist/agent-host.js`; not verified in real Docker)
 - [x] it-555: replay reads through the event-log offset index (already in place: `lib/claude/event-log-index.ts`)
 - [x] it-554: paused conversation alert for project members, and paused/resuming state on the project and session pages
+
+## Improvement tasks from s-1213: working rules
+
+- [x] it-551: `AGENTS.md` warns that parallel sessions can take the same data schema version: version-agnostic assertions, self-contained steps, and a renumber check after merging `rf/integration`
