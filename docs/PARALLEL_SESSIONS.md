@@ -70,7 +70,7 @@ Limits:
 - The first integration after this change can still conflict, and checkouts and branches without the file get no protection.
 - A merge made in GitHub's web interface may not honour the setting (not verified).
 
-`merge=union` is the only merge driver allowed here; any other driver needs a separate Security decision (`tests/gitattributes-merge.test.ts`). Finished work that adds or changes any `.gitattributes` asks a person. Git config or `.git/info/attributes` can still replace the driver (`docs/security/threat-model.md`, known gap 21).
+`merge=union` is the only merge driver allowed here; any other driver needs a separate Security decision (`tests/gitattributes-merge.test.ts`). Finished work that adds or changes any `.gitattributes` asks a person. Git config or `.git/info/attributes` can replace the driver: the app's integration merge refuses to run when it finds that, but can be raced, and your own merges are not checked (`docs/security/threat-model.md`, known gap 21).
 
 ## When a pass runs
 

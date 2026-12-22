@@ -721,4 +721,4 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-701: the integration merge refuses while git config or `.git/info/attributes` can replace how files combine, keeps the session queued and asks a person
 - [x] it-701: the merge command pins the remaining merge settings and reads `.gitattributes` from the committed tree
-- [ ] it-701: threat model, policy, flows, decision 0003, parallel-sessions note and change log updated
+- [x] it-701: threat model, policy, flows, decision 0003, parallel-sessions note and change log updated
