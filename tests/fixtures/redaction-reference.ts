@@ -2,7 +2,7 @@
  * The redaction rules as they were before it-716 made them linear (commit 7701985), kept as the oracle for the
  * differential test in tests/playbooks-redaction-performance.test.ts. The code below the markers is a verbatim copy of
  * lib/logging/redaction-patterns.ts and of the redaction part of lib/playbooks/text.ts (only `export` words and the
- * import were dropped, and two exports renamed at the end). It is slow on long input on purpose: do not "fix" it.
+ * import were dropped, and the exports at the end added). It is slow on long input on purpose: do not "fix" it.
  *
  * A deliberate later change to the redaction rules must update this copy in the same commit, so that the test keeps
  * comparing the fast code with the intended rules. Security reviews such a change.
@@ -92,4 +92,4 @@ function redactText(text: string): string {
   return result.replace(EMAIL_PATTERN, (address, offset: number, whole: string) => (isGitRemote(address, offset, whole) ? address : REDACTED));
 }
 
-export { redactText as referenceRedactText, redactTokenShapes as referenceRedactTokenShapes };
+export { TOKEN_SHAPE_PATTERNS as referenceTokenShapePatterns, redactText as referenceRedactText, redactTokenShapes as referenceRedactTokenShapes };

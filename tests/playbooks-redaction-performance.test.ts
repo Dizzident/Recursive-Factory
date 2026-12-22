@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { redactTokenShapes } from "@/lib/logging/redaction-patterns";
+import { redactTokenShapes, TOKEN_SHAPE_PATTERNS } from "@/lib/logging/redaction-patterns";
 import { redactText } from "@/lib/playbooks/text";
 import { BENIGN_CASES, SECRET_CASES } from "./fixtures/redaction-corpus";
-import { referenceRedactText, referenceRedactTokenShapes } from "./fixtures/redaction-reference";
+import { referenceRedactText, referenceRedactTokenShapes, referenceTokenShapePatterns } from "./fixtures/redaction-reference";
 
 const MB = 1024 * 1024;
 // Generous on purpose: each input takes well under 1 s, the patterns before it-716 took minutes or hours.
@@ -169,4 +169,33 @@ describe("redaction matches the rules as they were before it-716", () => {
       expect(redacted).toBeGreaterThan(200);
     });
   }
+});
+
+// lib/ci-watch/excerpts.ts drops the leading `\b` from each shared pattern, to catch a token glued to other text.
+describe("token shapes without their leading word boundary", () => {
+  const glued = (patterns: Array<[RegExp, string]>) => (text: string) =>
+    patterns.reduce((result, [pattern, replacement]) => result.replace(new RegExp(pattern.source.replace(/^\\b/, ""), pattern.flags), replacement), text);
+  const now = glued(TOKEN_SHAPE_PATTERNS);
+  const before = glued(referenceTokenShapePatterns);
+
+  it("redact a glued JWT and URL credentials", () => {
+    expect(now("xeyJabcdefgh.ijklmnop12.qrstuvwx34")).toBe("x[REDACTED]");
+    expect(now("xeyJ-eyJabcdefgh.ijklmnop12.qrstuvwx34")).toBe("x[REDACTED]");
+    expect(now("9https://user:hunter2secret@host")).toBe(before("9https://user:hunter2secret@host"));
+  });
+
+  it("give identical output on generated text", () => {
+    const random = seeded(1716);
+    const pool = [...POOLS.jwt, ...POOLS.jwt, "x", "xeyJ", "eyJ", ...POOLS.urls, ...POOLS.shapes];
+    const different: string[] = [];
+    let redacted = 0;
+    for (let i = 0; i < 100_000; i++) {
+      const input = sample(random, i % 2 ? pool : [...POOLS.jwt, "x", "xeyJ"]);
+      const expected = before(input);
+      if (expected !== input) redacted++;
+      if (now(input) !== expected) different.push(input);
+    }
+    expect(different.slice(0, 10)).toEqual([]);
+    expect(redacted).toBeGreaterThan(200);
+  });
 });
