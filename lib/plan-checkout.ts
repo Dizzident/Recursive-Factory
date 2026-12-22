@@ -29,6 +29,11 @@ export interface PlanCheckoutInput {
   brief: string;
   /** A base already recorded on the session. */
   baseBranch?: string;
+  /**
+   * Whether a person wrote the brief, so a base branch named in it counts. False for briefs built from tasks: their
+   * text, reflections and owners' notes quote branch phrases ("from branch y" stopped it-712 from planning, 2026-12-22).
+   */
+  briefChoosesBranches?: boolean;
   mode?: GitRuntimeMode;
 }
 
@@ -47,7 +52,7 @@ export function preparePlanCheckout(input: PlanCheckoutInput): PlanCheckout {
   }
   const sourceCodeRoot = getSystemSettings().sourceCodeRoot;
   const { sharedRepoPath } = projectCheckoutPaths(sourceCodeRoot, projectId);
-  const requestedBase = input.baseBranch ?? parseBriefBranches(input.brief).base;
+  const requestedBase = input.baseBranch ?? (input.briefChoosesBranches === false ? undefined : parseBriefBranches(input.brief).base);
   const mode = resolveGitMode(input.mode);
   if (mode === "mock") {
     return { ok: true, cwd: sharedRepoPath, baseBranch: requestedBase ?? parent.defaultBranch, release: () => undefined };

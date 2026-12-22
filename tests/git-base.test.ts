@@ -18,7 +18,8 @@ import {
   createSession,
   getParentRepositoryByProjectId,
   getSessionById,
-  getSystemSettings
+  getSystemSettings,
+  patchSession
 } from "@/lib/mock-db";
 import { prepareSessionWorkspace } from "@/lib/session-workspace";
 import { PROJECT, clearBusyProject } from "./autonomy-helpers";
@@ -139,6 +140,23 @@ describe.skipIf(process.getuid?.() === 0)("what new work starts from", () => {
     const id = session("Create the branch `rf/feature` from the local branch `rf/named`.");
     await workspace(id);
     expect(getSessionById(id)).toMatchObject({ baseBranch: "rf/named", branchName: "rf/feature" });
+  });
+
+  it("ignores branch phrases in a brief built from tasks, for the worktree and for planning", async () => {
+    branch("rf/integration", "accepted.txt");
+    branch("rf/named", "named.txt");
+    const brief = "Improvement: watch CI\n\nThe owners sent an earlier plan back:\n- Parsing finds 'branch rf/x from' or 'from branch y'.\n- Create the branch `rf/feature` from the local branch `rf/named`.";
+    const id = session(brief);
+    patchSession(id, { dispatchedTaskIds: ["it-1"] });
+    await workspace(id);
+    expect(getSessionById(id)).toMatchObject({ baseBranch: "rf/integration", branchName: `rf/session-${id}` });
+    const plan = preparePlanCheckout({ projectId: PROJECT, userId: "u-admin", brief, briefChoosesBranches: false, mode: "real" });
+    expect(plan).toMatchObject({ ok: true, baseBranch: "rf/integration" });
+    if (plan.ok) plan.release();
+    // A person's brief still names them.
+    const named = preparePlanCheckout({ projectId: PROJECT, userId: "u-admin", brief: "Create the branch `rf/feature` from the local branch `rf/named`.", mode: "real" });
+    expect(named).toMatchObject({ ok: true, baseBranch: "rf/named" });
+    if (named.ok) named.release();
   });
 
   it("sets no new start when a branch is recreated, so the recorded one stays", async () => {
