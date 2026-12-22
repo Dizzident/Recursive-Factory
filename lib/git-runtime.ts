@@ -201,7 +201,8 @@ export function findMergeOverrides(input: { projectId: string; cwd: string; mode
   if (resolveMode(input.mode) === "mock") {
     return { ok: true, found: [] };
   }
-  const git = (args: string[]) => runGit({ ...input, args });
+  // Without this, a replacement ref for a file's blob would show this check other content than the merge reads.
+  const git = (args: string[]) => runGit({ ...input, args: ["-c", "core.useReplaceRefs=false", ...args] });
   const config = git(["config", "--list", "--includes", "--name-only", "-z"]);
   if (!config.ok) {
     return { ok: false, reason: "its git config could not be read" };

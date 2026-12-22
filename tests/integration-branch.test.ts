@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -954,6 +954,71 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
     expect(await run()).toEqual([expect.objectContaining({ result: "refused" })]);
     rmSync(grafts);
     expect(git(repo, "rev-parse", "rf/integration")).toBe(head);
+  });
+
+  it("reads info/attributes itself, not a replacement of its content", async () => {
+    const { repo, b, head } = await mergedAndWaiting();
+    writeAttributes("data.txt -merge\n");
+    try {
+      const empty = join(makeTempDir("rf-merge-blob-"), "empty");
+      writeFileSync(empty, "");
+      git(repo, "replace", git(repo, "hash-object", "-w", attributesFile()), git(repo, "hash-object", "-w", empty));
+      expect(await run()).toEqual([expect.objectContaining({ sessionId: b, result: "refused" })]);
+      expect(git(integration(), "rev-parse", "HEAD")).toBe(head);
+    } finally {
+      rmSync(attributesFile());
+    }
+  });
+
+  it("does not merge into another branch that rf/integration was made to point at", async () => {
+    const { repo, b } = await mergedAndWaiting();
+    const main = git(repo, "rev-parse", defaultBranch());
+    git(repo, "symbolic-ref", "refs/heads/rf/integration", `refs/heads/${defaultBranch()}`);
+    expect(await run()).toEqual([]);
+    expect(git(repo, "rev-parse", defaultBranch())).toBe(main);
+    expect(getSessionById(b)?.integrationState?.status).toBe("queued");
+    expect(getProjectIntegrationState(PROJECT)).toMatchObject({ status: "attention" });
+  });
+
+  it("does not let the integration worktree be moved to another directory", async () => {
+    const { repo, b, head } = await mergedAndWaiting();
+    const elsewhere = makeTempDir("rf-merge-elsewhere-");
+    writeFileSync(join(elsewhere, "keep.txt"), "keep\n");
+    git(repo, "config", "extensions.worktreeConfig", "true");
+    git(integration(), "config", "--worktree", "core.worktree", elsewhere);
+    expect(await run()).toEqual([]);
+    expect(readdirSync(elsewhere)).toEqual(["keep.txt"]);
+    expect(git(repo, "rev-parse", "rf/integration")).toBe(head);
+    expect(getSessionById(b)?.integrationState?.status).toBe("queued");
+  });
+
+  it("does not use an integration worktree that points into another repository", async () => {
+    const { b } = await mergedAndWaiting();
+    const other = makeTempDir("rf-merge-repo-");
+    execFileSync("git", ["clone", "-q", "--no-local", shared(), other]);
+    git(other, "checkout", "-q", "-B", "rf/integration");
+    writeFileSync(join(integration(), ".git"), `gitdir: ${join(other, ".git")}\n`);
+    const before = git(other, "rev-parse", "HEAD");
+    expect(await run()).toEqual([]);
+    expect(git(other, "rev-parse", "HEAD")).toBe(before);
+    expect(getSessionById(b)?.integrationState?.status).toBe("queued");
+  });
+
+  it("runs no garbage-collection program as part of a merge", async () => {
+    const { repo, b } = await mergedAndWaiting();
+    const dir = makeTempDir("rf-merge-gc-");
+    const marker = join(dir, "ran");
+    const hook = join(dir, "hook");
+    writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\n`);
+    chmodSync(hook, 0o755);
+    for (const [key, value] of [["gc.auto", "1"], ["gc.autoPackLimit", "1"], ["gc.autoDetach", "false"], ["maintenance.autoDetach", "false"], ["gc.pruneExpire", "now"], ["gc.cruftPacks", "true"], ["gc.recentObjectsHook", hook]]) {
+      git(repo, "-c", "gc.auto=0", "config", key, value);
+    }
+    // `gc --auto` samples this folder to decide whether there are too many loose objects.
+    mkdirSync(join(repo, ".git", "objects", "17"), { recursive: true });
+    for (let index = 0; index < 3; index += 1) writeFileSync(join(repo, ".git", "objects", "17", String(index).repeat(38)), "");
+    expect(await run()).toEqual([{ sessionId: b, result: "merged" }]);
+    expect(existsSync(marker)).toBe(false);
   });
 
   it("merges into rf/integration even when its worktree was switched to another branch", async () => {

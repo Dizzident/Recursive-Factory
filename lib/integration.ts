@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { defaultCheckoutRunner, summarizeCheckOutput } from "@/lib/autonomy/finished-work";
@@ -53,7 +53,10 @@ const TRUE_HISTORY_CONFIG = onCommandLine([
   "core.commitGraph=false",
   "core.multiPackIndex=false",
   "log.showSignature=false",
-  "diff.orderFile=/dev/null"
+  "diff.orderFile=/dev/null",
+  // `merge` would otherwise run garbage collection, which can run a program the config names.
+  "maintenance.auto=false",
+  "gc.auto=0"
 ]);
 /**
  * The merge's settings that decide how files combine, given on the command line so that config an agent can write does
@@ -223,6 +226,11 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
     return { ok: false, reason: `${base} is not in the shared checkout.` };
   }
 
+  // A symbolic ref would make every merge "into rf/integration" move the branch it points at, the default one included.
+  if (git(sharedRepoPath, ["symbolic-ref", "--quiet", `refs/heads/${INTEGRATION_BRANCH}`]).ok) {
+    return { ok: false, reason: `${INTEGRATION_BRANCH} is a symbolic ref to another branch in the shared checkout.` };
+  }
+
   if (!existsSync(join(path, ".git"))) {
     git(sharedRepoPath, ["worktree", "prune"]);
     const exists = git(sharedRepoPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${INTEGRATION_BRANCH}`]).ok;
@@ -230,6 +238,11 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
     if (!add.ok) {
       return { ok: false, reason: add.errorDescription };
     }
+  }
+
+  // Before anything is written: the worktree's `.git` file and `core.worktree` can send git to another place.
+  if (!isOwnWorktree((args) => git(path, args), path, sharedRepoPath)) {
+    return { ok: false, reason: `${path} is not a worktree of the shared checkout at that path.` };
   }
 
   // Whatever a previous run left half-done goes: this worktree is the app's own.
@@ -267,6 +280,20 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
     }
   }
   return { ok: true, path };
+}
+
+/** Whether git, run in `path`, works on the files there and on the shared checkout's repository. */
+function isOwnWorktree(git: Git, path: string, sharedRepoPath: string): boolean {
+  const found = git(["rev-parse", "--show-toplevel", "--git-common-dir"]);
+  if (!found.ok) {
+    return false;
+  }
+  const [top, common] = found.value.stdout.split("\n");
+  try {
+    return realpathSync(top) === realpathSync(path) && realpathSync(resolve(path, common)) === realpathSync(join(sharedRepoPath, ".git"));
+  } catch {
+    return false;
+  }
 }
 
 function hasScript(cwd: string, name: string, deps: IntegrationDeps): boolean {
