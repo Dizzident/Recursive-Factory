@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -423,6 +424,22 @@ describe.skipIf(process.getuid?.() === 0)("data schema version collisions, with 
     expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: b, result: "merged" }]);
   });
 
+  it.each([
+    ["grep.patternType", "fixed"],
+    ["color.ui", "always"],
+    ["core.bigFileThreshold", "1"]
+  ])("still finds a kept bump when the config sets %s", async (key, value) => {
+    const repo = setupSchemaRepo();
+    bump(repo, "rf/session-a", 13);
+    bump(repo, "rf/session-b", 13);
+    const a = acceptedSession("rf/session-a");
+    const b = acceptedSession("rf/session-b");
+    expect(await integrate(a)).toEqual([{ sessionId: a, result: "merged" }]);
+    mergeIntegrationInto(repo, "rf/session-b");
+    git(repo, "config", key, value);
+    expect(await integrate(b)).toEqual([expect.objectContaining({ sessionId: b, result: "conflict" })]);
+  });
+
   it("merges a branch whose bump was reverted, next to one that kept its bump", async () => {
     const repo = setupSchemaRepo();
     bump(repo, "rf/session-a", 13);
@@ -793,6 +810,19 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
       setting: "info/attributes",
       forge: () => mkdirSync(attributesFile(), { recursive: true }),
       undo: () => rmSync(attributesFile(), { recursive: true })
+    },
+    {
+      name: "a graft rewrites a commit's parents",
+      setting: "info/grafts",
+      forge: (repo) =>
+        writeFileSync(join(repo, ".git", "info", "grafts"), `${git(repo, "rev-parse", "rf/session-b", "rf/session-b~1", "rf/integration").split("\n").join(" ")}\n`),
+      undo: (repo) => rmSync(join(repo, ".git", "info", "grafts"))
+    },
+    {
+      name: "the checkout is marked shallow",
+      setting: "shallow",
+      forge: (repo) => writeFileSync(join(repo, ".git", "shallow"), `${git(repo, "rev-parse", defaultBranch())}\n`),
+      undo: (repo) => rmSync(join(repo, ".git", "shallow"))
     }
   ];
 
@@ -868,6 +898,93 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
       git(repo, "config", key, value);
       expect(await run()).toEqual([{ sessionId: b, result: "merged" }]);
     }
+  });
+
+  const merged = () => readFileSync(join(integration(), "data.txt"), "utf8");
+  const both = () => edit(2, "from a").replace("line 17\n", "from b\n");
+
+  it("merges the real objects, not their replacements", async () => {
+    const { repo, b } = await mergedAndWaiting();
+    const forged = join(makeTempDir("rf-merge-blob-"), "forged");
+    writeFileSync(forged, edit(17, "forged"));
+    git(repo, "replace", git(repo, "rev-parse", "rf/session-b:data.txt"), git(repo, "hash-object", "-w", forged));
+    expect(await run()).toEqual([{ sessionId: b, result: "merged" }]);
+    // Read without the replacement: what was committed.
+    expect(`${git(integration(), "--no-replace-objects", "show", "HEAD:data.txt")}\n`).toBe(both());
+  });
+
+  it("does not take a commit's tree from a forged commit-graph", async () => {
+    const { repo, b } = await mergedAndWaiting();
+    git(repo, "commit-graph", "write", "--reachable");
+    const file = join(repo, ".git", "objects", "info", "commit-graph");
+    const graph = readFileSync(file);
+    const tree = (ref: string) => Buffer.from(git(repo, "rev-parse", `${ref}^{tree}`), "hex");
+    // The merge base claims to hold the branch's tree already, so the branch would seem to change nothing.
+    const at = graph.indexOf(tree(defaultBranch()));
+    expect(at).toBeGreaterThan(0);
+    tree("rf/session-b").copy(graph, at);
+    createHash("sha1").update(graph.subarray(0, -20)).digest().copy(graph, graph.length - 20);
+    chmodSync(file, 0o644);
+    writeFileSync(file, graph);
+    expect(await run()).toEqual([{ sessionId: b, result: "merged" }]);
+    expect(merged()).toBe(both());
+  });
+
+  it.each([
+    ["signs commits with its own program", [["commit.gpgsign", "true"]]],
+    ["verifies signatures with its own program", [["merge.verifySignatures", "true"]]],
+    ["names a diff order file that is not there", [["diff.orderFile", "/nonexistent/order"]]]
+  ])("merges as usual when the config %s", async (_name, settings) => {
+    const { repo, b } = await mergedAndWaiting();
+    const dir = makeTempDir("rf-merge-gpg-");
+    const marker = join(dir, "ran");
+    const program = join(dir, "gpg");
+    writeFileSync(program, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`);
+    chmodSync(program, 0o755);
+    git(repo, "config", "gpg.program", program);
+    for (const [key, value] of settings) git(repo, "config", key, value);
+    expect(await run()).toEqual([{ sessionId: b, result: "merged" }]);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("does not reset rf/integration because a graft makes its work look already merged", async () => {
+    const { repo, head } = await mergedAndWaiting();
+    const grafts = join(repo, ".git", "info", "grafts");
+    writeFileSync(grafts, `${git(repo, "rev-parse", defaultBranch())} ${head}\n`);
+    expect(await run()).toEqual([expect.objectContaining({ result: "refused" })]);
+    rmSync(grafts);
+    expect(git(repo, "rev-parse", "rf/integration")).toBe(head);
+  });
+
+  it("merges into rf/integration even when its worktree was switched to another branch", async () => {
+    const { b } = await mergedAndWaiting();
+    git(integration(), "checkout", "-q", "-b", "elsewhere", defaultBranch());
+    expect(await run()).toEqual([{ sessionId: b, result: "merged" }]);
+    expect(git(integration(), "rev-parse", "--abbrev-ref", "HEAD")).toBe("rf/integration");
+    expect(merged()).toBe(both());
+  });
+
+  it("does not drop an accepted submodule change because the config hides submodules from diffs", async () => {
+    const repo = setupRepo();
+    const gitlink = (digit: string) => git(repo, "update-index", "--add", "--cacheinfo", `160000,${digit.repeat(40)},sub`);
+    mkdirSync(join(repo, "sub"));
+    gitlink("1");
+    git(repo, "commit", "-q", "-m", "submodule");
+    git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, "HEAD");
+    git(repo, "checkout", "-q", "-b", "rf/session-a");
+    gitlink("2");
+    git(repo, "commit", "-q", "-m", "bump");
+    git(repo, "checkout", "-q", defaultBranch());
+    branchWith(repo, "rf/session-b", "b.txt", "b\n");
+    const a = acceptedSession("rf/session-a");
+    enqueueIntegration(a);
+    await run();
+    git(repo, "config", "diff.ignoreSubmodules", "all");
+    const b = acceptedSession("rf/session-b");
+    enqueueIntegration(b);
+    expect(await run()).toEqual([{ sessionId: b, result: "merged" }]);
+    expect(git(integration(), "rev-parse", "HEAD:sub")).toBe("2".repeat(40));
+    expect(getProjectIntegrationState(PROJECT).mergedSessionIds).toEqual([a, b]);
   });
 
   it("does not let merge.directoryRenames move a file without asking", async () => {
