@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as gitRuntime from "@/lib/git-runtime";
 import { createGithubRepositoryRemote, fetchGithubAccounts, fetchGithubRepository } from "@/lib/github";
 import {
   connectGithubForUserOrg,
@@ -9,10 +10,13 @@ import {
   getParentRepositoryByProjectId,
   getProjectById,
   importProjectFromGithub,
+  initializeProjectWithGithub,
   isProjectInitializationRequired,
   listAllProjects,
   parseGithubRepositoryReference
 } from "@/lib/mock-db";
+
+import { mirrorExists, seedMirror, stubMirrorRoot } from "./git-mirror-helpers";
 
 const remoteRepository = {
   id: "424242",
@@ -34,6 +38,8 @@ function jsonResponse(status: number, body: unknown): Response {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 describe("parseGithubRepositoryReference", () => {
@@ -277,5 +283,36 @@ describe("checkout of a real git repository", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("git mirrors of a rolled-back project", () => {
+  /** The checkout fails after git made a mirror, as a real clone does. */
+  function failingCheckout(root: string, seeded: string[]) {
+    return vi.spyOn(gitRuntime, "cloneOrUpdateParentRepository").mockImplementation((input) => {
+      seeded.push(seedMirror(root, input.projectId, input.githubOrg, input.githubRepoName));
+      return { ok: false, error: "git_failure", errorDescription: "Simulated clone failure" };
+    });
+  }
+
+  it.each(["import", "creation"])("removes the mirror after a failed %s", async (flow) => {
+    const root = stubMirrorRoot();
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: "Octo-User", accessToken: "token-a" });
+    const other = seedMirror(root, "p-recursive-core", "Octo-User", "other");
+    const seeded: string[] = [];
+    failingCheckout(root, seeded);
+    const count = listAllProjects().length;
+    const input = { name: "Rolled Back", description: "d", createdByUserId: "u-admin" };
+
+    const result =
+      flow === "import"
+        ? await importProjectFromGithub({ ...input, repository: "Octo-User/Recursive-Factory", fetchRepository: fetchRepositoryStub() })
+        : await initializeProjectWithGithub({ ...input, githubOrg: "Octo-User" });
+
+    expect(result).toMatchObject({ ok: false, error: "git_failure" });
+    expect(listAllProjects()).toHaveLength(count);
+    expect(seeded).toHaveLength(1);
+    expect(seeded.map(mirrorExists)).toEqual([false]);
+    expect(mirrorExists(other)).toBe(true);
   });
 });

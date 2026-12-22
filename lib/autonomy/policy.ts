@@ -487,7 +487,7 @@ export interface PlanRisk {
 const SENSITIVE_AREAS: Array<{ label: string; pattern: RegExp }> = [
   { label: "sign-in and authorization", pattern: /\b(auth|authentication|authorization|login|log-in|session cookie|oauth|passwords?|access[- ]control|permissions?|sign[- ]?in|sign[- ]?up)\b/i },
   { label: "secrets and encryption", pattern: /\b(secrets?|encrypt\w*|decrypt\w*|crypto\w*|api[- ]?keys?|tokens?|credentials?|app_encryption_key)\b/i },
-  { label: "the git runtime", pattern: /(git-runtime|git runtime|push(es|ing)? (to )?(github|origin)|submodules?|git config|git hooks?)/i },
+  { label: "the git runtime", pattern: /(git-runtime|git runtime|\bgit-network\b|\bgit network\b|push(es|ing)? (to )?(github|origin)|submodules?|git config|git hooks?)/i },
   { label: "project users and the sandbox", pattern: /(project[- ]user|project-user-runtime|sandbox|unix (user|identity)|\buid\b|isolation)/i },
   { label: "data migrations", pattern: /\b(migrations?|schema (version|change|bump)|data[- ]upgrades?|alter table|backfill)\b/i }
 ];

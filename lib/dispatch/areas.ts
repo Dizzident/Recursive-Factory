@@ -32,7 +32,7 @@ const PATH_PATTERN = /\b((?:lib|app|components|tests|docs|scripts|screens)\/[\w\
 export const KEYWORD_AREAS: ReadonlyArray<{ pattern: RegExp; areas: string[] }> = [
   { pattern: /\b(dispatcher|autopilot|intervention polic|policy engine|decision request|finished[- ]work|recovery)\b/i, areas: ["lib/autonomy"] },
   { pattern: /\bplaybooks?\b/i, areas: ["lib/playbooks"] },
-  { pattern: /\b(worktrees?|git runtime|git-runtime|branch push)\b/i, areas: ["lib/git-runtime", "lib/git-worktrees"] },
+  { pattern: /\b(worktrees?|git runtime|git-runtime|git network|git-network|branch push)\b/i, areas: ["lib/git-runtime", "lib/git-worktrees", "lib/git-network"] },
   { pattern: /\b(logging|logger|redact\w*)\b/i, areas: ["lib/logging"] },
   { pattern: /\b(claude (?:session|runtime|process)|one-shot|background jobs?|session reflection)\b/i, areas: ["lib/claude"] },
   { pattern: /\b(scheduler|cron)\b/i, areas: ["lib/scheduler"] },

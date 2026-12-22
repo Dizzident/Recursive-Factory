@@ -78,6 +78,7 @@ export const SECURITY_TEMPLATE: PlaybookTemplate = {
     "lib/access-control.ts",
     "lib/project-user-runtime.ts",
     "lib/git-runtime.ts",
+    "lib/git-network.ts",
     "lib/github.ts",
     "lib/logging/**",
     "lib/actions/**",

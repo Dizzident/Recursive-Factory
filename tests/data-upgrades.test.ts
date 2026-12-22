@@ -6,6 +6,19 @@ import { getRuntimeSessionById, upsertRuntimeSessionByComposite } from "@/lib/cl
 import { CURRENT_DATA_SCHEMA_VERSION, getDataSchemaVersionForTests, runDataUpgrades } from "@/lib/mock-db";
 import { getDb, resolveDatabasePath } from "@/lib/db/connection";
 import { getProjectById, getProjectMaxParallelSessions, getSystemSettings, listAllProjects } from "@/lib/mock-db";
+import {
+  deletePlaybook,
+  getPlaybook,
+  installOwnerTemplatesForProject,
+  listAttentionItems,
+  listAttentionItemsForUser,
+  listPlaybooks,
+  resolveAttentionItem
+} from "@/lib/mock-db";
+import { MAX_PATTERNS } from "@/lib/playbooks/ownership";
+import type { Playbook } from "@/lib/types";
+
+import { makeFactoryProject } from "./playbooks-helpers";
 
 describe("data upgrades", () => {
   it("sets schema version when metadata version is absent", () => {
@@ -145,5 +158,91 @@ describe("data upgrades", () => {
         stdio: "pipe"
       })
     ).not.toThrow();
+  });
+});
+
+describe("v15: the Security owner reviews lib/git-network.ts", () => {
+  const PATH = "lib/git-network.ts";
+
+  function installOwners() {
+    const project = makeFactoryProject();
+    installOwnerTemplatesForProject(project.id, { enableSchedules: false });
+    const owners = listPlaybooks({ projectIds: [project.id] });
+    const byName = (name: string) => owners.find((playbook) => playbook.name === name)!;
+    return { project, security: byName("Security"), architect: byName("Architect") };
+  }
+
+  function store(playbook: Playbook) {
+    getDb().prepare("UPDATE records SET json = ? WHERE type = 'playbook' AND id = ?").run(JSON.stringify(playbook), playbook.id);
+  }
+
+  function upgradeFromV14() {
+    getDb().prepare("UPDATE metadata SET value = '14' WHERE key = 'data_schema_version'").run();
+    runDataUpgrades();
+    expect(getDataSchemaVersionForTests()).toBe(CURRENT_DATA_SCHEMA_VERSION);
+  }
+
+  it("appends the path once, keeps a person's edits and leaves other playbooks alone", () => {
+    const { security, architect } = installOwners();
+    const edited: Playbook = { ...security, name: "Guard", instructions: "my own", reviewPaths: ["lib/auth*", "my/own/**"], updatedAt: "2026-01-01T00:00:00.000Z" };
+    store(edited);
+
+    upgradeFromV14();
+    const upgraded = getPlaybook(security.id)!;
+    expect(upgraded).toEqual({ ...edited, reviewPaths: ["lib/auth*", "my/own/**", PATH], updatedAt: upgraded.updatedAt });
+    expect(upgraded.updatedAt).not.toBe(edited.updatedAt);
+    expect(getPlaybook(architect.id)).toEqual(architect);
+
+    upgradeFromV14();
+    expect(getPlaybook(security.id)).toEqual(upgraded);
+    expect(listAttentionItems()).toEqual([]);
+  });
+
+  it.each([
+    ["a review path", { reviewPaths: ["lib/**"] }],
+    ["an owned path", { ownedPaths: ["docs/security/**", "lib/git-network.ts"], reviewPaths: [] }]
+  ])("leaves an owner that already covers it through %s", (_label, paths) => {
+    const { security } = installOwners();
+    const covering = { ...security, ...paths };
+    store(covering);
+
+    upgradeFromV14();
+
+    expect(getPlaybook(security.id)).toEqual(covering);
+  });
+
+  it("leaves a full list as it is and raises one item an administrator sees", () => {
+    const { project, security } = installOwners();
+    const full = { ...security, reviewPaths: Array.from({ length: MAX_PATTERNS }, (_, index) => `area-${index}/**`) };
+    store(full);
+
+    upgradeFromV14();
+    upgradeFromV14();
+
+    expect(getPlaybook(security.id)).toEqual(full);
+    const items = listAttentionItemsForUser("u-admin", "open");
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ projectId: project.id, severity: "warning", link: `/playbooks/${security.id}` });
+    for (const text of [items[0].title, items[0].detail]) {
+      expect(text).toContain("Security");
+      expect(text).toContain(project.name);
+      expect(text).toContain(PATH);
+      expect(text).not.toContain("area-1/");
+    }
+    // Dismissing it does not add the path.
+    resolveAttentionItem(items[0].id, "dismissed", "u-admin");
+    expect(getPlaybook(security.id)).toEqual(full);
+  });
+
+  it("does not bring back a deleted owner, and runs on a database with no records", () => {
+    const { security } = installOwners();
+    deletePlaybook(security.id);
+
+    upgradeFromV14();
+    expect(getPlaybook(security.id)).toBeUndefined();
+
+    getDb().prepare("DELETE FROM records").run();
+    upgradeFromV14();
+    expect(getDb().prepare("SELECT COUNT(*) AS count FROM records").get()).toEqual({ count: 0 });
   });
 });

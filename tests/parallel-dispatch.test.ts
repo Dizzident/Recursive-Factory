@@ -46,6 +46,14 @@ beforeEach(() => {
 });
 
 describe("area prediction", () => {
+  it.each(["Fix the git network fetch", "Fix git-network", "Fix the git runtime", "Clean up worktrees"])("counts the git network module in: %s", (text) => {
+    expect(predictAreasFromText(text)).toEqual(expect.arrayContaining(["lib/git-runtime", "lib/git-network"]));
+  });
+
+  it("does not read the words inside another word", () => {
+    expect(predictAreasFromText("Draw the digit networks")).not.toContain("lib/git-network");
+  });
+
   it("reads areas from paths in the text", () => {
     expect(predictAreasFromText("Update lib/autonomy/dispatcher.ts and lib/autonomy/recovery.ts")).toEqual(["lib/autonomy/dispatcher", "lib/autonomy/recovery"]);
     expect(predictAreasFromText("Split lib/claude/ into two modules")).toEqual(["lib/claude"]);

@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { chmodSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getDb } from "@/lib/db/connection";
 import { clearFailures, failureCount, recordFailure, type FailureKind } from "@/lib/autonomy/guards";
 import {
   answerDecisionItem,
@@ -29,6 +32,7 @@ import {
 } from "@/lib/mock-db";
 import { OWNER_TEMPLATES } from "@/lib/playbooks/owner-templates";
 
+import { mirrorExists, seedMirror, stubMirrorRoot } from "./git-mirror-helpers";
 import { playbookInput } from "./playbooks-helpers";
 
 /** A project with one of every autonomy record, including a failure counter for each kind of record it can point at. */
@@ -270,5 +274,79 @@ describe("project deletion", () => {
     expect(create()).toBe(projectId);
     expect(installOwnerTemplatesForProject(projectId, { enableSchedules: false })).toBe(2);
     expect(listPlaybooks({ projectIds: [projectId] }).map((playbook) => playbook.name)).toEqual(expect.arrayContaining(["Architect", "Security"]));
+  });
+});
+
+describe("git mirrors on project deletion", () => {
+  let root: string;
+  let projectId: string;
+  let own: string[];
+  let others: string[];
+
+  beforeEach(() => {
+    root = stubMirrorRoot();
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: "recursive-factory" });
+    projectId = createProject({ name: "Mirrored", description: "d", githubOrg: "recursive-factory", createdByUserId: "u-admin" }).id;
+    own = [
+      seedMirror(root, projectId, "recursive-factory", "mirrored-parent"),
+      // A nested submodule, which no repository record names.
+      seedMirror(root, projectId, "someone", "library")
+    ];
+    others = [seedMirror(root, "p-recursive-core", "recursive-factory", "mirrored-parent")];
+  });
+
+  afterEach(() => {
+    getDb().exec("DROP TRIGGER IF EXISTS rf_test_fail_delete");
+    vi.unstubAllEnvs();
+  });
+
+  const remove = (overrides: Partial<Parameters<typeof deleteProjectWithOptions>[0]> = {}) =>
+    deleteProjectWithOptions({ projectId, actorUserId: "u-admin", projectNameConfirmation: "Mirrored", deleteRepositories: false, ...overrides });
+
+  it.each([false, true])("removes this project's mirrors only (deleteRepositories=%s)", async (deleteRepositories) => {
+    expect((await remove({ deleteRepositories })).ok).toBe(true);
+
+    expect(own.map(mirrorExists)).toEqual([false, false]);
+    expect(others.map(mirrorExists)).toEqual([true]);
+  });
+
+  it.each([
+    ["a user without access", { actorUserId: "u-power" }, "project_access_denied"],
+    ["a wrong confirmation", { projectNameConfirmation: "mirrored" }, "project_name_mismatch"],
+    [
+      "a GitHub failure",
+      { deleteRepositories: true, deleteRemoteRepository: async () => ({ ok: false as const, error: "github_api_failure" as const, errorDescription: "down" }) },
+      "github_api_failure"
+    ]
+  ] as const)("removes nothing for %s", async (_label, overrides, error) => {
+    expect(await remove(overrides)).toMatchObject({ ok: false, error });
+    expect(own.map(mirrorExists)).toEqual([true, true]);
+  });
+
+  it("removes nothing for a member whose role may not delete", async () => {
+    const result = await deleteProjectWithOptions({
+      projectId: "p-recursive-core",
+      actorUserId: "u-standard",
+      projectNameConfirmation: "Recursive Core",
+      deleteRepositories: false
+    });
+    expect(result).toMatchObject({ ok: false, error: "forbidden_role" });
+    expect(others.map(mirrorExists)).toEqual([true]);
+  });
+
+  it("removes nothing when the records cannot be deleted", async () => {
+    getDb().exec("CREATE TRIGGER rf_test_fail_delete BEFORE DELETE ON records BEGIN SELECT RAISE(ABORT, 'no delete'); END");
+
+    expect(await remove()).toMatchObject({ ok: false, error: "storage_failure" });
+    expect(own.map(mirrorExists)).toEqual([true, true]);
+  });
+
+  it("still reports success when the mirrors cannot be removed", async () => {
+    chmodSync(join(root, "mirrors"), 0o777);
+
+    expect((await remove()).ok).toBe(true);
+
+    expect(getProjectById(projectId)).toBeUndefined();
+    expect(own.map(mirrorExists)).toEqual([true, true]);
   });
 });

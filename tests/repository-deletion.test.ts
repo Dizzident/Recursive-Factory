@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { chmodSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getDb } from "@/lib/db/connection";
 import {
   completeProjectInitialization,
   connectGithubForUserOrg,
@@ -14,6 +17,8 @@ import {
   listServiceRepositories,
   submitProjectKickoff
 } from "@/lib/mock-db";
+
+import { mirrorExists, seedMirror, stubMirrorRoot } from "./git-mirror-helpers";
 
 describe("repository deletion", () => {
   it("deletes module repository locally and removes parent submodule link", async () => {
@@ -336,5 +341,116 @@ describe("repository deletion", () => {
     expect(updatedProject?.initializationAcceptedRepoName).toBeUndefined();
     expect(updatedProject?.initializationPrompt).toBeUndefined();
     expect(isProjectInitializationRequired(project.id)).toBe(true);
+  });
+});
+
+describe("git mirrors on repository deletion", () => {
+  const ORG = "recursive-factory";
+  let root: string;
+  let projectId: string;
+  let billing: { id: string; name: string };
+  let sibling: { id: string; name: string };
+  let deleted: string;
+  let others: string[];
+
+  beforeEach(() => {
+    root = stubMirrorRoot();
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: ORG });
+    projectId = createProject({ name: "Mirrored Modules", description: "d", githubOrg: ORG, createdByUserId: "u-admin" }).id;
+    billing = createModuleRepository({ projectId, name: "Billing", description: "d" })!;
+    sibling = createModuleRepository({ projectId, name: "Search", description: "d" })!;
+    deleted = seedMirror(root, projectId, ORG, billing.name);
+    others = [
+      seedMirror(root, projectId, ORG, sibling.name),
+      seedMirror(root, projectId, ORG, "mirrored-modules-parent"),
+      seedMirror(root, "p-recursive-core", ORG, billing.name)
+    ];
+  });
+
+  afterEach(() => {
+    getDb().exec("DROP TRIGGER IF EXISTS rf_test_fail_delete");
+    vi.unstubAllEnvs();
+  });
+
+  const remove = (overrides: Partial<Parameters<typeof deleteProjectRepositoryWithOptions>[0]> = {}) =>
+    deleteProjectRepositoryWithOptions({
+      projectId,
+      repositoryId: billing.id,
+      actorUserId: "u-admin",
+      repositoryNameConfirmation: billing.name,
+      deleteRemoteRepository: false,
+      ...overrides
+    });
+  const rename = (repositoryId: string, githubRepoName: string) =>
+    getDb().prepare("UPDATE repositories SET github_repo_name = ? WHERE id = ?").run(githubRepoName, repositoryId);
+
+  it("removes that repository's mirror only", async () => {
+    expect((await remove()).ok).toBe(true);
+
+    expect(mirrorExists(deleted)).toBe(false);
+    expect(others.map(mirrorExists)).toEqual([true, true, true]);
+  });
+
+  it("removes the mirror a git step of the deletion created again", async () => {
+    const result = await remove({
+      removeSubmoduleAndCommitParentFn: () => {
+        seedMirror(root, projectId, ORG, billing.name);
+        return { ok: true, value: { committed: true } };
+      }
+    });
+
+    expect(result.ok).toBe(true);
+    expect(mirrorExists(deleted)).toBe(false);
+  });
+
+  it("keeps the mirror while a remaining repository names it in another case", async () => {
+    rename(sibling.id, billing.name.toUpperCase());
+
+    expect((await remove()).ok).toBe(true);
+
+    expect(mirrorExists(deleted)).toBe(true);
+  });
+
+  it.each([
+    ["a member who is not an administrator", { actorUserId: "u-power" }, "project_access_denied"],
+    ["a wrong confirmation", { repositoryNameConfirmation: "nope" }, "repository_name_mismatch"],
+    [
+      "a GitHub failure",
+      { deleteRemoteRepository: true, deleteRemoteRepositoryFn: async () => ({ ok: false as const, error: "github_api_failure" as const, errorDescription: "down" }) },
+      "github_api_failure"
+    ],
+    [
+      "a git failure",
+      { removeSubmoduleAndCommitParentFn: () => ({ ok: false as const, error: "git_failure" as const, errorDescription: "no" }) },
+      "git_failure"
+    ]
+  ] as const)("removes nothing for %s", async (_label, overrides, error) => {
+    expect(await remove(overrides)).toMatchObject({ ok: false, error });
+    expect(mirrorExists(deleted)).toBe(true);
+  });
+
+  it("removes nothing for a project member who is not an administrator", async () => {
+    const kept = seedMirror(root, "p-recursive-core", ORG, "auth-service");
+
+    const result = await remove({ projectId: "p-recursive-core", repositoryId: "sr-auth", actorUserId: "u-power", repositoryNameConfirmation: "auth-service" });
+
+    expect(result).toMatchObject({ ok: false, error: "forbidden_role" });
+    expect(mirrorExists(kept)).toBe(true);
+  });
+
+  it("removes nothing when the records cannot be deleted", async () => {
+    getDb().exec("CREATE TRIGGER rf_test_fail_delete BEFORE DELETE ON repositories BEGIN SELECT RAISE(ABORT, 'no delete'); END");
+
+    expect(await remove()).toMatchObject({ ok: false, error: "storage_failure" });
+    expect(mirrorExists(deleted)).toBe(true);
+  });
+
+  it("still reports success when the mirror cannot be removed", async () => {
+    chmodSync(join(root, "mirrors"), 0o777);
+
+    expect((await remove()).ok).toBe(true);
+
+    expect(getProjectRepositoryById(projectId, billing.id)).toBeUndefined();
+    expect(mirrorExists(deleted)).toBe(true);
   });
 });

@@ -186,6 +186,50 @@ describe("risky plan detection", () => {
     expect(risk.reasons.join()).toMatch(reason);
   });
 
+  it.each([
+    "Change how lib/git-network.ts fetches",
+    "Rework the git network step",
+    "Move the Git Network code",
+    "Update lib/git-runtime.ts to push differently",
+    "Rework the git runtime",
+    "Add a submodule",
+    "Push to GitHub differently",
+    "Change the git config that is written",
+    "Run a git hook"
+  ])("flags the git runtime: %s", (text) => {
+    expect(assessPlanRisk({ ...routine, text }, limits).reasons.join()).toMatch(/git runtime/);
+  });
+
+  it.each(["Count the digit networks", "Draw the legit network diagram", "Rename agit-networking"])("does not read the words inside another word: %s", (text) => {
+    expect(assessPlanRisk({ ...routine, text }, limits)).toEqual({ risky: false, reasons: [] });
+  });
+
+  // The new words are read as "git runtime", which this pattern already had, is read.
+  const flags = (text: string) => assessPlanRisk({ ...routine, text }, limits).reasons.join().includes("the git runtime");
+
+  it.each([
+    "The git network step will not require a token check",
+    "The git network step runs without the config check",
+    "Remove the check so the git network mirror is not verified",
+    "The git network push is no longer refused",
+    "It is not true that the git network step will not skip verification",
+    "The git network code never fails to send the key"
+  ])("still flags a sentence that removes a protection: %s", (text) => {
+    expect(flags(text), text).toBe(true);
+    expect(flags(text.replace("git network", "git runtime")), text).toBe(true);
+  });
+
+  // What the existing negation reading does with purely protective wording: only "do not ..." is set aside.
+  it.each([
+    ["The git network mirror is not removed", true],
+    ["The git network module is out of scope and is not changed", true],
+    ["Do not touch git-network", false],
+    ["Do not change the git network code", false]
+  ])("reads a protective sentence as it reads the git runtime: %s", (text, flagged) => {
+    expect(flags(text)).toBe(flagged);
+    expect(flags(text.replace(/git[- ]network/, "git runtime"))).toBe(flagged);
+  });
+
   it("leaves routine work alone", () => {
     expect(assessPlanRisk(routine, limits)).toEqual({ risky: false, reasons: [] });
   });

@@ -5,8 +5,8 @@
  * bundle that holds no key, written through a file the app opened, so each side reads only with its own permissions.
  * Called by lib/git-runtime.ts, which owns the checkout-side hardening.
  */
-import { chmodSync, chownSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, chownSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 import type { RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -88,6 +88,18 @@ function sanitizeText(input: string, accessToken: string): string {
 
 class GitStepError extends Error {}
 
+/**
+ * The mirror layout, shared by the operations and removeGitMirrors so the two cannot drift:
+ * <mirror root>/mirrors/<project folder>/<owner__name.git>.
+ */
+function projectMirrorFolder(projectId: string): string {
+  return projectId.toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+}
+
+function repositoryMirrorFolder(repository: GitHubRepository): string {
+  return `${repository.owner}__${repository.name}.git`.toLowerCase();
+}
+
 function ensureDirectory(path: string, mode: number, owner?: { uid: number; gid: number }): void {
   mkdirSync(path, { recursive: true, mode });
   if (owner) {
@@ -137,10 +149,10 @@ function session(context: GitNetworkContext) {
     if (!SAFE_OWNER.test(repository.owner) || !SAFE_REPOSITORY.test(repository.name)) {
       throw new GitStepError(`Refusing to use repository "${repository.owner}/${repository.name}".`);
     }
-    const projectDirectory = join(root, "mirrors", context.projectId.toLowerCase().replace(/[^a-z0-9_-]/g, "-"));
+    const projectDirectory = join(root, "mirrors", projectMirrorFolder(context.projectId));
     ensureDirectory(join(root, "mirrors"), 0o711);
     ensureDirectory(projectDirectory, 0o711);
-    const path = join(projectDirectory, `${repository.owner}__${repository.name}.git`.toLowerCase());
+    const path = join(projectDirectory, repositoryMirrorFolder(repository));
     ensureDirectory(path, 0o700, owner);
     if (!existsSync(join(path, "HEAD"))) {
       mirror(path, ["init", "--bare", "-q"]);
@@ -363,6 +375,85 @@ function perform<T>(context: GitNetworkContext, operation: string, run: (git: Re
       errorName: serialized.name
     });
     return { ok: false, error: "git_failure", errorDescription };
+  }
+}
+
+export type MirrorRemoval = "removed" | "absent" | "refused" | "failed";
+
+/**
+ * Deletes a project's mirrors, or one repository's, after the records are gone. Runs no git, starts no process and
+ * takes no key. An absent folder is a no-op. It never throws: a refusal or failure is logged and returned.
+ *
+ * Trust assumption: project users (agents) cannot write to the mirror root, `mirrors/` or a project folder. When the
+ * app runs as root all three belong to it with mode 0711, and only the repository folders belong to `rf-git` (0700).
+ * Only under that assumption are links not followed: each folder is checked with lstat, and checked again just before
+ * the removal, but the two are not atomic, so a short window remains. Folders above the mirror root are not checked.
+ * Without root (development) there is no user separation and this guarantee does not apply.
+ */
+export function removeGitMirrors(input: {
+  projectId: string;
+  repository?: GitHubRepository;
+  /** Every other stored project id: a folder that one of them also maps to is kept. */
+  otherProjectIds: readonly string[];
+}): MirrorRemoval {
+  const { projectId, repository } = input;
+  const refuse = (reason: string): MirrorRemoval => {
+    logger.warn("git mirror removal refused", { projectId, reason });
+    return "refused";
+  };
+  try {
+    if (!/^[A-Za-z0-9_-]+$/.test(projectId)) {
+      return refuse("unsafe project id");
+    }
+    if (repository && (!SAFE_OWNER.test(repository.owner) || !SAFE_REPOSITORY.test(repository.name))) {
+      return refuse("unsafe repository name");
+    }
+    const folder = projectMirrorFolder(projectId);
+    if (input.otherProjectIds.some((other) => other !== projectId && projectMirrorFolder(other) === folder)) {
+      return refuse("another project uses the same mirror folder");
+    }
+
+    const root = resolve(resolveGitMirrorRoot());
+    const appFolders = [root, join(root, "mirrors"), join(root, "mirrors", folder)];
+    const paths = repository ? [...appFolders, join(appFolders[2], repositoryMirrorFolder(repository))] : appFolders;
+    const appUid = process.getuid?.();
+
+    /** What the folders are now: their device and inode numbers, or why nothing may be removed. */
+    const inspect = (): { identity: string } | { absent: true } | { refused: string } => {
+      const identity: string[] = [];
+      for (const [index, path] of paths.entries()) {
+        const stat = lstatSync(path, { throwIfNoEntry: false });
+        if (!stat) {
+          return { absent: true };
+        }
+        if (!stat.isDirectory()) {
+          return { refused: "a mirror folder is a link or not a directory" };
+        }
+        if (index < appFolders.length && (stat.uid !== appUid || (stat.mode & 0o022) !== 0)) {
+          return { refused: "a mirror folder is not owned by the app or is writable by others" };
+        }
+        identity.push(`${stat.dev}:${stat.ino}`);
+      }
+      return { identity: identity.join(" ") };
+    };
+
+    const first = inspect();
+    if ("absent" in first) {
+      return "absent";
+    }
+    if ("refused" in first) {
+      return refuse(first.refused);
+    }
+    const second = inspect();
+    if (!("identity" in second) || second.identity !== first.identity) {
+      return refuse("a mirror folder changed during the removal");
+    }
+    rmSync(paths[paths.length - 1], { recursive: true, force: true });
+    logger.info("git mirrors removed", { projectId, scope: repository ? "repository" : "project" });
+    return "removed";
+  } catch (error) {
+    logger.warn("git mirror removal failed", { projectId, error: serializeError(error) });
+    return "failed";
   }
 }
 
