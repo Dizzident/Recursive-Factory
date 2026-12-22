@@ -1,9 +1,11 @@
 import { clearFailures } from "@/lib/autonomy/guards";
 import { getLogger } from "@/lib/logging/logger";
 import { getSessionById, recordAgentTurn } from "@/lib/mock-db";
+import { redactText } from "@/lib/playbooks/text";
 
 const logger = getLogger("autonomy.turns");
-const MAX_TEXT = 4000;
+export const MAX_TEXT = 4000;
+const MAX_REPLY_TEXT = 2000;
 const EVALUATION_DELAY_MS = Number(process.env.RF_AUTOPILOT_EVAL_DELAY_MS || "5000");
 
 function isTestRuntime(): boolean {
@@ -29,7 +31,9 @@ export function noteAgentTurnEnded(sessionId: string, result: { subtype: string;
     state: "idle",
     endedAt: new Date().toISOString(),
     subtype: result.subtype,
-    lastText: result.text?.slice(-MAX_TEXT)
+    lastText: result.text?.slice(-MAX_TEXT),
+    // Redacted from the whole message: a cut through a secret leaves a fragment the patterns no longer recognise.
+    ...(result.text ? { replyText: redactText(result.text.trim()).slice(-MAX_REPLY_TEXT) } : {})
   });
   if (session.status === "executing" && result.subtype === "success") {
     // A completed turn means the resumed agent is working again: earlier resume attempts no longer count.
