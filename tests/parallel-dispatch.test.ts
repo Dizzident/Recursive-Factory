@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { dispatchProject, getWaitingBatches, groupTasks, releaseInterruptedPlans, startBlocker, startOrQueueSession, startWaitingSessions } from "@/lib/autonomy/dispatcher";
+import { BACKFILLS_PER_WAITING_PLAN, dispatchProject, getWaitingBatches, groupTasks, releaseInterruptedPlans, startBlocker, startOrQueueSession, startWaitingSessions } from "@/lib/autonomy/dispatcher";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { enqueueBackgroundJob, waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
 import { areaOfPath, areasFromPaths, areasOverlap, changedPathsFromPlanText, firstConflict, firstOverlap, isExclusive, predictAreas, predictAreasFromText, SHAREABLE_AREAS } from "@/lib/dispatch/areas";
@@ -62,6 +62,14 @@ describe("area prediction", () => {
     expect(predictAreas("Be nicer to people")).toEqual(["unknown"]);
     expect(isExclusive(predictAreas(""))).toBe(true);
     expect(isExclusive(["lib/a"])).toBe(false);
+  });
+
+  it("gives each API route its own area, and a plan naming the whole app/api folder still covers them", () => {
+    expect(areaOfPath("app/api/claude/stream/route.ts")).toBe("app/api/claude");
+    expect(areaOfPath("app/api/projects/[projectId]/repositories/route.ts")).toBe("app/api/projects");
+    expect(firstOverlap(areasFromPaths(["app/api/claude/stream/route.ts"]), areasFromPaths(["app/api/projects/route.ts"]))).toBeUndefined();
+    expect(firstOverlap(areasFromPaths(["app/api/"]), areasFromPaths(["app/api/projects/route.ts"]))).toBe("app/api / app/api/projects");
+    expect(areaOfPath("app/(workspace)/projects/page.tsx")).toBe("app/(workspace)/projects");
   });
 
   it("finds overlaps between related areas; unknown only collides with unknown", () => {
@@ -458,6 +466,47 @@ describe("plans waiting for another session's area", () => {
     // A planned session that can start still counts.
     plannedIn(["lib/other"], 2);
     expect(planningSlots(PROJECT)).toBe(before - 1);
+  });
+
+  it("let a few batches use their areas meanwhile, never a running session's, and then hold them again", async () => {
+    setProjectMaxParallelSessions(PROJECT, 4);
+    const busy = executingSession({ idle: false });
+    patchSession(busy.id, { areas: ["lib/aaa"] });
+    const waiting = plannedIn(["lib/aaa", "lib/b1", "lib/b2", "lib/b3"], 1);
+    expect(plansWaitingForArea(PROJECT).map((session) => session.id)).toEqual([waiting.id]);
+    task("Tidy lib/b1/one.ts");
+    task("Tidy lib/b2/two.ts");
+    task("Tidy lib/b3/three.ts");
+    task("Tidy lib/aaa/four.ts");
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    expect(startAgent).toHaveBeenCalledTimes(BACKFILLS_PER_WAITING_PLAN);
+    const reasons = getWaitingBatches(PROJECT).map((entry) => entry.reason);
+    // The third batch in the plan's areas waits for the plan, and work on the running session's area waits for it.
+    expect(reasons.some((reason) => reason.includes(`"${waiting.id}"`) && reason.includes("lib/b3"))).toBe(true);
+    expect(reasons.some((reason) => reason.includes(`"${busy.id}"`) && reason.includes("lib/aaa"))).toBe(true);
+
+    // The plan now waits for the running session and the batches that used its areas, and its areas hold again.
+    // The stand-in startAgent does not move them on; the real start does.
+    for (const session of listSessionsForProject(PROJECT).filter((candidate) => candidate.id !== waiting.id && candidate.status === "approved" && candidate.dispatchedTaskIds?.length)) {
+      transitionSession(session.id, "executing");
+    }
+    transitionSession(busy.id, "completed");
+    expect(startBlocker(getSessionById(waiting.id)!)).toMatch(/both change lib\/b[12]/);
+    startAgent.mockClear();
+    clearQueuedTasks();
+    task("Tidy lib/b3/five.ts");
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it("still keep their areas from new batches when they can start, only a slot is missing", async () => {
+    setProjectMaxParallelSessions(PROJECT, 4);
+    const ready = plannedIn(["lib/ccc"], 1);
+    expect(plansWaitingForArea(PROJECT)).toEqual([]);
+    task("Tidy lib/ccc/one.ts");
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(getWaitingBatches(PROJECT)[0].reason).toContain(`"${ready.id}"`);
   });
 
   it("stop new planning once two per slot are waiting", () => {

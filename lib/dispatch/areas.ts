@@ -64,7 +64,9 @@ export function areaOfPath(path: string): string {
   if (segments.join("/") === "scripts/run-data-upgrades.mjs") {
     return "lib/mock-db";
   }
-  const depth = root === "app" && segments[1]?.startsWith("(") ? 3 : 2;
+  // Page groups and API routes go one level deeper: every API route under one `app/api` area kept unrelated routes apart
+  // (2026-12-22: app/api/claude/stream and app/api/projects collided).
+  const depth = root === "app" && (segments[1]?.startsWith("(") || segments[1] === "api") ? 3 : 2;
   return segments.slice(0, depth).join("/").replace(/\.(tsx?|mjs|md|json)$/, "");
 }
 
