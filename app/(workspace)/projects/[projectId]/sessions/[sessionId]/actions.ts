@@ -127,7 +127,7 @@ export async function proposePlanAction(formData: FormData) {
 
       // A person approves this plan, so an owner that could not be consulted is named in it.
       const planText = owners?.unavailable.length ? `${result.planText}\n\nNote: ${describeUnavailableOwners(owners.unavailable)}` : result.planText;
-      setSessionPlan(sessionId, planText, { summary: result.summary, refinement });
+      setSessionPlan(sessionId, planText, { summary: result.summary, refinement, planCommit: result.planCommit });
       setMeta({ planSteps: result.plan.steps.length });
       redirect(basePath);
     }

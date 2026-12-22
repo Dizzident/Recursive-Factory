@@ -3415,7 +3415,7 @@ export function listSessionsAwaitingReflection(): Session[] {
 export function setSessionPlan(
   sessionId: string,
   plan: string,
-  options?: { summary?: Session["planSummary"]; refinement?: string }
+  options?: { summary?: Session["planSummary"]; refinement?: string; planCommit?: string }
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
@@ -3425,6 +3425,8 @@ export function setSessionPlan(
   const updated: Session = {
     ...session,
     plan,
+    // Belongs to this plan: a new one replaces or clears it.
+    planCommit: options?.planCommit,
     planSummary: options?.summary ?? session.planSummary,
     refinement: options?.refinement ?? session.refinement,
     status: "approved",

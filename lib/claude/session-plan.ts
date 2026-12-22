@@ -1,6 +1,8 @@
 import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
+import { describePlanDrift } from "@/lib/plan-drift";
+import type { PlanDrift } from "@/lib/plan-drift";
 import { capText, redactText } from "@/lib/playbooks/text";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { readPackageScripts } from "@/lib/package-scripts";
@@ -47,7 +49,7 @@ export interface SessionPlanInput {
 }
 
 export type SessionPlanResult =
-  | { ok: true; plan: StructuredPlan; planText: string; summary: PlanSummary }
+  | { ok: true; plan: StructuredPlan; planText: string; summary: PlanSummary; planCommit?: string }
   | { ok: false; reason: string; authUnavailable: boolean };
 
 export type OneShotRunner = (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
@@ -368,7 +370,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     plan.assumptions.push(...missingScriptNotes(plan.steps, packageScripts.scripts));
   }
 
-  return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan) };
+  return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan), planCommit: input.checkout?.baseCommit };
 }
 
 /** `Bash(rm *)` reads as `rm`; any other rule shape is quoted as it is. */
@@ -382,7 +384,8 @@ function deniedName(rule: string): string {
  */
 export function buildExecutionPrompt(
   session: Pick<Session, "initialPrompt" | "plan" | "refinement"> & { id?: string; projectId?: string; worktreePath?: string; branchName?: string; baseBranch?: string },
-  disallowedTools?: readonly string[]
+  disallowedTools?: readonly string[],
+  drift?: PlanDrift
 ): string {
   const approvedPlan = session.plan
     .split("\n")
@@ -425,6 +428,7 @@ export function buildExecutionPrompt(
     approvedPlan,
     "",
     "Carry out the approved plan step by step. If you reach a blocker that needs a human decision, stop and explain it.",
+    ...(drift ? describePlanDrift(drift) : []),
     ...workingRules
   );
   return sections.join("\n");
@@ -438,10 +442,11 @@ export function buildExecutionPrompt(
 export function initialExecutionPrompt(
   session: Pick<Session, "initialPrompt" | "plan" | "refinement" | "claudeSessionId"> & { id?: string; projectId?: string; worktreePath?: string; branchName?: string; baseBranch?: string },
   runtimeClaudeSessionId?: string,
-  disallowedTools?: readonly string[]
+  disallowedTools?: readonly string[],
+  drift?: PlanDrift
 ): string {
   if (runtimeClaudeSessionId?.trim() || session.claudeSessionId?.trim()) {
     return "";
   }
-  return buildExecutionPrompt(session, disallowedTools);
+  return buildExecutionPrompt(session, disallowedTools, drift);
 }

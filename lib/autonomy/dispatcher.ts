@@ -470,7 +470,7 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
   }
 
   const session: Session = createSession({ projectId, userId: actor, agentId, initialPrompt: brief });
-  setSessionPlan(session.id, planResult.planText, { summary: planResult.summary, refinement: "" });
+  setSessionPlan(session.id, planResult.planText, { summary: planResult.summary, refinement: "", planCommit: planResult.planCommit });
   patchSession(session.id, { type: "improvement", dispatchedTaskIds: taskIds, areas: planAreas(brief, planResult) });
   for (const task of tasks) {
     patchImprovementTask(task.id, { status: "testing", dispatchSessionId: session.id, holdUntil: undefined, holdReason: undefined, spendApprovedAt: undefined });
@@ -614,7 +614,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     }
     facts = planFacts(revised, facts.owners);
     revisions += 1;
-    setSessionPlan(sessionId, revised.planText, { summary: revised.summary, refinement: "" });
+    setSessionPlan(sessionId, revised.planText, { summary: revised.summary, refinement: "", planCommit: revised.planCommit });
     patchSession(sessionId, { areas: planAreas(brief, revised) });
     recordAutopilotEvent({
       projectId,
