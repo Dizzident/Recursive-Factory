@@ -121,7 +121,7 @@ characters with a visible truncation marker. The output is available as `{{colle
 | `costs` | Claude spend in the window from the cost ledger, per day, source and playbook |
 | `improvement_queue` | open improvement tasks (queued, testing, approved), oldest first, with age |
 | `playbook_runs` | latest run of every other playbook of the project and unacknowledged attention items |
-| `playbook_review` | for the reviewer's target playbooks: current version, recent runs with objective signals, grades, reports, linked feedback, attention outcomes, reference examples, pending/rejected proposals, outcome checks (redacted; own 24000-character cap, split per playbook) |
+| `playbook_review` | for the reviewer's target playbooks: current version, recent runs with objective signals, grades, reports, linked feedback, attention outcomes, reference examples, pending/rejected proposals, outcome checks (redacted; own 24000-character cap: each playbook's header, proposals and ungraded runs with their signals are placed first, space a short section does not need goes to longer ones, and instructions and prompt template get what is left, an excerpt when nothing is ungraded, labelled when shortened or omitted) |
 | `feedback` | new application-level user feedback with the session / investigation it concerns (playbook-run feedback is left to the reviewer) |
 | `deployment` | process uptime, Node and Claude CLI versions, scheduler jobs, database/log size, disk usage of the data/code/log roots, the shared checkout's HEAD (read from `.git` files, no git process), latest GitHub Actions runs of the default branch (read-only, stored connection; skipped without one) |
 
