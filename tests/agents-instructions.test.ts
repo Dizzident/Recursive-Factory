@@ -62,6 +62,9 @@ describe("AGENTS.md session rules", () => {
     for (const rule of [
       "A change that adds or alters a dependency in `package.json`, or otherwise changes something Security reviews (sign-in, secrets, sandbox, git, logging, containers, host scripts), adds one line at the top of the list in `docs/security/change-log.md` in the same commit.",
       "The exact format is `- YYYY-MM-DD, <session id>: what changed; why it is acceptable`, with the session id taken from the branch `rf/session-<id>`.",
+      "A line for a change that weakens a check also says that it is a weakening (`docs/security/policy.md` §7), and who accepted it and when (for example, a person at plan approval, with the date).",
+      "If no person has accepted it yet, the line says so; never record an approval that did not happen.",
+      'Any count or "all X do Y" claim in the line names how it was measured (the command or function, and the commits compared) or lists the items.',
     ]) {
       expect(section).toContain(rule);
     }
@@ -133,6 +136,24 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("keeps plan edits to the session's own task", () => {
+    expect(sessionSection()).toContain(
+      "In `IMPLEMENTATION_PLAN.md`, tick or edit only the checkbox lines of your own task. Never tick, reword, reorder or reformat another task's lines; record new work as new lines.",
+    );
+  });
+
+  it("asks to append Known gaps without renumbering them", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "Before adding a Known gap to `docs/security/threat-model.md`, run `git merge rf/integration` (if that branch exists).",
+      "Add the gap as a new last item with the next free number.",
+      "Never renumber or reorder existing gaps, which are cited by number; edit an existing gap only when your task changes that risk.",
+      "If a later merge conflicts there, keep both sides' gaps, give your own new gap the next number and update your references to it.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("warns about schema-version collisions between parallel sessions", () => {
     const section = sessionSection();
     for (const rule of [
@@ -152,6 +173,21 @@ describe("AGENTS.md session rules", () => {
       "`tests/setup.ts` resets the database in `beforeEach`, so seed in `beforeEach` or inside the test, not in `beforeAll`.",
       "When a rendered page can include `AutoRefresh` (directly or through a shared component), mock `@/components/auto-refresh`, and mock `next/link` as the existing page tests do.",
       "After changing a shared page or component, search `tests/` for its import and run those files; this does not replace the full `npm test` before committing.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
+  it("says test files share the RF_* paths and a flaky-test fix must be shown to take effect", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "All test files in one `npm test` run share the same RF_* paths",
+      "`RF_SOURCE_CODE_ROOT`, `RF_RUNTIME_DATA_ROOT` and `RF_USER_HOME_ROOT` override the matching stored system settings, so changing the setting does nothing while the variable is set.",
+      '`vi.stubEnv("RF_SOURCE_CODE_ROOT", dir)`',
+      "call `vi.unstubAllEnvs()` in `afterEach` or `finally`, so it runs even when the test fails.",
+      "Never point the root at a real host path for file work, and delete only inside your own directory.",
+      "assert that the isolation took effect",
+      "or run the colliding test files together several times. One passing run is not evidence.",
     ]) {
       expect(section).toContain(rule);
     }

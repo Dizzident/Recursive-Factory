@@ -1,4 +1,4 @@
-import { actsOnMention, mentionsWithIntent } from "@/lib/autonomy/hard-stops";
+import { actsOnMention, mentionsWithIntent, setAsideSentences, splitSentences } from "@/lib/autonomy/hard-stops";
 import { nextCronRun } from "@/lib/cron";
 import type {
   HardStopFinding,
@@ -225,6 +225,47 @@ export function detectHardStops(text: string): HardStopCategory[] {
   return [...found];
 }
 
+export interface SetAsideMention {
+  /** Position of the sentence in `splitSentences(text)`; the neighbours have positions too. */
+  position: number;
+  sentence: string;
+  /** The nearest sentences with text, and the nearest heading above, so the reader sees what the sentence belongs to. */
+  before?: string;
+  after?: string;
+  heading?: string;
+  positions: { before?: number; after?: number; heading?: number };
+  categories: HardStopCategory[];
+}
+
+/**
+ * The mentions `detectHardStops` set aside as negated or protective, one entry per sentence, only for categories it did
+ * not find anyway. A second check reads these (lib/autonomy/policy-intent.ts); it can add their categories, never remove one.
+ */
+export function setAsideMentions(text: string): SetAsideMention[] {
+  const found = new Set(detectHardStops(text));
+  const sentences = splitSentences(text);
+  const bySentence = new Map<number, HardStopCategory[]>();
+  for (const { category, pattern } of HARD_STOP_PATTERNS) {
+    if (category === "agent_requested" || found.has(category)) continue;
+    for (const position of setAsideSentences(text, pattern)) {
+      bySentence.set(position, [...(bySentence.get(position) ?? []), category]);
+    }
+  }
+  const filled = sentences.flatMap((sentence, position) => (sentence.trim() ? [position] : []));
+  return [...bySentence]
+    .sort(([a], [b]) => a - b)
+    .map(([position, categories]) => {
+      const at = filled.indexOf(position);
+      const positions = {
+        before: filled[at - 1],
+        after: filled[at + 1],
+        heading: filled.slice(0, at).reverse().find((index) => /^\s*#|:\s*$/.test(sentences[index]))
+      };
+      const read = (index: number | undefined) => (index === undefined ? undefined : sentences[index].trim());
+      return { position, sentence: sentences[position].trim(), before: read(positions.before), after: read(positions.after), heading: read(positions.heading), positions, categories };
+    });
+}
+
 // --- Policy resolution ---
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -375,6 +416,7 @@ export const OWNER_TIGHTENING_STOPS: ReadonlySet<HardStopCategory> = new Set<Har
  */
 export const GATE_CODE_FILES: readonly string[] = [
   "lib/autonomy/hard-stops.ts",
+  "lib/autonomy/policy-intent.ts",
   "lib/autonomy/dispatcher.ts",
   "lib/autonomy/finished-work.ts",
   "lib/autonomy/decisions.ts",

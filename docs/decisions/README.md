@@ -23,3 +23,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0011-owners-clear-plan-stops.md` | Owners may clear some hard stops on a plan |
 | `0012-owners-clear-stricter-changes.md` | Owners may clear stricter-only changes; plans are redone before a person is asked |
 | `0013-reflect-once-on-a-cheaper-model.md` | Reflect at most once, on a cheaper capped model |
+| `0014-second-check-of-set-aside-stops.md` | A second check of set-aside hard stops, which can only add them |

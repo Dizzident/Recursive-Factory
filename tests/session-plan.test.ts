@@ -209,6 +209,17 @@ describe("buildExecutionPrompt working rules", () => {
     }
   });
 
+  it("asks for the typecheck and tests to be chained to the commit, with or without a plan", () => {
+    for (const plan of ["Steps:\n1. Do it", ""]) {
+      const rule = rulesFor(plan)
+        .split("\n")
+        .find((line) => line.startsWith("- Before each commit, run the project's typecheck and tests."))!;
+      expect(rule).toContain(
+        "Chain them to the commit with `&&` (for example `npm run typecheck && npm test > <log> 2>&1 && git commit ...`), and never separate a check from the commit with `;` or by only printing its exit code."
+      );
+    }
+  });
+
   it("asks for a commit per phase and a progress note, keeping the secret and hard-stop limits", () => {
     for (const plan of ["Steps:\n1. Do it", ""]) {
       const rules = rulesFor(plan);

@@ -27,6 +27,8 @@ export interface ClaudeOneShotInput {
   systemPrompt?: string;
   maxTurns?: number;
   timeoutMs?: number;
+  /** Also deny the file tools: the run judges only the text in its prompt. */
+  noTools?: boolean;
   /** Resume an existing Claude session (e.g. the execution run) so the turn has its full context. */
   resumeSessionId?: string;
   /** With resumeSessionId: branch into a new session instead of appending to the original. */
@@ -113,7 +115,7 @@ async function resolveProjectRuntime(projectId: string): Promise<ClaudeOneShotRu
 export function buildOneShotArgs(
   input: Pick<
     ClaudeOneShotInput,
-    "systemPrompt" | "maxTurns" | "resumeSessionId" | "forkSession" | "jsonSchema" | "maxBudgetUsd" | "model" | "effort"
+    "noTools" | "systemPrompt" | "maxTurns" | "resumeSessionId" | "forkSession" | "jsonSchema" | "maxBudgetUsd" | "model" | "effort"
   >
 ): string[] {
   const args = [
@@ -122,10 +124,9 @@ export function buildOneShotArgs(
     "json",
     "--max-turns",
     String(input.maxTurns ?? DEFAULT_MAX_TURNS),
-    "--allowedTools",
-    READ_ONLY_TOOLS.join(","),
+    ...(input.noTools ? [] : ["--allowedTools", READ_ONLY_TOOLS.join(",")]),
     "--disallowedTools",
-    WRITE_TOOLS.join(",")
+    (input.noTools ? [...READ_ONLY_TOOLS, ...WRITE_TOOLS, "Task", "Agent", "Skill"] : WRITE_TOOLS).join(",")
   ];
   if (input.systemPrompt?.trim()) {
     args.push("--append-system-prompt", input.systemPrompt.trim());

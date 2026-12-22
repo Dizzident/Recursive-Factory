@@ -233,13 +233,35 @@ export function actsOnMention(sentence: string, start: number, mention: string):
   return removesSafeguard || near.some((word) => ACTS_ON.has(word)) || (!compound && lead.slice(-NEGATION_WINDOW).some((word) => NEGATORS.has(word)));
 }
 
+/** The sentences the reading works on: lines, ";" parts and sentence ends. */
+export function splitSentences(text: string): string[] {
+  return text.split(/\n|;|(?<=[.!?])\s+/);
+}
+
+function everyMatch(pattern: RegExp): RegExp {
+  return new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
+}
+
+/** Positions (in `splitSentences`) of the sentences with a mention of the pattern that is set aside as negated or protective. */
+export function setAsideSentences(text: string, pattern: RegExp): number[] {
+  const search = everyMatch(pattern);
+  return splitSentences(text).flatMap((sentence, position) => {
+    search.lastIndex = 0;
+    for (let match = search.exec(sentence); match; match = search.exec(sentence)) {
+      if (isProtective(sentence, match.index, match[0])) return [position];
+      search.lastIndex = match.index + 1;
+    }
+    return [];
+  });
+}
+
 /**
  * True when the text mentions the pattern anywhere other than clearly negated or protective. With `counts`, a mention
  * that is not protective counts only when `counts` also says so.
  */
 export function mentionsWithIntent(text: string, pattern: RegExp, counts?: (sentence: string, start: number, mention: string) => boolean): boolean {
-  const search = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
-  for (const sentence of text.split(/\n|;|(?<=[.!?])\s+/)) {
+  const search = everyMatch(pattern);
+  for (const sentence of splitSentences(text)) {
     search.lastIndex = 0;
     for (let match = search.exec(sentence); match; match = search.exec(sentence)) {
       if (!isProtective(sentence, match.index, match[0]) && (!counts || counts(sentence, match.index, match[0]))) {

@@ -45,6 +45,14 @@ describe("resolveAdditionsOnly", () => {
   it("resolves nothing for another file", () => {
     expect(resolveAdditionsOnly("shared.txt", merged)).toBeUndefined();
   });
+
+  // Security's documents whose lines must be merged by the session and reviewed, never by integration itself. This test
+  // fails if either file is ever added to the additions-only list in `lib/integration-additions.ts`.
+  it.each(["docs/security/threat-model.md", "docs/security/host-safety-list.md"])("never resolves %s itself", (path) => {
+    expect(additionsOnlyFile(path)).toBe(false);
+    // The same text resolves for a listed file (above), so the path is the only reason for the refusal.
+    expect(resolveAdditionsOnly(path, merged)).toBeUndefined();
+  });
 });
 
 describe("isMergeableText", () => {

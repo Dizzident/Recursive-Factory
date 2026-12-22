@@ -265,14 +265,14 @@ describe("secret-shaped values", () => {
 });
 
 describe("the gate when the workflow has no owner review step", () => {
-  it("still asks for an unavailable owner, a protected file or a security document", () => {
+  it("still asks for an unavailable owner, a protected file or a security document", async () => {
     owners();
     const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Improve" });
     patchSession(session.id, { dispatchedTaskIds: [] });
     const facts = { planText: "Tidy", newRepositories: 0, filesToModify: 1 };
-    expect(gatePlanWithoutReview(session.id, facts).outcome).toBe("auto");
-    expect(gatePlanWithoutReview(session.id, { ...facts, owners: { advice: "", weakens: [], unavailable: [{ ownerId: "o", ownerName: "Security", why: "failed" }] } }).outcome).toBe("ask");
-    expect(gatePlanWithoutReview(session.id, { ...facts, changedPaths: ["lib/autonomy/policy.ts"] })).toMatchObject({ outcome: "ask", ruleId: "hard_stop:policy_change" });
-    expect(gatePlanWithoutReview(session.id, { ...facts, changedPaths: ["docs/security/policy.md"] }).outcome).toBe("ask");
+    expect((await gatePlanWithoutReview(session.id, facts)).outcome).toBe("auto");
+    expect((await gatePlanWithoutReview(session.id, { ...facts, owners: { advice: "", weakens: [], unavailable: [{ ownerId: "o", ownerName: "Security", why: "failed" }] } })).outcome).toBe("ask");
+    expect((await gatePlanWithoutReview(session.id, { ...facts, changedPaths: ["lib/autonomy/policy.ts"] }))).toMatchObject({ outcome: "ask", ruleId: "hard_stop:policy_change" });
+    expect((await gatePlanWithoutReview(session.id, { ...facts, changedPaths: ["docs/security/policy.md"] })).outcome).toBe("ask");
   });
 });

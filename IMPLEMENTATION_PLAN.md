@@ -690,6 +690,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-690: `scanAuthz` counts a call to a same-file `function` helper only when that helper's own body makes a recognised check, and reads only the handler's own body with comments and literals blanked (`tests/owners-security.test.ts`). Helper chains, arrow-function and imported helpers, and `.tsx` helpers stay flagged
 - it-694: declined by the deciding person (2026-12-22); the weakening check and decision 0012's threat-model rule are unchanged
+- [x] it-707: `AGENTS.md` asks a change-log line for a weakening to say so and name who accepted it and when (or that no person has yet), and any count or "all X do Y" claim to show how it was measured or list the items (`tests/agents-instructions.test.ts`). Guidance only; the app does not check it
 ## Improvement tasks from s-1287: integration conflicts, reflection cost, queue triage
 
 - [x] it-646 / it-650: the conflict log entry names the session, branches and files (playbook log summaries pass a restricted subset), worktree sessions merge `rf/integration` before reporting done, and `run-data-upgrades.mjs` shares the schema dispatch area. The merge step is a written rule only
@@ -697,3 +698,11 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-672: duplicates merge before dispatch; likely already-fixed tasks wait for a person (`close_task`). Matching is by words and files, without a model call
 - [x] Owner notes: every task status change requires membership of the task's project
 - [ ] A person: merge `rf/integration` into main once it is clean and deploy; compare real reflection cost and accepted tasks before and after
+
+## Improvement task it-706 (s-1305): commits gated on the checks
+
+- [x] it-706: the execution prompt's before-commit rule asks for typecheck and tests to be chained to the commit with `&&`, never separated by `;` or by only printing the exit code (`tests/session-plan.test.ts`). Instruction wording only; nothing checks how a commit was made, not tried in a real Claude run, and not live until the operator redeploys
+
+## Improvement task it-711 (s-1311): integration conflicts on the plan and security documents
+
+- [x] it-711: `AGENTS.md` asks a session to edit only its own task's plan checkboxes and to append Known gaps without renumbering; tests check both rules, the gap numbering, and that integration never resolves the threat model or host safety list itself. The checkbox and gap rules are written only, not enforced by the app, and threat-model conflicts can still happen and go back to the session

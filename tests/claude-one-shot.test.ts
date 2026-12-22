@@ -46,6 +46,12 @@ describe("buildOneShotArgs", () => {
     expect(args).not.toContain("--json-schema");
   });
 
+  it("denies the file tools too when the run needs none", () => {
+    const args = buildOneShotArgs({ noTools: true });
+    expect(args).not.toContain("--allowedTools");
+    expect(args[args.indexOf("--disallowedTools") + 1].split(",")).toEqual(expect.arrayContaining(["Read", "Grep", "Glob", "Bash", "Edit", "Write", "Task"]));
+  });
+
   it("passes a JSON schema for structured output when given", () => {
     const schema = { type: "object", properties: { a: { type: "string" } }, required: ["a"] };
     const args = buildOneShotArgs({ jsonSchema: schema });
