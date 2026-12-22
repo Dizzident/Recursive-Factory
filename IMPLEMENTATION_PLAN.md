@@ -709,3 +709,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-678: an operator check runs the Claude auto-update once in the deployed container and confirms the npm prefix (`scripts/maintenance-check.mjs`, README, `tests/maintenance-check.test.ts`)
 - [x] it-679, it-683: queued tasks that look already done get a verify-first note from deployed tasks, ticked plan entries and commit subjects; nothing is closed or skipped (`lib/autonomy/prior-work.ts`, `tests/prior-work.test.ts`). Closing without a session needs a person's written confirmation, as a separate change
 - [ ] A person: after deploying, run `docker compose exec app node dist/maintenance-check.js`
+## Improvement task it-711 (s-1311): integration conflicts on the plan and security documents
+
+- [x] it-711: `AGENTS.md` asks a session to edit only its own task's plan checkboxes and to append Known gaps without renumbering; tests check both rules, the gap numbering, and that integration never resolves the threat model or host safety list itself. The checkbox and gap rules are written only, not enforced by the app, and threat-model conflicts can still happen and go back to the session
