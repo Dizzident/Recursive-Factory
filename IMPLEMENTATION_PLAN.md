@@ -732,3 +732,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-712: scheduled read-only CI watch of `rf/integration` and the default branch, one deduplicated fix task per failing test set with marked excerpts, result on the project page, deployment collector reads both branches (`lib/ci-watch/`, `lib/untrusted-text.ts`, `tests/ci-watch*.test.*`)
 - [ ] it-712, for a person: after deploy, check the watch against real GitHub (nothing was tried against it), including that the log redirect host is one `lib/github.ts` allows
+
+## Application update it-697 (s-1328): held-back protected files
+
+- [x] it-697: review pushes leave out `.github/**` and CODEOWNERS changes, a person is asked to apply them, and the worktree is kept until the default branch has them (`lib/git-protected-paths.ts`, `lib/held-files-decision.ts`, `tests/git-protected-push.test.ts`, `tests/held-files.test.ts`). Not tried against real GitHub
+- [ ] it-697, for a person: after deploy, re-run `scripts/check-git-token-isolation.mjs` (not run) and confirm GitHub accepts the first real filtered push

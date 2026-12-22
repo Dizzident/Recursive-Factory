@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { loadPolicy } from "@/lib/autonomy/policy-store";
+import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { onDispatchEvent } from "@/lib/dispatch/events";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { buildHandBackMessage, enqueueIntegration, integrationEnabled, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
@@ -193,6 +193,24 @@ describe.skipIf(process.getuid?.() === 0)("merging with real git", () => {
     const { runner, calls } = fakeRunner();
     await runIntegration(PROJECT, deps({ runner, hasScript: undefined }));
     expect(calls.filter((line) => !line.startsWith("npm ci"))).toEqual(["npm run typecheck", "npm test"]);
+  });
+
+  it("notes held files and asks a person to apply them when rf/integration is pushed", async () => {
+    setupRepo();
+    enqueueIntegration(acceptedSession("rf/a"));
+    branchWith(shared(), "rf/a", "a.txt", "a\n");
+    const actor = autopilotActorUserId(PROJECT)!;
+    connectGithubForUserOrg({ userId: actor, githubOrg: getParentRepositoryByProjectId(PROJECT)!.githubOrg, accessToken: "token" });
+    const held = { names: [".github/workflows/ci.yml"], omitted: 0, entries: [{ path: "a".repeat(64), value: "absent" }], since: "b".repeat(40) };
+    const push = vi.fn(() => ({ ok: true as const, value: { pushed: true as const, branch: "rf/integration", commits: 1, held } }));
+
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner, push }));
+
+    const items = listAttentionItems({ projectIds: [PROJECT] });
+    expect(items.find((item) => item.title.startsWith("rf/integration is ready"))?.detail).toContain("1 file under .github or CODEOWNERS was held back");
+    const decision = items.find((item) => item.decision?.dedupeKey.startsWith("held-files:"));
+    expect(decision?.decision?.action).toEqual({ type: "record_only", topic: "merge" });
+    expect(decision?.detail).toContain("rf/integration");
   });
 
   it("pushes only the integration branch for review, never the default branch", async () => {

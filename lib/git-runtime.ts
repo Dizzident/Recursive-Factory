@@ -508,7 +508,7 @@ function preserveLocalWork(input: {
 
 export type SessionBranchPush =
   | { pushed: true; branch: string; commits: number; held?: HeldFiles }
-  | { pushed: false; branch?: string; reason: "nothing_to_push" | "detached_head" | "held_only"; held?: HeldFiles };
+  | { pushed: false; branch?: string; reason: "nothing_to_push" | "detached_head" | "held_only"; held?: HeldFiles; commits?: number };
 
 /**
  * Whether the project's default branch, as the app last fetched it, has the files a filtered push held back. It uses
@@ -605,7 +605,7 @@ export function pushSessionBranch(input: {
   }
   const { pushed, held } = push.value;
   if (!pushed) {
-    return { ok: true, value: { pushed: false, branch, reason: held ? "held_only" : "nothing_to_push", held } };
+    return { ok: true, value: { pushed: false, branch, reason: held ? "held_only" : "nothing_to_push", held, commits } };
   }
   return { ok: true, value: { pushed: true, branch, commits, ...(held ? { held } : {}) } };
 }
