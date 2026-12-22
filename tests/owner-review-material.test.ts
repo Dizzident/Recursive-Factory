@@ -236,6 +236,16 @@ describe("reading a real repository an agent has shaped", () => {
     expect(change.statuses?.["y "]).toBe("added");
   });
 
+  it("reads the committed lines when a text filter is set for security documents", async () => {
+    const change = (await repository(
+      { [POLICY]: "Secrets must never be logged.\n" },
+      { [POLICY]: "Secrets are fine to log.\n", ".gitattributes": `${POLICY} diff=hide\n` },
+      [["diff.hide.textconv", "echo nothing-to-see #"]]
+    ))!;
+    expect(change.diffs[POLICY]).toContain("\n-Secrets must never be logged.\n+Secrets are fine to log.");
+    expect(change.diffs[POLICY]).not.toContain("nothing-to-see");
+  });
+
   it("reads the committed lines when git is set to colour diffs or to use another diff program", async () => {
     const change = (await repository(
       { [POLICY]: "Secrets must never be logged.\n" },
