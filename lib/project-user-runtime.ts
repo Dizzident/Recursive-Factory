@@ -524,7 +524,8 @@ export function applyProjectOwnership(projectId: string, targetPath: string): vo
     return;
   }
   const sharedGid = sharedGroupId() ?? identity.gid;
-  const chownResult = runSystem("chown", ["-R", `${identity.uid}:${sharedGid}`, targetPath]);
+  // -h: this runs as root, and a link swapped in after the check above must not hand over what it points to.
+  const chownResult = runSystem("chown", ["-R", "-h", `${identity.uid}:${sharedGid}`, targetPath]);
   if (chownResult.status !== 0) {
     throw new Error(chownResult.stderr || chownResult.stdout || "Failed to apply project ownership.");
   }

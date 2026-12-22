@@ -137,7 +137,8 @@ function ensurePermissions(identity, projectId) {
   // A code root created on the way must stay passable for project users; only the project folders are closed.
   mkdirSync(sourceCodeRoot, { recursive: true, mode: 0o755 });
   mkdirSync(projectRoot, { recursive: true, mode: 0o2770 });
-  run("chown", ["-R", `${identity.uid}:${identity.gid}`, projectRoot]);
+  // -h: as root, change a link itself and never what it points to; agents may be changing this tree.
+  run("chown", ["-R", "-h", `${identity.uid}:${identity.gid}`, projectRoot]);
   // As the project user when we are root: agents may be changing this tree, and a link they swap in mid-way must not
   // make root change modes elsewhere.
   const asProject = process.getuid?.() === 0 ? { uid: identity.uid, gid: identity.gid } : undefined;

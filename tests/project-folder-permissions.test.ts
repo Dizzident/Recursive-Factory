@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import Database from "better-sqlite3";
@@ -16,11 +16,15 @@ vi.mock("node:fs", async (importOriginal) => {
 
 // A test cannot switch users, so the uid and gid a command was to run as are recorded and then dropped.
 const chmodRuns = vi.hoisted(() => [] as Array<{ uid?: number; gid?: number }>);
+const chownRuns = vi.hoisted(() => [] as string[][]);
 const chmodFailure = vi.hoisted(() => ({ stderr: "" }));
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const spawnSync = (command: string, args: string[], options: Record<string, unknown> = {}) => {
     const { uid, gid, ...rest } = options as { uid?: number; gid?: number };
+    if (command === "chown") {
+      chownRuns.push(args);
+    }
     if (command === "chmod") {
       chmodRuns.push({ uid, gid });
       if (chmodFailure.stderr) {
@@ -146,6 +150,17 @@ describe("project folder modes at runtime", () => {
     expect(chmodRuns).toEqual([{ uid, gid }]);
   });
 
+  // Root runs this chown on a path the project user can swap for a link, so it must say it never follows one.
+  it("changes the owner of a link itself, never of what it points to", () => {
+    const projectRoot = makeOpenProject();
+    chownRuns.length = 0;
+
+    applyProjectOwnership(PROJECT_ID, join(projectRoot, "repo"));
+
+    const { uid, gid } = resolveProjectUnixIdentity(PROJECT_ID);
+    expect(chownRuns).toEqual([["-R", "-h", `${uid}:${gid}`, join(projectRoot, "repo")]]);
+  });
+
   it("reports a chmod that fails", () => {
     const projectRoot = makeOpenProject();
     chmodFailure.stderr = "chmod: changing permissions failed";
@@ -214,6 +229,18 @@ describe("project folder modes from the bootstrap script", () => {
     expect(mode(join(codeRoot, PROJECT_ID))).toBe(0o2770);
     expect(mode(codeRoot) & 0o001).toBe(0o001);
     expect(mode(join(homeRoot, resolveProjectUnixIdentity(PROJECT_ID).username))).toBe(0o700);
+  });
+
+  it("changes the owner of links in the project folder itself, never of what they point to", () => {
+    const projectRoot = makeOpenProject();
+    const log = join(root, "chown.log");
+    writeFileSync(join(stubPath, "chown"), `#!/bin/sh\necho "$@" >> '${log}'\n`);
+
+    bootstrap();
+
+    const calls = readFileSync(log, "utf8").split("\n").filter((line) => line.endsWith(` ${projectRoot}`));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatch(/^-R -h \d+:\d+ /);
   });
 
   it("exits non-zero when chmod fails, with the project folder itself closed", () => {
