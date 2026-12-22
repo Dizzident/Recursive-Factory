@@ -45,6 +45,7 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(console, "debug").mockImplementation(() => {});
   vi.spyOn(console, "info").mockImplementation(() => {});
+  vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
   actions.submitFeedbackAction.mockReset().mockResolvedValue({ ok: true });
   actions.claimFeedbackPromptAction.mockReset().mockResolvedValue({ show: true });
@@ -91,6 +92,21 @@ describe("report a problem form", () => {
 
     expect(box()!.value).toBe("Still unsent");
     expect(container.textContent).toContain("Could not send the feedback.");
+  });
+
+  it.each([
+    ["is sent", () => Promise.resolve({ ok: true })],
+    ["is refused", () => Promise.resolve({ ok: false })],
+    ["fails to send", () => Promise.reject(new Error("offline"))]
+  ])("never writes the report text to the client log when it %s", async (_name, outcome) => {
+    actions.submitFeedbackAction.mockImplementation(outcome);
+    await click("Report a problem");
+    await type("private-report-text");
+    await click("Send");
+
+    const logged = [console.debug, console.info, console.warn, console.error].flatMap((method) => vi.mocked(method).mock.calls);
+    expect(logged.length).toBeGreaterThan(0);
+    expect(JSON.stringify(logged)).not.toContain("private-report-text");
   });
 
   it("keeps an unsent draft when the one-click Good is sent", async () => {
