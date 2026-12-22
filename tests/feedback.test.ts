@@ -18,7 +18,9 @@ vi.mock("next/headers", () => ({
 }));
 
 import { claimFeedbackPromptAction, submitFeedbackAction, updateFeedbackStatusAction } from "@/app/(workspace)/feedback/actions";
-import { updateSystemSettings, getSystemSettings } from "@/lib/mock-db";
+import { FeedbackSlot } from "@/components/feedback-slot";
+import { applyPolicyChange } from "@/lib/autonomy/policy-store";
+import { updateSystemSettings, getSystemSettings, getFeedbackPromptState, createInvestigation } from "@/lib/mock-db";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { decideAndRemember, FEEDBACK_STORAGE_KEY, readPromptState } from "@/lib/feedback/client-state";
@@ -111,6 +113,48 @@ describe("feedback prompt sampling", () => {
     updateSystemSettings({ ...settings, feedbackCooldownMinutes: 0, feedbackSampleRate: 5 });
     expect(getSystemSettings()).toMatchObject({ feedbackCooldownMinutes: 0, feedbackSampleRate: 1 });
     expect(claimFeedbackPrompt(admin, "page", "/dashboard", "page:/dashboard:z", new Date(T0.getTime() + 60_000))).toEqual({ show: true });
+  });
+});
+
+describe("policy check-in switch", () => {
+  const admin = { id: "u-admin", role: "admin" as const };
+  const project = "p-recursive-core";
+  const setCheckins = (projectId: string, feedbackCheckins: boolean) =>
+    applyPolicyChange(projectId, { preset: "balanced", overrides: { notifications: { delivery: "immediate", feedbackCheckins } } }, admin.id);
+
+  it("refuses every subject of a switched-off project without using up any prompt state", () => {
+    const playbook = makePlaybook();
+    const run = createPlaybookRun({ playbookId: playbook.id, trigger: "manual" })!;
+    const investigation = createInvestigation({ projectId: project, userId: admin.id, query: "why", scope: "parent_repo" });
+    const subjects: [string, string, string][] = [
+      ["session", "s-1201", project],
+      ["plan", "s-1201", project],
+      ["investigation", investigation.id, project],
+      ["playbook_run", run.id, run.projectId],
+      ["page", `/projects/${project}/sessions`, project]
+    ];
+    for (const [subjectType, subjectId, projectId] of subjects) {
+      setCheckins(projectId, false);
+      expect(claimFeedbackPrompt(admin, subjectType, subjectId, `${subjectType}:${subjectId}`, T0)).toEqual({ show: false, reason: "disabled" });
+    }
+    expect(getFeedbackPromptState(admin.id)).toEqual({ shownItems: [] });
+
+    // other projects and pages outside a project still prompt
+    updateSystemSettings({ ...getSystemSettings(), feedbackCooldownMinutes: 0 });
+    expect(claimFeedbackPrompt(admin, "session", "s-1202", "session:s-1202", T0)).toEqual({ show: true });
+    expect(claimFeedbackPrompt(admin, "page", "/dashboard", "page:/dashboard", T0)).toEqual({ show: true });
+
+    setCheckins(project, true);
+    expect(claimFeedbackPrompt(admin, "session", "s-1201", "session:s-1201", T0)).toEqual({ show: true });
+  });
+
+  it("gives the widget no promptKey when off, and still accepts reported problems", () => {
+    const props = { subjectType: "session" as const, subjectId: "s-1201", pagePath: "/x", projectId: project, promptKey: "completed" };
+    expect(FeedbackSlot(props).props.promptKey).toBe("completed");
+    setCheckins(project, false);
+    expect(FeedbackSlot(props).props).toMatchObject({ subjectId: "s-1201", promptKey: undefined });
+    expect(FeedbackSlot({ ...props, projectId: undefined }).props.promptKey).toBe("completed");
+    expect(submitFeedback(admin, { subjectType: "session", subjectId: "s-1201", rating: "bad" })).toMatchObject({ ok: true });
   });
 });
 
