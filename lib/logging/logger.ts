@@ -167,7 +167,7 @@ function buildWinstonLogger(): winston.Logger {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (process.env.NODE_ENV === "production") {
-        throw new Error(`Unable to initialize file logging at ${resolvedLogDir}: ${message}`);
+        throw new Error(`Unable to initialize file logging at ${resolvedLogDir}: ${message}`, { cause: error });
       }
       transports.push(
         new winston.transports.Console({

@@ -18,7 +18,10 @@ export default async function SessionCreatorPage({
   await requireProjectAccess(projectId);
   const project = getProjectById(projectId);
   const agents = listAgents().filter((a) => a.isActive);
-  const priorSessions = listSessionsForProject(projectId).slice(0, 5);
+  // Every session can be linked, newest first. Ids break ties by their number (s-10 is newer than s-9).
+  const priorSessions = [...listSessionsForProject(projectId)].sort(
+    (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id, "en", { numeric: true })
+  );
   const repositories = listServiceRepositories(projectId);
   const query = await searchParams;
 

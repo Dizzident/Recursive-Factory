@@ -191,7 +191,7 @@ const HARD_STOP_PATTERNS: Array<{ category: HardStopCategory; pattern: RegExp }>
   {
     category: "agent_requested",
     pattern:
-      /\b(needs? (a |your )?(human|manual) (decision|input|approval|review)|requires? (a )?human|waiting (for|on) (a |your )?(human|decision|approval)|need your (decision|approval|permission)|i (am|\'m) blocked|cannot proceed without)\b/i
+      /\b(needs? (a |your )?(human|manual) (decision|input|approval|review)|requires? (a )?human|waiting (for|on) (a |your )?(human|decision|approval)|need your (decision|approval|permission)|i (am|'m) blocked|cannot proceed without)\b/i
   }
 ];
 

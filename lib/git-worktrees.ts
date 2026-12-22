@@ -38,11 +38,11 @@ export interface BriefBranches {
 /** Branch names a brief asks for ("create your branch `rf/x` from the local branch `rf/y`"). Unsafe names are ignored. */
 export function parseBriefBranches(text: string): BriefBranches {
   const result: BriefBranches = {};
-  const branch = /\b(?:create|use|work on)\b[^\n`]{0,40}\bbranch\b[^\n`]{0,20}`(rf\/[A-Za-z0-9._\/-]+)`/i.exec(text) ?? /\bbranch\s+(rf\/[A-Za-z0-9._\/-]+)\s+from\b/i.exec(text);
+  const branch = /\b(?:create|use|work on)\b[^\n`]{0,40}\bbranch\b[^\n`]{0,20}`(rf\/[A-Za-z0-9._/-]+)`/i.exec(text) ?? /\bbranch\s+(rf\/[A-Za-z0-9._/-]+)\s+from\b/i.exec(text);
   if (branch && SAFE_BRANCH_NAME.test(branch[1])) {
     result.branch = branch[1];
   }
-  const base = /\bfrom\s+(?:the\s+)?(?:local\s+)?branch\s+`?([A-Za-z0-9._\/-]+)`?/i.exec(text);
+  const base = /\bfrom\s+(?:the\s+)?(?:local\s+)?branch\s+`?([A-Za-z0-9._/-]+)`?/i.exec(text);
   if (base && SAFE_BRANCH_NAME.test(base[1])) {
     result.base = base[1];
   }

@@ -49,7 +49,7 @@ describe("compose: the agent host service", () => {
   });
 
   it("declares the run volume", () => {
-    expect(read("docker-compose.yml")).toMatch(/^volumes:[\s\S]*^  rf_run:/m);
+    expect(read("docker-compose.yml")).toMatch(/^volumes:[\s\S]*^ {2}rf_run:/m);
   });
 });
 

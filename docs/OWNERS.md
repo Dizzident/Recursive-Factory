@@ -6,7 +6,7 @@ Code: `lib/playbooks/ownership.ts` (globs, owners, overlap), `owner-run.ts` (the
 
 ## The documents
 
-This repository's owner documents exist, written from the code on 2026-12-22: `docs/architecture/` (`overview.md`, `data-model.md`, `key-flows.md`, `conventions.md`), `docs/decisions/` (start at `README.md`) and `docs/security/` (`policy.md`, `threat-model.md`, `host-safety-list.md`, `change-log.md`).
+This repository's owner documents exist, written from the code on 2026-12-22: `docs/architecture/` (`overview.md`, `data-model.md`, `flows.md`, `conventions.md`), `docs/decisions/` (start at `README.md`) and `docs/security/` (`policy.md`, `threat-model.md`, `host-safety-list.md`, `change-log.md`).
 
 ## Ownership
 
