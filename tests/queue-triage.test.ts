@@ -25,7 +25,7 @@ import {
 import { tasksDelivered } from "@/lib/workflows/steps/process";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import { PROJECT, clearQueuedTasks, setPolicy } from "./autonomy-helpers";
-import { makeTempDir } from "./temp";
+import { makePassableTempDir, makeTempDir } from "./temp";
 
 const ADMIN = { id: "u-admin", role: "admin" as const };
 const POWER = { id: "u-power", role: "power_user" as const };
@@ -182,17 +182,21 @@ describe("flagging already-fixed tasks", () => {
   it("asks git whether the fix is contained in the source session's base commit", () => {
     // Its own code root: other test files build repositories under the shared one at the same time. The environment
     // pins the root over the stored setting, so it is the variable that has to change.
-    const codeRoot = makeTempDir("rf-code-");
+    const codeRoot = makePassableTempDir("rf-code-");
     vi.stubEnv("RF_SOURCE_CODE_ROOT", codeRoot);
     const repo = join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
     mkdirSync(repo, { recursive: true });
-    writeDefaultGitIdentity(ensureProjectUnixIdentity(PROJECT));
+    const identity = ensureProjectUnixIdentity(PROJECT);
+    writeDefaultGitIdentity(identity);
     const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd: repo, encoding: "utf8" }).trim();
     execFileSync("git", ["init", "-q", repo]);
     git("commit", "-q", "--allow-empty", "-m", "one");
     const before = git("rev-parse", "HEAD");
     git("commit", "-q", "--allow-empty", "-m", "fix");
     const fixed = git("rev-parse", "HEAD");
+    // As root (CI), git runs as the project's user, which refuses a repository it does not own; in production the
+    // project's user owns it.
+    if (process.getuid?.() === 0) execFileSync("chown", ["-R", `${identity.uid}:${identity.gid}`, join(codeRoot, PROJECT)]);
 
     deployedFix(fixed);
     reflected(fixed);
