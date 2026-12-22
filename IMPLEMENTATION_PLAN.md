@@ -637,3 +637,13 @@ All four are instructions to agents: tests check the wording, nothing enforces i
 ## Improvement tasks from s-1240
 
 - [x] it-622: `AGENTS.md` says a session may or may not have a Claude login, forbids real `claude` calls from a session and plans them as a step a person runs (`tests/agents-instructions.test.ts`). A written rule only; nothing enforces it
+
+## Improvement tasks from s-1249 and playbook run pr-0mxyap1bf01i0274
+
+- [x] it-640: only project members can acknowledge or dismiss `membersOnly` attention items, administrators included (`resolveAttention`, `tests/playbooks-actions.test.ts`)
+- [x] it-654: false positive; the other five flagged actions in `app/(workspace)/playbooks/actions.ts` check the caller, no handler changed for this task:
+  - `acknowledgeAttentionAction`: `resolveAttention` (signed-in user and project check, tightened by it-640)
+  - `gradeRunAction`, `markReferenceExampleAction`: `requireManager` and `runForManager`
+  - `removeReferenceExampleAction`, `restorePlaybookVersionAction`: `requireManager` and `playbookForManager`
+
+The authorization scan does not know these helpers and will keep flagging the handlers; `scanAuthz` is unchanged.
