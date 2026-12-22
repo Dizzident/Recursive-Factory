@@ -228,6 +228,11 @@ describe("sign-in and sign-up wording", () => {
     expect(risk(text)).toEqual([]);
   });
 
+  // Here the negation takes a protection away.
+  it.each(["The admin page has no sign in.", "The admin page has no sign-up.", "The admin page has no sign up.", "The admin page has no signup."])("counts a removed safeguard: %s", (text) => {
+    expect(risk(text)).toEqual(["it touches sign-in and authorization"]);
+  });
+
   it("keeps a sign-in that is not required risky", () => {
     expect(risk("Sign in is not required for this route.")).toEqual(["it touches sign-in and authorization"]);
   });
