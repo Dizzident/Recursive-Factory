@@ -159,6 +159,19 @@ describe("change delivery as a workflow", () => {
     for (const input of seen) for (const fragment of ["ghp_", "A1A1A1", "sk-ant-b"]) expect(input.prompt).not.toContain(fragment);
   });
 
+  it("does not show reviewers a cut message of an older turn, which was never redacted whole", async () => {
+    installOwners();
+    const session = executingSession();
+    // As stored before `replyText`: the last 4,000 characters, starting inside an assignment whose key was cut off.
+    const block = `-----BEGIN PRIVATE KEY-----\n${"a".repeat(3900)}\n-----END PRIVATE KEY-----`;
+    const cut = `ORD=Sup3rS3cretValue99 ${block}`.padEnd(4000, ".");
+    finishTurn(session.id, cut);
+    const seen: ClaudeOneShotInput[] = [];
+    await evaluateFinishedSession(session.id, deps(ownerVerdicts({ architect: approve, security: approve }, seen)));
+    expect(seen.length).toBeGreaterThan(0);
+    for (const input of seen) expect(input.prompt).not.toContain("Sup3rS3cretValue99");
+  });
+
   const version = (value: string) => `{\n  "dependencies": {\n    "next": "${value}"\n  }\n}\n`;
   const packageChange = (before: string, after: string, lines: string[]) => async (): Promise<ChangeSet> => ({
     files: ["package.json"],

@@ -4,7 +4,7 @@ import { getSessionById, recordAgentTurn } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
 
 const logger = getLogger("autonomy.turns");
-const MAX_TEXT = 4000;
+export const MAX_TEXT = 4000;
 const MAX_REPLY_TEXT = 2000;
 const EVALUATION_DELAY_MS = Number(process.env.RF_AUTOPILOT_EVAL_DELAY_MS || "5000");
 

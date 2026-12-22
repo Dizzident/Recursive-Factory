@@ -11,8 +11,11 @@ const LINE = /^ {4}"((?:@[a-z0-9~._-]+\/)?[a-z0-9~._-]+)": "([^"\\]*)",?$/;
 /** A version or range of the registry package: no tag, address, path or alias, which would change where it comes from. */
 const COMPARATOR = /^(?:\^|~|>=?|<=?|=)?v?\d+(?:\.(?:\d+|x|\*)){0,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
+/** npm reads these as a file in the repository, even when the rest looks like a version (`1.0.0-x.tgz`). */
+const LOCAL_FILE = /\.(?:tgz|tar\.gz|tar)$/i;
+
 const isVersion = (value: unknown): boolean =>
-  typeof value === "string" && value.split(/ \|\| | /).every((part) => COMPARATOR.test(part));
+  typeof value === "string" && value.split(/ \|\| | /).every((part) => COMPARATOR.test(part) && !LOCAL_FILE.test(part));
 
 /** The removed and added lines of a unified diff; undefined when a hunk is missing or cut short. */
 export function changedLines(diff: string): { removed: string[]; added: string[] } | undefined {

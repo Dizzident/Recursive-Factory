@@ -4,6 +4,7 @@
  */
 import { titleOfBatch } from "@/lib/autonomy/dispatcher";
 import type { DispatchDeps, DispatchResult } from "@/lib/autonomy/dispatcher";
+import { MAX_TEXT } from "@/lib/autonomy/turns";
 import type { CheckoutInspection, FinishedTurn, FinishedWorkDeps, FinishedWorkResult } from "@/lib/autonomy/finished-work";
 import { getAttentionItem, findDecisionByKey, getSessionById, listAllProjects, listSessionsForProject } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
@@ -116,12 +117,15 @@ export async function evaluateDeliveryTurn(sessionId: string, turn: FinishedTurn
   });
   if (newTurn) {
     const reply = session.agentTurn?.endedAt === turn.endedAt ? session.agentTurn.replyText : undefined;
+    // An older turn stored only its cut end: a secret cut in half there is no longer recognised, so it is not shown.
+    const stored = turn.lastText ?? "";
+    const fallback = stored.length < MAX_TEXT ? redactText(stored.trim()).slice(-2000) : "";
     postMessage(found, {
       stepId: "develop",
       role: `developer (${sessionId})`,
       kind: "step",
       verdict: "pass",
-      summary: reply || redactText((turn.lastText ?? "").trim()).slice(-2000) || "Finished the turn.",
+      summary: reply || fallback || "Finished the turn.",
       evidence: [{ label: `Session ${sessionId}`, href: `/projects/${session.projectId}/sessions/${sessionId}` }]
     });
   }
