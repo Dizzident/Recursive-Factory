@@ -858,3 +858,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-756 (s-1377): merge before changing the dispatcher
 
 - [x] it-756: `AGENTS.md` asks builders to merge `rf/integration` before their first change to `lib/autonomy/dispatcher.ts` (written rule only, not enforced by the app; `tests/agents-instructions.test.ts` checks only the wording)
+
+## Application update it-737 (s-1372): menu on narrow screens
+
+- [x] it-737: below `md` a header "Menu" button opens the role-filtered links, Account and Sign Out (`components/mobile-menu.tsx`, `tests/mobile-menu.test.tsx`; appearance, layering and screen reader behaviour not checked in a browser).
