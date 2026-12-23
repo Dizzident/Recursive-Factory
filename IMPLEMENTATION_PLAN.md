@@ -791,3 +791,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-749 (s-1357): read the code before documenting what it does
 
 - [x] it-749: `AGENTS.md` session rules ask to read the code paths before committing a document line about what app code does or does not do, `Enforced by` cells included; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts` checks only the wording)
+
+## Application update it-758 (s-1362): record that the containers run as root
+
+- [x] it-758: the containers running as root are an open threat-model Known gap, with a test of the facts it states (`tests/container-root-gap.test.ts`). Only the record and its test: accepting the risk is a person's decision, and the narrower-privilege helper stays with the it-653 line
