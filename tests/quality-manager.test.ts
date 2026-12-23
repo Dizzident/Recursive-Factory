@@ -158,6 +158,33 @@ describe("review routing", () => {
     expect(getSessionById(session.id)?.status).not.toBe("completed");
   });
 
+  const asksForChanges = { ...all, quality: () => ({ ...changes("ignored"), findings: [FINDING] }) };
+
+  it.each([
+    ["a protected file changed", ["screens/Dashboard.tsx"], asksForChanges, "hard_stop:policy_change"],
+    ["another owner escalated", ["lib/mock-db.ts"], { ...asksForChanges, security: () => ({ decision: "escalate" as const, summary: "Unsure.", recommendation: "Look." }) }, "owner_review"],
+    ["its change request has no evidence and another owner also asks for changes", ["lib/mock-db.ts"], { ...all, quality: () => changes("no evidence"), architect: () => changes("Add the upgrade step") }, "owner_review"]
+  ])("asks a person, and hands nothing back, when %s", async (_name, files, verdicts, ruleId) => {
+    const { result } = await finish(files, verdicts);
+    expect(result).toMatchObject({ action: "asked" });
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(listAttentionItems({ status: "open" }).find((item) => item.id === (result as { decisionId: string }).decisionId)?.decision?.ruleId).toBe(ruleId);
+  });
+
+  it("asks a person first when the agent asked for one", async () => {
+    const session = executingSession({ projectId: FACTORY, lastText: "Done.\n\nThe retention period needs a human decision; I guessed 14 days.\n\nAll checks pass." });
+    const result = await evaluateFinishedSession(session.id, deps(ownerVerdicts(asksForChanges), ["lib/format.ts"]));
+    expect(result).toMatchObject({ action: "asked" });
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it("counts a blocked other owners' review as unfinished where it stands in for the Quality Manager", async () => {
+    const steps = without(definition().steps, "quality_manager_review").map((step) => (step.id === "quality_review" ? { ...step, needs: ["checks", "broken"] } : step));
+    save([...steps, { id: "broken", name: "Broken", role: "x", kind: "gate", uses: "release_outcome", needs: ["checks"] }]);
+    const { result } = await finish(["lib/format.ts"]);
+    expect(result).toMatchObject({ action: "asked" });
+  });
+
   it.each([
     ["the step was removed", (steps: StepDefinition[]) => without(steps, "quality_manager_review")],
     ["acceptance no longer waits for it directly", (steps: StepDefinition[]) => steps.map((step) => (step.id === "acceptance" ? { ...step, needs: step.needs.filter((need) => need !== "quality_manager_review") } : step))],
@@ -266,6 +293,13 @@ describe("the upgrade of saved workflows (v22)", () => {
     expect(notices()).toHaveLength(1);
   });
 
+  it("sees that a merge step without a topic no longer waits for the reviews", () => {
+    const before = install({ release: (steps) => steps.map((step) => (step.id === "merge" ? { ...step, needs: [], params: {} } : step)) });
+    upgrade();
+    expect(definition("release")).toEqual(before.release);
+    expect(notices()).toHaveLength(1);
+  });
+
   it("runs on a database without workflows", () => {
     getDb().prepare("DELETE FROM records WHERE type IN ('workflow_definition', 'workflow_version')").run();
     upgrade();
@@ -333,6 +367,16 @@ describe("the release review", () => {
   it("does not rely on an approval of journeys that did not fit", async () => {
     const { run } = await release({ journeys: `# Journeys\n${"- a step\n".repeat(5000)}` });
     expect(run.states.quality_release.outcome).toBe("escalate");
+  });
+
+  it("never reaches the merge when its step was blocked", async () => {
+    const steps = definition("release").steps.map((step) => (step.id === "quality_release" ? { ...step, needs: [...step.needs, "broken"] } : step));
+    save([...steps, { id: "broken", name: "Broken", role: "x", kind: "gate", uses: "release_outcome", needs: [] }], "release");
+    const { run, quality, decisions } = await release();
+    expect(quality).toEqual([]);
+    expect(run.states.quality_release).toMatchObject({ status: "skipped", skip: "blocked" });
+    expect(run.states.merge).toMatchObject({ status: "skipped", skip: "blocked" });
+    expect(decisions.filter((item) => /Merge/.test(item.title))).toEqual([]);
   });
 
   it("is skipped, and shown as skipped, without a Quality Manager", async () => {

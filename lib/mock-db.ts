@@ -1669,7 +1669,8 @@ function applyUpgradeToV22(): void {
         }
       } else {
         const gate = steps.find((step) => step.id === "release_gate" && step.uses === "join" && step.join);
-        const merges = steps.filter((step) => step.uses === "ask" && step.params?.topic === "merge");
+        // An "ask" step without a topic asks for the merge.
+        const merges = steps.filter((step) => step.uses === "ask" && step.params?.topic !== "deploy");
         if (!gate) problem = "it has no Release reviews step";
         else if (merges.some((merge) => !ancestorsOf(steps, merge.id).has(gate.id))) problem = "the merge no longer waits for the release reviews";
         else {

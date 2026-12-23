@@ -15,6 +15,8 @@ import { runCollectors } from "@/lib/playbooks/collectors";
 import type { CollectorFn } from "@/lib/playbooks/collectors/types";
 import { applyPlaybookReport, raiseRunFailure } from "@/lib/playbooks/output";
 import { referenceExampleText } from "@/lib/playbooks/examples";
+import { ownerCodeRoot } from "@/lib/playbooks/owner-run";
+import { QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { onPlaybookRunFinished } from "@/lib/playbooks/review-trigger";
 import type { ReviewTriggerDeps } from "@/lib/playbooks/review-trigger";
 import { parsePlaybookReport, reportSchemaFor } from "@/lib/playbooks/schema";
@@ -130,7 +132,9 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
     }
 
     const cycle = run.workflowKey ? { runId: run.workflowKey.split(":")[0] } : undefined;
-    const collected = await runCollectors(playbook.collectors, { project, playbook, now: startedAt, cycle }, deps.collectors);
+    // The Quality Manager checks what was merged, which is on rf/integration and not yet on the shared checkout.
+    const codeRoot = playbook.templateKey === QUALITY_MANAGER_TEMPLATE_KEY ? ownerCodeRoot(playbook.projectId) : undefined;
+    const collected = await runCollectors(playbook.collectors, { project, playbook, now: startedAt, cycle, repoRoot: codeRoot }, deps.collectors);
     const example = playbook.includeReferenceExample ? referenceExampleText(playbook.id) : undefined;
     const variables = {
       ...collected,
@@ -151,6 +155,7 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
 
     const result = await (deps.oneShot ?? runClaudeOneShot)({
       projectId: playbook.projectId,
+      cwd: codeRoot,
       prompt,
       systemPrompt: buildPlaybookSystemPrompt(agent.systemPrompt, playbook),
       jsonSchema: reportSchemaFor(playbook),

@@ -99,7 +99,7 @@ describe("owner templates", () => {
     deletePlaybook(architect.id);
     installOwnerTemplatesForAllProjects();
     expect(getPlaybook(architect.id)).toBeUndefined();
-    expect(listPlaybooks({ projectIds: [project.id] }).map((p) => p.name)).toEqual(["Security", "UX Designer", "Quality Manager"]);
+    expect(listPlaybooks({ projectIds: [project.id] }).map((p) => p.name).sort()).toEqual(["Quality Manager", "Security", "UX Designer"]);
     const enabled = makeFactoryProject();
     installOwnerTemplatesForProject(enabled.id, { enableSchedules: true });
     expect(listPlaybooks({ projectIds: [enabled.id] }).every((p) => p.enabled)).toBe(true);

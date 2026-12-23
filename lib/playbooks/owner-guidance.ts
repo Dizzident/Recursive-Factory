@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { createDocumentationTask, listImprovementTasks, listPlaybooks } from "@/lib/mock-db";
-import { OWNER_TASK_LABELS } from "@/lib/playbooks/owner-templates";
+import { OWNER_TASK_LABELS, QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { isOwnerPlaybook, matchesPattern } from "@/lib/playbooks/ownership";
 
 const logger = getLogger("playbooks.owner-guidance");
@@ -119,7 +119,9 @@ export function buildOwnerGuidance(projectId: string | undefined, worktreeRoot?:
       ? "Parts of this project's specification and documentation are owned by owner playbooks. Their documents are in the repository and are the source of truth for their area. Before changing code, read the owner documents that relate to your change and follow them."
       : "Parts of this project's specification and documentation are owned by owner playbooks. None of them has documents yet.",
     ...listed.map(({ owner, paths }) => {
-      const watched = owner.reviewPaths?.length ? ` Reviews changes to: ${owner.reviewPaths.slice(0, 12).join(", ")}.` : "";
+      // The Quality Manager has no review paths: it reviews whatever changed.
+      const listedPaths = owner.reviewPaths?.length ? ` Reviews changes to: ${owner.reviewPaths.slice(0, 12).join(", ")}.` : "";
+      const watched = owner.templateKey === QUALITY_MANAGER_TEMPLATE_KEY ? " Reviews every finished change and asks for evidence that it is tested." : listedPaths;
       const missing = owner.ownedPaths!.filter((pattern) => !paths.includes(pattern)).join(", ");
       if (!paths.length) return `- ${owner.name} has no documents yet: none exists for ${missing}, so do not look for one.${watched}`;
       return `- ${owner.name} owns ${paths.join(", ")}.${missing ? ` No document exists yet for ${missing}: do not look for it.` : ""}${watched}`;

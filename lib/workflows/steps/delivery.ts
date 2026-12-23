@@ -3,7 +3,7 @@ import { askForPlanApproval, gatePlanWithoutReview, planBatch, replanAfterOwnerR
 import type { PlanReviewPhase } from "@/lib/autonomy/dispatcher";
 import { checkFinishedTurn, concludeFinishedTurn, defaultCheckoutRunner, isReviewable } from "@/lib/autonomy/finished-work";
 import { integrationEnabled } from "@/lib/integration";
-import { getAttentionItem, getSessionById } from "@/lib/mock-db";
+import { getAttentionItem, getSessionById, listPlaybooks } from "@/lib/mock-db";
 import { isSlotReserved } from "@/lib/parallel/capacity";
 import { QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
@@ -239,6 +239,8 @@ export const acceptance = guarded(async (context, bag) => {
   const decisions: OwnerDecisionSummary[] = [];
   const files = new Set<string>();
   let unreadable = false;
+  // Where "*others" stands in for the Quality Manager, a blocked or cancelled one leaves it unasked too.
+  const standsIn = !hasOwnReviewStep(context.run.steps, QUALITY_MANAGER_TEMPLATE_KEY) && listPlaybooks({ projectIds: [context.run.projectId] }).some((playbook) => playbook.templateKey === QUALITY_MANAGER_TEMPLATE_KEY);
   for (const review of reviews) {
     const data = review.state.data as { decisions?: OwnerDecisionSummary[]; files?: string[]; unreadable?: boolean } | undefined;
     unreadable ||= Boolean(data?.unreadable);
@@ -246,7 +248,8 @@ export const acceptance = guarded(async (context, bag) => {
     data?.files?.forEach((file) => files.add(file));
     // A review that crashed or ran out of budget is never an approval; nor is a UX or Quality review that was blocked or
     // cancelled.
-    const unfinished = OWN_STEP_KEYS.some((key) => isReviewOf(review.definition, key)) && review.state.status === "skipped" && (review.state.skip === "blocked" || review.state.skip === "cancelled");
+    const required = OWN_STEP_KEYS.some((key) => isReviewOf(review.definition, key)) || (standsIn && isReviewOf(review.definition, "*others"));
+    const unfinished = required && review.state.status === "skipped" && (review.state.skip === "blocked" || review.state.skip === "cancelled");
     if (unfinished || (review.state.status === "done" && review.state.outcome === "failed" && !data?.decisions)) {
       decisions.push({ ownerId: review.definition.id, ownerName: review.definition.role, decision: "unavailable", summary: review.state.detail ?? "The review did not run." });
     }

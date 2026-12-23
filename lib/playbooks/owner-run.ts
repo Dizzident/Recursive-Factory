@@ -233,7 +233,8 @@ const MAX_LINE = 10_000_000;
 function evidencedFinding(entry: unknown): string | undefined {
   const item = (entry ?? {}) as Record<string, unknown>;
   // A path with a control or invisible character is not one a developer can open.
-  const file = typeof item.file === "string" && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(item.file) ? normalizeRepoPath(item.file) : undefined;
+  // Nor is a sentence, an address or a home path a file of the repository.
+  const file = typeof item.file === "string" && !/[\p{Cc}\p{Cf}\u2028\u2029]|\s|:|^~/u.test(item.file.trim()) ? normalizeRepoPath(item.file) : undefined;
   const line = item.line;
   if (!file || !hasVisibleText(file) || typeof line !== "number" || !Number.isInteger(line) || line < 1 || line > MAX_LINE) return undefined;
   // Judged before redaction and the cut, so neither marker can stand in for missing text.
