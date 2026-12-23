@@ -31,6 +31,9 @@ const baseInput: SessionPlanInput = {
   refinement: "Use the existing JWT library."
 };
 
+const acceptanceSentence =
+  "A person's acceptance is needed; only a person's approval of this plan counts as that acceptance; automatic or owner approval does not, and records such as the security change log must then say that no person has accepted it.";
+
 describe("buildPlanPrompt", () => {
   it("includes the request, refinement, context and rejected plan", () => {
     const prompt = buildPlanPrompt({
@@ -65,6 +68,24 @@ describe("buildPlanPrompt", () => {
     );
   });
 
+  it("asks for a weakened result or widened access as the approver's choice with a fail-closed option", () => {
+    const instructions = buildPlanPrompt(baseInput).split("## Instructions")[1];
+    for (const part of [
+      "Any weakened result or widened access is a choice for the approver, never an assumption.",
+      "When the change moves who runs something (user, process, container or host) or drops configuration it used to obey",
+      "list each setting and value that is lost or newly reaches the new identity (registry, CA, proxy, credentials)",
+      "from every config source (environment, repository, user, global and application config, command-line flags)",
+      "For each one that can make a check report clean without checking, or expose a value, either plan to fail closed or name it as a weakening to accept.",
+      "Put each such weakening in `summary` and in the first entries of `steps`, starting `Weakening to accept:`.",
+      "give the fail-closed option the approver can choose instead, by writing it in the approval conditions or sending the plan back.",
+      acceptanceSentence,
+      "Do not leave the weakening under `assumptions`, and do not describe it as a tightening. A change with none says nothing about this."
+    ]) {
+      expect(instructions).toContain(part);
+    }
+    expect(instructions).not.toMatch(/as written (accepts|is acceptance)|approving (the|this) plan as written/i);
+  });
+
   it("adds the owners' advice, redacted and capped, and redacts the request, notes and rejected plan", () => {
     const secret = "sk-ant-abcdefghijklmnopqrstuvwx";
     const prompt = buildPlanPrompt({
@@ -77,7 +98,7 @@ describe("buildPlanPrompt", () => {
     expect(prompt).toContain("## Advice from the owners of the affected areas");
     expect(prompt).toContain("advice truncated");
     expect(prompt).not.toContain(secret);
-    expect(prompt.length).toBeLessThan(12_000);
+    expect(prompt.length).toBeLessThan(12_500);
   });
 });
 
@@ -132,6 +153,14 @@ describe("generateSessionPlan", () => {
     const runner = vi.fn(async () => ({ ok: true as const, text: "Sure! I'd love to help." }));
     const result = await generateSessionPlan(baseInput, runner);
     expect(result).toMatchObject({ ok: false, authUnavailable: false });
+  });
+  it("keeps a whole weakening step in the plan text when the reply has too many steps", async () => {
+    const weakening = `Weakening to accept: the audit no longer reads the project registry setting; fail-closed option: refuse when one is set. ${acceptanceSentence}`;
+    const steps = [weakening, ...Array.from({ length: 40 }, (_, index) => `Step ${index}`)];
+    const runner = vi.fn(async () => ({ ok: true as const, text: JSON.stringify({ ...planJson, steps }) }));
+    const result = await generateSessionPlan(baseInput, runner);
+
+    expect(result.ok && result.planText).toContain(`Steps:\n1. ${weakening}\n`);
   });
 });
 

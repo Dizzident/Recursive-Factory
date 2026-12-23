@@ -784,3 +784,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-732 (s-1353): finished-work reviewers see the verified approval note in full
 
 - [x] it-732: owners reviewing finished work see each approval note from the decision records up to 4000 characters, quoted; a cut note turns an approval into a question; the plan step's text is left out of their workflow notes (`tests/owners-review.test.ts`, `tests/workflows-delivery.test.ts`)
+
+## Scaffolding update it-736 (s-1356): plans put weakenings to the approver as a choice
+
+- [x] it-736: the planning prompt asks for any weakened result or widened access as an explicit approver choice with a fail-closed option (`tests/session-plan.test.ts`). Wording only: nothing checks the returned plan or makes the app ask a person; not tried in a real Claude run; not live until the operator redeploys.
