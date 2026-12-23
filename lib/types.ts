@@ -176,7 +176,7 @@ export interface IntegrationState {
   status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "changes_requested" | "awaiting_review" | "escalated";
   /** What the owners' integration review last asked for (redacted); later reviews are shown it, until the merge. */
   reviewRequests?: string[];
-  /** A person sent held work back: finished work is then accepted by a person, never automatically, until the merge. */
+  /** The work was held or sent back: it is accepted by a person, never automatically, and no earlier approval skips its merge review. */
   personMustAccept?: boolean;
   /**
    * A person kept the work out, or it could not be sent back to the agent: it is held, whatever owners answer on a retry,

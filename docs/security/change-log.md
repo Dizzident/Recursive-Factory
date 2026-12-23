@@ -2,9 +2,11 @@
 
 Owner: Security. Accepted security changes, newest first, one line each: date, session id, what changed in plain words, why it is acceptable (`recordSecurityChanges`, `lib/playbooks/owner-review.ts`).
 
+- 2026-12-23, s-1343: work the review of a merge held is never combined on a person's acceptance alone: its merge is reviewed again with no skip, and a protected file holds it again (`lib/integration-review.ts`, `lib/integration.ts`); a tightening. It was made after the person's acceptance below.
+- 2026-12-23, s-1343: the review of a merge holds the work, instead of sending it back, when the Quality Manager escalated or could not review, or when only it asked for changes and there is another escalation, a protected file or unread content (`lib/integration-review.ts`); a tightening. It was made after the person's acceptance below.
 - 2026-12-23, s-1343: before `rf/integration` moves, owners review the exact merged change and a merge changing a protected file asks a person (it-544; `lib/integration.ts`, `lib/integration-review.ts`, itself now a protected file), both skipped only for a matching approved result (rules in `docs/security/policy.md`); a tightening: integration ran neither before.
 - 2026-12-23, s-1343: `rf/integration` moves only after the review and the checks pass; acceptable because work that fails either is not combined.
-- 2026-12-23, s-1343: held work can only be sent back or kept out, with no "Combine it anyway" option, and work sent back from a held merge is accepted by a person, never automatically; acceptable because neither answer combines anything. The limit of "send back, then accept" is threat-model gap 53.
+- 2026-12-23, s-1343: held work can only be sent back or kept out, with no "Combine it anyway" option, and work sent back from a held merge is accepted by a person, never automatically; acceptable because neither answer combines anything. "Send back, then accept" and its limits are in threat-model gap 53.
 - 2026-12-23, s-1343: after "Keep it out", or a send-back that did not reach the agent, a Retry does not combine the work until a person accepts it; a tightening.
 - 2026-12-23, s-1343: owner review of finished work reads unquoted file names and measures from the recorded commit (`lib/playbooks/owner-review.ts`, `lib/autonomy/finished-work.ts`); a tightening.
 - 2026-12-23, s-1343: owner review ignores a configured attributes file (`core.attributesFile`), so that setting cannot hide a diff; a tightening. A file that a committed `.gitattributes` or `info/attributes` marks binary counts as not shown.

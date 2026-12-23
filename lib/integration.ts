@@ -876,7 +876,8 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
 /** The work waits for a person, out of the queue, so it is neither reviewed again nor in the way of other sessions. */
 function holdForPerson(session: Session, tree: string, review: Extract<MergeReview, { verdict: "hold" }>): IntegrationOutcome {
   const projectId = session.projectId;
-  setState(session, { status: "awaiting_review", heldTree: tree, message: review.summary.split("\n")[0].slice(0, 300), reviewRequests: review.concerns, ...NO_HANDBACK_INFO });
+  // Marked when it is held, not when a person answers: a session resumed without an answer is held work too.
+  setState(session, { status: "awaiting_review", heldTree: tree, message: review.summary.split("\n")[0].slice(0, 300), reviewRequests: review.concerns, personMustAccept: true, ...NO_HANDBACK_INFO });
   refreshBranchState(projectId);
   // The same result can be held again, after "Keep it out" and a retry: an answered question is not an open one.
   const key = `integration_review:${session.id}:${tree}`;
@@ -886,7 +887,7 @@ function holdForPerson(session: Session, tree: string, review: Extract<MergeRevi
       dedupeKey: round ? `${key}:${round}` : key,
       title: `Work from ${session.id} is waiting to be combined`,
       question: `The accepted work of ${session.id} was not combined into ${INTEGRATION_BRANCH}: the review of the merged result needs you. What should happen?`,
-      context: `${review.summary}\n\nSending it back asks the agent to fix this and merge ${INTEGRATION_BRANCH}; you then decide about the finished work again, and accepting it there is what lets it be combined. Keeping it out combines nothing.`,
+      context: `${review.summary}\n\nSending it back asks the agent to fix this and merge ${INTEGRATION_BRANCH}; you then decide about the finished work again. Accepting it does not combine it by itself: the merge is reviewed again, and one that changes protected files is held every time. Keeping it out combines nothing.`,
       options: [
         { id: "send_back", label: "Send it back", description: "The agent fixes the points and merges the integration branch." },
         { id: "keep_out", label: "Keep it out", description: "Do not combine this work." }

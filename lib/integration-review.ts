@@ -17,6 +17,7 @@ import {
 import type { ChangeSet, OwnerDecisionSummary, OwnerMatch } from "@/lib/playbooks/owner-review";
 import { MAX_REASON_CHARS } from "@/lib/playbooks/owner-run";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
+import { QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import type { Session, SessionReviewRecord } from "@/lib/types";
@@ -74,7 +75,10 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
       stored.integrationState.reviewRequests
     );
   }
-  const record = stored?.reviewRecord;
+  // Work that was ever held gets no credit for an earlier approval: a person's "accept the work" alone never combines
+  // it. The owners are asked about this exact merge, and a protected file holds it again.
+  const heldBefore = Boolean(stored?.integrationState?.personMustAccept);
+  const record = heldBefore ? undefined : stored?.reviewRecord;
   const approved = isApprovedResult(input, record) ? record : undefined;
   // A person accepted this very result: nothing is asked again.
   if (approved?.personAccepted) {
@@ -87,7 +91,7 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
 
   const protectedFiles = diffHardStopPaths(change.files);
   const protectedNote = protectedFiles.length
-    ? `The merge changes protected files, which always need a person: ${protectedFiles.slice(0, MAX_NAMED_FILES).join(", ")}${protectedFiles.length > MAX_NAMED_FILES ? `, and ${protectedFiles.length - MAX_NAMED_FILES} more` : ""}.`
+    ? `The merge changes protected files, which always need a person: ${protectedFiles.slice(0, MAX_NAMED_FILES).join(", ")}${protectedFiles.length > MAX_NAMED_FILES ? `, and ${protectedFiles.length - MAX_NAMED_FILES} more` : ""}.${heldBefore ? " This work was held before, so no earlier acceptance counts for it." : ""}`
     : "";
   const matches = ownerMatches(projectId, change.files, { sessionId: session.id, change, log: true });
   const ownersSkipped = Boolean(approved?.ownersApproved) && matches.every((match) => approved!.ownerIds.includes(match.playbook.id));
@@ -101,7 +105,6 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   const decisions = await askOwners(input, change, matches);
   const combined = combineOwnerDecisions(decisions);
   logger.info("integration review finished", { ...context, owners: decisions.map((decision) => `${decision.ownerName}:${decision.decision}`) });
-  if (combined.status === "changes_requested") return { verdict: "changes", reasons: combined.reasons.map(clean) };
   // An owner told of unread content must escalate; an approval that did not is not relied on.
   const unread = [
     ...new Set([
@@ -110,9 +113,20 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
     ])
   ];
   const unreadNote = unread.length ? `The app could not read all of the merge: ${unread.slice(0, MAX_NAMED_FILES).join(", ")}${unread.length > MAX_NAMED_FILES ? `, and ${unread.length - MAX_NAMED_FILES} more` : ""}.` : "";
-  if (combined.status === "escalate" || protectedNote || unreadNote) {
+  const personNeeded = Boolean(protectedNote || unreadNote);
+  if (combined.status === "changes_requested") {
+    // The rule of finished work (lib/autonomy/finished-work.ts): the Quality Manager takes every change, so its send-back
+    // must not put off a question a person would be asked without it, nor its own escalation behind another's request.
+    const escalators = decisions.filter((decision) => decision.decision === "escalate" || decision.decision === "unavailable");
+    const onlyQuality = decisions.every((decision) => decision.decision !== "request_changes" || decision.reviewsEverything);
+    const holds = escalators.some((decision) => decision.reviewsEverything) || (onlyQuality && (escalators.length > 0 || personNeeded));
+    if (!holds) return { verdict: "changes", reasons: combined.reasons.map(clean) };
+  }
+  if (combined.status !== "approved" || personNeeded) {
     const words = describeOwnerDecisions(decisions);
-    const concerns = decisions.filter((decision) => decision.decision !== "approve").map((decision) => `${decision.ownerName}: ${decision.summary}`);
+    const concerns = decisions
+      .filter((decision) => decision.decision !== "approve")
+      .flatMap((decision) => (decision.decision === "request_changes" ? (decision.reasons ?? [decision.summary]) : [decision.summary]).map((concern) => `${decision.ownerName}: ${concern}`));
     return hold(`${[protectedNote, unreadNote].filter(Boolean).join("\n")}${words}`.trim(), [...[protectedNote, unreadNote].filter(Boolean), ...concerns]);
   }
   return { verdict: "pass" };
@@ -146,5 +160,7 @@ async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: Ow
 }
 
 function unavailable(match: OwnerMatch, summary: string): OwnerDecisionSummary {
-  return { ownerId: match.playbook.id, ownerName: (match.playbook as { name: string }).name, decision: "unavailable", summary };
+  const playbook = match.playbook as { name: string; templateKey?: string };
+  const reviewsEverything = playbook.templateKey === QUALITY_MANAGER_TEMPLATE_KEY ? { reviewsEverything: true } : {};
+  return { ownerId: match.playbook.id, ownerName: playbook.name, decision: "unavailable", summary, ...reviewsEverything };
 }

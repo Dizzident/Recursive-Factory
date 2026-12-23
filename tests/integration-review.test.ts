@@ -18,8 +18,10 @@ import { enqueueIntegration, integrationWorktreePath, MAX_INTEGRATION_RETRIES, r
 import { getLogger } from "@/lib/logging/logger";
 import type { IntegrationDeps } from "@/lib/integration";
 import { diffHardStopPaths, reviewFinishedWork } from "@/lib/playbooks/owner-review";
+import { QUALITY_MANAGER_TEMPLATE } from "@/lib/playbooks/owner-templates";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import {
+  createPlaybook,
   CURRENT_DATA_SCHEMA_VERSION,
   createSession,
   getDataSchemaVersionForTests,
@@ -40,6 +42,7 @@ import {
 import type { SessionReviewRecord } from "@/lib/types";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
+import { approve, changes, ownerVerdicts } from "./workflows-helpers";
 
 const shared = () => join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
 const integrationPath = () => integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
@@ -475,6 +478,104 @@ describe("the review of a merge, with real git", () => {
     const item = { projectId: PROJECT, decision: { action: { type: "accept_work", sessionId: id, reviewedCommit: git(shared(), "rev-parse", "rf/session-a") } } };
     await runDecisionContinuation(item as never, { id: "accept", label: "Accept", description: "" }, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
     expect(await run({ runner: checks().runner, owner: { oneShot: owners().oneShot } })).toMatchObject([{ result: "merged" }]);
+  });
+
+  describe("after a merge was held, a person accepting the finished work does not combine it alone", () => {
+    /** Accepts the session's work on a finished-work decision that names the commit its branch is at. */
+    async function acceptFinished(id: string, branch: string) {
+      patchSession(id, { reviewRecord: recordFor(branch) });
+      const item = { projectId: PROJECT, decision: { action: { type: "accept_work", sessionId: id, reviewedCommit: git(shared(), "rev-parse", branch) } } };
+      await runDecisionContinuation(item as never, { id: "accept", label: "Accept", description: "" }, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
+      expect(getSessionById(id)!.reviewRecord!.personAccepted).toBe(true);
+      expect(getSessionById(id)!.status).toBe("completed");
+    }
+    async function held(files: Record<string, string>, verdict: Verdict) {
+      setupRepo();
+      branchWith("rf/session-a", files);
+      const id = queue("rf/session-a");
+      const main = git(shared(), "rev-parse", "HEAD");
+      expect(await run({ runner: checks().runner, owner: { oneShot: owners(verdict).oneShot } })).toMatchObject([{ result: "held" }]);
+      return { id, main };
+    }
+    async function expectReviewedAndHeld(main: string, id: string, verdict: Verdict) {
+      const fake = owners(verdict);
+      expect(await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } })).toMatchObject([{ result: "held" }]);
+      expect(fake.seen.length).toBeGreaterThan(0);
+      expect(tip()).toBe(main);
+      expect(state(id).status).toBe("awaiting_review");
+    }
+    const answer = (optionId: string) => answerDecision({ itemId: openReviews()[0].id, user: { id: "u-admin", role: "admin" }, optionId });
+
+    it.each(["send_back", "keep_out"])("asks the owners about the exact merge again after \"%s\"", async (option) => {
+      const { id, main } = await held({ [AUTH]: "export const a = 2;\n" }, ESCALATE);
+      await answer(option);
+      if (option === "keep_out") transitionSessionStatus(id, "executing");
+      await acceptFinished(id, "rf/session-a");
+      await expectReviewedAndHeld(main, id, ESCALATE);
+    });
+
+    it("asks about a protected file again, although the owners now approve", async () => {
+      const { id, main } = await held({ [PROTECTED]: "export const t = 2;\n" }, APPROVE);
+      await answer("send_back");
+      await acceptFinished(id, "rf/session-a");
+      await expectReviewedAndHeld(main, id, APPROVE);
+      expect(openReviews()[0].detail).toContain("held before");
+    });
+
+    it("does the same when the question was never answered and the session was resumed", async () => {
+      const { id, main } = await held({ [PROTECTED]: "export const t = 2;\n" }, APPROVE);
+      transitionSessionStatus(id, "executing");
+      await acceptFinished(id, "rf/session-a");
+      await expectReviewedAndHeld(main, id, APPROVE);
+    });
+  });
+
+  describe("when the Quality Manager and the other owners answer differently", () => {
+    beforeEach(() => {
+      const { templateKey, ...fields } = QUALITY_MANAGER_TEMPLATE;
+      const agentId = "a-fullstack";
+      expect(createPlaybook({ ...fields, enabled: true, projectId: PROJECT, agentId }, { id: "pb-quality-in-test", templateKey }).ok).toBe(true);
+    });
+
+    const FINDING = { file: AUTH, line: 1, input: "no session", problem: "QUALITY-FINDING", fix: "Check it." };
+    const qualityChanges = () => ({ decision: "request_changes" as const, summary: "Broken.", findings: [FINDING] });
+    const areaChanges = () => changes("AREA-CHANGE");
+    const escalate = (word: string) => () => ({ decision: "escalate" as const, summary: word, recommendation: "Look." });
+    type Verdicts = Parameters<typeof ownerVerdicts>[0];
+
+    async function review(files: Record<string, string>, verdicts: Verdicts) {
+      setupRepo();
+      branchWith("rf/session-a", files);
+      const id = queue("rf/session-a");
+      const main = git(shared(), "rev-parse", "HEAD");
+      const outcome = await run({ runner: checks().runner, owner: { oneShot: ownerVerdicts({ architect: approve, security: approve, ...verdicts }) } });
+      expect(tip()).toBe(main);
+      return { id, outcome };
+    }
+    const plain = { [AUTH]: "export const a = 2;\n" };
+
+    it.each<[string, Record<string, string>, Verdicts, string[]]>([
+      ["it asks for changes and an area owner escalates", plain, { quality: qualityChanges, security: escalate("AREA-ESCALATION") }, ["QUALITY-FINDING", "AREA-ESCALATION"]],
+      ["it escalates and an area owner asks for changes", plain, { quality: escalate("QUALITY-ESCALATION"), security: areaChanges }, ["QUALITY-ESCALATION", "AREA-CHANGE"]],
+      ["it is unavailable and an area owner asks for changes", plain, { quality: undefined, security: areaChanges }, ["Quality Manager:", "AREA-CHANGE"]],
+      ["it asks for changes to a merge of a protected file", { [PROTECTED]: "export const t = 2;\n" }, { quality: qualityChanges }, ["QUALITY-FINDING", "protected files"]],
+      ["it asks for changes and content cannot be read", { [AUTH]: "export const a = 2; // \u0000\n" }, { quality: qualityChanges }, ["QUALITY-FINDING", "could not read all"]]
+    ])("holds the merge for a person when %s", async (_name, files, verdicts, concerns) => {
+      const { id, outcome } = await review(files, verdicts);
+      expect(outcome).toMatchObject([{ result: "held" }]);
+      expect(agentStart).not.toHaveBeenCalled();
+      expect(state(id).status).toBe("awaiting_review");
+      for (const concern of concerns) expect(state(id).reviewRequests!.join("\n")).toContain(concern);
+    });
+
+    it.each<[string, Verdicts]>([
+      ["only it asks for changes and nothing needs a person", { quality: qualityChanges }],
+      ["an area owner asks for changes as well as another's escalation", { quality: approve, architect: escalate("AREA-ESCALATION"), security: areaChanges }]
+    ])("still sends the work back when %s", async (_name, verdicts) => {
+      const { outcome } = await review(plain, verdicts);
+      expect(outcome).toMatchObject([{ result: "changes_requested" }]);
+      expect(agentStart).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("sends held work back on a person's answer, ignores a stale one and refuses an outsider", async () => {
