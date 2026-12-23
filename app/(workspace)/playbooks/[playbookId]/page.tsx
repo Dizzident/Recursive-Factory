@@ -22,6 +22,7 @@ import {
   listProjectsForUser,
   listReferenceExamples
 } from "@/lib/mock-db";
+import { errorSentences } from "@/lib/error-messages";
 import { LIST_SPECS, parseListParams } from "@/lib/list-query";
 import { managerScope } from "@/lib/list-scope";
 import { GRADE_CRITERION_LABELS } from "@/lib/playbooks/grading";
@@ -61,6 +62,7 @@ export default async function PlaybookDetailPage({
   const user = await requireRole(["power_user", "admin"]);
   const { playbookId } = await params;
   const query = await searchParams;
+  const errors = errorSentences(query.error);
   const playbook = getPlaybook(playbookId);
   if (!playbook) {
     notFound();
@@ -105,7 +107,13 @@ export default async function PlaybookDetailPage({
       </div>
 
       {query.toast ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Playbook {query.toast.replace(/_/g, " ")}.</p> : null}
-      {query.error ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">{query.error}</p> : null}
+      {errors.length ? (
+        <div role="alert" className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
+          {errors.map((sentence) => (
+            <p key={sentence}>{sentence}</p>
+          ))}
+        </div>
+      ) : null}
 
       <div className="rf-panel p-6" id="run">
         <h2 className="mb-3 text-lg font-semibold uppercase tracking-wider text-accent">Run now</h2>

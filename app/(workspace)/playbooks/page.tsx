@@ -3,6 +3,7 @@ import Link from "next/link";
 import { EmptyState } from "@/components/empty-state";
 import { PlaybookRunStatusBadge } from "@/components/playbook-status-badge";
 import { requireRole } from "@/lib/auth";
+import { errorSentences } from "@/lib/error-messages";
 import { listAllProjects, listPlaybookSummaries, listProjectsForUser, seedPlaybookTemplates } from "@/lib/mock-db";
 import { CATEGORY_LABELS } from "@/lib/playbooks/form";
 import { syncPlaybookSchedules } from "@/lib/playbooks/schedule";
@@ -12,6 +13,7 @@ import { runPlaybookAction, togglePlaybookAction } from "./actions";
 export default async function PlaybooksPage({ searchParams }: { searchParams: Promise<{ error?: string; toast?: string }> }) {
   const user = await requireRole(["power_user", "admin"]);
   const params = await searchParams;
+  const errors = errorSentences(params.error);
 
   // The Recursive Factory project may have been imported after startup; seeding is idempotent.
   if (seedPlaybookTemplates()) {
@@ -37,7 +39,13 @@ export default async function PlaybooksPage({ searchParams }: { searchParams: Pr
       </div>
 
       {params.toast ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Playbook {params.toast}.</p> : null}
-      {params.error ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">{params.error === "not_found" ? "Playbook not found." : params.error}</p> : null}
+      {errors.length ? (
+        <div role="alert" className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
+          {errors.map((sentence) => (
+            <p key={sentence}>{sentence}</p>
+          ))}
+        </div>
+      ) : null}
 
       {summaries.length === 0 ? (
         <EmptyState title="No playbooks" description="Playbook templates are created for the Recursive Factory project once it exists. You can also create your own." />

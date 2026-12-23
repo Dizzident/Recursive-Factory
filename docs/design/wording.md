@@ -27,7 +27,7 @@ A short title and one sentence on why it is empty or what happens next: "Nothing
 
 ## Errors
 
-Say what failed and the next step, as the create-project messages do in the [projects page](<../../app/(workspace)/projects/page.tsx>). Never show secrets. "Check inputs and try again" without naming the field, and raw error values in the address bar shown as text (playbooks, pipeline), are to be avoided. No mockup.
+Say what failed and the next step, as the create-project messages do in the [projects page](<../../app/(workspace)/projects/page.tsx>). Never show secrets. "Check inputs and try again" without naming the field, and raw error values from the address bar shown as text, are to be avoided. The pipeline, playbook and Admin pages take their sentences from [error-messages.ts](../../lib/error-messages.ts): the address carries codes only. Still to fix, each printing part of the address: Workflows ("Not done: …"), the Dashboard (`decisionError`), the project page (`ask_…`) and the success line of the playbook pages (`toast`). No mockup.
 
 ## Questions to the user
 
