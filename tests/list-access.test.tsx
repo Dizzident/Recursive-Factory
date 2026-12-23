@@ -44,6 +44,7 @@ import PlaybookPage from "@/app/(workspace)/playbooks/[playbookId]/page";
 import { acknowledgeAttentionAction, dismissAttentionAction, gradeRunAction, markReferenceExampleAction } from "@/app/(workspace)/playbooks/actions";
 import AutonomyPage from "@/app/(workspace)/projects/[projectId]/autonomy/page";
 import ProjectPage from "@/app/(workspace)/projects/[projectId]/page";
+import { postOwnersChatAction } from "@/app/(workspace)/projects/[projectId]/actions";
 import { applyFiltersAction } from "@/app/(workspace)/projects/[projectId]/sessions/actions";
 import { startSessionAction } from "@/app/(workspace)/projects/[projectId]/sessions/new/actions";
 import NewSessionPage from "@/app/(workspace)/projects/[projectId]/sessions/new/page";
@@ -57,6 +58,7 @@ import { GET as projectsRoute } from "@/app/api/projects/route";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { getDb } from "@/lib/db/connection";
+import { postOwnersChat } from "@/lib/owners-chat";
 import { encodeCursor } from "@/lib/list-query";
 import { adminOrMemberScope, adminScope, attentionScope, managerScope, memberScope, pipelineScope } from "@/lib/list-scope";
 import {
@@ -87,6 +89,8 @@ import {
   pageFeedback,
   pageImprovementTasks,
   pageInvestigations,
+  listOwnersChatMessages,
+  pageOwnersChat,
   pagePlaybookProposals,
   pagePlaybookRuns,
   pageProjects,
@@ -156,6 +160,7 @@ beforeEach(() => {
   const running = createSession({ projectId: secret, userId: "u-nobody", agentId: "a-fullstack", initialPrompt: `${MARK} running` });
   patch("session", running.id, { status: "pending_input" });
   appendAutopilotAudit({ projectId: secret, actor: "autopilot", ruleId: "r", kind: "automatic", summary: `${MARK} audit`, outcome: "done" });
+  postOwnersChat({ projectId: secret, authorType: "owner", authorName: "Architect", text: `${MARK} chat` });
 
   playbook = makePlaybook({ name: "Secret watcher", projectId: secret });
   otherPlaybook = makePlaybook({ name: "Core watcher", projectId: CORE });
@@ -355,6 +360,10 @@ describe("gate: pages, actions and routes that need membership refuse an adminis
       expect(await redirectOf(action(form({ projectId: secret, templateKey: "new-feature", runId: workflowRun.id, description: "d" })))).toBe(denied);
     }
     expect(getRun(workflowRun.id)?.status).toBe("running");
+    // The owners' chat: membership to post and to read, for every role.
+    expect(await redirectOf(postOwnersChatAction(form({ projectId: secret, message: "let me in" })))).toBe(denied);
+    expect(listOwnersChatMessages(secret)).toHaveLength(1);
+    expect(pageOwnersChat(memberScope(user(name)), secret, {}).items).toEqual([]);
     const response = await repositoriesRoute(new Request("http://test/repositories"), { params: project() });
     expect(response.status).toBe(403);
   });
