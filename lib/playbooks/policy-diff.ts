@@ -154,7 +154,7 @@ export function classifyRulesChange(before: PolicyRules, after: PolicyRules): Po
   note("daily spend limit", Math.sign(after.spend.dailyUsd - before.spend.dailyUsd));
   note("monthly spend limit", Math.sign(after.spend.monthlyUsd - before.spend.monthlyUsd));
   note("failure limit", Math.sign(after.escalation.maxFailures - before.escalation.maxFailures));
-  note("risk size limits", Math.sign(after.risk.maxFiles - before.risk.maxFiles) + Math.sign(after.risk.maxLines - before.risk.maxLines));
+  note("risk size limits", Math.sign(after.risk.maxFiles - before.risk.maxFiles));
   if (weaker.length) return { direction: "weakens", reasons: weaker.map((label) => `${label} is looser`) };
   return { direction: stronger.length ? "tightens" : "neutral", reasons: stronger.map((label) => `${label} is stricter`) };
 }

@@ -29,6 +29,9 @@ export interface CheckoutState {
   dirty?: string;
   typecheck?: number;
   tests?: number;
+  lint?: number;
+  lintOutput?: string;
+  lintTimesOut?: boolean;
   throwOn?: string;
   /** Exit status of `git merge-base --is-ancestor rf/integration HEAD` (0: the branch contains the integration branch). */
   containsIntegration?: number;
@@ -56,6 +59,9 @@ export function fakeRunner(state: CheckoutState = {}): { runner: CheckoutRunner;
     if (line.includes("merge-base --is-ancestor")) return { status: state.containsIntegration ?? 0, stdout: "", stderr: "", timedOut: false };
     if (line === "npm run typecheck") return { status: state.typecheck ?? 0, stdout: "src/a.ts(1,1): error TS2322", stderr: "", timedOut: false };
     if (line === "npm test") return { status: state.tests ?? 0, stdout: "1 failed", stderr: "", timedOut: false };
+    if (line === "npm run lint") {
+      return { status: state.lintTimesOut ? null : (state.lint ?? 0), stdout: state.lintOutput ?? "a.ts 1:1 error no-undef", stderr: "", timedOut: state.lintTimesOut ?? false };
+    }
     return ok();
   };
   return { runner, calls };
