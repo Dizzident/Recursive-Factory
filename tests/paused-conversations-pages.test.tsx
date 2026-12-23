@@ -55,7 +55,7 @@ function paused(projectId: string) {
 }
 
 const sessionPage = async (projectId: string, sessionId: string) =>
-  renderToStaticMarkup(await SessionRunnerPage({ params: Promise.resolve({ projectId, sessionId }), searchParams: Promise.resolve({}) }));
+  renderToStaticMarkup(await SessionRunnerPage({ params: Promise.resolve({ projectId, sessionId }) }));
 const projectPage = async (projectId: string) =>
   renderToStaticMarkup(await ProjectOverviewPage({ params: Promise.resolve({ projectId }), searchParams: Promise.resolve({}) }));
 

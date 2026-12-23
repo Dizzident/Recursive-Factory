@@ -3,7 +3,29 @@
 import { useState } from "react";
 import Link from "next/link";
 
-export function ProjectDeleteDialog({ projectId, projectName }: { projectId: string; projectName: string }) {
+/** Exactly what the final button removes and keeps (lib/project-cleanup.ts, deleteProjectWithOptions). */
+export function deletionLists(deleteRepositories: boolean, imported: boolean): { removed: string[]; kept: string[] } {
+  const removed = [
+    "The project's records in Recursive Factory: sessions, playbooks, decisions, settings and members",
+    "The agent conversation logs",
+    "The project's agent home folder, with its stored Claude login",
+    "The project's Linux user and group",
+    "The app's local git mirrors of the project"
+  ];
+  const kept: string[] = [];
+  if (deleteRepositories) {
+    removed.push("The code folder, with its branches and all work never pushed to GitHub");
+    removed.push(imported ? "The module repositories on GitHub" : "The parent and module repositories on GitHub");
+    if (imported) kept.push("The imported parent repository on GitHub");
+  } else {
+    removed.push("Session and integration worktrees, after uncommitted session work is saved to local rescue branches (ignored files are not saved)");
+    kept.push("The code folder, with its branches and unpushed work, closed to everyone but the server operator");
+    kept.push("The repositories on GitHub");
+  }
+  return { removed, kept };
+}
+
+export function ProjectDeleteDialog({ projectId, projectName, imported = false }: { projectId: string; projectName: string; imported?: boolean }) {
   const [step, setStep] = useState<"input" | "confirm">("input");
   const [projectNameConfirmation, setProjectNameConfirmation] = useState("");
   const [deleteRepositories, setDeleteRepositories] = useState(false);
@@ -11,9 +33,7 @@ export function ProjectDeleteDialog({ projectId, projectName }: { projectId: str
   const [error, setError] = useState<string | null>(null);
 
   const nameMatches = projectNameConfirmation.trim() === projectName;
-  const confirmationDescription = deleteRepositories
-    ? "This will permanently delete this project from Recursive Factory and permanently delete the parent and module repositories from GitHub."
-    : "This will permanently delete only this project's data from Recursive Factory. GitHub repositories will remain unchanged.";
+  const { removed, kept } = deletionLists(deleteRepositories, imported);
 
   async function handleDelete() {
     setSubmitting(true);
@@ -29,12 +49,12 @@ export function ProjectDeleteDialog({ projectId, projectName }: { projectId: str
           deleteRepositories
         })
       });
-      const payload = (await response.json()) as { error_description?: string };
+      const payload = (await response.json()) as { error_description?: string; cleanup?: "done" | "pending" | "refused" };
       if (!response.ok) {
         setError(payload.error_description || "Project deletion failed.");
         return;
       }
-      window.location.assign("/projects?toast=project_deleted");
+      window.location.assign(`/projects?toast=project_deleted${payload.cleanup && payload.cleanup !== "done" ? `&cleanup=${payload.cleanup}` : ""}`);
     } catch {
       setError("Project deletion failed due to a network error.");
     } finally {
@@ -44,7 +64,7 @@ export function ProjectDeleteDialog({ projectId, projectName }: { projectId: str
 
   return (
     <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/85 p-4">
-      <div className="rf-panel rf-clip w-full max-w-xl p-6">
+      <div className="rf-panel rf-clip max-h-[90vh] w-full max-w-xl overflow-y-auto p-6">
         <div className="mb-5 flex items-center justify-between">
           <h2 className="text-lg uppercase tracking-wider text-danger">Delete Project</h2>
           <Link href={`/projects/${projectId}?modal=settings`} className="text-muted hover:text-accent">
@@ -86,7 +106,24 @@ export function ProjectDeleteDialog({ projectId, projectName }: { projectId: str
           </div>
         ) : (
           <div className="space-y-4 text-sm">
-            <p className="border border-warning bg-warning/10 px-3 py-2 text-warning">{confirmationDescription}</p>
+            <div className="border border-warning bg-warning/10 px-3 py-2 text-warning">
+              <p>This is permanent. It removes:</p>
+              <ul className="list-disc pl-5">
+                {removed.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+              {kept.length ? (
+                <>
+                  <p className="mt-2">It keeps:</p>
+                  <ul className="list-disc pl-5">
+                    {kept.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                </>
+              ) : null}
+            </div>
             <p className="text-muted">
               Confirming deletion for <span className="font-semibold text-text">{projectName}</span>.
             </p>

@@ -24,6 +24,7 @@ import { proposePlanAction, setStatusAction } from "@/app/(workspace)/projects/[
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { releaseRejectedSession } from "@/lib/autonomy/dispatcher";
 import { loginWithInternalOAuth } from "@/lib/auth";
+import { waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
 import { consultPlanOwners } from "@/lib/playbooks/plan-owners";
@@ -98,9 +99,10 @@ describe("proposing a plan", () => {
   async function propose() {
     const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Plan me" });
     await signInAs("admin");
-    const target = await redirectOf(proposePlanAction, { projectId: PROJECT, sessionId: session.id });
+    await redirectOf(proposePlanAction, { projectId: PROJECT, sessionId: session.id });
+    await waitForBackgroundJobsForTests();
     expect(getSessionById(session.id)?.status).toBe("refining");
-    return target;
+    return getSessionById(session.id)?.planJob;
   }
 
   beforeEach(() => {
@@ -113,13 +115,13 @@ describe("proposing a plan", () => {
     vi.mocked(preparePlanCheckout).mockImplementation(() => {
       throw new Error("disk full");
     });
-    expect(await propose()).toContain("planError=Plan+generation+failed+unexpectedly.");
+    expect(await propose()).toMatchObject({ state: "failed", error: "Plan generation failed unexpectedly." });
     expect(generateSessionPlan).not.toHaveBeenCalled();
   });
 
   it("shows the reason when the code cannot be prepared, without planning", async () => {
     vi.mocked(preparePlanCheckout).mockReturnValue({ ok: false, reason: "No code to read." });
-    expect(await propose()).toContain("planError=No+code+to+read.");
+    expect(await propose()).toMatchObject({ state: "failed", error: "No code to read." });
     expect(generateSessionPlan).not.toHaveBeenCalled();
   });
 
@@ -136,7 +138,8 @@ describe("proposing a plan", () => {
     const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Plan me" });
     await signInAs("admin");
     await redirectOf(proposePlanAction, { projectId: PROJECT, sessionId: session.id });
-    expect(consultPlanOwners).toHaveBeenLastCalledWith({ projectId: PROJECT, brief: "Plan me", asker: "planner", sessionId: session.id }, { repoRoot: checkout.cwd });
+    await waitForBackgroundJobsForTests();
+    expect(consultPlanOwners).toHaveBeenLastCalledWith({ projectId: PROJECT, brief: "Plan me", asker: "planner", sessionId: session.id, deadline: expect.any(Number) }, { repoRoot: checkout.cwd });
     expect(generateSessionPlan).toHaveBeenLastCalledWith(expect.objectContaining({ ownerAdvice: "Keep it small." }));
     expect(getSessionById(session.id)?.planCommit).toBe("d".repeat(40));
     expect(getSessionById(session.id)?.plan).toContain("Note: Security could not be consulted before planning (its run failed).");
@@ -157,6 +160,7 @@ describe("proposing a plan", () => {
     expect(generateSessionPlan).not.toHaveBeenCalled();
 
     await redirectOf(proposePlanAction, withNote(PROJECT));
+    await waitForBackgroundJobsForTests();
     expect(generateSessionPlan).toHaveBeenCalledWith(expect.objectContaining({ priorWork }));
   });
 

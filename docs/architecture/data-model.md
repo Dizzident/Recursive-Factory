@@ -29,7 +29,7 @@ One file: `RF_DB_PATH` (default `<data root>/recursive-factory.sqlite`); tests u
 
 A decision request is an `attention_item` of kind `decision`.
 
-A `session` may hold `dependencyInstall` (outcome, duration and time of the last `npm ci` the app ran in its worktree) and `integrationState.retried` (a person retried its integration). Both are optional, so there is no upgrade step.
+A `session` may hold `planJob` (a queued, running or failed manual plan proposal, `lib/plan-job.ts`; removed when a plan is saved), `dependencyInstall` (outcome, duration and time of the last `npm ci` the app ran in its worktree) and `integrationState.retried` (a person retried its integration). Both are optional, so there is no upgrade step.
 
 Builder instructions (`../decisions/0020-owner-builder-instructions.md`): a playbook may hold `supervises` (`plan`, `build`; absent on an owner means both) and `builderInstructions` (path, accepted git blob id, when, session); a session holds `instructionCandidates` until it is completed; an `accept_work` action may name `instructionVersions`. `instruction_proposal` records (`ip-<n>`, one owner each) are deleted with their playbook, and so with the project.
 
@@ -47,7 +47,7 @@ Screens, counts and list APIs of record types that grow (tasks, sessions, audit,
 
 | Table | Holds |
 |---|---|
-| `metadata` | key/value: schema version, id counters, dispatch status, waiting batches, integration state, latest CI result per branch (`ci_state:<project>`, deleted with the project) and the CI watch's place in the project list (`ci_watch_cursor`) |
+| `metadata` | key/value: schema version, id counters, dispatch status, waiting batches, integration state, pending and kept-folder records of deleted projects (`project_cleanup:<project>`, below), change counters (`changes:<project>`, `changes_members:<project>`, deleted with the project and on a creation rollback), latest CI result per branch (`ci_state:<project>`, deleted with the project) and the CI watch's place in the project list (`ci_watch_cursor`) |
 | `secure_settings` | encrypted settings (GitHub app client id, client secret, callback URL) |
 | `repositories` | project repositories (one `parent` per project, any number of `module`) |
 | `claude_runtime_sessions` | one row per user, project, app session and browser tab; host state and `host_last_offset` |
@@ -56,6 +56,14 @@ Screens, counts and list APIs of record types that grow (tasks, sessions, audit,
 | `oauth_records` | authorization codes, access and refresh tokens (created by `lib/oauth.ts`) |
 
 Tables are created by `initializeSchema()` with `CREATE TABLE IF NOT EXISTS`, except `oauth_records`. Columns added later use a guarded `ALTER TABLE` (`ensureScheduledJobColumns`, `applyUpgradeToV10`).
+
+### Deleted projects
+
+`deleteProjectWithOptions` writes `project_cleanup:<project>` (the derived user name, uid and gid, the home, code and log paths, whether the code is to be removed, and the finished steps) in the transaction that deletes the project's rows. `createProject` never gives out an id that has such a record. The record goes when the cleanup finishes, except when the code folder was kept: then it stays for good (`../decisions/0028-durable-project-cleanup.md`). The runtime session rows (`claude_runtime_sessions`, `claude_permission_requests`) and their log folders are deleted by the cleanup, not by that transaction.
+
+### GitHub connections
+
+A `github_authorization` record is one user's connection to one account or organisation (token encrypted; one token is usually shared by several records). `revokeFailedAt` is set when revoking it at GitHub failed and allows "Remove without revoking"; connecting again drops it. Each such removal writes an `autopilot_audit` entry with an empty `projectId`, which no project page shows.
 
 ## Files next to the database
 
@@ -66,7 +74,7 @@ Tables are created by `initializeSchema()` with `CREATE TABLE IF NOT EXISTS`, ex
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"20"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"21"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version after each step.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -95,6 +103,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"20"`) in `lib/mock-db.
 | 18 | derived review commits are recorded in the database (the `git_derived_commit` type is new, so no stored record changes) |
 | 19 | the owners' chat (`owners_chat_message`, new) and optional `askBeforeStart` and `reviewKey` on improvement tasks: no stored record changes; adds the list index `idx_list_owners_chat_project` |
 | 20 | optional `reflectionRequestedByPerson` on sessions (a person's reflection retry); no stored record changes |
+| 21 | change counters, the optional session field `planJob` and `project_cleanup:<project>` metadata records; no stored record changes |
 
 ## Id allocation
 

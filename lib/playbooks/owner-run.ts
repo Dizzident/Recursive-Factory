@@ -292,9 +292,11 @@ export function createOwnerRun(request: OwnerRequest): PlaybookRun | undefined {
 
 /** Queues the run in the background and returns at once (the project page shows the answer when it arrives). */
 export function enqueueOwnerRun(runId: string, deps: OwnerRunDeps = {}): boolean {
+  // A run that no longer exists has no project to hold a cleanup back for; the job then only reports that.
+  const projectId = getPlaybookRun(runId)?.projectId ?? "";
   return enqueueBackgroundJob(`owner:${runId}`, async () => {
     await executeOwnerRun(runId, deps);
-  });
+  }, { projectId });
 }
 
 export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): Promise<OwnerRunOutcome> {

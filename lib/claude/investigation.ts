@@ -260,7 +260,7 @@ export async function runInvestigation(investigationId: string, deps: Investigat
 }
 
 export function scheduleInvestigation(investigationId: string, deps?: InvestigationDeps): boolean {
-  return enqueueBackgroundJob(`investigation:${investigationId}`, () => runInvestigation(investigationId, deps));
+  return enqueueBackgroundJob(`investigation:${investigationId}`, () => runInvestigation(investigationId, deps), { projectId: getInvestigation(investigationId)?.projectId ?? "" });
 }
 
 /** Investigations still "running" after a restart lost their job; fail them so users can re-run. */

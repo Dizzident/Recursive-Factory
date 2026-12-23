@@ -37,3 +37,5 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0025-owners-joint-review.md` | Owners review together in a members-only chat; code limits what the ranking changes |
 | `0026-disk-maintenance.md` | Disk is freed by deleting only rebuildable folders, as the project user; an alert from 85% |
 | `0027-published-port-on-loopback.md` | The app's port is published on loopback by default; `RF_HOST_BIND` opens it |
+| `0028-durable-project-cleanup.md` | Deleting a project records what is left to remove and retries it; contents are removed as the project user |
+| `0029-live-refresh-change-counters.md` | Open pages poll per-project change counters and refetch when they move |

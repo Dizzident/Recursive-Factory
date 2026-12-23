@@ -122,7 +122,9 @@ const MAX_HISTORY_SIZE = Number(process.env.RF_AUTH_TERMINAL_MAX_HISTORY_EVENTS 
 const SESSION_IDLE_TTL_MS = Number(process.env.RF_AUTH_TERMINAL_IDLE_TTL_MS || `${1000 * 60 * 60}`);
 const SNAPSHOT_RETENTION_MS = Number(process.env.RF_AUTH_TERMINAL_SNAPSHOT_RETENTION_MS || `${1000 * 60 * 30}`);
 
-const sessionsById = new Map<string, AuthTerminalSessionRecord>();
+// Shared through globalThis: project cleanup runs from another server bundle and must see the open terminals.
+const globalTerminals = globalThis as typeof globalThis & { __rfAuthTerminals?: Map<string, AuthTerminalSessionRecord> };
+const sessionsById = (globalTerminals.__rfAuthTerminals ??= new Map<string, AuthTerminalSessionRecord>());
 const sessionByUserProject = new Map<string, string>();
 const snapshotsById = new Map<string, AuthTerminalSessionSnapshot>();
 const recentSessionByUserProject = new Map<string, string>();
@@ -512,6 +514,28 @@ export function endAuthTerminalSession(input: { terminalSessionId: string; userI
   });
   cleanupSession(record);
   return true;
+}
+
+/**
+ * Ends every Claude login terminal of a project, whoever opened it, and waits for the processes to exit. For project
+ * deletion only. Throws when one is still running after the wait.
+ */
+export async function endAuthTerminalSessionsForProject(projectId: string, waitMs = 5_000): Promise<number> {
+  const records = [...sessionsById.values()].filter((record) => record.session.projectId === projectId && record.session.status === "active");
+  await Promise.all(
+    records.map(
+      (record) =>
+        new Promise<void>((done, fail) => {
+          const timer = setTimeout(() => fail(new Error("A Claude login terminal of the project did not exit.")), waitMs);
+          record.terminal.onExit(() => {
+            clearTimeout(timer);
+            done();
+          });
+          record.terminal.kill("SIGKILL");
+        })
+    )
+  );
+  return records.length;
 }
 
 export function subscribeToAuthTerminal(

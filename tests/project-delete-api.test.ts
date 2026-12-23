@@ -109,7 +109,8 @@ describe("DELETE /api/projects/:projectId", () => {
     expect(await response.json()).toEqual({
       ok: true,
       projectId: project.id,
-      deletedRepositories: "none"
+      deletedRepositories: "none",
+      cleanup: "done"
     });
     expect(getProjectById(project.id)).toBeUndefined();
   });

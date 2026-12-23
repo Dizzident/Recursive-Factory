@@ -10,6 +10,8 @@ import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import {
   listImprovementTasks,
+  listSessionsForProject,
+  transitionSessionStatus,
   createDocumentationTask,
   createImprovementTaskFromPlaybook,
   getImprovementTask,
@@ -703,6 +705,34 @@ describe("owner plan review", () => {
     });
     expect(result).toMatchObject({ plan: "asked" });
     expect(listAttentionItems({ status: "open" }).find((i) => i.kind === "decision")?.detail).toContain("Keep per-project users");
+  });
+
+  it.each([
+    ["a manual plan job is writing the session's plan", (id: string) => patchSession(id, { planJob: { id: "j", state: "running", requesterId: "u-admin", refinement: "", queuedAt: new Date().toISOString(), updatedAt: new Date().toISOString() } })],
+    ["the session moved on", (id: string) => transitionSessionStatus(id, "executing")]
+  ])("does not save a revision when %s", async (_case, interfere) => {
+    owners();
+    setPolicy("balanced");
+    let plans = 0;
+    let sessionId = "";
+    const planRunner = async () => {
+      plans += 1;
+      if (plans > 1) {
+        sessionId = listSessionsForProject(PROJECT).find((session) => session.plan.includes("first version"))!.id;
+        interfere(sessionId);
+      }
+      return { ok: true, text: JSON.stringify({ summary: "Do it", steps: [plans === 1 ? "first version of lib/project-user-runtime.ts sandbox" : "second version"], newRepositories: [], filesToModify: 2, testSuites: 1, assumptions: [] }) } as never;
+    };
+    await launchBatch(PROJECT, [queued("Change lib/project-user-runtime.ts", "Change the sandbox in lib/project-user-runtime.ts")], {
+      planRunner,
+      startAgent,
+      owner: { oneShot: verdictsBy({ Security: { decision: "request_changes", summary: "Too broad.", reasons: ["Keep per-project users"] } }) }
+    });
+    expect(plans).toBe(2);
+    expect(getSessionById(sessionId)?.plan).toContain("first version");
+    expect(listAutopilotAudit(PROJECT).filter((entry) => entry.summary.startsWith("Revised the plan of"))).toHaveLength(0);
+    // The interrupted review never ends in an automatic start.
+    expect(startAgent).not.toHaveBeenCalled();
   });
 
   it("starts the revised plan without asking once the owners approve it", async () => {

@@ -21,6 +21,7 @@ import {
   createModuleRepository,
   createProject,
   createSession,
+  deleteProjectCleanup,
   deleteProjectWithOptions,
   getProjectById,
   installOwnerTemplatesForProject,
@@ -387,8 +388,13 @@ describe.skipIf(process.getuid?.() === 0)("worktrees on project deletion", () =>
     }
     const integration = integrationWorktreePath(root, projectId);
     git(sharedRepoPath, "worktree", "add", "-q", "-b", "rf/integration", integration, "main");
-    const remove = (overrides: Partial<Parameters<typeof deleteProjectWithOptions>[0]> = {}) =>
-      deleteProjectWithOptions({ projectId, actorUserId: "u-admin", projectNameConfirmation: name, deleteRepositories: false, gitMode: "real", ...overrides });
+    const remove = async (overrides: Partial<Parameters<typeof deleteProjectWithOptions>[0]> = {}) => {
+      const result = await deleteProjectWithOptions({ projectId, actorUserId: "u-admin", projectNameConfirmation: name, deleteRepositories: false, gitMode: "real", ...overrides });
+      // These tests read the kept folder with the app's own git, which a kept folder's cleanup record refuses
+      // (tests/project-cleanup.test.ts covers that refusal).
+      deleteProjectCleanup(projectId);
+      return result;
+    };
     return { projectId, sessionId, sharedRepoPath, worktree: made.path, integration, remove };
   }
 

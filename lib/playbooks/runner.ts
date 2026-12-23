@@ -86,7 +86,7 @@ export function startPlaybookRun(
   if (!run) {
     return { ok: false, reason: "already_running" };
   }
-  const queued = enqueueBackgroundJob(`playbook:${playbookId}`, () => executePlaybookRun(run.id, deps));
+  const queued = enqueueBackgroundJob(`playbook:${playbookId}`, () => executePlaybookRun(run.id, deps), { projectId: playbook.projectId });
   if (!queued) {
     updatePlaybookRun(run.id, { status: "failed", finishedAt: new Date().toISOString(), error: "Another run of this playbook is already queued." });
     return { ok: false, reason: "already_running" };

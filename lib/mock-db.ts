@@ -1,6 +1,6 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { dirname, join } from "node:path";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { ALL_PROJECTS, emitDispatchEvent } from "@/lib/dispatch/events";
 import {
   addOrSyncSubmodule,
@@ -19,7 +19,7 @@ import { removeGitMirrors, type GitHubRepository } from "@/lib/git-network";
 import { demoNow, seededIso } from "@/lib/demo-seed";
 import { getDb } from "@/lib/db/connection";
 import { isSafeRelativePath, makeProjectDirectory, ProjectFileError, writeProjectFile } from "@/lib/project-files";
-import { applyProjectOwnership, ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
+import { applyProjectOwnership, ensureProjectUnixIdentity, setSealedProjectCheck } from "@/lib/project-user-runtime";
 import { deploymentPathOverrides, resolveRuntimeDataRoot, resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 import { decryptSecret, encryptSecret, type EncryptedSecret } from "@/lib/security/secrets";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -47,6 +47,7 @@ import type {
   Agent,
   AgentVersionNote,
   AttentionItem,
+  ChangeVersion,
   ClaudeUsageRecord,
   ClaudeUsageSource,
   ClaudeTokenUsage,
@@ -64,6 +65,7 @@ import type {
   ReferenceExample,
   PlaybookRun,
   PlaybookRunStatus,
+  ProjectCleanup,
   DocumentationNode,
   GithubAuthorization,
   AgentTurnState,
@@ -128,7 +130,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "20";
+export const CURRENT_DATA_SCHEMA_VERSION = "21";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -509,6 +511,29 @@ function buildInitializationGeneratedFiles(input: {
   }));
 }
 
+// --- Pending cleanups of deleted projects (lib/project-cleanup.ts) ---
+
+const cleanupKey = (projectId: string) => `project_cleanup:${projectId}`;
+
+export function getProjectCleanup(projectId: string): ProjectCleanup | undefined {
+  const stored = getMetadata(cleanupKey(projectId));
+  return stored ? (JSON.parse(stored) as ProjectCleanup) : undefined;
+}
+
+export function saveProjectCleanup(cleanup: ProjectCleanup): void {
+  setMetadata(cleanupKey(cleanup.projectId), JSON.stringify(cleanup));
+}
+
+export function deleteProjectCleanup(projectId: string): void {
+  deleteMetadata(cleanupKey(projectId));
+}
+
+export function listProjectCleanups(): ProjectCleanup[] {
+  // ':' + 1 is ';', so the range is exactly the keys that start with "project_cleanup:".
+  const rows = db().prepare("SELECT value FROM metadata WHERE key >= ? AND key < ? ORDER BY key").all("project_cleanup:", "project_cleanup;") as Array<{ value: string }>;
+  return rows.map((row) => JSON.parse(row.value) as ProjectCleanup);
+}
+
 /** Metadata key of a project's latest CI results (lib/ci-watch/state.ts); deleted with the project. */
 export const ciStateKey = (projectId: string) => `ci_state:${projectId}`;
 
@@ -571,10 +596,37 @@ function upsertRecord(type: string, id: string, value: unknown): void {
     `
     )
     .run(type, id, JSON.stringify(value), createdAt, updatedAt);
+  countChange(type, value);
 }
 
 function deleteRecord(type: string, id: string): void {
+  // Read first: the counter to bump is the deleted row's project's.
+  const removed = WATCHED_TYPES.has(type) ? getRecord<unknown>(type, id) : undefined;
   db().prepare("DELETE FROM records WHERE type = ? AND id = ?").run(type, id);
+  if (removed) countChange(type, removed);
+}
+
+// --- Change counters: open pages compare them to know when to refetch (app/api/changes) ---
+
+/** Record types whose writes and deletes count. Decisions are attention items. */
+const WATCHED_TYPES: ReadonlySet<string> = new Set([TYPE_SESSION, TYPE_ATTENTION_ITEM, TYPE_PLAYBOOK_RUN]);
+
+const changeKey = (projectId: string) => `changes:${projectId}`;
+/** `membersOnly` attention items count apart, so their changes are reported to members only. */
+const membersChangeKey = (projectId: string) => `changes_members:${projectId}`;
+
+/** Called by `upsertRecord` and `deleteRecord`, the only writers of the watched types, so no caller can miss it. */
+function countChange(type: string, value: unknown): void {
+  if (!WATCHED_TYPES.has(type)) return;
+  const record = value as { projectId?: unknown; membersOnly?: unknown };
+  if (typeof record.projectId !== "string") return;
+  const key = type === TYPE_ATTENTION_ITEM && record.membersOnly ? membersChangeKey(record.projectId) : changeKey(record.projectId);
+  db().prepare("INSERT INTO metadata (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1").run(key);
+}
+
+function deleteChangeCounters(projectId: string): void {
+  deleteMetadata(changeKey(projectId));
+  deleteMetadata(membersChangeKey(projectId));
 }
 
 function listRecords<T>(type: string): T[] {
@@ -1239,6 +1291,8 @@ function initializeStorage(): void {
 }
 
 initializeStorage();
+// A deleted project's user and folders are not made again once their removal has begun (lib/project-cleanup.ts).
+setSealedProjectCheck((projectId) => Boolean(getProjectCleanup(projectId)?.sealed));
 
 function parseSchemaVersion(raw: string | undefined): number {
   const parsed = Number(raw || "0");
@@ -1556,6 +1610,15 @@ function applyUpgradeToV20(): void {
   // Nothing to rewrite.
 }
 
+/**
+ * v21: change counters (`metadata`, `changes:<project>`), the optional session field `planJob` and the
+ * `project_cleanup:<project>` records of project deletion, so no stored record changes. The bump stops older code, which
+ * would reuse a deleted project's id while its cleanup is pending, from running on the database.
+ */
+function applyUpgradeToV21(): void {
+  // Nothing to rewrite.
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1639,6 +1702,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 19) {
     applyUpgradeToV20();
+    return;
+  }
+  if (fromVersion === 20) {
+    applyUpgradeToV21();
     return;
   }
 
@@ -1897,6 +1964,11 @@ export function listSessionsForUserProjects(userId: string): Session[] {
   return listRecords<Session>(TYPE_SESSION).filter((session) => ids.has(session.projectId));
 }
 
+/** Every project's sessions: for restart recovery only, never for a screen. */
+export function listAllSessions(): Session[] {
+  return listRecords<Session>(TYPE_SESSION);
+}
+
 export function listSessionsForProject(projectId: string): Session[] {
   return listRecords<Session>(TYPE_SESSION).filter((session) => session.projectId === projectId);
 }
@@ -1996,6 +2068,8 @@ type StoredGithubAuthorization = Omit<GithubAuthorization, "accessToken"> & {
   accessTokenEncrypted?: EncryptedSecret;
   /** Plain-text tokens from before schema v5; the v5 upgrade encrypts them. */
   accessToken?: string;
+  /** Set when revoking the token at GitHub failed; connecting again writes a new record without it. */
+  revokeFailedAt?: string;
 };
 
 function toStoredGithubAuthorization(authorization: GithubAuthorization): StoredGithubAuthorization {
@@ -2113,6 +2187,44 @@ export function getAnyGithubAuthorizationForUser(userId: string): GithubAuthoriz
     .find((authorization) => authorization !== undefined);
 }
 
+export interface GithubConnection {
+  githubOrg: string;
+  status: "connected" | "unreadable";
+  revokeFailed: boolean;
+}
+
+/** The user's own stored connections, for the disconnect list. Never carries a token. */
+export function listGithubConnectionsForUser(userId: string): GithubConnection[] {
+  return listRecords<StoredGithubAuthorization>(TYPE_GITHUB_AUTH)
+    .filter((record) => record.userId === userId)
+    .map((record) => ({
+      githubOrg: record.githubOrg,
+      status: fromStoredGithubAuthorization(record) ? ("connected" as const) : ("unreadable" as const),
+      revokeFailed: Boolean(record.revokeFailedAt)
+    }))
+    .sort((a, b) => a.githubOrg.localeCompare(b.githubOrg));
+}
+
+/** Whether any other stored connection, of any user, holds this same token. */
+export function isGithubTokenUsedElsewhere(userId: string, githubOrg: string, accessToken: string): boolean {
+  return listRecords<StoredGithubAuthorization>(TYPE_GITHUB_AUTH)
+    .filter((record) => record.userId !== userId || record.githubOrg !== githubOrg)
+    .some((record) => fromStoredGithubAuthorization(record)?.accessToken === accessToken);
+}
+
+export function markGithubRevokeFailed(userId: string, githubOrg: string): void {
+  const key = githubAuthorizationKey(userId, githubOrg);
+  const stored = getRecord<StoredGithubAuthorization>(TYPE_GITHUB_AUTH, key);
+  if (stored) upsertRecord(TYPE_GITHUB_AUTH, key, { ...stored, revokeFailedAt: new Date().toISOString() });
+}
+
+export function deleteGithubConnection(userId: string, githubOrg: string): void {
+  db().transaction(() => {
+    deleteRecord(TYPE_GITHUB_AUTH, githubAuthorizationKey(userId, githubOrg));
+    deleteRecord(TYPE_GITHUB_ORG, githubOrganizationKey(userId, githubOrg));
+  })();
+}
+
 /** Parses "owner/name", "https://github.com/owner/name(.git)" or "git@github.com:owner/name.git". */
 export function parseGithubRepositoryReference(value: string): { owner: string; name: string } | undefined {
   const trimmed = value.trim().replace(/\/+$/, "").replace(/\.git$/, "");
@@ -2164,6 +2276,10 @@ export async function importProjectFromGithub(input: {
   if (!remote.ok) {
     return remote;
   }
+  // The user may have disconnected while GitHub was answering: a removed connection must not be written back.
+  if (getGithubAuthorization(input.createdByUserId, authorization.githubOrg)?.accessToken !== authorization.accessToken) {
+    return { ok: false, error: "github_not_connected", errorDescription: "The GitHub connection changed. Connect GitHub and import again." };
+  }
   if (remote.value.archived) {
     return { ok: false, error: "repository_archived", errorDescription: "Archived repositories are read-only and cannot be imported." };
   }
@@ -2181,6 +2297,7 @@ export async function importProjectFromGithub(input: {
   }
 
   let createdProject: Project | undefined;
+  let before: ProjectCleanup["leave"];
   let registeredOwner = false;
   try {
     // Later git operations look the token up by repository owner.
@@ -2206,6 +2323,7 @@ export async function importProjectFromGithub(input: {
         defaultBranch: remote.value.defaultBranch
       }
     });
+    before = (await import("@/lib/project-cleanup")).existingProjectArtifacts(createdProject.id);
     installOwnerTemplatesForProject(createdProject.id, { enableSchedules: true });
     const settings = getSystemSettings();
     const checkoutResult = cloneOrUpdateParentRepository({
@@ -2222,14 +2340,15 @@ export async function importProjectFromGithub(input: {
     return { ok: true, value: createdProject, canPush: remote.value.canPush };
   } catch (error) {
     if (createdProject) {
-      const settings = getSystemSettings();
-      const layout = ensureProjectRuntimeLayout({ storagePath: settings.sourceCodeRoot, projectId: createdProject.id });
-      if (layout.ok) {
-        rmSync(layout.value.projectRootPath, { recursive: true, force: true });
-      }
-      rollbackProjectCreation(createdProject.id);
+      await rollbackProjectArtifacts(createdProject.id, before);
     }
-    if (registeredOwner) {
+    // The copy made above goes only while another record holds the token: as the last one it stays, so that the
+    // user can still revoke it (they may have disconnected the other while the rollback ran).
+    if (
+      registeredOwner &&
+      getGithubAuthorization(input.createdByUserId, remote.value.owner)?.accessToken === authorization.accessToken &&
+      isGithubTokenUsedElsewhere(input.createdByUserId, remote.value.owner, authorization.accessToken)
+    ) {
       deleteRecord(TYPE_GITHUB_AUTH, githubAuthorizationKey(input.createdByUserId, remote.value.owner));
       deleteRecord(TYPE_GITHUB_ORG, githubOrganizationKey(input.createdByUserId, remote.value.owner));
     }
@@ -2308,6 +2427,21 @@ function removeWorktreesAfterDeletion(projectId: string, mode?: GitRuntimeMode):
   }
 }
 
+/**
+ * Undoes a creation or import that failed: the records, then the server artifacts, by the same cleanup a deletion runs.
+ * Only what this attempt made is removed (`before` says what was there already).
+ */
+async function rollbackProjectArtifacts(projectId: string, before: ProjectCleanup["leave"]): Promise<void> {
+  const { planProjectCleanup, runProjectCleanup } = await import("@/lib/project-cleanup");
+  db().transaction(() => {
+    // Planned before the records go; the settings that place the folders are not the project's.
+    // Without a look at what was there, nothing on the server is taken to be this attempt's.
+    saveProjectCleanup({ ...planProjectCleanup(projectId, true), leave: before ?? { home: true, code: true, user: true } });
+    rollbackProjectCreation(projectId);
+  })();
+  await runProjectCleanup(projectId);
+}
+
 function rollbackProjectCreation(projectId: string): void {
   const parent = getParentRepositoryByProjectId(projectId);
   const modules = listServiceRepositories(projectId);
@@ -2334,6 +2468,8 @@ function rollbackProjectCreation(projectId: string): void {
   for (const { templateKey } of OWNER_TEMPLATES) {
     deleteMetadata(ownerTemplateMarker(projectId, templateKey));
   }
+  // Last: the deletes above count as changes.
+  deleteChangeCounters(projectId);
   removeMirrorsAfterDeletion(projectId);
 }
 
@@ -2402,6 +2538,7 @@ export async function initializeProjectWithGithub(input: {
   }
 
   let createdProject: Project | undefined;
+  let before: ProjectCleanup["leave"];
   let failure: { error: "storage_failure" | "git_failure"; errorDescription: string } | undefined;
   try {
     if (input.simulateStorageFailure) {
@@ -2414,6 +2551,7 @@ export async function initializeProjectWithGithub(input: {
       githubOrg: input.githubOrg,
       createdByUserId: input.createdByUserId
     });
+    before = (await import("@/lib/project-cleanup")).existingProjectArtifacts(createdProject.id);
     installOwnerTemplatesForProject(createdProject.id, { enableSchedules: true });
 
     const parentRepository = getParentRepositoryByProjectId(createdProject.id);
@@ -2464,12 +2602,7 @@ export async function initializeProjectWithGithub(input: {
     }
 
     if (createdProject) {
-      const settings = getSystemSettings();
-      const layout = ensureProjectRuntimeLayout({ storagePath: settings.sourceCodeRoot, projectId: createdProject.id });
-      if (layout.ok) {
-        rmSync(layout.value.projectRootPath, { recursive: true, force: true });
-      }
-      rollbackProjectCreation(createdProject.id);
+      await rollbackProjectArtifacts(createdProject.id, before);
     }
 
     return {
@@ -2496,7 +2629,8 @@ export function createProject(input: {
   const baseSlug = slugify(input.name) || `project-${Date.now()}`;
   let nameSlug = baseSlug;
   let suffix = 1;
-  while (projects.some((project) => project.id === `p-${nameSlug}`)) {
+  // An id whose cleanup is pending, or whose code folder was kept, is never given out again.
+  while (projects.some((project) => project.id === `p-${nameSlug}`) || getProjectCleanup(`p-${nameSlug}`)) {
     nameSlug = `${baseSlug}-${suffix}`;
     suffix += 1;
   }
@@ -2587,7 +2721,7 @@ export async function deleteProjectWithOptions(input: {
   /** Tests run the worktree cleanup with real git. */
   gitMode?: GitRuntimeMode;
 }): Promise<
-  | { ok: true; value: { projectId: string; deletedRepositories: "none" | "all" } }
+  | { ok: true; value: { projectId: string; deletedRepositories: "none" | "all"; cleanup: "done" | "pending" | "refused" } }
   | {
       ok: false;
       error:
@@ -2672,8 +2806,12 @@ export async function deleteProjectWithOptions(input: {
     }
   }
 
+  // Loaded when needed: lib/project-cleanup.ts imports this module.
+  const { planProjectCleanup, runProjectCleanup } = await import("@/lib/project-cleanup");
   try {
+    const cleanup = planProjectCleanup(input.projectId, input.deleteRepositories);
     const deleteTransaction = db().transaction(() => {
+      saveProjectCleanup(cleanup);
       const sessions = listSessionsForProject(input.projectId);
       const sessionIds = new Set(sessions.map((session) => session.id));
       const moduleRepositories = listServiceRepositories(input.projectId);
@@ -2731,6 +2869,8 @@ export async function deleteProjectWithOptions(input: {
       deleteDerivedRecordsForProject(input.projectId);
       deleteRepositoriesForProject(input.projectId);
       deleteRecord(TYPE_PROJECT, input.projectId);
+      // Last: the deletes above count as changes.
+      deleteChangeCounters(input.projectId);
     });
 
     deleteTransaction();
@@ -2745,12 +2885,14 @@ export async function deleteProjectWithOptions(input: {
   // Also when the GitHub repositories are kept, an imported parent's included.
   removeMirrorsAfterDeletion(input.projectId);
   removeWorktreesAfterDeletion(input.projectId, input.gitMode);
+  const cleanupState = await runProjectCleanup(input.projectId);
 
   return {
     ok: true,
     value: {
       projectId: input.projectId,
-      deletedRepositories: input.deleteRepositories ? "all" : "none"
+      deletedRepositories: input.deleteRepositories ? "all" : "none",
+      cleanup: cleanupState
     }
   };
 }
@@ -3713,6 +3855,8 @@ export function setSessionPlan(
     planCommit: options?.planCommit,
     planSummary: options?.summary ?? session.planSummary,
     refinement: options?.refinement ?? session.refinement,
+    // A saved plan ends the job that was writing one.
+    planJob: undefined,
     status: "approved",
     updatedAt: new Date().toISOString()
   };
@@ -5432,7 +5576,7 @@ export function setProjectMaxParallelSessions(projectId: string, value: number):
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
@@ -5853,6 +5997,22 @@ export function pageOwnersChat(scope: ListScope, projectId: string, page: PageRe
 export type AttentionListFilters = ListFilters & { kind?: "decision" | "info" };
 
 /** Administrators see every project, others their own; `membersOnly` items need membership for every role. */
+/**
+ * The numbers an open page compares: the sum of the change counters the user may see and the number of projects in that
+ * scope, with the scope of the attention list (administrators every project, members-only changes to members only).
+ */
+export function readChangeVersion(userId: string): ChangeVersion {
+  const scope = attentionScopeForUser(userId);
+  const sum = (sql: string, ...params: string[]) => (db().prepare(`SELECT COALESCE(SUM(CAST(value AS INTEGER)), 0) AS total FROM metadata WHERE ${sql}`).get(...params) as { total: number }).total;
+  const listed = (keys: string[]) => sum("key IN (SELECT value FROM json_each(?))", JSON.stringify(keys));
+  // ':' + 1 is ';', so the range is exactly the keys that start with "changes:".
+  const open = scope.projectIds === null ? sum("key >= ? AND key < ?", "changes:", "changes;") : listed(scope.projectIds.map(changeKey));
+  return {
+    changes: open + listed(scope.memberProjectIds.map(membersChangeKey)),
+    projects: scope.projectIds === null ? listAllProjects().length : scope.projectIds.length
+  };
+}
+
 export function attentionScopeForUser(userId: string): ListScope {
   const user = getUserById(userId);
   if (!user) return { projectIds: [], memberProjectIds: [] };

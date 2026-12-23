@@ -111,6 +111,8 @@ export interface Session {
   areas?: string[];
   /** The commit the session's branch was created from: its own work is what comes after it. */
   baseCommit?: string;
+  /** A manual plan proposal waiting in or running on the plan lane, or how the last one failed (lib/plan-job.ts). */
+  planJob?: PlanJob;
   /** The commit the current plan was written against (lib/plan-drift.ts). Absent on older sessions. */
   planCommit?: string;
   /** Why an approved session has not started yet (no free slot, or an area conflict with a running session). */
@@ -125,6 +127,20 @@ export interface Session {
   logFilePath: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PlanJob {
+  id: string;
+  state: "queued" | "running" | "failed";
+  requesterId: string;
+  /** What the requester typed with the request; kept so the page can show it again. */
+  refinement: string;
+  queuedAt: string;
+  startedAt?: string;
+  updatedAt: string;
+  error?: string;
+  /** The failure was a missing Claude login. */
+  authUnavailable?: boolean;
 }
 
 export interface PriorWorkReference {
@@ -1024,4 +1040,38 @@ export interface AutopilotAuditEntry {
   outcome: string;
   refs?: Record<string, string>;
   createdAt: string;
+}
+
+export type ProjectCleanupStep = "conversations" | "logs" | "home" | "code" | "user";
+
+/**
+ * What is left to remove of a deleted project (lib/project-cleanup.ts), written in the transaction that deletes its
+ * rows. While it exists no project can get the same id, so a new one cannot inherit the folders or the Linux user.
+ */
+export interface ProjectCleanup {
+  projectId: string;
+  username: string;
+  uid: number;
+  gid: number;
+  homeRoot: string;
+  homePath: string;
+  codeRoot: string;
+  codePath: string;
+  runtimeRoot: string;
+  /** "Delete repositories" was checked. Otherwise the code folder is kept and closed to root. */
+  removeCode: boolean;
+  /** A creation that was rolled back leaves alone what was there before it. */
+  leave?: { home?: boolean; code?: boolean; user?: boolean };
+  done: ProjectCleanupStep[];
+  /** Removal has begun: the project's user is never created again while this record exists. */
+  sealed?: boolean;
+  /** Every step is done; the record stays only to keep the id of a kept code folder reserved. */
+  complete?: boolean;
+  createdAt: string;
+}
+
+/** What an open page compares to know whether to refetch (app/api/changes). Numbers only. */
+export interface ChangeVersion {
+  changes: number;
+  projects: number;
 }
