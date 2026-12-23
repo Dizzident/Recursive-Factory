@@ -12,7 +12,7 @@ import {
   pushSessionBranch,
   resetParentWorkingTree
 } from "@/lib/git-runtime";
-import type { RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
+import type { GitRuntimeMode, RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
 import { deleteDerivedRecordsForProject, deleteDerivedRecordsForRepository } from "@/lib/git-derived-records";
 import { removeGitMirrors, type GitHubRepository } from "@/lib/git-network";
 
@@ -32,7 +32,7 @@ import type { Cursor, ListFilters, Page, PageRequest } from "@/lib/list-query";
 import type { ListScope } from "@/lib/list-scope";
 import { MAX_STEPS } from "@/lib/workflows/limits";
 import type { StepDefinition, ThreadMessage, WorkflowDefinition, WorkflowRun, WorkflowVersion } from "@/lib/workflows/types";
-import { defaultSessionBranch } from "@/lib/git-worktrees";
+import { defaultSessionBranch, removeProjectWorktrees } from "@/lib/git-worktrees";
 import {
   DEFAULT_BACKGROUND_JOB_CAP,
   DEFAULT_GLOBAL_MAX_PARALLEL_SESSIONS,
@@ -2270,6 +2270,15 @@ function removeMirrorsAfterDeletion(projectId: string, repository?: GitHubReposi
   }
 }
 
+/** Best effort, once the records are gone: nothing else ever visits a deleted project's worktrees. */
+function removeWorktreesAfterDeletion(projectId: string, mode?: GitRuntimeMode): void {
+  try {
+    removeProjectWorktrees({ projectId, sourceCodeRoot: getSystemSettings().sourceCodeRoot, mode });
+  } catch (error) {
+    logger.warn("worktree cleanup after a project deletion failed", { projectId, error: serializeError(error) });
+  }
+}
+
 function rollbackProjectCreation(projectId: string): void {
   const parent = getParentRepositoryByProjectId(projectId);
   const modules = listServiceRepositories(projectId);
@@ -2546,6 +2555,8 @@ export async function deleteProjectWithOptions(input: {
     githubOrg: string;
     githubRepoName: string;
   }) => Promise<DeleteRemoteRepositoryResult>;
+  /** Tests run the worktree cleanup with real git. */
+  gitMode?: GitRuntimeMode;
 }): Promise<
   | { ok: true; value: { projectId: string; deletedRepositories: "none" | "all" } }
   | {
@@ -2704,6 +2715,7 @@ export async function deleteProjectWithOptions(input: {
 
   // Also when the GitHub repositories are kept, an imported parent's included.
   removeMirrorsAfterDeletion(input.projectId);
+  removeWorktreesAfterDeletion(input.projectId, input.gitMode);
 
   return {
     ok: true,

@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
 
 import { baseRefCandidates, resolveRef, resolveSessionBase } from "@/lib/git-base";
 import { resolveGitMode, runGit, SAFE_BRANCH_NAME } from "@/lib/git-runtime";
@@ -26,6 +26,12 @@ export function sessionWorktreePath(sourceCodeRoot: string, projectId: string, s
     throw new Error(`Unsafe session id for a worktree path: ${sessionId}`);
   }
   return join(projectCheckoutPaths(sourceCodeRoot, projectId).worktreesRoot, sessionId);
+}
+
+/** Where the project's integration branch is checked out; the directory exists once integration has run. */
+export function integrationWorktreePath(sourceCodeRoot: string, projectId: string): string {
+  // Not under `worktrees/`: that folder belongs to sessions and is reconciled against the session list at boot.
+  return join(sourceCodeRoot, projectId, "integration");
 }
 
 export function defaultSessionBranch(sessionId: string): string {
@@ -314,7 +320,9 @@ export function removeSessionWorktree(input: {
   }
 
   let rescueBranch: string | undefined;
-  const status = git(path, ["status", "--porcelain"]);
+  // Named on the command line: config in the checkout can hide untracked files or submodule changes, which would then be lost.
+  const changes = ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"];
+  const status = git(path, changes);
   if (!status.ok) {
     return status;
   }
@@ -332,7 +340,7 @@ export function removeSessionWorktree(input: {
         return step;
       }
     }
-    const after = git(path, ["status", "--porcelain"]);
+    const after = git(path, changes);
     if (!after.ok || after.value.stdout.trim()) {
       return fail(`Uncommitted changes remain in ${path} after the rescue commit; the worktree was kept.`);
     }
@@ -353,7 +361,8 @@ export function listWorktreeSessionIds(sourceCodeRoot: string, projectId: string
   if (!existsSync(worktreesRoot)) {
     return [];
   }
-  return readdirSync(worktreesRoot).filter((name) => SAFE_SESSION_ID.test(name) && statSync(join(worktreesRoot, name)).isDirectory());
+  // A link that points nowhere is not a worktree, and must not stop the others from being looked at.
+  return readdirSync(worktreesRoot).filter((name) => SAFE_SESSION_ID.test(name) && Boolean(statSync(join(worktreesRoot, name), { throwIfNoEntry: false })?.isDirectory()));
 }
 
 export function isInsideWorktreesRoot(sourceCodeRoot: string, projectId: string, candidate: string): boolean {
@@ -370,10 +379,16 @@ export function reconcileProjectWorktrees(input: {
   sourceCodeRoot: string;
   existingSessionIds: ReadonlySet<string>;
   mode?: GitRuntimeMode;
+  /** Asked right before each removal; a folder it refuses is kept. */
+  mayRemove?: (path: string) => boolean;
 }): { removed: string[]; kept: string[]; failed: string[] } {
   const outcome = { removed: [] as string[], kept: [] as string[], failed: [] as string[] };
   for (const sessionId of listWorktreeSessionIds(input.sourceCodeRoot, input.projectId)) {
     if (input.existingSessionIds.has(sessionId)) {
+      outcome.kept.push(sessionId);
+      continue;
+    }
+    if (input.mayRemove && !input.mayRemove(sessionWorktreePath(input.sourceCodeRoot, input.projectId, sessionId))) {
       outcome.kept.push(sessionId);
       continue;
     }
@@ -385,4 +400,90 @@ export function reconcileProjectWorktrees(input: {
     runGit({ projectId: input.projectId, cwd: sharedRepoPath, args: ["worktree", "prune"], mode: input.mode });
   }
   return outcome;
+}
+
+/** By lstat, so a link is never taken for the folder it names. */
+function isRealDirectory(path: string): boolean {
+  try {
+    return lstatSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * For a deleted project: removes its session worktrees (uncommitted work is rescued to a local branch first) and its
+ * integration worktree. The shared checkout stays, so the branches do. Only `git worktree remove`, run as the project's
+ * user, deletes anything. A folder that is not a real directory, or not git's own worktree of the shared checkout at
+ * that path, is kept and logged. A worktree is removed even while its agent still runs.
+ *
+ * Not closed: the project's user can swap a folder for a link, or change its `.git`, between these checks and git's
+ * run. Git then acts with that user's rights only (threat model, known gaps).
+ */
+export function removeProjectWorktrees(input: { projectId: string; sourceCodeRoot: string; mode?: GitRuntimeMode }): void {
+  const { projectId, sourceCodeRoot } = input;
+  const mode = resolveGitMode(input.mode);
+  const projectRoot = join(sourceCodeRoot, projectId);
+  const { sharedRepoPath, worktreesRoot } = projectCheckoutPaths(sourceCodeRoot, projectId);
+  const integration = integrationWorktreePath(sourceCodeRoot, projectId);
+  const present = (path: string) => Boolean(lstatSync(path, { throwIfNoEntry: false }));
+  if (mode === "mock" || (!present(worktreesRoot) && !present(integration))) {
+    return;
+  }
+  const keep = (path: string, reason: string) => {
+    logger.warn("a deleted project's folder was kept", { projectId, path, reason });
+    return false;
+  };
+  if (![projectRoot, sharedRepoPath, join(sharedRepoPath, ".git")].every(isRealDirectory)) {
+    keep(projectRoot, "the project folder or its shared checkout is not a real directory");
+    return;
+  }
+  const git = (cwd: string, args: string[]) => runGit({ projectId, cwd, args, mode });
+  /**
+   * Whether git, run in `path`, works on the files there with the directory the shared checkout keeps for that very
+   * path. A rewritten `.git` could otherwise put the rescue commit on the shared checkout's or another worktree's branch.
+   */
+  const isOwnWorktree = (path: string): boolean => {
+    const found = git(path, ["rev-parse", "--show-toplevel", "--absolute-git-dir"]);
+    if (!found.ok) {
+      return false;
+    }
+    const [top, gitDir] = found.value.stdout.split("\n");
+    try {
+      if (
+        canonical(top) !== canonical(path) ||
+        dirname(realpathSync(gitDir)) !== join(realpathSync(join(sharedRepoPath, ".git")), "worktrees") ||
+        !lstatSync(join(path, ".git")).isFile() ||
+        !lstatSync(join(gitDir, "gitdir")).isFile() ||
+        readdirSync(gitDir, { withFileTypes: true }).some((entry) => entry.isSymbolicLink())
+      ) {
+        return false;
+      }
+      // The path that directory was made for, read by git as the project user.
+      const stored = git(sharedRepoPath, ["hash-object", "-w", "--no-filters", "--", join(gitDir, "gitdir")]);
+      const pointer = stored.ok ? git(sharedRepoPath, ["cat-file", "blob", stored.value.stdout.trim()]) : stored;
+      return pointer.ok && canonical(resolve(gitDir, pointer.value.stdout.trim())) === canonical(join(path, ".git"));
+    } catch {
+      return false;
+    }
+  };
+  const mayRemove = (parents: string[]) => (path: string) => {
+    if (![projectRoot, ...parents, path].every(isRealDirectory)) {
+      return keep(path, "it or a folder above it is not a real directory");
+    }
+    const registered = registeredWorktrees(projectId, sharedRepoPath, mode);
+    return (Array.isArray(registered) && registered.includes(canonical(path)) && isOwnWorktree(path)) || keep(path, "git does not know it as a worktree of the shared checkout at that path");
+  };
+
+  const sessions = reconcileProjectWorktrees({ projectId, sourceCodeRoot, existingSessionIds: new Set(), mode, mayRemove: mayRemove([worktreesRoot]) });
+  if (sessions.failed.length) {
+    logger.warn("some session worktrees of a deleted project could not be removed", { projectId, sessionIds: sessions.failed });
+  }
+  if (present(integration) && mayRemove([])(integration)) {
+    const removed = git(sharedRepoPath, ["worktree", "remove", "--force", integration]);
+    if (!removed.ok) {
+      keep(integration, removed.errorDescription);
+    }
+  }
+  logger.info("worktrees of a deleted project cleaned up", { projectId, removed: sessions.removed, kept: sessions.kept });
 }

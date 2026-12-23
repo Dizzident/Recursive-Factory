@@ -1236,3 +1236,131 @@ describe.skipIf(process.getuid?.() === 0)("hand-backs after a person's retry, wi
     expect(getSessionById(b)?.integrationState).toMatchObject({ status: "conflict", attempts: 1, retried: true });
   });
 });
+
+describe.skipIf(process.getuid?.() === 0)("a squash-merged rf/integration, with real git", () => {
+  const PLAN = "IMPLEMENTATION_PLAN.md";
+  const integration = () => integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
+  const run = () => runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+
+  /** Commits the files on the default branch and publishes it as origin's. */
+  function onDefault(repo: string, files: Record<string, string>, message = "on default") {
+    for (const [file, content] of Object.entries(files)) writeFileSync(join(repo, file), content);
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", message);
+    git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, "HEAD");
+  }
+
+  function squash(repo: string) {
+    git(repo, "merge", "--squash", "-q", "rf/integration");
+    onDefault(repo, {}, "squashed");
+  }
+
+  /** Session a, which writes `files`, is merged into rf/integration. */
+  async function integrated(files: Record<string, string>, base: Record<string, string> = {}) {
+    const repo = setupRepo();
+    if (Object.keys(base).length) onDefault(repo, base, "more base");
+    git(repo, "checkout", "-q", "-b", "rf/session-a", defaultBranch());
+    for (const [file, content] of Object.entries(files)) writeFileSync(join(repo, file), content);
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "work a");
+    git(repo, "checkout", "-q", defaultBranch());
+    const a = acceptedSession("rf/session-a");
+    enqueueIntegration(a);
+    expect(await run()).toEqual([{ sessionId: a, result: "merged" }]);
+    return { repo, a };
+  }
+
+  /** The next accepted session makes the app prepare rf/integration again; says whether it started over. */
+  async function startsOver(repo: string): Promise<boolean> {
+    // From the first commit, so that it merges cleanly whether or not the branch starts over.
+    git(repo, "checkout", "-q", "-b", "rf/session-next", git(repo, "rev-list", "--max-parents=0", "HEAD"));
+    writeFileSync(join(repo, "next.txt"), "next\n");
+    git(repo, "add", "next.txt");
+    git(repo, "commit", "-q", "-m", "next");
+    git(repo, "checkout", "-q", defaultBranch());
+    const next = acceptedSession("rf/session-next");
+    enqueueIntegration(next);
+    expect(await run()).toEqual([{ sessionId: next, result: "merged" }]);
+    const reset = !git(integration(), "log", "--format=%s").includes("work a");
+    if (reset) {
+      expect(git(integration(), "rev-parse", "HEAD^1")).toBe(git(repo, "rev-parse", `origin/${defaultBranch()}`));
+      expect(getProjectIntegrationState(PROJECT).mergedSessionIds).toEqual([next]);
+    }
+    return reset;
+  }
+
+  it("starts over after a squash merge", async () => {
+    const { repo } = await integrated({ "a.txt": "from a\n" });
+    squash(repo);
+    expect(await startsOver(repo)).toBe(true);
+  });
+
+  it("starts over after a squash merge followed by unrelated commits", async () => {
+    const { repo } = await integrated({ "a.txt": "from a\n" });
+    squash(repo);
+    onDefault(repo, { "other.txt": "later\n" });
+    expect(await startsOver(repo)).toBe(true);
+  });
+
+  it("starts over when both added lines to the plan, by the union rule of the default branch", async () => {
+    const { repo } = await integrated({ [PLAN]: "intro\nfrom a\n" }, { [PLAN]: "intro\n" });
+    squash(repo);
+    // The rule reaches the default branch only now: rf/integration does not have it.
+    onDefault(repo, { ".gitattributes": `${PLAN} merge=union\n`, [PLAN]: "intro\nfrom a\nfrom main\n" });
+    expect(await startsOver(repo)).toBe(true);
+  });
+
+  const union = { ".gitattributes": `${PLAN} merge=union\n` };
+
+  it("keeps a branch whose deletion a union merge would swallow", async () => {
+    const { repo } = await integrated({ [PLAN]: "keep\n" }, { ...union, [PLAN]: "keep\nobsolete\n" });
+    onDefault(repo, { [PLAN]: "keep\nobsolete\nfrom main\n" });
+    expect(await startsOver(repo)).toBe(false);
+  });
+
+  it("keeps a branch whose plan lines the default branch does not have", async () => {
+    const { repo } = await integrated({ [PLAN]: "intro\nfrom a\n" }, { ...union, [PLAN]: "intro\n" });
+    onDefault(repo, { [PLAN]: "intro\nfrom main\n" });
+    expect(await startsOver(repo)).toBe(false);
+  });
+
+  it("keeps a partly squashed branch", async () => {
+    const { repo } = await integrated({ "a.txt": "from a\n", "b.txt": "from a too\n" });
+    onDefault(repo, { "a.txt": "from a\n" });
+    expect(await startsOver(repo)).toBe(false);
+  });
+
+  it("keeps a branch whose squash merge was reverted", async () => {
+    const { repo } = await integrated({ "a.txt": "from a\n" });
+    squash(repo);
+    git(repo, "revert", "--no-edit", "HEAD");
+    git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, "HEAD");
+    expect(await startsOver(repo)).toBe(false);
+  });
+
+  it("keeps a branch whose squashed work was edited afterwards", async () => {
+    const { repo } = await integrated({ "a.txt": "from a\n" });
+    squash(repo);
+    onDefault(repo, { "a.txt": "edited on default\n" });
+    expect(await startsOver(repo)).toBe(false);
+  });
+
+  it.each([
+    ["merge driver", (repo: string) => git(repo, "config", "merge.forge.driver", "true")],
+    ["graft", (repo: string) => {
+      mkdirSync(join(repo, ".git", "info"), { recursive: true });
+      writeFileSync(join(repo, ".git", "info", "grafts"), `${git(repo, "rev-parse", "HEAD")}\n`);
+    }]
+  ])("does not start over, nor merge, while a %s is set", async (_label, forge) => {
+    const { repo } = await integrated({ "a.txt": "from a\n" });
+    squash(repo);
+    onDefault(repo, { "other.txt": "later\n" });
+    forge(repo);
+    const head = git(integration(), "rev-parse", "HEAD");
+    branchWith(repo, "rf/session-next", "next.txt", "next\n");
+    const next = acceptedSession("rf/session-next");
+    enqueueIntegration(next);
+    expect(await run()).toMatchObject([{ sessionId: next, result: "refused" }]);
+    expect(git(integration(), "rev-parse", "HEAD")).toBe(head);
+  });
+});

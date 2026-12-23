@@ -262,6 +262,17 @@ describe.skipIf(process.getuid?.() === 0)("session worktrees with real git", () 
     expect(git(sharedRepoPath, "rev-parse", "refs/heads/rf/session-s-1")).toBe(git(sharedRepoPath, "rev-parse", `refs/heads/${rescue}`));
   });
 
+  it("rescues untracked files even when the checkout's config hides them from status", async () => {
+    const { sharedRepoPath, git, create, remove } = setup();
+    const made = await create("s-1");
+    if (!made.ok) throw new Error("worktree");
+    git(sharedRepoPath, "config", "status.showUntrackedFiles", "no");
+    writeFileSync(join(made.path, "untracked.txt"), "keep me\n");
+    const removed = remove("s-1");
+    expect(removed.ok && removed.rescueBranch).toBeTruthy();
+    expect(git(sharedRepoPath, "show", `${removed.ok ? removed.rescueBranch : ""}:untracked.txt`)).toBe("keep me");
+  });
+
   it("recreates a removed worktree from the committed branch", async () => {
     const { git, create, remove } = setup();
     const made = await create("s-1");

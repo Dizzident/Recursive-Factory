@@ -1,8 +1,11 @@
-import { chmodSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getDb } from "@/lib/db/connection";
+import { createSessionWorktree, findRescueBranch, integrationWorktreePath, projectCheckoutPaths } from "@/lib/git-worktrees";
+import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import { clearFailures, failureCount, recordFailure, type FailureKind } from "@/lib/autonomy/guards";
 import {
   answerDecisionItem,
@@ -34,6 +37,7 @@ import { OWNER_TEMPLATES } from "@/lib/playbooks/owner-templates";
 
 import { mirrorExists, seedMirror, stubMirrorRoot } from "./git-mirror-helpers";
 import { playbookInput } from "./playbooks-helpers";
+import { makeTempDir } from "./temp";
 
 /** A project with one of every autonomy record, including a failure counter for each kind of record it can point at. */
 function seedAutonomyData(name: string) {
@@ -348,5 +352,137 @@ describe("git mirrors on project deletion", () => {
 
     expect(getProjectById(projectId)).toBeUndefined();
     expect(own.map(mirrorExists)).toEqual([true, true]);
+  });
+});
+
+// Real git against local repositories. As root the project user could not read the temp dir.
+describe.skipIf(process.getuid?.() === 0)("worktrees on project deletion", () => {
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { cwd, encoding: "utf8" }).trim();
+  let root: string;
+
+  beforeEach(() => {
+    root = makeTempDir("rf-delete-");
+    vi.stubEnv("RF_SOURCE_CODE_ROOT", root);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  /** A project with a shared checkout, one session worktree and the integration worktree. */
+  async function seed(name: string) {
+    const projectId = createProject({ name, description: "d", githubOrg: "recursive-factory", createdByUserId: "u-admin" }).id;
+    const sessionId = createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: name }).id;
+    const { sharedRepoPath } = projectCheckoutPaths(root, projectId);
+    mkdirSync(sharedRepoPath, { recursive: true });
+    writeDefaultGitIdentity(ensureProjectUnixIdentity(projectId));
+    execFileSync("git", ["init", "-q", "-b", "main", sharedRepoPath]);
+    writeFileSync(join(sharedRepoPath, ".gitignore"), "node_modules\n.env\n");
+    git(sharedRepoPath, "add", "-A");
+    git(sharedRepoPath, "commit", "-q", "-m", "base");
+    const made = await createSessionWorktree({ projectId, sessionId, sourceCodeRoot: root, defaultBranch: "main", mode: "real", skipInstall: true });
+    if (!made.ok) {
+      throw new Error(made.errorDescription);
+    }
+    const integration = integrationWorktreePath(root, projectId);
+    git(sharedRepoPath, "worktree", "add", "-q", "-b", "rf/integration", integration, "main");
+    const remove = (overrides: Partial<Parameters<typeof deleteProjectWithOptions>[0]> = {}) =>
+      deleteProjectWithOptions({ projectId, actorUserId: "u-admin", projectNameConfirmation: name, deleteRepositories: false, gitMode: "real", ...overrides });
+    return { projectId, sessionId, sharedRepoPath, worktree: made.path, integration, remove };
+  }
+
+  it("removes this project's session and integration worktrees, rescuing uncommitted work but no ignored file", async () => {
+    const own = await seed("Worktrees Gone");
+    const other = await seed("Worktrees Kept");
+    mkdirSync(join(own.worktree, "node_modules", "dep"), { recursive: true });
+    writeFileSync(join(own.worktree, "node_modules", "dep", "index.js"), "x\n");
+    writeFileSync(join(own.worktree, ".env"), "IGNORED=1\n");
+    writeFileSync(join(own.worktree, "unsaved.txt"), "keep me\n");
+    const outside = makeTempDir("rf-outside-");
+    writeFileSync(join(outside, "keep.txt"), "mine\n");
+    symlinkSync(outside, join(own.worktree, "node_modules", "linked"));
+
+    expect((await own.remove()).ok).toBe(true);
+
+    expect([own.worktree, own.integration].map((path) => existsSync(path))).toEqual([false, false]);
+    expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("mine\n");
+    const rescue = findRescueBranch(own.projectId, own.sharedRepoPath, own.sessionId, "real")!;
+    expect(git(own.sharedRepoPath, "show", `${rescue}:unsaved.txt`)).toBe("keep me");
+    expect(git(own.sharedRepoPath, "ls-tree", "-r", "--name-only", rescue).split("\n").sort()).toEqual([".gitignore", "unsaved.txt"]);
+    expect(git(own.sharedRepoPath, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+    expect([other.worktree, other.integration].map((path) => existsSync(path))).toEqual([true, true]);
+  });
+
+  it("leaves a linked folder and its target alone", async () => {
+    const own = await seed("Linked Away");
+    const other = await seed("Link Target");
+    writeFileSync(join(other.worktree, "unsaved.txt"), "theirs\n");
+    // Both folders of the deleted project now lead into another project's.
+    renameSync(own.worktree, `${own.worktree}-moved`);
+    symlinkSync(other.worktree, own.worktree);
+    renameSync(own.integration, `${own.integration}-moved`);
+    symlinkSync(other.integration, own.integration);
+
+    expect((await own.remove()).ok).toBe(true);
+
+    expect(readFileSync(join(other.worktree, "unsaved.txt"), "utf8")).toBe("theirs\n");
+    expect([own.worktree, own.integration, other.integration].map((path) => existsSync(path))).toEqual([true, true, true]);
+    expect(findRescueBranch(other.projectId, other.sharedRepoPath, other.sessionId, "real")).toBeUndefined();
+  });
+
+  it("leaves a folder git does not know, and one redirected to the shared checkout", async () => {
+    const own = await seed("Unregistered");
+    const stray = join(projectCheckoutPaths(root, own.projectId).worktreesRoot, "s-stray");
+    mkdirSync(stray);
+    writeFileSync(join(stray, "keep.txt"), "mine\n");
+    writeFileSync(join(own.worktree, ".git"), `gitdir: ${join(own.sharedRepoPath, ".git")}\n`);
+    writeFileSync(join(own.worktree, "unsaved.txt"), "still here\n");
+    const head = git(own.sharedRepoPath, "symbolic-ref", "HEAD");
+
+    expect((await own.remove()).ok).toBe(true);
+
+    expect(readFileSync(join(stray, "keep.txt"), "utf8")).toBe("mine\n");
+    expect(readFileSync(join(own.worktree, "unsaved.txt"), "utf8")).toBe("still here\n");
+    expect(git(own.sharedRepoPath, "symbolic-ref", "HEAD")).toBe(head);
+    expect(existsSync(own.integration)).toBe(false);
+  });
+
+  it("leaves a folder redirected to another worktree's git directory, and that worktree's branch", async () => {
+    const own = await seed("Borrowed Git Dir");
+    writeFileSync(join(own.worktree, ".git"), `gitdir: ${join(own.sharedRepoPath, ".git", "worktrees", "integration")}\n`);
+    writeFileSync(join(own.worktree, "unsaved.txt"), "still here\n");
+
+    expect((await own.remove()).ok).toBe(true);
+
+    expect(readFileSync(join(own.worktree, "unsaved.txt"), "utf8")).toBe("still here\n");
+    expect(findRescueBranch(own.projectId, own.sharedRepoPath, own.sessionId, "real")).toBeUndefined();
+    expect(existsSync(own.integration)).toBe(false);
+  });
+
+  it("removes nothing when the worktrees folder is a link", async () => {
+    const own = await seed("Linked Root");
+    const { worktreesRoot } = projectCheckoutPaths(root, own.projectId);
+    renameSync(worktreesRoot, `${worktreesRoot}-moved`);
+    symlinkSync(`${worktreesRoot}-moved`, worktreesRoot);
+
+    expect((await own.remove()).ok).toBe(true);
+    expect(existsSync(own.worktree)).toBe(true);
+  });
+
+  it.each([
+    ["a user without access", { actorUserId: "u-power" }],
+    ["a wrong confirmation", { projectNameConfirmation: "refused" }],
+    [
+      "a GitHub failure",
+      { deleteRepositories: true, deleteRemoteRepository: async () => ({ ok: false as const, error: "github_api_failure" as const, errorDescription: "down" }) }
+    ]
+  ] as const)("removes nothing for %s", async (_label, overrides) => {
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: "recursive-factory" });
+    const own = await seed("Refused");
+
+    expect((await own.remove(overrides)).ok).toBe(false);
+
+    expect([own.worktree, own.integration].map((path) => existsSync(path))).toEqual([true, true]);
   });
 });

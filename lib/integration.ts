@@ -280,11 +280,18 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
   const ahead = git(path, ["rev-list", "--count", `${base}..HEAD`]);
   const sameTree = git(path, ["diff", "--quiet", "--ignore-submodules=none", base, "HEAD"]).ok;
   const empty = ahead.ok && Number(ahead.value.stdout.trim()) === 0;
+  // Both read once, so that what is compared below is what the branch is reset to.
+  const baseCommit = git(path, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]);
+  const headCommit = git(path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  if (!baseCommit.ok || !headCommit.ok) {
+    return { ok: false, reason: `${base} or HEAD could not be read.` };
+  }
+  const target = baseCommit.value.stdout.trim();
   // While the history cannot be trusted nothing is reset: the merge is refused further on.
-  const overrides = empty || sameTree ? findMergeOverrides({ projectId, cwd: path, mode }) : undefined;
-  if (overrides?.ok && !overrides.found.length) {
+  const overrides = findMergeOverrides({ projectId, cwd: path, mode });
+  if (overrides.ok && !overrides.found.length && (empty || sameTree || holdsNothingNew((args) => git(path, args), target, headCommit.value.stdout.trim()))) {
     // Nothing on the branch that the default branch lacks (empty, or already merged): start again from the default branch.
-    const reset = git(path, ["reset", "--hard", base]);
+    const reset = git(path, ["reset", "--hard", target]);
     if (!reset.ok) {
       return { ok: false, reason: reset.errorDescription };
     }
@@ -295,6 +302,74 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
     }
   }
   return { ok: true, path };
+}
+
+/**
+ * Whether the default branch already has all of the branch's content although not its commits (a squash merge followed
+ * by further work): a trial merge of the two, with the default branch's attributes, succeeds and changes nothing on the
+ * default branch. Commit messages prove nothing. Any error or conflict keeps the branch.
+ */
+function holdsNothingNew(git: Git, base: string, head: string): boolean {
+  const merged = git([...PINNED_MERGE_CONFIG, `--attr-source=${base}`, "merge-tree", "--write-tree", base, head]);
+  const tree = git(["rev-parse", "--verify", "--quiet", `${base}^{tree}`]);
+  return merged.ok && tree.ok && merged.value.stdout.split("\n")[0] === tree.value.stdout.trim() && unionLostNothing(git, base, head);
+}
+
+/**
+ * A `union` merge keeps the lines of both sides, so it can give the default branch's text although the branch removed a
+ * line that is still there. In every file the branch changed that merges that way, the default branch must have at least
+ * as many of each line the branch added, and at most as many of each line it removed. Order is not compared.
+ */
+function unionLostNothing(git: Git, base: string, head: string): boolean {
+  const mergeBases = git(["merge-base", "--all", base, head]);
+  if (!mergeBases.ok) {
+    return false;
+  }
+  const lineCounts = (ref: string, file: string): Map<string, number> | undefined => {
+    const counts = new Map<string, number>();
+    const blob = git(["rev-parse", "--verify", "--quiet", `${ref}:${file}`]);
+    if (!blob.ok) {
+      return blob.completed?.status === 1 ? counts : undefined; // 1: the file is not there
+    }
+    const content = git(["cat-file", "blob", blob.value.stdout.trim()]);
+    if (!content.ok) {
+      return undefined;
+    }
+    for (const line of content.value.stdout.split("\n")) {
+      counts.set(line, (counts.get(line) ?? 0) + 1);
+    }
+    return counts;
+  };
+  return mergeBases.value.stdout.trim().split("\n").every((mergeBase) => {
+    const changed = git(["diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", mergeBase, head]);
+    if (!changed.ok) {
+      return false;
+    }
+    const files = changed.value.stdout.split("\0").filter(Boolean);
+    if (!files.length) {
+      return true;
+    }
+    // NUL-separated: file, attribute name, value.
+    const attributes = git([`--attr-source=${base}`, "check-attr", "-z", "merge", "--", ...files]);
+    if (!attributes.ok) {
+      return false;
+    }
+    const fields = attributes.value.stdout.split("\0");
+    return files.every((_, index) => {
+      const [file, , value] = fields.slice(index * 3, index * 3 + 3);
+      if (value !== "union") {
+        return true;
+      }
+      const [before, branch, main] = [mergeBase, head, base].map((ref) => lineCounts(ref, file));
+      if (!before || !branch || !main) {
+        return false;
+      }
+      return [...new Set([...before.keys(), ...branch.keys()])].every((line) => {
+        const [was, now, there] = [before, branch, main].map((counts) => counts.get(line) ?? 0);
+        return now === was || (now > was ? there >= now : there <= now);
+      });
+    });
+  });
 }
 
 /**
