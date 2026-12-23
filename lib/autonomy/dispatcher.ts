@@ -19,7 +19,7 @@ import {
   recordFailure,
   withdrawBatchSpendQuestions
 } from "@/lib/autonomy/guards";
-import { closeRecordedSecurityTasks, describeOwnerDecisions, diffHardStopPaths, isMockupPath, isRecordSecurityTask, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
+import { closeRecordedSecurityTasks, describeOwnerDecisions, diffHardStopPaths, holdUncheckedRecordTasks, isMockupPath, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary, PlanObjection, PlanReviewResult } from "@/lib/playbooks/owner-review";
 import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, plannedSecurityWeakening, securityOwners, uxDesigners } from "@/lib/playbooks/plan-owners";
 import { truncateAtSentence } from "@/lib/playbooks/text";
@@ -1032,6 +1032,16 @@ export function queuedTasksFor(projectId: string): ImprovementTask[] {
   );
 }
 
+/** Record tasks against the change log. When the check throws, those a person must be asked about are held. */
+function checkRecordTasks(projectId: string, gitMode?: GitRuntimeMode, approvedTaskIds?: readonly string[]): ReturnType<typeof closeRecordedSecurityTasks> {
+  try {
+    return closeRecordedSecurityTasks(projectId, gitMode, approvedTaskIds);
+  } catch (error) {
+    logger.error("checking record tasks against the change log failed", { projectId, error: serializeError(error) });
+    return holdUncheckedRecordTasks(projectId, approvedTaskIds);
+  }
+}
+
 /**
  * One dispatcher pass for a project: starts up to min(project limit, global capacity) sessions at once. Batches are
  * chosen so that no two running batches change the same part of the code; the rest wait, with the reason recorded.
@@ -1078,13 +1088,10 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
   } catch (error) {
     logger.error("queue triage failed", { projectId, error: serializeError(error) });
   }
-  try {
-    closeRecordedSecurityTasks(projectId, deps.gitMode);
-  } catch (error) {
-    logger.error("checking record tasks against the change log failed", { projectId, error: serializeError(error) });
-  }
+  const unchecked = checkRecordTasks(projectId, deps.gitMode).held;
   const policy = loadPolicy(projectId);
-  const queued = queuedTasksFor(projectId);
+  // A held task is normally blocked already; one that could not be asked about is left out of this pass here.
+  const queued = queuedTasksFor(projectId).filter((task) => !unchecked.includes(task.id));
   if (!queued.length) {
     recordWaitingBatches(projectId, []);
     return { status: "idle", reason: "no queued tasks", code: "nothing_queued" };
@@ -1400,17 +1407,7 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
   }
   return withProjectLock(projectId, async () => {
     // A record task whose line is in the change log, or cannot be checked there, is not run without asking.
-    let recorded: ReturnType<typeof closeRecordedSecurityTasks> = { held: [], decisionIds: [] };
-    try {
-      recorded = closeRecordedSecurityTasks(projectId, deps.gitMode, taskIds);
-    } catch (error) {
-      logger.error("checking record tasks against the change log failed", { projectId, error: serializeError(error) });
-      // Not checked, so none of them starts now.
-      recorded.held = taskIds.filter((id) => {
-        const task = getImprovementTask(id);
-        return task !== undefined && isRecordSecurityTask(task);
-      });
-    }
+    const recorded = checkRecordTasks(projectId, deps.gitMode, taskIds);
     // Read again under the lock: a pass that was running may have taken them.
     const tasks = taskIds
       .filter((id) => !recorded.held.includes(id))

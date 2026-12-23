@@ -10,6 +10,7 @@ import { MAX_FILE_CHARS, instructionsPath, isInstructionsFile, setInstructionCan
 import { checkInstructionChange, readInstructionVersions } from "@/lib/playbooks/instruction-gate";
 import type { InstructionVersion } from "@/lib/playbooks/instruction-gate";
 import {
+  createAttentionItem,
   createDocumentationTask,
   findDecisionByKey,
   getParentRepositoryByProjectId,
@@ -911,10 +912,46 @@ function mayBeTouchedByPerson(projectId: string, task: ImprovementTask): boolean
   );
 }
 
-/** Whether this is a record task, so an approved dispatch must not start it when the log could not be checked. */
-export function isRecordSecurityTask(task: ImprovementTask): boolean {
-  return recordedSessionOf(task) !== undefined;
+/** The queued record tasks a pass would dispatch, or those of an approved dispatch (`approvedTaskIds`). */
+function queuedRecordTasks(projectId: string, approvedTaskIds?: readonly string[]): { task: ImprovementTask; sessionId: string }[] {
+  return listImprovementTasks("queued").flatMap((task) => {
+    if (improvementTaskProjectId(task) !== projectId || task.dispatchSessionId || task.suspectedFixedByTaskId) return [];
+    // Blocked and declined tasks are not dispatched by a pass; an approval can dispatch them.
+    if (approvedTaskIds ? !approvedTaskIds.includes(task.id) : task.dispatchState) return [];
+    const sessionId = recordedSessionOf(task);
+    return sessionId ? [{ task, sessionId }] : [];
+  });
 }
+
+const askedToRun = (projectId: string, taskId: string) => findDecisionByKey(projectId, `recorded_change:${taskId}`)?.decision?.answer?.optionId === "approve";
+
+/**
+ * Asks once whether a record task should run, and holds it until the answer. `found` is what the log showed; `line` says
+ * whether it has the session's line. Returns the open question, if there is one.
+ */
+function askAboutRecordTask(projectId: string, { task, sessionId }: { task: ImprovementTask; sessionId: string }, found: string, line: boolean): string | undefined {
+  logger.info("asking a person about a record task", { projectId, sessionId, taskId: task.id, lineFound: line });
+  const { item } = requestDecision({
+    projectId,
+    dedupeKey: `recorded_change:${task.id}`,
+    title: `${line ? "Already recorded?" : "Cannot check:"} ${task.description}`.slice(0, 120),
+    question: line
+      ? "The security change log already has a line for this session. Should the task to record it still run?"
+      : "The app could not check whether the security change log already has a line for this session. Should the task to record it run?",
+    context: redactText(`${task.id}: ${task.description}`) + `\n${found}\n\nApproving runs the task. Rejecting leaves it in the queue and the app does not run it.`,
+    options: [
+      { id: "approve", label: "Run it", description: "Plan the task and start a session." },
+      { id: "reject", label: "Do not run it", description: "Leave the task in the queue." }
+    ],
+    ruleId: "task_dispatch",
+    link: `/improvement-pipeline?taskId=${encodeURIComponent(task.id)}&filter=all`,
+    action: { type: "dispatch_tasks", taskIds: [task.id] }
+  });
+  patchImprovementTask(task.id, { dispatchState: item.status === "open" ? "blocked" : "declined" });
+  return item.status === "open" ? item.id : undefined;
+}
+
+const UNCHECKED = `The app could not check ${CHANGE_LOG} on ${INTEGRATION_BRANCH}, so it cannot tell whether the line is there.`;
 
 /** Open questions about this task alone: answering one after the task is closed would do nothing. */
 function withdrawQuestionsAbout(projectId: string, taskId: string): void {
@@ -928,30 +965,24 @@ function withdrawQuestionsAbout(projectId: string, taskId: string): void {
  * Before queued record tasks are dispatched: one whose session already has its line in the change log on the integration
  * branch is rejected, with an autopilot event as the note. A task a person touched is never rejected here, and neither is
  * any task of an approved dispatch (`approvedTaskIds`): a person is asked instead, once, and the task waits for the answer.
- * When the log cannot be read, a pass leaves every task as it is, and an approved dispatch asks the same way: it could not
- * tell whether the line is there. Returns the tasks that wait and the questions about them.
+ * When the log cannot be read, nothing is rejected: a touched task and every task of an approved dispatch are asked about
+ * the same way, and a pass dispatches an untouched one as before. Returns the tasks that wait and the questions about them.
  */
 export function closeRecordedSecurityTasks(projectId: string, gitMode?: GitRuntimeMode, approvedTaskIds?: readonly string[]): { held: string[]; decisionIds: string[] } {
   const held: string[] = [];
   const decisionIds: string[] = [];
-  const candidates = listImprovementTasks("queued").flatMap((task) => {
-    if (improvementTaskProjectId(task) !== projectId || task.dispatchSessionId || task.suspectedFixedByTaskId) return [];
-    // Blocked and declined tasks are not dispatched by a pass; an approval can dispatch them.
-    if (approvedTaskIds ? !approvedTaskIds.includes(task.id) : task.dispatchState) return [];
-    const sessionId = recordedSessionOf(task);
-    return sessionId ? [{ task, sessionId }] : [];
-  });
+  const candidates = queuedRecordTasks(projectId, approvedTaskIds);
   if (!candidates.length) return { held, decisionIds };
   const log = readIntegrationChangeLog(projectId, gitMode);
-  if (log === undefined && !approvedTaskIds) return { held, decisionIds };
 
-  for (const { task, sessionId } of candidates) {
+  for (const candidate of candidates) {
+    const { task, sessionId } = candidate;
     const line = log === undefined ? undefined : changeLogLineFor(log, sessionId);
     if (log !== undefined && !line) continue;
-    const found = line
-      ? `${CHANGE_LOG} on ${INTEGRATION_BRANCH} already has the line: ${redactText(line)}`
-      : `The app could not read ${CHANGE_LOG} on ${INTEGRATION_BRANCH}, so it cannot tell whether the line is there.`;
-    if (!approvedTaskIds && !mayBeTouchedByPerson(projectId, task)) {
+    const mustAsk = Boolean(approvedTaskIds) || mayBeTouchedByPerson(projectId, task);
+    if (log === undefined && !mustAsk) continue;
+    const found = line ? `${CHANGE_LOG} on ${INTEGRATION_BRANCH} already has the line: ${redactText(line)}` : UNCHECKED;
+    if (!mustAsk) {
       updateImprovementTaskStatus(task.id, "rejected");
       withdrawQuestionsAbout(projectId, task.id);
       logger.info("record task closed: the change log already has the session's line", { projectId, sessionId, taskId: task.id });
@@ -965,28 +996,45 @@ export function closeRecordedSecurityTasks(projectId: string, gitMode?: GitRunti
       });
       continue;
     }
-    const dedupeKey = `recorded_change:${task.id}`;
-    if (findDecisionByKey(projectId, dedupeKey)?.decision?.answer?.optionId === "approve") continue;
-    logger.info("asking a person about a record task", { projectId, sessionId, taskId: task.id, logRead: log !== undefined });
-    const { item } = requestDecision({
-      projectId,
-      dedupeKey,
-      title: `${line ? "Already recorded?" : "Cannot check:"} ${task.description}`.slice(0, 120),
-      question: line
-        ? "The security change log already has a line for this session. Should the task to record it still run?"
-        : "The app could not check whether the security change log already has a line for this session. Should the task to record it run?",
-      context: redactText(`${task.id}: ${task.description}`) + `\n${found}\n\nApproving runs the task. Rejecting leaves it in the queue and the app does not run it.`,
-      options: [
-        { id: "approve", label: "Run it", description: "Plan the task and start a session." },
-        { id: "reject", label: "Do not run it", description: "Leave the task in the queue." }
-      ],
-      ruleId: "task_dispatch",
-      link: `/improvement-pipeline?taskId=${encodeURIComponent(task.id)}&filter=all`,
-      action: { type: "dispatch_tasks", taskIds: [task.id] }
-    });
-    patchImprovementTask(task.id, { dispatchState: item.status === "open" ? "blocked" : "declined" });
+    if (askedToRun(projectId, task.id)) continue;
+    const decisionId = askAboutRecordTask(projectId, candidate, found, Boolean(line));
     held.push(task.id);
-    if (item.status === "open") decisionIds.push(item.id);
+    if (decisionId) decisionIds.push(decisionId);
+  }
+  return { held, decisionIds };
+}
+
+/**
+ * For when `closeRecordedSecurityTasks` threw: nothing was checked, so the record tasks it would ask about (all of an
+ * approved dispatch, the touched ones of a pass) are held and a person is asked. A task that cannot even be asked about is
+ * still held this time and named in an attention item; it stays queued and is checked again later.
+ */
+export function holdUncheckedRecordTasks(projectId: string, approvedTaskIds?: readonly string[]): { held: string[]; decisionIds: string[] } {
+  const held: string[] = [];
+  const decisionIds: string[] = [];
+  const unasked: string[] = [];
+  for (const candidate of queuedRecordTasks(projectId, approvedTaskIds)) {
+    const { id } = candidate.task;
+    try {
+      if (!approvedTaskIds && !mayBeTouchedByPerson(projectId, candidate.task)) continue;
+      if (askedToRun(projectId, id)) continue;
+      held.push(id);
+      const decisionId = askAboutRecordTask(projectId, candidate, UNCHECKED, false);
+      if (decisionId) decisionIds.push(decisionId);
+    } catch (error) {
+      logger.error("could not ask about an unchecked record task", { projectId, taskId: id, error: serializeError(error) });
+      if (!held.includes(id)) held.push(id);
+      unasked.push(id);
+    }
+  }
+  if (unasked.length) {
+    createAttentionItem({
+      projectId,
+      severity: "warning",
+      title: "Record tasks held: the change log check failed",
+      detail: `The app could not check these tasks against ${CHANGE_LOG}, or ask you about them, so it did not start them: ${unasked.join(", ")}.`,
+      recommendation: "Look at the server log for the error."
+    });
   }
   return { held, decisionIds };
 }

@@ -27,6 +27,7 @@ import {
   getAttentionItem,
   getImprovementTask,
   installOwnerTemplatesForProject,
+  listAttentionItems,
   listAutopilotAudit,
   listImprovementTasks,
   listPlaybooks,
@@ -272,7 +273,7 @@ describe("before a queued record task is dispatched", () => {
     const id = recordTask("s-12");
     const result = await dispatchApprovedTasks([id], deps);
     expect(result).toMatchObject({ status: "asked", code: "decision_pending", decisionIds: [question(id)!.id] });
-    expect(question(id)!.detail).toContain("could not read");
+    expect(question(id)!.detail).toContain("could not check");
     expect(get(id)).toMatchObject({ status: "queued", dispatchState: "blocked" });
     expect(listSessionsForProject(PROJECT).some((session) => session.dispatchedTaskIds?.includes(id))).toBe(false);
     expect(runClaudeOneShot).not.toHaveBeenCalled();
@@ -283,17 +284,62 @@ describe("before a queued record task is dispatched", () => {
     expect(runClaudeOneShot).toHaveBeenCalled();
   });
 
-  it("starts no record task on an approved dispatch when the check itself fails", async () => {
+  it("holds a touched record task on automatic dispatch while the log cannot be read, and asks", async () => {
+    const id = recordTask("s-12");
+    updateImprovementTaskStatus(id, "rejected");
+    updateImprovementTaskStatus(id, "queued");
+    await dispatchProject(PROJECT, deps);
+    await dispatchProject(PROJECT, deps);
+    expect(get(id)).toMatchObject({ status: "queued", dispatchState: "blocked" });
+    expect(question(id)?.status).toBe("open");
+    expect(question(id)!.detail).toContain("could not check");
+    expect(listSessionsForProject(PROJECT).some((session) => session.dispatchedTaskIds?.includes(id))).toBe(false);
+    expect(runClaudeOneShot).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it("runs an untouched record task on automatic dispatch as before while the log cannot be read", async () => {
+    const id = recordTask("s-12");
+    // Planning with real git needs a default branch; there is still no integration branch commit.
+    git("commit", "-q", "--allow-empty", "-m", "x");
+    git("branch", "-m", "main");
+    giveToProjectUser();
+    expect(await dispatchProject(PROJECT, deps)).toMatchObject({ status: "dispatched", taskIds: [id] });
+    expect(question(id)).toBeUndefined();
+  });
+
+  it.each([
+    ["an approved dispatch", (id: string) => dispatchApprovedTasks([id], deps)],
+    ["an automatic pass over a touched task", (id: string) => (patchImprovementTask(id, { triageKept: true }), dispatchProject(PROJECT, deps))]
+  ])("asks, and starts nothing, when the check throws on %s", async (_name, dispatch) => {
+    const id = recordTask("s-12");
+    commitLog(logWith(entry("s-12")));
+    const failing = vi.spyOn(decisions, "requestDecision").mockImplementationOnce(() => {
+      throw new Error("database is locked");
+    });
+    await dispatch(id);
+    failing.mockRestore();
+    expect(question(id)?.status).toBe("open");
+    expect(question(id)!.detail).toContain("could not check");
+    expect(get(id)).toMatchObject({ status: "queued", dispatchState: "blocked" });
+    expect(listSessionsForProject(PROJECT).some((session) => session.dispatchedTaskIds?.includes(id))).toBe(false);
+  });
+
+  it.each([
+    ["an approved dispatch", (id: string) => dispatchApprovedTasks([id], deps)],
+    ["an automatic pass over a touched task", (id: string) => (patchImprovementTask(id, { triageKept: true }), dispatchProject(PROJECT, deps))]
+  ])("raises an attention item when it cannot even ask, on %s", async (_name, dispatch) => {
     const id = recordTask("s-12");
     commitLog(logWith(entry("s-12")));
     const failing = vi.spyOn(decisions, "requestDecision").mockImplementation(() => {
       throw new Error("database is locked");
     });
-    const result = await dispatchApprovedTasks([id], deps);
+    await dispatch(id);
     failing.mockRestore();
-    expect(result).toMatchObject({ status: "waiting" });
     expect(get(id).status).toBe("queued");
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).find((item) => item.title === "Record tasks held: the change log check failed")?.detail).toContain(id);
     expect(listSessionsForProject(PROJECT).some((session) => session.dispatchedTaskIds?.includes(id))).toBe(false);
+    expect(startAgent).not.toHaveBeenCalled();
   });
 
   it("says why nothing started when a person had said not to run it", async () => {
