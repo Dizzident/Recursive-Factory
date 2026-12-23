@@ -1404,6 +1404,7 @@ function listIndexStatements(): string[] {
     ["run_playbook", "playbook_run", [json("playbookId"), "created_at", "id"]],
     ["run_playbook_status", "playbook_run", [json("playbookId"), json("status")]],
     ["proposal_playbook", "playbook_proposal", [json("playbookId"), "created_at", "id"]],
+    ["instruction_owner", "instruction_proposal", [json("ownerPlaybookId"), "created_at", "id"]],
     ["workflow_project", "workflow_run", [json("projectId"), "created_at", "id"]],
     ["workflow_status", "workflow_run", [json("projectId"), json("templateKey"), json("status"), "created_at", "id"]],
     ["workflow_finished", "workflow_run", [json("projectId"), json("templateKey"), json("finishedAt")]],
@@ -1475,10 +1476,13 @@ function applyUpgradeToV9(): void {
 
 /**
  * v16: owners' builder instructions. A new record type (instruction proposals) and optional playbook, session and
- * decision fields, so no stored record changes. The bump stops older code from running on a database that holds them.
+ * decision fields, so no stored record changes; the list index of the proposals is added. The bump stops older code from
+ * running on a database that holds them. Safe to run twice and on an empty database.
  */
 function applyUpgradeToV16(): void {
-  // Nothing to rewrite.
+  for (const statement of listIndexStatements()) {
+    db().exec(statement);
+  }
 }
 
 function applyUpgradeStep(fromVersion: number): void {
@@ -5535,6 +5539,14 @@ export function pagePlaybookProposals(scope: ListScope, playbookId: string, page
     { sql: "r.id", desc: false, shape: "s" }
   ];
   return pageSegments([segment], page, parseJson<PlaybookProposal>);
+}
+
+/** One owner's proposed rules, newest first. Jobs that need every one use `listInstructionProposals`. */
+export function pageInstructionProposals(scope: ListScope, ownerPlaybookId: string, page: PageRequest): Page<InstructionProposal> {
+  const segment = records(TYPE_INSTRUCTION_PROPOSAL);
+  add(segment.where, `${field("ownerPlaybookId")} = ?`, ownerPlaybookId);
+  whereProjects(segment.where, field("projectId"), scope, undefined);
+  return pageSegments([segment], page, parseJson<InstructionProposal>);
 }
 
 /** Runs of a playbook older than `before`, newest first. */

@@ -15,7 +15,7 @@ import {
   listAgents,
   listAllProjects,
   getScopedPlaybookRun,
-  listInstructionProposals,
+  pageInstructionProposals,
   pagePlaybookProposals,
   pagePlaybookRuns,
   listPlaybookVersions,
@@ -55,6 +55,7 @@ export default async function PlaybookDetailPage({
     run_q?: string;
     run_cursor?: string;
     prop_cursor?: string;
+    ins_cursor?: string;
   }>;
 }) {
   const user = await requireRole(["power_user", "admin"]);
@@ -87,7 +88,8 @@ export default async function PlaybookDetailPage({
   const finishedSelected = selected && selected.status !== "queued" && selected.status !== "running";
   const steps = supervisedSteps(playbook);
   const instructions = steps.length ? readAcceptedInstructions(playbook) : undefined;
-  const corrections = steps.length ? listInstructionProposals({ ownerPlaybookId: playbook.id }).reverse() : [];
+  const correctionPage = steps.length ? pageInstructionProposals(scope, playbook.id, parseListParams("plain", rawQuery, "ins_").page) : { items: [] };
+  const corrections = correctionPage.items;
 
   return (
     <section className="space-y-6">
@@ -357,7 +359,7 @@ export default async function PlaybookDetailPage({
           ) : (
             <p className="text-sm text-muted">{playbook.builderInstructions?.blobId ? "The accepted version cannot be read, so no rules are delivered." : "No rules are in force yet."}</p>
           )}
-          {corrections.length ? (
+          {corrections.length || query.ins_cursor ? (
             <>
               <h3 className="mb-2 mt-4 text-sm font-semibold uppercase tracking-wider text-accent">Corrections behind proposed rules</h3>
               <ul className="space-y-2 text-sm">
@@ -377,6 +379,7 @@ export default async function PlaybookDetailPage({
                   </li>
                 ))}
               </ul>
+              <ListPager path={`/playbooks/${playbook.id}`} params={rawQuery} page={correctionPage} prefix="ins_" hash="#instructions" />
             </>
           ) : null}
         </div>

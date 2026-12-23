@@ -248,6 +248,22 @@ describe("an owner's page", () => {
     expect(html).toContain("No record was written.");
   });
 
+  it("pages the corrections, newest first", async () => {
+    const playbook = owner();
+    for (let n = 0; n < 50; n += 1) {
+      const at = new Date(Date.UTC(2026, 11, 21, 0, n)).toISOString();
+      recordInstructionCorrection(playbook, { rule: `Later rule number ${n}x.` }, { sessionId: "s-78", kind: "work", reason: "Again.", at });
+    }
+    await signInAs("admin");
+    const first = await render(playbook.id);
+    expect(first).toContain("Later rule number 49x.");
+    expect(first).not.toContain("Record the design choice.");
+    const cursor = /ins_cursor=([\w-]+)/.exec(first)![1];
+    const second = renderToStaticMarkup(await PlaybookDetailPage({ params: Promise.resolve({ playbookId: playbook.id }), searchParams: Promise.resolve({ ins_cursor: cursor }) }));
+    expect(second).toContain("Record the design choice.");
+    expect(second).not.toContain("Later rule number 49x.");
+  });
+
   it("shows none of it to a user who may not see the project or manage playbooks", async () => {
     const playbook = owner();
     for (const account of ["power", "dev"] as const) {

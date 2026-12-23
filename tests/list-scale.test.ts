@@ -17,6 +17,7 @@ import {
   pageAttentionItems,
   pageAuditEntries,
   pageImprovementTasks,
+  pageInstructionProposals,
   pageInvestigations,
   pagePlaybookRuns,
   pageSessions,
@@ -56,6 +57,7 @@ function seed() {
       put("session", `s-x${i}`, i, { projectId, status: i % 10 === 0 ? "failed" : "completed", type: "improvement", agentId: "a-fullstack", initialPrompt: `prompt ${i}` });
       put("autopilot_audit", `au-x${i}`, i, { projectId, kind: "automatic", ruleId: "r", actor: "autopilot", summary: `entry ${i}`, outcome: "done" });
       put("claude_usage", `cu-x${i}`, i, { projectId, refId: `s-x${i}`, costUsd: 0.01, source: "session" });
+      put("instruction_proposal", `ip-x${i}`, i, { projectId: CORE, ownerPlaybookId: i % 2 === 0 ? "pb-x" : "pb-y", status: "open", rule: `rule ${i}`, occurrences: [] });
       put("playbook_run", `pr-x${i}`, i, { projectId: CORE, playbookId: i % 2 === 0 ? "pb-x" : "pb-y", status: "completed", trigger: "schedule" });
       put("workflow_message", `wm-x${i}`, i, { projectId: CORE, runId: `wr-x${i % 10}`, seq: Math.floor(i / 10) + 1, role: "x", kind: "note", summary: `message ${i}` });
       put("attention_item", `at-x${i}`, i, { projectId, status: i % 4 === 0 ? "open" : "acknowledged", severity: pick(["info", "warning", "critical"], i), title: `item ${i}`, detail: "d" });
@@ -178,6 +180,8 @@ describe("lists stay bounded with 20,000 records of each busy type", () => {
     expectCount("failed sessions", () => countSessions(oneProject, { status: "failed" }), COUNT / 20, "session_status");
 
     expectOnePage("audit", () => pageAuditEntries(member, CORE, {}, {}), ["audit_project"]);
+    const corrections = expectOnePage("instruction proposals", () => pageInstructionProposals(manager, "pb-x", {}), ["instruction_owner"]);
+    expectOnePage("instruction proposals, page 2", () => pageInstructionProposals(manager, "pb-x", { cursor: corrections.nextCursor }), ["instruction_owner"]);
     expectOnePage("playbook runs", () => pagePlaybookRuns(manager, "pb-x", {}, {}), ["run_playbook"]);
     const thread = expectOnePage("thread", () => pageThreadMessages(oneProject, "wr-x3", {}, {}), ["message_run"]);
     expectOnePage("thread, page 2", () => pageThreadMessages(oneProject, "wr-x3", {}, { cursor: thread.nextCursor }), ["message_run"]);

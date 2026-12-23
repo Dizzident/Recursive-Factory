@@ -13,7 +13,7 @@ Decided, accepted by Claude acting as operator, to whom the project owner delega
 2. Every removal or rewording of a rule, clarifications included, goes to a person (stricter than asked).
 3. The session that writes a proposed rule into the file sees the proposed text first: approved.
 4. New rules may be added with owner review only: accepted as a **loosening** of how the policy is applied (`../security/policy.md` §1 and §7), on two conditions: rules are read only from the blob id stored when the owner review accepted the file, any other blob being refused with a warning that logs no content; and hard-stop detection (`detectHardStops` plus the second check) runs on every added line, any hit going to a person.
-5. The data schema version is raised (16) with an upgrade step that changes nothing.
+5. The data schema version is raised (16) with an upgrade step that changes no stored record. It adds the list index for the proposals shown on the owner's page.
 
 Later the same day, with the plan's approval (same delegation and decision):
 

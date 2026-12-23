@@ -33,7 +33,7 @@ Builder instructions (`../decisions/0019-owner-builder-instructions.md`): a play
 
 ### Paged lists
 
-Screens, counts and list APIs of record types that grow (tasks, sessions, audit, playbook runs and proposals, workflow runs and threads, attention items, investigations, feedback) and the two list APIs filter, sort, count and limit in SQLite (`pageSegments` in `lib/mock-db.ts`; `../decisions/0017-paged-lists-in-sqlite.md`):
+Screens, counts and list APIs of record types that grow (tasks, sessions, audit, playbook runs and proposals, instruction proposals, workflow runs and threads, attention items, investigations, feedback) and the two list APIs filter, sort, count and limit in SQLite (`pageSegments` in `lib/mock-db.ts`; `../decisions/0017-paged-lists-in-sqlite.md`):
 
 - Keyset pagination on the sort values and id; a cursor carries the position only (`lib/list-query.ts`). Newest first by `created_at`, except: attention items by severity first; threads by `seq`; proposals by grade priority; the pipeline shows queued playbook updates first by grade priority (that segment sorts the queued updates).
 - Indexes (`listIndexStatements`) are partial per type and lead with `type`, so SQLite prefers them to the plain type index. A query must write the type as a literal and each `json_extract` expression exactly as the index does.
@@ -86,7 +86,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"16"`) in `lib/mock-db.
 | 13 | queue triage and reflect-once (no stored change: `mergedIntoTaskId`, `closedAsFixedByTaskId`, `suspectedFixedByTaskId` and `triageKept` on improvement tasks, the `close_task` decision action and the `skipped` reflection status are optional) |
 | 14 | list indexes (`idx_list_*`); no stored record changes |
 | 15 | installed Security owners get `lib/git-network.ts` in their review paths; where the list is full, the playbook is unchanged and an attention item is raised |
-| 16 | owners' builder instructions (no stored change: the `instruction_proposal` type and the fields above are new and optional) |
+| 16 | owners' builder instructions (no stored record changes: the `instruction_proposal` type and the fields above are new and optional); adds the list index `idx_list_instruction_owner` |
 
 ## Id allocation
 
