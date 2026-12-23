@@ -6,7 +6,7 @@ Code: `lib/playbooks/ownership.ts` (globs, owners, overlap), `owner-run.ts` (the
 
 ## The documents
 
-This repository's owner documents exist, written from the code on 2026-12-22: `docs/architecture/` (`overview.md`, `data-model.md`, `flows.md`, `conventions.md`), `docs/decisions/` (start at `README.md`) and `docs/security/` (`policy.md`, `threat-model.md`, `host-safety-list.md`, `change-log.md`). `docs/design/` and `docs/quality/` do not exist yet: the UX Designer and the Quality Manager propose them on their first runs.
+This repository's owner documents exist, written from the code on 2026-12-22: `docs/architecture/` (`overview.md`, `data-model.md`, `flows.md`, `conventions.md`), `docs/decisions/` (start at `README.md`) and `docs/security/` (`policy.md`, `threat-model.md`, `host-safety-list.md`, `change-log.md`). `docs/design/` exists (`design-system.md`, `components.md`, `page-patterns.md`, `wording.md`, `accessibility.md`, `builder-instructions.md`). In `docs/quality/` only `user-journeys.md` exists: the Quality Manager's other documents are not written yet.
 
 ## Ownership
 
