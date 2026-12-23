@@ -47,7 +47,7 @@ Screens, counts and list APIs of record types that grow (tasks, sessions, audit,
 
 | Table | Holds |
 |---|---|
-| `metadata` | key/value: schema version, id counters, dispatch status, waiting batches, integration state, pending and kept-folder records of deleted projects (`project_cleanup:<project>`, below), change counters (`changes:<project>`, `changes_members:<project>`, deleted with the project and on a creation rollback), latest CI result per branch (`ci_state:<project>`, deleted with the project) and the CI watch's place in the project list (`ci_watch_cursor`) |
+| `metadata` | key/value: schema version, id counters, dispatch status, waiting batches, integration state, pending and kept-folder records of deleted projects (`project_cleanup:<project>`, below), change counters (`changes:<project>`, `changes_members:<project>`, deleted with the project and on a creation rollback), latest CI result per branch (`ci_state:<project>`, deleted with the project), test results finished-work checks saw per commit (`test_reruns:<project>`, the newest 200, deleted with the project and on a creation rollback) and the CI watch's place in the project list (`ci_watch_cursor`) |
 | `secure_settings` | encrypted settings (GitHub app client id, client secret, callback URL) |
 | `repositories` | project repositories (one `parent` per project, any number of `module`) |
 | `claude_runtime_sessions` | one row per user, project, app session and browser tab; host state and `host_last_offset` |
@@ -74,7 +74,7 @@ A `github_authorization` record is one user's connection to one account or organ
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"21"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"22"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version with each step. Each step runs in an immediate transaction, which holds the write lock, and re-reads the version under it, so processes opening the same database at once (the build's page-data workers, the app and the agent host) apply each step once.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -104,6 +104,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"21"`) in `lib/mock-db.
 | 19 | the owners' chat (`owners_chat_message`, new) and optional `askBeforeStart` and `reviewKey` on improvement tasks: no stored record changes; adds the list index `idx_list_owners_chat_project` |
 | 20 | optional `reflectionRequestedByPerson` on sessions (a person's reflection retry); no stored record changes |
 | 21 | change counters, the optional session field `planJob` and `project_cleanup:<project>` metadata records; no stored record changes |
+| 22 | saved change delivery workflows get the Quality review step and release workflows the Quality Manager release review; unedited names of the other owners' review are updated; `test_reruns:<project>` metadata records |
 
 ## Id allocation
 

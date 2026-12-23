@@ -4,6 +4,7 @@ import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { getAttentionItem, getPlaybookRun, listPlaybookRuns, listPlaybooks } from "@/lib/mock-db";
 import { createOwnerRun, executeOwnerRun } from "@/lib/playbooks/owner-run";
 import { startPlaybookRun } from "@/lib/playbooks/runner";
+import { QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import type { PlaybookRun } from "@/lib/types";
 import type { StepHandler, StepResult } from "@/lib/workflows/engine";
 
@@ -84,6 +85,13 @@ export const join: StepHandler = ({ run, step }) => {
       return { status: "done", outcome, summary: `${found.length} of ${inputs.length} did not pass.`, reasons };
     }
   }
+  // A Quality Manager release review that never ran because something before it failed is not a pass.
+  const unreviewed = step.needs.filter((need) => {
+    const input = run.steps.find((entry) => entry.id === need)!;
+    const state = run.states[need];
+    return input.uses === "release_review" && input.params?.templateKey === QUALITY_MANAGER_TEMPLATE_KEY && state.status === "skipped" && (state.skip === "blocked" || state.skip === "cancelled");
+  });
+  if (unreviewed.length) return { status: "done", outcome: "escalate", summary: "The Quality Manager's release review did not run.", reasons: ["The Quality Manager's release review did not run."] };
   return { status: "done", outcome: "pass", summary: "Every input passed or was not needed." };
 };
 
