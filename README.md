@@ -108,7 +108,7 @@ Optional runtime environment variables:
   - `RF_HOST_BIND=0.0.0.0` in `.env` opens the port to the network over IPv4 without a proxy. It does not cover IPv6; an IPv6 address needs brackets (for example `[::]`).
   - A proxy in a container outside this compose network cannot use the host's loopback.
   - Docker Engine before 28.0.0 can let other hosts on the same network segment reach ports published on loopback; check the server's version.
-  - Change the default passwords either way. Agents inside the containers can still reach the app.
+  - Change the default passwords either way. The path from agents to the app is reduced and still open: the agent host is on its own Docker network (once redeployed and the network check passes), but code running inside the `app` container still reaches it, other services of the server (the app too, when `RF_HOST_BIND` is not loopback, or through a proxy) may be reachable from the agent host, and anyone who can reach the port can try the default passwords.
 - `RF_RUN_DIR` / `RF_AGENT_HOST_SOCKET` / `RF_AGENT_HOST_STATE` where the agent host's control socket and state live (defaults `/srv/recursive-factory/run`, `<run>/agent-host.sock`, `<data>/agent-host/state.json`)
 - `RF_SOURCE_CODE_ROOT` project source checkout root (when set, overrides the Admin setting)
 - `RF_RUNTIME_DATA_ROOT` app/runtime data root (when set, overrides the Admin setting)

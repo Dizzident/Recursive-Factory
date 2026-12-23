@@ -1,0 +1,265 @@
+import { spawnSync } from "node:child_process";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo, type Server } from "node:net";
+import { join, resolve } from "node:path";
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { collectContainerConfig } from "@/lib/playbooks/collectors/security";
+
+import { makeTempDir } from "./temp";
+
+// scripts/check-agent-host-network.sh against a fake `compose` and `docker` that model the topology. The script's own
+// probe snippet really runs, against a listener of this process (reachable) or a closed port (blocked). No Docker
+// runs here: that two bridge networks block a connection is shown only by the check on the real server.
+
+const root = resolve(__dirname, "..");
+const read = (path: string) => readFileSync(resolve(root, path), "utf8");
+
+let server: Server;
+let openPort = 0;
+let closedPort = 0;
+
+const listen = () =>
+  new Promise<Server>((done) => {
+    const made = createServer((socket) => socket.destroy());
+    made.listen(0, "127.0.0.1", () => done(made));
+  });
+
+beforeAll(async () => {
+  server = await listen();
+  openPort = (server.address() as AddressInfo).port;
+  const other = await listen();
+  closedPort = (other.address() as AddressInfo).port;
+  await new Promise((done) => other.close(done));
+});
+
+afterAll(async () => {
+  await new Promise((done) => server.close(done));
+});
+
+type Topology = {
+  appNetworks: string[];
+  hostNetworks: string[];
+  published: string;
+  gatewayReachable?: boolean;
+  publishedReachable?: boolean;
+  controlBlocked?: boolean;
+  outboundBlocked?: boolean;
+  missing?: "app" | "agent-host";
+  noGateway?: boolean;
+  noAddress?: boolean;
+  noPort?: boolean;
+  /** What `docker exec` does instead of running the probe. */
+  exec?: { output: string; status: number };
+  /** The name the outbound probe resolves instead, to get a DNS error. */
+  outboundName?: string;
+};
+
+const SEPARATE: Topology = { appNetworks: ["rf_default"], hostNetworks: ["rf_agents"], published: "127.0.0.1:3000" };
+const APP_IP = "172.18.0.2";
+const GATEWAY = "172.19.0.1";
+
+/** The fake `compose` and `docker`, as one node script that reads the topology. */
+const FAKE = `#!${process.execPath}
+const fs = require("fs");
+const { spawnSync } = require("child_process");
+const [tool, ...args] = process.argv.slice(2);
+const dir = __dirname;
+const t = JSON.parse(fs.readFileSync(dir + "/topology.json", "utf8"));
+fs.appendFileSync(dir + "/calls.log", tool + " " + args.filter((a) => !a.includes("\\n") || a.startsWith("{{")).join(" ").replace(/\\n/g, " ") + "\\n");
+const say = (text) => { process.stdout.write(text + "\\n"); process.exit(0); };
+if (tool === "compose") {
+  if (args[0] === "ps") say(t.missing === args[2] ? "" : args[2] === "app" ? "appid" : "hostid");
+  if (args[0] === "port") { if (t.noPort) process.exit(1); say(t.published); }
+  process.exit(0);
+}
+if (args[0] === "inspect") {
+  const format = args[2];
+  if (format === "{{.Image}}") say("sha256:abc");
+  if (format.includes("IPAddress")) say(t.appNetworks.map((n) => n + " " + (t.noAddress ? "" : "${APP_IP}") + " invalid IP").join("\\n"));
+  if (format.includes("Gateway")) say(t.noGateway ? "invalid IP invalid IP " : "${GATEWAY} invalid IP ");
+  process.exit(1);
+}
+const at = args.indexOf("-e");
+const [snippet, address, port] = args.slice(at + 1);
+const run = args[0] === "run";
+if (!run && t.exec) { process.stdout.write(t.exec.output); process.exit(t.exec.status); }
+const sources = run ? [args[args.indexOf("--network") + 1]] : t.hostNetworks;
+let reachable = false;
+let name = "127.0.0.1";
+if (address === "${APP_IP}") reachable = port === "3000" && sources.some((n) => t.appNetworks.includes(n)) && !(run && t.controlBlocked);
+else if (address === "${GATEWAY}") reachable = Boolean(t.gatewayReachable);
+else if (address === "registry.npmjs.org") { reachable = !t.outboundBlocked; if (t.outboundName) name = t.outboundName; }
+else reachable = Boolean(t.publishedReachable);
+const ports = JSON.parse(fs.readFileSync(dir + "/ports.json", "utf8"));
+const probe = spawnSync(process.execPath, ["-e", snippet, name, String(reachable ? ports.open : ports.closed)], { stdio: "inherit", timeout: 15000 });
+process.exit(probe.status ?? 1);
+`;
+
+function fakes(topology: Topology) {
+  const dir = makeTempDir("rf-network-");
+  writeFileSync(join(dir, "fake.js"), FAKE);
+  writeFileSync(join(dir, "topology.json"), JSON.stringify(topology));
+  writeFileSync(join(dir, "ports.json"), JSON.stringify({ open: openPort, closed: closedPort }));
+  writeFileSync(join(dir, "calls.log"), "");
+  for (const tool of ["compose", "docker"]) {
+    writeFileSync(join(dir, tool), `#!/bin/sh\nexec "${process.execPath}" "${join(dir, "fake.js")}" ${tool} "$@"\n`);
+    chmodSync(join(dir, tool), 0o755);
+  }
+  return {
+    env: { PATH: process.env.PATH, COMPOSE: join(dir, "compose"), DOCKER: join(dir, "docker") } as unknown as NodeJS.ProcessEnv,
+    calls: () => readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n")
+  };
+}
+
+function runScript(script: string, topology: Topology) {
+  const { env, calls } = fakes(topology);
+  const result = spawnSync("bash", [resolve(root, "scripts", script)], { env, encoding: "utf8", timeout: 60_000 });
+  return { status: result.status, out: result.stdout, err: result.stderr, calls: calls() };
+}
+
+const check = (changes: Partial<Topology> = {}) => runScript("check-agent-host-network.sh", { ...SEPARATE, ...changes });
+
+describe("the agent host network check", { timeout: 60_000 }, () => {
+  it("passes on separate networks, after a control from the app's network", () => {
+    const result = check();
+    expect(result.out).not.toContain("FAIL");
+    expect(result.status).toBe(0);
+    expect(result.out.match(/^PASS: .*$/gm)).toEqual([
+      `PASS: control, a container on network rf_default reaches the app (${APP_IP} port 3000): CONNECTED`,
+      `PASS: agent host cannot reach the app (${APP_IP} port 3000): BLOCKED ECONNREFUSED`,
+      `PASS: agent host cannot reach the published port through its gateway (${GATEWAY} port 3000): BLOCKED ECONNREFUSED`,
+      "PASS: agent host still has outbound access (registry.npmjs.org port 443): CONNECTED"
+    ]);
+    expect(result.out).toContain("reduced, not closed");
+    expect(result.out).toContain("default passwords");
+    const runs = result.calls.filter((call) => call.startsWith("docker run "));
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatch(/^docker run --rm --entrypoint node --network rf_default sha256:abc -e/);
+    expect(runs[0]).not.toMatch(/ (-v|--volume|--mount|--env|--env-file|--volumes-from) /);
+  });
+
+  it("fails when the two share a network, so the check can fail", () => {
+    const result = check({ hostNetworks: ["rf_default"] });
+    expect(result.status).toBe(1);
+    expect(result.out).toContain(`FAIL: agent host cannot reach the app (${APP_IP} port 3000): CONNECTED`);
+    expect(result.out).not.toContain("check passed");
+  });
+
+  it("probes the published port that compose reports, and a specific published address", () => {
+    const result = check({ published: "10.0.0.5:8123" });
+    expect(result.status).toBe(0);
+    expect(result.out).toContain(`through its gateway (${GATEWAY} port 8123)`);
+    expect(result.out).toContain("PASS: agent host cannot reach the published address (10.0.0.5 port 8123)");
+  });
+
+  it.each(["0.0.0.0:3000", "[::]:3000", "[::1]:3000"])("has no address of its own to probe for %s", (published) => {
+    const result = check({ published });
+    expect(result.status).toBe(0);
+    expect(result.out).not.toContain("published address");
+  });
+
+  it.each<[string, Partial<Topology>, RegExp]>([
+    ["the control cannot connect", { controlBlocked: true }, /FAIL: the control could not connect/],
+    ["the published port answers on the gateway", { gatewayReachable: true }, /FAIL: .*through its gateway .*: CONNECTED/],
+    ["a non-loopback published address answers", { published: "10.0.0.5:3000", publishedReachable: true }, /FAIL: .*published address .*: CONNECTED/],
+    ["the app container is missing", { missing: "app" }, /FAIL: expected exactly one running app container/],
+    ["the agent host container is missing", { missing: "agent-host" }, /FAIL: expected exactly one running agent-host container/],
+    ["inspect gives the app no address", { noAddress: true }, /FAIL: docker inspect gave no address/],
+    ["inspect gives the app no network", { appNetworks: [] }, /FAIL: docker inspect gave no network/],
+    ["inspect gives the agent host no gateway", { noGateway: true }, /FAIL: docker inspect gave no gateway/],
+    ["compose cannot tell the published port", { noPort: true }, /FAIL: compose could not tell/],
+    ["compose reports port 0", { published: ":0" }, /FAIL: compose gave no published address/],
+    ["docker exec fails", { exec: { output: "", status: 1 } }, /FAIL: .*did not run or gave no network result/],
+    ["the probe times out after printing", { exec: { output: "BLOCKED ECONNREFUSED\n", status: 124 } }, /FAIL: .*did not run/],
+    ["the probe prints something else", { exec: { output: "hello\n", status: 0 } }, /FAIL: .*did not run or gave no network result/],
+    ["the probe prints more than a result", { exec: { output: "x\nBLOCKED ECONNREFUSED\n", status: 0 } }, /FAIL: .*did not run/],
+    ["a name does not resolve", { outboundName: "does-not-exist.invalid" }, /FAIL: .*outbound access .*did not run/],
+    ["outbound access is blocked", { outboundBlocked: true }, /FAIL: agent host still has outbound access .*BLOCKED/]
+  ])("fails when %s", (_name, changes, message) => {
+    const result = check(changes);
+    expect(result.status).toBe(1);
+    expect(result.out).toMatch(message);
+    expect(result.out).not.toContain("check passed");
+  });
+});
+
+describe("the agent host deploy runs the network check", { timeout: 60_000 }, () => {
+  it("passes on separate networks, after the conversations are resumed", () => {
+    const result = runScript("deploy-agent-host.sh", SEPARATE);
+    expect(result.status).toBe(0);
+    expect(result.out).toContain("Done:");
+    const resumed = result.calls.findIndex((call) => call.includes("resume-all"));
+    expect(resumed).toBeGreaterThan(-1);
+    expect(result.calls.indexOf("compose ps -q agent-host")).toBeGreaterThan(resumed);
+  });
+
+  it("fails on a shared network, saying the host is already replaced", () => {
+    const result = runScript("deploy-agent-host.sh", { ...SEPARATE, hostNetworks: ["rf_default"] });
+    expect(result.status).toBe(1);
+    expect(result.err).toMatch(/ALREADY replaced, conversations were resumed/);
+    expect(result.err).toContain("nothing was rolled back");
+    expect(result.out).not.toContain("Done:");
+  });
+
+  it("is an executable bash script that both deploy scripts call", () => {
+    for (const name of ["deploy-web.sh", "deploy-agent-host.sh"]) {
+      expect(read(`scripts/${name}`), name).toContain("NETWORK_CHECK=(bash scripts/check-agent-host-network.sh)");
+    }
+    expect(read("scripts/check-agent-host-network.sh")).toMatch(/never by an agent/);
+  });
+});
+
+/** What differs from the separation of the two networks in the compose file; empty when it holds. */
+function topologyProblems(composeFile: string): string[] {
+  const settings = composeFile.replace(/^\s*#.*\n/gm, "");
+  const service = (name: string) =>
+    new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [a-z-]+:\\n|^volumes:)`, "m").exec(settings)?.[1] ?? "";
+  const list = (name: string, key: string) =>
+    new RegExp(`^ {4}${key}:\\n((?: {6}- .*\\n)+)`, "m").exec(service(name))?.[1].trim().split(/\s*\n\s*/);
+  const found: string[] = [];
+  for (const [name, network] of [["app", "default"], ["agent-host", "agents"]]) {
+    if (JSON.stringify(list(name, "networks")) !== JSON.stringify([`- ${network}`])) found.push(`${name} is not only on ${network}`);
+    if (service(name).match(/^ *networks:/gm)?.length !== 1) found.push(`${name} does not have one networks key`);
+    if (/network_mode|^ *(extends|links):|<<:/m.test(service(name))) found.push(`${name} takes a network another way`);
+    if (!list(name, "volumes")?.includes("- rf_run:/srv/recursive-factory/run")) found.push(`${name} does not mount rf_run`);
+  }
+  const networks = /^networks:\n((?: .*\n?)*)/m.exec(settings)?.[1].trimEnd();
+  if (networks !== "  agents:") found.push("agents is not declared as a plain bridge");
+  const mounts = ["code:/srv/recursive-factory/code", "data:/srv/recursive-factory/data", "homes:/srv/recursive-factory/homes", "run:/srv/recursive-factory/run"];
+  const expected = [...mounts.map((mount) => `- rf_${mount}`), "- ./.data/logs:/srv/recursive-factory/logs"];
+  if (JSON.stringify(list("agent-host", "volumes")) !== JSON.stringify(expected)) found.push("agent-host's mounts changed");
+  return found;
+}
+
+describe("compose: the agent host is not on the app's network", () => {
+  const compose = read("docker-compose.yml");
+
+  it("puts each on its own network and keeps the socket volume and the host's mounts", () => {
+    expect(topologyProblems(compose)).toEqual([]);
+  });
+
+  it.each<[string, string, string]>([
+    ["the host has no network of its own", "    networks:\n      - agents\n", ""],
+    ["the host is also on the app's network", "      - agents\n", "      - agents\n      - default\n"],
+    ["the app joins the host's network", "      - default\n", "      - default\n      - agents\n"],
+    ["agents is internal", "  agents:\n", "  agents:\n    internal: true\n"],
+    ["the default network is renamed to the host's", "  agents:\n", "  agents:\n  default:\n    name: agents\n"]
+  ])("notices that %s", (_name, from, to) => {
+    expect(compose).toContain(from);
+    expect(topologyProblems(compose.replace(from, to))).not.toEqual([]);
+  });
+
+  it("leaves the published-port collector able to read the file", () => {
+    const line = collectContainerConfig({
+      project: {} as never,
+      playbook: { id: "p", windowHours: 24, reviewTargets: undefined },
+      now: new Date(),
+      repoRoot: root,
+      env: {}
+    });
+    expect(line).toContain("Published ports: ${RF_HOST_BIND:-127.0.0.1}:${RF_HOST_PORT:-3000}:3000");
+    expect(line).not.toContain("could not verify");
+  });
+});
