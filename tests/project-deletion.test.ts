@@ -34,7 +34,7 @@ import {
   listTouchpointsForRepository,
   readMetadataValue
 } from "@/lib/mock-db";
-import { OWNER_TEMPLATES } from "@/lib/playbooks/owner-templates";
+import { FACTORY_ONLY_OWNER_TEMPLATE_KEYS, OWNER_TEMPLATES } from "@/lib/playbooks/owner-templates";
 
 import { mirrorExists, seedMirror, stubMirrorRoot } from "./git-mirror-helpers";
 import { playbookInput } from "./playbooks-helpers";
@@ -263,7 +263,9 @@ describe("project deletion", () => {
   it("installs the owner playbooks again for a project recreated with the same name", async () => {
     const create = () => createProject({ name: "Owner Reborn", description: "d", githubOrg: "recursive-factory", createdByUserId: "u-admin" }).id;
     const projectId = create();
-    const markers = () => OWNER_TEMPLATES.map(({ templateKey }) => readMetadataValue(`owner_template_installed:${projectId}:${templateKey}`));
+    // This project is not the factory's own, so it gets none of the factory-only templates.
+    const everywhere = OWNER_TEMPLATES.filter(({ templateKey }) => !FACTORY_ONLY_OWNER_TEMPLATE_KEYS.has(templateKey));
+    const markers = () => everywhere.map(({ templateKey }) => readMetadataValue(`owner_template_installed:${projectId}:${templateKey}`));
     expect(installOwnerTemplatesForProject(projectId, { enableSchedules: false })).toBe(3);
     expect(markers().every(Boolean)).toBe(true);
 
@@ -274,7 +276,7 @@ describe("project deletion", () => {
       deleteRepositories: false
     });
     expect(result.ok).toBe(true);
-    expect.soft(markers(), "markers").toEqual(OWNER_TEMPLATES.map(() => undefined));
+    expect.soft(markers(), "markers").toEqual(everywhere.map(() => undefined));
 
     expect(create()).toBe(projectId);
     expect(installOwnerTemplatesForProject(projectId, { enableSchedules: false })).toBe(3);

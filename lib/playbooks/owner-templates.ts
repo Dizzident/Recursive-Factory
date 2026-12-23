@@ -17,10 +17,14 @@ const OWNER_COMMON = [
 export const OWNER_DOC_PATHS = {
   architect: ["docs/architecture/**", "docs/decisions/**"],
   security: ["docs/security/**"],
-  ux: ["docs/design/**"]
+  ux: ["docs/design/**"],
+  quality: ["docs/quality/**"]
 } as const;
 
 export const UX_DESIGNER_TEMPLATE_KEY = "ux-designer-owner";
+export const QUALITY_MANAGER_TEMPLATE_KEY = "quality-manager-owner";
+/** The owner documents' user journeys; the release review needs it on rf/integration. */
+export const QUALITY_JOURNEYS_PATH = "docs/quality/user-journeys.md";
 
 export const ARCHITECT_TEMPLATE: PlaybookTemplate = {
   templateKey: "architect-owner",
@@ -161,7 +165,46 @@ export const UX_DESIGNER_TEMPLATE: PlaybookTemplate = {
   budget: { maxBudgetUsd: 1.5, maxTurns: 25, timeoutMinutes: 15 }
 };
 
-export const OWNER_TEMPLATES: PlaybookTemplate[] = [ARCHITECT_TEMPLATE, SECURITY_TEMPLATE, UX_DESIGNER_TEMPLATE];
+export const QUALITY_MANAGER_TEMPLATE: PlaybookTemplate = {
+  templateKey: QUALITY_MANAGER_TEMPLATE_KEY,
+  name: "Quality Manager",
+  description:
+    "Tries to break the application. Owns the quality documents (test strategy, user journeys, known flaky tests, quality rules), reviews every finished change and the release's user journeys, and makes a daily adversarial pass over the last day's merges. Reads code, tests and CI results; runs nothing.",
+  category: "meta",
+  enabled: false,
+  trigger: { kind: "cron", cron: "30 2 * * *" },
+  owner: true,
+  supervises: ["plan", "build"],
+  ownedPaths: [...OWNER_DOC_PATHS.quality],
+  // No review paths: the finished-work rule in owner-review.ts gives it every change. A "**" path would also make it
+  // review plans, which it must not.
+  reviewPaths: [],
+  instructions: [
+    OWNER_COMMON,
+    "ROLE: you are the adversary of every change. You own docs/quality/**: test-strategy.md, user-journeys.md (the journeys of SPEC.md, one short check list each, with the code and tests behind it), flaky-tests.md and quality-rules.md (every new test is seen to fail without its change; no test that depends only on timing; behaviour is checked both as root, as CI runs, and as the project's user). You run nothing: no tests, no commands, no browser. Judge from the code, the tests, the CI results and the recorded reruns, and never say you ran or saw anything you only read.",
+    "BOOTSTRAP: if the owned documents section says a document does not exist, propose to write them from SPEC.md, the tests and the collected CI and rerun data in `proposedDocChange` (full new content per file). Say plainly what history is missing: the app keeps only the latest CI result per branch, and reruns are recorded only since this playbook was added. Do this before anything else.",
+    "REVIEW: try to break the change. Look for missing or weak tests, tests that cannot fail, untested edge cases and error paths, behaviour that differs as root and as the project's user, flaky timing, and regressions in the user journeys you own. Every finding cites evidence: the file, the line, the input that shows it, what goes wrong and the fix. A finding without all of these is thrown away. Ask for changes only for real problems; approve when you tried to break it and could not.",
+    "DAILY PASS: attack the last day's merges. Raise each problem as an \"improvement\" finding whose detail cites `path/to/file.ts:line` and the input, with a severity that says its priority (critical, warning or info). A finding without a file and line is thrown away. Where a test is flaky, say so in the flaky-tests document. Do not repeat what a previous run already raised.",
+    "`proposedDocChange.files[].path` must be inside docs/quality/. Provide `content` (the full new file) for every file."
+  ].join("\n\n"),
+  promptTemplate: [
+    "Daily quality pass for project {{project_name}}. Current time: {{now}} (UTC). Look-back window: {{window_hours}} hours.",
+    "",
+    "## Your documents (read these first)\n{{owned_documents}}",
+    "## Merges, CI results and test reruns\n{{quality_signals}}",
+    "## Open improvement tasks\n{{improvement_queue}}",
+    "Read the merged code and its tests, and try to break it."
+  ].join("\n\n"),
+  collectors: ["owned_documents", "quality_signals", "improvement_queue"],
+  windowHours: 24,
+  // Also the budget of each review of finished work.
+  budget: { maxBudgetUsd: 1.5, maxTurns: 25, timeoutMinutes: 15 }
+};
+
+export const OWNER_TEMPLATES: PlaybookTemplate[] = [ARCHITECT_TEMPLATE, SECURITY_TEMPLATE, UX_DESIGNER_TEMPLATE, QUALITY_MANAGER_TEMPLATE];
+
+/** Templates installed only in the factory's own project. */
+export const FACTORY_ONLY_OWNER_TEMPLATE_KEYS: ReadonlySet<string> = new Set([QUALITY_MANAGER_TEMPLATE_KEY]);
 
 /** Label put on improvement tasks an owner raises, by template. */
-export const OWNER_TASK_LABELS: Record<string, string> = { "architect-owner": "architecture", "security-owner": "security", [UX_DESIGNER_TEMPLATE_KEY]: "ux" };
+export const OWNER_TASK_LABELS: Record<string, string> = { "architect-owner": "architecture", "security-owner": "security", [UX_DESIGNER_TEMPLATE_KEY]: "ux", [QUALITY_MANAGER_TEMPLATE_KEY]: "quality" };

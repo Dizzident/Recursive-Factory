@@ -30,7 +30,8 @@ function claude(options: { health?: "ok" | "failing"; verdict?: string; confiden
 
 const depsFor = (options: Parameters<typeof claude>[0] = {}): WorkflowDeps => ({
   playbook: { oneShot: claude(options), collectors },
-  owner: { oneShot: claude(options), collectors, repoRoot: "/nonexistent" }
+  owner: { oneShot: claude(options), collectors, repoRoot: "/nonexistent" },
+  journeys: () => "# Journeys\n- A member signs in."
 });
 
 function begin(templateKey: string, deps: WorkflowDeps, text = "Something about lib/dispatch") {

@@ -11,5 +11,7 @@ export interface WorkflowDeps {
   owner?: OwnerRunDeps;
   dispatch?: DispatchDeps;
   finishedWork?: FinishedWorkDeps;
+  /** The Quality Manager's user journeys on rf/integration, for its release review (instead of asking git). */
+  journeys?: (projectId: string) => string | undefined;
   ownerDecide?: (question: OwnerQuestion, deps: WorkflowDeps) => Promise<OwnerChoice>;
 }

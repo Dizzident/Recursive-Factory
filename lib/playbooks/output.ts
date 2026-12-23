@@ -1,21 +1,48 @@
+import { detectHardStops, HARD_STOPS } from "@/lib/autonomy/policy";
+import { getLogger } from "@/lib/logging/logger";
 import { createAttentionItem, createDocumentationTask, createImprovementTaskFromPlaybook, getFeedback, updateFeedbackStatus } from "@/lib/mock-db";
+import { askWords } from "@/lib/playbooks/ask-words";
 import { describeDocChange } from "@/lib/playbooks/doc-change";
-import { OWNER_TASK_LABELS, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
+import { normalizeRepoPath } from "@/lib/playbooks/ownership";
+import { OWNER_TASK_LABELS, QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { applyReviewerGrades, reviewTargetsOf } from "@/lib/playbooks/grading";
 import { createProposalsFromReport } from "@/lib/playbooks/proposals";
 import { supervisionDigestLines } from "@/lib/playbooks/supervision-metrics";
 import { redactText } from "@/lib/playbooks/text";
-import type { AttentionItem, Playbook, PlaybookReport, PlaybookRun } from "@/lib/types";
+import { MAX_NEW_TASKS } from "@/lib/workflows/owners-review/data";
+import type { AttentionItem, ImprovementTask, Playbook, PlaybookReport, PlaybookRun } from "@/lib/types";
 
 const MAX_ATTENTION_ITEMS_PER_RUN = 10;
+const logger = getLogger("playbooks.output");
 
 function ownerLabels(playbook: Pick<Playbook, "templateKey">): string[] | undefined {
   const label = playbook.templateKey ? OWNER_TASK_LABELS[playbook.templateKey] : undefined;
   return label ? [label] : undefined;
 }
-/** The UX Designer's findings carry their severity as the task's priority; other playbooks set none. */
-const UX_PRIORITY: Record<AttentionItem["severity"], number> = { critical: 80, warning: 60, info: 40 };
+/** The UX Designer's and Quality Manager's findings carry their severity as the task's priority; others set none. */
+const SEVERITY_PRIORITY: Record<AttentionItem["severity"], number> = { critical: 80, warning: 60, info: 40 };
 const DIGEST_PREFIX = "Daily digest";
+
+/**
+ * A repository file and line, such as `lib/a.ts:12`. A match may not start inside a longer path or address; the path is
+ * then checked to stay inside the repository. The file is not opened: this checks that evidence is there, not that it is true.
+ */
+const FILE_LINE = /(?<![\w./\\:@-])((?:[\w@.()[\]-]+\/)*[\w@.()[\]-]+\.(?:ts|tsx|js|jsx|mjs|cjs|json|md|sh|yml|yaml|css|sql|toml|py)):[1-9]\d{0,6}(?!\w)/g;
+
+export function citesFileLine(text: string): boolean {
+  return [...text.matchAll(FILE_LINE)].some((match) => normalizeRepoPath(match[1]) !== undefined);
+}
+
+/** The app asks for these tasks itself, so none is owner-approved; one that names a risk also asks before it starts. */
+function askForRisk(text: string): ImprovementTask["askBeforeStart"] {
+  const categories = detectHardStops(text);
+  const words = askWords(text);
+  const reasons = [
+    categories.length ? `It names a safety topic (${categories.map((category) => HARD_STOPS[category].toLowerCase()).join("; ")}).` : "",
+    words.length ? `Its text mentions ${words.join(", ")}.` : ""
+  ].filter(Boolean);
+  return reasons.length ? { reason: reasons.join(" "), categories } : undefined;
+}
 
 export function digestTitle(date: Date): string {
   return `${DIGEST_PREFIX} — ${date.toISOString().slice(0, 10)}`;
@@ -90,15 +117,30 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
 
   // The orchestrator advises on the queue ("approve X next"); its suggestions belong in the digest, not as new
   // tasks about tasks. Other playbooks' improvement findings become queued tasks.
-  for (const finding of report.findings.filter((candidate) => candidate.kind === "improvement" && !isOrchestrator)) {
+  const quality = playbook.templateKey === QUALITY_MANAGER_TEMPLATE_KEY;
+  let improvements = report.findings.filter((candidate) => candidate.kind === "improvement" && !isOrchestrator);
+  if (quality) {
+    const cited = improvements.filter((finding) => citesFileLine(`${finding.title}\n${finding.detail}\n${finding.recommendation}`));
+    if (cited.length < improvements.length) {
+      logger.info("quality findings without a file and line dropped", { projectId: playbook.projectId, playbookId: playbook.id, runId: run.id, dropped: improvements.length - cited.length });
+    }
+    // Most severe first, so the cap drops the least severe.
+    improvements = cited.sort((a, b) => SEVERITY_PRIORITY[b.severity] - SEVERITY_PRIORITY[a.severity]);
+  }
+  // The documentation task below counts in the cap too, so it keeps one place.
+  const cap = MAX_NEW_TASKS - (playbook.owner && report.proposedDocChange ? 1 : 0);
+  for (const finding of improvements) {
+    if (quality && applied.improvementTasks >= cap) break;
     const task = createImprovementTaskFromPlaybook({
       projectId: playbook.projectId,
       runId: run.id,
       title: finding.title,
       detail: finding.detail,
       recommendation: finding.recommendation,
-      ...(playbook.owner ? { ownerPlaybookId: playbook.id, labels: ownerLabels(playbook) } : {}),
-      ...(playbook.templateKey === UX_DESIGNER_TEMPLATE_KEY ? { priority: UX_PRIORITY[finding.severity] } : {})
+      ...(playbook.owner && !quality ? { ownerPlaybookId: playbook.id } : {}),
+      ...(playbook.owner ? { labels: ownerLabels(playbook) } : {}),
+      ...(quality || playbook.templateKey === UX_DESIGNER_TEMPLATE_KEY ? { priority: SEVERITY_PRIORITY[finding.severity] } : {}),
+      ...(quality ? { askBeforeStart: askForRisk(`${finding.title}\n${finding.detail}\n${finding.recommendation}`) } : {})
     });
     if (task) {
       applied.improvementTasks += 1;
@@ -114,7 +156,8 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
       title: `Update ${playbook.name} documents: ${report.proposedDocChange.reason.split("\n")[0].slice(0, 120)}`,
       proposedChange: describeDocChange(report.proposedDocChange),
       docChange: report.proposedDocChange,
-      labels: ownerLabels(playbook)
+      labels: ownerLabels(playbook),
+      ...(quality ? { ownerApproved: false } : {})
     });
     if (task) {
       applied.improvementTasks += 1;

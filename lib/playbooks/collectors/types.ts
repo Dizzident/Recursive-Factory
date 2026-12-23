@@ -20,4 +20,4 @@ export type CollectorFn = (context: CollectorContext) => Promise<string> | strin
 export const COLLECTOR_MAX_CHARS = 6000;
 
 /** The review collector carries several playbooks' configuration, runs and grades, so it gets a larger (still fixed) cap. */
-export const COLLECTOR_MAX_CHARS_BY_ID: Partial<Record<string, number>> = { playbook_review: 24_000, owned_documents: 40_000 };
+export const COLLECTOR_MAX_CHARS_BY_ID: Partial<Record<string, number>> = { playbook_review: 24_000, owned_documents: 40_000, quality_signals: 12_000 };
