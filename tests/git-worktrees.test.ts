@@ -296,7 +296,7 @@ describe.skipIf(process.getuid?.() === 0)("session worktrees with real git", () 
     expect(remove("s-1")).toEqual({ ok: true, removed: false });
   });
 
-  it("commits uncommitted and untracked changes to a rescue branch before removing, and recreates from it", async () => {
+  it("commits uncommitted and untracked changes to a rescue branch before removing, and never moves a branch onto it", async () => {
     const { sharedRepoPath, git, create, remove, projectId } = setup();
     const made = await create("s-1");
     if (!made.ok) throw new Error("worktree");
@@ -313,9 +313,52 @@ describe.skipIf(process.getuid?.() === 0)("session worktrees with real git", () 
     expect(findRescueBranch(projectId, sharedRepoPath, "s-1", "real")).toBe(rescue);
 
     const again = await create("s-1");
+    // A resumed session starts from its own branch: the rescued work stays where it is.
     expect(again).toMatchObject({ ok: true, created: true });
-    expect(again.ok && readFileSync(join(again.path, "untracked.txt"), "utf8")).toBe("new file\n");
-    expect(git(sharedRepoPath, "rev-parse", "refs/heads/rf/session-s-1")).toBe(git(sharedRepoPath, "rev-parse", `refs/heads/${rescue}`));
+    expect(again.ok && existsSync(join(again.path, "untracked.txt"))).toBe(false);
+    expect(git(sharedRepoPath, "rev-parse", "refs/heads/rf/session-s-1")).toBe(git(sharedRepoPath, "rev-parse", "origin/main"));
+    expect(findRescueBranch(projectId, sharedRepoPath, "s-1", "real")).toBe(rescue);
+  });
+
+  it("does not start a missing session branch from a rescue branch", async () => {
+    const { sharedRepoPath, git, create, remove } = setup();
+    const made = await create("s-1");
+    if (!made.ok) throw new Error("worktree");
+    writeFileSync(join(made.path, "untracked.txt"), "new file\n");
+    remove("s-1");
+    git(sharedRepoPath, "branch", "-D", "rf/session-s-1");
+
+    const again = await create("s-1");
+    expect(again.ok && existsSync(join(again.path, "untracked.txt"))).toBe(false);
+  });
+
+  it("refuses a rescue branch as a session's branch or base", async () => {
+    const { sharedRepoPath, git, create } = setup();
+    git(sharedRepoPath, "branch", "rf/rescued-session-s-0-20260101T000000");
+    const rescue = "rf/rescued-session-s-0-20260101T000000";
+    expect(await create("s-1", { branchName: rescue })).toMatchObject({ ok: false });
+    expect(await create("s-2", { baseBranch: rescue })).toMatchObject({ ok: false });
+  });
+
+  it("never pushes a rescue branch, by name or as the checkout's HEAD", async () => {
+    const { sharedRepoPath, git, create, projectId } = setup();
+    const made = await create("s-1");
+    if (!made.ok) throw new Error("worktree");
+    // What a removal that failed after the rescue commit leaves behind.
+    const rescue = "rf/rescued-session-s-1-20260101T000000";
+    git(made.path, "checkout", "-q", "-b", rescue);
+    writeFileSync(join(made.path, "secret-wip.txt"), "wip\n");
+    git(made.path, "add", "-A");
+    git(made.path, "commit", "-q", "-m", "rescued");
+    const input = { projectId, githubOrg: "acme", githubRepoName: "repo", defaultBranch: "main", fallbackBranch: "rf/session-s-1", accessToken: "t", mode: "real" as const };
+    for (const attempt of [
+      { parentRepositoryPath: made.path },
+      { parentRepositoryPath: sharedRepoPath, branch: rescue },
+      // Even when a record names it as the session's branch.
+      { parentRepositoryPath: sharedRepoPath, branch: rescue, reviewBranches: [rescue] }
+    ]) {
+      expect(pushSessionBranch({ ...input, ...attempt })).toMatchObject({ ok: false, errorDescription: `Refusing to push branch "${rescue}".` });
+    }
   });
 
   it("rescues untracked files even when the checkout's config hides them from status", async () => {

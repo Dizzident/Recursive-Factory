@@ -134,6 +134,7 @@ export default async function SessionRunnerPage({
       {session.dependencyInstall ? (
         <p className={`text-xs ${session.dependencyInstall.outcome === "failed" ? "text-danger" : "text-muted"}`}>
           Dependency install (npm ci) {session.dependencyInstall.outcome === "failed" ? "failed" : "succeeded"} after {formatSeconds(session.dependencyInstall.durationMs)}.
+          {session.dependencyInstall.outcome === "failed" && session.status !== "completed" ? " Ask the agent in this session to run npm ci and fix what it reports." : ""}
         </p>
       ) : null}
 

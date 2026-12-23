@@ -126,7 +126,7 @@ describe("dependency installs on the pages", () => {
     const id = session();
     patchSession(id, { dependencyInstall: record("failed") });
     await signInAs("dev");
-    expect((await page(id)).replaceAll("<!-- -->", "")).toContain("Dependency install (npm ci) failed after 1 min 5 s.");
+    expect((await page(id)).replaceAll("<!-- -->", "")).toContain("Dependency install (npm ci) failed after 1 min 5 s. Ask the agent in this session to run npm ci and fix what it reports.");
   });
 
   it("lists the newest failed installs of unfinished sessions with the total", async () => {
@@ -145,8 +145,18 @@ describe("dependency installs on the pages", () => {
     const markup = panel((await projectPage()).replaceAll("<!-- -->", ""));
     expect(markup).toContain("Failed dependency installs (7)");
     expect(markup).toContain("Showing the newest 5.");
+    expect(markup).toContain("Open a session and ask its agent to run npm ci");
     const listed = [...markup.matchAll(/sessions\/([^"]+)"/g)].map((match) => match[1]);
     expect(listed).toEqual(ids.slice(2).reverse());
+  });
+});
+
+describe("the project page's integration list", () => {
+  it("uses the plain status labels", async () => {
+    const id = session({ status: "checks_failed" });
+    await signInAs("dev");
+    const markup = renderToStaticMarkup(await ProjectOverviewPage({ params: Promise.resolve({ projectId: PROJECT }), searchParams: Promise.resolve({}) }));
+    expect(markup.replaceAll("<!-- -->", "")).toContain(`${id}: Checks failed, sent back to the agent`);
   });
 });
 

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { classifyAgentMessage, evaluateFinishedSession, inspectCheckout, isReviewable, MAX_UNFINISHED_HANDBACKS, scanFinishedSessions , summarizeCheckOutput } from "@/lib/autonomy/finished-work";
+import { classifyAgentMessage, concludeFinishedTurn, evaluateFinishedSession, inspectCheckout, isReviewable, MAX_UNFINISHED_HANDBACKS, scanFinishedSessions , summarizeCheckOutput } from "@/lib/autonomy/finished-work";
 import { listAutopilotAudit, getSessionById, listAttentionItems, noteAgentWorkingFor } from "./autonomy-db";
 import { describeAcceptanceProblems } from "@/lib/autonomy/policy";
 import { patchSession, recordAgentTurn, recordClaudeUsage } from "@/lib/mock-db";
@@ -280,6 +280,22 @@ describe("work sent back to update onto the integration branch", () => {
     const startAgent = vi.fn();
     const result = await evaluateFinishedSession(session.id, { runner: fakeRunner({ containsIntegration: 1 }).runner, hasScript, startAgent: startAgent as never });
     expect(result).toMatchObject({ action: "asked" });
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it("restarts no retried session over the spend budget for unfinished work or owners' changes", async () => {
+    setPolicy("balanced");
+    const session = executingSession();
+    patchSession(session.id, { integrationState: { status: "conflict", retried: true, attempts: 1, queuedAt: "", updatedAt: "" } });
+    recordClaudeUsage({ projectId: PROJECT, source: "session", refId: "s-cost", costUsd: 100_000 });
+    const startAgent = vi.fn();
+    const deps = { runner: fakeRunner({ containsIntegration: 0, tests: 1 }).runner, hasScript, startAgent: startAgent as never };
+    expect(await evaluateFinishedSession(session.id, deps)).toMatchObject({ action: "asked" });
+
+    const passed = { commitsAhead: 2, clean: true, dirtyFiles: [], typecheck: "passed", tests: "passed", lint: "passed", changedFiles: [] } as unknown as Parameters<typeof concludeFinishedTurn>[2];
+    const review = { status: "changes_requested", reasons: ["Fix it"], decisions: [], files: [] } as unknown as Parameters<typeof concludeFinishedTurn>[3];
+    const turn = { endedAt: new Date().toISOString(), lastText: "Done." } as Parameters<typeof concludeFinishedTurn>[1];
+    expect(await concludeFinishedTurn(session.id, turn, passed, review, deps)).toMatchObject({ action: "asked" });
     expect(startAgent).not.toHaveBeenCalled();
   });
 

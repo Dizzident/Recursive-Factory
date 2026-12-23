@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node
 import { dirname, join, resolve, sep } from "node:path";
 
 import { baseRefCandidates, resolveRef, resolveSessionBase } from "@/lib/git-base";
-import { resolveGitMode, runGit, SAFE_BRANCH_NAME } from "@/lib/git-runtime";
+import { isRescueBranch, resolveGitMode, runGit, SAFE_BRANCH_NAME } from "@/lib/git-runtime";
 import type { GitRuntimeMode, RuntimeFailure } from "@/lib/git-runtime";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { makeProjectDirectory } from "@/lib/project-files";
@@ -137,7 +137,8 @@ export function findRescueBranch(projectId: string, sharedRepoPath: string, sess
  * Gives a session its own checkout: `git worktree add` on the session's branch, started from the freshly fetched base
  * branch. Idempotent: an existing worktree is reused (and fast-forwarded only if it is clean and strictly behind).
  * When the session's branch exists already (the worktree was removed after a push, or work was rescued) the worktree
- * is recreated from it. Never touches another session's worktree.
+ * is recreated from it. No branch is moved onto or started from a rescue branch: rescued work stays there, local, for a
+ * person or the agent to look at. Never touches another session's worktree.
  */
 export async function createSessionWorktree(input: WorktreeInput): Promise<WorktreeResult> {
   const mode = resolveGitMode(input.mode);
@@ -149,7 +150,7 @@ export async function createSessionWorktree(input: WorktreeInput): Promise<Workt
   }
   const branch = input.branchName ?? defaultSessionBranch(input.sessionId);
   const requestedBase = input.baseBranch;
-  if (!SAFE_BRANCH_NAME.test(branch) || branch === input.defaultBranch || (requestedBase !== undefined && !SAFE_BRANCH_NAME.test(requestedBase))) {
+  if (isRescueBranch(branch) || (requestedBase !== undefined && isRescueBranch(requestedBase)) || !SAFE_BRANCH_NAME.test(branch) || branch === input.defaultBranch || (requestedBase !== undefined && !SAFE_BRANCH_NAME.test(requestedBase))) {
     return fail(`Refusing to use branch "${branch}" (base "${requestedBase ?? input.defaultBranch}") for a session worktree.`);
   }
   const { sharedRepoPath, worktreesRoot } = projectCheckoutPaths(input.sourceCodeRoot, input.projectId);
@@ -219,18 +220,14 @@ export async function createSessionWorktree(input: WorktreeInput): Promise<Workt
   let baseCommit: string | undefined;
   const rescued = findRescueBranch(input.projectId, sharedRepoPath, input.sessionId, mode);
   if (refExists(input.projectId, sharedRepoPath, `refs/heads/${branch}`, mode)) {
-    // A rescue branch that extends the session branch carries the uncommitted work saved when the worktree was removed.
-    if (rescued && git(sharedRepoPath, ["merge-base", "--is-ancestor", `refs/heads/${branch}`, `refs/heads/${rescued}`]).ok) {
-      git(sharedRepoPath, ["branch", "-f", branch, rescued]);
-    }
     add = git(sharedRepoPath, ["worktree", "add", path, branch]);
   } else {
     const remoteBranch = refExists(input.projectId, sharedRepoPath, `refs/remotes/origin/${branch}`, mode) ? `origin/${branch}` : undefined;
-    const start = rescued ?? remoteBranch ?? base;
+    const start = remoteBranch ?? base;
     if (!start) {
       return fail(`Neither origin/${baseBranch} nor ${baseBranch} exists in the shared checkout.`);
     }
-    // A branch recreated from a rescue or a pushed copy already has its own commits: its base stays what was recorded.
+    // A branch recreated from a pushed copy already has its own commits: its base stays what was recorded.
     if (start === base) {
       baseCommit = resolveRef(input.projectId, sharedRepoPath, start, mode);
     }
@@ -238,6 +235,9 @@ export async function createSessionWorktree(input: WorktreeInput): Promise<Workt
   }
   if (!add.ok) {
     return add;
+  }
+  if (rescued) {
+    logger.warn("rescued work was not restored into the session worktree", { projectId: input.projectId, sessionId: input.sessionId, rescueBranch: rescued });
   }
   const install = await installDependencies(input, path);
   logger.info("session worktree created", { projectId: input.projectId, sessionId: input.sessionId, branch, baseBranch, path, fetched, ...install });
