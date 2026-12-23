@@ -12,9 +12,8 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { findUnsafeGitConfigKeys, HARDENING_ARGS } from "@/lib/git-runtime";
-import { buildMaintenanceEnv } from "@/lib/maintenance-command";
 import { readProjectFile } from "@/lib/project-files";
-import { ensureProjectUnixIdentity, isCredentialedProxy, MAX_ASYNC_OUTPUT, runAsProjectUserAsync } from "@/lib/project-user-runtime";
+import { ensureProjectUnixIdentity, isProxyVariable, MAX_ASYNC_OUTPUT, runAsProjectUserAsync } from "@/lib/project-user-runtime";
 
 const GIT_TIMEOUT_MS = 30_000;
 const NPM_TIMEOUT_MS = 90_000;
@@ -70,9 +69,9 @@ function appNetworkSetting(env: Record<string, string | undefined>): string | un
 }
 
 export async function runNpmAudit(projectId: string, checkout: string): Promise<{ code: number; stdout: string; stderr: string }> {
-  // The runner would drop such a value and npm would try without the proxy; report unknown instead.
-  if (Object.entries(buildMaintenanceEnv(process.env)).some(([name, value]) => isCredentialedProxy(name, value))) {
-    throw new Error("a proxy setting holds a login, which is not given to the project's user");
+  // The runner passes no proxy value on, and npm would then try without the proxy; report unknown instead.
+  if (Object.entries(process.env).some(([name, value]) => value && isProxyVariable(name))) {
+    throw new Error("the app has a proxy variable set, which is not given to the project's user");
   }
   const appSetting = appNetworkSetting(process.env);
   if (appSetting) throw new Error(`${appSetting}, which this audit does not use`);

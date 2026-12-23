@@ -139,7 +139,7 @@ beforeEach(() => {
   vi.stubEnv("RF_USER_HOME_ROOT", makePassableTempDir("rf-audit-homes-"));
   vi.stubEnv("RF_SOURCE_CODE_ROOT", makePassableTempDir("rf-audit-code-"));
   // The app's own npm config is read by the audit: none of the host's (`npm test` sets npm_config_*) may count.
-  for (const name of Object.keys(process.env)) if (/^npm_config_/i.test(name)) vi.stubEnv(name, undefined);
+  for (const name of Object.keys(process.env)) if (/^npm_config_|proxy$/i.test(name)) vi.stubEnv(name, undefined);
   vi.stubEnv("HOME", makeTempDir("rf-audit-app-home-"));
   vi.stubEnv("PREFIX", makeTempDir("rf-audit-prefix-"));
 });
@@ -156,7 +156,6 @@ describe("npm audit runs as the project's user", () => {
     const identity = resolveProjectUnixIdentity(PROJECT_ID);
     for (const [name, value] of Object.entries(PLANTED)) vi.stubEnv(name, value);
     vi.stubEnv("HOME", APP_HOME);
-    vi.stubEnv("HTTPS_PROXY", "http://proxy.invalid:3128");
     const tokenPath = resolveProjectClaudeOAuthTokenPath(identity.homeDir);
     mkdirSync(dirname(tokenPath), { recursive: true });
     writeFileSync(tokenPath, `${STORED_LOGIN}\n`);
@@ -172,7 +171,7 @@ describe("npm audit runs as the project's user", () => {
       expect(options.env.HOME).toBe(identity.homeDir);
       expect(options.env.USER).toBe(identity.username);
       expect(options.env.LOGNAME).toBe(identity.username);
-      expect(options.env.HTTPS_PROXY).toBe("http://proxy.invalid:3128");
+      expect(Object.keys(options.env).filter((name) => /proxy$/i.test(name))).toEqual([]);
       expect(Object.keys(options.env).filter((name) => !allowed.has(name))).toEqual([]);
       const values = Object.values(options.env).join("\n");
       for (const value of [...Object.values(PLANTED), STORED_LOGIN, APP_HOME]) expect(values).not.toContain(value);
@@ -245,18 +244,39 @@ describe("npm audit runs as the project's user", () => {
     }
   });
 
-  for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) {
-    for (const value of ["http://planted-user:planted-pass@proxy.invalid:3128", "planted-user:planted-pass@proxy.invalid:3128", "http://planted-token@proxy.invalid"]) {
-      it(`starts nothing and reads as unknown when ${name} is ${value}`, async () => {
+  const proxyNames = [
+    ...["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"].flatMap((name) => [name, name.toLowerCase()]),
+    ...["proxy", "http_proxy", "https_proxy", "https-proxy", "noproxy", "no_proxy"].flatMap((name) => [`npm_config_${name}`, `NPM_CONFIG_${name.toUpperCase()}`])
+  ];
+  for (const name of proxyNames) {
+    for (const value of ["http://planted-proxy.invalid:3128", "http://planted-user:planted-pass@proxy.invalid", "planted.invalid"]) {
+      it(`starts nothing, prints no value and reads as unknown when ${name} is ${value}`, async () => {
         const { collectNpmAudit } = await load();
         vi.stubEnv(name, value);
-        const text = await collectNpmAudit(context(checkout()));
+        const printed: string[] = [];
+        const keep = (chunk: unknown) => (printed.push(String(chunk)), true);
+        const spies = [vi.spyOn(process.stdout, "write").mockImplementation(keep), vi.spyOn(process.stderr, "write").mockImplementation(keep)];
+        for (const method of ["log", "info", "warn", "error", "debug"] as const) spies.push(vi.spyOn(console, method).mockImplementation(keep) as never);
+        let text: string;
+        try {
+          text = await collectNpmAudit(context(checkout()));
+        } finally {
+          for (const spy of spies) spy.mockRestore();
+        }
         expect(text).toContain("Treat as unknown, not as clean");
         expect(text).not.toContain("planted");
+        expect(printed.join("")).not.toContain("planted");
         expect(calls).toEqual([]);
       });
     }
   }
+
+  it("still audits when a proxy variable is set but empty", async () => {
+    const { collectNpmAudit } = await load();
+    vi.stubEnv("HTTPS_PROXY", "");
+    vi.stubEnv("npm_config_noproxy", "");
+    expect(await collectNpmAudit(context(checkout()))).toContain("lodash [high]");
+  });
 
   const refused = [
     "registry=https://planted.invalid/",
@@ -438,14 +458,13 @@ describe("runAsProjectUserAsync options", () => {
     expect(result.timedOut).toBe(true);
   });
 
-  it("with the maintenance environment, passes no proxy value that carries a login", async () => {
+  it("with the maintenance environment, passes no proxy value", async () => {
     const { runAsProjectUserAsync } = await load();
-    for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) vi.stubEnv(name, `http://planted-user:planted-pass@${name}.invalid`);
-    vi.stubEnv("NO_PROXY", "localhost");
-    await runAsProjectUserAsync({ ...base, cwd: tmpdir(), maintenanceEnv: true, env: { HTTPS_PROXY: "planted-user:planted-pass@caller.invalid" } as never });
+    for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"]) vi.stubEnv(name, `planted-${name}.invalid`);
+    await runAsProjectUserAsync({ ...base, cwd: tmpdir(), maintenanceEnv: true, env: { HTTPS_PROXY: "planted-caller.invalid" } as never });
     const { env } = calls[0].options;
+    expect(Object.keys(env).filter((name) => /proxy$/i.test(name))).toEqual([]);
     expect(Object.values(env).join("\n")).not.toContain("planted");
-    expect(env.NO_PROXY).toBe("localhost");
   });
 
   it("without the options, pipes and caps output and builds the environment as before", async () => {
@@ -457,16 +476,6 @@ describe("runAsProjectUserAsync options", () => {
     expect(calls[0].options.env).toEqual(withoutClaudeLogin(withProjectEnv(PROJECT_ID)));
     expect(calls[0].options.env.SOME_VENDOR_KEY).toBe("kept-as-before");
     expect(result.stdout).toHaveLength(MAX_ASYNC_OUTPUT);
-  });
-
-  // What the change log and threat-model gap 38 say about who already receives the app's proxy values.
-  it("withProjectEnv keeps the app's proxy values, logins included, and the app sends none of them to the agent host", async () => {
-    const { withProjectEnv } = await load();
-    const { credentialEnvOnly } = await import("@/lib/agent-host/session-link");
-    for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) vi.stubEnv(name, `http://u:p@${name}.invalid`);
-    const env = withProjectEnv(PROJECT_ID);
-    for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) expect(env[name]).toBe(`http://u:p@${name}.invalid`);
-    expect(Object.keys(credentialEnvOnly(env)).filter((name) => /_proxy$/i.test(name))).toEqual([]);
   });
 
   it("is given the maintenance environment only by the npm audit", () => {

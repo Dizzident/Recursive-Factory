@@ -442,16 +442,14 @@ export function withoutClaudeLogin(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return result;
 }
 
-/**
- * A proxy setting that carries a login (`user:password@host` or `token@host`, with or without a scheme). The app may
- * hold one; the maintenance path does not hand it to a project's user, whose sessions could read it.
- */
-export function isCredentialedProxy(name: string, value: string | undefined): boolean {
-  return /_proxy$/i.test(name) && Boolean(value?.includes("@"));
+/** A proxy setting by name: `HTTP_PROXY`, `NO_PROXY`, `npm_config_https-proxy`, `npm_config_noproxy` and the like. */
+export function isProxyVariable(name: string): boolean {
+  return /(?:[_-]|no)proxy$/i.test(name);
 }
 
-function withoutProxyLogins(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(env).filter(([name, value]) => !isCredentialedProxy(name, value))) as NodeJS.ProcessEnv;
+/** The maintenance path hands no proxy value of the app to a project's user, whose sessions could read it. */
+function withoutProxies(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !isProxyVariable(name))) as NodeJS.ProcessEnv;
 }
 
 export interface AsyncRunResult {
@@ -472,8 +470,7 @@ const EXIT_GRACE_MS = 2_000;
  *
  * `maintenanceEnv` swaps the stripped environment for the maintenance allow list (buildMaintenanceEnv) with the
  * project user's HOME, USER and LOGNAME, without withProjectEnv: no Claude login, unlisted variable or proxy value
- * with a login (isCredentialedProxy). Only the
- * dependency audit uses it (tests/npm-audit-project-user.test.ts).
+ * (isProxyVariable). Only the dependency audit uses it (tests/npm-audit-project-user.test.ts).
  *
  * It also stops waiting for pipes that stay open after exit (a process that left the group holds them, out of the
  * timeout kill's reach): they are closed after a grace period and the result reads as `timedOut`.
@@ -494,7 +491,7 @@ export function runAsProjectUserAsync(input: {
   }
   const identity = ensureProjectUnixIdentity(input.projectId);
   const env: NodeJS.ProcessEnv = input.maintenanceEnv
-    ? { ...withoutProxyLogins(buildMaintenanceEnv({ ...process.env, ...input.env })), HOME: identity.homeDir, USER: identity.username, LOGNAME: identity.username }
+    ? { ...withoutProxies(buildMaintenanceEnv({ ...process.env, ...input.env })), HOME: identity.homeDir, USER: identity.username, LOGNAME: identity.username }
     : withoutClaudeLogin(withProjectEnv(input.projectId, input.env));
   return new Promise((resolvePromise) => {
     let stdout = "";
