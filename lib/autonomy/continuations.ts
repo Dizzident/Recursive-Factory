@@ -11,12 +11,17 @@ import {
   getSessionById,
   improvementTaskProjectId,
   patchImprovementTask,
+  patchSession,
   updateImprovementTaskStatus
 } from "@/lib/mock-db";
 import { approveProposalAndSchedule, rejectProposal } from "@/lib/playbooks/service";
+import { runGit } from "@/lib/git-runtime";
+import type { GitRuntimeMode } from "@/lib/git-runtime";
+import { handBackBranch } from "@/lib/integration-handback";
 import { transitionSession } from "@/lib/session-lifecycle";
+import { sharedCheckoutPath } from "@/lib/session-workspace";
 import { applyApprovedWorkflowChange } from "@/lib/workflows/editing";
-import type { AttentionItem, DecisionOption, PolicyOverrides, User } from "@/lib/types";
+import type { AttentionItem, DecisionOption, PolicyOverrides, Session, User } from "@/lib/types";
 
 /**
  * What answering a decision does. Each branch returns a one-line, plain-language outcome that is stored with the answer
@@ -27,7 +32,9 @@ export async function runDecisionContinuation(
   item: AttentionItem,
   option: DecisionOption,
   text: string | undefined,
-  user: Pick<User, "id" | "role">
+  user: Pick<User, "id" | "role">,
+  /** Tests read a real repository. */
+  deps: { gitMode?: GitRuntimeMode } = {}
 ): Promise<string> {
   const action = item.decision!.action;
   switch (action.type) {
@@ -50,14 +57,22 @@ export async function runDecisionContinuation(
         return "The session is no longer executing; nothing to do.";
       }
       if (option.id === "accept") {
+        // Before the transition, which queues the integration that reads it.
+        markPersonAccepted(session, action.reviewedCommit, deps.gitMode);
         transitionSession(action.sessionId, "completed", { actorUserId: user.id });
         return "Work accepted; the session is completed and its branch was published for review.";
       }
       if (option.id === "keep_going") {
+        // Sent back: what was approved no longer stands.
+        patchSession(action.sessionId, { reviewRecord: undefined });
         const started = await startAgentInBackground({ sessionId: action.sessionId, message: text });
         return started.ok ? "Your note was sent to the agent." : `Could not reach the agent: ${started.reason}`;
       }
       return stopSession(action.sessionId);
+    }
+    case "integration_review": {
+      const { answerIntegrationReview } = await import("@/lib/integration");
+      return answerIntegrationReview(action.sessionId, action.tree, option.id);
     }
     case "agent_question": {
       if (option.id === "answer") {
@@ -166,6 +181,23 @@ export async function runDecisionContinuation(
       return option.id === "deny" ? denyFromDecision(action) : "Only Deny can be answered here; nothing was sent.";
     case "record_only":
       return `Noted. The app does not ${action.topic === "merge" ? "merge" : "deploy"} yet, so nothing else happened.`;
+  }
+}
+
+/**
+ * A person accepted the finished work: recorded only while the session's branch is still at the commit the decision was
+ * raised for, so work added since is reviewed again at integration.
+ */
+function markPersonAccepted(session: Session, reviewedCommit: string | undefined, mode?: GitRuntimeMode): void {
+  const record = session.reviewRecord;
+  if (!record || !reviewedCommit || record.commit !== reviewedCommit) return;
+  const tip = runGit({ mode, projectId: session.projectId, cwd: sharedCheckoutPath(session.projectId), args: ["--no-replace-objects", "rev-parse", "--verify", `refs/heads/${handBackBranch(session)}^{commit}`] });
+  if (tip.ok && tip.value.stdout.trim() === reviewedCommit) {
+    const state = session.integrationState;
+    patchSession(session.id, {
+      reviewRecord: { ...record, personAccepted: true },
+      ...(state?.reacceptanceRequired ? { integrationState: { ...state, reacceptanceRequired: undefined } } : {})
+    });
   }
 }
 

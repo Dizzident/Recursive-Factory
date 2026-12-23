@@ -131,7 +131,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "23";
+export const CURRENT_DATA_SCHEMA_VERSION = "24";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1742,6 +1742,16 @@ function applyUpgradeToV23(): void {
   // Nothing to rewrite.
 }
 
+/**
+ * v24: the integration review. New optional session fields (`reviewRecord`, `integrationState.reviewRequests`,
+ * `personMustAccept` and `heldTree`), two new integration statuses and the `integration_review` decision, so no stored
+ * record changes. The bump stops older code, which knows neither, from running on the database. Safe to run twice and on
+ * an empty database.
+ */
+function applyUpgradeToV24(): void {
+  // Nothing to rewrite.
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1837,6 +1847,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 22) {
     applyUpgradeToV23();
+    return;
+  }
+  if (fromVersion === 23) {
+    applyUpgradeToV24();
     return;
   }
 
@@ -5727,7 +5741,7 @@ export function setProjectMaxParallelSessions(projectId: string, value: number):
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {

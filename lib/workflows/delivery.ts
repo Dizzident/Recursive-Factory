@@ -144,7 +144,7 @@ export function attachInFlightSessions(): number {
   let attached = 0;
   for (const project of listAllProjects()) {
     for (const session of listSessionsForProject(project.id)) {
-      const integrating = ["queued", "merging", "conflict", "checks_failed"].includes(session.integrationState?.status ?? "");
+      const integrating = ["queued", "merging", "conflict", "checks_failed", "changes_requested", "awaiting_review"].includes(session.integrationState?.status ?? "");
       const planDecision = findDecisionByKey(project.id, `plan:${session.id}`);
       const planPending = session.status === "approved" && (Boolean(session.autoStart) || (planDecision && getAttentionItem(planDecision.id)?.status === "open"));
       if (!(session.status === "executing" || planPending || integrating)) continue;

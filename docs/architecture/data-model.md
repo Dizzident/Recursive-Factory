@@ -74,7 +74,7 @@ A `github_authorization` record is one user's connection to one account or organ
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"23"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"24"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version with each step. Each step runs in an immediate transaction, which holds the write lock, and re-reads the version under it, so processes opening the same database at once (the build's page-data workers, the app and the agent host) apply each step once.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -106,6 +106,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"23"`) in `lib/mock-db.
 | 21 | change counters, the optional session field `planJob` and `project_cleanup:<project>` metadata records; no stored record changes |
 | 22 | saved change delivery workflows get the Quality review step and release workflows the Quality Manager release review; unedited names of the other owners' review are updated; `test_reruns:<project>` metadata records |
 | 23 | the `tool_permission` decision action; no stored record changes |
+| 24 | the review at integration: optional `reviewRecord` on sessions, `reviewRequests`, `heldTree`, `personMustAccept` and `reacceptanceRequired` on `integrationState`, statuses `changes_requested` and `awaiting_review`, decision type `integration_review` (no stored record changes) |
 
 ## Id allocation
 

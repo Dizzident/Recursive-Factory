@@ -835,6 +835,13 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-771: the execution prompt asks, for each condition that limits what may happen without a person, what the code does on an unreadable input and a thrown check on every calling path, with tests (written rule only, not enforced by the app; `tests/plan-conditions.test.ts` checks only the wording)
 
+## Application update it-544 (s-1343): owner review at the integration step
+
+- [x] it-544: the merged change is reviewed on a detached copy before any check, and `rf/integration` moves only after review and checks pass
+- [x] it-544: skipped only for a matching approved result; held work is sent back or kept out; schema 24
+- [x] it-544: a retry holds work a person kept out, or that never reached the agent, until a person accepts it as finished work
+- [x] it-544: flows, overview, data model, decision 0032, security policy, threat model gap 54 and change log updated
+- [x] it-544: the real-git tests of the integration review also run as root (fixtures handed to the project's user, own code root per test); no real root run was done, only runs as a normal user
 ## Scaffolding update it-772 (s-1370): what fills the code volume
 
 - [x] it-772: the Deployment Check totals the Recursive Factory project's own code folders and home by category (all-project totals not built: no person accepted them)
