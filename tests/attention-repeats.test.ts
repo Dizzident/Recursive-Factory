@@ -348,3 +348,26 @@ describe("the data upgrade", () => {
     expect(indexes).not.toContain("idx_list_attention_project");
   });
 });
+
+describe("when the stored items cannot be read", () => {
+  it("folds and writes nothing, for a finding, a run failure and an app alert", () => {
+    raise({ title: "Same", detail: "one" });
+    createDecisionItem({ projectId: PROJECT, severity: "info", title: "Question", detail: "q", decision: { dedupeKey: "k", ruleId: "x", options: [], action: { type: "none" } } as never });
+    const rows = () => getDb().prepare("SELECT id, json FROM records WHERE type = 'attention_item' ORDER BY id").all();
+    const before = rows();
+    const database = getDb();
+    const prepare = database.prepare.bind(database);
+    const spy = vi.spyOn(database, "prepare").mockImplementation(((sql: string) => {
+      if (sql === "SELECT json FROM records WHERE type = ?") throw new Error("unreadable");
+      return prepare(sql);
+    }) as typeof database.prepare);
+    try {
+      expect(() => raise({ title: "Same", detail: "two" })).toThrow("unreadable");
+      expect(() => raiseRunFailure(playbook(), run("run-x"), "failed")).toThrow("unreadable");
+      expect(() => createAttentionItem({ projectId: PROJECT, severity: "info", title: "Question", detail: "d" })).toThrow("unreadable");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(rows()).toEqual(before);
+  });
+});
