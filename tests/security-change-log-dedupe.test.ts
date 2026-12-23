@@ -16,7 +16,7 @@ vi.mock("@/lib/claude/background-runtime", async (importOriginal) => ({
   startAgentInBackground: vi.fn(async () => ({ ok: false, reason: "no agent in tests" }))
 }));
 
-import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
+import * as decisions from "@/lib/autonomy/decisions";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { dispatchApprovedTasks, dispatchProject } from "@/lib/autonomy/dispatcher";
@@ -24,6 +24,7 @@ import {
   answerDecisionItem,
   createDocumentationTask,
   findDecisionByKey,
+  getAttentionItem,
   getImprovementTask,
   installOwnerTemplatesForProject,
   listAutopilotAudit,
@@ -40,6 +41,8 @@ import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/projec
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
 
+const answerDecision: typeof decisions.answerDecision = (input) => decisions.answerDecision(input);
+const requestDecision: typeof decisions.requestDecision = (draft) => decisions.requestDecision(draft);
 const LOG = "docs/security/change-log.md";
 const ADMIN = { id: "u-admin", role: "admin" as const };
 
@@ -248,6 +251,51 @@ describe("before a queued record task is dispatched", () => {
     expect(get(id).status).toBe("queued");
     await answerDecision({ itemId: question(id)!.id, user: ADMIN, optionId: "reject" });
     expect(get(id)).toMatchObject({ status: "queued", dispatchState: "declined" });
+  });
+
+  it("starts no record task on an approved dispatch when the check itself fails", async () => {
+    const id = recordTask("s-12");
+    commitLog(logWith(entry("s-12")));
+    const failing = vi.spyOn(decisions, "requestDecision").mockImplementation(() => {
+      throw new Error("database is locked");
+    });
+    const result = await dispatchApprovedTasks([id], deps);
+    failing.mockRestore();
+    expect(result).toMatchObject({ status: "waiting" });
+    expect(get(id).status).toBe("queued");
+    expect(listSessionsForProject(PROJECT).some((session) => session.dispatchedTaskIds?.includes(id))).toBe(false);
+  });
+
+  it("says why nothing started when a person had said not to run it", async () => {
+    const id = recordTask("s-12");
+    commitLog(logWith(entry("s-12")));
+    await dispatchApprovedTasks([id], deps);
+    await answerDecision({ itemId: question(id)!.id, user: ADMIN, optionId: "reject" });
+    expect(await dispatchApprovedTasks([id], deps)).toMatchObject({ status: "waiting", reason: expect.stringContaining("already has its line") });
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it("withdraws the unanswered questions about a task it closes", () => {
+    const id = recordTask("s-12");
+    const other = recordTask("s-13");
+    const ask = (key: string, taskIds: string[]) =>
+      requestDecision({
+        projectId: PROJECT,
+        dedupeKey: key,
+        title: "Start?",
+        question: "Start?",
+        context: "c",
+        options: [{ id: "approve", label: "Yes", description: "d" }],
+        ruleId: "task_dispatch",
+        action: { type: "dispatch_tasks", taskIds }
+      }).item.id;
+    const only = ask("one", [id]);
+    const shared = ask("two", [id, other]);
+    commitLog(logWith(entry("s-12")));
+    closeRecordedSecurityTasks(PROJECT, "real");
+    expect(get(id).status).toBe("rejected");
+    expect(getAttentionItem(only)?.status).toBe("dismissed");
+    expect(getAttentionItem(shared)?.status).toBe("open");
   });
 
   it("starts the other tasks of an approved dispatch", async () => {

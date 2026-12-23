@@ -19,7 +19,7 @@ import {
   recordFailure,
   withdrawBatchSpendQuestions
 } from "@/lib/autonomy/guards";
-import { closeRecordedSecurityTasks, describeOwnerDecisions, diffHardStopPaths, isMockupPath, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
+import { closeRecordedSecurityTasks, describeOwnerDecisions, diffHardStopPaths, isMockupPath, isRecordSecurityTask, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary, PlanObjection, PlanReviewResult } from "@/lib/playbooks/owner-review";
 import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, plannedSecurityWeakening, securityOwners, uxDesigners } from "@/lib/playbooks/plan-owners";
 import { truncateAtSentence } from "@/lib/playbooks/text";
@@ -1379,6 +1379,11 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
       recorded = closeRecordedSecurityTasks(projectId, deps.gitMode, taskIds);
     } catch (error) {
       logger.error("checking record tasks against the change log failed", { projectId, error: serializeError(error) });
+      // Not checked, so none of them starts now.
+      recorded.held = taskIds.filter((id) => {
+        const task = getImprovementTask(id);
+        return task !== undefined && isRecordSecurityTask(task);
+      });
     }
     // Read again under the lock: a pass that was running may have taken them.
     const tasks = taskIds
@@ -1388,6 +1393,9 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
     if (!tasks.length) {
       if (recorded.decisionIds.length) {
         return { status: "asked", decisionIds: recorded.decisionIds, code: "decision_pending" } satisfies DispatchResult;
+      }
+      if (recorded.held.length) {
+        return { status: "waiting", reason: "the change log already has its line, or could not be checked against it", code: "held" } satisfies DispatchResult;
       }
       return { status: "idle", reason: "the tasks are no longer queued" } satisfies DispatchResult;
     }

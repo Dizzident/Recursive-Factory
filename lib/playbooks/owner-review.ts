@@ -21,7 +21,8 @@ import {
   listPlaybooks,
   listSessionsForProject,
   patchImprovementTask,
-  updateImprovementTaskStatus
+  updateImprovementTaskStatus,
+  withdrawDecisionItem
 } from "@/lib/mock-db";
 import { MAX_MATERIAL_CHARS, MAX_REASON_CHARS, createOwnerRun, executeOwnerRun, guardOwnerRun, ownerCodeRoot } from "@/lib/playbooks/owner-run";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
@@ -909,6 +910,19 @@ function mayBeTouchedByPerson(projectId: string, task: ImprovementTask): boolean
   );
 }
 
+/** Whether this is a record task, so an approved dispatch must not start it when the log could not be checked. */
+export function isRecordSecurityTask(task: ImprovementTask): boolean {
+  return recordedSessionOf(task) !== undefined;
+}
+
+/** Open questions about this task alone: answering one after the task is closed would do nothing. */
+function withdrawQuestionsAbout(projectId: string, taskId: string): void {
+  for (const item of listAttentionItems({ projectIds: [projectId], status: "open" })) {
+    const action = item.decision?.action;
+    if (action?.type === "dispatch_tasks" && action.taskIds.every((id) => id === taskId)) withdrawDecisionItem(item.id);
+  }
+}
+
 /**
  * Before queued record tasks are dispatched: one whose session already has its line in the change log on the integration
  * branch is rejected, with an autopilot event as the note. A task a person touched is never rejected here, and neither is
@@ -935,6 +949,7 @@ export function closeRecordedSecurityTasks(projectId: string, gitMode?: GitRunti
     const found = `${CHANGE_LOG} on ${INTEGRATION_BRANCH} already has the line: ${redactText(line)}`;
     if (!approvedTaskIds && !mayBeTouchedByPerson(projectId, task)) {
       updateImprovementTaskStatus(task.id, "rejected");
+      withdrawQuestionsAbout(projectId, task.id);
       logger.info("record task closed: the change log already has the session's line", { projectId, sessionId, taskId: task.id });
       recordAutopilotEvent({
         projectId,
