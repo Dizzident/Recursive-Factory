@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The steps of .github/workflows/ci.yml, run on this server instead of on GitHub Actions, whose minutes are limited for
-# this private repository. The operator runs it before moving main; GitHub CI runs only when started by hand.
+# The steps of .github/workflows/ci.yml, run on this server. The operator runs it on the exact commit before moving
+# main; GitHub CI runs the same steps on pushes and pull requests.
 #
 #   bash scripts/ci-local.sh
 #
