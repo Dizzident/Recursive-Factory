@@ -2,6 +2,8 @@ import { getLatestPlaybookRun, getPlaybook, listAttentionItems, listPlaybookProp
 import { describeChange } from "@/lib/playbooks/proposals";
 import { capText, oneLine } from "@/lib/playbooks/text";
 import { cycleRunsOf } from "@/lib/workflows/cycle";
+import { prioritiseData, ownersReviewRuns } from "@/lib/workflows/owners-review/data";
+import { ACTIVE_RUN } from "@/lib/workflows/types";
 import { COLLECTOR_MAX_CHARS } from "./types";
 import type { CollectorContext } from "./types";
 
@@ -34,6 +36,16 @@ export function collectPlaybookRuns(context: CollectorContext): string {
     for (const finding of run.report?.findings.filter((candidate) => candidate.kind !== "info").slice(0, 4) ?? []) {
       lines.push(`    * [${finding.severity}/${finding.kind}] ${oneLine(finding.title, 150)}`);
     }
+  }
+
+  // The owners' review runs before the cycle and is not one of its runs. Ids and counts only, never chat text.
+  const review = ownersReviewRuns(context.project.id)[0];
+  if (review) {
+    const outcome = prioritiseData(review).outcome;
+    lines.push(
+      `Latest owners' review (${review.createdAt.slice(0, 10)}): ${ACTIVE_RUN.includes(review.status) ? "still running" : review.status}; ` +
+        `tasks created: ${outcome?.created.join(", ") || "none"}; priority changes: ${outcome?.changed.length ?? 0}.`
+    );
   }
 
   const pending = listPlaybookProposals({ projectId: context.project.id, status: "pending" });

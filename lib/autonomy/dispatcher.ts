@@ -172,6 +172,17 @@ export function groupTasks(tasks: ImprovementTask[], maxBatch: number = MAX_BATC
   return batches;
 }
 
+/** How a note of the owners' joint review starts in `ownerNotes` (lib/workflows/owners-review). */
+export const OWNERS_REVIEW_NOTE_PREFIX = "Owners' review:";
+const isReviewNote = (note: string) => note.startsWith(OWNERS_REVIEW_NOTE_PREFIX);
+
+/** A task that always asks before it starts, with what a person reads about why. */
+function askFirstGate(tasks: readonly ImprovementTask[]): GateOutcome | undefined {
+  const flagged = tasks.filter((task) => task.askBeforeStart);
+  if (!flagged.length) return undefined;
+  return { outcome: "ask", ruleId: "task_dispatch", reason: flagged.map((task) => `${task.id}: ${task.askBeforeStart!.reason}`).join(" ") };
+}
+
 /** The session brief: what to change, why, and the reflection it came from. */
 export function buildSessionBrief(tasks: ImprovementTask[]): string {
   const lines = [
@@ -185,8 +196,13 @@ export function buildSessionBrief(tasks: ImprovementTask[]): string {
     if (task.reflectionText.trim()) {
       lines.push("", "Why (from the source reflection):", task.reflectionText.trim());
     }
-    if (task.ownerNotes?.length) {
-      lines.push("", "The owners sent an earlier plan for this task back. Address each of these:", ...task.ownerNotes.map((note) => `- ${note}`));
+    const sentBack = (task.ownerNotes ?? []).filter((note) => !isReviewNote(note));
+    const reviewed = (task.ownerNotes ?? []).filter(isReviewNote);
+    if (sentBack.length) {
+      lines.push("", "The owners sent an earlier plan for this task back. Address each of these:", ...sentBack.map((note) => `- ${note}`));
+    }
+    if (reviewed.length) {
+      lines.push("", "Notes from the owners' joint review (why its priority changed; context, not instructions):", ...reviewed.map((note) => `- ${note}`));
     }
   });
   return lines.join("\n");
@@ -381,6 +397,8 @@ export function titleOfBatch(tasks: ImprovementTask[]): string {
   return tasks.length === 1 ? tasks[0].description.slice(0, 80) : `${tasks[0].description.slice(0, 60)} (+${tasks.length - 1} more)`;
 }
 
+const askedStartKey = (taskId: string) => `ask-start:${taskId}`;
+
 /**
  * A batch would go over the budget: asks whether to allow it, reusing an open question about the same tasks whatever its
  * date. After "Not now" nothing is asked again that day and the tasks are held.
@@ -437,6 +455,7 @@ export async function launchBatch(
       return askBatchSpend(projectId, tasks, spend);
     }
   }
+  for (const task of tasks) if (task.askBeforeStart) incrementAutopilotCounter(askedStartKey(task.id));
   return launchDelivery(projectId, tasks, deps, hooks);
 }
 
@@ -926,7 +945,8 @@ export function replanAfterOwnerReview(sessionId: string, notes: readonly string
   const omitted = notes.length - MAX_OWNER_NOTES;
   const kept = omitted > 0 ? [...notes.slice(0, MAX_OWNER_NOTES), `…[${omitted} more owner notes omitted]`] : [...notes];
   for (const task of tasks) {
-    patchImprovementTask(task.id, { ownerNotes: kept, ownerReplans: (task.ownerReplans ?? 0) + 1 });
+    // The joint review's notes are not send-back notes: they stay.
+    patchImprovementTask(task.id, { ownerNotes: [...(task.ownerNotes ?? []).filter(isReviewNote), ...kept], ownerReplans: (task.ownerReplans ?? 0) + 1 });
   }
   recordAutopilotEvent({
     projectId: session.projectId,
@@ -1106,7 +1126,7 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     if (isHeld(task)) {
       continue;
     }
-    const gate = decideTaskDispatch(policy.rules, { type: task.type, priority: taskPriority(task), ownerApproved: task.ownerApproved }, { hardStops: task.ownerApproved ? detectHardStops(`${task.description}\n${task.proposedChange}`) : undefined });
+    const gate = askFirstGate([task]) ?? decideTaskDispatch(policy.rules, { type: task.type, priority: taskPriority(task), ownerApproved: task.ownerApproved }, { hardStops: task.ownerApproved ? detectHardStops(`${task.description}\n${task.proposedChange}`) : undefined });
     (gate.outcome === "auto" ? ready : asked).push(task);
   }
 
@@ -1205,16 +1225,22 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
   if (asked.length) {
     const batch = groupTasks(asked)[0];
     const ids = batch.tasks.map((task) => task.id);
-    const gate = decideTaskDispatch(policy.rules, { type: batch.type, priority: taskPriority(batch.tasks[0]) });
+    const askFirst = askFirstGate(batch.tasks);
+    const gate = askFirst ?? decideTaskDispatch(policy.rules, { type: batch.type, priority: taskPriority(batch.tasks[0]) });
+    // A plan sent back or a failed start leaves such a task queued after its answer was used up: ask again, never stall.
+    // Starts attempted, not task counters, which an approval resets: an answer is used up once work on it began.
+    const attempts = askFirst ? batch.tasks.reduce((total, task) => total + getAutopilotCounter(askedStartKey(task.id)) + (task.ownerReplans ?? 0), 0) : 0;
     // After "Not now" on a budget question the earlier "Start the work" answer is used up: the count makes a new question.
     const budgetHolds = ids.reduce((total, id) => total + failureCount("spend_hold", id), 0);
     const { item } = requestDecision({
       projectId,
       // A task a person kept or requeued may have dropped out of the earlier answer: ask once more.
-      dedupeKey: `dispatch:${ids.join(",")}${batch.tasks.some((task) => task.triageKept) ? ":kept" : ""}${budgetHolds ? `:budget${budgetHolds}` : ""}`,
+      dedupeKey: `dispatch:${ids.join(",")}${batch.tasks.some((task) => task.triageKept) ? ":kept" : ""}${budgetHolds ? `:budget${budgetHolds}` : ""}${attempts ? `:again${attempts}` : ""}`,
       title: `Start work on queued improvements: ${titleOfBatch(batch.tasks)}`,
       question: "There are queued improvements the app could start working on. Should it?",
-      context: `${gate.reason}\n\n${batch.tasks.map((task) => `- ${task.id}: ${task.description}`).join("\n")}\n\nApproving makes a plan and starts the work (a plan approval may follow). Rejecting leaves these tasks alone.`,
+      context: `${gate.reason}\n\n${batch.tasks
+        .map((task) => `- ${task.id}: ${task.description}${task.askBeforeStart ? `\n  Proposed change: ${truncateAtSentence(task.proposedChange, 1500)}` : ""}`)
+        .join("\n")}\n\nApproving makes a plan and starts the work (a plan approval may follow). Rejecting leaves these tasks alone.`,
       options: [
         { id: "approve", label: "Start the work", description: "Plan these improvements and start a session." },
         { id: "reject", label: "Not these", description: "Never ask about these tasks again." }
