@@ -158,6 +158,8 @@ export interface IntegrationState {
   status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "changes_requested" | "awaiting_review" | "escalated";
   /** What the owners' integration review last asked for (redacted); later reviews are shown it, until the merge. */
   reviewRequests?: string[];
+  /** A person sent held work back: finished work is then accepted by a person, never automatically, until the merge. */
+  personMustAccept?: boolean;
   /** `awaiting_review`: the merged tree the open decision is about. */
   heldTree?: string;
   /** Merge attempts that were sent back to the session (conflict or failing checks). */

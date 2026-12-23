@@ -386,6 +386,7 @@ describe.skipIf(process.getuid?.() === 0)("the review of a merge, with real git"
     expect(state(id).status).toBe("changes_requested");
     expect(getSessionById(id)!.status).toBe("executing");
     expect(agentStart.mock.calls[0][0].message).toContain(PROTECTED);
+    expect(state(id).personMustAccept).toBe(true);
   });
 
   it("records a person's acceptance only while the branch is at the commit they were shown", async () => {
@@ -415,6 +416,71 @@ describe.skipIf(process.getuid?.() === 0)("the review of a merge, with real git"
     expect(getSessionById(session.id)!.reviewRecord).toBeUndefined();
   });
 
+  it("has the owner of a file with a non-ASCII name review it", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { "lib/auth/\u00e9.ts": "export const hidden = 'NON-ASCII-LINE';\n" });
+    queue("rf/session-a");
+    const fake = owners();
+    await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } });
+    expect(fake.seen.map((input) => input.prompt).join("\n")).toContain("NON-ASCII-LINE");
+  });
+
+  it.each([
+    ["a binary file", "export const a = 2; // \u0000\n"],
+    ["a diff too long to show", `export const a = 2;\n${"// filler line\n".repeat(5000)}`],
+    ["a name git quotes", undefined]
+  ])("holds %s in an owner's area even when the owners approve", async (_name, content) => {
+    setupRepo();
+    branchWith("rf/session-a", content === undefined ? { 'lib/auth/a"b.ts': "x\n" } : { [AUTH]: content });
+    const id = queue("rf/session-a");
+    expect(await run({ runner: checks().runner, owner: { oneShot: owners().oneShot } })).toMatchObject([{ result: "held" }]);
+    expect(state(id).status).toBe("awaiting_review");
+  });
+
+  it("shows the diff although repository config hides it", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 'ATTRIBUTE-LINE';\n" });
+    write(shared(), ".git/no-diff", "* -diff\n");
+    git(shared(), "config", "core.attributesFile", join(shared(), ".git/no-diff"));
+    queue("rf/session-a");
+    const fake = owners();
+    await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } });
+    expect(fake.seen[0].prompt).toContain("+export const a = 'ATTRIBUTE-LINE';");
+  });
+
+  it("reviews again when the branch dropped other accepted work after its approval", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+    const approved = recordFor("rf/session-a", { personAccepted: true });
+    branchWith("rf/session-y", { "lib/auth/y.ts": "export {};\n" });
+    queue("rf/session-y");
+    await run({ runner: checks().runner, owner: { oneShot: owners().oneShot } });
+    git(shared(), "checkout", "-q", "rf/session-a");
+    git(shared(), "merge", "-q", "-s", "ours", "--no-edit", "rf/integration");
+    git(shared(), "checkout", "-q", defaultBranch());
+    queue("rf/session-a", approved);
+    const fake = owners(ESCALATE);
+    expect(await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } })).toMatchObject([{ result: "held" }]);
+    expect(git(shared(), "ls-tree", "-r", "--name-only", "rf/integration")).toContain("lib/auth/y.ts");
+  });
+
+  it("does not let a branch replace a local environment file", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { "a.txt": "a\n" });
+    queue("rf/session-a");
+    await run({ runner: checks().runner });
+    write(shared(), ".git/info/exclude", ".env\n");
+    write(integrationPath(), ".env", "LOCAL\n");
+    git(shared(), "checkout", "-q", "-b", "rf/session-b", defaultBranch());
+    write(shared(), ".env", "FROM-BRANCH\n");
+    git(shared(), "add", "-f", ".env");
+    git(shared(), "commit", "-qm", "env");
+    git(shared(), "checkout", "-q", "-f", defaultBranch());
+    queue("rf/session-b");
+    expect(await run({ runner: checks().runner })).toMatchObject([{ result: "conflict" }]);
+    expect(readFileSync(join(integrationPath(), ".env"), "utf8")).toBe("LOCAL\n");
+  });
+
   it("keeps a token an owner wrote out of the log, the decision, the audit list and the message", async () => {
     setupRepo();
     branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
@@ -442,6 +508,7 @@ describe("what finished work records and shows", () => {
     const fake = fakeRunner({ changedFiles: "lib/auth/session.ts\n" });
     const runner: CheckoutRunner = async (input) => {
       const args = input.args.filter((arg) => arg !== "--no-replace-objects");
+      if (args.includes("--no-color")) return { status: 0, stdout: "+export const a = 2;\n", stderr: "", timedOut: false };
       if (args.includes("--name-only")) return { status: 0, stdout: "lib/auth/session.ts\n", stderr: "", timedOut: false };
       if (args[0] === "merge-base" && args[1] !== "--is-ancestor") return { status: 0, stdout: `${"c".repeat(40)}\n`, stderr: "", timedOut: false };
       if (args[0] === "rev-parse" && (args.at(-1) === "HEAD^{commit}" || args.at(-1)!.startsWith("refs/heads/rf/session-"))) return { status: 0, stdout: `${COMMIT}\n`, stderr: "", timedOut: false };
@@ -466,6 +533,36 @@ describe("what finished work records and shows", () => {
     expect(getSessionById(asked.id)!.reviewRecord).toMatchObject({ ...judged, ownersApproved: false });
     const item = listAttentionItems({ status: "open" }).find((entry) => entry.decision?.action.type === "accept_work" && entry.decision.action.sessionId === asked.id)!;
     expect(item.decision!.action).toMatchObject({ reviewedCommit: COMMIT });
+  });
+
+  it("asks a person to accept work sent back from a held merge", async () => {
+    setPolicy("autonomous");
+    const session = executingSession();
+    patchSession(session.id, { integrationState: { status: "changes_requested", attempts: 1, queuedAt: "", updatedAt: "", personMustAccept: true } });
+    const result = await evaluateFinishedSession(session.id, { runner: judging(), owner: { oneShot: owners().oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never, gitMode: "mock" });
+    expect(result.action).toBe("asked");
+  });
+
+  it("records nothing when the branch moved after its checks", async () => {
+    setPolicy("autonomous");
+    const session = executingSession();
+    const inner = judging();
+    let heads = 0;
+    const runner: CheckoutRunner = async (input) => {
+      if (input.args.at(-1) === "HEAD^{commit}" && (heads += 1) === 1) return { status: 0, stdout: `${"e".repeat(40)}\n`, stderr: "", timedOut: false };
+      return inner(input);
+    };
+    await evaluateFinishedSession(session.id, { runner, owner: { oneShot: owners().oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never });
+    expect(heads).toBeGreaterThan(1);
+    expect(getSessionById(session.id)!.reviewRecord).toBeUndefined();
+  });
+
+  it("reads the change from the commit it records, not from a branch name", async () => {
+    const session = executingSession();
+    const ranges: string[] = [];
+    const inner = judging();
+    await reviewFinishedWork(session.id, async (input) => (ranges.push(...input.args.filter((arg) => arg.includes(".."))), inner(input)), { oneShot: owners().oneShot, repoRoot: "/nonexistent" });
+    expect([...new Set(ranges)]).toEqual([`${judged.from}..${judged.commit}`]);
   });
 
   it("shows the owners of reworked work what the review of the merge asked for", async () => {

@@ -49,12 +49,12 @@ export interface MergeReviewInput {
 const clean = (text: string) => truncateAtSentence(redactText(text), MAX_REASON_CHARS);
 
 /**
- * Whether the record is about exactly this merge result: the same tree, judged from a commit rf/integration already
- * holds. From any other commit, part of what the merge brings in may never have been looked at.
+ * Whether the record is about exactly this merge result: the same tree, judged from the very commit the merge starts from.
+ * Then what the merge changes is what was judged. From any other commit it may bring in content that was never looked at,
+ * or drop work combined since (`git merge -s ours`), with the tree still the recorded one.
  */
 function isApprovedResult(input: MergeReviewInput, record: SessionReviewRecord | undefined): record is SessionReviewRecord {
-  if (!record?.tree || !record.from || record.tree !== input.tree) return false;
-  return input.git(["--no-replace-objects", "merge-base", "--is-ancestor", record.from, input.before]).status === 0;
+  return Boolean(record?.tree) && record!.tree === input.tree && record!.from === input.before;
 }
 
 function hold(summary: string, concerns: string[] = []): MergeReview {
@@ -82,6 +82,8 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
     : "";
   const matches = ownerMatches(projectId, change.files, { sessionId: session.id, change, log: true });
   const ownersSkipped = Boolean(approved?.ownersApproved) && matches.every((match) => approved!.ownerIds.includes(match.playbook.id));
+  const quoted = change.files.filter((file) => file.startsWith('"'));
+  if (quoted.length) return hold(`The app could not read all of the merge: ${quoted.slice(0, MAX_NAMED_FILES).join(", ")}.`);
   if (ownersSkipped || !matches.length) {
     if (ownersSkipped) logger.info("integration owner review skipped: the owners approved this result", context);
     return protectedNote ? hold(protectedNote) : { verdict: "pass" };
@@ -92,7 +94,12 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   logger.info("integration review finished", { ...context, owners: decisions.map((decision) => `${decision.ownerName}:${decision.decision}`) });
   if (combined.status === "changes_requested") return { verdict: "changes", reasons: combined.reasons.map(clean) };
   // An owner told of unread content must escalate; an approval that did not is not relied on.
-  const unread = change.files.filter((file) => change.diffs[file] === undefined || change.incomplete?.includes(file));
+  const unread = [
+    ...new Set([
+      ...change.files.filter((file) => change.diffs[file] === undefined || change.incomplete?.includes(file)),
+      ...decisions.flatMap((decision) => decision.unseen ?? [])
+    ])
+  ];
   const unreadNote = unread.length ? `The app could not read all of the merge: ${unread.slice(0, MAX_NAMED_FILES).join(", ")}${unread.length > MAX_NAMED_FILES ? `, and ${unread.length - MAX_NAMED_FILES} more` : ""}.` : "";
   if (combined.status === "escalate" || protectedNote || unreadNote) {
     const words = describeOwnerDecisions(decisions);

@@ -139,8 +139,8 @@ export function enqueueIntegration(sessionId: string, options: { resetAttempts?:
   const now = new Date().toISOString();
   const attempts = options.resetAttempts ? 0 : (session.integrationState?.attempts ?? 0);
   const retried = options.resetAttempts || session.integrationState?.retried;
-  const reviewRequests = session.integrationState?.reviewRequests;
-  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now, ...(retried ? { retried: true } : {}), ...(reviewRequests ? { reviewRequests } : {}) } });
+  const { reviewRequests, personMustAccept } = session.integrationState ?? {};
+  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now, ...(retried ? { retried: true } : {}), ...(reviewRequests ? { reviewRequests } : {}), ...(personMustAccept ? { personMustAccept } : {}) } });
   refreshBranchState(session.projectId);
   logger.info("session queued for integration", { projectId: session.projectId, sessionId, attempts });
   scheduleIntegration(session.projectId);
@@ -369,6 +369,15 @@ function recordRemoved(projectId: string, paths: string[]): void {
       outcome
     })
   );
+}
+
+/** Environment files the merge would write that are here untracked: the branch's version would replace the local one. */
+function localEnvironmentFiles(git: Git, path: string, before: string, branch: string): string[] {
+  const changed = git(["diff", "--name-only", "--no-renames", "-z", before, branch]);
+  return (changed.ok ? changed.value.stdout.split("\0") : []).filter((file) => {
+    const name = basename(file);
+    return (name.startsWith(".env") || name.endsWith(".env")) && existsSync(join(path, file)) && !git(["ls-files", "--error-unmatch", "--", `:(literal)${file}`]).ok;
+  });
 }
 
 /**
@@ -717,6 +726,15 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   const runner = deps.runner ?? defaultCheckoutRunner;
   const git = (args: string[]) => runGit({ projectId, cwd: path, args: [...TRUE_HISTORY_CONFIG, ...args], mode });
   const context = { projectId, sessionId: session.id, branch };
+  // `git merge` writes over an ignored file without a word, and the next checkout then removes it.
+  const overwritten = mode === "mock" ? [] : localEnvironmentFiles(git, path, before, `refs/heads/${branch}`);
+  if (overwritten.length) {
+    restore();
+    const named = cleanFileList(overwritten);
+    const detail = `The branch commits files that exist only locally where work is combined, and merging it would destroy them: ${named.files.join(", ")}. Remove them from the branch's commits.`;
+    return handBack(session, "conflict", detail, deps, path);
+  }
+
   const message = `Integrate ${session.id} (${branch})`;
   // `--attr-source`: attributes come from the commit merged into, not from files lying in the worktree.
   const merge = git([...PINNED_MERGE_CONFIG, `--attr-source=${before || "HEAD"}`, "merge", "--strategy=ort", "--no-stat", "--no-gpg-sign", "--no-verify-signatures", "--no-ff", "--no-edit", "-m", message, `refs/heads/${branch}`]);
@@ -832,7 +850,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       return { sessionId: session.id, result: "failed", detail: `${INTEGRATION_BRANCH} changed while the merge was checked` };
     }
   }
-  setState(session, { status: "merged", mergedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined });
+  setState(session, { status: "merged", mergedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined });
   const previous = getProjectIntegrationState(projectId);
   const mergedSessionIds = previous.mergedSessionIds.includes(session.id) ? previous.mergedSessionIds : [...previous.mergedSessionIds, session.id];
   saveProjectIntegrationState(projectId, {
@@ -905,6 +923,7 @@ export async function answerIntegrationReview(sessionId: string, tree: string, o
     refreshBranchState(session.projectId);
     return `Kept out: nothing was combined into ${INTEGRATION_BRANCH}.`;
   }
+  setState(session, { status: "awaiting_review", personMustAccept: true });
   const concerns = state.reviewRequests ?? [];
   const detail = ["A person sent this work back after the review of the merged result:", ...concerns.map((concern) => `- ${concern}`)].join("\n");
   const path = integrationWorktreePath(getSystemSettings().sourceCodeRoot, session.projectId);

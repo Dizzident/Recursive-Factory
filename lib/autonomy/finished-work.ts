@@ -39,6 +39,8 @@ export const defaultCheckoutRunner: CheckoutRunner = (input) => runAsProjectUser
 
 export interface CheckoutInspection extends AcceptanceChecks {
   branch: string;
+  /** The commit checked out when the inspection began; the approval record must be about this one. */
+  commit?: string;
   defaultBranch: string;
   dirtyFiles: string[];
   /** Files the session's commits change, from the integration branch; undefined when they could not be read. */
@@ -100,6 +102,7 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
   const defaultBranch = getParentRepositoryByProjectId(projectId)?.defaultBranch ?? "main";
   const git = (args: string[]) => runner({ projectId, cwd, command: "git", args, timeoutMs: GIT_TIMEOUT_MS });
 
+  const commit = await git(["--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}"]);
   const head = await git(["rev-parse", "--abbrev-ref", "HEAD"]);
   const branch = head.status === 0 ? head.stdout.trim() : "";
   // A session's own work is what came after the commit its branch started from: it may have started from the integration
@@ -113,6 +116,7 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
   const clean = status.status === 0 && dirtyFiles.length === 0;
 
   const inspection: CheckoutInspection = {
+    ...(commit.status === 0 && isCommitId(commit.stdout.trim()) ? { commit: commit.stdout.trim() } : {}),
     branch,
     defaultBranch,
     commitsAhead,
@@ -597,6 +601,11 @@ export async function concludeFinishedTurn(
     return await askForDecision("This work changes the instructions planners and builders follow in a way that needs a person.", "owner_review", ownerNote);
   }
 
+  // "Send it back" promised a person the decision: without this an automatic acceptance could combine the reworked work.
+  if (getSessionById(sessionId)?.integrationState?.personMustAccept && inspection.commitsAhead > 0) {
+    return await askForDecision("This work was sent back after the review of the merge, so a person accepts it.", "owner_review", ownerNote);
+  }
+
   const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });
   const actor = autopilotActorUserId(projectId);
 
@@ -657,8 +666,10 @@ async function reviewRecordOf(sessionId: string, inspection: CheckoutInspection,
       logger.warn("could not record what finished work was judged", { sessionId, error: serializeError(error) });
     }
   }
-  if (!judged) return undefined;
-  const ownersApproved = isReviewable(inspection) && review.status === "approved" && decisions.length > 0 && decisions.every((decision) => decision.decision === "approve");
+  // A commit made since the checks was not checked, and its files were not looked at for protected ones.
+  if (!judged || judged.commit !== inspection.commit) return undefined;
+  // An approval of a change the owner was not shown in full does not spare the review at integration.
+  const ownersApproved = isReviewable(inspection) && review.status === "approved" && decisions.length > 0 && decisions.every((decision) => decision.decision === "approve" && !decision.unseen?.length);
   return { ...judged, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], personAccepted: false };
 }
 

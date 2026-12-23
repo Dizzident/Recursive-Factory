@@ -90,6 +90,8 @@ export interface OwnerDecisionSummary {
   codeRuleFiles?: string[];
   /** Set when a code-rule file's diff touches password hashing, encryption or redaction, or cannot be told. */
   sensitiveCode?: boolean;
+  /** Files in this owner's area whose diff the owner was not shown in full (cut, binary, hidden or unreadable). */
+  unseen?: string[];
   /** Plan reviews: the owner's finding on each hard stop the question listed. */
   hardStops?: HardStopFinding[];
 }
@@ -179,10 +181,12 @@ export async function readSessionChange(sessionId: string, runner: GitRunner): P
   if (!range) return undefined;
   const head = range.commit ?? "HEAD";
   for (const base of range.bases) {
-    const read = await readRange(range.git, { range: `${base}...${head}`, base, head, commit: range.commit });
+    // The base is a name that can move: what is read is measured from the very commit that is recorded.
+    const judged = await judgedAt(range.git, base, range.commit);
+    const at = judged ? { range: `${judged.from}..${judged.commit}`, base: judged.from } : { range: `${base}...${head}`, base };
+    const read = await readRange(range.git, { ...at, head, commit: range.commit });
     if (read === "no_base") continue;
     if (!read) return undefined;
-    const judged = await judgedAt(range.git, base, range.commit);
     return judged ? { ...read, judged } : read;
   }
   return undefined;
@@ -198,7 +202,9 @@ export async function readCommitChange(git: ReadGit, from: string, to: string): 
 /** `no_base`: git could not list the files of this range. Replace refs are ignored throughout: sessions can write them. */
 async function readRange(git: ReadGit, input: { range: string; base: string; head: string; commit: string | undefined }): Promise<ChangeSet | "no_base" | undefined> {
   const { range, base, head, commit } = input;
-  const diffArgs = ["--no-replace-objects", "diff", "--no-renames", "--ignore-submodules=none"];
+  // Names unquoted where git allows it (owners' paths are matched against them), and no attributes file a config names:
+  // one can turn every diff into "binary files differ".
+  const diffArgs = ["-c", "core.quotePath=false", "-c", "core.attributesFile=/dev/null", "--no-replace-objects", "diff", "--no-renames", "--ignore-submodules=none"];
   const list = (kind: "--name-only" | "--name-status") => git([...diffArgs, kind, range]);
   const names = await list("--name-only");
   if (names.status !== 0) return "no_base";
@@ -584,7 +590,7 @@ const listName = (file: string) => redactText(file).replace(/[\u0000-\u001f\u007
  * The review material: the app's notes, then every changed file with how much of it follows, then the diffs, the owner's
  * first. Everything is sized here, so the later cap does not cut it again, and whatever is left out is named or counted.
  */
-function buildReviewMaterial(notes: readonly string[], change: ChangeSet, match: Pick<OwnerMatch, "owned" | "watched">): string {
+function buildReviewMaterial(notes: readonly string[], change: ChangeSet, match: Pick<OwnerMatch, "owned" | "watched">): { material: string; unseen: string[] } {
   const area = [...match.owned, ...match.watched];
   const groups = [match.owned, match.watched, change.files.filter((file) => !area.includes(file))];
   const files = groups.flat();
@@ -639,7 +645,7 @@ function buildReviewMaterial(notes: readonly string[], change: ChangeSet, match:
 
   const list = [header, ...files.slice(0, listed).map((file) => entry(file, shownAs(file))), ...(unlistedNote ? [unlistedNote] : [])].join("\n");
   const blocks = files.flatMap((file) => out.get(file)?.block ?? []);
-  return redactText([head, list, ...(cutNote ? [cutNote] : []), ...blocks].join(BLOCK_JOIN));
+  return { material: redactText([head, list, ...(cutNote ? [cutNote] : []), ...blocks].join(BLOCK_JOIN)), unseen: cut };
 }
 
 export async function reviewChangeAsOwner(sessionId: string, match: OwnerMatch, change: ChangeSet, deps: OwnerRunDeps = {}, notes = "", previous?: PreviousRound): Promise<OwnerDecisionSummary> {
@@ -651,7 +657,7 @@ export async function reviewChangeAsOwner(sessionId: string, match: OwnerMatch, 
   const ownFile = instructionsPath(match.playbook as Playbook);
   const version = ownFile && change.files.includes(ownFile) ? change.instructions?.[ownFile] : undefined;
   // The whole change goes in, not only the matched files: owners reported new helpers as "missing" otherwise.
-  const material = buildReviewMaterial(
+  const { material, unseen } = buildReviewMaterial(
     [
       ...(previous ? previousRoundBlocks(previous) : []),
       // Redacted before the cut, so a cut cannot leave half a secret that no pattern recognises.
@@ -688,6 +694,7 @@ export async function reviewChangeAsOwner(sessionId: string, match: OwnerMatch, 
     deps
   );
   decision.files = files;
+  if (unseen.length) decision.unseen = unseen;
   if (match.codeRuleFiles?.length) {
     decision.codeRuleFiles = match.codeRuleFiles;
     // A diff that is missing or cut short cannot be ruled out.
