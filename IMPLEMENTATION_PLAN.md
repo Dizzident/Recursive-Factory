@@ -802,3 +802,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-766 (s-1365): the container gap's test checks all the compose facts
 
 - [x] it-766: `tests/container-root-gap.test.ts` also fails if the agent host gains an app secret, an `env_file` or settings from elsewhere, or if it or the app loses the data, code or homes mount, or the app's database leaves the data volume. Test only; gap 39 is unchanged
+
+## Scaffolding update it-767 (s-1367): what a change-log line for a builder instruction must state
+
+- [x] it-767: `AGENTS.md` session rules say what a change-log line for a new or changed `builder-instructions.md` rule must state; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts` checks only the wording)
