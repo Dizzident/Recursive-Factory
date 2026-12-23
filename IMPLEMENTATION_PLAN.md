@@ -847,3 +847,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Improvement it-773 (s-1380): the published-port check says when it could not verify
 
 - [x] it-773: the container report says `could not verify` when it cannot fully read what the compose setup publishes (text check, threat-model gap 48; no real Docker check from the session).
+## Application update it-756 (s-1377): merge before changing the dispatcher
+
+- [x] it-756: `AGENTS.md` asks builders to merge `rf/integration` before their first change to `lib/autonomy/dispatcher.ts` (written rule only, not enforced by the app; `tests/agents-instructions.test.ts` checks only the wording)
