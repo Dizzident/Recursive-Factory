@@ -1,9 +1,10 @@
 import { validateCron } from "@/lib/cron";
 import { HANDLER_IDS } from "@/lib/workflows/handler-ids";
+import { MAX_STEPS } from "@/lib/workflows/limits";
 import { STEP_KINDS } from "@/lib/workflows/types";
 import type { StepDefinition, WorkflowDefinition } from "@/lib/workflows/types";
 
-export const MAX_STEPS = 30;
+export { MAX_STEPS };
 export const MAX_LOOP_LIMIT = 10;
 
 /** Every step a step depends on, directly or not. Assumes an acyclic graph (cycles are reported by validation). */

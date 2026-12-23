@@ -3,7 +3,7 @@ import Link from "next/link";
 import { askOwnerAction } from "@/app/(workspace)/projects/[projectId]/actions";
 import type { ConsultAnswer, Playbook, PlaybookRun } from "@/lib/types";
 
-const ASK_LABELS: Record<string, string> = { "architect-owner": "Ask the architect", "security-owner": "Ask security" };
+const ASK_LABELS: Record<string, string> = { "architect-owner": "Ask the architect", "security-owner": "Ask security", "ux-designer-owner": "Ask the UX designer" };
 
 export function askLabel(owner: Pick<Playbook, "name" | "templateKey">): string {
   return (owner.templateKey && ASK_LABELS[owner.templateKey]) || `Ask ${owner.name}`;
