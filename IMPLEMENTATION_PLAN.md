@@ -787,7 +787,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 ## Scaffolding update it-736 (s-1356): plans put weakenings to the approver as a choice
 
-- [x] it-736: the planning prompt asks for any weakened result or widened access as an explicit approver choice with a fail-closed option, which the builder is to take when no person has accepted it (`tests/session-plan.test.ts`). Wording only: nothing checks the returned plan or makes the app ask a person; not tried in a real Claude run; not live until the operator redeploys.
+- [x] it-736: the planning prompt asks for any weakened result or widened access as an explicit approver choice with a fail-closed option, which the builder is to take when no person has accepted it (`tests/session-plan.test.ts`). Wording only: nothing checks that the planner did so, and a `Weakening to accept:` line is not itself a reason to ask a person (it-752); not tried in a real Claude run; not live until the operator redeploys.
 ## Scaffolding update it-749 (s-1357): read the code before documenting what it does
 
 - [x] it-749: `AGENTS.md` session rules ask to read the code paths before committing a document line about what app code does or does not do, `Enforced by` cells included; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts` checks only the wording)
