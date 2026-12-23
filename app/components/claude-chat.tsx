@@ -115,6 +115,7 @@ export function ClaudeChat({ projectId, appSessionId }: { projectId: string; app
           onChange={(event) => setDraft(event.target.value)}
           rows={3}
           className="rf-input flex-1"
+          aria-label="Message to the agent"
           placeholder="Send follow-up instructions"
         />
         <button type="submit" className="rf-button-primary self-end" disabled={!isStreaming && !claudeSessionId}>
