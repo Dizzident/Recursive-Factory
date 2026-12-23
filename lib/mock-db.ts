@@ -52,6 +52,7 @@ import type {
   ClaudeTokenUsage,
   Feedback,
   FeedbackStatus,
+  OwnersChatMessage,
   Playbook,
   PlaybookChange,
   PlaybookConfigSnapshot,
@@ -127,7 +128,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "18";
+export const CURRENT_DATA_SCHEMA_VERSION = "19";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1414,6 +1415,7 @@ function listIndexStatements(): string[] {
     ["workflow_finished", "workflow_run", [json("projectId"), json("templateKey"), json("finishedAt")]],
     ["workflow_session", "workflow_run", [json("subject.sessionId")]],
     ["message_run", "workflow_message", [json("runId"), json("seq"), "id"]],
+    ["owners_chat_project", "owners_chat_message", [json("projectId"), json("seq"), "id"]],
     ["attention_status", "attention_item", [json("status"), rank, "created_at", "id"]],
     ["attention_project", "attention_item", [json("projectId"), json("status"), rank, "created_at", "id"]],
     ["attention_run", "attention_item", [json("sourceRunId")]],
@@ -1535,6 +1537,17 @@ function applyUpgradeToV18(): void {
   // Nothing to rewrite.
 }
 
+/**
+ * v19: the owners' chat (record type `owners_chat_message`) and optional task fields (`askBeforeStart`, `reviewKey`), so no
+ * stored record changes; the chat's list index is added. The bump stops older code, which would ignore `askBeforeStart`,
+ * from running on the database. Safe to run twice and on an empty database.
+ */
+function applyUpgradeToV19(): void {
+  for (const statement of listIndexStatements()) {
+    db().exec(statement);
+  }
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1610,6 +1623,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 17) {
     applyUpgradeToV18();
+    return;
+  }
+  if (fromVersion === 18) {
+    applyUpgradeToV19();
     return;
   }
 
@@ -4497,7 +4514,7 @@ function deleteAutonomyDataForProject(projectId: string, sessionIds: Set<string>
 
 // --- Workflows (see lib/workflows/store.ts) ---
 
-export const WORKFLOW_RECORD_TYPES = ["workflow_definition", "workflow_version", "workflow_run", "workflow_message"] as const;
+export const WORKFLOW_RECORD_TYPES = ["workflow_definition", "workflow_version", "workflow_run", "workflow_message", "owners_chat_message"] as const;
 export type WorkflowRecordType = (typeof WORKFLOW_RECORD_TYPES)[number];
 
 export function getWorkflowRecord<T>(type: WorkflowRecordType, id: string): T | undefined {
@@ -4862,7 +4879,15 @@ export function createImprovementTaskFromPlaybook(input: {
   priority?: number;
   /** Queue triage never merges the task or holds it as already fixed. */
   triageKept?: boolean;
+  /** Stored in the same write as the task, so the dispatcher never sees it without. */
+  askBeforeStart?: ImprovementTask["askBeforeStart"];
+  /** A task with this key already exists: it is returned, whatever its status, and nothing is created. */
+  reviewKey?: string;
 }): ImprovementTask | undefined {
+  if (input.reviewKey) {
+    const made = listRecords<ImprovementTask>(TYPE_IMPROVEMENT_TASK).find((task) => task.reviewKey === input.reviewKey);
+    if (made) return made;
+  }
   const title = input.title.trim();
   const duplicate = listOpenImprovementTasksForProject(input.projectId).some((task) => task.description.trim().toLowerCase() === title.toLowerCase());
   if (duplicate) {
@@ -4882,6 +4907,8 @@ export function createImprovementTaskFromPlaybook(input: {
     ...(input.labels?.length ? { labels: input.labels } : {}),
     ...(input.priority !== undefined ? { priority: input.priority } : {}),
     ...(input.triageKept ? { triageKept: true } : {}),
+    ...(input.askBeforeStart ? { askBeforeStart: input.askBeforeStart } : {}),
+    ...(input.reviewKey ? { reviewKey: input.reviewKey } : {}),
     status: "queued",
     autoVerified: false,
     createdAt: timestamp,
@@ -5304,6 +5331,7 @@ export function createDecisionItem(input: {
   severity: AttentionItem["severity"];
   link?: string;
   decision: DecisionRecord;
+  membersOnly?: boolean;
 }): AttentionItem {
   const timestamp = new Date().toISOString();
   const item: AttentionItem = {
@@ -5316,6 +5344,7 @@ export function createDecisionItem(input: {
     recommendation: input.recommendation,
     link: input.link,
     decision: input.decision,
+    ...(input.membersOnly ? { membersOnly: true } : {}),
     status: "open",
     createdAt: timestamp,
     updatedAt: timestamp
@@ -5402,13 +5431,15 @@ export function patchSession(
 
 export function patchImprovementTask(
   taskId: string,
-  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText">>
+  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart">>
 ): ImprovementTask | undefined {
   const task = getImprovementTask(taskId);
   if (!task) {
     return undefined;
   }
-  const updated: ImprovementTask = { ...task, ...patch, updatedAt: new Date().toISOString() };
+  // `askBeforeStart` can only be set here: no patch clears it or forgets what it was set for.
+  const askBeforeStart = task.askBeforeStart ?? patch.askBeforeStart;
+  const updated: ImprovementTask = { ...task, ...patch, ...(askBeforeStart ? { askBeforeStart } : {}), updatedAt: new Date().toISOString() };
   upsertRecord(TYPE_IMPROVEMENT_TASK, taskId, updated);
   announceRequeued(task, updated);
   return updated;
@@ -5776,6 +5807,31 @@ export function listWorkflowMessages(runId: string): ThreadMessage[] {
     .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'workflow_message' AND ${field("runId")} = ? ORDER BY ${field("seq")}, r.id`)
     .all(runId) as Row[];
   return rows.map(parseJson<ThreadMessage>);
+}
+
+// Owners' chat (lib/owners-chat.ts). Kept with the workflow records, so deleting a project removes it.
+
+export function listOwnersChatMessages(projectId: string): OwnersChatMessage[] {
+  const rows = db()
+    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'owners_chat_message' AND ${field("projectId")} = ? ORDER BY ${field("seq")}, r.id`)
+    .all(projectId) as Row[];
+  return rows.map(parseJson<OwnersChatMessage>);
+}
+
+export function nextOwnersChatSeq(projectId: string): number {
+  const row = db().prepare(`SELECT COALESCE(MAX(${field("seq")}), 0) AS n FROM records r WHERE r.type = 'owners_chat_message' AND ${field("projectId")} = ?`).get(projectId) as { n: number };
+  return row.n + 1;
+}
+
+/** Newest first. */
+export function pageOwnersChat(scope: ListScope, projectId: string, page: PageRequest): Page<OwnersChatMessage> {
+  const segment = records("owners_chat_message");
+  whereProjects(segment.where, field("projectId"), scope, projectId);
+  segment.keys = [
+    { sql: field("seq"), desc: true, shape: "n" },
+    { sql: "r.id", desc: true, shape: "s" }
+  ];
+  return pageSegments([segment], page, parseJson<OwnersChatMessage>);
 }
 
 // Attention inbox. This query is the rule for screens and counts; listAttentionItemsForUser is its parity reference.

@@ -74,7 +74,7 @@ export function listConsults(projectId: string, limit = 20): Array<{ run: Playbo
 export function listOwnerReviews(projectId: string, limit = 20): Array<{ run: PlaybookRun; owner: Playbook }> {
   return listPlaybooks({ projectIds: [projectId] })
     .filter((playbook) => isOwnerPlaybook(playbook))
-    .flatMap((owner) => listPlaybookRuns(owner.id).filter((run) => run.owner && run.owner.kind !== "consult").map((run) => ({ run, owner })))
+    .flatMap((owner) => listPlaybookRuns(owner.id).filter((run) => run.owner?.kind === "review" || run.owner?.kind === "plan_review").map((run) => ({ run, owner })))
     .sort((a, b) => b.run.createdAt.localeCompare(a.run.createdAt))
     .slice(0, limit);
 }

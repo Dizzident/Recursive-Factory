@@ -5,9 +5,11 @@ import { spawn } from "node:child_process";
 import { buildOneShotArgs, parseOneShotOutput, READ_ONLY_TOOLS } from "@/lib/claude/one-shot";
 import { redactClaudeOAuthTokens } from "@/lib/claude/oauth-token-store";
 import { isSecretKey, redactTokenShapes } from "@/lib/logging/redaction-patterns";
+import { JOINT_CHAIR_SCHEMA, JOINT_REPLY_SCHEMA, JOINT_REVIEW_SCHEMA, parseJointChair, parseJointReply, parseJointReview } from "@/lib/playbooks/joint-review";
 import { parsePlaybookReport, reportSchemaFor } from "@/lib/playbooks/schema";
 import { PLAYBOOK_TEMPLATES } from "@/lib/playbooks/templates";
 import { oneLine, redactText } from "@/lib/playbooks/text";
+import { VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
 import { stripAppSecrets } from "@/lib/project-user-runtime";
 
 const CHILD_ENV_NAMES = ["HOME", "PATH", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
@@ -37,6 +39,53 @@ export interface SmokeCase {
   schema: Record<string, unknown>;
   /** Lists the answer must fill; ids are compared for the lists that have them. */
   expected: Partial<Record<SmokeList, string[] | null>>;
+  /** For schemas that are not playbook reports: whether the app's parser keeps what the model returned. */
+  keeps?: (output: Json) => boolean;
+}
+
+/** Every entry of each list survives the parser, and each list has at least one. */
+function keepsLists(parse: (raw: string) => object | undefined, lists: string[]): (output: Json) => boolean {
+  return (output) => {
+    const parsed = parse(JSON.stringify(output)) as Record<string, unknown> | undefined;
+    return lists.every((list) => Array.isArray(output[list]) && (output[list] as unknown[]).length > 0 && (parsed?.[list] as unknown[] | undefined)?.length === (output[list] as unknown[]).length);
+  };
+}
+
+function ownerCases(intro: string): SmokeCase[] {
+  return [
+    {
+      name: "owners-joint-review",
+      fixture: "result-joint-review.json",
+      prompt: [intro, 'Give one finding in "findings" (evidence "lib/a.ts") and one comment in "comments" that raises task "it-501".'].join("\n"),
+      schema: JOINT_REVIEW_SCHEMA,
+      expected: {},
+      keeps: keepsLists(parseJointReview, ["findings", "comments"])
+    },
+    {
+      name: "owners-joint-reply",
+      fixture: "result-joint-reply.json",
+      prompt: [intro, 'Give one entry in "responses": ref "F1", stance "object".'].join("\n"),
+      schema: JOINT_REPLY_SCHEMA,
+      expected: {},
+      keeps: keepsLists(parseJointReply, ["responses"])
+    },
+    {
+      name: "owners-joint-chair",
+      fixture: "result-joint-chair.json",
+      prompt: [intro, 'Give one entry in "ranked": ref "F1", action "create", priority 50.'].join("\n"),
+      schema: JOINT_CHAIR_SCHEMA,
+      expected: {},
+      keeps: keepsLists(parseJointChair, ["ranked"])
+    },
+    {
+      name: "owner-verdict",
+      fixture: "result-owner-verdict.json",
+      prompt: [intro, 'Set "decision" to "approve" and put one short sentence in "ownersChat".'].join("\n"),
+      schema: VERDICT_SCHEMA,
+      expected: {},
+      keeps: (output) => output.decision === "approve" && typeof output.summary === "string" && typeof output.ownersChat === "string" && output.ownersChat.length > 0
+    }
+  ];
 }
 
 const ID_FIELDS: Record<SmokeList, string | undefined> = { findings: undefined, grades: "runId", proposals: "playbookId", triage: "feedbackId" };
@@ -77,7 +126,8 @@ export function buildSmokeCases(): SmokeCase[] {
       ].join("\n"),
       schema: templateSchema("feedback-triage"),
       expected: { findings: null, triage: ["fb-smoke-1", "fb-smoke-2"] }
-    }
+    },
+    ...ownerCases(intro)
   ];
 }
 
@@ -226,6 +276,9 @@ export function evaluateResult(smokeCase: SmokeCase, result: Json): SmokeFailure
   const output = result.structured_output;
   if (!isObject(output)) {
     return failure("missing_output", `${smokeCase.name}: the result has no structured_output.`);
+  }
+  if (smokeCase.keeps) {
+    return smokeCase.keeps(output) ? undefined : failure("dropped_entries", `${smokeCase.name}: the app's parser does not keep what was returned.`);
   }
   const report = parsePlaybookReport(JSON.stringify(output));
   if (!report) {

@@ -394,10 +394,43 @@ export interface ImprovementTask {
   suspectedFixedByTaskId?: string;
   /** A person kept or requeued it: triage leaves it alone. */
   triageKept?: boolean;
+  /** The dispatcher always asks a person before starting this task, whatever its approval or priority. */
+  askBeforeStart?: AskBeforeStart;
+  /** "<workflow run id>:<item>" of the owners' review that created it, so a restart does not create it twice. */
+  reviewKey?: string;
   status: "queued" | "testing" | "approved" | "deployed" | "rejected";
   autoVerified: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AskBeforeStart {
+  reason: string;
+  /** Hard-stop categories found when the task was created. */
+  categories: string[];
+  /** A person's chat message reached the run that wrote this task: its text is left out of later owner prompts. */
+  personInfluenced?: boolean;
+}
+
+/** One message of a project's owners' chat (lib/owners-chat.ts). It persists across workflow runs. */
+export interface OwnersChatMessage {
+  id: string;
+  projectId: string;
+  /** Order within the project. */
+  seq: number;
+  /** The workflow run or playbook run that posted it. */
+  runId?: string;
+  runKind?: "workflow" | "playbook";
+  authorType: "owner" | "person" | "app";
+  authorName: string;
+  userId?: string;
+  playbookId?: string;
+  /** Written by a run that read a person's message: its text is not repeated to later runs. */
+  personInfluenced: boolean;
+  text: string;
+  /** Tasks this message created or changed, or comments on. */
+  taskIds?: string[];
+  createdAt: string;
 }
 
 export interface RepositoryGeneratedFile {
@@ -724,10 +757,10 @@ export type OwnerVerdict = (
   | { decision: "approve"; summary: string }
   | { decision: "request_changes"; summary: string; reasons: string[]; instructionProposal?: InstructionProposalInput }
   | { decision: "escalate"; summary: string; recommendation: string }
-) & { hardStops?: HardStopFinding[] };
+) & { hardStops?: HardStopFinding[]; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string };
 
 export interface OwnerRunRecord {
-  kind: "consult" | "review" | "plan_review";
+  kind: "consult" | "review" | "plan_review" | "joint_review" | "joint_reply" | "joint_chair";
   /** The question (consult) or what was reviewed (session id, plan). */
   question?: string;
   asker?: ConsultAsker;
@@ -872,6 +905,8 @@ export type DecisionAction =
   | { type: "apply_proposal"; proposalId: string }
   | { type: "policy_change"; patch: Record<string, unknown>; requestedByUserId: string }
   | { type: "record_only"; topic: "merge" | "deploy"; sessionId?: string }
+  /** Items the owners disagree about that involve a hard stop (lib/workflows/owners-review). */
+  | { type: "owners_review_dispute"; runId: string }
   /** A workflow step is waiting for a person (retry limit, merge, deploy, clarification). */
   | { type: "workflow_step"; runId: string; stepId: string }
   | { type: "workflow_change"; workflowId: string; version: number; patch: Record<string, unknown>; requestedByUserId: string };

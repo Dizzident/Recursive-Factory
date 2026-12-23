@@ -13,8 +13,8 @@ const delivery = () => builtinDefinition("p-x", "change-delivery")!;
 const edit = (definition: WorkflowDefinition, change: (steps: StepDefinition[]) => StepDefinition[]) => ({ ...definition, steps: change(structuredClone(definition.steps)) });
 
 describe("workflow definitions", () => {
-  it("ships seven valid templates", () => {
-    expect(WORKFLOW_TEMPLATES).toHaveLength(7);
+  it("ships eight valid templates", () => {
+    expect(WORKFLOW_TEMPLATES).toHaveLength(8);
     for (const template of WORKFLOW_TEMPLATES) expect([template.templateKey, validateDefinition(template)]).toEqual([template.templateKey, []]);
   });
 
