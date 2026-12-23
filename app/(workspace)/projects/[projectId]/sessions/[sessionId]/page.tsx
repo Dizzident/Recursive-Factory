@@ -306,7 +306,7 @@ export default async function SessionRunnerPage({
                 <form action={retryReflectionAction} className="mt-3">
                   <input type="hidden" name="projectId" value={projectId} />
                   <input type="hidden" name="sessionId" value={sessionId} />
-                  <PendingSubmitButton pendingLabel="Queuing…" className="rf-button-secondary border-danger text-danger hover:bg-danger">
+                  <PendingSubmitButton pendingLabel="Queuing…" className="rf-button-secondary border-danger text-danger not-disabled:hover:bg-danger">
                     Retry Reflection
                   </PendingSubmitButton>
                 </form>
@@ -349,7 +349,7 @@ function IntegrationPanel({ session }: { session: Session }) {
         <form action={retryIntegrationAction} className="mt-3">
           <input type="hidden" name="projectId" value={session.projectId} />
           <input type="hidden" name="sessionId" value={session.id} />
-          <PendingSubmitButton pendingLabel="Queuing…" className="rf-button-secondary border-danger text-danger hover:bg-danger">
+          <PendingSubmitButton pendingLabel="Queuing…" className="rf-button-secondary border-danger text-danger not-disabled:hover:bg-danger">
             Retry integration
           </PendingSubmitButton>
         </form>

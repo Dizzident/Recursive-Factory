@@ -104,7 +104,7 @@ export function RepositoryDeleteDialog({
             </Link>
             <button
               type="button"
-              className="rf-button-primary flex-1 bg-danger text-black hover:bg-danger/80"
+              className="rf-button-primary flex-1 bg-danger text-black not-disabled:hover:bg-danger/80"
               disabled={!nameMatches || submitting}
               onClick={handleDelete}
             >

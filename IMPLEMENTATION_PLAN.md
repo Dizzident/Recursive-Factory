@@ -894,3 +894,9 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-780 (s-1385): real status readouts in the page frame
 
 - [x] it-780: the header chip and footer show online, degraded or unknown from the agent host check (`lib/frame-status.ts`) and the version from `package.json`; the made-up latency and memory figures are removed (`tests/frame-status.test.tsx`)
+
+## Application updates it-740, it-741 (s-1376): focus ring and disabled buttons
+
+- [x] it-740: keyboard focus on `rf-input` and every `rf-button-*` style shows a 2px offset accent ring
+- [x] it-741: every `rf-button-*` style has a disabled look (faded, not-allowed pointer, no hover change)
+- [ ] it-740/it-741, person: in a browser, tab through a form and a delete dialog, and hover the disabled buttons
