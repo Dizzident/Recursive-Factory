@@ -777,6 +777,9 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-729: the execution prompt carries the approver's note and asks for a condition-by-condition check against code and tests; optional conditions input on plan approval (`tests/plan-conditions.test.ts`, `tests/autonomy-actions.test.tsx`)
 
+## it-728: npm audit as the project user
+
+- [x] it-728: the Security audit runs `npm audit` as the project's user with the maintenance environment, on a copy of the committed package files; every failure reads as unknown (`tests/npm-audit-project-user.test.ts`). Not done: a real audit in the deployed container and the token-isolation recheck (operator)
 ## Scaffolding update it-733 (s-1354): check citations and "all" claims by search
 
 - [x] it-733: `AGENTS.md` session rules ask to search cited files and the whole set before committing citations or "all", "only", "none" or "except" claims; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts`)
@@ -784,3 +787,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-732 (s-1353): finished-work reviewers see the verified approval note in full
 
 - [x] it-732: owners reviewing finished work see each approval note from the decision records up to 4000 characters, quoted; a cut note turns an approval into a question; the plan step's text is left out of their workflow notes (`tests/owners-review.test.ts`, `tests/workflows-delivery.test.ts`)
+
+## Scaffolding update it-749 (s-1357): read the code before documenting what it does
+
+- [x] it-749: `AGENTS.md` session rules ask to read the code paths before committing a document line about what app code does or does not do, `Enforced by` cells included; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts` checks only the wording)
