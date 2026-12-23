@@ -54,8 +54,10 @@ describe("compose: the agent host service", () => {
     expect(service("agent-host")).not.toMatch(/ports:/);
   });
 
-  it("leaves the app's port mapping alone (RF_HOST_PORT)", () => {
-    expect(service("app")).toContain('"${RF_HOST_PORT:-3000}:3000"');
+  it("publishes the app's port on loopback by default, and nothing else (RF_HOST_BIND, RF_HOST_PORT)", () => {
+    const ports = /^ {4}ports:\n((?: {6}.*\n)+)/m.exec(service("app"))?.[1];
+    expect(ports).toBe('      - "${RF_HOST_BIND:-127.0.0.1}:${RF_HOST_PORT:-3000}:3000"\n');
+    expect(service("app").match(/^ *ports:/gm)).toHaveLength(1);
   });
 
   it("declares the run volume", () => {

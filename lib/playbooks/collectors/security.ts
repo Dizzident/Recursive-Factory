@@ -221,6 +221,27 @@ export function collectAuthzScan(context: CollectorContext): string {
 
 // --- container and compose ---
 
+const LOOPBACK_PUBLISH = /^(?:127\.0\.0\.1|\[::1\]):/;
+
+/**
+ * The "Published ports" line. Only an entry that starts with exactly `127.0.0.1:` or `[::1]:`, once each
+ * `${VAR:-default}` is replaced by its default, counts as loopback. `localhost`, `::1` without brackets, other
+ * 127.x addresses and every unresolved form are flagged on purpose (the stricter reading).
+ *
+ * This is a text-pattern check of the lines under `ports:`, not a compose parser, and it does not read `.env` or the
+ * shell, so a variable there can open a port that reads as loopback here (docs/security/threat-model.md, Known gaps).
+ */
+function describePorts(entries: string[]): string {
+  const resolved = entries.map((entry) => ({ entry, value: entry.replace(/\$\{[A-Za-z_]\w*:-([^${}]*)\}/g, "$1") }));
+  const open = resolved.some(({ value }) => !LOOPBACK_PUBLISH.test(value));
+  const fromVariable = resolved.some(({ entry, value }) => LOOPBACK_PUBLISH.test(value) && !LOOPBACK_PUBLISH.test(entry));
+  return [
+    `Published ports: ${entries.join(", ") || "none"}`,
+    open ? " (not bound to loopback only; put a proxy or firewall in front)" : "",
+    fromVariable ? " (a variable sets the host address; this report shows the default only, and .env can open it)" : ""
+  ].join("");
+}
+
 export function collectContainerConfig(context: CollectorContext): string {
   const root = repoRootFor(context);
   const env = context.env ?? process.env;
@@ -242,6 +263,8 @@ export function collectContainerConfig(context: CollectorContext): string {
         else if (/\$\{/.test(kv[2]) || kv[2] === "") optional.push(kv[1]);
         else literal.push(kv[1]);
       }
+      // A blank or comment line does not end the list: the entries after it are still published.
+      if (inPorts && (line === "" || line.startsWith("#"))) continue;
       if (/^ports:/.test(line)) inPorts = true;
       else if (inPorts && line.startsWith("-")) ports.push(line.replace(/^-\s*/, "").replace(/["']/g, ""));
       else if (inPorts && !line.startsWith("-")) inPorts = false;
@@ -249,7 +272,7 @@ export function collectContainerConfig(context: CollectorContext): string {
     lines.push(`Compose secret variables that must be set (\`\${VAR:?}\`): ${required.join(", ") || "none"}`);
     if (optional.length) lines.push(`Compose secret variables that are optional: ${optional.join(", ")}`);
     if (literal.length) lines.push(`WARNING: secret-named variables with a literal value in docker-compose.yml: ${literal.join(", ")} (values not shown)`);
-    lines.push(`Published ports: ${ports.join(", ") || "none"}${ports.some((p) => /^(?:\$\{[^}]*\}|\d+):\d+/.test(p) && !/^127\.0\.0\.1:/.test(p)) ? " (bound to all interfaces; put a proxy or firewall in front)" : ""}`);
+    lines.push(describePorts(ports));
     lines.push(`privileged mode: ${/privileged:\s*true/.test(compose) ? "YES" : "no"}; docker socket mounted: ${/docker\.sock/.test(compose) ? "YES" : "no"}; compose user: ${/^\s*user:/m.test(compose) ? "set" : "not set"}; RF_APP_USER: ${/RF_APP_USER:\s*(\S+)/.exec(compose)?.[1] ?? "not set"}`);
   }
   if (dockerfile) {

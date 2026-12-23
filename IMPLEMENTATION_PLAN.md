@@ -838,3 +838,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-772 (s-1370): what fills the code volume
 
 - [x] it-772: the Deployment Check totals the Recursive Factory project's own code folders and home by category (all-project totals not built: no person accepted them)
+
+## Scaffolding update it-759 (s-1364): the published port
+
+- [x] it-759: the app's port is published on 127.0.0.1 by default, `RF_HOST_BIND` opens it, and the container report flags any entry it reads under `ports:` that does not read as loopback (approved by the project owner, decision dec-c5f38eb0690d; takes effect at the operator's web deploy, not built or deployed here)
+- [x] it-759, accepted weakening of the exposure check: a variable with a loopback default is only noted, not flagged, and `.env` can open the port without the report seeing it (threat-model gap 48; accepted 2026-12-23 by Claude acting as operator)

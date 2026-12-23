@@ -5,7 +5,7 @@
 ## Today
 
 - `Dockerfile` has no `USER` line and `docker-compose.yml` sets `RF_APP_USER: root` for `app` and `agent-host`. Both long-running containers run as root. Neither is privileged or mounts the Docker socket.
-- `app` publishes `${RF_HOST_PORT:-3000}:3000` on every interface.
+- `app` publishes `${RF_HOST_BIND:-127.0.0.1}:${RF_HOST_PORT:-3000}:3000`: loopback only, unless the operator sets `RF_HOST_BIND` (decision `../decisions/0027-published-port-on-loopback.md`). A deployment gets this when the operator runs `scripts/deploy-web.sh`.
 
 ## What needs root now
 
@@ -45,10 +45,11 @@
 
 ## Operator notes on the published port (independent of the above)
 
-Agents do not change this.
+Agents do not change the published address without a person's approval. The loopback default was approved by the project owner on 2026-12-23 (decision `../decisions/0027-published-port-on-loopback.md`); setting `RF_HOST_BIND` is the operator's choice.
 
-- Put a reverse proxy (with TLS) or a firewall rule in place **first**, then bind the port to `127.0.0.1` (`"127.0.0.1:${RF_HOST_PORT:-3000}:3000"`). Binding first cuts off anyone who reaches the app over the network today. `scripts/deploy-web.sh` already checks `127.0.0.1`.
-- Until then the risk is real while seeded accounts and invitations keep known passwords (threat model, known gap "Default passwords"); there is also no sign-in rate limit and the cookie lacks `secure`. Change those passwords now.
+- It takes effect when the operator runs `scripts/deploy-web.sh`. Anyone who reaches the app over the network without a proxy on the server is cut off then.
+- If network access is needed, set up a reverse proxy (with TLS) on the server **first**, then deploy. If it is not ready, put `RF_HOST_BIND=0.0.0.0` in the server's `.env`, which keeps IPv4 network access. A firewall alone does not keep network access. `scripts/deploy-web.sh` already checks `127.0.0.1`.
+- While the port is open to the network, the risk is real as long as seeded accounts and invitations keep known passwords (threat model, known gap "Default passwords"); there is also no sign-in rate limit and the cookie lacks `secure`. Change those passwords now.
 - Binding to localhost does not stop agents inside the containers from reaching the app.
 - After any container change, run `docker compose exec app node scripts/check-git-token-isolation.mjs` again.
 
