@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { startOrQueueSession } from "@/lib/autonomy/dispatcher";
-import { failureCount } from "@/lib/autonomy/guards";
+import { holdAfterFailedLaunch, queuedTasksFor, releaseInterruptedPlans, startOrQueueSession, waitForPlanningForTests } from "@/lib/autonomy/dispatcher";
+import { estimateSessionCostUsd, failureCount, projectSpend } from "@/lib/autonomy/guards";
+import { isProjectLocked } from "@/lib/dispatch/lock";
 import { runProjectPass } from "@/lib/dispatch/pass";
 import { usageLimitedUntil } from "@/lib/dispatch/usage-limit";
 import {
@@ -17,7 +18,7 @@ import {
   setSessionPlan
 } from "@/lib/mock-db";
 import { planningSlots, releasePlanning, reservePlanning } from "@/lib/parallel/capacity";
-import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession } from "./autonomy-helpers";
+import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, setPolicy } from "./autonomy-helpers";
 
 const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "rs", alreadyRunning: false }));
 const plan = vi.fn(async () => ({ ok: true, text: JSON.stringify({ summary: "s", steps: ["Edit lib/a.ts"], newRepositories: [], filesToModify: 1, testSuites: 1, assumptions: [] }) }) as never);
@@ -37,6 +38,28 @@ beforeEach(() => {
   plan.mockClear();
 });
 
+const heldGates: Array<() => void> = [];
+
+// A pass plans in the background: nothing it started may write into the next test's database.
+afterEach(async () => {
+  heldGates.splice(0).forEach((release) => release());
+  await waitForPlanningForTests();
+});
+
+/** A plan runner that waits until `release` is called (afterEach releases it if a test fails first). */
+function heldPlan() {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  heldGates.push(() => release());
+  const runner = vi.fn(async (...args: unknown[]) => {
+    await gate;
+    return (plan as (...a: unknown[]) => Promise<never>)(...args);
+  });
+  return { runner: runner as unknown as typeof plan, release: () => release(), calls: () => runner.mock.calls.length };
+}
+
 describe("a dispatcher pass", () => {
   it("says nothing is queued, and reports the queue depth", async () => {
     expect(await pass()).toMatchObject({ code: "nothing_queued", queueDepth: 0 });
@@ -55,6 +78,7 @@ describe("a dispatcher pass", () => {
     task("Tidy lib/a.ts");
     const outcome = await pass();
     expect(outcome).toMatchObject({ code: "dispatched", startedSessionIds: [id] });
+    await waitForPlanningForTests();
     expect(startAgent).toHaveBeenCalledTimes(2);
   });
 
@@ -73,7 +97,9 @@ describe("a dispatcher pass", () => {
   it("waits for a used-up subscription and counts nothing against the task", async () => {
     const queued = task("Tidy lib/a.ts");
     const limited = vi.fn(async () => ({ ok: false, code: "claude_error", reason: "Claude AI usage limit reached" }) as never);
-    expect(await pass(limited)).toMatchObject({ code: "usage_limit" });
+    // The pass plans in the background: the limit is known once the plan has failed.
+    expect(await pass(limited)).toMatchObject({ code: "dispatched" });
+    await waitForPlanningForTests();
     expect(usageLimitedUntil()).toBeInstanceOf(Date);
     expect(getImprovementTask(queued.id)?.dispatchAttempts ?? 0).toBe(0);
     expect(failureCount("task", queued.id)).toBe(0);
@@ -113,6 +139,171 @@ describe("a dispatcher pass", () => {
     patchImprovementTask(queued.id, { spendApprovedAt: new Date().toISOString() });
     const [, second] = await Promise.all([pass(), dispatchApprovedTasks([queued.id], { planRunner: plan, startAgent })]);
     expect(second).toMatchObject({ status: "idle" });
+    await waitForPlanningForTests();
     expect(plan).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("planning outside the dispatch lock (it-797)", () => {
+  it("lets go of the lock while a batch is planned, so an approved session starts meanwhile", async () => {
+    const queued = task("Tidy lib/a.ts");
+    const held = heldPlan();
+    expect(await pass(held.runner)).toMatchObject({ code: "dispatched" });
+    // The lock's entry goes a tick after the pass returns; the plan is still held.
+    await vi.waitFor(() => expect(isProjectLocked(PROJECT)).toBe(false));
+    expect(held.calls()).toBeLessThanOrEqual(1);
+    expect(getImprovementTask(queued.id)?.dispatchState).toBe("planning");
+    expect(queuedTasksFor(PROJECT).map((each) => each.id)).not.toContain(queued.id);
+
+    const id = approved();
+    patchSession(id, { autoStart: true, areas: ["lib/z"] });
+    expect(await pass(held.runner)).toMatchObject({ startedSessionIds: [id] });
+
+    held.release();
+    await waitForPlanningForTests();
+    const after = getImprovementTask(queued.id);
+    expect(after?.dispatchSessionId).toBeTruthy();
+    expect(after?.dispatchState).toBeUndefined();
+    expect(held.calls()).toBe(1);
+  });
+
+  it("never plans the same tasks twice, from a second pass or an approved decision", async () => {
+    const queued = task("Tidy lib/a.ts");
+    patchImprovementTask(queued.id, { spendApprovedAt: new Date().toISOString() });
+    const held = heldPlan();
+    await pass(held.runner);
+    await pass(held.runner);
+    const { dispatchApprovedTasks } = await import("@/lib/autonomy/dispatcher");
+    expect(await dispatchApprovedTasks([queued.id], { planRunner: held.runner, startAgent })).toMatchObject({ status: "idle" });
+    held.release();
+    await waitForPlanningForTests();
+    expect(held.calls()).toBe(1);
+  });
+
+  it("keeps the areas of a batch being planned from another batch", async () => {
+    task("Tidy lib/a.ts");
+    const held = heldPlan();
+    await pass(held.runner);
+    task("Rename a helper in lib/a.ts");
+    expect(await pass(held.runner)).toMatchObject({ code: "area_conflict" });
+    held.release();
+    await waitForPlanningForTests();
+    expect(held.calls()).toBe(1);
+  });
+
+  // The plan step catches a crashed planner (makePlan) and holds the tasks itself: the mark must still go, counted once.
+  it("gives the tasks back when the planner crashes, held for the backoff with one attempt counted", async () => {
+    const queued = task("Tidy lib/a.ts");
+    const throwing = vi.fn(async () => {
+      throw new Error("planner crashed");
+    }) as unknown as typeof plan;
+    await pass(throwing);
+    await waitForPlanningForTests();
+    const after = getImprovementTask(queued.id);
+    expect(after?.status).toBe("queued");
+    expect(after?.dispatchState).toBeUndefined();
+    expect(after?.dispatchSessionId).toBeUndefined();
+    // Held, so the next pass does not plan it again at once; counted once, not by both the plan and the launch.
+    expect(after?.holdUntil && after.holdUntil > new Date().toISOString()).toBe(true);
+    expect(after?.dispatchAttempts).toBe(1);
+    expect(await pass(throwing)).not.toMatchObject({ code: "dispatched" });
+    expect(throwing).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts approved work being planned against the session limit", async () => {
+    const queued = task("Tidy lib/a.ts");
+    patchImprovementTask(queued.id, { spendApprovedAt: new Date().toISOString() });
+    const before = planningSlots(PROJECT);
+    const held = heldPlan();
+    const { dispatchApprovedTasks } = await import("@/lib/autonomy/dispatcher");
+    const answer = dispatchApprovedTasks([queued.id], { planRunner: held.runner, startAgent });
+    // Taken at once, under the lock, not a step later.
+    await Promise.resolve();
+    expect(planningSlots(PROJECT)).toBe(before - 1);
+    // A pass meanwhile sees the slot as taken.
+    setProjectMaxParallelSessions(PROJECT, 1);
+    task("Tidy lib/q/b.ts");
+    expect(await pass(held.runner)).toMatchObject({ code: "no_free_slot" });
+    held.release();
+    await answer;
+    await waitForPlanningForTests();
+    expect(held.calls()).toBe(1);
+  });
+
+  it("merges a later duplicate into a task being planned", async () => {
+    const title = "Retry the branch push in lib/a.ts when GitHub returns a server error";
+    const first = task(title);
+    const held = heldPlan();
+    await pass(held.runner);
+    expect(getImprovementTask(first.id)?.dispatchState).toBe("planning");
+    // Reported again in other words (an identical title is not queued at all).
+    const duplicate = createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: "another-run", title: `${title} code`, detail: "d", recommendation: title })!;
+    await pass(held.runner);
+    expect(getImprovementTask(duplicate.id)).toMatchObject({ status: "rejected", mergedIntoTaskId: first.id });
+    held.release();
+    await waitForPlanningForTests();
+    expect(held.calls()).toBe(1);
+  });
+
+  it("acts on an approved decision even when a restart left a planning mark on its task", async () => {
+    const queued = task("Tidy lib/a.ts");
+    patchImprovementTask(queued.id, { dispatchState: "planning", spendApprovedAt: new Date().toISOString() });
+    const { dispatchApprovedTasks } = await import("@/lib/autonomy/dispatcher");
+    expect(await dispatchApprovedTasks([queued.id], { planRunner: plan, startAgent })).toMatchObject({ status: "dispatched" });
+    expect(plan).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds the tasks of a failed launch once, and counts nothing they are already held for", () => {
+    const queued = task("Tidy lib/a.ts");
+    holdAfterFailedLaunch([queued.id]);
+    const held = getImprovementTask(queued.id)!;
+    expect(held.dispatchAttempts).toBe(1);
+    expect(held.holdUntil! > new Date().toISOString()).toBe(true);
+    expect(failureCount("task", queued.id)).toBe(1);
+    holdAfterFailedLaunch([queued.id]);
+    expect(getImprovementTask(queued.id)?.dispatchAttempts).toBe(1);
+  });
+
+  it("counts batches still being planned in the spend check", async () => {
+    const estimate = estimateSessionCostUsd(PROJECT);
+    // Room for one more session today, not two.
+    setPolicy("balanced", { spend: { dailyUsd: Math.floor(projectSpend(PROJECT).todayUsd + estimate * 1.9), monthlyUsd: 1_000_000 } });
+    task("Tidy lib/a.ts");
+    const held = heldPlan();
+    expect(await pass(held.runner)).toMatchObject({ code: "dispatched" });
+    task("Tidy lib/q/b.ts");
+    expect(await pass(held.runner)).toMatchObject({ code: "spend_limit" });
+    held.release();
+    await waitForPlanningForTests();
+    expect(held.calls()).toBe(1);
+  });
+
+  it("clears a planning mark that no batch owns (left by a restart) and plans the task again", async () => {
+    const queued = task("Tidy lib/a.ts");
+    patchImprovementTask(queued.id, { dispatchState: "planning" });
+    expect(await pass()).toMatchObject({ code: "dispatched" });
+    await waitForPlanningForTests();
+    expect(plan).toHaveBeenCalledTimes(1);
+    expect(getImprovementTask(queued.id)?.dispatchSessionId).toBeTruthy();
+    expect(getImprovementTask(queued.id)?.dispatchState).toBeUndefined();
+  });
+
+  it("does not close a session as interrupted while its batch is still being planned", async () => {
+    const queued = task("Tidy lib/a.ts");
+    let finish: () => void = () => undefined;
+    const slowStart = vi.fn(
+      () =>
+        new Promise<{ ok: true; runtimeSessionId: string; alreadyRunning: boolean }>((resolve) => {
+          finish = () => resolve({ ok: true, runtimeSessionId: "r", alreadyRunning: false });
+        })
+    );
+    await runProjectPass(PROJECT, { deps: { planRunner: plan, startAgent: slowStart } });
+    await vi.waitFor(() => expect(slowStart).toHaveBeenCalled());
+    const sessionId = getImprovementTask(queued.id)!.dispatchSessionId!;
+    expect(sessionId).toBeTruthy();
+    expect(releaseInterruptedPlans(PROJECT, new Date(Date.now() + 60 * 60_000))).not.toContain(sessionId);
+    finish();
+    await waitForPlanningForTests();
+    expect(getSessionById(sessionId)?.status).not.toBe("failed");
   });
 });

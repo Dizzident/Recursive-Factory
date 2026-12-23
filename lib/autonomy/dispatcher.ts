@@ -40,6 +40,7 @@ import { preparePlanCheckout } from "@/lib/plan-checkout";
 import { isPlanJobActive } from "@/lib/plan-job";
 import { areasFromPaths, changedPathsFromPlanText, firstConflict, predictAreas, SHAREABLE_AREAS } from "@/lib/dispatch/areas";
 import type { ReasonCode } from "@/lib/dispatch/cadence";
+import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { isProjectLocked, withProjectLock } from "@/lib/dispatch/lock";
 import { backoffMs, clearStartFailure, noteStartFailure, startNotBefore } from "@/lib/dispatch/start-backoff";
 import { noteUsageLimit, usageLimitedUntil } from "@/lib/dispatch/usage-limit";
@@ -1027,6 +1028,134 @@ export function planAreas(brief: string, plan: { plan: { changedPaths?: string[]
   return changed.length ? areasFromPaths(changed) : predictAreas(brief, plan.planText);
 }
 
+/**
+ * Batches being planned outside the project's dispatch lock. Planning a batch (the plan, the owners' review of it, a
+ * re-plan) takes 5 to 40 minutes. A pass held the lock all that time, so no approved session could start and no other
+ * batch could be chosen (2026-12-23, it-797). A pass now chooses its batches and marks their tasks under the lock, and
+ * plans them after it lets go (an approved `dispatch_tasks` decision does the same). The mark (`dispatchState:
+ * "planning"`) keeps these off the tasks: the next pass (`queuedTasksFor`), queue triage (which still merges a later
+ * duplicate into the task), the record-task check of a pass, owners' task edits (lib/workflows/owners-review/apply.ts),
+ * approved decisions and allowOverBudget. declineTasks and holdTasksForBudget never took the lock and still write to
+ * the tasks as before. This list says which marks are live. A mark with no live entry was left by a restart and is cleared at
+ * the next pass, as the interrupted plan itself is.
+ */
+interface BatchBeingPlanned {
+  projectId: string;
+  taskIds: string[];
+  title: string;
+  areas: string[];
+  /** Once its session exists, the session itself holds the areas and its tasks carry its id. */
+  sessionCreated: boolean;
+  done: Promise<DispatchResult>;
+}
+const globalPlanning = globalThis as typeof globalThis & { __rfBatchesBeingPlanned?: Set<BatchBeingPlanned> };
+const batchesBeingPlanned = (globalPlanning.__rfBatchesBeingPlanned ??= new Set<BatchBeingPlanned>());
+
+function taskIdsBeingPlanned(projectId: string): Set<string> {
+  return new Set([...batchesBeingPlanned].filter((batch) => batch.projectId === projectId).flatMap((batch) => batch.taskIds));
+}
+
+/** Clears planning marks that no live batch owns (the app restarted while they were planned). The caller holds the lock. */
+function clearStalePlanningMarks(projectId: string): void {
+  const live = taskIdsBeingPlanned(projectId);
+  for (const task of listImprovementTasks("all")) {
+    if (task.dispatchState !== "planning" || improvementTaskProjectId(task) !== projectId || live.has(task.id)) continue;
+    patchImprovementTask(task.id, { dispatchState: undefined });
+    logger.info("stale planning mark cleared", { projectId, taskId: task.id });
+  }
+}
+
+function clearPlanningMarks(taskIds: string[]): void {
+  for (const id of taskIds) {
+    if (getImprovementTask(id)?.dispatchState === "planning") patchImprovementTask(id, { dispatchState: undefined });
+  }
+}
+
+/**
+ * Marks the tasks, takes a planning slot and plans them in the background. The caller holds the project lock, so no
+ * other dispatcher action sees the tasks or the slot count between choosing and marking; the planning runs without it.
+ * The slot is counted until the batch's session exists (then the session counts), as a pass always did.
+ */
+function planOutsideLock(projectId: string, tasks: ImprovementTask[], areas: string[], launch: (onSessionCreated: () => void) => Promise<DispatchResult>): BatchBeingPlanned {
+  const taskIds = tasks.map((task) => task.id);
+  for (const id of taskIds) patchImprovementTask(id, { dispatchState: "planning" });
+  const entry: BatchBeingPlanned = { projectId, taskIds, title: titleOfBatch(tasks), areas, sessionCreated: false, done: Promise.resolve({ status: "idle", reason: "" }) };
+  batchesBeingPlanned.add(entry);
+  reservePlanning(projectId);
+  let reserved = true;
+  const releaseSlot = () => {
+    if (reserved) {
+      reserved = false;
+      releasePlanning(projectId);
+    }
+  };
+  const onSessionCreated = () => {
+    releaseSlot();
+    entry.sessionCreated = true;
+    clearPlanningMarks(taskIds);
+  };
+  entry.done = Promise.resolve()
+    .then(() => launch(onSessionCreated))
+    .catch((error): DispatchResult => {
+      logger.error("launching a batch threw", { projectId, taskIds, error: serializeError(error) });
+      return { status: "failed", reason: "The batch could not be started.", taskIds, code: "failures" };
+    })
+    .then((result) => {
+      if (result.status === "failed") {
+        logger.warn("dispatch failed", { projectId, taskIds: result.taskIds, reason: result.reason });
+        holdAfterFailedLaunch(taskIds);
+      }
+      return result;
+    })
+    .catch((error): DispatchResult => {
+      logger.error("holding the tasks of a failed launch failed", { projectId, taskIds, error: serializeError(error) });
+      return { status: "failed", reason: "The batch could not be started.", taskIds, code: "failures" };
+    })
+    .finally(() => {
+      // The entry and the slot go first: a failed write below must not leave the batch "being planned" for good.
+      batchesBeingPlanned.delete(entry);
+      releaseSlot();
+      try {
+        clearPlanningMarks(taskIds);
+      } catch (error) {
+        logger.error("clearing planning marks failed; the next pass clears them", { projectId, taskIds, error: serializeError(error) });
+      }
+      // A slot and the batch's areas are free again, success or not: look at the queue. A failed batch's tasks are
+      // held (by planBatch or holdAfterFailedLaunch) or paused by the usage limit, so this does not retry them.
+      emitDispatchEvent(projectId, "planned");
+    });
+  return entry;
+}
+
+/** A batch planned outside the lock owns this task's "planning" mark (a mark without one was left by a restart). */
+function isBeingPlanned(task: Pick<ImprovementTask, "id" | "dispatchState">, projectId: string): boolean {
+  return task.dispatchState === "planning" && taskIdsBeingPlanned(projectId).has(task.id);
+}
+
+/**
+ * A pass no longer sees how its batches' planning ends, so its own cadence cannot back off after a failure: a failed
+ * launch holds its tasks for the usual backoff instead, unless the failure already did (a failed plan holds its tasks
+ * in planBatch), and counts towards the escalation limit like a failed plan. Under a used-up subscription nothing is
+ * counted, as planBatch counts nothing then either.
+ */
+export function holdAfterFailedLaunch(taskIds: string[], now: Date = new Date()): void {
+  if (usageLimitedUntil()) return;
+  for (const id of taskIds) {
+    const task = getImprovementTask(id);
+    if (task?.status !== "queued" || task.dispatchSessionId || isHeld(task, now)) continue;
+    const attempts = (task.dispatchAttempts ?? 0) + 1;
+    patchImprovementTask(id, { dispatchAttempts: attempts, holdUntil: new Date(now.getTime() + backoffMs(attempts)).toISOString(), holdReason: "failure" });
+    recordFailure("task", id);
+  }
+}
+
+/** Resolves once every batch being planned has finished. For tests. */
+export async function waitForPlanningForTests(): Promise<void> {
+  while (batchesBeingPlanned.size) {
+    await Promise.allSettled([...batchesBeingPlanned].map((batch) => batch.done));
+  }
+}
+
 export function queuedTasksFor(projectId: string): ImprovementTask[] {
   return listImprovementTasks("queued").filter(
     (task) =>
@@ -1063,8 +1192,11 @@ const INTERRUPTED_PLAN_MS = 10 * 60_000;
  */
 export function releaseInterruptedPlans(projectId: string, now: Date = new Date()): string[] {
   const released: string[] = [];
+  // A batch planned outside the lock may sit in its owners' review for longer than the limit: it is not interrupted.
+  const live = taskIdsBeingPlanned(projectId);
   for (const session of listSessionsForProject(projectId)) {
     if (!session.dispatchedTaskIds?.length || (session.status !== "approved" && session.status !== "refining") || session.autoStart) continue;
+    if (session.dispatchedTaskIds.some((taskId) => live.has(taskId))) continue;
     if (now.getTime() - Date.parse(session.updatedAt) < INTERRUPTED_PLAN_MS || findDecisionByKey(projectId, `plan:${session.id}`)) continue;
     transitionSessionStatus(session.id, "failed", { errorSummary: "Planning was interrupted (the app restarted); its tasks went back in the queue.", skipReflection: true });
     patchSession(session.id, { autoStart: false, waitReason: undefined });
@@ -1088,7 +1220,13 @@ export function releaseInterruptedPlans(projectId: string, now: Date = new Date(
   return released;
 }
 
-export async function dispatchProject(projectId: string, deps: DispatchDeps = {}): Promise<DispatchResult> {
+/**
+ * `outsideLock`: the caller holds the project lock only while batches are chosen. Chosen batches are marked and planned
+ * in the background (`planOutsideLock`), and the result says they are being planned. Without it the call waits for the
+ * planning, as tests and one-off callers expect.
+ */
+export async function dispatchProject(projectId: string, deps: DispatchDeps = {}, options: { outsideLock?: boolean } = {}): Promise<DispatchResult> {
+  clearStalePlanningMarks(projectId);
   releaseInterruptedPlans(projectId);
   try {
     triageQueue(projectId, { gitMode: deps.gitMode });
@@ -1154,7 +1292,11 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     // A planned session that waits for a running one is not changing anything yet: a few batches may use its areas
     // meanwhile (BACKFILLS_PER_WAITING_PLAN each), so one long session does not hold back everything that plan touches.
     const yielding = new Set(plansWaitingForArea(projectId).filter((session) => backfillCount(session.id) < BACKFILLS_PER_WAITING_PLAN).map((session) => session.id));
-    const holders = sessionsHoldingAreas(projectId).map((session) => ({ id: session.id, areas: sessionAreas(session) }));
+    const holders = [
+      ...sessionsHoldingAreas(projectId).map((session) => ({ id: session.id, areas: sessionAreas(session) })),
+      // A batch still being planned has no session yet: its predicted areas are taken all the same.
+      ...[...batchesBeingPlanned].filter((batch) => batch.projectId === projectId && !batch.sessionCreated).map((batch) => ({ id: batch.title, areas: batch.areas }))
+    ];
     const chosen: TaskBatch[] = [];
     const waiting: WaitingBatch[] = [];
     for (const batch of groupTasks(ready)) {
@@ -1196,7 +1338,9 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     const affordable: TaskBatch[] = [];
     let spendAsked: DispatchResult | undefined;
     for (const batch of chosen) {
-      const spend = checkSpend(policy.rules, projectId, estimateSessionCostUsd(projectId) * (affordable.length + 1));
+      // Batches still being planned have no session or spend yet: count them like the ones chosen in this pass.
+      const planningNow = [...batchesBeingPlanned].filter((other) => other.projectId === projectId).length;
+      const spend = checkSpend(policy.rules, projectId, estimateSessionCostUsd(projectId) * (planningNow + affordable.length + 1));
       // A person already allowed this batch to go over (and the first attempt did not get as far as a session).
       if (spend.outcome === "ask" && !batch.tasks.every((task) => task.spendApprovedAt)) {
         const answer = askBatchSpend(projectId, batch.tasks, spend);
@@ -1204,6 +1348,12 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
         break;
       }
       affordable.push(batch);
+    }
+    if (options.outsideLock && affordable.length) {
+      // Each batch takes its planning slot now, under the lock, and is planned after the lock is let go.
+      for (const batch of affordable) planOutsideLock(projectId, batch.tasks, batch.areas, (onSessionCreated) => launchBatch(projectId, batch.tasks, deps, { onSessionCreated }));
+      const count = affordable.length;
+      return { status: "waiting", reason: `Planning ${count} batch${count === 1 ? "" : "es"} in the background.`, code: "dispatched" };
     }
     // Plan and start the affordable batches side by side: the plan lane and the session limits do the throttling.
     // Planning takes minutes: hold the slots so a pass of another project does not plan past the global cap meanwhile.
@@ -1412,14 +1562,19 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
   if (!projectId) {
     return { status: "idle", reason: "the tasks are no longer queued" };
   }
-  return withProjectLock(projectId, async () => {
+  // The tasks are chosen and marked under the lock; the planning, which takes minutes, runs after it is let go.
+  const chosen = await withProjectLock(projectId, async (): Promise<DispatchResult | BatchBeingPlanned> => {
+    // A mark a restart left would swallow the answer: clear those first. A task a batch is planning already is left to
+    // it, before anything else looks at it.
+    clearStalePlanningMarks(projectId);
+    const open = taskIds.filter((id) => getImprovementTask(id)?.dispatchState !== "planning");
     // A record task whose line is in the change log, or cannot be checked there, is not run without asking.
-    const recorded = checkRecordTasks(projectId, deps.gitMode, taskIds);
+    const recorded = checkRecordTasks(projectId, deps.gitMode, open);
     // Read again under the lock: a pass that was running may have taken them.
-    const tasks = taskIds
+    const tasks = open
       .filter((id) => !recorded.held.includes(id))
       .map((id) => getImprovementTask(id))
-      .filter((task): task is ImprovementTask => task?.status === "queued" && !task.dispatchSessionId && !task.suspectedFixedByTaskId);
+      .filter((task): task is ImprovementTask => task?.status === "queued" && !task.dispatchSessionId && !task.suspectedFixedByTaskId && task.dispatchState !== "planning");
     if (!tasks.length) {
       if (recorded.decisionIds.length) {
         return { status: "asked", decisionIds: recorded.decisionIds, code: "decision_pending" } satisfies DispatchResult;
@@ -1433,12 +1588,13 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
       patchImprovementTask(task.id, { dispatchState: undefined, dispatchAttempts: 0, holdUntil: undefined, holdReason: undefined });
       clearFailures("task", task.id);
     }
-    return launchBatch(
-      projectId,
-      tasks.map((task) => getImprovementTask(task.id)!),
-      deps
-    );
+    const fresh = tasks.map((task) => getImprovementTask(task.id)!);
+    // Planned without the lock, approved work takes a planning slot like a pass's batch (planOutsideLock), so a pass
+    // meanwhile cannot plan past the session limit. A person's approval may still go over it: the slot is counted, not
+    // required.
+    return planOutsideLock(projectId, fresh, batchAreas(fresh), (onSessionCreated) => launchBatch(projectId, fresh, deps, { onSessionCreated }));
   });
+  return "done" in chosen ? chosen.done : chosen;
 }
 
 /** Remembers that a person allowed going over the budget for these tasks, so a failed first start does not ask again. */
@@ -1446,7 +1602,7 @@ export function allowOverBudget(taskIds: string[], now: Date = new Date()): void
   for (const id of taskIds) {
     const task = getImprovementTask(id);
     // Never on work already under way: the mark would outlive it and let a later run go over budget unasked.
-    if (task?.status !== "queued" || task.dispatchSessionId) continue;
+    if (task?.status !== "queued" || task.dispatchSessionId || (task && isBeingPlanned(task, improvementTaskProjectId(task) ?? ""))) continue;
     patchImprovementTask(id, { spendApprovedAt: now.toISOString(), holdUntil: undefined, holdReason: undefined });
   }
 }

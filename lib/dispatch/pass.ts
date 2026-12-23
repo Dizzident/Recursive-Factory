@@ -40,7 +40,9 @@ export function runProjectPass(projectId: string, options: { deps?: DispatchDeps
       return undefined;
     }
     const startedSessionIds = await startProjectWaitingSessions(projectId, options.deps, { force: options.force });
-    const result = await dispatchProject(projectId, options.deps);
+    // The lock is held while batches are chosen, not while they are planned: approved sessions start and the next pass
+    // runs while a plan and its owners' review take their minutes.
+    const result = await dispatchProject(projectId, options.deps, { outsideLock: true });
 
     let code: ReasonCode = result.code ?? "nothing_queued";
     if (code === "nothing_queued") {

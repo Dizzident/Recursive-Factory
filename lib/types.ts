@@ -393,10 +393,14 @@ export interface ImprovementTask {
   proposalId?: string;
   /** Set by a workflow that needs the task ahead of others (an incident fix); otherwise the proposal grade ranks it. */
   priority?: number;
-  /** Autopilot dispatch state: the session working on it, failed attempts, and whether it declined or blocked. */
+  /**
+   * Autopilot dispatch state: the session working on it, failed attempts, and whether it declined or blocked.
+   * "planning": a dispatcher pass or an approved decision chose it, and it is being planned outside the dispatch lock
+   * (lib/autonomy/dispatcher.ts); cleared once its session exists or the planning ends.
+   */
   dispatchSessionId?: string;
   dispatchAttempts?: number;
-  dispatchState?: "declined" | "blocked";
+  dispatchState?: "declined" | "blocked" | "planning";
   /** The dispatcher leaves the task alone until this time (rejected plan, budget "not now", backoff after a failure). */
   holdUntil?: string;
   holdReason?: "rejected_plan" | "spend" | "failure";

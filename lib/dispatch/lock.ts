@@ -1,4 +1,9 @@
-/** One dispatcher action per project at a time: passes, waiting-session starts and approved decisions queue up here. */
+/**
+ * One dispatcher action per project at a time: passes, waiting-session starts and approved decisions queue up here.
+ * A pass (`runProjectPass`) and an approved decision plan the batches they choose after the lock is let go
+ * (`planOutsideLock` in lib/autonomy/dispatcher.ts); `dispatchProject` without `outsideLock` (`runDispatcherOnce`,
+ * tests) still plans while holding it.
+ */
 const globalLocks = globalThis as typeof globalThis & { __rfDispatchLocks?: Map<string, Promise<unknown>> };
 const locks = (globalLocks.__rfDispatchLocks ??= new Map<string, Promise<unknown>>());
 

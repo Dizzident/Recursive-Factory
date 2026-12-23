@@ -78,9 +78,12 @@ function mergeable(task: ImprovementTask): boolean {
   return task.type !== "playbook_update" && task.type !== "documentation_update";
 }
 
-/** Still going to be worked on: waiting for dispatch, or in a session. Nothing is merged into any other task. */
+/**
+ * Still going to be worked on: waiting for dispatch, being planned, or in a session. Nothing is merged into any other
+ * task. A task being planned ("planning", lib/autonomy/dispatcher.ts) is still a survivor a later duplicate merges into.
+ */
 function workable(task: ImprovementTask): boolean {
-  if (task.dispatchState || task.suspectedFixedByTaskId) return false;
+  if ((task.dispatchState && task.dispatchState !== "planning") || task.suspectedFixedByTaskId) return false;
   return (task.status === "queued" && !task.dispatchSessionId) || (task.status === "testing" && Boolean(task.dispatchSessionId));
 }
 

@@ -9,6 +9,8 @@ export type DispatchEventKind =
   | "decision_answered"
   | "settings_changed"
   | "spend_window"
+  /** A batch planned outside the dispatch lock finished planning, or failed to. */
+  | "planned"
   | "boot";
 
 /** Used for changes that concern every project (the global session cap). */
