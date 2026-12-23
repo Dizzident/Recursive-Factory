@@ -9,6 +9,7 @@ import { getDispatchController } from "@/lib/dispatch/controller";
 import { getLogger } from "@/lib/logging/logger";
 import { runDiskMaintenance } from "@/lib/maintenance/disk-maintenance";
 import { failOrphanedPlaybookRuns, installOwnerTemplatesForAllProjects, seedPlaybookTemplates } from "@/lib/mock-db";
+import { failInterruptedPlanJobs } from "@/lib/plan-job";
 import { syncPlaybookSchedules } from "@/lib/playbooks/schedule";
 import { ensureSchedulerStarted, registerJob, unregisterJob } from "@/lib/scheduler";
 import { reconcileAllWorktrees } from "@/lib/session-workspace";
@@ -86,8 +87,9 @@ export function ensureApplicationRuntimeStarted(): void {
   // Background Claude jobs live in-process; recover what a restart interrupted.
   const requeuedReflections = recoverPendingReflections();
   const interruptedInvestigations = failInterruptedInvestigations();
-  if (requeuedReflections || interruptedInvestigations) {
-    logger.info("background jobs recovered", { requeuedReflections, interruptedInvestigations });
+  const interruptedPlanJobs = failInterruptedPlanJobs();
+  if (requeuedReflections || interruptedInvestigations || interruptedPlanJobs) {
+    logger.info("background jobs recovered", { requeuedReflections, interruptedInvestigations, interruptedPlanJobs });
   }
 
   // Worktrees of sessions that no longer exist go (their uncommitted work is rescued to a branch first).

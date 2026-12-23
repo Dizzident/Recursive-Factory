@@ -37,6 +37,7 @@ import type { OneShotRunner, SessionPlanResult } from "@/lib/claude/session-plan
 import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
+import { isPlanJobActive } from "@/lib/plan-job";
 import { areasFromPaths, changedPathsFromPlanText, firstConflict, predictAreas, SHAREABLE_AREAS } from "@/lib/dispatch/areas";
 import type { ReasonCode } from "@/lib/dispatch/cadence";
 import { isProjectLocked, withProjectLock } from "@/lib/dispatch/lock";
@@ -795,6 +796,12 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     });
     if (!revised.ok) {
       logger.warn("could not revise a plan after owner review", context);
+      break;
+    }
+    // A person may have acted, or a manual plan job may be writing this session's plan, while this revision was made.
+    const current = getSessionById(sessionId);
+    if (!current || isPlanJobActive(current) || current.status !== "approved") {
+      logger.info("a plan revision was not saved: the session is being planned or has moved on", { ...context, status: current?.status });
       break;
     }
     facts = planFacts(revised, facts.owners);

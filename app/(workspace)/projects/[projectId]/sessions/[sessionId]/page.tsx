@@ -12,6 +12,7 @@ import { SessionStatusBadge } from "@/components/status-badge";
 import { requireProjectAccess } from "@/lib/access-control";
 import { listPausedConversations } from "@/lib/agent-host/paused";
 import { canRetryIntegration } from "@/lib/integration";
+import { isPlanJobActive } from "@/lib/plan-job";
 import { getAgentById, getParentRepositoryByProjectId, getProjectById, getSessionById } from "@/lib/mock-db";
 import { formatSeconds, INTEGRATION_STATUS_LABELS } from "@/lib/session-status";
 import { parsePlanSummary } from "@/lib/session-sim";
@@ -19,14 +20,11 @@ import type { Session } from "@/lib/types";
 import { proposePlanAction, pushSessionBranchAction, retryIntegrationAction, retryReflectionAction, setStatusAction } from "./actions";
 
 export default async function SessionRunnerPage({
-  params,
-  searchParams
+  params
 }: {
   params: Promise<{ projectId: string; sessionId: string }>;
-  searchParams: Promise<{ planError?: string; planAuth?: string; draft?: string }>;
 }) {
   const { projectId, sessionId } = await params;
-  const { planError, planAuth, draft } = await searchParams;
   const user = await requireProjectAccess(projectId);
   const project = getProjectById(projectId);
   const session = getSessionById(sessionId);
@@ -40,6 +38,8 @@ export default async function SessionRunnerPage({
   const canViewFullLog = user.role === "power_user" || user.role === "admin";
   const planSummary = session.planSummary ?? parsePlanSummary(session.plan);
   const canManageClaudeLogin = user.role === "power_user" || user.role === "admin";
+  const planJob = session.planJob;
+  const planning = isPlanJobActive(session);
   const reflectionInProgress = session.reflectionStatus === "pending" || session.reflectionStatus === "running";
   // Feedback check-in: a just-finished session, or a plan that was just proposed.
   const finishedNow = (session.status === "completed" || session.status === "failed") && isRecent(session.updatedAt);
@@ -171,11 +171,19 @@ export default async function SessionRunnerPage({
               </div>
             </div>
 
-            {planError ? (
+            {planning ? (
+              <div role="status" className="border border-neutral-900 bg-black p-4 text-sm text-muted">
+                <AutoRefresh />
+                <p className="animate-pulse text-accent">{planJob!.state === "queued" ? "Waiting in the planning queue" : "Generating plan"}</p>
+                <p className="mt-1 text-xs">The owners are consulted and the plan is written in the background. You can leave this page.</p>
+              </div>
+            ) : null}
+
+            {planJob?.state === "failed" ? (
               <div role="alert" className="border-l-4 border-danger bg-panel p-4 text-sm">
                 <p className="font-semibold uppercase tracking-wider text-danger">Plan Generation Failed</p>
-                <p className="mt-1 text-danger">{planError}</p>
-                {planAuth ? (
+                <p className="mt-1 text-danger">{planJob.error}</p>
+                {planJob.authUnavailable ? (
                   canManageClaudeLogin ? (
                     <Link href={`/projects/${projectId}/claude-login`} className="mt-2 inline-block text-accent">
                       Sign in to Claude for this project
@@ -195,12 +203,13 @@ export default async function SessionRunnerPage({
                 <textarea
                   name="refinement"
                   rows={4}
-                  defaultValue={draft ?? session.refinement ?? ""}
+                  readOnly={planning}
+                  defaultValue={planJob?.refinement ?? session.refinement ?? ""}
                   placeholder="Use Next.js, no new repos, maintain existing coding standards."
                   className="rf-input mt-2 border-accentAlt"
                 />
               </label>
-              <PendingSubmitButton pendingLabel="Generating Plan…" className="rf-button-primary bg-accentAlt text-black">
+              <PendingSubmitButton pendingLabel="Queuing Plan…" disabled={planning} className="rf-button-primary bg-accentAlt text-black">
                 Propose Plan
               </PendingSubmitButton>
             </form>

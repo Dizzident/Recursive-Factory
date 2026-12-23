@@ -111,6 +111,8 @@ export interface Session {
   areas?: string[];
   /** The commit the session's branch was created from: its own work is what comes after it. */
   baseCommit?: string;
+  /** A manual plan proposal waiting in or running on the plan lane, or how the last one failed (lib/plan-job.ts). */
+  planJob?: PlanJob;
   /** The commit the current plan was written against (lib/plan-drift.ts). Absent on older sessions. */
   planCommit?: string;
   /** Why an approved session has not started yet (no free slot, or an area conflict with a running session). */
@@ -125,6 +127,20 @@ export interface Session {
   logFilePath: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PlanJob {
+  id: string;
+  state: "queued" | "running" | "failed";
+  requesterId: string;
+  /** What the requester typed with the request; kept so the page can show it again. */
+  refinement: string;
+  queuedAt: string;
+  startedAt?: string;
+  updatedAt: string;
+  error?: string;
+  /** The failure was a missing Claude login. */
+  authUnavailable?: boolean;
 }
 
 export interface PriorWorkReference {

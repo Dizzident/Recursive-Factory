@@ -1938,6 +1938,11 @@ export function listSessionsForUserProjects(userId: string): Session[] {
   return listRecords<Session>(TYPE_SESSION).filter((session) => ids.has(session.projectId));
 }
 
+/** Every project's sessions: for restart recovery only, never for a screen. */
+export function listAllSessions(): Session[] {
+  return listRecords<Session>(TYPE_SESSION);
+}
+
 export function listSessionsForProject(projectId: string): Session[] {
   return listRecords<Session>(TYPE_SESSION).filter((session) => session.projectId === projectId);
 }
@@ -3758,6 +3763,8 @@ export function setSessionPlan(
     planCommit: options?.planCommit,
     planSummary: options?.summary ?? session.planSummary,
     refinement: options?.refinement ?? session.refinement,
+    // A saved plan ends the job that was writing one.
+    planJob: undefined,
     status: "approved",
     updatedAt: new Date().toISOString()
   };
@@ -5477,7 +5484,7 @@ export function setProjectMaxParallelSessions(projectId: string, value: number):
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {

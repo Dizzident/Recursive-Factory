@@ -58,7 +58,7 @@ function session(state?: Partial<IntegrationState>, projectId = PROJECT) {
 }
 
 const page = async (sessionId: string) =>
-  renderToStaticMarkup(await SessionRunnerPage({ params: Promise.resolve({ projectId: PROJECT, sessionId }), searchParams: Promise.resolve({}) }));
+  renderToStaticMarkup(await SessionRunnerPage({ params: Promise.resolve({ projectId: PROJECT, sessionId }) }));
 
 async function retry(sessionId: string, projectId = PROJECT) {
   const data = new FormData();

@@ -36,7 +36,7 @@ import {
 import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
 import { askOwner } from "@/lib/playbooks/consult";
 import { MAX_QUESTION_CHARS } from "@/lib/playbooks/owner-run";
-import { consultPlanOwners, isSensitivePath, needsPlanningConsult } from "@/lib/playbooks/plan-owners";
+import { consultPlanOwners, describeUnavailableOwners, isSensitivePath, needsPlanningConsult } from "@/lib/playbooks/plan-owners";
 import { PROJECT, clearBusyProject, clearQueuedTasks, setPolicy } from "./autonomy-helpers";
 
 const SECRET = "sk-ant-abcdefghijklmnopqrstuvwx";
@@ -172,6 +172,29 @@ describe("which batches consult", () => {
     const sent = (id: string) => listPlaybookRuns(id).find((run) => run.owner?.kind === "consult" && run.owner.question?.endsWith(brief))!.owner!.question!;
     const added = `In a project that has \`docs/security/change-log.md\`: ${BUILDER_RULE_CHANGE_LOG} Do not advise that no line is needed.\n`;
     expect(sent(owners().security.id).replace(added, "")).toBe(sent(owners().architect.id));
+  });
+
+  it("starts no consult after the deadline and names the owners it did not reach", async () => {
+    owners();
+    const fake = claude();
+    const brief = "Change the sandbox in lib/project-user-runtime.ts and the schema in lib/mock-db.ts.";
+    const consult = await consultPlanOwners({ projectId: PROJECT, brief, asker: "planner", deadline: Date.now() - 1 }, { oneShot: fake.oneShot });
+    expect(fake.consults).toHaveLength(0);
+    expect(consult.unavailable.map((owner) => [owner.ownerName, owner.why]).sort()).toEqual([["Architect", "time_limit"], ["Security", "time_limit"]]);
+    expect(describeUnavailableOwners(consult.unavailable)).toContain("time limit for planning consults was reached");
+
+    // A consult already running finishes; only the next one is not started.
+    let now = 1000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const slow = claude();
+    const second = await consultPlanOwners(
+      { projectId: PROJECT, brief, asker: "planner", deadline: 2000 },
+      { oneShot: async (input) => ((now = 3000), slow.oneShot(input)) }
+    );
+    clock.mockRestore();
+    expect(slow.consults).toHaveLength(1);
+    expect(second.advice).toContain("says keep it small.");
+    expect(second.unavailable.map((owner) => owner.why)).toEqual(["time_limit"]);
   });
 
   it("consults once however often the plan is revised", async () => {
