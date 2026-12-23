@@ -19,6 +19,7 @@ import {
 } from "@/lib/claude/permission-requests";
 import { PERMISSION_GRACE_MS, resetPermissionRequestsForTests } from "@/lib/claude/permission-state";
 import { attachRuntimeRecorder } from "@/lib/claude/runtime-recorder";
+import * as repo from "@/lib/claude/runtime-session-repo";
 import { getRuntimeSessionById, listPermissionRequests, updateRuntimeSession, upsertPermissionRequest, upsertRuntimeSessionByComposite } from "@/lib/claude/runtime-session-repo";
 import { endRuntimeSession, runMaintenance } from "@/lib/claude/runtime-session-service";
 import { attachRuntimeManager } from "@/lib/claude/session-store";
@@ -250,6 +251,51 @@ describe("who may answer", () => {
     for (const optionId of ["allow", "approve"]) {
       expect(await answer(item, OWNER, optionId)).toEqual({ ok: false, error: "invalid_option" });
     }
+    expect(c.respond).not.toHaveBeenCalled();
+  });
+});
+
+describe("when a check cannot run, nothing is sent", () => {
+  it("lets nobody answer when the conversation's record is gone", async () => {
+    const { c, item } = await asked();
+    getDb().prepare("DELETE FROM claude_runtime_sessions WHERE runtime_session_id = ?").run(c.runtimeSessionId);
+    expect(await answer(item)).toEqual({ ok: false, error: "forbidden" });
+    expect((await browserAnswer(c)).status).toBe(404);
+    expect(c.respond).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing when the owner check throws, from the decision or the browser", async () => {
+    const { c, item } = await asked();
+    const spy = vi.spyOn(repo, "getRuntimeSessionById").mockImplementation(() => {
+      throw new Error("database is locked");
+    });
+    await expect(answer(item)).rejects.toThrow("database is locked");
+    await expect(browserAnswer(c)).rejects.toThrow("database is locked");
+    spy.mockRestore();
+    expect(c.respond).not.toHaveBeenCalled();
+    expect(decision(c)!.status).toBe("open");
+  });
+
+  it("sends nothing when the stored request cannot be read", async () => {
+    const { c, item } = await asked();
+    const spy = vi.spyOn(repo, "listPermissionRequests").mockImplementation(() => {
+      throw new Error("database is locked");
+    });
+    expect(await answer(item)).toMatchObject({ outcome: "The answer was recorded, but continuing failed. See the logs." });
+    spy.mockRestore();
+    expect(c.respond).not.toHaveBeenCalled();
+  });
+
+  it("neither asks nor answers when raising the question throws", async () => {
+    const c = conversation();
+    c.attach();
+    c.ask();
+    const spy = vi.spyOn(repo, "listPermissionRequests").mockImplementation(() => {
+      throw new Error("database is locked");
+    });
+    await later();
+    spy.mockRestore();
+    expect(decision(c)).toBeUndefined();
     expect(c.respond).not.toHaveBeenCalled();
   });
 });
