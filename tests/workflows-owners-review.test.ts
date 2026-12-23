@@ -781,7 +781,7 @@ describe("the words that ask although the hard-stop detector finds nothing", () 
     expect(getImprovementTask(task.id)!.askBeforeStart!.reason).toContain("mentions purging");
   });
 
-  // Threat-model gap 42: words only, so these still start without asking. If one is caught later, update the gap.
+  // Threat-model gap 43: words only, so these still start without asking. If one is caught later, update the gap.
   it.each([
     "Allow anyone to approve plans",
     "Skip the session check in lib/auth/session.ts",

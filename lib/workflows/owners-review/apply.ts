@@ -223,7 +223,7 @@ function participated(run: WorkflowRun, ownerId: string): boolean {
 
 /**
  * Words that make a new or re-ranked task ask although detectHardStops finds nothing. Words only: no sentence is judged,
- * so a negated safeguard asks too, and a risk worded without them does not (docs/security/threat-model.md, gap 42).
+ * so a negated safeguard asks too, and a risk worded without them does not (docs/security/threat-model.md, gap 43).
  */
 const ASK_WORDS: ReadonlyArray<readonly [string, RegExp]> = [
   ["credentials", /credential/],
