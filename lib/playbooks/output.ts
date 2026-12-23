@@ -7,6 +7,7 @@ import { normalizeRepoPath } from "@/lib/playbooks/ownership";
 import { OWNER_TASK_LABELS, QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { applyReviewerGrades, reviewTargetsOf } from "@/lib/playbooks/grading";
 import { createProposalsFromReport } from "@/lib/playbooks/proposals";
+import { markProfileLooseningsListed, profileLooseningDigestLines } from "@/lib/playbooks/profile-digest";
 import { supervisionDigestLines } from "@/lib/playbooks/supervision-metrics";
 import { redactText } from "@/lib/playbooks/text";
 import { MAX_NEW_TASKS } from "@/lib/workflows/owners-review/data";
@@ -77,7 +78,8 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
   const link = runLink(playbook, run);
   let digestWritten = false;
   // Computed here, so installed orchestrators report them without a change to their prompts.
-  const measures = isOrchestrator ? supervisionDigestLines(playbook.projectId, now) : [];
+  const loosened = isOrchestrator ? profileLooseningDigestLines(playbook.projectId, now) : [];
+  const measures = isOrchestrator ? [...supervisionDigestLines(playbook.projectId, now), ...loosened] : [];
   const withMeasures = (detail: string) => (measures.length ? `${detail}\n\n${measures.join("\n")}` : detail);
 
   const attentionFindings = report.findings.filter((finding) => finding.kind === "attention");
@@ -114,6 +116,9 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
     });
     applied.attentionItems += 1;
   }
+
+  // Only once a digest that lists them has been written.
+  if (loosened.length) markProfileLooseningsListed(playbook.projectId, now);
 
   // The orchestrator advises on the queue ("approve X next"); its suggestions belong in the digest, not as new
   // tasks about tasks. Other playbooks' improvement findings become queued tasks.

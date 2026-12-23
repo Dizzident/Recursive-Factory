@@ -885,6 +885,54 @@ export interface PlaybookVersion {
   createdAt: string;
 }
 
+// --- Developer profile (lib/developer-profile.ts) ---
+
+export type DeveloperRuleMode = "report" | "enforce";
+/** What happens to a changed file that matches no language of the profile. */
+export type UnmatchedFileMode = "note" | DeveloperRuleMode;
+/** The checks the app already runs on finished work; a rule may name one. Never a command. */
+export type DeveloperRuleCheck = "typecheck" | "test" | "lint";
+
+export interface DeveloperRule {
+  text: string;
+  mode: DeveloperRuleMode;
+  check?: DeveloperRuleCheck;
+}
+
+export interface DeveloperLanguage {
+  name: string;
+  /** File names only: `*.ts` (an extension) or an exact name such as `Dockerfile`. */
+  patterns: string[];
+  rules: DeveloperRule[];
+}
+
+export interface DeveloperProfileContent {
+  languages: DeveloperLanguage[];
+  unmatched: UnmatchedFileMode;
+}
+
+/** One per project; its id is the project id. */
+export interface DeveloperProfile extends DeveloperProfileContent {
+  id: string;
+  projectId: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DeveloperProfileVersion {
+  id: string;
+  projectId: string;
+  number: number;
+  content: DeveloperProfileContent;
+  note: string;
+  /** The user id of the person who saved it. */
+  author: string;
+  /** How this version is looser than the one before; empty when it is not. */
+  loosened: string[];
+  createdAt: string;
+}
+
 export type ProposalStatus = "pending" | "approved" | "rejected";
 
 export interface PlaybookProposal {

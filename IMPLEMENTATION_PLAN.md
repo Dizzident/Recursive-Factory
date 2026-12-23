@@ -928,3 +928,14 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-792 (s-1404): user journeys for the release check
 
 - [x] it-792: `docs/quality/user-journeys.md` written from the journeys of `SPEC.md` and the code, with covering tests or "not covered"; no code changed
+
+## Application update it-776 (s-1389): developer profile, Part A
+
+- [x] it-776 Part A: a versioned developer profile per project (`lib/developer-profile.ts`, data schema 25), its screen `/playbooks/developer-profile`, its section in the plan and execution prompts, and the finished-work check (`tests/developer-profile*.test.ts`)
+- [ ] it-776 Part B, own task: the developer review (daily), its proposals and the screen that shows and answers them, promotion from report to enforce, and who judges a false positive. Its proposals must not reach a prompt until they pass the owners' instruction gate and a person accepts them (condition of dec-7f74eaba5dec); it must not call `saveDeveloperProfile` on its own
+- [ ] it-776 Part C, own task: seed the profile of p-recursive-factory, every rule in report mode, unmatched files enforce. It must list every tracked file type (notes below) so it cannot block its own work
+
+Notes for Part C. Measured with `git ls-files` at 00e5dc7 on 2026-12-23, counted by extension, or by name where there is none:
+TypeScript `*.ts` 437, `*.tsx` 103, `*.mts` 1; JavaScript `*.mjs` 16 (list `*.js` and `*.cjs` too; none tracked); Markdown `*.md` 67; JSON `*.json` 6; YAML `*.yml` 2 (list `*.yaml` too); shell `*.sh` 4; CSS `*.css` 1; `Dockerfile`; text `*.txt` 4; images `*.jpg` 4; `.env.example`, `.gitignore`, `.gitattributes`, `.dockerignore`, `LICENSE`, `claude` (the fixture `tests/fixtures/bin/claude`). No SQL or HTML file is tracked. Count again before seeding.
+The word check refuses some rules the request lists ("logs through getLogger", "Database access only through better-sqlite3"): reword them or leave them to the owners' instruction files.
+
