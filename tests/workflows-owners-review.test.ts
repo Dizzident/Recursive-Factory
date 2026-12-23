@@ -536,6 +536,16 @@ describe("a disagreement that involves a hard stop", () => {
     expect(created()[0]!.askBeforeStart!.reason).toContain("The owners disagreed");
   });
 
+  it("does not let a person's yes take a run past its 8 new tasks", async () => {
+    const titles = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel"].map((name) => ({ title: `${name} cleanup of the scheduler` }));
+    await review({ ...script, review: { architect: { findings: [{ title: "Delete the audit table" }, ...titles] } } });
+    expect(created()).toHaveLength(8);
+    await answerDecision({ itemId: decision().id, user: { id: "u-standard", role: "standard" as UserRole }, optionId: "apply" });
+    expect(created()).toHaveLength(8);
+    expect(created().map((task) => task.description)).not.toContain("Delete the audit table");
+    expect(chatText()).toContain("the limit of 8 new tasks");
+  });
+
   it("changes nothing when the person leaves them", async () => {
     await review(script);
     await answerDecision({ itemId: decision().id, user: { id: "u-standard", role: "standard" as UserRole }, optionId: "leave" });
