@@ -11,4 +11,4 @@ Accepted, the move and the opt-in, by Claude acting as operator, to whom the pro
 
 This differs from the proposed task in `../proposals/maintenance-user.md` (it-671), which would run the audit as a separate `rf-maint` user. That proposal is unchanged.
 
-**Consequences.** Project `.npmrc` settings are ignored, so for a project with a private registry a clean result can cover packages that were never checked. The decision above does not cover this weakening, and no person has accepted it (`../security/change-log.md`). The result can be steered by the project; limits in `../security/threat-model.md` gap 37.
+**Consequences.** Project `.npmrc` settings are not given to npm. A checkout that sets a registry, CA or proxy there reads as unknown. The result can be steered by the project; limits in `../security/threat-model.md` gap 37.

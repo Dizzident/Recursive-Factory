@@ -13,6 +13,7 @@ import { join } from "node:path";
 
 import { findUnsafeGitConfigKeys, HARDENING_ARGS } from "@/lib/git-runtime";
 import { buildMaintenanceEnv } from "@/lib/maintenance-command";
+import { readProjectFile } from "@/lib/project-files";
 import { ensureProjectUnixIdentity, isCredentialedProxy, MAX_ASYNC_OUTPUT, runAsProjectUserAsync } from "@/lib/project-user-runtime";
 
 const GIT_TIMEOUT_MS = 30_000;
@@ -22,6 +23,20 @@ const PACKAGE_FILES = [
   { name: "package-lock.json", maxBytes: 20 * 1024 * 1024 }
 ];
 const MAX_REPORT_BYTES = 10 * 1024 * 1024;
+/** The npm config files of the checkout that `npm audit --prefix <checkout>` would obey. */
+const CHECKOUT_NPMRC_FILES = [".npmrc", "etc/npmrc"];
+/** A registry (scoped too), a CA or CA file (per registry too), or any proxy setting. */
+const NETWORK_KEY = /(?:(?:^|:)(?:registry|ca|cafile)|proxy)(?:\[\])?$/;
+
+function setsNetworkSetting(npmrc: string): boolean {
+  return npmrc.split(/[\r\n]+/).some((line) => {
+    const text = line.trim();
+    if (text.startsWith("#") || text.startsWith(";")) return false;
+    const key = text.split("=")[0].split(/[;#]/)[0].trim();
+    // npm unquotes and unescapes keys and expands ${VAR} in them. Such a key is not worked out here: it counts.
+    return /["'\\$]/.test(key) || NETWORK_KEY.test(key);
+  });
+}
 
 export async function runNpmAudit(projectId: string, checkout: string): Promise<{ code: number; stdout: string; stderr: string }> {
   // The runner would drop such a value and npm would try without the proxy; report unknown instead.
@@ -83,6 +98,14 @@ export async function runNpmAudit(projectId: string, checkout: string): Promise<
     const tree = await run("git", [...git, "--no-replace-objects", "ls-tree", "--name-only", "HEAD", "--", "npm-shrinkwrap.json"], GIT_TIMEOUT_MS);
     if (tree.timedOut || tree.status !== 0) throw new Error("the committed files could not be listed");
     if (tree.stdout.trim()) throw new Error("the repository commits npm-shrinkwrap.json, which this audit does not read");
+
+    // The audit ignores the project's npm config. Where that config names another registry, CA or proxy, a result from
+    // the default ones could read clean for packages never checked. Read as the project's user; a link is refused.
+    for (const file of CHECKOUT_NPMRC_FILES) {
+      if (setsNetworkSetting(readProjectFile(identity, join(checkout, file)) ?? "")) {
+        throw new Error(`the checkout's ${file} sets a registry, CA or proxy, which this audit does not use`);
+      }
+    }
 
     for (const { name, maxBytes } of PACKAGE_FILES) {
       const blob = await capture("git", [...git, "--no-replace-objects", "cat-file", "blob", `HEAD:${name}`], GIT_TIMEOUT_MS, `stdout-${name}`, maxBytes);

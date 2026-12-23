@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import type * as ChildProcess from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chownSync, existsSync, fstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { chownSync, existsSync, fstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -253,6 +253,54 @@ describe("npm audit runs as the project's user", () => {
       });
     }
   }
+
+  const refused = [
+    "registry=https://planted.invalid/",
+    "cafile=/planted/ca.pem",
+    "  @acme:registry = https://planted.invalid/",
+    "ca[]=planted",
+    "ca=planted",
+    "//planted.invalid/:cafile=/planted/ca.pem",
+    "proxy=http://planted.invalid",
+    "https-proxy=http://planted.invalid",
+    "noproxy=planted.invalid",
+    "\uFEFFregistry=https://planted.invalid/",
+    "save-exact=true\rregistry=https://planted.invalid/",
+    "registry;note=https://planted.invalid/",
+    '"registry"=https://planted.invalid/',
+    "'cafile'=/planted/ca.pem",
+    "${UNSET_PREFIX?}registry=https://planted.invalid/"
+  ];
+  for (const file of [".npmrc", "etc/npmrc"]) {
+    for (const line of refused) {
+      it(`reads ${file} holding ${JSON.stringify(line)} as unknown and does not start npm`, async () => {
+        const { collectNpmAudit } = await load();
+        const root = checkout();
+        mkdirSync(join(root, "etc"));
+        writeFileSync(join(root, file), `# settings\n${line}\n`);
+        const text = await collectNpmAudit(context(root));
+        expect(text).toContain("Treat as unknown, not as clean");
+        expect(text).not.toContain("planted");
+        expect(calls.filter((call) => call.command === "npm")).toEqual([]);
+      });
+    }
+  }
+
+  it("reads a linked .npmrc as unknown and does not start npm", async () => {
+    const { collectNpmAudit } = await load();
+    const root = checkout();
+    writeFileSync(join(root, "elsewhere"), "save-exact=true\n");
+    symlinkSync(join(root, "elsewhere"), join(root, ".npmrc"));
+    expect(await collectNpmAudit(context(root))).toContain("Treat as unknown, not as clean");
+    expect(calls.filter((call) => call.command === "npm")).toEqual([]);
+  });
+
+  it("still audits with an .npmrc that sets no registry, CA or proxy", async () => {
+    const { collectNpmAudit } = await load();
+    const root = checkout();
+    writeFileSync(join(root, ".npmrc"), "# registry=https://old.invalid/\n; cafile=/old\nsave-exact=true\nengine-strict=true\n//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n");
+    expect(await collectNpmAudit(context(root))).toContain("lodash [high]");
+  });
 
   it("audits what is committed, not an uncommitted edit (real git, fake npm)", async () => {
     const { collectNpmAudit, resolveProjectUnixIdentity, ensureProjectUnixIdentity } = await load();
