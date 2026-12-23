@@ -1,6 +1,7 @@
 /**
  * Reading a mention for intent. Only a sentence written wholly in one of a few closed protective forms ("never force
- * push", "do not log secrets", "no payments") sets its mentions aside; every other mention counts, because a false
+ * push", "do not log secrets", "no payments") sets its mentions aside; every other mention counts (a credential only
+ * when something is done with it, `actsOnMention`), because a false
  * positive costs one question and a false negative lets the app decide what it must never decide. Pure.
  */
 
@@ -56,6 +57,8 @@ const PROTECTIVE = (({ leadIns, negators, historyPhrases, branches, handlingPhra
 
 /** Words that show a sentence speaks of keeping something from happening. */
 const PROTECTIVE_WORDS = /\b(redacted|masked|scrubbed|untouched|unchanged|excluded|out of scope|left (?:alone|untouched))\b/i;
+/** A negator anywhere, also joined to other text ("no-secrets", "_never"): wider than \`words\`, which keeps a compound whole. */
+const ANY_NEGATOR = new RegExp(`\\b(?:${[...NEGATORS].join("|")})\\b`, "i");
 
 /** Negating one of these takes a protection away ("will not require a password", "no token is checked"). */
 const SAFEGUARD = /\b(requir\w*|need\w*|ask\w*|check\w*|verif\w*|validat\w*|enforc\w*|prompt\w*|demand\w*|request\w*|confirm\w*|authenticat\w*|authori[sz]\w*|protect\w*|hash\w*|encrypt\w*)\b/i;
@@ -128,7 +131,7 @@ function everyMatch(pattern: RegExp): RegExp {
 export function setAsideSentences(text: string, pattern: RegExp): number[] {
   const search = everyMatch(pattern);
   return splitSentences(text).flatMap((sentence, position) => {
-    const negated = PROTECTIVE_WORDS.test(sentence) || words(sentence).some((word) => NEGATORS.has(word));
+    const negated = PROTECTIVE_WORDS.test(sentence) || ANY_NEGATOR.test(sentence.replace(/_/g, " ").replace(/’/g, "'"));
     search.lastIndex = 0;
     for (let match = search.exec(sentence); match; match = search.exec(sentence)) {
       if (PROTECTIVE.test(sentence) || (negated && !actsOnMention(sentence, match.index, match[0]))) return [position];

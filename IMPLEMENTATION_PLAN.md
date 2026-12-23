@@ -762,4 +762,4 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-587: remove the never-applied `maxLines` risk limit
 - [x] it-593: finished work runs `npm run lint`
 - [x] it-593: integration and CI run `npm run lint`
-- [ ] it-567: closed sentence forms replace the hard-stop exception lists
+- [x] it-567: closed sentence forms replace the hard-stop exception lists

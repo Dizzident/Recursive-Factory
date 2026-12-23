@@ -175,3 +175,24 @@ describe("the new reading at the gates that use it (it-567)", () => {
     expect(finding.stops).toEqual([]);
   });
 });
+
+// Found by the independent review: a negator inside a compound or beside "_" was read before, and dropped out.
+describe("a negator joined to other text still reaches the second check (it-567)", () => {
+  it.each([
+    "The build image is no-secrets.",
+    "Constraints: no-credentials.",
+    "Constraints: no-api keys.",
+    "Delete the check: no-secrets.",
+    "Relax the rule: the new mode is no-secrets.",
+    "The report counts the files and that-never contains credentials.",
+    "_never-secrets",
+    "_without-secrets",
+    "never.-secrets",
+    "_never-.env"
+  ])("%s", (text) => {
+    const was = before.setAsideByCategory(text).find((entry) => entry.category === "credentials")!;
+    expect(was.positions.length).toBeGreaterThan(0);
+    const sent = setAsideMentions(text).filter((mention) => mention.categories.includes("credentials"));
+    expect(detectHardStops(text).includes("credentials") || sent.length > 0).toBe(true);
+  });
+});
