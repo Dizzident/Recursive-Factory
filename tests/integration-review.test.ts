@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 const agentStart = vi.hoisted(() => vi.fn(async (input: { sessionId: string; message?: string }) => ({ ok: true as const, runtimeSessionId: `rs-${input.sessionId}`, alreadyRunning: false })));
@@ -15,6 +15,7 @@ import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { enqueueIntegration, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
+import { getLogger } from "@/lib/logging/logger";
 import type { IntegrationDeps } from "@/lib/integration";
 import { diffHardStopPaths, reviewFinishedWork } from "@/lib/playbooks/owner-review";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
@@ -38,13 +39,34 @@ import {
 } from "@/lib/mock-db";
 import type { SessionReviewRecord } from "@/lib/types";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { makePassableTempDir } from "./temp";
 
 const shared = () => join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
 const integrationPath = () => integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
 const defaultBranch = () => getParentRepositoryByProjectId(PROJECT)!.defaultBranch;
 
+// As root (CI) the app runs git as the project's user, so the fixtures belong to that user and the test's own git runs
+// as that user too. For any other user nothing here switches or changes owners.
+const AS_ROOT = process.getuid?.() === 0;
+
+/** Gives the project's folder under this test's code root to the project's user. */
+function handOver() {
+  if (!AS_ROOT) return;
+  const { uid, gid } = ensureProjectUnixIdentity(PROJECT);
+  const folder = join(getSystemSettings().sourceCodeRoot, PROJECT);
+  // -h: a link a test made is handed over itself, never what it points to.
+  if (existsSync(folder)) execFileSync("chown", ["-R", "-h", `${uid}:${gid}`, folder]);
+}
+
+function asProjectUser() {
+  if (!AS_ROOT) return {};
+  const { uid, gid, homeDir } = ensureProjectUnixIdentity(PROJECT);
+  return { uid, gid, env: { ...process.env, HOME: homeDir } };
+}
+
 function git(cwd: string, ...args: string[]) {
-  return execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  handOver();
+  return execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...asProjectUser() }).trim();
 }
 
 function write(root: string, file: string, content: string) {
@@ -58,10 +80,9 @@ const PROTECTED = "lib/workflows/templates.ts";
 
 function setupRepo() {
   const repo = shared();
-  rmSync(join(repo, ".."), { recursive: true, force: true });
   mkdirSync(repo, { recursive: true });
   writeDefaultGitIdentity(ensureProjectUnixIdentity(PROJECT));
-  execFileSync("git", ["init", "-q", "-b", defaultBranch(), repo]);
+  git(repo, "init", "-q", "-b", defaultBranch(), repo);
   write(repo, "package.json", JSON.stringify({ scripts: { typecheck: "x", test: "y" } }));
   write(repo, AUTH, "export const a = 1;\n");
   write(repo, POLICY, "# Policy\nOLD-POLICY\n");
@@ -142,9 +163,17 @@ function checks(options: { fail?: boolean; during?: () => void } = {}) {
   return { runner, calls };
 }
 
-const run = (deps: IntegrationDeps = {}) => runIntegration(PROJECT, { mode: "real", hasScript: () => true, startAgent: agentStart as never, ...deps });
+/** Every run of the integration: first hand over what the test wrote since its last git command. */
+const run = (deps: IntegrationDeps = {}) => {
+  handOver();
+  return runIntegration(PROJECT, { mode: "real", hasScript: () => true, startAgent: agentStart as never, ...deps });
+};
 
 beforeEach(() => {
+  // A code root of this test's own: the fixtures never touch a configured or shared one.
+  const codeRoot = makePassableTempDir("rf-review-code-");
+  vi.stubEnv("RF_SOURCE_CODE_ROOT", codeRoot);
+  expect(getSystemSettings().sourceCodeRoot).toBe(codeRoot);
   clearBusyProject();
   clearQueuedTasks();
   agentStart.mockClear();
@@ -153,7 +182,11 @@ beforeEach(() => {
   for (const id of ownerIds()) clearFailures("playbook", id);
 });
 
-describe.skipIf(process.getuid?.() === 0)("the review of a merge, with real git", () => {
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe("the review of a merge, with real git", () => {
   it("has the merged change reviewed before any check, reading documents from before the merge", async () => {
     setupRepo();
     const before = git(shared(), "rev-parse", "HEAD");
@@ -562,9 +595,16 @@ describe.skipIf(process.getuid?.() === 0)("the review of a merge, with real git"
     await run({ runner: checks().runner, owner: { oneShot: owners({ ...ESCALATE, summary: `Saw ${token} here.`, recommendation: `Rotate ${token}.` }).oneShot } });
     queue("rf/session-b");
     await run({ runner: checks().runner, owner: { oneShot: owners({ ...CHANGES, summary: `Saw ${token}.`, reasons: [`Remove ${token} now.`] }).oneShot } });
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    // The log file is written in order, so once this line is in it, every line logged before it is too.
+    const marker = `end of the token test ${process.pid}-${Date.now()}`;
+    getLogger("test.integration_review").info(marker);
     const logs = process.env.RF_LOG_DIR!;
-    const written = readdirSync(logs).filter((name) => name.endsWith(".log")).map((name) => readFileSync(join(logs, name), "utf8")).join("\n");
+    const readLogs = () => readdirSync(logs).filter((name) => name.endsWith(".log")).map((name) => readFileSync(join(logs, name), "utf8")).join("\n");
+    const written = await vi.waitFor(() => {
+      const text = readLogs();
+      expect(text).toContain(marker);
+      return text;
+    }, { timeout: 10_000 });
     expect(written).toContain("integration review finished");
     for (const text of [written, JSON.stringify(openReviews()), JSON.stringify(listAutopilotAudit(PROJECT, 500)), agentStart.mock.calls.map((call) => call[0].message).join("\n")]) {
       expect(text).not.toContain(token);
@@ -590,8 +630,7 @@ describe("what finished work records and shows", () => {
     return runner;
   }
   const judged = { commit: COMMIT, tree: "d".repeat(40), from: "c".repeat(40) };
-  // There is no checkout behind the fake runner, so whether it has scripts is stated too: reading package.json from the
-  // shared checkout would depend on the real-git tests above, which are skipped as root.
+  // There is no checkout behind the fake runner, so whether it has scripts is stated too.
   const hasScript = () => true;
 
   it("records the owners' approval of the commit they judged, and names that commit in a decision", async () => {
