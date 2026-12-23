@@ -870,3 +870,12 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [ ] it-743, person: check on a phone-sized screen that the autonomy rule table scrolls and the page does not
 - [x] it-745: the pipeline, playbook and Admin pages show fixed sentences for error codes (`lib/error-messages.ts`, `tests/error-messages.test.tsx`)
 - [ ] it-745, follow-up: the same for Workflows ("Not done:"), Dashboard `decisionError`, project page `ask_…` and the playbook pages' `toast`
+
+## Application update it-726 (s-1345): Quality Manager owner
+
+- [ ] it-726 safety tests first: evidence filter, send-back rule, unreadable changes, no plan approval, no stop clearance (fakes only)
+- [ ] it-726: `quality-manager-owner` template, factory-only installation and schedule, upgrade of saved workflows
+- [ ] it-726: evidence-only review verdict, finished-work routing and the "Quality review" step
+- [ ] it-726: release review beside the QA journeys slot, quality signals collector, rerun records, daily run tasks
+- [ ] it-726: documents, decision record, security change log, unanchored review pass
+- [ ] it-726, person: make one real Quality Manager review and daily run after deploy (no real Claude call was made)

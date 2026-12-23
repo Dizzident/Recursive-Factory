@@ -40,7 +40,7 @@ import {
   DEFAULT_PLAN_LANE_SIZE,
   normalizeLimit
 } from "@/lib/parallel/limits";
-import { OWNER_TEMPLATES, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
+import { FACTORY_ONLY_OWNER_TEMPLATE_KEYS, OWNER_TEMPLATES, QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { detectOwnershipOverlap, matchesAny, MAX_PATTERNS, parsePatterns } from "@/lib/playbooks/ownership";
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type {
@@ -536,6 +536,9 @@ export function listProjectCleanups(): ProjectCleanup[] {
 
 /** Metadata key of a project's latest CI results (lib/ci-watch/state.ts); deleted with the project. */
 export const ciStateKey = (projectId: string) => `ci_state:${projectId}`;
+
+/** Metadata key of a project's recorded test results (lib/playbooks/test-reruns.ts); deleted with the project. */
+export const testRerunsKey = (projectId: string) => `test_reruns:${projectId}`;
 
 /** `sourceSessionId` of tasks the CI watch raises. Their text quotes CI logs, so fewer people see it. */
 export const CI_WATCH_SOURCE = "ci-watch";
@@ -2465,6 +2468,7 @@ function rollbackProjectCreation(projectId: string): void {
   deleteAutonomyDataForProject(projectId, new Set(), { keepAudit: true });
   deletePlaybookDataForProject(projectId);
   deleteDerivedRecordsForProject(projectId);
+  deleteMetadata(testRerunsKey(projectId));
   for (const { templateKey } of OWNER_TEMPLATES) {
     deleteMetadata(ownerTemplateMarker(projectId, templateKey));
   }
@@ -2866,6 +2870,7 @@ export async function deleteProjectWithOptions(input: {
         deleteMetadata(ownerTemplateMarker(input.projectId, templateKey));
       }
       deleteMetadata(ciStateKey(input.projectId));
+      deleteMetadata(testRerunsKey(input.projectId));
       deleteDerivedRecordsForProject(input.projectId);
       deleteRepositoriesForProject(input.projectId);
       deleteRecord(TYPE_PROJECT, input.projectId);
@@ -4852,9 +4857,10 @@ function ownerTemplateMarker(projectId: string, templateKey: string): string {
 }
 
 /**
- * Installs the owner playbooks (Architect, Security, UX Designer) for a project, once per template: new projects get
- * them enabled, existing projects with schedules disabled (still consultable), except that the UX Designer's schedule is
- * on in the factory's own project. Never overwrites an edited playbook, resurrects a
+ * Installs the owner playbooks (Architect, Security, UX Designer and, in the factory's own project only, Quality
+ * Manager) for a project, once per template: new projects get them enabled, existing projects with schedules disabled
+ * (still consultable), except that the UX Designer's and the Quality Manager's schedules are on in the factory's own
+ * project. Never overwrites an edited playbook, resurrects a
  * deleted one, or creates one whose owned paths overlap another playbook's (that template is skipped and logged).
  */
 export function installOwnerTemplatesForProject(projectId: string, options: { enableSchedules: boolean }): number {
@@ -4869,6 +4875,9 @@ export function installOwnerTemplatesForProject(projectId: string, options: { en
   }
   let created = 0;
   for (const template of OWNER_TEMPLATES) {
+    if (projectId !== TEMPLATE_PROJECT_ID && FACTORY_ONLY_OWNER_TEMPLATE_KEYS.has(template.templateKey)) {
+      continue;
+    }
     const marker = ownerTemplateMarker(projectId, template.templateKey);
     if (getMetadata(marker)) {
       continue;
@@ -4880,7 +4889,7 @@ export function installOwnerTemplatesForProject(projectId: string, options: { en
       continue;
     }
     // Asked for by the project's owner; only at first install, so switching it off later stays.
-    const enabled = options.enableSchedules || (projectId === TEMPLATE_PROJECT_ID && templateKey === UX_DESIGNER_TEMPLATE_KEY);
+    const enabled = options.enableSchedules || (projectId === TEMPLATE_PROJECT_ID && (templateKey === UX_DESIGNER_TEMPLATE_KEY || templateKey === QUALITY_MANAGER_TEMPLATE_KEY));
     const result = createPlaybook({ ...fields, enabled, projectId, agentId }, { id, templateKey });
     setMetadata(marker, new Date().toISOString());
     if (result.ok) {

@@ -580,7 +580,10 @@ export async function concludeFinishedTurn(
   if (ownerHardStop) {
     return askForDecision("This work changes a protected file (the intervention policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.", "hard_stop:policy_change", ownerNote);
   }
-  if (inspection.commitsAhead > 0 && inspection.changedFiles === undefined && review.status === "none") {
+  // A review by the Quality Manager alone counts as none here: it takes every change, so it does not show that an owner
+  // of the changed files looked.
+  const noAreaReview = review.status === "none" || review.decisions.every((decision) => decision.reviewsEverything);
+  if (inspection.commitsAhead > 0 && inspection.changedFiles === undefined && noAreaReview) {
     return askForDecision("The app could not read which files this work changes, so it cannot tell whether it changes a protected file.", "hard_stop:policy_change", ownerNote);
   }
 
