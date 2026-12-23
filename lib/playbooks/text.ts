@@ -119,3 +119,11 @@ export function oneLine(text: string, maxChars: number): string {
   const flat = redactText(text).replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
   return flat.length > maxChars ? `${flat.slice(0, maxChars)}…` : flat;
 }
+
+/**
+ * Every line marked, so text from a session or a review cannot pose as a heading or an instruction outside its block.
+ * The material is redacted again as a whole, so the mark starts with `;`: no redaction value runs through it, or a
+ * `token:` ending one line would replace the next line's mark, or the first words after the block.
+ */
+export const quote = (text: string) =>
+  [...text.split(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/).map((line) => `;> ${line}`), ";> (end of quoted text)"].join("\n");

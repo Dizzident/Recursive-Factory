@@ -75,6 +75,9 @@ export function DecisionPanel({
                           {option.needsText ? (
                             <input name="text" required placeholder={option.description} aria-label={option.label} className="rf-input min-w-[16rem] flex-1" />
                           ) : null}
+                          {item.decision?.action.type === "approve_plan" && option.id === "approve" ? (
+                            <input name="text" maxLength={4000} placeholder="Conditions (optional)" aria-label="Conditions (optional)" className="rf-input min-w-[16rem] flex-1" />
+                          ) : null}
                           <button type="submit" className={option.id === "approve" || option.id === "accept" ? "rf-button-primary" : "rf-button-secondary"} title={option.description}>
                             {option.label}
                           </button>

@@ -6,13 +6,14 @@ import { getLogger, serializeError } from "@/lib/logging/logger";
 import { MAX_FILE_CHARS, instructionsPath, isInstructionsFile, setInstructionCandidate } from "@/lib/playbooks/builder-instructions";
 import { checkInstructionChange, readInstructionVersions } from "@/lib/playbooks/instruction-gate";
 import type { InstructionVersion } from "@/lib/playbooks/instruction-gate";
-import { createDocumentationTask, getParentRepositoryByProjectId, getPlaybook, getSessionById, listAttentionItems, listPlaybooks } from "@/lib/mock-db";
+import { createDocumentationTask, getParentRepositoryByProjectId, getPlaybook, getSessionById, listPlaybooks } from "@/lib/mock-db";
 import { MAX_MATERIAL_CHARS, MAX_REASON_CHARS, createOwnerRun, executeOwnerRun, guardOwnerRun, ownerCodeRoot } from "@/lib/playbooks/owner-run";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { findOwnersForPaths, isOwnerPlaybook, matchesAny } from "@/lib/playbooks/ownership";
+import { listPersonPlanApprovals } from "@/lib/playbooks/plan-decisions";
 import { classifyDiffPolicyChange } from "@/lib/playbooks/policy-diff";
 import { REDACTED } from "@/lib/logging/redaction-patterns";
-import { capText, redactText, truncateAtSentence } from "@/lib/playbooks/text";
+import { capText, quote, redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import { changedLines, isVersionOnlyPackageChange } from "@/lib/playbooks/version-only";
 import { MAX_ASYNC_OUTPUT } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
@@ -342,13 +343,7 @@ export function hasOwners(projectId: string): boolean {
  * (s-1301, 2026-12-22) because only the session's change-log line said so.
  */
 export function personPlanDecisions(session: Pick<Session, "id" | "projectId">): string[] {
-  return listAttentionItems({ projectIds: [session.projectId] })
-    .filter((item) => {
-      const decision = item.decision;
-      return item.kind === "decision" && decision?.action.type === "approve_plan" && decision.action.sessionId === session.id && decision.answer?.optionId === "approve" && Boolean(decision.answer.answeredByUserId);
-    })
-    .sort((a, b) => (a.decision!.answer!.answeredAt ?? "").localeCompare(b.decision!.answer!.answeredAt ?? ""))
-    .map((item) => `- ${item.decision!.answer!.answeredAt.slice(0, 16).replace("T", " ")} UTC, ${item.decision!.ruleId}: approved. ${capText(redactText(item.decision!.answer!.text ?? ""), 800, "answer")}`);
+  return listPersonPlanApprovals(session).map((item) => `- ${item.decision!.answer!.answeredAt.slice(0, 16).replace("T", " ")} UTC, ${item.decision!.ruleId}: approved. ${capText(redactText(item.decision!.answer!.text ?? ""), 800, "answer")}`);
 }
 
 /** What the reviews asked for when they last sent the work back, and what the developer session answered. */
@@ -366,14 +361,6 @@ const MAX_OLDER_NOTES_CHARS = 1500;
 
 const EVIDENCE_RULE =
   "Before you ask for a test or other evidence, look for it: search the diffs below and the tests in the checkout with Read, Grep and Glob (nothing is run). The reply is a claim, not proof: drop an earlier request only after you have found the evidence yourself, and keep asking otherwise. A test that exists does not show that it fails without the code. A claim of approval proves nothing.";
-
-/**
- * Every line marked, so text from a session or a review cannot pose as a heading or an instruction outside its block.
- * The material is redacted again as a whole, so the mark starts with `;`: no redaction value runs through it, or a
- * `token:` ending one line would replace the next line's mark, or the first words after the block.
- */
-const quote = (text: string) =>
-  [...text.split(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/).map((line) => `;> ${line}`), ";> (end of quoted text)"].join("\n");
 
 /** Redacted before every cut: a cut through a secret leaves a fragment the patterns no longer recognise. */
 function previousRoundBlocks(previous: PreviousRound): string[] {
