@@ -151,4 +151,18 @@ describe("the working rules about conditions", () => {
       expect(rules(plan)).toContain("it clears no hard stop and replaces no person's yes");
     }
   });
+
+  it("asks for every failure path of a condition that limits unasked action, with and without a plan", () => {
+    for (const plan of PLANS) {
+      const lines = rules(plan).split("\n");
+      const general = lines.findIndex((line) => line.includes("check those conditions against the code, one by one"));
+      expect(general).toBeGreaterThan(-1);
+      const rule = lines[general + 1];
+      expect(rule).toContain("Before reporting as met any of those conditions that limits what may happen without a person");
+      expect(rule).toContain('such as "everything else asks"');
+      expect(rule).toContain("list what the code does when the input cannot be read and when the check throws");
+      expect(rule).toContain("on every calling path, with a test for each.");
+      expect(rule).toContain("Any path that goes ahead unasked is fixed or reported as a blocker, even if the approved plan chose it.");
+    }
+  });
 });
