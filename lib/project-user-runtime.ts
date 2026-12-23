@@ -5,6 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 
 import { readProjectClaudeOAuthToken } from "@/lib/claude/oauth-token-store";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { buildMaintenanceEnv } from "@/lib/maintenance-command";
 import { createProjectFile } from "@/lib/project-files";
 import { resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 
@@ -441,19 +442,43 @@ export function withoutClaudeLogin(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return result;
 }
 
+/** A proxy setting by name: `HTTP_PROXY`, `NO_PROXY`, `npm_config_https-proxy`, `npm_config_noproxy` and the like. */
+export function isProxyVariable(name: string): boolean {
+  return /(?:[_-]|no)proxy$/i.test(name);
+}
+
+/** The maintenance path hands no proxy value of the app to a project's user, whose sessions could read it. */
+function withoutProxies(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !isProxyVariable(name))) as NodeJS.ProcessEnv;
+}
+
 export interface AsyncRunResult {
   status: number | null;
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** Stdout passed `maxStdoutBytes`: the process was killed and `stdout` holds only what came before. */
+  overflowed?: boolean;
 }
 
 /** Output beyond this is silently dropped; a caller that must see everything treats output this long as cut. */
 export const MAX_ASYNC_OUTPUT = 200_000;
+/** With `maintenanceEnv`: how long the pipes may stay open after the process has exited. */
+const EXIT_GRACE_MS = 2_000;
 
 /**
  * Runs an allowlisted command as the project user without blocking the server (typecheck and tests take minutes).
  * Same stripped environment and identity as runAsProjectUser; output is capped and the process is killed on timeout.
+ *
+ * `maintenanceEnv` swaps the stripped environment for the maintenance allow list (buildMaintenanceEnv) with the
+ * project user's HOME, USER and LOGNAME, without withProjectEnv: no Claude login, unlisted variable or proxy value
+ * (isProxyVariable). Only the dependency audit uses it (tests/npm-audit-project-user.test.ts).
+ *
+ * It also stops waiting for pipes that stay open after exit (a process that left the group holds them, out of the
+ * timeout kill's reach): they are closed after a grace period and the result reads as `timedOut`.
+ *
+ * `maxStdoutBytes` replaces the default cap on stdout with a hard limit: at the first chunk past it the process group
+ * is killed, both pipes are closed and the result reads as `overflowed`.
  */
 export function runAsProjectUserAsync(input: {
   projectId: string;
@@ -462,12 +487,16 @@ export function runAsProjectUserAsync(input: {
   cwd: string;
   timeoutMs: number;
   env?: NodeJS.ProcessEnv;
+  maintenanceEnv?: boolean;
+  maxStdoutBytes?: number;
 }): Promise<AsyncRunResult> {
   if (!ALLOWED_ASYNC_COMMANDS.has(input.command)) {
     throw new Error(`Command is not allowlisted for project runtime: ${input.command}`);
   }
   const identity = ensureProjectUnixIdentity(input.projectId);
-  const env = withoutClaudeLogin(withProjectEnv(input.projectId, input.env));
+  const env: NodeJS.ProcessEnv = input.maintenanceEnv
+    ? { ...withoutProxies(buildMaintenanceEnv({ ...process.env, ...input.env })), HOME: identity.homeDir, USER: identity.username, LOGNAME: identity.username }
+    : withoutClaudeLogin(withProjectEnv(input.projectId, input.env));
   return new Promise((resolvePromise) => {
     let stdout = "";
     let stderr = "";
@@ -481,8 +510,7 @@ export function runAsProjectUserAsync(input: {
       stdio: ["ignore", "pipe", "pipe"],
       detached: true
     });
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const killGroup = () => {
       try {
         if (child.pid) {
           process.kill(-child.pid, "SIGKILL");
@@ -492,21 +520,55 @@ export function runAsProjectUserAsync(input: {
       } catch {
         child.kill("SIGKILL");
       }
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup();
     }, input.timeoutMs);
     const append = (current: string, chunk: Buffer) => (current.length < MAX_ASYNC_OUTPUT ? current + chunk.toString("utf8") : current);
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout = append(stdout, chunk);
+    const limit = input.maxStdoutBytes;
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let overflowed = false;
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (limit === undefined) {
+        stdout = append(stdout, chunk);
+        return;
+      }
+      if (overflowed) return;
+      bytes += chunk.length;
+      if (bytes <= limit) {
+        chunks.push(chunk);
+        return;
+      }
+      overflowed = true;
+      killGroup();
+      // Closing the pipes also stops a process that left the group: its next write fails.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
     });
-    child.stderr.on("data", (chunk: Buffer) => {
+    child.stderr?.on("data", (chunk: Buffer) => {
       stderr = append(stderr, chunk);
     });
+    let grace: NodeJS.Timeout | undefined;
+    if (input.maintenanceEnv) {
+      child.on("exit", () => {
+        grace = setTimeout(() => {
+          timedOut = true;
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        }, EXIT_GRACE_MS);
+      });
+    }
+    const limited = () => (limit === undefined ? {} : { stdout: Buffer.concat(chunks).toString("utf8"), overflowed });
     child.on("error", (error) => {
       clearTimeout(timer);
-      resolvePromise({ status: null, stdout, stderr: `${stderr}${error.message}`, timedOut });
+      resolvePromise({ status: null, stdout, stderr: `${stderr}${error.message}`, timedOut, ...limited() });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolvePromise({ status: code, stdout, stderr, timedOut });
+      clearTimeout(grace);
+      resolvePromise({ status: code, stdout, stderr, timedOut, ...limited() });
     });
   });
 }
