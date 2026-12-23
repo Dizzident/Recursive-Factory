@@ -310,6 +310,7 @@ describe("before a queued record task is dispatched", () => {
   });
 
   it.each([
+    ["carries a note or a flag of the owners' review", (id: string) => void patchImprovementTask(id, { ownerNotes: ["Owners' review: raised from 50 to 60."] })],
     ["was allowed over budget", (id: string) => void patchImprovementTask(id, { spendApprovedAt: new Date().toISOString() })],
     [
       "was carried by a session before",

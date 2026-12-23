@@ -223,7 +223,7 @@ export function changeLogLineFor(content: string, sessionId: string): string | u
  * The change log as committed on the integration branch of the project's shared checkout, read by git as the project
  * user as a committed blob, never from a worktree file. `undefined`: it could not be read (no checkout, branch or file, or
  * more output than git may return), so nothing is known to be logged. Sessions of the project can write that branch and
- * repository (threat-model gap 40).
+ * repository (threat-model gap 44).
  */
 function readIntegrationChangeLog(projectId: string, mode?: GitRuntimeMode): string | undefined {
   try {
@@ -900,10 +900,11 @@ function recordedSessionOf(task: ImprovementTask): string | undefined {
 
 /**
  * Whether a person may have approved or requeued the task: it was kept or requeued, allowed over budget, named in a
- * question a person answered, or ever carried by a session (whose plan a person can approve, start or reject).
+ * question a person answered, or ever carried by a session (whose plan a person can approve, start or reject). Notes and
+ * the ask-first flag count too: the owners' joint review leaves them after a person's answer or chat message.
  */
 function mayBeTouchedByPerson(projectId: string, task: ImprovementTask): boolean {
-  if (task.triageKept || task.spendApprovedAt) return true;
+  if (task.triageKept || task.spendApprovedAt || task.askBeforeStart || task.ownerNotes?.length) return true;
   if (listSessionsForProject(projectId).some((session) => session.dispatchedTaskIds?.includes(task.id))) return true;
   return listAttentionItems({ projectIds: [projectId] }).some(
     ({ decision }) => Boolean(decision?.answer?.answeredByUserId) && decision?.action.type === "dispatch_tasks" && decision.action.taskIds.includes(task.id)

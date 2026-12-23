@@ -45,7 +45,7 @@ The final report stays on the run and in the audit list. The Daily Orchestrator 
 
 ## Templates
 
-Only **Change delivery** and **Daily cycle** are on by default. The others are off so that nothing starts spending without being switched on.
+Only **Change delivery** and **Daily cycle** are on by default. The others are off so that nothing starts spending without being switched on. The daily digest reports the latest owners' review (status, created task ids, number of priority changes).
 
 | Workflow | Owner | Steps | Limits of this version |
 |---|---|---|---|
@@ -56,6 +56,7 @@ Only **Change delivery** and **Daily cycle** are on by default. The others are o
 | Feedback to work | Architect | Triage → Architect consult → dispatch → report | Areas and priority come from triage's tasks |
 | New feature (manual) | Architect | design → clarify if unsure → queue → wait for delivery → journeys → report | Queues **one** task from the design; it does not split it into dependent tasks. Release is started separately. Journeys are a slot |
 | Process improvement | Playbook Reviewer | rank → grade → apply per policy → report | No separate verify/close/reopen step |
+| Owners' review (04:00 UTC and manual) | Team Manager, else Architect (chair) | each owner reviews ‖ → discussion → prioritise → report | **Ships switched off**: a person switches it on after `npm run smoke:reviewer-schemas` passes (below) |
 
 ### Change delivery
 
@@ -64,6 +65,23 @@ One run per dispatched batch; a session a person started gets a run when its wor
 If the project's copy is switched off or lacks a required step, the built-in definition runs, so work is never accepted with fewer checks by accident. Sessions that were in flight at the upgrade are attached at their current step (data schema v12).
 
 **UX review.** The "UX review" step runs only when the change touches the UX Designer's paths. The last owner step ("Quality Manager review", every other owner) leaves the UX Designer out only when the run has a UX review that comes after the checks and is a direct input (`needs`) of acceptance; otherwise (an older run, a removed or rewired step) it sends the change to the UX Designer itself. A UX review that failed, was blocked or was cancelled is not an approval. Saved change-delivery workflows got the step at data schema v17, as a new version that keeps their edits; one without a checks or acceptance step, with the id `ux_review` taken or with 30 steps was left alone (logged).
+
+### Owners' review
+
+Every installed owner reviews the application as a whole (its documents, what merged since the last review, the open queue, the last outcome, the owners' chat and one of seven slices of the tracked file list), answers the others once (a second time only where an objection is open) and the chair ranks the result. Call caps: $1.5 per review, $0.5 per reply, $1 for the chair; run budget $12. Each result is saved as it arrives, and a call under way at a restart is not paid for again. A failed, refused, over-budget or interrupted call means "did not take part", never agreement; so does a reply with more than 200 responses or with an objection to an item that does not exist.
+
+**Switching it on.** It is installed switched off and cannot start while off, by cron or by hand. A person runs `npm run smoke:reviewer-schemas` (paid; agents never run it, `PLAYBOOKS.md`), switches it on only after it passes, and reads the first run's output. It never runs twice at once.
+
+**What it changes**, enforced in `lib/workflows/owners-review/apply.ts` (decision `decisions/0025-owners-joint-review.md`):
+
+- Only with at least two owners having taken part, and not after the run is cancelled.
+- At most 8 new tasks and 15 priority changes per run. New tasks are owner-approved, so they **start without asking** unless one of the exceptions below or an existing gate applies.
+- A new task always asks before starting when a hard stop matches its title, proposed change or detail, when that text holds a word about credentials, deleting, access, the sandbox, logs, the policy and the like (`ASK_WORDS`; words only, `security/threat-model.md` gap 43; a re-ranked task with such a word asks too), when a person's chat message reached the run, when **any** installed owner did not take part or the area is unknown, or when a person settled a dispute about it. A priority raise on a task that is not owner-approved makes it ask too, and so does any priority change in a run a person's message reached or whose stated reason matches a hard stop.
+- Priorities change only on queued tasks with no session, raised by an automatic playbook or owner run. Tasks a person filed, asked for, kept or allowed over budget, tasks a person answered a question about, tasks raised in a workflow a person, their feedback or their answer started, tasks from feedback triage or a playbook that reads feedback, sessions, `operator-*` or unknown sources, and tasks whose plan is being written get a comment in the chat only.
+- Duplicates are suggested in the chat; nothing is closed, merged or reworded.
+- On an objection the highest-ranked owner of the area who is a party wins (Security, then UX Designer, then Architect); the area comes from the evidence, every path named in the item and the task's labels. An objection also holds for other items that propose the same change, the same new title, or were said to merge. A disagreement involving a hard stop becomes one decision for project members, and those items wait for the answer; the run does not.
+
+Step details and the thread carry counts only. The text is in the owners' chat (`OWNERS.md`). Tasks it creates are visible as all pipeline tasks are.
 
 ### Daily cycle
 
@@ -100,7 +118,7 @@ It is driven by a change counter streamed over SSE (`/api/projects/[projectId]/w
 
 ## Data
 
-Schema v12 adds record types for definitions, versions, runs and thread messages, `workflowKey`/`workflowContext` on playbook runs and `priority` on improvement tasks. Deleting a project removes its workflow records.
+Schema v19 adds the `owners_chat_message` record type and its list index. Schema v12 adds record types for definitions, versions, runs and thread messages, `workflowKey`/`workflowContext` on playbook runs and `priority` on improvement tasks. Deleting a project removes its workflow records.
 
 ## Not verified, not done
 

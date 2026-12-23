@@ -146,6 +146,10 @@ export async function runDecisionContinuation(
       applyPolicyChange(item.projectId, { preset: patch.preset, overrides: patch.overrides ?? {} }, user.id);
       return "Policy changed.";
     }
+    case "owners_review_dispute": {
+      const { answerOwnersReviewDispute } = await import("@/lib/workflows/owners-review/apply");
+      return answerOwnersReviewDispute(action.runId, item.projectId, option.id === "apply");
+    }
     case "workflow_step": {
       // The step reads the answer from the decision. The "decision_answered" event advances the run in the background,
       // so answering never waits for the steps that follow.

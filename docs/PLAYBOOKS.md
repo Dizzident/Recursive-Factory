@@ -60,9 +60,11 @@ every way of running it, so the written rule stays.
 It is the only script that is given a Claude login outside the app. The script passes `CLAUDE_CODE_OAUTH_TOKEN` or
 `ANTHROPIC_API_KEY` only to the `claude` child process and never logs them or writes them to a file.
 
-Run it by hand after changing `lib/playbooks/schema.ts` or `doc-change.ts`, the Playbook Reviewer or Feedback Triage
-collectors, or after a Claude Code upgrade. It is not part of `npm test` or CI: it needs a Claude login and costs money.
-It makes three small Haiku calls (a probe and one per playbook) with made-up data, each capped at $0.05, so about $0.15
+Run it by hand after changing `lib/playbooks/schema.ts`, `doc-change.ts`, `joint-review.ts` or `verdict-schema.ts`, the
+Playbook Reviewer or Feedback Triage collectors, or after a Claude Code upgrade, and before switching on the Owners'
+review workflow. It is not part of `npm test` or CI: it needs a Claude login and costs money.
+It makes seven small Haiku calls (a probe, one per playbook and four for the owners' schemas) with made-up data, each
+capped at $0.05, so about $0.35
 at most (the CLI checks the cap between steps and can overshoot slightly). Claude gets no file, shell or web tool and no
 MCP server; the script stops unless `claude --help` lists the flags it needs and the CLI's own init event confirms this.
 The answers must pass `parsePlaybookReport` with no entry dropped. It checks schema shapes, not tool use or whether a

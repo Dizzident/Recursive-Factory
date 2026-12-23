@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Makes small real (paid) `claude --json-schema` calls for the Playbook Reviewer and Feedback Triage schemas:
+// Makes small real (paid) `claude --json-schema` calls for the Playbook Reviewer, Feedback Triage and owner schemas:
 //
 //   npm run smoke:reviewer-schemas [-- --record]
 //

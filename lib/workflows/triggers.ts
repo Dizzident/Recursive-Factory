@@ -7,6 +7,7 @@ import { advanceRun, startRun } from "@/lib/workflows/engine";
 import { isWorkflowActive } from "@/lib/workflows/schedule";
 import type { WorkflowSignal } from "@/lib/workflows/signals";
 import { getRun, listRuns, listStoredDefinitions } from "@/lib/workflows/store";
+import { OWNERS_REVIEW } from "@/lib/workflows/templates";
 import { ACTIVE_RUN } from "@/lib/workflows/types";
 import type { TriggerDefinition, WorkflowDefinition, WorkflowRun } from "@/lib/workflows/types";
 import type { WorkflowDeps } from "@/lib/workflows/deps";
@@ -24,6 +25,10 @@ export function startFromTrigger(
   subject: WorkflowRun["subject"] = {},
   deps: WorkflowDeps = {}
 ): WorkflowRun | undefined {
+  // The owners' review spends on real calls: it never starts while switched off, by hand either, and never twice at once.
+  if (definition.templateKey === OWNERS_REVIEW && (!definition.enabled || listRuns(definition.projectId).some((run) => run.workflowId === definition.id && ACTIVE_RUN.includes(run.status)))) {
+    return undefined;
+  }
   if (kind !== "manual") {
     if (!isWorkflowActive(definition)) return undefined;
     if (kind !== "cron" && listRuns(definition.projectId).some((run) => run.workflowId === definition.id && ACTIVE_RUN.includes(run.status))) return undefined;
