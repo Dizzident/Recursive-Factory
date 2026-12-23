@@ -138,7 +138,7 @@ Optional runtime environment variables:
 
 - Data is persisted in SQLite under `runtimeDataRoot`.
 - Tests use `<runtimeDataRoot>/recursive-factory.test.sqlite` via `NODE_ENV=test`/`VITEST=1`.
-- Route groups use `/home/josh/Recursive-Factory/app/(workspace)` and `/home/josh/Recursive-Factory/app/(auth)`.
+- Route groups use `app/(workspace)` and `app/(auth)`.
 - `IMPLEMENTATION_PLAN.md` tracks spec checklist completion.
 
 ## Docker Runtime (Per-Project Linux Users)
