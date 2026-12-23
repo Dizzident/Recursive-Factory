@@ -4,6 +4,7 @@ import {
   PLAYBOOK_CATEGORIES,
   PLAYBOOK_COLLECTOR_IDS,
   PLAYBOOK_EFFORTS,
+  SUPERVISED_STEPS,
   type Playbook,
   type PlaybookCollectorId
 } from "@/lib/types";
@@ -92,6 +93,11 @@ export function validatePlaybookInput(input: PlaybookInput): string[] {
   }
   if (input.owner === true && !owned.patterns.length && !watched.patterns.length) {
     errors.push("An owner playbook needs owned paths or review paths.");
+  }
+  if (input.supervises !== undefined && !(Array.isArray(input.supervises) && input.supervises.every((step) => (SUPERVISED_STEPS as readonly string[]).includes(step)))) {
+    errors.push("Unknown supervised step.");
+  } else if (input.supervises?.length && input.owner !== true) {
+    errors.push("Supervising steps needs the owner option.");
   }
   if (input.effort !== undefined && !(PLAYBOOK_EFFORTS as readonly string[]).includes(input.effort)) {
     errors.push("Unknown effort level.");

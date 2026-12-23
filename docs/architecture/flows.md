@@ -27,6 +27,16 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 - **Owner consult** (`lib/playbooks/plan-owners.ts`): before the first plan, inside the plan lane; the answers are reused for revisions. An owner that cannot be consulted makes the gate ask.
 - **Owner plan review** (`lib/playbooks/owner-review.ts`): for risky or hard-stop plans unless the policy is "ask every plan", and always for plans touching security documents or the policy engine. All approving replaces asking, except on a hard stop the Security owner did not find only mentioned (or one that is never cleared; `../security/policy.md` §1). Concrete change requests regenerate the plan, at most `RF_MAX_PLAN_REVISIONS` (2) times; objectors keep reviewing until they approve. Otherwise a decision carries what the owners said (rules: `../OWNERS.md`).
 
+## Owner instructions to planners and builders
+
+Each owner keeps `<first owned directory>/builder-instructions.md`: headings and `- [when: always|area|<globs>] rule (why: reason)` lines (`lib/playbooks/builder-instructions.ts`; `../decisions/0020-owner-builder-instructions.md`).
+
+- **Delivery**: the planner prompt and the execution prompt carry the matching rules of the owners that supervise that step (`always`, or globs or the owner's paths overlapping the batch's areas), redacted, at most 6,000 characters shared equally between the owners (2,000 each at most), `always` first. They are read only from the git blob stored when the owner accepted the file, and its bytes must hash to that id. The playbook also keeps a copy of the accepted text, used only to compare a new version with.
+- **Review**: the owner sees its accepted rules as a quoted checklist (plan review checks it first) and, on a change to its file, the exact new text. The pinned blob and commit come from `readSessionChange`, so both review routes use them.
+- **Activation**: an approval leaves a candidate on the session; completing the session activates it if the accepted branch still holds that blob, the accepted version is unchanged since the review, and, where a person is needed, the `accept_work` decision that showed its lines was answered "accept" (`lib/session-lifecycle.ts`). Otherwise the old rules stay and an attention item is raised.
+- **Feedback**: `request_changes` may carry an `instructionProposal`, kept per owner (`instruction-proposals.ts`). Hit by two sessions within 7 days, or marked recurring, it queues one owner-approved documentation task that adds the line.
+- **Measures**: the orchestrator's Daily digest ends with plan revisions, send-backs and person decisions per session (`supervision-metrics.ts`).
+
 ## Sessions in worktrees
 
 - `prepareSessionWorkspace` (`lib/session-workspace.ts`) creates `code/<project>/worktrees/<session>` (`lib/git-worktrees.ts`) and records branch and `baseCommit`. Without a worktree the session does not start (legacy conversations keep the shared checkout `code/<project>/repo`).

@@ -55,6 +55,8 @@ import type {
   PlaybookConfigSnapshot,
   PlaybookProposal,
   PlaybookVersion,
+  AcceptedInstructions,
+  InstructionProposal,
   ProposalGrade,
   ReferenceExample,
   PlaybookRun,
@@ -115,6 +117,7 @@ const TYPE_ATTENTION_ITEM = "attention_item";
 const TYPE_CLAUDE_USAGE = "claude_usage";
 const TYPE_PLAYBOOK_VERSION = "playbook_version";
 const TYPE_PLAYBOOK_PROPOSAL = "playbook_proposal";
+const TYPE_INSTRUCTION_PROPOSAL = "instruction_proposal";
 const TYPE_REFERENCE_EXAMPLE = "reference_example";
 const TYPE_FEEDBACK = "feedback";
 const TYPE_INTERVENTION_POLICY = "intervention_policy";
@@ -122,7 +125,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "15";
+export const CURRENT_DATA_SCHEMA_VERSION = "16";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1403,6 +1406,7 @@ function listIndexStatements(): string[] {
     ["run_playbook", "playbook_run", [json("playbookId"), "created_at", "id"]],
     ["run_playbook_status", "playbook_run", [json("playbookId"), json("status")]],
     ["proposal_playbook", "playbook_proposal", [json("playbookId"), "created_at", "id"]],
+    ["instruction_owner", "instruction_proposal", [json("ownerPlaybookId"), "created_at", "id"]],
     ["workflow_project", "workflow_run", [json("projectId"), "created_at", "id"]],
     ["workflow_status", "workflow_run", [json("projectId"), json("templateKey"), json("status"), "created_at", "id"]],
     ["workflow_finished", "workflow_run", [json("projectId"), json("templateKey"), json("finishedAt")]],
@@ -1472,6 +1476,17 @@ function applyUpgradeToV9(): void {
   // Nothing to rewrite.
 }
 
+/**
+ * v16: owners' builder instructions. A new record type (instruction proposals) and optional playbook, session and
+ * decision fields, so no stored record changes; the list index of the proposals is added. The bump stops older code from
+ * running on a database that holds them. Safe to run twice and on an empty database.
+ */
+function applyUpgradeToV16(): void {
+  for (const statement of listIndexStatements()) {
+    db().exec(statement);
+  }
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1535,6 +1550,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 14) {
     applyUpgradeToV15();
+    return;
+  }
+  if (fromVersion === 15) {
+    applyUpgradeToV16();
     return;
   }
 
@@ -4257,6 +4276,8 @@ export function createPlaybook(input: PlaybookInput, options?: { id?: string; te
   const timestamp = new Date().toISOString();
   const playbook: Playbook = {
     ...normalized,
+    // Only accepted work puts instructions in force (setPlaybookBuilderInstructions).
+    builderInstructions: undefined,
     id,
     templateKey: options?.templateKey,
     createdAt: timestamp,
@@ -4282,7 +4303,8 @@ export function updatePlaybook(
   if (errors.length) {
     return { ok: false, errors };
   }
-  const updated: Playbook = { ...existing, ...normalized, updatedAt: new Date().toISOString() };
+  // Which steps an owner supervises is policy and which instructions are in force is decided by review: an edit keeps both.
+  const updated: Playbook = { ...existing, ...normalized, supervises: existing.supervises, builderInstructions: existing.builderInstructions, updatedAt: new Date().toISOString() };
   upsertRecord(TYPE_PLAYBOOK, playbookId, updated);
   // Every edit of the versioned configuration is recorded; renames and other metadata edits are not.
   const before = snapshotPlaybook(existing);
@@ -4321,8 +4343,34 @@ export function deletePlaybook(playbookId: string): boolean {
   for (const proposal of listPlaybookProposals({ playbookId })) {
     deleteRecord(TYPE_PLAYBOOK_PROPOSAL, proposal.id);
   }
+  for (const proposal of listInstructionProposals({ ownerPlaybookId: playbookId })) {
+    deleteRecord(TYPE_INSTRUCTION_PROPOSAL, proposal.id);
+  }
   deleteRecord(TYPE_PLAYBOOK, playbookId);
   return true;
+}
+
+/** Stores which builder instructions are in force. Callers: activation of accepted work only (lib/playbooks/builder-instructions.ts). */
+export function setPlaybookBuilderInstructions(playbookId: string, instructions: AcceptedInstructions): Playbook | undefined {
+  const existing = getPlaybook(playbookId);
+  if (!existing) {
+    return undefined;
+  }
+  const updated: Playbook = { ...existing, builderInstructions: instructions, updatedAt: new Date().toISOString() };
+  upsertRecord(TYPE_PLAYBOOK, playbookId, updated);
+  return updated;
+}
+
+export function listInstructionProposals(filter?: { ownerPlaybookId?: string; projectId?: string }): InstructionProposal[] {
+  return listRecords<InstructionProposal>(TYPE_INSTRUCTION_PROPOSAL)
+    .filter((proposal) => (!filter?.ownerPlaybookId || proposal.ownerPlaybookId === filter.ownerPlaybookId) && (!filter?.projectId || proposal.projectId === filter.projectId))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id, undefined, { numeric: true }));
+}
+
+export function saveInstructionProposal(proposal: Omit<InstructionProposal, "id"> & { id?: string }): InstructionProposal {
+  const saved: InstructionProposal = { ...proposal, id: proposal.id ?? nextSequentialId(TYPE_INSTRUCTION_PROPOSAL, "ip-", 0) };
+  upsertRecord(TYPE_INSTRUCTION_PROPOSAL, saved.id, saved);
+  return saved;
 }
 
 function deletePlaybookDataForProject(projectId: string): void {
@@ -5256,7 +5304,7 @@ export function setProjectMaxParallelSessions(projectId: string, value: number):
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
@@ -5530,6 +5578,14 @@ export function pagePlaybookProposals(scope: ListScope, playbookId: string, page
     { sql: "r.id", desc: false, shape: "s" }
   ];
   return pageSegments([segment], page, parseJson<PlaybookProposal>);
+}
+
+/** One owner's proposed rules, newest first. Jobs that need every one use `listInstructionProposals`. */
+export function pageInstructionProposals(scope: ListScope, ownerPlaybookId: string, page: PageRequest): Page<InstructionProposal> {
+  const segment = records(TYPE_INSTRUCTION_PROPOSAL);
+  add(segment.where, `${field("ownerPlaybookId")} = ?`, ownerPlaybookId);
+  whereProjects(segment.where, field("projectId"), scope, undefined);
+  return pageSegments([segment], page, parseJson<InstructionProposal>);
 }
 
 /** Runs of a playbook older than `before`, newest first. */

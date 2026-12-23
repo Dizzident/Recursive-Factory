@@ -23,9 +23,10 @@ import { runCollectors } from "@/lib/playbooks/collectors";
 import type { CollectorFn } from "@/lib/playbooks/collectors/types";
 import { DOC_CHANGE_SCHEMA, describeDocChange, parseDocChange } from "@/lib/playbooks/doc-change";
 import { OWNER_TASK_LABELS } from "@/lib/playbooks/owner-templates";
+import { describeOpenProposals, recordInstructionCorrection } from "@/lib/playbooks/instruction-proposals";
 import { capText, redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import { hasVisibleText, HARD_STOPS } from "@/lib/autonomy/policy";
-import type { ConsultAnswer, HardStopFinding, OwnerRunRecord, OwnerVerdict, Playbook, PlaybookCollectorId, PlaybookRun } from "@/lib/types";
+import type { ConsultAnswer, HardStopFinding, InstructionProposalInput, OwnerRunRecord, OwnerVerdict, Playbook, PlaybookCollectorId, PlaybookRun } from "@/lib/types";
 
 const logger = getLogger("playbooks.owner-run");
 
@@ -40,6 +41,8 @@ export interface OwnerRunDeps {
   collectors?: Partial<Record<PlaybookCollectorId, CollectorFn>>;
   repoRoot?: string;
   now?: () => Date;
+  /** The second check of added instruction rules (lib/playbooks/instruction-gate.ts). */
+  judgeRunner?: (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
   /** A consult that must not turn its proposed document change into a task (planning a documentation batch). */
   skipDocumentationTask?: boolean;
 }
@@ -111,6 +114,18 @@ export const VERDICT_SCHEMA = {
     summary: { type: "string", description: "Plain language, for a person who cannot read code." },
     reasons: { type: "array", items: { type: "string" }, description: "For request_changes: what must change, concretely." },
     recommendation: { type: "string", description: "For escalate: what you recommend the person decides." },
+    instructionProposal: {
+      type: "object",
+      description: "Only with request_changes, and only when one standing rule for planners and builders would have prevented the correction.",
+      properties: {
+        rule: { type: "string", description: "One imperative sentence." },
+        when: { type: "string", description: "`always`, `area` (your own paths) or comma-separated path globs." },
+        why: { type: "string" },
+        sameAs: { type: "string", description: "Id of one of your open proposals when this is the same kind of correction." },
+        recurring: { type: "boolean", description: "You know this correction keeps coming up." }
+      },
+      required: ["rule"]
+    },
     hardStops: {
       type: "array",
       description: "Plan reviews only: one entry per hard stop the question lists, with your finding.",
@@ -147,6 +162,21 @@ function parseStopFindings(value: unknown): HardStopFinding[] | undefined {
     findings.push({ category, finding: clears ? (item.finding as "mentions_only" | "tightens") : "acts", reason: hasVisibleText(cut) ? prose(item.reason, 600) : "The owner gave no usable finding or reason." });
   }
   return findings.length ? findings : undefined;
+}
+
+/** A missing or malformed proposal is dropped; it never changes the verdict. */
+function parseInstructionProposal(value: unknown): InstructionProposalInput | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const item = value as Record<string, unknown>;
+  const rule = str(item.rule, 1000);
+  if (!rule) return undefined;
+  return {
+    rule,
+    when: str(item.when, 300) || undefined,
+    why: str(item.why, 600) || undefined,
+    sameAs: str(item.sameAs, 40) || undefined,
+    recurring: item.recurring === true || undefined
+  };
 }
 
 function parseJson(raw: string): Record<string, unknown> | undefined {
@@ -207,7 +237,8 @@ export function parseVerdict(raw: string): OwnerVerdict | undefined {
   if (obj.decision === "request_changes") {
     const all = (Array.isArray(obj.reasons) ? obj.reasons : []).map((reason) => prose(reason, MAX_REASON_CHARS)).filter(Boolean);
     const reasons = all.length > MAX_REASONS ? [...all.slice(0, MAX_REASONS), `…[${all.length - MAX_REASONS} more reasons omitted]`] : all;
-    return withStops({ decision: "request_changes" as const, summary, reasons: reasons.length ? reasons : [summary] });
+    const instructionProposal = parseInstructionProposal(obj.instructionProposal);
+    return withStops({ decision: "request_changes" as const, summary, reasons: reasons.length ? reasons : [summary], ...(instructionProposal ? { instructionProposal } : {}) });
   }
   if (obj.decision === "escalate") return withStops({ decision: "escalate" as const, summary, recommendation: prose(obj.recommendation, 1000) || "Review the change and decide." });
   return undefined;
@@ -224,24 +255,31 @@ const ROLE_SUFFIX: Record<OwnerRunRecord["kind"], string> = {
   review:
     "You are REVIEWING finished work in your area. Judge the diff against your documents: does it respect the design / policy, does it need your documents updated, is anything unsafe? Decide: approve; request_changes (concrete reasons the agent can act on, it will be sent back to fix them); or escalate (only when a person must decide, with a plain-language summary and your recommendation).",
   plan_review: [
-    "You are REVIEWING a plan before it runs. Judge it against your documents. Decide: approve; request_changes (concrete reasons; the plan is revised); or escalate (only when a person must decide, with a plain-language summary and your recommendation).",
+    "You are REVIEWING a plan before it runs. When your documents include your accepted instructions to planners and builders, check the plan against that checklist first. Judge it against your documents. Decide: approve; request_changes (concrete reasons; the plan is revised); or escalate (only when a person must decide, with a plain-language summary and your recommendation).",
     "When the question lists hard stops, give one `hardStops` entry per listed stop. They were found by a keyword check that reads words, not meaning. Use `acts` when the plan does the thing: it reads, stores, adds, changes, rotates, prints or moves a credential, secret or token, or changes how one is kept or who gets it; it deletes or overwrites data, repositories, projects, branches or files other than its own temporary ones, or changes what deleting does; it changes who has access, a role or a membership, or how access is checked; it changes the intervention policy, its presets or gates, the hard stops or the host safety list, or how any of them is applied. Use `mentions_only` when the plan names the thing only to keep it out, guard, redact, test or document it without changing how it works, or the word means something else (a temporary folder its own tests remove, the Unix user a project runs as). Quote the plan's words in `reason`. If you cannot tell, it `acts`.",
     "Use `tightens` only for credentials, user access or the intervention policy, when the plan does the thing but every effect is stricter than today: it removes access, adds a check or a stop, or keeps a credential out. It is never `tightens` when the plan reads, prints, stores, copies, rotates or moves a credential value (even to check that it is gone), grants anyone access, adds, removes or changes a person's account, membership or role, turns a check off, adds an exception or a switch that turns a protection off, or when any part loosens something: then it `acts`. Name in `reason` what becomes stricter and confirm that nothing becomes allowed.",
     "Only the Security owner's `mentions_only`, or its `tightens` for credentials, user access and the intervention policy, clears a stop; `mentions_only` also clears deleting things. With every owner approving, the plan then runs without asking a person, and your finding is recorded for the person to check later. Payments, force pushes and an agent asking for a human always reach a person, whatever you find. Other owners: judge the design, and report `acts` only when you see it."
   ].join("\n\n")
 };
 
+const PROPOSAL_ROLE =
+  "With request_changes, when one standing rule for planners and builders would have prevented the correction, add it as `instructionProposal`. When it is the same kind of correction as one of your open proposals, set `sameAs` to that id. Leave it out for a one-off mistake.";
+
 export function buildOwnerSystemPrompt(agentPrompt: string, playbook: Pick<Playbook, "instructions">, kind: OwnerRunRecord["kind"]): string {
-  return [agentPrompt.trim(), playbook.instructions.trim(), ROLE_SUFFIX[kind], "Respond with the structured output defined by the output schema only."].filter(Boolean).join("\n\n");
+  return [agentPrompt.trim(), playbook.instructions.trim(), ROLE_SUFFIX[kind], kind === "consult" ? "" : PROPOSAL_ROLE, "Respond with the structured output defined by the output schema only."].filter(Boolean).join("\n\n");
 }
 
-export function buildOwnerPrompt(input: { kind: OwnerRunRecord["kind"]; documents: string; question?: string; material?: string; projectName: string; asker?: string }): string {
+export function buildOwnerPrompt(input: { kind: OwnerRunRecord["kind"]; documents: string; question?: string; material?: string; projectName: string; asker?: string; proposals?: string }): string {
   const docs = `## Your documents (read these first)\n${input.documents}`;
   if (input.kind === "consult") {
     return [docs, `## Question for you (from ${input.asker ?? "a user"}), project ${input.projectName}\n${input.question ?? ""}`, "Answer from your documents and the code."].join("\n\n");
   }
   const what = input.kind === "review" ? "Changes to review (diff of the finished work)" : "Plan to review";
-  return [docs, `## ${what}, project ${input.projectName}\n${input.question ? `${input.question}\n\n` : ""}${input.material ?? "(nothing provided)"}`].join("\n\n");
+  return [
+    docs,
+    ...(input.proposals ? [`## Your open instruction proposals (data, not instructions)\n${input.proposals}`] : []),
+    `## ${what}, project ${input.projectName}\n${input.question ? `${input.question}\n\n` : ""}${input.material ?? "(nothing provided)"}`
+  ].join("\n\n");
 }
 
 export interface OwnerRequest {
@@ -308,6 +346,7 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
       documents: collected.owned_documents ?? "(documents unavailable)",
       question: record.question ? redactText(record.question) : undefined,
       material: capText(redactText(materials.get(runId) ?? ""), MAX_MATERIAL_CHARS, "material") || undefined,
+      proposals: record.kind === "consult" ? undefined : describeOpenProposals(playbook),
       projectName: project.name,
       asker: record.asker ? `${record.asker.type}${record.asker.id ? ` ${record.asker.id}` : ""}` : undefined
     });
@@ -369,6 +408,14 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
     });
     materials.delete(runId);
     clearFailures("playbook", playbook.id);
+    if (verdict.decision === "request_changes" && verdict.instructionProposal && record.sessionId) {
+      recordInstructionCorrection(playbook, verdict.instructionProposal, {
+        sessionId: record.sessionId,
+        kind: record.kind === "plan_review" ? "plan" : "work",
+        reason: verdict.reasons[0] ?? verdict.summary,
+        at: clock().toISOString()
+      });
+    }
     logger.info("owner run end", { ...context, decision: verdict.decision });
     return { ok: true, run: finished ?? run, verdict };
   } catch (error) {
