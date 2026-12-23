@@ -76,6 +76,7 @@ import type {
   RepositoryGeneratedFile,
   ServiceRepository,
   Session,
+  HeldFiles,
   SessionBranchPushRecord,
   SessionTouchpoint,
   SystemSettings,
@@ -3577,8 +3578,15 @@ export function sessionFallbackBranch(sessionId: string): string {
 }
 
 function recordSessionBranchPush(sessionId: string, record: Omit<SessionBranchPushRecord, "at">): SessionBranchPushRecord {
-  const stored: SessionBranchPushRecord = { ...record, at: new Date().toISOString() };
   const session = getSessionById(sessionId);
+  // Held files stay on record, per branch, and so keep the session's checkout, until a push of that branch replaces them.
+  const previous = session?.branchPush?.held;
+  const kept = (previous ? [previous, ...(previous.earlier ?? [])] : [])
+    .map((one): HeldFiles => ({ ...one, earlier: undefined }))
+    .filter((one) => !(one.branch === record.branch && (record.held || record.status === "pushed")));
+  const [first, ...others] = record.held ? [record.held, ...kept] : kept;
+  const held = first && { ...first, ...(others.length ? { earlier: others } : {}) };
+  const stored: SessionBranchPushRecord = { ...record, ...(held ? { held } : {}), at: new Date().toISOString() };
   if (session) {
     upsertRecord(TYPE_SESSION, sessionId, { ...session, branchPush: stored });
   }
@@ -3627,6 +3635,7 @@ export function pushSessionWork(
     githubRepoName: parentRepository.githubRepoName,
     defaultBranch: parentRepository.defaultBranch,
     fallbackBranch: sessionFallbackBranch(sessionId),
+    reviewBranches: session.branchName ? [session.branchName] : [],
     accessToken: authorization.accessToken
   });
 
@@ -3634,24 +3643,37 @@ export function pushSessionWork(
     logger.warn("session branch push failed", { ...context, error: result.error, errorDescription: result.errorDescription });
     return recordSessionBranchPush(sessionId, { status: "failed", message: `Push failed: ${result.errorDescription}` });
   }
+  const held = result.value.held;
+  const heldCount = held ? held.names.length + held.omitted : 0;
+  const heldList = held ? `${held.names.join(", ")}${held.omitted ? ` and ${held.omitted} more` : ""}` : "";
+  const byHand = `A person must apply ${heldCount === 1 ? "that change" : "those changes"} to ${parentRepository.defaultBranch} by hand; the full copy is in the local branch ${result.value.branch}.`;
+  const notUpdated = "Any earlier review branch on GitHub was not updated and may still hold work this branch no longer has.";
   if (!result.value.pushed) {
-    logger.info("session branch push skipped", { ...context, reason: result.value.reason, branch: result.value.branch });
+    logger.info("session branch push skipped", { ...context, reason: result.value.reason, branch: result.value.branch, heldCount });
     return recordSessionBranchPush(sessionId, {
       status: "skipped",
       reason: result.value.reason,
       branch: result.value.branch,
+      ...(held ? { held } : {}),
       message:
         result.value.reason === "detached_head"
           ? "Not pushed: the checkout is not on a branch."
-          : `Not pushed: no commits ahead of ${parentRepository.defaultBranch}.`
+          : held
+            ? `Not pushed: the only changes left to review are in files the app does not push (${heldList}). ${byHand} ${notUpdated}`
+            : result.value.commits
+              ? `Not pushed: nothing to review that ${parentRepository.defaultBranch} does not already have. ${notUpdated}`
+              : `Not pushed: no commits ahead of ${parentRepository.defaultBranch}.`
     });
   }
-  logger.info("session branch pushed", { ...context, branch: result.value.branch, commits: result.value.commits });
+  logger.info("session branch pushed", { ...context, branch: result.value.branch, commits: result.value.commits, heldCount });
   return recordSessionBranchPush(sessionId, {
     status: "pushed",
     branch: result.value.branch,
     commits: result.value.commits,
-    message: `Pushed ${result.value.commits} commit${result.value.commits === 1 ? "" : "s"} to ${result.value.branch}.`
+    ...(held ? { held } : {}),
+    message: held
+      ? `Pushed a review copy of ${result.value.commits} commit${result.value.commits === 1 ? "" : "s"} to ${result.value.branch} without: ${heldList}. ${byHand}`
+      : `Pushed ${result.value.commits} commit${result.value.commits === 1 ? "" : "s"} to ${result.value.branch}.`
   });
 }
 
