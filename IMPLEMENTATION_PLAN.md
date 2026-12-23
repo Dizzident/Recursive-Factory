@@ -728,6 +728,9 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-665: deleting a project or repository, and rolling back a failed creation or import, removes its git mirrors (`lib/git-network.ts`, `tests/git-mirror-removal.test.ts`). Not verified with two real users or in the deployed container
 - [x] it-666: the Security owner reviews `lib/git-network.ts` (template and data upgrade), and the git runtime risk and area patterns name it
 
+## it-716: redaction time on long text (s-1326)
+
+- [x] it-716: `redactText` and the log token shapes redact 1 MB of unbroken text quickly, with the same output as before (`tests/playbooks-redaction-performance.test.ts`)
 ## Application update it-712 (s-1322): GitHub CI watch
 
 - [x] it-712: scheduled read-only CI watch of `rf/integration` and the default branch, one deduplicated fix task per failing test set with marked excerpts, result on the project page, deployment collector reads both branches (`lib/ci-watch/`, `lib/untrusted-text.ts`, `tests/ci-watch*.test.*`)
@@ -737,3 +740,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-697: review pushes leave out `.github/**` and CODEOWNERS changes, a person is asked to apply them, and the worktree is kept until the default branch has them (`lib/git-protected-paths.ts`, `lib/held-files-decision.ts`, `tests/git-protected-push.test.ts`, `tests/held-files.test.ts`). Not tried against real GitHub
 - [ ] it-697, for a person: after deploy, re-run `scripts/check-git-token-isolation.mjs` (not run) and confirm GitHub accepts the first real filtered push
+## Application update it-516 (s-1331): cleanup in commit chains
+
+- [x] it-516: `AGENTS.md` says never to put `rm` or other cleanup in a command chain that commits (`tests/agents-instructions.test.ts`). A written rule only; nothing enforces it
