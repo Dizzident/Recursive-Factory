@@ -138,6 +138,18 @@ describe("CI excerpts", () => {
     expect(excerpt(vitestLog([line])).marked).not.toContain(TOKEN.slice(4));
   });
 
+  it("stays fast on a 1 MB run of eyJ and still redacts a glued JWT next to it", () => {
+    const run = "eyJ".repeat(Math.ceil((1024 * 1024) / 3));
+    const jwt = "eyJabcdefgh.ijklmnop12.qrstuvwx34";
+    const log = [` FAIL  tests/a.test.ts > reads x${jwt} ${run}`, `got x${jwt}`, run].join("\n");
+    const started = performance.now();
+    const { marked } = excerpt(log);
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(marked).toContain("got x[REDACTED]");
+    expect(marked).toContain("reads x[REDACTED]");
+    expect(marked).not.toContain(jwt);
+  });
+
   it("caps tests, lines, line length and the whole excerpt", () => {
     const names = Array.from({ length: 80 }, (_, index) => `case ${index} ${"n".repeat(400)}`);
     const { marked, failing } = excerpt(vitestLog(names, Array.from({ length: 60 }, (_, index) => `line ${index} ${"y".repeat(400)}`)));
