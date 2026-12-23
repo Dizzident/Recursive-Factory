@@ -85,6 +85,7 @@ export function buildHandBackMessage(kind: "conflict" | "checks_failed", detail:
     `Update your branch onto the latest ${INTEGRATION_BRANCH}: run \`git merge ${INTEGRATION_BRANCH}\` in your worktree (the branch is in this repository; there is no network), resolve every conflict keeping both sides' intent, then run \`npm run lint\`, \`npm run typecheck\` and \`npm test\` (those the project has) until they pass, and commit.`,
     `After committing, run \`git merge-base --is-ancestor ${INTEGRATION_BRANCH} HEAD && echo contained\` and report the ${INTEGRATION_BRANCH} SHA you merged. If it does not print \`contained\`, merge ${INTEGRATION_BRANCH} again.`,
     ...(sha ? [`Also run \`git merge-base --is-ancestor ${sha} HEAD && echo contained\`: your branch must contain that commit too.`] : []),
-    "Do not push and do not switch branches. When you are done, say so; do not ask for a decision unless you truly cannot decide."
+    "Do not push and do not switch branches. Do not ask for a decision unless you truly cannot decide.",
+    "End this turn with a completion report, even if the merge changed instruction files such as `AGENTS.md` or `CLAUDE.md`. Give the merged SHA, the conflicts you resolved and the check results, or say plainly what could not be finished and why."
   ].join("\n");
 }
