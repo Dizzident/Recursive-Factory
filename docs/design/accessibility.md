@@ -28,4 +28,4 @@ No mockup sets accessibility rules, so these rules have none behind them unless 
 - Most messages after a form post have no live-region role.
 - The navigation does not set `aria-current`.
 - The disabled "Export Report" link on investigations is very faint, and `aria-disabled` alone does not remove it from the tab order.
-- Loading pulses ignore reduced motion, except in the workflow graph.
+- Loading pulses ignore reduced motion, except in the workflow graph and the route [loading screen](<../../app/(workspace)/loading.tsx>).
