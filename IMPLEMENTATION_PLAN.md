@@ -792,3 +792,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-714: joint review, reply and chair owner calls; `owners-review` workflow (ships switched off), limits in code
 - [x] it-714: tests with fakes, documents and security records
 - [ ] it-714, for a person: run `npm run smoke:reviewer-schemas`; only after it passes switch the workflow on, then read the first run's output
+## Scaffolding update it-749 (s-1357): read the code before documenting what it does
+
+- [x] it-749: `AGENTS.md` session rules ask to read the code paths before committing a document line about what app code does or does not do, `Enforced by` cells included; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts` checks only the wording)
