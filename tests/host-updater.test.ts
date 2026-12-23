@@ -129,7 +129,7 @@ esac
 `,
     0o755
   );
-  write("bin/git", `#!/bin/sh\necho "$*" >> '${at("git.log")}'\nenv >> '${at("env.log")}'\nexec '${realGit}' "$@"\n`, 0o755);
+  write("bin/git", `#!/bin/sh\necho "$*" >> '${at("git.log")}'\nenv >> '${at("env.log")}'\nif [ -f '${at("git.fail")}' ] && echo "$*" | grep -qF -f '${at("git.fail")}'; then exit 128; fi\nexec '${realGit}' "$@"\n`, 0o755);
   write("bin/curl", `#!/bin/sh\necho "$*" >> '${at("curl.log")}'\n`, 0o755);
   write("ps", `${APP}\n`);
   write("started", "2026-12-23T10:00:00.123456789Z\n");
@@ -309,6 +309,16 @@ describe("what it cannot check ends the pass as check_failed", () => {
     failed(run());
     expect(logText()).toContain("stopped: the deploy checkout is not clean");
     expect(lines("docker.log")).toEqual([]);
+  });
+
+  it.each([
+    ["git status", " status --porcelain", {}],
+    ["the integration commit lookup", "5555555555", { status: "ready", head: "5".repeat(40) }]
+  ])("%s fails", (_name, call, state) => {
+    record(deployedSha);
+    appSays(state);
+    write("git.fail", `${call}\n`);
+    failed(run());
   });
 
   it("the branch does not exist", () => {
