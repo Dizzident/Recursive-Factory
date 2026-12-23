@@ -33,6 +33,7 @@ const baseInput: SessionPlanInput = {
 
 const acceptanceSentence =
   "A person's acceptance is needed; only a person's approval of this plan counts as that acceptance; automatic or owner approval does not, and records such as the security change log must then say that no person has accepted it.";
+const failClosedSentence = "When no person has accepted it, the builder takes the stricter fail-closed option and records the weakening as not accepted.";
 
 describe("buildPlanPrompt", () => {
   it("includes the request, refinement, context and rejected plan", () => {
@@ -78,7 +79,7 @@ describe("buildPlanPrompt", () => {
       "For each one that can make a check report clean without checking, or expose a value, either plan to fail closed or name it as a weakening to accept.",
       "Put each such weakening in `summary` and in the first entries of `steps`, starting `Weakening to accept:`.",
       "give the fail-closed option the approver can choose instead, by writing it in the approval conditions or sending the plan back.",
-      acceptanceSentence,
+      `Include these two sentences as written: ${acceptanceSentence} ${failClosedSentence}`,
       "Do not leave the weakening under `assumptions`, and do not describe it as a tightening. A change with none says nothing about this."
     ]) {
       expect(instructions).toContain(part);
@@ -155,7 +156,7 @@ describe("generateSessionPlan", () => {
     expect(result).toMatchObject({ ok: false, authUnavailable: false });
   });
   it("keeps a whole weakening step in the plan text when the reply has too many steps", async () => {
-    const weakening = `Weakening to accept: the audit no longer reads the project registry setting; fail-closed option: refuse when one is set. ${acceptanceSentence}`;
+    const weakening = `Weakening to accept: the audit no longer reads the project registry setting; fail-closed option: refuse when one is set. ${acceptanceSentence} ${failClosedSentence}`;
     const steps = [weakening, ...Array.from({ length: 40 }, (_, index) => `Step ${index}`)];
     const runner = vi.fn(async () => ({ ok: true as const, text: JSON.stringify({ ...planJson, steps }) }));
     const result = await generateSessionPlan(baseInput, runner);
