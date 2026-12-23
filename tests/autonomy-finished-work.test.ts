@@ -5,7 +5,7 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 import { classifyAgentMessage, evaluateFinishedSession, inspectCheckout, isReviewable, MAX_UNFINISHED_HANDBACKS, scanFinishedSessions , summarizeCheckOutput } from "@/lib/autonomy/finished-work";
 import { listAutopilotAudit, getSessionById, listAttentionItems, noteAgentWorkingFor } from "./autonomy-db";
 import { describeAcceptanceProblems } from "@/lib/autonomy/policy";
-import { patchSession, recordAgentTurn } from "@/lib/mock-db";
+import { patchSession, recordAgentTurn, recordClaudeUsage } from "@/lib/mock-db";
 import { deliveryRunsFor } from "@/lib/workflows/delivery";
 import { PROJECT, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 
@@ -271,6 +271,16 @@ describe("work sent back to update onto the integration branch", () => {
     expect(message).toContain("Conflicting files: app/page.tsx.");
     expect(calls.some((line) => line.startsWith("npm"))).toBe(false);
     expect(getSessionById(session.id)?.status).toBe("executing");
+  });
+
+  it("asks a person instead of restarting a retried session that is over the spend budget", async () => {
+    const session = handedBack();
+    patchSession(session.id, { integrationState: { ...getSessionById(session.id)!.integrationState!, status: "conflict", retried: true, queuedAt: "", updatedAt: "" } });
+    recordClaudeUsage({ projectId: PROJECT, source: "session", refId: "s-cost", costUsd: 100_000 });
+    const startAgent = vi.fn();
+    const result = await evaluateFinishedSession(session.id, { runner: fakeRunner({ containsIntegration: 1 }).runner, hasScript, startAgent: startAgent as never });
+    expect(result).toMatchObject({ action: "asked" });
+    expect(startAgent).not.toHaveBeenCalled();
   });
 
   it("carries on to the usual checks once the branch contains the integration branch", async () => {

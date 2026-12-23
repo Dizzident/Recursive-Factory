@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -458,6 +458,83 @@ describe.skipIf(process.getuid?.() === 0)("worktrees on project deletion", () =>
     expect(readFileSync(join(own.worktree, "unsaved.txt"), "utf8")).toBe("still here\n");
     expect(findRescueBranch(own.projectId, own.sharedRepoPath, own.sessionId, "real")).toBeUndefined();
     expect(existsSync(own.integration)).toBe(false);
+  });
+
+  const commitIn = (repo: string) => {
+    writeFileSync(join(repo, "inner.txt"), "work\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "inner work");
+  };
+
+  it.each([
+    [
+      "a nested repository",
+      (worktree: string) => {
+        execFileSync("git", ["init", "-q", "-b", "main", join(worktree, "nested")]);
+        commitIn(join(worktree, "nested"));
+      }
+    ],
+    [
+      "a nested repository already committed",
+      (worktree: string) => {
+        execFileSync("git", ["init", "-q", "-b", "main", join(worktree, "nested")]);
+        commitIn(join(worktree, "nested"));
+        git(worktree, "add", "nested");
+        git(worktree, "commit", "-q", "-m", "link");
+      }
+    ],
+    [
+      "a submodule with its own commits",
+      (worktree: string) => {
+        const library = makeTempDir("rf-library-");
+        execFileSync("git", ["init", "-q", "-b", "main", library]);
+        commitIn(library);
+        git(worktree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "lib");
+        git(worktree, "commit", "-q", "-m", "add submodule");
+        git(join(worktree, "lib"), "commit", "-q", "--allow-empty", "-m", "only here");
+      }
+    ],
+    [
+      "a commit on a detached HEAD",
+      (worktree: string) => {
+        git(worktree, "checkout", "-q", "--detach");
+        git(worktree, "commit", "-q", "--allow-empty", "-m", "only here");
+      }
+    ],
+    [
+      "an edit hidden by skip-worktree",
+      (worktree: string) => {
+        git(worktree, "update-index", "--skip-worktree", ".gitignore");
+        writeFileSync(join(worktree, ".gitignore"), "hidden edit\n");
+      }
+    ],
+    [
+      "an edit hidden by assume-unchanged",
+      (worktree: string) => {
+        git(worktree, "update-index", "--assume-unchanged", ".gitignore");
+        writeFileSync(join(worktree, ".gitignore"), "hidden edit\n");
+      }
+    ]
+  ] as const)("keeps a session worktree that holds %s", async (_label, make) => {
+    const own = await seed("Holds More");
+    make(own.worktree);
+
+    expect((await own.remove()).ok).toBe(true);
+
+    expect(existsSync(own.worktree)).toBe(true);
+    expect(existsSync(own.integration)).toBe(false);
+  });
+
+  it("keeps a worktree whose git directory was pointed at a copy of the repository", async () => {
+    const own = await seed("Copied Common Dir");
+    const copy = join(makeTempDir("rf-copy-"), "copy.git");
+    cpSync(join(own.sharedRepoPath, ".git"), copy, { recursive: true });
+    writeFileSync(join(own.sharedRepoPath, ".git", "worktrees", own.sessionId, "commondir"), `${copy}\n`);
+    writeFileSync(join(own.worktree, "unsaved.txt"), "still here\n");
+
+    expect((await own.remove()).ok).toBe(true);
+
+    expect(readFileSync(join(own.worktree, "unsaved.txt"), "utf8")).toBe("still here\n");
   });
 
   it("removes nothing when the worktrees folder is a link", async () => {

@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node
 import { basename, dirname, join, resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { checkSpend, estimateSessionCostUsd } from "@/lib/autonomy/guards";
+import { checkRetrySpend } from "@/lib/autonomy/guards";
 import { defaultCheckoutRunner, summarizeCheckOutput } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
@@ -346,6 +346,12 @@ function unionLostNothing(git: Git, base: string, head: string): boolean {
       return false;
     }
     const files = changed.value.stdout.split("\0").filter(Boolean);
+    // A file the branch edited that the default branch no longer has was renamed or deleted there. The trial merge
+    // carries the edit to the new name, where neither the line counts nor the attribute below would be looked up.
+    const edited = git(["diff", "--name-only", "--no-renames", "--diff-filter=MT", "--ignore-submodules=none", "-z", mergeBase, head]);
+    if (!edited.ok || !edited.value.stdout.split("\0").filter(Boolean).every((file) => git(["rev-parse", "--verify", "--quiet", `${base}:${file}`]).ok)) {
+      return false;
+    }
     if (!files.length) {
       return true;
     }
@@ -740,7 +746,7 @@ async function handBack(
   }
 
   // A retry a person asked for stays within the spend budget: over it, no agent is started.
-  const spend = getSessionById(session.id)?.integrationState?.retried ? checkSpend(loadPolicy(projectId).rules, projectId, estimateSessionCostUsd(projectId)) : undefined;
+  const spend = getSessionById(session.id)?.integrationState?.retried ? checkRetrySpend(loadPolicy(projectId).rules, projectId, session.id) : undefined;
   if (spend?.outcome === "ask") {
     const reason = `The agent was not asked to update the branch. ${spend.reason}`;
     setState(session, { status: "escalated", message: reason, ...NO_HANDBACK_INFO });

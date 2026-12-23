@@ -1,6 +1,6 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { APPROVE_OPTION, requestDecision } from "@/lib/autonomy/decisions";
-import { clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
+import { checkRetrySpend, clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
 import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy";
 import type { AcceptanceChecks, GateOutcome } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
@@ -364,7 +364,9 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
     if (!(await containsIntegration(session, deps))) {
       const attempts = recordFailure("integration_update", sessionId);
       const detail = session.integrationState?.message ?? "";
-      if (attempts <= policy.rules.escalation.maxFailures) {
+      // A session a person retried is resumed only within the spend budget; over it, a person is asked.
+      const overBudget = session.integrationState?.retried && checkRetrySpend(policy.rules, projectId, sessionId).outcome === "ask";
+      if (attempts <= policy.rules.escalation.maxFailures && !overBudget) {
         const info = refreshHandBack(session, { kind: handedBack, cwd: sessionWorkingDirectory(session), mode: deps.gitMode });
         const started = await (deps.startAgent ?? startAgentInBackground)({
           sessionId,

@@ -1228,6 +1228,20 @@ describe.skipIf(process.getuid?.() === 0)("hand-backs after a person's retry, wi
     expect(getSessionById(b)?.integrationState?.message).toContain("limit");
   });
 
+  it("count the agents already working against the budget", async () => {
+    const repo = setupRepo();
+    for (const name of ["a", "b", "c"]) branchWith(repo, `rf/session-${name}`, "shared.txt", `${name}\n`);
+    const [a, b, c] = ["a", "b", "c"].map((name) => acceptedSession(`rf/session-${name}`));
+    enqueueIntegration(a);
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    [b, c].forEach((id) => enqueueIntegration(id, { resetAttempts: true }));
+    // Room for one more session, not for two.
+    recordClaudeUsage({ projectId: PROJECT, source: "session", refId: "s-cost", costUsd: loadPolicy(PROJECT).rules.spend.dailyUsd * 0.4 });
+    const outcomes = await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(outcomes.map((outcome) => outcome.result)).toEqual(["conflict", "escalated"]);
+    expect(startAgent).toHaveBeenCalledTimes(1);
+  });
+
   it("start the agent within the budget", async () => {
     const b = conflicting();
     enqueueIntegration(b, { resetAttempts: true });
@@ -1315,6 +1329,17 @@ describe.skipIf(process.getuid?.() === 0)("a squash-merged rf/integration, with 
   it("keeps a branch whose deletion a union merge would swallow", async () => {
     const { repo } = await integrated({ [PLAN]: "keep\n" }, { ...union, [PLAN]: "keep\nobsolete\n" });
     onDefault(repo, { [PLAN]: "keep\nobsolete\nfrom main\n" });
+    expect(await startsOver(repo)).toBe(false);
+  });
+
+  it.each([
+    ["under both names", "*.log merge=union\n"],
+    ["only under the new name", "new.log merge=union\n"]
+  ])("keeps a branch whose removal a union merge would swallow after a rename, union %s", async (_label, attributes) => {
+    const filler = Array.from({ length: 20 }, (_, index) => `entry ${index}\n`).join("");
+    const { repo } = await integrated({ "old.log": filler }, { ".gitattributes": attributes, "old.log": `${filler}obsolete\n` });
+    git(repo, "mv", "old.log", "new.log");
+    onDefault(repo, { "new.log": `${filler}obsolete\nfrom main\n` });
     expect(await startsOver(repo)).toBe(false);
   });
 

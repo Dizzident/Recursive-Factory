@@ -8,6 +8,7 @@ import {
   incrementAutopilotCounter,
   listAttentionItems,
   listClaudeUsage,
+  listSessionsForProject,
   resetAutopilotCounter,
   withdrawDecisionItem
 } from "@/lib/mock-db";
@@ -35,6 +36,15 @@ export function estimateSessionCostUsd(projectId: string, now: Date = new Date()
 /** Spend guard: asks when the action's estimated cost would push today or this month over the budget. */
 export function checkSpend(rules: PolicyRules, projectId: string, estimateUsd: number, now: Date = new Date()): GateOutcome {
   return decideSpend(rules, projectSpend(projectId, now), estimateUsd);
+}
+
+/**
+ * Spend guard for resuming a session a person retried after an escalation: the agents already working have not
+ * recorded their cost yet, so each counts as one more estimate. No over-budget allowance applies.
+ */
+export function checkRetrySpend(rules: PolicyRules, projectId: string, sessionId: string, now: Date = new Date()): GateOutcome {
+  const working = listSessionsForProject(projectId).filter((session) => session.status === "executing" && session.id !== sessionId).length;
+  return checkSpend(rules, projectId, estimateSessionCostUsd(projectId, now) * (working + 1), now);
 }
 
 /**
