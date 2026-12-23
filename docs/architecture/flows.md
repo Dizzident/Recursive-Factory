@@ -15,7 +15,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 - **Batches**: queued tasks allowed by `task_dispatch`, grouped by type and area, at most 3 (`MAX_BATCH_SIZE`).
 - **Areas** (`lib/dispatch/areas.ts`): the files the plan lists as changing (`changedPaths`) are used first; only when that list is empty, paths or keywords in the brief and plan text. Overlapping areas do not run together; `AGENTS.md`, `CLAUDE.md`, `IMPLEMENTATION_PLAN.md` and `SPEC.md` never collide; an `unknown` batch waits only for another unknown one.
 - **Limits** (`lib/parallel/capacity.ts`): the project's `maxParallelSessions` (default 2, factory 3), never above the global cap (default 4). Starts reserve a slot.
-- **Waits**: budget guard (`lib/autonomy/guards.ts`), failure holds (5 to 60 minutes), usage limit (`lib/dispatch/usage-limit.ts`), host backoff. A rejected plan closes its session and holds its tasks 24 hours.
+- **Waits**: budget guard (`lib/autonomy/guards.ts`; also checked before a dispatched plan is written or revised and before recovery resumes a session, `../AUTONOMY.md` "Budget questions"), failure holds (5 to 60 minutes), usage limit (`lib/dispatch/usage-limit.ts`), host backoff. A rejected plan closes its session and holds its tasks 24 hours.
 
 ## Planning
 

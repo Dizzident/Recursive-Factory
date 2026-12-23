@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { answerDecision } from "@/lib/autonomy/decisions";
-import { checkEscalation, checkSpend, clearFailures, estimateSessionCostUsd, failureCount, projectSpend, recordFailure } from "@/lib/autonomy/guards";
+import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
+import { allowSessionOverBudget, budgetQuestionKey, clearSpendAllowance, hasSpendAllowance, checkEscalation, checkSpend, clearFailures, estimateSessionCostUsd, failureCount, projectSpend, recordFailure } from "@/lib/autonomy/guards";
 import { presetRules } from "@/lib/autonomy/policy";
 import { routePendingProposals, routeProposal } from "@/lib/autonomy/proposals";
-import { createPlaybookProposal, getPlaybook, getPlaybookProposal, getImprovementTask, listAttentionItems, listAutopilotAudit, recordClaudeUsage, getCurrentPlaybookVersionNumber } from "@/lib/mock-db";
+import { createPlaybookProposal, getPlaybook, getPlaybookProposal, getImprovementTask, listAttentionItems, listAutopilotAudit, recordClaudeUsage, getCurrentPlaybookVersionNumber, withdrawDecisionItem } from "@/lib/mock-db";
 import { PROJECT, setPolicy } from "./autonomy-helpers";
 import { makePlaybook } from "./playbooks-helpers";
 import type { PlaybookChange } from "@/lib/types";
@@ -51,6 +51,48 @@ describe("escalation guard", () => {
     clearFailures("session", "s-1");
     expect(failureCount("session", "s-1")).toBe(0);
     expect(checkEscalation(rules, "session", "s-1").outcome).toBe("auto");
+  });
+});
+
+describe("over-budget allowance and budget question keys", () => {
+  it("records, reads and clears one allowance per session", () => {
+    allowSessionOverBudget("s-1");
+    allowSessionOverBudget("s-1");
+    expect(hasSpendAllowance("s-1")).toBe(true);
+    expect(failureCount("spend_allowance", "s-1")).toBe(1);
+    expect(hasSpendAllowance("s-2")).toBe(false);
+    clearSpendAllowance("s-1");
+    expect(hasSpendAllowance("s-1")).toBe(false);
+  });
+
+  it("reuses an open question, honours a refusal and moves past a used-up answer", async () => {
+    const ask = (dedupeKey: string) =>
+      requestDecision({
+        projectId: PROJECT,
+        dedupeKey,
+        title: "Over budget",
+        question: "Allow it?",
+        context: "",
+        options: [
+          { id: "approve", label: "Allow it", description: "Go" },
+          { id: "reject", label: "Not now", description: "Wait" }
+        ],
+        ruleId: "spend",
+        action: { type: "record_only", topic: "merge" }
+      }).item;
+    const next = () => budgetQuestionKey(PROJECT, "spend:x", "reject");
+    const answer = (itemId: string, optionId: string) => answerDecision({ itemId, user: { id: "u-admin", role: "admin" }, optionId });
+
+    expect(next()).toEqual({ key: "spend:x", refused: false });
+    const first = ask("spend:x");
+    expect(next()).toEqual({ key: "spend:x", refused: false });
+    await answer(first.id, "approve");
+    expect(next()).toEqual({ key: "spend:x:1", refused: false });
+    const second = ask("spend:x:1");
+    withdrawDecisionItem(second.id);
+    expect(next()).toEqual({ key: "spend:x:2", refused: false });
+    await answer(ask("spend:x:2").id, "reject");
+    expect(next()).toEqual({ key: "spend:x:2", refused: true });
   });
 });
 
