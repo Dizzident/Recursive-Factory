@@ -33,7 +33,9 @@ import {
   recordClaudeUsage,
   transitionSessionStatus
 } from "@/lib/mock-db";
+import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
 import { askOwner } from "@/lib/playbooks/consult";
+import { MAX_QUESTION_CHARS } from "@/lib/playbooks/owner-run";
 import { consultPlanOwners, isSensitivePath, needsPlanningConsult } from "@/lib/playbooks/plan-owners";
 import { PROJECT, clearBusyProject, clearQueuedTasks, setPolicy } from "./autonomy-helpers";
 
@@ -144,6 +146,32 @@ describe("which batches consult", () => {
     expect(prompts[0]).toContain("Security says keep it small.");
     const run = listPlaybookRuns(owners().security.id).find((entry) => entry.owner?.kind === "consult")!;
     expect(run.owner?.asker).toEqual({ type: "dispatcher" });
+  });
+
+  it("tells Security, and no other owner, that a Security builder instruction needs a change-log line", async () => {
+    owners();
+    const fake = claude();
+    const brief = `Change the sandbox in lib/project-user-runtime.ts and the schema in lib/mock-db.ts. ${"More detail. ".repeat(1000)}`;
+    await consultPlanOwners({ projectId: PROJECT, brief, asker: "planner" }, { oneShot: fake.oneShot });
+    expect(fake.consults.map(whoIs).sort()).toEqual(["Architect", "Security"]);
+    const sent = (who: string) => listPlaybookRuns(owners()[who === "Security" ? "security" : "architect"].id).find((run) => run.owner?.kind === "consult")!.owner!.question!;
+    const security = sent("Security");
+    const [intro, work] = security.split("\n## Work\n");
+    expect(intro).toContain(`In a project that has \`docs/security/change-log.md\`: ${BUILDER_RULE_CHANGE_LOG} Do not advise that no line is needed.`);
+    expect(work).toMatch(/…\[work truncated: \d+ more characters omitted\]$/);
+    expect(security.length).toBeLessThanOrEqual(MAX_QUESTION_CHARS);
+    expect(fake.consults.find((input) => whoIs(input) === "Security")!.prompt).toContain(BUILDER_RULE_CHANGE_LOG);
+    expect(sent("Architect")).not.toContain(BUILDER_RULE_CHANGE_LOG);
+    expect(sent("Architect")).toContain("## Work\nChange the sandbox");
+  });
+
+  it("changes nothing in the Security question but the added sentence", async () => {
+    owners();
+    const brief = "Change the sandbox in lib/project-user-runtime.ts and the schema in lib/mock-db.ts.";
+    await consultPlanOwners({ projectId: PROJECT, brief, asker: "planner" }, { oneShot: claude().oneShot });
+    const sent = (id: string) => listPlaybookRuns(id).find((run) => run.owner?.kind === "consult" && run.owner.question?.endsWith(brief))!.owner!.question!;
+    const added = `In a project that has \`docs/security/change-log.md\`: ${BUILDER_RULE_CHANGE_LOG} Do not advise that no line is needed.\n`;
+    expect(sent(owners().security.id).replace(added, "")).toBe(sent(owners().architect.id));
   });
 
   it("consults once however often the plan is revised", async () => {
