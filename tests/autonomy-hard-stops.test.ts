@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { asksForPerson, classifyAgentMessage } from "@/lib/autonomy/finished-work";
 import { assessPlanRisk, detectHardStops } from "@/lib/autonomy/policy";
 
 /** Plan texts recorded from this project. */
@@ -248,5 +249,20 @@ describe("sign-in and sign-up wording", () => {
     ["Remove sign up for project members.", "access"]
   ])("still stops: %s", (text, category) => {
     expect(detectHardStops(text)).toContain(category);
+  });
+});
+
+describe("an agent saying it is blocked asks for a person (it-581)", () => {
+  it.each(["I'm blocked.", "I’m blocked on the deploy.", "I am blocked."])("stops: %s", (text) => {
+    expect(detectHardStops(text)).toEqual(["agent_requested"]);
+  });
+
+  it("does not stop when the agent says it is not blocked", () => {
+    expect(detectHardStops("I am not blocked.")).toEqual([]);
+  });
+
+  it("reads the curly apostrophe in the agent's last message", () => {
+    expect(classifyAgentMessage("I’m blocked: the token is missing.")).toBe("blocker");
+    expect(asksForPerson("I’m blocked.")).toBe(true);
   });
 });
