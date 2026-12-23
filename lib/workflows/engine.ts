@@ -43,8 +43,8 @@ export interface StepContext {
   deps: WorkflowDeps;
   /** Values shared by the steps of one advance call (never persisted). */
   bag: Record<string, unknown>;
-  /** The thread as it was when this step started. */
-  thread: () => string;
+  /** The thread as it was when this step started, less what the `without` steps said. */
+  thread: (without?: readonly string[]) => string;
   /** Persists progress (a reference to what was started) before the step's result is known. */
   remember: (patch: { ref?: StepRef; data?: Record<string, unknown> }) => void;
   now: Date;
@@ -225,7 +225,7 @@ async function executeStep(runId: string, step: StepDefinition, deps: WorkflowDe
     if (first && paid && runCostUsd(run) >= run.budgetUsd) {
       result = { status: "done", outcome: "failed", summary: `The run's budget of $${run.budgetUsd} is used up, so ${step.name} did not run.` };
     } else {
-      result = await handlerFor(step.uses)({ run, step, state, deps, bag, thread: () => threadContext(runId, startSeq), remember, now });
+      result = await handlerFor(step.uses)({ run, step, state, deps, bag, thread: (without) => threadContext(runId, startSeq, undefined, without), remember, now });
     }
   } catch (error) {
     logger.error("workflow step failed", { ...context, error: serializeError(error) });

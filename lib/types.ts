@@ -884,7 +884,7 @@ export interface DecisionRecord {
   /** Decisions of one project and delivery window share a batch so they are shown together. */
   batchId: string;
   action: DecisionAction;
-  answer?: { optionId: string; text?: string; answeredByUserId: string; answeredAt: string; outcome?: string };
+  answer?: { optionId: string; text?: string; /** Whether `text` was cut before it was stored; absent on older answers. */ textCut?: boolean; answeredByUserId: string; answeredAt: string; outcome?: string };
 }
 
 export interface AttentionItem {

@@ -14,6 +14,7 @@ import {
   setDecisionOutcome,
   withdrawDecisionItem
 } from "@/lib/mock-db";
+import { MAX_APPROVAL_NOTE_CHARS } from "@/lib/playbooks/plan-decisions";
 import { redactText } from "@/lib/playbooks/text";
 import type { AttentionItem, DecisionAction, DecisionOption, User } from "@/lib/types";
 
@@ -146,7 +147,8 @@ export async function answerDecision(input: {
     return { ok: false, error: "forbidden" };
   }
   // Free text goes on to an agent or a log: anything that looks like a secret is stripped first.
-  const text = input.text ? redactText(input.text.trim()).slice(0, 4000) : undefined;
+  const redacted = input.text ? redactText(input.text.trim()) : undefined;
+  const text = redacted?.slice(0, MAX_APPROVAL_NOTE_CHARS);
   if (option.needsText && !text) {
     return { ok: false, error: "text_required" };
   }
@@ -154,6 +156,7 @@ export async function answerDecision(input: {
   const answered = answerDecisionItem(item.id, {
     optionId: option.id,
     text,
+    ...(redacted ? { textCut: redacted.length > MAX_APPROVAL_NOTE_CHARS } : {}),
     answeredByUserId: input.user.id,
     answeredAt: new Date().toISOString()
   });
