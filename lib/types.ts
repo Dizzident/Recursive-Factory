@@ -516,7 +516,8 @@ export const PLAYBOOK_COLLECTOR_IDS = [
   "container_config",
   "isolation_check",
   "claude_permissions",
-  "host_safety"
+  "host_safety",
+  "quality_signals"
 ] as const;
 export type PlaybookCollectorId = (typeof PLAYBOOK_COLLECTOR_IDS)[number];
 

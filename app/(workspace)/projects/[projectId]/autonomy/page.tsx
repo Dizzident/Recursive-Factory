@@ -187,7 +187,7 @@ export default async function AutonomyPage({
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
+          <table className="w-full text-left text-sm [&_td:last-child]:pr-1">
             <thead className="text-[10px] uppercase tracking-wider text-muted">
               <tr>
                 <th className="py-2 pr-4">Rule</th>

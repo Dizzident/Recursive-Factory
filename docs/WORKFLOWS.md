@@ -49,9 +49,9 @@ Only **Change delivery** and **Daily cycle** are on by default. The others are o
 
 | Workflow | Owner | Steps | Limits of this version |
 |---|---|---|---|
-| Change delivery | Team Manager (Architect for now) | plan → design/plan review → approval → developer → checks → Architect ‖ Security ‖ UX ‖ other owners → acceptance → integrate → report | |
+| Change delivery | Team Manager (Architect for now) | plan → design/plan review → approval → developer → checks → Architect ‖ Security ‖ UX ‖ Quality ‖ other owners → acceptance → integrate → report | |
 | Daily cycle (06:00 UTC) | Daily Orchestrator | Log Monitor ‖ Cost Monitor ‖ Deployment Check ‖ Security audit ‖ Feedback Triage ‖ Team Manager → Playbook Reviewer → digest | Team Manager is a slot |
-| Release | Quality Manager, else Architect | QA journeys → Architect ‖ Security review → ask to merge → ask to deploy → Deployment Check → report or roll back | No preview or journey suite (slot). A person merges; the operator deploys and rolls back |
+| Release | Quality Manager, else Architect | QA journeys → Architect ‖ Security ‖ Quality Manager review → ask to merge → ask to deploy → Deployment Check → report or roll back | No preview or journey suite (slot); the Quality Manager checks the owned journeys from code and tests only. A person merges; the operator deploys and rolls back |
 | Incident | Team Manager, else Architect | triage → Security → urgent fix task → wait for delivery → policy proposal → write-up | Policy proposal is a slot |
 | Feedback to work | Architect | Triage → Architect consult → dispatch → report | Areas and priority come from triage's tasks |
 | New feature (manual) | Architect | design → clarify if unsure → queue → wait for delivery → journeys → report | Queues **one** task from the design; it does not split it into dependent tasks. Release is started separately. Journeys are a slot |
@@ -64,7 +64,13 @@ One run per dispatched batch; a session a person started gets a run when its wor
 
 If the project's copy is switched off or lacks a required step, the built-in definition runs, so work is never accepted with fewer checks by accident. Sessions that were in flight at the upgrade are attached at their current step (data schema v12).
 
-**UX review.** The "UX review" step runs only when the change touches the UX Designer's paths. The last owner step ("Quality Manager review", every other owner) leaves the UX Designer out only when the run has a UX review that comes after the checks and is a direct input (`needs`) of acceptance; otherwise (an older run, a removed or rewired step) it sends the change to the UX Designer itself. A UX review that failed, was blocked or was cancelled is not an approval. Saved change-delivery workflows got the step at data schema v17, as a new version that keeps their edits; one without a checks or acceptance step, with the id `ux_review` taken or with 30 steps was left alone (logged).
+**UX review.** The "UX review" step runs only when the change touches the UX Designer's paths. The last owner step ("Other owners' review", every other owner) leaves the UX Designer out only when the run has a UX review that comes after the checks and is a direct input (`needs`) of acceptance; otherwise (an older run, a removed or rewired step) it sends the change to the UX Designer itself. A UX review that failed, was blocked or was cancelled is not an approval. Saved change-delivery workflows got the step at data schema v17, as a new version that keeps their edits; one without a checks or acceptance step, with the id `ux_review` taken or with 30 steps was left alone (logged).
+
+**Quality review.** The "Quality review" step is the Quality Manager's and runs for every non-empty change. "Other owners' review" (id `quality_review`, kept) leaves the Quality Manager out only when the run has a Quality review that comes after the checks and is a direct input of every acceptance step; in an older run or a hand-edited workflow it sends the change to the Quality Manager itself. A Quality review that failed, was blocked or was cancelled is not an approval.
+
+**Release review by the Quality Manager.** The step "Quality Manager release review" runs beside the Architect's and Security's and keeps the QA journeys slot. It is given `docs/quality/user-journeys.md` as committed on `rf/integration` and checks it from code and tests. Without that file, or without a checkout to read, it escalates; an approval given when the journeys did not fit the prompt escalates too. Anything but a pass keeps the run from the merge. Without a Quality Manager in the project the step is skipped and shown as such.
+
+**Saved workflows** got both at data schema v22, as a new version that keeps people's edits. Only what still looks as shipped is changed: the steps are added, and the old name "Quality Manager review" is changed where nobody renamed it. Where an edit leaves no place for a step (no checks, acceptance or release gate, the id taken, or no room), the definition gets no new step and an item in the inbox says so.
 
 ### Owners' review
 

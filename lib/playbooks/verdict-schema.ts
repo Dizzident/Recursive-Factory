@@ -37,3 +37,34 @@ export const VERDICT_SCHEMA = {
   },
   required: ["decision", "summary"]
 };
+
+/**
+ * The Quality Manager's review: like the verdict above, but what must change is a list of findings that each cite their
+ * evidence, and it gives no finding on a hard stop (it never reviews plans and never clears a stop).
+ */
+export const QUALITY_VERDICT_SCHEMA = {
+  type: "object",
+  properties: {
+    decision: VERDICT_SCHEMA.properties.decision,
+    summary: VERDICT_SCHEMA.properties.summary,
+    findings: {
+      type: "array",
+      description: "For request_changes: what must change. A finding without a file, line, input, problem and fix is thrown away.",
+      items: {
+        type: "object",
+        properties: {
+          file: { type: "string", description: "Repository-relative path." },
+          line: { type: "integer", minimum: 1 },
+          input: { type: "string", description: "The input, state or condition that shows the problem." },
+          problem: { type: "string", description: "What goes wrong." },
+          fix: { type: "string", description: "What must change." }
+        },
+        required: ["file", "line", "input", "problem", "fix"]
+      }
+    },
+    recommendation: VERDICT_SCHEMA.properties.recommendation,
+    instructionProposal: VERDICT_SCHEMA.properties.instructionProposal,
+    ownersChat: VERDICT_SCHEMA.properties.ownersChat
+  },
+  required: ["decision", "summary"]
+};

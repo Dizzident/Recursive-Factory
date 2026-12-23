@@ -8,6 +8,7 @@ import { collectImprovementQueue } from "./improvement-queue";
 import { collectFeedback } from "./feedback";
 import { collectPlaybookReview } from "./playbook-review";
 import { collectPlaybookRuns } from "./playbook-runs";
+import { collectQualitySignals } from "./quality-signals";
 import { collectOwnedDocuments } from "./owned-documents";
 import { collectAuthzScan, collectClaudePermissions, collectContainerConfig, collectHostSafety, collectIsolationCheck, collectNpmAudit, collectSecretsScan } from "./security";
 import { collectSessions } from "./sessions";
@@ -32,7 +33,8 @@ export const COLLECTORS: Record<PlaybookCollectorId, CollectorFn> = {
   container_config: collectContainerConfig,
   isolation_check: collectIsolationCheck,
   claude_permissions: collectClaudePermissions,
-  host_safety: collectHostSafety
+  host_safety: collectHostSafety,
+  quality_signals: collectQualitySignals
 };
 
 export const COLLECTOR_DESCRIPTIONS: Record<PlaybookCollectorId, string> = {
@@ -51,7 +53,8 @@ export const COLLECTOR_DESCRIPTIONS: Record<PlaybookCollectorId, string> = {
   container_config: "Compose and Dockerfile: required secrets, ports, users; secrets as present / length / age only",
   isolation_check: "Per-project Unix user isolation settings and checkout ownership",
   claude_permissions: "Claude Code permission settings (allow, deny, default mode)",
-  host_safety: "The host safety list and which entries the app can enforce"
+  host_safety: "The host safety list and which entries the app can enforce",
+  quality_signals: "Merges of the look-back window with their changed files, the latest CI result per branch, tasks the CI watch raised and commits whose tests both passed and failed (marked as untrusted data)"
 };
 
 /**

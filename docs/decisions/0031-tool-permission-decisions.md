@@ -1,4 +1,4 @@
-# 0030. A tool permission nobody sees becomes a decision for the conversation's owner
+# 0031. A tool permission nobody sees becomes a decision for the conversation's owner
 
 - Status: accepted
 - Date: 2026-12-23

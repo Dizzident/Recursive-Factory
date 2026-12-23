@@ -56,7 +56,7 @@ export function OwnersPanel({
               {askLabel(owner)}
               <textarea name="question" required maxLength={4000} rows={2} className="rf-input mt-2" placeholder="What do you want to know?" />
             </label>
-            <button type="submit" className="rf-button">
+            <button type="submit" className="rf-button-secondary">
               Ask
             </button>
           </form>

@@ -1,7 +1,7 @@
 /**
  * A conversation in manual permission mode waits for an answer before it runs a tool. With no browser attached nobody
  * sees the request, so the app raises a decision for the conversation's owner
- * (docs/decisions/0030-tool-permission-decisions.md).
+ * (docs/decisions/0031-tool-permission-decisions.md).
  *
  * The decision only offers Deny: no person has accepted answering Allow without the tool input in view. It holds ids
  * and the tool's name, never the input. Allow stays in the conversation.

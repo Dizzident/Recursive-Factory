@@ -24,13 +24,13 @@ No mockup is behind these rules.
 
 ## Current focus and keyboard behaviour
 
-- `rf-input` removes the outline and only changes the border colour on focus.
-- Buttons and links have no focus style of their own; the browser default applies.
+- The `rf-button-*` styles and `rf-input` in [app/globals.css](../../app/globals.css) show a solid 2px `accent` outline, offset by 2px, on `:focus-visible`. No mockup is behind the ring. Browsers also show it on a text field clicked with the mouse. `rf-input` changes its border colour on focus too.
+- A control that uses none of these styles, links and hand-styled buttons included, has no focus style of its own; the browser default applies.
+- A container that clips (`overflow-*`, `rf-clip`) needs at least 4px between its edge and a ringed control, or the ring is cut off.
 - The [phone menu](../../components/mobile-menu.tsx) is a button named "Menu" with `aria-expanded` and `aria-controls`; the attention count is its description, not part of its name. Its closed panel is `hidden`, so Tab skips it. Escape closes it and returns focus to the button. It does not move focus on opening or trap it. It sets `aria-current` to `page` on the current page and `true` on a page inside a section.
 
 ## Known gaps
 
-- The input focus change (accent to a similar cyan) is weak.
 - No skip link to `main`.
 - Some controls rely on a placeholder or nothing for their name, for example "Critical error summary" on the session page.
 - Most messages after a form post have no live-region role.

@@ -12,14 +12,14 @@ export function installOwners() {
   return listPlaybooks({ projectIds: [PROJECT] });
 }
 
-export type Verdict = { decision: "approve" | "request_changes" | "escalate"; summary: string; reasons?: string[] };
+export type Verdict = { decision: "approve" | "request_changes" | "escalate"; summary: string; reasons?: string[]; findings?: Array<Record<string, unknown>> };
 
-/** A fake Claude for owner runs: the verdict depends on whose system prompt it is (Security, UX Designer, Architect). */
-export function ownerVerdicts(map: { architect?: () => Verdict; security?: () => Verdict; ux?: () => Verdict }, seen: ClaudeOneShotInput[] = []) {
+/** A fake Claude for owner runs: the verdict depends on whose system prompt it is (Quality Manager, Security, UX Designer, Architect). */
+export function ownerVerdicts(map: { architect?: () => Verdict; security?: () => Verdict; ux?: () => Verdict; quality?: () => Verdict }, seen: ClaudeOneShotInput[] = []) {
   return async (input: ClaudeOneShotInput) => {
     seen.push(input);
     const system = input.systemPrompt ?? "";
-    const verdict = system.includes("docs/security/") ? map.security : system.includes("docs/design/") ? map.ux : map.architect;
+    const verdict = system.includes("docs/quality/") ? map.quality : system.includes("docs/security/") ? map.security : system.includes("docs/design/") ? map.ux : map.architect;
     if (!verdict) return { ok: false as const, code: "claude_error" as const, reason: "down" };
     return { ok: true as const, text: JSON.stringify(verdict()), costUsd: 0.05 };
   };
