@@ -1,15 +1,9 @@
-import { join } from "node:path";
-
 import { readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import type { IntegrationBranchState } from "@/lib/types";
 
 export const INTEGRATION_BRANCH = "rf/integration";
 
-/** Where the project's integration branch is checked out; the directory exists once integration has run. */
-export function integrationWorktreePath(sourceCodeRoot: string, projectId: string): string {
-  // Not under `worktrees/`: that folder belongs to sessions and is reconciled against the session list at boot.
-  return join(sourceCodeRoot, projectId, "integration");
-}
+export { integrationWorktreePath } from "@/lib/git-worktrees";
 
 /** What the project's integration branch looks like, kept in metadata (one record per project). */
 export function getProjectIntegrationState(projectId: string): IntegrationBranchState {

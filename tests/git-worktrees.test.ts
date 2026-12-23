@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { buildSessionBrief } from "@/lib/autonomy/dispatcher";
 import { findUnsafeGitConfigKeys, pushSessionBranch, runGit } from "@/lib/git-runtime";
@@ -16,7 +16,11 @@ import {
   removeSessionWorktree,
   sessionWorktreePath
 } from "@/lib/git-worktrees";
+import { createSession, getParentRepositoryByProjectId, getSessionById } from "@/lib/mock-db";
+import * as projectRuntime from "@/lib/project-user-runtime";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
+import { prepareSessionWorkspace } from "@/lib/session-workspace";
+import { makeTempDir } from "./temp";
 import type { ImprovementTask } from "@/lib/types";
 import { markUntrusted, stripUntrusted, UNTRUSTED_HEADING, UNTRUSTED_MARKER } from "@/lib/untrusted-text";
 
@@ -40,6 +44,58 @@ describe("worktree naming and brief parsing", () => {
 
   it("flags per-worktree config as unsafe for authenticated commands", () => {
     expect(findUnsafeGitConfigKeys("core.bare=false\nextensions.worktreeconfig=true")).toEqual(["extensions.worktreeconfig"]);
+  });
+});
+
+// Real git; `npm ci` is a fake, so no package is installed.
+describe.skipIf(process.getuid?.() === 0)("the record of a worktree's npm ci", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  async function start(run: () => Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean }>) {
+    const root = makeTempDir("rf-install-");
+    vi.stubEnv("RF_SOURCE_CODE_ROOT", root);
+    const session = createSession({ projectId: "p-recursive-core", userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Install" });
+    const repo = projectCheckoutPaths(root, session.projectId).sharedRepoPath;
+    mkdirSync(repo, { recursive: true });
+    writeDefaultGitIdentity(ensureProjectUnixIdentity(session.projectId));
+    execFileSync("git", ["init", "-q", "-b", getParentRepositoryByProjectId(session.projectId)!.defaultBranch, repo]);
+    writeFileSync(join(repo, "package-lock.json"), "{}\n");
+    writeFileSync(join(repo, ".gitignore"), "node_modules\n");
+    execFileSync("git", ["add", "-A"], { cwd: repo });
+    execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "-q", "-m", "base"], { cwd: repo });
+    const npm = vi.spyOn(projectRuntime, "runAsProjectUserAsync").mockImplementation(run);
+    const prepare = () => prepareSessionWorkspace(session.id, { mode: "real" });
+    expect(await prepare()).toMatchObject({ ok: true });
+    return { id: session.id, npm, prepare, record: () => getSessionById(session.id)?.dependencyInstall };
+  }
+
+  const exit = (status: number | null, timedOut = false) => async () => {
+    await new Promise((done) => setTimeout(done, 15));
+    return { status, stdout: "", stderr: "", timedOut };
+  };
+
+  it.each([
+    ["success", exit(0), "installed"],
+    ["failure", exit(1), "failed"],
+    ["timeout", exit(null, true), "failed"],
+    ["a command that cannot run", async () => Promise.reject(new Error("no npm")), "failed"]
+  ] as const)("keeps the outcome and duration of a %s", async (_label, run, outcome) => {
+    const { record } = await start(run);
+    expect(record()).toMatchObject({ outcome, durationMs: expect.any(Number), at: expect.any(String) });
+    if (_label !== "a command that cannot run") expect(record()!.durationMs).toBeGreaterThanOrEqual(10);
+  });
+
+  it("is not overwritten by a start that finds node_modules or skips the install", async () => {
+    const { id, npm, prepare, record } = await start(exit(1));
+    const first = record();
+    mkdirSync(join(getSessionById(id)!.worktreePath!, "node_modules"));
+    await prepare();
+    await prepareSessionWorkspace(id, { mode: "real", skipInstall: true });
+    expect(record()).toEqual(first);
+    expect(npm).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -240,7 +296,7 @@ describe.skipIf(process.getuid?.() === 0)("session worktrees with real git", () 
     expect(remove("s-1")).toEqual({ ok: true, removed: false });
   });
 
-  it("commits uncommitted and untracked changes to a rescue branch before removing, and recreates from it", async () => {
+  it("commits uncommitted and untracked changes to a rescue branch before removing, and never moves a branch onto it", async () => {
     const { sharedRepoPath, git, create, remove, projectId } = setup();
     const made = await create("s-1");
     if (!made.ok) throw new Error("worktree");
@@ -257,9 +313,63 @@ describe.skipIf(process.getuid?.() === 0)("session worktrees with real git", () 
     expect(findRescueBranch(projectId, sharedRepoPath, "s-1", "real")).toBe(rescue);
 
     const again = await create("s-1");
+    // A resumed session starts from its own branch: the rescued work stays where it is.
     expect(again).toMatchObject({ ok: true, created: true });
-    expect(again.ok && readFileSync(join(again.path, "untracked.txt"), "utf8")).toBe("new file\n");
-    expect(git(sharedRepoPath, "rev-parse", "refs/heads/rf/session-s-1")).toBe(git(sharedRepoPath, "rev-parse", `refs/heads/${rescue}`));
+    expect(again.ok && existsSync(join(again.path, "untracked.txt"))).toBe(false);
+    expect(git(sharedRepoPath, "rev-parse", "refs/heads/rf/session-s-1")).toBe(git(sharedRepoPath, "rev-parse", "origin/main"));
+    expect(findRescueBranch(projectId, sharedRepoPath, "s-1", "real")).toBe(rescue);
+  });
+
+  it("does not start a missing session branch from a rescue branch", async () => {
+    const { sharedRepoPath, git, create, remove } = setup();
+    const made = await create("s-1");
+    if (!made.ok) throw new Error("worktree");
+    writeFileSync(join(made.path, "untracked.txt"), "new file\n");
+    remove("s-1");
+    git(sharedRepoPath, "branch", "-D", "rf/session-s-1");
+
+    const again = await create("s-1");
+    expect(again.ok && existsSync(join(again.path, "untracked.txt"))).toBe(false);
+  });
+
+  it("refuses a rescue branch as a session's branch or base", async () => {
+    const { sharedRepoPath, git, create } = setup();
+    git(sharedRepoPath, "branch", "rf/rescued-session-s-0-20260101T000000");
+    const rescue = "rf/rescued-session-s-0-20260101T000000";
+    expect(await create("s-1", { branchName: rescue })).toMatchObject({ ok: false });
+    expect(await create("s-2", { baseBranch: rescue })).toMatchObject({ ok: false });
+  });
+
+  it("never pushes a rescue branch, by name or as the checkout's HEAD", async () => {
+    const { sharedRepoPath, git, create, projectId } = setup();
+    const made = await create("s-1");
+    if (!made.ok) throw new Error("worktree");
+    // What a removal that failed after the rescue commit leaves behind.
+    const rescue = "rf/rescued-session-s-1-20260101T000000";
+    git(made.path, "checkout", "-q", "-b", rescue);
+    writeFileSync(join(made.path, "secret-wip.txt"), "wip\n");
+    git(made.path, "add", "-A");
+    git(made.path, "commit", "-q", "-m", "rescued");
+    const input = { projectId, githubOrg: "acme", githubRepoName: "repo", defaultBranch: "main", fallbackBranch: "rf/session-s-1", accessToken: "t", mode: "real" as const };
+    for (const attempt of [
+      { parentRepositoryPath: made.path },
+      { parentRepositoryPath: sharedRepoPath, branch: rescue },
+      // Even when a record names it as the session's branch.
+      { parentRepositoryPath: sharedRepoPath, branch: rescue, reviewBranches: [rescue] }
+    ]) {
+      expect(pushSessionBranch({ ...input, ...attempt })).toMatchObject({ ok: false, errorDescription: `Refusing to push branch "${rescue}".` });
+    }
+  });
+
+  it("rescues untracked files even when the checkout's config hides them from status", async () => {
+    const { sharedRepoPath, git, create, remove } = setup();
+    const made = await create("s-1");
+    if (!made.ok) throw new Error("worktree");
+    git(sharedRepoPath, "config", "status.showUntrackedFiles", "no");
+    writeFileSync(join(made.path, "untracked.txt"), "keep me\n");
+    const removed = remove("s-1");
+    expect(removed.ok && removed.rescueBranch).toBeTruthy();
+    expect(git(sharedRepoPath, "show", `${removed.ok ? removed.rescueBranch : ""}:untracked.txt`)).toBe("keep me");
   });
 
   it("recreates a removed worktree from the committed branch", async () => {

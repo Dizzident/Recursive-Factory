@@ -29,6 +29,8 @@ One file: `RF_DB_PATH` (default `<data root>/recursive-factory.sqlite`); tests u
 
 A decision request is an `attention_item` of kind `decision`.
 
+A `session` may hold `dependencyInstall` (outcome, duration and time of the last `npm ci` the app ran in its worktree) and `integrationState.retried` (a person retried its integration). Both are optional, so there is no upgrade step.
+
 Builder instructions (`../decisions/0020-owner-builder-instructions.md`): a playbook may hold `supervises` (`plan`, `build`; absent on an owner means both) and `builderInstructions` (path, accepted git blob id, when, session); a session holds `instructionCandidates` until it is completed; an `accept_work` action may name `instructionVersions`. `instruction_proposal` records (`ip-<n>`, one owner each) are deleted with their playbook, and so with the project.
 
 `git_derived_commit` records (`../decisions/0019-held-back-protected-files.md`) are read and written by `lib/git-derived-records.ts` itself, not `lib/mock-db.ts`, which imports the git code. The id is `<projectId>:<owner/name in lower case>:<derived commit id>`, so saving again is safe; the JSON holds `projectId`, `repository`, `derived`, `source` and `branch`. They are deleted with the project, and with a repository when no other entry of the project names the same GitHub repository.

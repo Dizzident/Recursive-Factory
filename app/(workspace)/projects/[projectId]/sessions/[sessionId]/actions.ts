@@ -3,12 +3,14 @@
 import { notFound, redirect } from "next/navigation";
 
 import { requireProjectAccess } from "@/lib/access-control";
+import { requireSessionUser } from "@/lib/auth";
 import { releaseRejectedSession } from "@/lib/autonomy/dispatcher";
 import { runLoggedAction } from "@/lib/actions/run-action";
 import { sharedCheckoutInUse } from "@/lib/session-workspace";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
 import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
 import type { SessionPlanResult } from "@/lib/claude/session-plan";
+import { canRetryIntegration, enqueueIntegration } from "@/lib/integration";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
 import { consultPlanOwners, describeUnavailableOwners } from "@/lib/playbooks/plan-owners";
@@ -27,6 +29,7 @@ import {
 } from "@/lib/mock-db";
 import { transitionSession } from "@/lib/session-lifecycle";
 import type { Session } from "@/lib/types";
+import { emitWorkflowSignal } from "@/lib/workflows/signals";
 
 const logger = getLogger("action.session-runner");
 
@@ -223,6 +226,34 @@ export async function pushSessionBranchAction(formData: FormData) {
       const outcome = pushSessionWork(sessionId, user.id);
       raiseSessionHeldFiles(sessionId, outcome);
       setMeta({ pushStatus: outcome?.status });
+      redirect(basePath);
+    }
+  );
+}
+
+export async function retryIntegrationAction(formData: FormData) {
+  const projectId = String(formData.get("projectId") || "");
+  const sessionId = String(formData.get("sessionId") || "");
+  const basePath = sessionPath(projectId, sessionId);
+
+  await runLoggedAction(
+    logger,
+    { route: "/projects/[projectId]/sessions/[sessionId]#retryIntegration", projectId, sessionId },
+    async (_log, setMeta) => {
+      await requireSessionUser();
+      const user = await requireProjectAccess(projectId);
+      setMeta({ userId: user.id });
+      const session = getSessionById(sessionId);
+      if (!session || session.projectId !== projectId) {
+        notFound();
+      }
+      // Nothing is awaited between this check and the write, so a second submit finds the session already queued.
+      if (!canRetryIntegration(session) || !enqueueIntegration(sessionId, { resetAttempts: true })) {
+        setMeta({ rejected: "not_retryable", sessionStatus: session.status, integrationStatus: session.integrationState?.status });
+        redirect(basePath);
+      }
+      emitWorkflowSignal({ kind: "session_changed", projectId, sessionId });
+      setMeta({ integrationRetry: "queued" });
       redirect(basePath);
     }
   );
