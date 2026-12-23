@@ -29,8 +29,8 @@ import {
   updatePlaybookRun
 } from "@/lib/mock-db";
 import { startTestHost } from "./agent-host-harness";
-import { makePlaybook } from "./playbooks-helpers";
-import { makeTempDir } from "./temp";
+import { makeFactoryProject, makePlaybook } from "./playbooks-helpers";
+import { makePassableTempDir, makeTempDir } from "./temp";
 
 const NOW = new Date("2026-12-21T12:00:00.000Z");
 const project = () => getProjectById("p-recursive-core")!;
@@ -285,6 +285,41 @@ describe("deployment collector", () => {
     const output = await collectDeployment(context());
     expect(output).toContain("DRAINING");
     expect(output).toContain("warning: The host is draining");
+  });
+
+  it("totals only the Recursive Factory project's own folders, with no paths, and only for that project", async () => {
+    const codeRoot = makePassableTempDir("rf-vol-code-");
+    const homeRoot = makePassableTempDir("rf-vol-home-");
+    vi.stubEnv("RF_SOURCE_CODE_ROOT", codeRoot);
+    vi.stubEnv("RF_USER_HOME_ROOT", homeRoot);
+    try {
+      const template = { ...context(), project: makeFactoryProject() };
+      for (const [id, bytes] of [["p-recursive-factory", 2], ["p-recursive-core", 50]] as const) {
+        mkdirSync(join(codeRoot, id, "repo"), { recursive: true });
+        writeFileSync(join(codeRoot, id, "repo", "secret-name.bin"), Buffer.alloc(bytes * 1_048_576, 1));
+      }
+      const output = await collectDeployment(template);
+      const block = output.slice(output.indexOf("Code volume breakdown"), output.indexOf("Agent host:"));
+      expect(block).toContain("the Recursive Factory project's own folders only");
+      expect(block).toMatch(/shared checkouts: 2\.\d MB\n/);
+      expect(block).toContain("worktree node_modules: 0.0 MB");
+      for (const hidden of [codeRoot, homeRoot, "secret-name", "p-recursive"]) expect(block, hidden).not.toContain(hidden);
+      expect(await collectDeployment(context())).not.toContain("Code volume breakdown");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("says the breakdown is not measured when the project has no folders, and still reports the rest", async () => {
+    vi.stubEnv("RF_SOURCE_CODE_ROOT", makePassableTempDir("rf-vol-code-"));
+    vi.stubEnv("RF_USER_HOME_ROOT", makePassableTempDir("rf-vol-home-"));
+    try {
+      const output = await collectDeployment({ ...context(), project: makeFactoryProject() });
+      expect(output).toMatch(/Code volume breakdown, .*: not measured/);
+      expect(output).toContain("Scheduled jobs");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("reads the checkout HEAD without running git", () => {
