@@ -894,3 +894,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-740: keyboard focus on `rf-input` and every `rf-button-*` style shows a 2px offset accent ring
 - [x] it-741: every `rf-button-*` style has a disabled look (faded, not-allowed pointer, no hover change)
 - [ ] it-740/it-741, person: in a browser, tab through a form and a delete dialog, and hover the disabled buttons
+
+## Application update it-781 (s-1398): accent colour decision recorded
+
+- [x] it-781: `docs/design/design-system.md` cites commit 966472e as the owner's decision for the cyan accent and says a running session stays green; no colour, code or mockup changed
