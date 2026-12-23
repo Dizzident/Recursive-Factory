@@ -145,6 +145,20 @@ describe("the developer profile on finished work", () => {
     expect(decisions()[0].detail).toContain("could not check");
   });
 
+  it("asks a person when only the read since the session's start fails", async () => {
+    profile();
+    const session = executingSession();
+    patchSession(session.id, { baseCommit: "c".repeat(40) });
+    const fake = runner({ files: ["lib/a.ts"] });
+    const failsSinceStart: CheckoutRunner = async (input) =>
+      input.args.some((arg) => arg.startsWith(`${"c".repeat(40)}...`)) ? { status: 128, stdout: "", stderr: "bad object", timedOut: false } : fake.run(input);
+    const startAgent = restarted();
+    const result = await evaluateFinishedSession(session.id, { runner: failsSinceStart, hasScript, startAgent: startAgent as never });
+    expect(result.action).toBe("asked");
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(decisions()[0].detail).toContain("could not check");
+  });
+
   it("shows report findings to the person who is asked", async () => {
     setPolicy("guided");
     profile({ unmatched: "report" });
@@ -304,6 +318,13 @@ describe("the developer profile on finished work", () => {
     write("src/b.ts", "export {};\n");
     git("add", "-A");
     git("commit", "-qm", "work");
+    // Another session's work is accepted into the integration branch, and this session merges it.
+    git("checkout", "-q", "rf/integration");
+    write("accepted.py", "x = 2\n");
+    git("add", "-A");
+    git("commit", "-qm", "another session");
+    git("checkout", "-q", "work");
+    git("merge", "-q", "--no-edit", "rf/integration");
 
     profile();
     const session = executingSession();
@@ -323,5 +344,6 @@ describe("the developer profile on finished work", () => {
     expect(message).not.toContain("gone.py");
     expect(message).not.toContain("untouched.rb");
     expect(message).not.toContain("from-main.go");
+    expect(message).not.toContain("accepted.py");
   });
 });

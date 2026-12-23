@@ -169,7 +169,7 @@ export default async function DeveloperProfilePage({ searchParams }: { searchPar
       ) : null}
 
       <div className="rf-panel space-y-2 p-4 text-sm">
-        <h2 className="text-sm font-semibold uppercase tracking-wider">What the modes do</h2>
+        <h2 className="text-lg font-semibold uppercase tracking-wider text-accent">What the modes do</h2>
         <dl className="space-y-1">
           {UNMATCHED_MODES.map((mode) => (
             <div key={mode}>
@@ -186,19 +186,19 @@ export default async function DeveloperProfilePage({ searchParams }: { searchPar
 
       {shown && shownContent ? (
         <div className="rf-panel space-y-2 p-4">
-          <h2 className="text-sm font-semibold uppercase tracking-wider">Version {shown.number}</h2>
+          <h2 className="text-lg font-semibold uppercase tracking-wider text-accent">Version {shown.number}</h2>
           <ContentTable content={shownContent} />
         </div>
       ) : null}
 
       <div className="rf-panel space-y-3 p-4">
-        <h2 className="text-sm font-semibold uppercase tracking-wider">{profile ? `In force: version ${profile.version}` : "In force"}</h2>
+        <h2 className="text-lg font-semibold uppercase tracking-wider text-accent">{profile ? `In force: version ${profile.version}` : "In force"}</h2>
         {content ? <ContentTable content={content} /> : !unreadable ? <EmptyState title="No developer profile" description="Nothing is limited yet. Add a language below and save." /> : null}
       </div>
 
       {unreadable ? null : (
         <div className="rf-panel space-y-3 p-4">
-          <h2 className="text-sm font-semibold uppercase tracking-wider">Edit</h2>
+          <h2 className="text-lg font-semibold uppercase tracking-wider text-accent">Edit</h2>
           <DeveloperProfileForm
             key={project.id}
             action={saveDeveloperProfileAction}
@@ -214,7 +214,7 @@ export default async function DeveloperProfilePage({ searchParams }: { searchPar
       )}
 
       <div className="rf-panel space-y-3 p-4">
-        <h2 className="text-sm font-semibold uppercase tracking-wider">History ({total})</h2>
+        <h2 className="text-lg font-semibold uppercase tracking-wider text-accent">History ({total})</h2>
         {history.items.length ? (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">

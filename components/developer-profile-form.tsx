@@ -102,7 +102,8 @@ export function DeveloperProfileForm({
   });
 
   return (
-    <form action={formAction} className="space-y-4">
+    // React resets a form after its action, which would put each dropdown back on its first option; the state is the value.
+    <form action={formAction} onReset={(event) => event.preventDefault()} className="space-y-4">
       <Result state={state} />
       <input type="hidden" name="projectId" value={projectId} />
       {/* After a save the next one builds on the version just written. */}
