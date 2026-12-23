@@ -26,14 +26,15 @@ export const MAX_RELATED_COMMITS = 20;
 export const MAX_RELATED_CHARS = 4000;
 const GIT_TIMEOUT_MS = 15_000;
 
-/** A repository path or an app id: no spaces, so a line of prose in a plan's file list is not passed on. */
+/** A repository path or an app id, without spaces. */
 const PLAIN_PATH = /^[\w.@+()[\]/-]{1,200}$/;
 const COMMIT_ID = /^[0-9a-f]{40,64}$/;
 
 export interface RelatedSession {
   id: string;
   status: "approved" | "executing" | "completed, not merged";
-  files: string[];
+  /** Names that exist in the repository. Undefined when its file list could not be read. */
+  files?: string[];
   moreFiles: number;
 }
 
@@ -64,7 +65,22 @@ function inFlightStatus(session: Session): RelatedSession["status"] | undefined 
 
 const plain = (value: string) => redactText(cleanRepositoryText(value));
 
-function relatedSessions(input: RelatedWorkInput): { sessions: RelatedSession[]; moreSessions: number } {
+/**
+ * A plan is model output, and words joined by dashes look like a path. So only names already in the repository are
+ * passed on: the planned file, or for a new one its closest existing directory.
+ */
+function knownPaths(planned: string[], tree: Set<string>): string[] {
+  const known = planned.map((entry) => {
+    const parts = entry.replace(/\/+$/, "").split("/");
+    const full = parts.join("/");
+    while (parts.length && !tree.has(parts.join("/"))) parts.pop();
+    const found = parts.join("/");
+    return found && found !== full ? `${found}/` : found;
+  });
+  return [...new Set(known.filter((path) => PLAIN_PATH.test(path) && redactText(path) === path))];
+}
+
+function relatedSessions(input: RelatedWorkInput, tree: Set<string> | undefined): { sessions: RelatedSession[]; moreSessions: number } {
   const brief = input.excludeBrief?.trim();
   const found = listSessionsForProject(input.projectId)
     .filter((session) => session.id !== input.excludeSessionId && !(brief && session.initialPrompt.trim() === brief))
@@ -74,14 +90,14 @@ function relatedSessions(input: RelatedWorkInput): { sessions: RelatedSession[];
     })
     .sort((a, b) => b.session.updatedAt.localeCompare(a.session.updatedAt));
   const sessions = found.slice(0, MAX_RELATED_SESSIONS).map(({ session, status }) => {
-    const files = changedPathsFromPlanText(session.plan).map(plain).filter((path) => PLAIN_PATH.test(path));
-    return { id: plain(session.id), status, files: files.slice(0, MAX_RELATED_PATHS), moreFiles: Math.max(0, files.length - MAX_RELATED_PATHS) };
+    const files = tree && knownPaths(changedPathsFromPlanText(session.plan), tree);
+    return { id: plain(session.id), status, files: files?.slice(0, MAX_RELATED_PATHS), moreFiles: Math.max(0, (files?.length ?? 0) - MAX_RELATED_PATHS) };
   });
   return { sessions, moreSessions: found.length - sessions.length };
 }
 
-/** Non-merge commits of the integration branch, else of the base branch. */
-function recentCommits(input: RelatedWorkInput, mode?: GitRuntimeMode): string[] | undefined {
+/** The integration branch's tip, else the base branch's. */
+function relatedTip(input: RelatedWorkInput, mode?: GitRuntimeMode): string | undefined {
   const { projectId } = input;
   const cwd = sharedCheckoutPath(projectId);
   const refs = [
@@ -89,15 +105,24 @@ function recentCommits(input: RelatedWorkInput, mode?: GitRuntimeMode): string[]
     ...(input.baseBranch ? baseRefCandidates(input.baseBranch) : []),
     "HEAD"
   ];
-  let tip: string | undefined;
   for (const ref of refs) {
-    tip = resolveRef(projectId, cwd, ref, mode);
-    if (tip) break;
+    const tip = resolveRef(projectId, cwd, ref, mode);
+    if (tip) return tip;
   }
-  if (!tip) return undefined;
+  return undefined;
+}
+
+/** Every file and directory name at a commit. */
+function repositoryTree(projectId: string, tip: string, mode?: GitRuntimeMode): Set<string> | undefined {
+  const tree = runGit({ projectId, cwd: sharedCheckoutPath(projectId), args: ["ls-tree", "-r", "-t", "--name-only", "-z", tip], timeoutMs: GIT_TIMEOUT_MS, mode });
+  return tree.ok ? new Set(tree.value.stdout.split("\0").filter(Boolean)) : undefined;
+}
+
+/** Non-merge commits reachable from the tip. */
+function recentCommits(projectId: string, tip: string, mode?: GitRuntimeMode): string[] | undefined {
   const log = runGit({
     projectId,
-    cwd,
+    cwd: sharedCheckoutPath(projectId),
     args: ["log", "--no-merges", `--max-count=${MAX_RELATED_COMMITS}`, "--format=%H", tip, "--"],
     timeoutMs: GIT_TIMEOUT_MS,
     mode
@@ -114,15 +139,19 @@ export function gatherRelatedWork(input: RelatedWorkInput, options: { mode?: Git
   const work: RelatedWork = { moreSessions: 0 };
   const failed = (part: string, error: unknown) =>
     logger.warn(`could not read ${part} for related work`, { projectId: input.projectId, sessionId: input.excludeSessionId, error: serializeError(error) });
+  let tip: string | undefined;
+  let tree: Set<string> | undefined;
   try {
-    Object.assign(work, relatedSessions(input));
+    tip = relatedTip(input, options.mode);
+    work.commits = tip ? recentCommits(input.projectId, tip, options.mode) : undefined;
+    tree = tip ? repositoryTree(input.projectId, tip, options.mode) : undefined;
   } catch (error) {
-    failed("sessions", error);
+    failed("the repository", error);
   }
   try {
-    work.commits = recentCommits(input, options.mode);
+    Object.assign(work, relatedSessions(input, tree));
   } catch (error) {
-    failed("commits", error);
+    failed("sessions", error);
   }
   return work;
 }
@@ -131,7 +160,11 @@ export function gatherRelatedWork(input: RelatedWorkInput, options: { mode?: Git
 export function describeRelatedWork(work: RelatedWork, audience: "plan" | "build"): string[] {
   const data: string[] = [];
   for (const session of work.sessions ?? []) {
-    const files = session.files.length ? `${session.files.join(", ")}${session.moreFiles ? `, and ${session.moreFiles} more` : ""}` : "none listed";
+    const files = !session.files
+      ? "could not be checked"
+      : session.files.length
+        ? `${session.files.join(", ")}${session.moreFiles ? `, and ${session.moreFiles} more` : ""}`
+        : "none that exist in the repository";
     data.push(`Session ${session.id} (${session.status}); planned files: ${files}`);
   }
   if (work.moreSessions) data.push(`and ${work.moreSessions} more sessions`);

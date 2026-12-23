@@ -10,6 +10,9 @@ export function describeRule(ruleId: string): string {
   if (ruleId === "agent_question") {
     return "The agent asked a question";
   }
+  if (ruleId === "tool_permission") {
+    return "A conversation is waiting for a tool permission";
+  }
   if (ruleId === "owner_cleared_stop") {
     return "The owners cleared a safety stop on a plan";
   }

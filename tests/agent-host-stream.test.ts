@@ -30,8 +30,11 @@ import { getSessionUser } from "@/lib/auth";
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { resetClaudeSessionStoreForTests } from "@/lib/claude/session-store";
+import { permissionState } from "@/lib/claude/permission-state";
+import { armPermissionRequest, permissionDecisionKey, setPermissionGraceForTests } from "@/lib/claude/permission-requests";
+import { upsertPermissionRequest } from "@/lib/claude/runtime-session-repo";
 import type { ClaudeSseFrame } from "@/lib/claude/types";
-import { createDocumentationTask, hasProjectAccess, installOwnerTemplatesForProject, listUsers, patchSession } from "@/lib/mock-db";
+import { createDocumentationTask, findDecisionByKey, hasProjectAccess, installOwnerTemplatesForProject, listUsers, patchSession } from "@/lib/mock-db";
 import { queueOwnerBootstrapTasks } from "@/lib/playbooks/owner-guidance";
 import { clearBusyProject, executingSession } from "./autonomy-helpers";
 import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
@@ -86,6 +89,51 @@ function get(sessionId: string, headers: Record<string, string> = {}, query = ""
 const hasResult = (frames: Parsed[]) => frames.some((entry) => entry.frame.event.type === "result");
 
 describe("GET /api/claude/stream (host-backed)", () => {
+  it("does not count a browser that was gone before the stream was built", async () => {
+    clearBusyProject();
+    await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), ...(env ?? {}) }) as NodeJS.ProcessEnv });
+    const session = executingSession({ idle: false });
+    vi.mocked(getSessionUser).mockResolvedValue(admin);
+    process.env.PATH = `${join(__dirname, "fixtures", "bin")}:${process.env.PATH}`;
+    const abort = new AbortController();
+    abort.abort();
+    await GET(new Request(`http://localhost/api/claude/stream?projectId=p-recursive-core&sessionId=${session.id}&tabId=tab-1`, { signal: abort.signal }));
+    expect([...permissionState().browsers]).toEqual([]);
+  });
+
+  for (const leave of ["cancel", "abort"] as const) {
+    it(`counts as an attached browser until ${leave}, then asks about a pending permission`, async () => {
+      clearBusyProject();
+      await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), ...(env ?? {}) }) as NodeJS.ProcessEnv });
+      const session = executingSession({ idle: false });
+      vi.mocked(getSessionUser).mockResolvedValue(admin);
+      process.env.PATH = `${join(__dirname, "fixtures", "bin")}:${process.env.PATH}`;
+      setPermissionGraceForTests(20);
+
+      const abort = new AbortController();
+      const response = await GET(new Request(`http://localhost/api/claude/stream?projectId=p-recursive-core&sessionId=${session.id}&tabId=tab-1`, { signal: abort.signal }));
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let text = "";
+      // The turn's result clears stored requests, so the request is added after it.
+      await waitUntil(async () => {
+        const chunk = await reader.read();
+        text += decoder.decode(chunk.value, { stream: true });
+        return hasResult(parseSse(text));
+      }, 5000, "the first turn");
+      const runtimeSessionId = parseSse(text)[0]!.frame.runtimeSessionId;
+      upsertPermissionRequest({ runtimeSessionId, toolUseId: "tool-1", toolName: "Bash", input: {} });
+      armPermissionRequest(runtimeSessionId, "tool-1");
+      const key = permissionDecisionKey(runtimeSessionId, "tool-1");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(findDecisionByKey("p-recursive-core", key)).toBeUndefined();
+
+      if (leave === "abort") abort.abort();
+      else await reader.cancel();
+      await waitUntil(() => findDecisionByKey("p-recursive-core", key)?.status === "open", 5000, "the question");
+    });
+  }
+
   it("starts the conversation in the host, replays it from offset 0 on reconnect and continues after Last-Event-ID", async () => {
     clearBusyProject();
     const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), ...(env ?? {}) }) as NodeJS.ProcessEnv });

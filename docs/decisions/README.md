@@ -39,3 +39,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0027-published-port-on-loopback.md` | The app's port is published on loopback by default; `RF_HOST_BIND` opens it |
 | `0028-durable-project-cleanup.md` | Deleting a project records what is left to remove and retries it; contents are removed as the project user |
 | `0029-live-refresh-change-counters.md` | Open pages poll per-project change counters and refetch when they move |
+| `0030-tool-permission-decisions.md` | A tool permission with no browser attached becomes an owner-only decision that can only deny |

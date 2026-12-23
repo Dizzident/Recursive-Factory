@@ -51,7 +51,7 @@ Screens, counts and list APIs of record types that grow (tasks, sessions, audit,
 | `secure_settings` | encrypted settings (GitHub app client id, client secret, callback URL) |
 | `repositories` | project repositories (one `parent` per project, any number of `module`) |
 | `claude_runtime_sessions` | one row per user, project, app session and browser tab; host state and `host_last_offset` |
-| `claude_permission_requests` | open tool permission requests |
+| `claude_permission_requests` | open tool permission requests (tool name; the input is not stored) |
 | `scheduled_jobs`, `job_runs`, `scheduler_locks` | the scheduler (`lib/scheduler.ts`) |
 | `oauth_records` | authorization codes, access and refresh tokens (created by `lib/oauth.ts`) |
 
@@ -74,7 +74,7 @@ A `github_authorization` record is one user's connection to one account or organ
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"21"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"22"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version after each step.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -104,6 +104,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"21"`) in `lib/mock-db.
 | 19 | the owners' chat (`owners_chat_message`, new) and optional `askBeforeStart` and `reviewKey` on improvement tasks: no stored record changes; adds the list index `idx_list_owners_chat_project` |
 | 20 | optional `reflectionRequestedByPerson` on sessions (a person's reflection retry); no stored record changes |
 | 21 | change counters, the optional session field `planJob` and `project_cleanup:<project>` metadata records; no stored record changes |
+| 22 | the `tool_permission` decision action; no stored record changes |
 
 ## Id allocation
 

@@ -130,7 +130,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "21";
+export const CURRENT_DATA_SCHEMA_VERSION = "22";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1619,6 +1619,11 @@ function applyUpgradeToV21(): void {
   // Nothing to rewrite.
 }
 
+/** v22: the `tool_permission` decision action. No stored record changes. */
+function applyUpgradeToV22(): void {
+  // Nothing to rewrite.
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1706,6 +1711,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 20) {
     applyUpgradeToV21();
+    return;
+  }
+  if (fromVersion === 21) {
+    applyUpgradeToV22();
     return;
   }
 
