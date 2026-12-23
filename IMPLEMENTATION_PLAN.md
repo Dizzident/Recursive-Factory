@@ -905,3 +905,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-584 (s-1396): hook dependencies in useClaude
 
 - [x] it-584: the three lint reports were about a type key named `error`, not the state; the payload type is module-level and `react-hooks/exhaustive-deps` is an error (`tests/use-claude-callbacks.test.tsx`, `tests/lint-config.test.ts`)
+## Application update it-781 (s-1398): accent colour decision recorded
+
+- [x] it-781: `docs/design/design-system.md` cites commit 966472e as the owner's decision for the cyan accent and says a running session stays green; no colour, code or mockup changed
