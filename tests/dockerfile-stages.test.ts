@@ -3,6 +3,9 @@
 // How this decides: it matches the stage (`FROM ... AS`), COPY and prune lines in the text of the Dockerfile, and the
 // text of docker-compose.yml and package.json. It does not build or run an image, so a change to the stages that keeps
 // that text matching would pass.
+//
+// The type packages are checked the same way, from the text of package.json and package-lock.json: a lock entry without
+// `"dev": true` (`devOptional` included) is taken to survive the prune.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -12,6 +15,7 @@ const read = (path: string) => readFileSync(resolve(__dirname, "..", path), "utf
 const dockerfile = read("Dockerfile");
 const compose = read("docker-compose.yml");
 const manifest = read("package.json");
+const lock = read("package-lock.json");
 
 type Stage = { name: string; from: string; lines: string[] };
 
@@ -84,5 +88,38 @@ describe("Dockerfile stages", () => {
   ])("reports %s", (_name, copy) => {
     const [docker, composeFile, packageFile] = copy();
     expect(problems(docker, composeFile, packageFile)).not.toEqual([]);
+  });
+});
+
+/** The `@types/*` packages that `dependencies` asks for. */
+function typeDependencies(packageFile: string): string[] {
+  return Object.keys(JSON.parse(packageFile).dependencies ?? {}).filter((name) => name.startsWith("@types/"));
+}
+
+/** The type packages, nested ones included, that the lock does not mark as development only. */
+function shippedTypePackages(lockFile: string): string[] {
+  const packages: Record<string, { dev?: boolean }> = JSON.parse(lockFile).packages;
+  return Object.entries(packages)
+    .filter(([path, entry]) => /(^|\/)node_modules\/(@types\/[^/]+|undici-types)$/.test(path) && entry.dev !== true)
+    .map(([path]) => path)
+    .sort();
+}
+
+describe("type packages in the shipped image", () => {
+  it("are not asked for by dependencies", () => {
+    expect(typeDependencies(manifest)).toEqual([]);
+  });
+
+  it("are reported when one is put back into dependencies", () => {
+    const altered = JSON.parse(manifest);
+    altered.dependencies["@types/better-sqlite3"] = "^9.6.0";
+    expect(typeDependencies(JSON.stringify(altered))).toEqual(["@types/better-sqlite3"]);
+  });
+
+  it("are only the ones a production package needs", () => {
+    expect(shippedTypePackages(lock)).toEqual([
+      // winston needs logform, which lists it under `dependencies`.
+      "node_modules/@types/triple-beam"
+    ]);
   });
 });
