@@ -743,3 +743,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-516 (s-1331): cleanup in commit chains
 
 - [x] it-516: `AGENTS.md` says never to put `rm` or other cleanup in a command chain that commits (`tests/agents-instructions.test.ts`). A written rule only; nothing enforces it
+
+## Application update it-724 (s-1336): linear glued JWT rule for CI excerpts
+
+- [x] it-724: CI excerpts redact glued JWTs with a linear rule (`GLUED_TOKEN_SHAPE_PATTERNS`), compared with the earlier rule by a seeded differential test and timed on 1 MB inputs

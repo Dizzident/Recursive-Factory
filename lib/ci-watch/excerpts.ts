@@ -4,7 +4,7 @@
  */
 import { createHash } from "node:crypto";
 
-import { isSecretKey, REDACTED, TOKEN_SHAPE_PATTERNS } from "@/lib/logging/redaction-patterns";
+import { GLUED_TOKEN_SHAPE_PATTERNS, isSecretKey, REDACTED } from "@/lib/logging/redaction-patterns";
 import { capText, redactText } from "@/lib/playbooks/text";
 import { markUntrusted, printableLine } from "@/lib/untrusted-text";
 
@@ -27,8 +27,6 @@ interface TestFailure {
 
 /** Colour and other terminal sequences, including the two and three byte ones (`ESC ( B`). */
 const ANSI = /\u001b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[ -/]*[0-~])/g;
-/** The shared token shapes without their leading word boundary: in a log a token can be glued to other text. */
-const GLUED_SHAPES = TOKEN_SHAPE_PATTERNS.map(([pattern, replacement]) => [new RegExp(pattern.source.replace(/^\\b/, ""), pattern.flags), replacement] as const);
 const TIMESTAMP = /^\uFEFF?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?/;
 const FAIL_LINE = /^\s*FAIL\s+(?:\|[^|]*\|\s+)?(\S.*?\.(?:test|spec)\.[cm]?[jt]sx?(?:\s.*)?)$/;
 const END_OF_ERROR = /^\s*(?:⎯|❯ |Test Files\s)/;
@@ -66,7 +64,8 @@ export function parseFailedTests(log: string): TestFailure[] {
 }
 
 function redact(text: string): string {
-  return GLUED_SHAPES.reduce((result, [pattern, replacement]) => result.replace(pattern, replacement), redactText(text)).replaceAll(`${REDACTED}${REDACTED}`, REDACTED);
+  // A token in a log can be glued to other text, so the shapes run again without their word boundary.
+  return GLUED_TOKEN_SHAPE_PATTERNS.reduce((result, [pattern, replacement]) => result.replace(pattern, replacement), redactText(text)).replaceAll(`${REDACTED}${REDACTED}`, REDACTED);
 }
 
 /**

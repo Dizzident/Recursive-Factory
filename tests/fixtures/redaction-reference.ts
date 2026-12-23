@@ -93,3 +93,8 @@ function redactText(text: string): string {
 }
 
 export { TOKEN_SHAPE_PATTERNS as referenceTokenShapePatterns, redactText as referenceRedactText, redactTokenShapes as referenceRedactTokenShapes };
+
+// --- The glued JWT rule of lib/ci-watch/excerpts.ts before it-724 (commit 07fa5b8) ---
+// Separate from the pre-it-716 copy above. It is the JWT entry of `TOKEN_SHAPE_PATTERNS` as of that commit with only
+// the leading `\b` removed (the `\b` inside the lookbehind stays). It is quadratic on a long run of `eyJ`: do not "fix" it.
+export const referenceGluedJwtPattern: [RegExp, string] = [/(?=eyJ)(?<!\beyJ[A-Za-z0-9_-]*?)eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, REDACTED];
