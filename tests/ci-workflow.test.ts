@@ -1,5 +1,5 @@
-// CI (started by hand) and scripts/ci-local.sh build the image and start the built agent host. The smoke step's script runs here
-// against a stand-in for docker: no container is built or started.
+// CI (started by hand) and scripts/ci-local.sh build the images and start the built agent host and web app. Their scripts run
+// here against a stand-in for docker: no container is built or started.
 import { spawnSync } from "node:child_process";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -13,16 +13,30 @@ const workflow = read(".github/workflows/ci.yml");
 const compose = read("docker-compose.yml");
 const agentHost = /^ {2}agent-host:\n([\s\S]*?)^ {2}test:/m.exec(compose)![1];
 
-const smokeStart = workflow.indexOf("- name: Smoke-start the agent host");
-const smokeStep = workflow.slice(smokeStart, workflow.indexOf("- name: Run unit tests in container"));
-const script = smokeStep
-  .slice(smokeStep.indexOf("run: |\n") + "run: |\n".length)
-  .split("\n")
-  .map((line) => line.slice(10))
-  .join("\n");
+/** One step of the workflow, up to the next step's name, so no step's flags are read as another's. */
+function stepOf(name: string): string {
+  const start = workflow.indexOf(`- name: ${name}`);
+  expect(start, name).toBeGreaterThan(-1);
+  const end = workflow.indexOf("- name:", start + 1);
+  return workflow.slice(start, end === -1 ? undefined : end);
+}
 
-/** Runs the step with fake `docker` and `sleep`; `running` and `connects` say how the fake container behaves. */
-function run(container: { running: boolean; connects: boolean }) {
+/** The shell script of a step's `run: |` block. */
+function scriptOf(step: string): string {
+  const lines = step.slice(step.indexOf("run: |\n") + "run: |\n".length).split("\n");
+  const end = lines.findIndex((line) => line !== "" && !line.startsWith(" ".repeat(10)));
+  return lines.slice(0, end === -1 ? undefined : end).map((line) => line.slice(10)).join("\n");
+}
+
+const smokeStep = stepOf("Smoke-start the agent host");
+const script = scriptOf(smokeStep);
+const loadStep = stepOf("Load the native modules in the shipped image");
+const webStep = stepOf("Start the web app");
+
+type Fake = { running: boolean; connects: boolean; runFails?: boolean };
+
+/** A folder with fake `docker` and `sleep`; `running` and `connects` say how a fake container behaves. */
+function fakeDocker(container: Fake) {
   const bin = makeTempDir("rf-ci-");
   const log = join(bin, "docker.log");
   const fake = (name: string, body: string) => {
@@ -31,12 +45,25 @@ function run(container: { running: boolean; connects: boolean }) {
   };
   fake(
     "docker",
-    `echo "$@" >> "${log}"\ncase "$1" in\n  inspect) echo ${container.running};;\n  exec) exit ${container.connects ? 0 : 1};;\n  logs) echo "HOST LOG LINE";;\nesac`
+    `echo "$@" >> "${log}"\ncase "$1" in\n  run) exit ${container.runFails ? 1 : 0};;\n  inspect) echo ${container.running};;\n  exec) exit ${container.connects ? 0 : 1};;\n  logs) echo "HOST LOG LINE";;\nesac`
   );
   fake("sleep", "exit 0");
-  const result = spawnSync("bash", ["-c", script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: "utf8" });
-  return { status: result.status, output: result.stdout, calls: readFileSync(log, "utf8").trim().split("\n") };
+  return {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    calls: () => readFileSync(log, "utf8").trim().split("\n")
+  };
 }
+
+/** Runs a step's script against the fake docker. */
+function run(container: Fake, text = script) {
+  const docker = fakeDocker(container);
+  const result = spawnSync("bash", ["-c", text], { env: docker.env, encoding: "utf8" });
+  return { status: result.status, output: result.stdout, calls: docker.calls() };
+}
+
+const envOf = (text: string) => [...text.matchAll(/-e ([A-Z_]+=\S+)/g)].map((match) => match[1]).sort();
+
+const WEB_ENV = ["RF_AUTOPILOT_BOOT_DELAY_MS=3600000", "RF_CLAUDE_AUTO_UPDATE_ENABLED=0", "RF_SCHEDULER_ENABLED=0"];
 
 const count = (calls: string[], command: string) => calls.filter((call) => call.startsWith(`${command} `)).length;
 
@@ -55,7 +82,7 @@ describe("CI workflow", () => {
   });
 
   it("starts the built image as docker-compose.yml starts the agent host, after building it", () => {
-    expect(smokeStart).toBeGreaterThan(workflow.indexOf("docker build "));
+    expect(workflow.indexOf(smokeStep)).toBeGreaterThan(workflow.indexOf("docker build "));
     expect(agentHost).toContain('command: ["node", "dist/agent-host.js"]');
     expect(script).toContain("recursive-factory:ci node dist/agent-host.js");
     for (const variable of ["RF_ROLE", "RF_RUN_DIR"]) {
@@ -93,11 +120,138 @@ describe("CI workflow", () => {
   });
 });
 
+describe("checks of the shipped image, which has no development dependencies", () => {
+  it("builds the shipped image from the last stage and the test image from the test stage", () => {
+    expect(workflow).toContain("run: docker build --pull --tag recursive-factory:ci .\n");
+    expect(workflow).toContain("run: docker build --target test --tag recursive-factory:ci-test .\n");
+  });
+
+  it("runs the steps in order: token check, module load, web start, lint, tests", () => {
+    const order = [
+      "- name: Check git token isolation",
+      "- name: Load the native modules in the shipped image",
+      "- name: Start the web app",
+      "- name: Lint in container",
+      "- name: Run unit tests in container"
+    ].map((name) => workflow.indexOf(name));
+    expect(order.every((position) => position > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("names the test image for lint and tests, and the shipped image for the token check", () => {
+    expect(stepOf("Lint in container")).toContain("docker run --rm recursive-factory:ci-test npm run lint");
+    expect(stepOf("Run unit tests in container")).toContain("recursive-factory:ci-test npm test | tee ci-test-output.log");
+    expect(stepOf("Check git token isolation")).toContain("docker run --rm recursive-factory:ci node scripts/check-git-token-isolation.mjs");
+  });
+
+  it("opens a database, so the native binary loads, and requires node-pty", () => {
+    expect(loadStep).toContain(
+      `docker run --rm recursive-factory:ci node -e "new (require('better-sqlite3'))(':memory:').close(); require('node-pty')"`
+    );
+    expect(run({ running: true, connects: true }, scriptOf(loadStep)).status).toBe(0);
+    expect(run({ running: true, connects: true, runFails: true }, scriptOf(loadStep)).status).not.toBe(0);
+  });
+
+  it("starts the web app with its default command and only the settings that keep it idle", () => {
+    expect(envOf(webStep)).toEqual(WEB_ENV);
+    expect(scriptOf(webStep)).toContain("RF_AUTOPILOT_BOOT_DELAY_MS=3600000 \\\n  recursive-factory:ci\n");
+    expect(webStep).toContain("fetch('http://127.0.0.1:3000/login'");
+    expect(webStep).toContain("r.status===200");
+  });
+
+  it("passes once the login page answers, asks for no logs and removes the container", () => {
+    const result = run({ running: true, connects: true }, scriptOf(webStep));
+    expect(result.status).toBe(0);
+    expect(count(result.calls, "logs")).toBe(0);
+    expect(result.calls.at(-1)).toBe("rm --force rf-web-smoke");
+  });
+
+  it("fails at once, with the logs, when the web app container exits", () => {
+    const result = run({ running: false, connects: false }, scriptOf(webStep));
+    expect(result.status).toBe(1);
+    expect(result.output).toContain("exited before the login page");
+    expect(result.output).toContain("HOST LOG LINE");
+    expect(count(result.calls, "exec")).toBe(0);
+    expect(result.calls.at(-1)).toBe("rm --force rf-web-smoke");
+  });
+
+  it("gives up on the login page after a bounded wait, with the logs", () => {
+    const result = run({ running: true, connects: false }, scriptOf(webStep));
+    expect(result.status).toBe(1);
+    expect(count(result.calls, "exec")).toBe(90);
+    expect(result.output).toContain("HOST LOG LINE");
+    expect(result.calls.at(-1)).toBe("rm --force rf-web-smoke");
+  });
+});
+
+/** What neither script may hand a container or ask for. Flags are matched, not words. */
+const FORBIDDEN: [string, RegExp][] = [
+  ["a repository secret", /\bsecrets\./],
+  ["a volume or mount", /(^|\s)(-[ditP]*v|--volume|--volumes-from|--mount)/m],
+  ["the Docker socket", /docker\.sock/],
+  ["a published port", /(^|\s)(-[ditP]*[pP](?=["'$\d\s=:[]|$)|--publish)/m],
+  ["an app or Claude credential", /--env-file|SESSION_SECRET|APP_ENCRYPTION_KEY|CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY/]
+];
+const forbiddenIn = (text: string) => FORBIDDEN.filter(([, pattern]) => pattern.test(text)).map(([label]) => label);
+
+describe("what the CI steps never do", () => {
+  it.each([".github/workflows/ci.yml", "scripts/ci-local.sh"])("%s passes no secret, mount, socket or published port", (path) => {
+    expect(forbiddenIn(read(path))).toEqual([]);
+  });
+
+  it.each([
+    "TOKEN: ${{ secrets.TOKEN }}",
+    "docker run -v /:/host x",
+    "docker run -v$PWD:/x x",
+    "docker run --volume=/a:/b x",
+    "docker run --volumes-from other x",
+    "docker run --mount type=bind,src=/,dst=/h x",
+    "curl --unix-socket /var/run/docker.sock",
+    "docker run -p 3000:3000 x",
+    "docker run -p3000:3000 x",
+    "docker run -dp 80:80 x",
+    "docker run -P x",
+    "docker run --publish-all x",
+    "docker run --publish=3000:3000 x",
+    "docker run --env-file .env x",
+    "docker run -e SESSION_SECRET=throwaway x",
+    "docker run -e APP_ENCRYPTION_KEY x",
+    "docker run -e CLAUDE_CODE_OAUTH_TOKEN x",
+    "docker run -e ANTHROPIC_API_KEY x"
+  ])("would notice %s", (line) => {
+    expect(forbiddenIn(`set -euo pipefail\n${line}\n`)).not.toEqual([]);
+  });
+
+  /** Secret variables of the compose file whose value is anything but a `${...}` taken from outside, empty default at most. */
+  const literalSecrets = (document: string) =>
+    [...document.replace(/^\s*#.*$/gm, "").matchAll(/(?<!\$\{)\b(SESSION_SECRET|APP_ENCRYPTION_KEY|CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)\b[ \t]*[:=][ \t]*(.*)$/gm)]
+      .filter((match) => !/^"?\$\{[A-Z_]+(:?\?[^}]*|:?-)?\}"?$/.test(match[2].trim()))
+      .map((match) => match[1]);
+
+  it("gives no secret a literal value in docker-compose.yml", () => {
+    expect(literalSecrets(compose)).toEqual([]);
+    for (const line of ["SESSION_SECRET: abc", "- APP_ENCRYPTION_KEY=abc", "CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-abc}"]) {
+      expect(literalSecrets(`      ${line}\n`), line).toHaveLength(1);
+    }
+  });
+});
+
 describe("scripts/ci-local.sh, the same steps on the server", () => {
   const local = read("scripts/ci-local.sh");
-  const ciImage = (text: string) => text.replaceAll("recursive-factory:ci-local", "IMAGE").replaceAll('"$tag"', "IMAGE").replaceAll("recursive-factory:ci", "IMAGE");
-  const testStep = workflow.slice(workflow.indexOf("- name: Run unit tests in container"));
-  const envOf = (text: string) => [...text.matchAll(/-e ([A-Z_]+=\S+)/g)].map((match) => match[1]).sort();
+  // The test tags first: the shipped tags are their prefixes.
+  const ciImage = (text: string) =>
+    text
+      .replaceAll("recursive-factory:ci-local-test", "TEST_IMAGE")
+      .replaceAll('"$test_tag"', "TEST_IMAGE")
+      .replaceAll("recursive-factory:ci-local", "IMAGE")
+      .replaceAll('"$tag"', "IMAGE");
+  const testStep = stepOf("Run unit tests in container");
+  const localStep = (name: string) => {
+    const start = local.indexOf(`step "${name}`);
+    expect(start, name).toBeGreaterThan(-1);
+    const end = local.indexOf('\nstep "', start + 1);
+    return local.slice(start, end === -1 ? undefined : end);
+  };
 
   it("stops at the first failure; only the cleanup of the smoke container ignores errors", () => {
     expect(local).toMatch(/^set -euo pipefail$/m);
@@ -106,11 +260,20 @@ describe("scripts/ci-local.sh, the same steps on the server", () => {
   });
 
   it("builds the working tree and runs every CI step in the same order", () => {
-    const order = ["docker build --pull", "node dist/agent-host.js", "check-git-token-isolation.mjs --fresh-root", "npm run lint", "npm test"];
+    const order = [
+      "docker build --pull",
+      "docker build --target test",
+      "node dist/agent-host.js",
+      "check-git-token-isolation.mjs --fresh-root",
+      "require('better-sqlite3')",
+      "/login",
+      "npm run lint",
+      "npm test\n"
+    ];
     const positions = order.map((needle) => local.indexOf(needle));
     expect(positions.every((position) => position > 0)).toBe(true);
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
-    for (const needle of order) expect(workflow).toContain(needle);
+    for (const needle of order) expect(workflow).toContain(needle.trim());
   });
 
   it("starts the agent host and probes its socket as CI does", () => {
@@ -120,10 +283,50 @@ describe("scripts/ci-local.sh, the same steps on the server", () => {
 
   it("runs the token check, lint and tests with the same commands and environment", () => {
     expect(ciImage(local)).toContain("docker run --rm IMAGE node scripts/check-git-token-isolation.mjs --fresh-root");
-    expect(ciImage(local)).toContain("docker run --rm IMAGE npm run lint");
-    const localTest = local.slice(local.indexOf('step "Run unit tests'));
+    expect(ciImage(local)).toContain("docker run --rm TEST_IMAGE npm run lint");
+    expect(ciImage(local)).toContain("TEST_IMAGE npm test");
+    expect(local).toContain("tag=recursive-factory:ci-local\ntest_tag=recursive-factory:ci-local-test\n");
+    expect(local).toContain('docker build --target test --tag "$test_tag" .');
+    const localTest = localStep("Run unit tests");
     expect(envOf(localTest)).toEqual(envOf(testStep));
     expect(envOf(localTest).length).toBeGreaterThan(0);
+  });
+
+  it("loads the modules and starts the web app as CI does", () => {
+    const command = /node -e "(.+)"/.exec(loadStep)![1];
+    expect(ciImage(local)).toContain(`docker run --rm IMAGE node -e "${command}"`);
+    const web = localStep("Start the web app");
+    expect(envOf(web)).toEqual(WEB_ENV);
+    expect(web).toContain('RF_AUTOPILOT_BOOT_DELAY_MS=3600000 \\\n  "$tag" >/dev/null');
+    expect(web).toContain(/node -e "(.+)"/.exec(webStep)![1]);
+  });
+
+  const script = resolve(__dirname, "..", "scripts/ci-local.sh");
+  /** The whole script against the fake docker. */
+  const runLocal = (container: Fake) => {
+    const docker = fakeDocker(container);
+    const result = spawnSync("bash", [script], { env: docker.env, encoding: "utf8", timeout: 60_000 });
+    return { status: result.status, output: result.stdout, calls: docker.calls() };
+  };
+
+  it("passes, asks for no logs and removes the web container", () => {
+    const result = runLocal({ running: true, connects: true });
+    expect(result.status).toBe(0);
+    expect(count(result.calls, "logs")).toBe(0);
+    expect(result.calls.some((call) => /^rm --force rf-web-smoke-local-\d+$/.test(call))).toBe(true);
+  });
+
+  it("removes the web container when a later step's container fails", () => {
+    const docker = fakeDocker({ running: true, connects: true });
+    // Only the web app's probe fails.
+    const path = docker.env.PATH.split(":")[0];
+    const fake = join(path, "docker");
+    writeFileSync(fake, readFileSync(fake, "utf8").replace("exec) exit 0;;", 'exec) case "$2" in rf-web-*) exit 1;; esac;;'));
+    const result = spawnSync("bash", [script], { env: docker.env, encoding: "utf8", timeout: 60_000 });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("The login page did not answer in time.");
+    expect(docker.calls().at(-1)).toMatch(/^rm --force rf-web-smoke-local-\d+$/);
+    expect(docker.calls().some((call) => call.includes("npm run lint"))).toBe(false);
   });
 
   it("mounts nothing and changes no user or entrypoint, so no live data or container is reached", () => {
