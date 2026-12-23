@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 
 import { LiveRefresh } from "@/components/live-refresh";
 import { MainNav } from "@/components/main-nav";
+import { MobileMenu } from "@/components/mobile-menu";
 import { requireSessionUser, signOut } from "@/lib/auth";
 import { countOpenAttentionForUser, listActiveUsersWithDefaultPasswords, readChangeVersion } from "@/lib/mock-db";
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
@@ -20,30 +21,32 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const user = await requireSessionUser();
   // Admins see which active accounts still use a published default password.
   const defaultPasswordUsers = user.role === "admin" ? listActiveUsersWithDefaultPasswords() : [];
+  const attentionCount = countOpenAttentionForUser(user.id);
 
   return (
     <div className="rf-shell flex min-h-screen flex-col">
       <LiveRefresh version={readChangeVersion(user.id)} />
-      <header className="border-b border-accent bg-black">
+      <header className="relative border-b border-accent bg-black">
         <div className="mx-auto flex h-16 w-full max-w-384 items-center justify-between gap-4 px-6">
-          <div className="flex items-center gap-8">
-            <Link href="/dashboard" className="whitespace-nowrap text-lg font-bold tracking-tight text-accent">
+          <div className="flex min-w-0 items-center gap-8 sm:min-w-auto">
+            <Link href="/dashboard" className="whitespace-nowrap text-sm font-bold tracking-tight text-accent max-sm:min-w-0 max-sm:truncate sm:text-lg">
               RECURSIVE_FACTORY
             </Link>
-            <MainNav role={user.role} attentionCount={countOpenAttentionForUser(user.id)} />
+            <MainNav role={user.role} attentionCount={attentionCount} />
           </div>
           <div className="flex items-center gap-4">
             <div className="hidden items-center gap-2 border border-accent bg-panel px-3 py-1 text-[10px] uppercase text-accent sm:flex">
               <span className="h-2 w-2 animate-pulse rounded-full bg-success" />
               <span>System Online</span>
             </div>
-            <div className="h-8 w-8 overflow-hidden rounded-full border border-accent bg-panel">
+            <div className="hidden h-8 w-8 overflow-hidden rounded-full sm:block border border-accent bg-panel">
               <img
                 src="/images/profile-placeholder.jpg"
                 alt="Profile avatar"
                 className="h-full w-full object-cover"
               />
             </div>
+            <MobileMenu role={user.role} attentionCount={attentionCount} email={user.email} signOutAction={signOutAction} />
           </div>
           <form action={signOutAction} className="hidden items-center gap-3 text-xs md:flex">
             <Link href="/account" className="text-muted hover:text-accent" title="Account settings">
