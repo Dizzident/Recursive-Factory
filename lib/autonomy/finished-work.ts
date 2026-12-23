@@ -12,6 +12,7 @@ import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, r
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { recordTestRun } from "@/lib/playbooks/test-reruns";
 import { describeInstructionCandidates, instructionVersionKey } from "@/lib/playbooks/builder-instructions";
 import { findDecisionByKey, getParentRepositoryByProjectId, getSessionById, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { hasPackageScript } from "@/lib/package-scripts";
@@ -139,8 +140,18 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
     }
     return [result.status === 0 ? "passed" : "failed", tail(`${result.stdout}\n${result.stderr}`)];
   };
+  // Read before the checks, so the result is filed under the commit that was tested.
+  const tested = await git(["rev-parse", "HEAD"]).catch(() => undefined);
   [inspection.typecheck, inspection.typecheckOutput] = await check("typecheck", TYPECHECK_TIMEOUT_MS);
   [inspection.tests, inspection.testsOutput] = await check("test", TEST_TIMEOUT_MS);
+  if (tested?.status === 0 && inspection.tests !== "unavailable") {
+    // A record for the Quality Manager's flaky-test list only: failing to keep it never changes the check.
+    try {
+      recordTestRun(projectId, { commit: tested.stdout.trim(), result: inspection.tests, at: new Date().toISOString() });
+    } catch (error) {
+      logger.warn("could not record a test result", { projectId, sessionId, error: serializeError(error) });
+    }
+  }
   // A project without a lint script is not held to one.
   if (hasScript(cwd, "lint")) {
     const [status, output] = await check("lint", LINT_TIMEOUT_MS);
@@ -556,6 +567,25 @@ export async function concludeFinishedTurn(
       ownerHardStop = diffHardStopPaths(review.files ?? []).length > 0;
     }
     if (review.status === "changes_requested") {
+      // The Quality Manager takes every change, so its send-back must not put off or swallow a question the app would
+      // ask without it, nor its own "ask a person" (a change request with no evidence) behind another owner's.
+      const escalators = review.decisions.filter((decision) => decision.decision === "escalate" || decision.decision === "unavailable");
+      const onlyQuality = review.decisions.every((decision) => decision.decision !== "request_changes" || decision.reviewsEverything);
+      const reasons = `${review.reasons.join("\n")}${ownerNote}`;
+      if (escalators.some((decision) => decision.reviewsEverything) || (onlyQuality && escalators.length)) {
+        return askForDecision(escalators.map((decision) => `${decision.ownerName}: ${decision.summary}`).join("\n"), "owner_review", reasons);
+      }
+      if (onlyQuality) {
+        if (ownerHardStop || diffHardStopPaths(inspection.changedFiles ?? []).length > 0) return askForDecision(PROTECTED_FILE, "hard_stop:policy_change", reasons);
+        if (inspection.commitsAhead > 0 && inspection.changedFiles === undefined && review.decisions.every((decision) => decision.reviewsEverything)) {
+          return askForDecision(UNREADABLE_FILES, "hard_stop:policy_change", reasons);
+        }
+        if (instructions.length) return askForDecision(CHANGED_INSTRUCTIONS, "owner_review", reasons);
+        const without = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });
+        if (without.outcome !== "auto" || !autopilotActorUserId(projectId)) {
+          return askForDecision(without.outcome === "auto" ? "The app has no user to publish the branch as." : without.reason, without.ruleId, reasons);
+        }
+      }
       const attempts = recordFailure("owner_review", sessionId);
       if (attempts <= policy.rules.escalation.maxFailures && !overBudget) {
         const started = await (deps.startAgent ?? startAgentInBackground)({ sessionId, message: buildOwnerHandBackMessage(review.reasons) });
@@ -580,14 +610,17 @@ export async function concludeFinishedTurn(
   // changed lib/autonomy/policy.ts and was accepted without a person (2026-12-22).
   ownerHardStop ||= diffHardStopPaths(inspection.changedFiles ?? []).length > 0;
   if (ownerHardStop) {
-    return askForDecision("This work changes a protected file (the intervention policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.", "hard_stop:policy_change", ownerNote);
+    return askForDecision(PROTECTED_FILE, "hard_stop:policy_change", ownerNote);
   }
-  if (inspection.commitsAhead > 0 && inspection.changedFiles === undefined && review.status === "none") {
-    return askForDecision("The app could not read which files this work changes, so it cannot tell whether it changes a protected file.", "hard_stop:policy_change", ownerNote);
+  // A review by the Quality Manager alone counts as none here: it takes every change, so it does not show that an owner
+  // of the changed files looked.
+  const noAreaReview = review.status === "none" || review.decisions.every((decision) => decision.reviewsEverything);
+  if (inspection.commitsAhead > 0 && inspection.changedFiles === undefined && noAreaReview) {
+    return askForDecision(UNREADABLE_FILES, "hard_stop:policy_change", ownerNote);
   }
 
   if (instructions.length) {
-    return askForDecision("This work changes the instructions planners and builders follow in a way that needs a person.", "owner_review", ownerNote);
+    return askForDecision(CHANGED_INSTRUCTIONS, "owner_review", ownerNote);
   }
 
   const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });
@@ -632,6 +665,10 @@ export async function concludeFinishedTurn(
   log.info("finished work needs a decision", { decisionId: item.id, created, rule: gate.ruleId });
   return { action: "asked", sessionId, decisionId: item.id, created, gate, inspection };
 }
+
+const PROTECTED_FILE = "This work changes a protected file (the intervention policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.";
+const UNREADABLE_FILES = "The app could not read which files this work changes, so it cannot tell whether it changes a protected file.";
+const CHANGED_INSTRUCTIONS = "This work changes the instructions planners and builders follow in a way that needs a person.";
 
 function acceptOptions() {
   return [

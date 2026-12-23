@@ -70,8 +70,8 @@ describe("owner playbook validation", () => {
 });
 
 describe("owner templates", () => {
-  it("ship an Architect, a Security owner and a UX Designer with disjoint owned paths", () => {
-    expect(OWNER_TEMPLATES.map((t) => t.name)).toEqual(["Architect", "Security", "UX Designer"]);
+  it("ship an Architect, a Security owner, a UX Designer and a Quality Manager with disjoint owned paths", () => {
+    expect(OWNER_TEMPLATES.map((t) => t.name)).toEqual(["Architect", "Security", "UX Designer", "Quality Manager"]);
     const [architect, security] = OWNER_TEMPLATES;
     expect(architect.ownedPaths).toEqual(["docs/architecture/**", "docs/decisions/**"]);
     expect(security.ownedPaths).toEqual(["docs/security/**"]);
@@ -87,19 +87,19 @@ describe("owner templates", () => {
 
   it("are installed for a project once, schedules as asked, without clobbering edits or deletions", () => {
     const project = makeFactoryProject();
-    expect(installOwnerTemplatesForProject(project.id, { enableSchedules: false })).toBe(3);
+    expect(installOwnerTemplatesForProject(project.id, { enableSchedules: false })).toBe(4);
     const owners = listPlaybooks({ projectIds: [project.id] });
-    expect(owners.map((p) => p.name).sort()).toEqual(["Architect", "Security", "UX Designer"]);
+    expect(owners.map((p) => p.name).sort()).toEqual(["Architect", "Quality Manager", "Security", "UX Designer"]);
     expect(owners.every((p) => p.owner)).toBe(true);
-    // The first project of this name is the factory's own, where the UX Designer's schedule starts on.
+    // The first project of this name is the factory's own, where the UX Designer's and Quality Manager's schedules start on.
     expect(project.id).toBe("p-recursive-factory");
-    expect(owners.filter((p) => p.enabled).map((p) => p.name)).toEqual(["UX Designer"]);
+    expect(owners.filter((p) => p.enabled).map((p) => p.name).sort()).toEqual(["Quality Manager", "UX Designer"]);
     const architect = owners.find((p) => p.name === "Architect")!;
     expect(installOwnerTemplatesForProject(project.id, { enableSchedules: false })).toBe(0);
     deletePlaybook(architect.id);
     installOwnerTemplatesForAllProjects();
     expect(getPlaybook(architect.id)).toBeUndefined();
-    expect(listPlaybooks({ projectIds: [project.id] }).map((p) => p.name)).toEqual(["Security", "UX Designer"]);
+    expect(listPlaybooks({ projectIds: [project.id] }).map((p) => p.name).sort()).toEqual(["Quality Manager", "Security", "UX Designer"]);
     const enabled = makeFactoryProject();
     installOwnerTemplatesForProject(enabled.id, { enableSchedules: true });
     expect(listPlaybooks({ projectIds: [enabled.id] }).every((p) => p.enabled)).toBe(true);
@@ -119,7 +119,7 @@ describe("owner templates", () => {
     for (const project of listAllProjects()) {
       const owners = listPlaybooks({ projectIds: [project.id] }).filter((p) => p.owner);
       expect(owners.length, project.id).toBe(3);
-      // The one exception: the UX Designer's schedule is on in the factory's own project.
+      // The exceptions: the UX Designer's and Quality Manager's schedules are on in the factory's own project.
       expect(owners.filter((p) => p.enabled).map((p) => p.templateKey)).toEqual(project.id === "p-recursive-factory" ? ["ux-designer-owner"] : []);
     }
   });
