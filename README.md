@@ -217,7 +217,7 @@ Containerized tests:
 npm run docker:test
 ```
 
-The image `app` and `agent-host` run has no development dependencies. `docker:test` rebuilds a separate image
+The image `app` and `agent-host` run is pruned of development dependencies (`npm prune --omit=dev`). `docker:test` rebuilds a separate image
 (`recursive-factory:test`, the Dockerfile's `test` stage) that has them.
 
 CI:

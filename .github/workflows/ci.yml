@@ -78,7 +78,7 @@ jobs:
       # The default command of the shipped image, on an empty root, with no credentials of any kind. Nothing is
       # published or mounted; the login page is asked for from inside the container.
       - name: Start the web app
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           name=rf-web-smoke

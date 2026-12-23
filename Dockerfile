@@ -1,4 +1,4 @@
-# Stages: `runtime` (last, so a plain `docker build` produces it) is what the app and agent host run, without development
+# Stages: `runtime` (last, so a plain `docker build` produces it) is what the app and agent host run, pruned of development
 # dependencies. `test` keeps the full `npm ci` tree for lint and tests.
 FROM node:24-trixie-slim AS base
 
