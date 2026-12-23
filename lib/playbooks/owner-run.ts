@@ -24,6 +24,9 @@ import type { CollectorFn } from "@/lib/playbooks/collectors/types";
 import { DOC_CHANGE_SCHEMA, describeDocChange, parseDocChange } from "@/lib/playbooks/doc-change";
 import { OWNER_TASK_LABELS } from "@/lib/playbooks/owner-templates";
 import { describeOpenProposals, recordInstructionCorrection } from "@/lib/playbooks/instruction-proposals";
+import { isJointKind, JOINT_BUDGET_USD, JOINT_ROLES, jointSchema, jointSummary, parseJoint } from "@/lib/playbooks/joint-review";
+import type { JointOutput } from "@/lib/playbooks/joint-review";
+import { postOwnersChat } from "@/lib/owners-chat";
 import { capText, redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import { hasVisibleText, HARD_STOPS } from "@/lib/autonomy/policy";
 import type { ConsultAnswer, HardStopFinding, InstructionProposalInput, OwnerRunRecord, OwnerVerdict, Playbook, PlaybookCollectorId, PlaybookRun } from "@/lib/types";
@@ -126,6 +129,7 @@ export const VERDICT_SCHEMA = {
       },
       required: ["rule"]
     },
+    ownersChat: { type: "string", description: "Optional: one cross-area concern for the other owners, posted to the owners' chat. It does not change your verdict." },
     hardStops: {
       type: "array",
       description: "Plan reviews only: one entry per hard stop the question lists, with your finding.",
@@ -232,7 +236,8 @@ export function parseVerdict(raw: string): OwnerVerdict | undefined {
   const summary = prose(obj.summary, 2000);
   if (!summary) return undefined;
   const hardStops = parseStopFindings(obj.hardStops);
-  const withStops = <T extends object>(verdict: T) => (hardStops ? { ...verdict, hardStops } : verdict);
+  const ownersChat = prose(obj.ownersChat, 1000);
+  const withStops = <T extends object>(verdict: T) => ({ ...verdict, ...(hardStops ? { hardStops } : {}), ...(ownersChat ? { ownersChat } : {}) });
   if (obj.decision === "approve") return withStops({ decision: "approve" as const, summary });
   if (obj.decision === "request_changes") {
     const all = (Array.isArray(obj.reasons) ? obj.reasons : []).map((reason) => prose(reason, MAX_REASON_CHARS)).filter(Boolean);
@@ -259,20 +264,24 @@ const ROLE_SUFFIX: Record<OwnerRunRecord["kind"], string> = {
     "When the question lists hard stops, give one `hardStops` entry per listed stop. They were found by a keyword check that reads words, not meaning. Use `acts` when the plan does the thing: it reads, stores, adds, changes, rotates, prints or moves a credential, secret or token, or changes how one is kept or who gets it; it deletes or overwrites data, repositories, projects, branches or files other than its own temporary ones, or changes what deleting does; it changes who has access, a role or a membership, or how access is checked; it changes the intervention policy, its presets or gates, the hard stops or the host safety list, or how any of them is applied. Use `mentions_only` when the plan names the thing only to keep it out, guard, redact, test or document it without changing how it works, or the word means something else (a temporary folder its own tests remove, the Unix user a project runs as). Quote the plan's words in `reason`. If you cannot tell, it `acts`.",
     "Use `tightens` only for credentials, user access or the intervention policy, when the plan does the thing but every effect is stricter than today: it removes access, adds a check or a stop, or keeps a credential out. It is never `tightens` when the plan reads, prints, stores, copies, rotates or moves a credential value (even to check that it is gone), grants anyone access, adds, removes or changes a person's account, membership or role, turns a check off, adds an exception or a switch that turns a protection off, or when any part loosens something: then it `acts`. Name in `reason` what becomes stricter and confirm that nothing becomes allowed.",
     "Only the Security owner's `mentions_only`, or its `tightens` for credentials, user access and the intervention policy, clears a stop; `mentions_only` also clears deleting things. With every owner approving, the plan then runs without asking a person, and your finding is recorded for the person to check later. Payments, force pushes and an agent asking for a human always reach a person, whatever you find. Other owners: judge the design, and report `acts` only when you see it."
-  ].join("\n\n")
+  ].join("\n\n"),
+  ...JOINT_ROLES
 };
 
 const PROPOSAL_ROLE =
   "With request_changes, when one standing rule for planners and builders would have prevented the correction, add it as `instructionProposal`. When it is the same kind of correction as one of your open proposals, set `sameAs` to that id. Leave it out for a one-off mistake.";
 
 export function buildOwnerSystemPrompt(agentPrompt: string, playbook: Pick<Playbook, "instructions">, kind: OwnerRunRecord["kind"]): string {
-  return [agentPrompt.trim(), playbook.instructions.trim(), ROLE_SUFFIX[kind], kind === "consult" ? "" : PROPOSAL_ROLE, "Respond with the structured output defined by the output schema only."].filter(Boolean).join("\n\n");
+  return [agentPrompt.trim(), playbook.instructions.trim(), ROLE_SUFFIX[kind], kind === "consult" || isJointKind(kind) ? "" : PROPOSAL_ROLE, "Respond with the structured output defined by the output schema only."].filter(Boolean).join("\n\n");
 }
 
 export function buildOwnerPrompt(input: { kind: OwnerRunRecord["kind"]; documents: string; question?: string; material?: string; projectName: string; asker?: string; proposals?: string }): string {
   const docs = `## Your documents (read these first)\n${input.documents}`;
   if (input.kind === "consult") {
     return [docs, `## Question for you (from ${input.asker ?? "a user"}), project ${input.projectName}\n${input.question ?? ""}`, "Answer from your documents and the code."].join("\n\n");
+  }
+  if (isJointKind(input.kind)) {
+    return [docs, `## Owners' joint review, project ${input.projectName}\n${input.question ?? ""}`, input.material ?? "(nothing provided)"].join("\n\n");
   }
   const what = input.kind === "review" ? "Changes to review (diff of the finished work)" : "Plan to review";
   return [
@@ -290,7 +299,7 @@ export interface OwnerRequest {
 }
 
 export type OwnerRunOutcome =
-  | { ok: true; run: PlaybookRun; answer?: ConsultAnswer; verdict?: OwnerVerdict }
+  | { ok: true; run: PlaybookRun; answer?: ConsultAnswer; verdict?: OwnerVerdict; joint?: JointOutput }
   | { ok: false; reason: string; run?: PlaybookRun };
 
 /** Creates the queued run record of an owner one-shot (they never block, and are never blocked by, the playbook's own runs). */
@@ -346,7 +355,7 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
       documents: collected.owned_documents ?? "(documents unavailable)",
       question: record.question ? redactText(record.question) : undefined,
       material: capText(redactText(materials.get(runId) ?? ""), MAX_MATERIAL_CHARS, "material") || undefined,
-      proposals: record.kind === "consult" ? undefined : describeOpenProposals(playbook),
+      proposals: record.kind === "consult" || isJointKind(record.kind) ? undefined : describeOpenProposals(playbook),
       projectName: project.name,
       asker: record.asker ? `${record.asker.type}${record.asker.id ? ` ${record.asker.id}` : ""}` : undefined
     });
@@ -355,9 +364,9 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
       cwd: codeRoot,
       prompt,
       systemPrompt: buildOwnerSystemPrompt(agent.systemPrompt, playbook, record.kind),
-      jsonSchema: record.kind === "consult" ? CONSULT_SCHEMA : VERDICT_SCHEMA,
+      jsonSchema: isJointKind(record.kind) ? jointSchema(record.kind) : record.kind === "consult" ? CONSULT_SCHEMA : VERDICT_SCHEMA,
       maxTurns: playbook.budget.maxTurns,
-      maxBudgetUsd: playbook.budget.maxBudgetUsd,
+      maxBudgetUsd: isJointKind(record.kind) ? JOINT_BUDGET_USD[record.kind] : playbook.budget.maxBudgetUsd,
       timeoutMs: playbook.budget.timeoutMinutes * 60_000,
       model: playbook.model,
       effort: playbook.effort,
@@ -396,8 +405,25 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
       logger.info("owner run end", { ...context, confidence: parsed.answer.confidence, documentationTaskId, rejectedPaths: parsed.rejectedPaths.length });
       return { ok: true, run: finished ?? run, answer: parsed.answer };
     }
-    const verdict = parseVerdict(result.text);
-    if (!verdict) return finishFailed("Claude finished, but the answer was not a valid review verdict.", "invalid_output", usage);
+    if (isJointKind(record.kind)) {
+      const joint = parseJoint(record.kind, result.text);
+      if (!joint) return finishFailed("Claude finished, but the answer was not a valid joint review answer.", "invalid_output", usage);
+      const done = updatePlaybookRun(runId, {
+        status: "completed",
+        ...usage,
+        finishedAt: clock().toISOString(),
+        error: undefined,
+        report: { summary: jointSummary(record.kind, joint), health: "ok", findings: [] }
+      });
+      materials.delete(runId);
+      clearFailures("playbook", playbook.id);
+      logger.info("owner run end", context);
+      return { ok: true, run: done ?? run, joint };
+    }
+    const parsedVerdict = parseVerdict(result.text);
+    if (!parsedVerdict) return finishFailed("Claude finished, but the answer was not a valid review verdict.", "invalid_output", usage);
+    // The concern goes to the members-only chat, not into the run record.
+    const { ownersChat, ...verdict } = parsedVerdict;
     const finished = updatePlaybookRun(runId, {
       status: "completed",
       ...usage,
@@ -408,6 +434,13 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
     });
     materials.delete(runId);
     clearFailures("playbook", playbook.id);
+    if (ownersChat) {
+      try {
+        postOwnersChat({ projectId: playbook.projectId, runId, runKind: "playbook", key: "concern", authorType: "owner", authorName: playbook.name, playbookId: playbook.id, text: `Cross-area concern: ${ownersChat}` });
+      } catch (error) {
+        logger.warn("owners chat post failed", { ...context, error: serializeError(error) });
+      }
+    }
     if (verdict.decision === "request_changes" && verdict.instructionProposal && record.sessionId) {
       recordInstructionCorrection(playbook, verdict.instructionProposal, {
         sessionId: record.sessionId,

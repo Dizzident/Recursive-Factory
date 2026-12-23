@@ -784,3 +784,11 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-732 (s-1353): finished-work reviewers see the verified approval note in full
 
 - [x] it-732: owners reviewing finished work see each approval note from the decision records up to 4000 characters, quoted; a cut note turns an approval into a question; the plan step's text is left out of their workflow notes (`tests/owners-review.test.ts`, `tests/workflows-delivery.test.ts`)
+
+## Application update it-714 (s-1330): Owners' joint review
+
+- [ ] it-714: owners' chat record, storage (data schema v19) and members-only panel on the project page
+- [ ] it-714: ask-before-start tasks, owners' review notes in the brief, dispute decision
+- [ ] it-714: joint review, reply and chair owner calls; `owners-review` workflow (ships switched off), limits in code
+- [ ] it-714: tests with fakes, documents and security records
+- [ ] it-714, for a person: run `npm run smoke:reviewer-schemas`; only after it passes switch the workflow on, then read the first run's output

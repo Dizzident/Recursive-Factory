@@ -2,6 +2,7 @@
 import type { StepHandler } from "@/lib/workflows/engine";
 import * as delivery from "@/lib/workflows/steps/delivery";
 import * as generic from "@/lib/workflows/steps/generic";
+import * as ownersReview from "@/lib/workflows/steps/owners-review";
 import * as process from "@/lib/workflows/steps/process";
 
 export function handlerFor(uses: string): StepHandler {
@@ -20,6 +21,9 @@ export function handlerFor(uses: string): StepHandler {
     case "clarify": return process.clarify;
     case "backlog": return process.backlog;
     case "apply_proposals": return process.applyProposals;
+    case "owners_review.review": return ownersReview.review;
+    case "owners_review.discuss": return ownersReview.discuss;
+    case "owners_review.prioritise": return ownersReview.prioritise;
     case "delivery.plan": return delivery.plan;
     case "delivery.plan_review": return delivery.planReview;
     case "delivery.approval": return delivery.approval;

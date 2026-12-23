@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { AutopilotActivity } from "@/components/autopilot-activity";
 import { CheckQueueButton } from "@/components/check-queue-button";
 import { DispatcherStatusPanel } from "@/components/dispatcher-status-panel";
+import { OwnersChatPanel } from "@/components/owners-chat";
 import { OwnersPanel } from "@/components/owners-panel";
 import { ParallelSessionsPanel } from "@/components/parallel-sessions-panel";
 import { PausedConversationsBanner } from "@/components/paused-conversations-banner";
@@ -24,8 +25,10 @@ import {
   listDocumentationNodes,
   listRepositoriesForProject,
   countSessions,
+  pageOwnersChat,
   pageSessions
 } from "@/lib/mock-db";
+import { parseListParams } from "@/lib/list-query";
 import { listConsultableOwners, listConsults, listOwnerReviews } from "@/lib/playbooks/consult";
 import { buildParallelSummary } from "@/lib/parallel/summary";
 import { formatSessionSuccessRate, successRate as rateOf } from "@/lib/session-metrics";
@@ -37,7 +40,7 @@ export default async function ProjectOverviewPage({
   searchParams
 }: {
   params: Promise<{ projectId: string }>;
-  searchParams: Promise<{ modal?: string; saved?: string; error?: string }>;
+  searchParams: Promise<{ modal?: string; saved?: string; error?: string; chat_cursor?: string; chat_limit?: string }>;
 }) {
   const { projectId } = await params;
   const user = await requireProjectAccess(projectId);
@@ -60,6 +63,7 @@ export default async function ProjectOverviewPage({
   const settings = getProjectSettings(projectId);
   const requiresInitialization = isProjectInitializationRequired(projectId);
   const audit = listAutopilotAudit(projectId, 15);
+  const chat = pageOwnersChat(scope, projectId, parseListParams("ownersChat", query, "chat_").page);
   const userNames = new Map(listUsers().map((entry) => [entry.id, entry.username]));
   const checkButton = canChangePolicy(user, projectId) ? <CheckQueueButton projectId={projectId} action={checkQueueNowAction} /> : undefined;
 
@@ -75,6 +79,8 @@ export default async function ProjectOverviewPage({
 
       {query.saved === "queue_check" ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Checking the queue now. Reload in a moment to see the result.</p> : null}
       {query.error === "check_queue_forbidden" ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Only administrators and this project&apos;s power users can check the queue.</p> : null}
+      {query.saved === "chat" ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Message posted. The next owners&apos; review reads it.</p> : null}
+      {query.error === "chat_empty" ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Write a message first.</p> : null}
       {query.saved === "question" ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Question sent. The answer appears below when the owner has looked at the documents and the code.</p> : null}
       {query.error?.startsWith("ask_") ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">The question could not be sent ({query.error.slice(4).replace("_", " ")}).</p> : null}
       {query.saved === "settings" ? (
@@ -160,6 +166,8 @@ export default async function ProjectOverviewPage({
       <ParallelSessionsPanel projectId={projectId} summary={buildParallelSummary(projectId)} />
 
       <OwnersPanel projectId={projectId} owners={listConsultableOwners(projectId)} consults={listConsults(projectId, 10)} decisions={listOwnerReviews(projectId, 10)} />
+
+      <OwnersChatPanel projectId={projectId} page={chat} params={query} />
 
       <AutopilotActivity entries={audit} users={userNames} checkButton={checkButton} allHref={`/projects/${projectId}/autonomy#autopilot`} />
 

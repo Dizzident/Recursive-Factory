@@ -45,6 +45,7 @@ export const LIST_SPECS = {
   playbookRuns: { statuses: ["queued", "running", "completed", "failed", "stopped_budget", "stopped_timeout"], types: ["schedule", "manual", "event"] },
   workflowRuns: { statuses: ["running", "waiting", "completed", "failed", "cancelled"], types: /^[a-z0-9-]{1,60}$/ },
   thread: { types: ["step", "note", "handback", "report"] },
+  ownersChat: {},
   attention: { statuses: ["open", "acknowledged", "dismissed", "answered"], types: ["info", "warning", "critical"] },
   investigations: { statuses: ["running", "completed", "failed"], types: ["parent_repo", "all_services"] },
   feedback: { statuses: ["new", "triaged", "resolved"], types: ["session", "playbook_run", "investigation", "plan", "page"], ratings: ["good", "bad"] },
