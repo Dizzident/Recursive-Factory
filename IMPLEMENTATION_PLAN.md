@@ -931,7 +931,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 ## Application update it-776 (s-1389): developer profile, Part A
 
-- [x] it-776 Part A: a versioned developer profile per project (`lib/developer-profile.ts`, data schema 25), its screen `/playbooks/developer-profile`, its section in the plan and execution prompts, and the finished-work check (`tests/developer-profile*.test.ts`)
+- [x] it-776 Part A: a versioned developer profile per project (`lib/developer-profile.ts`, data schema 26), its screen `/playbooks/developer-profile`, its section in the plan and execution prompts, and the finished-work check (`tests/developer-profile*.test.ts`)
 - [ ] it-776 Part B, own task: the developer review (daily), its proposals and the screen that shows and answers them, promotion from report to enforce, and who judges a false positive. Its proposals must not reach a prompt until they pass the owners' instruction gate and a person accepts them (condition of dec-7f74eaba5dec); it must not call `saveDeveloperProfile` on its own
 - [ ] it-776 Part C, own task: seed the profile of p-recursive-factory, every rule in report mode, unmatched files enforce. It must list every tracked file type (notes below) so it cannot block its own work
 

@@ -1049,8 +1049,35 @@ export interface AttentionItem {
   membersOnly?: boolean;
   status: "open" | "acknowledged" | "dismissed" | "answered";
   acknowledgedByUserId?: string;
+  /** A notice the app raises for a playbook (digest, run that did not finish); ordinary findings never fold into it. */
+  appNotice?: boolean;
+  /** The shown text was redacted when it was stored, so it is not redacted again on its way into `history`. */
+  textRedacted?: boolean;
+  /** Runs that raised this item, counting from 1; absent means once. */
+  seenCount?: number;
+  lastSeenAt?: string;
+  /** The last runs that raised it, so one run is counted once. */
+  seenRunIds?: string[];
+  /** When a repeat last changed the shown text. */
+  textUpdatedAt?: string;
+  /** Wordings the item has had, the shown one included. */
+  versionCount?: number;
+  /** Earlier wordings, oldest first, redacted and capped; dropped when the item is acknowledged, dismissed or answered. */
+  history?: AttentionVersion[];
   createdAt: string;
   updatedAt: string;
+}
+
+/** A wording an open item had before a repeat replaced it. */
+export interface AttentionVersion {
+  title: string;
+  detail: string;
+  recommendation?: string;
+  severity: AttentionSeverity;
+  link?: string;
+  sourceRunId?: string;
+  /** When this wording became the item's text. */
+  date: string;
 }
 
 /** One Claude spend event; the costs collector aggregates these by day and source. */

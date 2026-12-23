@@ -13,7 +13,7 @@ Owner: Quality Manager. Written from the repository on 2026-12-23. The app's sto
 - A record names a commit, not a test, and only the newest 200 are kept (`MAX_TEST_RUNS`).
 - A commit is suspected only if it was checked more than once.
 - Recording began when the Quality Manager was added (it-726).
-- Only the latest CI result per branch is kept (`lib/ci-watch/state.ts`), and the CI watch reads push runs only, while `ci.yml` now starts only by hand.
+- Only the latest CI result per branch is kept (`lib/ci-watch/state.ts`), and the CI watch reads push runs only.
 - A suspected commit can also come from a busy host (a time limit) or a difference in environment.
 
 ## Known cases with evidence in the repository

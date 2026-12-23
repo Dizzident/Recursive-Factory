@@ -86,7 +86,9 @@ export async function saveDeveloperProfileAction(_previous: ProfileFormState, fo
       return;
     }
     const loosened = profileLoosenings(before, parsed.content);
-    const refused = refusedLoosenings(actor.role, loosened);
+    // Names only for the person who is saving; what is stored, logged and listed tells a language by its position.
+    const named = profileLoosenings(before, parsed.content, { named: true });
+    const refused = refusedLoosenings(actor.role, named);
     if (refused.length) {
       state = failed(["Nothing was saved: only an administrator may loosen the profile. Undo these changes, or ask an administrator to make them.", ...refused]);
       return;
@@ -118,7 +120,7 @@ export async function saveDeveloperProfileAction(_previous: ProfileFormState, fo
       announceWithoutDigest(projectId, version, loosened);
     }
     revalidatePath(PATH);
-    state = { status: "saved", version, loosened };
+    state = { status: "saved", version, loosened: named };
   });
   return state;
 }

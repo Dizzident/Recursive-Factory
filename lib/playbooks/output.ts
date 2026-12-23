@@ -1,6 +1,14 @@
 import { detectHardStops, HARD_STOPS } from "@/lib/autonomy/policy";
 import { getLogger } from "@/lib/logging/logger";
-import { createAttentionItem, createDocumentationTask, createImprovementTaskFromPlaybook, getFeedback, updateFeedbackStatus } from "@/lib/mock-db";
+import {
+  APP_DIGEST_RECOMMENDATION,
+  createAttentionItem,
+  createDocumentationTask,
+  createImprovementTaskFromPlaybook,
+  getFeedback,
+  RUN_FAILURE_RECOMMENDATION,
+  updateFeedbackStatus
+} from "@/lib/mock-db";
 import { askWords } from "@/lib/playbooks/ask-words";
 import { describeDocChange } from "@/lib/playbooks/doc-change";
 import { normalizeRepoPath } from "@/lib/playbooks/ownership";
@@ -96,7 +104,8 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
       recommendation: finding.recommendation,
       link,
       sourceRunId: run.id,
-      sourcePlaybookId: playbook.id
+      sourcePlaybookId: playbook.id,
+      appNotice: isDigest
     });
     digestWritten ||= isDigest;
     applied.attentionItems += 1;
@@ -109,10 +118,11 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
       severity: HEALTH_SEVERITY[report.health],
       title: digestTitle(now),
       detail: withMeasures(`${report.summary}\n\nHealth: ${report.health}. Findings: ${counts.attention ?? 0} need attention, ${counts.improvement ?? 0} improvements, ${counts.info ?? 0} informational.`),
-      recommendation: "Open the run report for the details.",
+      recommendation: APP_DIGEST_RECOMMENDATION,
       link,
       sourceRunId: run.id,
-      sourcePlaybookId: playbook.id
+      sourcePlaybookId: playbook.id,
+      appNotice: true
     });
     applied.attentionItems += 1;
   }
@@ -202,9 +212,10 @@ export function raiseRunFailure(playbook: Playbook, run: PlaybookRun, message: s
     severity: "warning",
     title: isOrchestrator ? digestTitle(now) : `Playbook run did not finish: ${playbook.name}`,
     detail: isOrchestrator ? `The daily orchestrator did not produce a digest. ${message}` : message,
-    recommendation: "Open the run to see what happened; raise the budget or timeout if it was cut off.",
+    recommendation: RUN_FAILURE_RECOMMENDATION,
     link: runLink(playbook, run),
     sourceRunId: run.id,
-    sourcePlaybookId: playbook.id
+    sourcePlaybookId: playbook.id,
+    appNotice: true
   });
 }

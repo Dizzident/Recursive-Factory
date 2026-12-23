@@ -12,4 +12,4 @@ Owner: Quality Manager. The three rules of the Quality Manager (`QUALITY_MANAGER
 
 ## 3. Behaviour is checked both as root and as the project's user
 
-**Enforced only for the project's user.** The finished-work and integration checks run the tests as that user. Root runs come from `scripts/ci-local.sh`, a hand-started CI run or `npm run docker:test`; no app check waits for one. Nothing checks which tests are skipped for either user. See [test strategy](test-strategy.md).
+**Enforced only for the project's user.** The finished-work and integration checks run the tests as that user. Root runs come from `scripts/ci-local.sh`, GitHub CI or `npm run docker:test`; no app check waits for one. Nothing checks which tests are skipped for either user. See [test strategy](test-strategy.md).

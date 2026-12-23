@@ -156,22 +156,26 @@ export type ProfileFormState =
 /**
  * How `after` is looser than `before`; empty when it only tightens. Anything that could let a finished-work check pass
  * that did not before, or take a rule out of the prompts, counts. A reworded rule counts, because words are not judged.
- * A new language or pattern counts, because it allows files that were not allowed.
+ * A new language or pattern counts, because it allows files that were not allowed. A language is told by its position
+ * (in `before`; an added one in `after`), so that what is stored and listed carries no saved text; `named` is for the
+ * person at the profile screen only.
  */
-export function profileLoosenings(before: DeveloperProfileContent | undefined, after: DeveloperProfileContent): string[] {
+export function profileLoosenings(before: DeveloperProfileContent | undefined, after: DeveloperProfileContent, options: { named?: boolean } = {}): string[] {
   if (!before) return [];
+  const ref = (name: string, at: number) => (options.named ? `the language ${oneLine(name, 60)}` : `language ${at + 1}`);
   const found: string[] = [];
   if (MODE_STRENGTH[after.unmatched] < MODE_STRENGTH[before.unmatched]) {
     found.push(`Files that match no language went from ${MODE_LABELS[before.unmatched]} to ${MODE_LABELS[after.unmatched]}.`);
   }
-  const added = after.languages.filter((language) => !before.languages.some((old) => old.name === language.name));
-  found.push(...added.map((language) => `Added the language ${oneLine(language.name, 60)}.`));
-  for (const old of before.languages) {
-    const name = oneLine(old.name, 60);
+  after.languages.forEach((language, at) => {
+    if (!before.languages.some((old) => old.name === language.name)) found.push(`Added ${ref(language.name, at)}.`);
+  });
+  before.languages.forEach((old, at) => {
+    const name = ref(old.name, at);
     const next = after.languages.find((language) => language.name === old.name);
     if (!next) {
-      found.push(`Removed the language ${name}.`);
-      continue;
+      found.push(`Removed ${name}.`);
+      return;
     }
     if (next.patterns.some((pattern) => !old.patterns.includes(pattern))) found.push(`Added a file pattern to ${name}.`);
     if (old.patterns.some((pattern) => !next.patterns.includes(pattern))) found.push(`Removed a file pattern from ${name}.`);
@@ -181,7 +185,7 @@ export function profileLoosenings(before: DeveloperProfileContent | undefined, a
       else if (MODE_STRENGTH[kept.mode] < MODE_STRENGTH[rule.mode]) found.push(`A rule of ${name} went from Enforce to Report.`);
       if (kept && rule.check && kept.check !== rule.check) found.push(`A rule of ${name} no longer names the ${CHECK_LABELS[rule.check]} check.`);
     }
-  }
+  });
   return [...new Set(found)];
 }
 
@@ -209,7 +213,10 @@ export type CheckStatuses = Partial<Record<"typecheck" | "tests" | "lint", Check
 export interface ProfileItem {
   mode: UnmatchedFileMode;
   result: ProfileResult;
+  /** For decisions, the activity list and the workflow: positions, file names and check names, no saved text. */
   text: string;
+  /** With the language's name and the rule's text. Only for the message to the builder. */
+  forBuilder: string;
 }
 
 const CHECK_FIELD: Record<DeveloperRuleCheck, keyof CheckStatuses> = { typecheck: "typecheck", test: "tests", lint: "lint" };
@@ -224,16 +231,22 @@ export function judgeChangedFiles(content: DeveloperProfileContent, files: reado
   if (unmatched.length) {
     const named = unmatched.slice(0, MAX_NAMED_FILES).map(fileName).join(", ");
     const more = unmatched.length > MAX_NAMED_FILES ? ` and ${unmatched.length - MAX_NAMED_FILES} more` : "";
-    items.push({ mode: content.unmatched, result: "not_met", text: `Files that match no allowed language: ${named}${more}` });
+    const text = `Files that match no allowed language: ${named}${more}`;
+    items.push({ mode: content.unmatched, result: "not_met", text, forBuilder: text });
   }
-  for (const language of content.languages) {
+  for (const [at, language] of content.languages.entries()) {
     if (!files.some((file) => language.patterns.some((pattern) => matchesPattern(file, pattern)))) continue;
-    for (const rule of language.rules) {
+    for (const [ruleAt, rule] of language.rules.entries()) {
       const status = rule.check ? checks[CHECK_FIELD[rule.check]] : undefined;
       // An enforced rule whose check could not run is not met; a reported one is only not checked.
       const result: ProfileResult = !rule.check ? "not_checked" : status === "passed" ? "met" : status === "failed" || rule.mode === "enforce" ? "not_met" : "not_checked";
       const check = rule.check ? ` (check: ${CHECK_LABELS[rule.check]})` : "";
-      items.push({ mode: rule.mode, result, text: `${oneLine(language.name, 60)}: ${oneLine(rule.text, PROFILE_LIMITS.ruleText)}${check}` });
+      items.push({
+        mode: rule.mode,
+        result,
+        text: `Language ${at + 1}, rule ${ruleAt + 1}${check}`,
+        forBuilder: `${oneLine(language.name, 60)}: ${oneLine(rule.text, PROFILE_LIMITS.ruleText)}${check}`
+      });
     }
   }
   return items;
@@ -244,15 +257,18 @@ export function unmetEnforced(items: readonly ProfileItem[]): ProfileItem[] {
   return items.filter((item) => item.mode === "enforce" && item.result !== "met");
 }
 
+const described = (item: ProfileItem, what: string) => `[${MODE_LABELS[item.mode]}] ${RESULT_LABELS[item.result]}: ${what}`;
+
+/** An item as anyone but the builder is told it. */
 export function describeProfileItem(item: ProfileItem): string {
-  return `[${MODE_LABELS[item.mode]}] ${RESULT_LABELS[item.result]}: ${item.text}`;
+  return described(item, item.text);
 }
 
 export function buildProfileHandBackMessage(unmet: readonly ProfileItem[]): string {
   return [
     "The app checked your work against the project's developer profile, and it is not finished yet:",
     "",
-    ...unmet.map((item) => `- ${describeProfileItem(item)}`),
+    ...unmet.map((item) => `- ${described(item, item.forBuilder)}`),
     "",
     "Change your work so that it meets the profile: use an allowed language, or make the named check pass. Commit, and end your turn only when the working copy is clean and the checks pass. If you cannot meet it, say in your report that a person is needed and why; do not work around it."
   ].join("\n");

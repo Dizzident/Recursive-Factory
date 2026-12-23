@@ -23,6 +23,8 @@ import { applyProjectOwnership, ensureProjectUnixIdentity, setSealedProjectCheck
 import { deploymentPathOverrides, resolveRuntimeDataRoot, resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 import { decryptSecret, encryptSecret, type EncryptedSecret } from "@/lib/security/secrets";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { REDACTED } from "@/lib/logging/redaction-patterns";
+import { redactText } from "@/lib/playbooks/text";
 import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
 import { changedConfigFields, sameConfig, snapshotPlaybook } from "@/lib/playbooks/snapshot";
@@ -48,6 +50,7 @@ import type {
   Agent,
   AgentVersionNote,
   AttentionItem,
+  AttentionVersion,
   ChangeVersion,
   ClaudeUsageRecord,
   ClaudeUsageSource,
@@ -136,7 +139,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "25";
+export const CURRENT_DATA_SCHEMA_VERSION = "26";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1533,6 +1536,7 @@ function applyUpgradeToV13(): void {
 function listIndexStatements(): string[] {
   const json = (name: string) => `json_extract(json, '$.${name}')`;
   const rank = `(CASE ${json("severity")} WHEN 'critical' THEN 2 WHEN 'warning' THEN 1 ELSE 0 END)`;
+  const changed = `COALESCE(${json("textUpdatedAt")}, created_at)`;
   const indexes: Array<[name: string, type: string, columns: string[]]> = [
     ["task_created", "improvement_task", ["created_at", "id"]],
     ["task_status", "improvement_task", [json("status"), "created_at", "id"]],
@@ -1552,8 +1556,8 @@ function listIndexStatements(): string[] {
     ["workflow_session", "workflow_run", [json("subject.sessionId")]],
     ["message_run", "workflow_message", [json("runId"), json("seq"), "id"]],
     ["owners_chat_project", "owners_chat_message", [json("projectId"), json("seq"), "id"]],
-    ["attention_status", "attention_item", [json("status"), rank, "created_at", "id"]],
-    ["attention_project", "attention_item", [json("projectId"), json("status"), rank, "created_at", "id"]],
+    ["attention_status_changed", "attention_item", [json("status"), rank, changed, "id"]],
+    ["attention_project_changed", "attention_item", [json("projectId"), json("status"), rank, changed, "id"]],
     ["attention_run", "attention_item", [json("sourceRunId")]],
     ["attention_dedupe", "attention_item", [json("projectId"), json("decision.dedupeKey")]],
     ["investigation_created", "investigation", ["created_at", "id"]],
@@ -1832,11 +1836,23 @@ function applyUpgradeToV24(): void {
 }
 
 /**
- * v25: the developer profile and its versions, two new record types. No stored record changes; only the index of the
+ * v25: optional attention item fields (`appNotice`, the repeat counts, `history`), so no stored record changes. The list
+ * indexes now order by the last text change, and the two they replace are dropped. The bump stops older code, which would
+ * overwrite text without keeping it, from running on the database. Safe to run twice and on an empty database.
+ */
+function applyUpgradeToV25(): void {
+  for (const statement of listIndexStatements()) {
+    db().exec(statement);
+  }
+  db().exec("DROP INDEX IF EXISTS idx_list_attention_status; DROP INDEX IF EXISTS idx_list_attention_project");
+}
+
+/**
+ * v26: the developer profile and its versions, two new record types. No stored record changes; only the index of the
  * paged version history. Older code does not know the profile, so it must not run on the database. Safe to run twice and
  * on an empty database.
  */
-function applyUpgradeToV25(): void {
+function applyUpgradeToV26(): void {
   for (const statement of listIndexStatements()) {
     db().exec(statement);
   }
@@ -1945,6 +1961,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 24) {
     applyUpgradeToV25();
+    return;
+  }
+  if (fromVersion === 25) {
+    applyUpgradeToV26();
     return;
   }
 
@@ -5174,7 +5194,7 @@ export function listAttentionItems(filter?: { projectIds?: string[]; status?: At
   const severityRank = { critical: 0, warning: 1, info: 2 } as const;
   return listRecords<AttentionItem>(TYPE_ATTENTION_ITEM)
     .filter((item) => (!filter?.status || item.status === filter.status) && (!projectIds || projectIds.has(item.projectId)))
-    .sort((a, b) => severityRank[a.severity] - severityRank[b.severity] || b.createdAt.localeCompare(a.createdAt));
+    .sort((a, b) => severityRank[a.severity] - severityRank[b.severity] || (b.textUpdatedAt ?? b.createdAt).localeCompare(a.textUpdatedAt ?? a.createdAt));
 }
 
 /**
@@ -5195,7 +5215,59 @@ export function countOpenAttentionForUser(userId: string): number {
   return countAttentionItems(attentionScopeForUser(userId), { status: "open" });
 }
 
-/** Creates an item, or refreshes the open item with the same project, source playbook and title instead of piling up duplicates. */
+/** What `raiseRunFailure` writes; also how run failures stored before `appNotice` existed are known. */
+export const RUN_FAILURE_RECOMMENDATION = "Open the run to see what happened; raise the budget or timeout if it was cut off.";
+/** The same for the digest the app composes when the orchestrator's report has none. */
+export const APP_DIGEST_RECOMMENDATION = "Open the run report for the details.";
+
+const MAX_EARLIER_VERSIONS = 10;
+const MAX_VERSION_CHARS = 2000;
+const MAX_VERSION_RECOMMENDATION_CHARS = 500;
+const MAX_SEEN_RUN_IDS = 20;
+
+const cutTo = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
+
+/** The report parser cuts titles to this (`lib/playbooks/schema.ts`), so a title this long may not be the whole one. */
+const MAX_ATTENTION_TITLE_CHARS = 200;
+
+/**
+ * An item's shown wording as a history entry: redacted, title, detail and recommendation together at most 2,000
+ * characters. Text already redacted when stored stays as shown; a second pass can remove further words.
+ */
+function earlierVersion(item: AttentionItem): AttentionVersion {
+  const redact = item.textRedacted ? (text: string) => text : redactText;
+  const title = redact(item.title);
+  const recommendation = item.recommendation ? cutTo(redact(item.recommendation), MAX_VERSION_RECOMMENDATION_CHARS) : undefined;
+  return {
+    title,
+    detail: cutTo(redact(item.detail), MAX_VERSION_CHARS - title.length - (recommendation?.length ?? 0)),
+    ...(recommendation ? { recommendation } : {}),
+    severity: item.severity,
+    ...(item.link ? { link: item.link } : {}),
+    ...(item.sourceRunId ? { sourceRunId: item.sourceRunId } : {}),
+    date: item.textUpdatedAt ?? item.createdAt
+  };
+}
+
+/** A closed item keeps its counts and shown wording, not the earlier ones. */
+function withoutHistory(item: AttentionItem): AttentionItem {
+  const { history: _history, seenRunIds: _seenRunIds, ...rest } = item;
+  return rest;
+}
+
+/**
+ * Creates an item, or refreshes an open one instead of piling up duplicates. It folds only into an open item of the same
+ * project and members-only flag, with an identical title (ignoring case), that is not a decision, and of the same origin:
+ * a playbook's call (`sourcePlaybookId`) only into a playbook's item, the app's own only into the app's own. An ordinary
+ * finding also never folds into an app notice (`appNotice`).
+ *
+ * A playbook's title that redaction or a length limit may have changed does not show what it was. An ordinary finding
+ * with such a title folds only into the same playbook's item with equal detail and recommendation; a notice with one
+ * only into the same playbook's item.
+ *
+ * A playbook's refresh shows the newest text and keeps the replaced one in `history`; the app's own alerts (no
+ * `sourcePlaybookId`) are overwritten as before. `createdAt` stays and severity never drops.
+ */
 export function createAttentionItem(input: {
   projectId: string;
   severity: AttentionItem["severity"];
@@ -5206,25 +5278,61 @@ export function createAttentionItem(input: {
   sourceRunId?: string;
   sourcePlaybookId?: string;
   membersOnly?: boolean;
+  /** A notice the app raises for a playbook: the digest and a run that did not finish. */
+  appNotice?: boolean;
 }): { item: AttentionItem; created: boolean } {
   const timestamp = new Date().toISOString();
-  const title = input.title.trim().slice(0, 200);
-  // One open item per title and project: the orchestrator re-raising what another playbook already flagged
-  // refreshes that item instead of nagging twice.
+  const rawTitle = input.title.trim();
+  const title = redactText(rawTitle).slice(0, MAX_ATTENTION_TITLE_CHARS);
+  const detail = redactText(input.detail);
+  const recommendation = input.recommendation === undefined ? undefined : redactText(input.recommendation);
+  const fromPlaybook = Boolean(input.sourcePlaybookId);
+  // Items stored before `appNotice` existed are known by the app's own title and advice together.
+  const isNotice = (item: AttentionItem) =>
+    Boolean(item.appNotice) ||
+    ((item.recommendation === RUN_FAILURE_RECOMMENDATION || item.recommendation === APP_DIGEST_RECOMMENDATION) && /^(Playbook run did not finish: |Daily digest)/.test(item.title));
+  const wholeTitle = title === rawTitle && rawTitle.length < MAX_ATTENTION_TITLE_CHARS && !rawTitle.includes(REDACTED);
+  const sameText = (item: AttentionItem) =>
+    wholeTitle ||
+    (item.sourcePlaybookId === input.sourcePlaybookId && (Boolean(input.appNotice) || (item.detail === detail && item.recommendation === recommendation)));
   const duplicate = listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).find(
-    (item) => item.status === "open" && item.projectId === input.projectId && item.title.toLowerCase() === title.toLowerCase() && Boolean(item.membersOnly) === Boolean(input.membersOnly)
+    (item) =>
+      item.status === "open" &&
+      item.kind !== "decision" &&
+      item.projectId === input.projectId &&
+      item.title.toLowerCase() === title.toLowerCase() &&
+      Boolean(item.membersOnly) === Boolean(input.membersOnly) &&
+      Boolean(item.sourcePlaybookId) === fromPlaybook &&
+      (!fromPlaybook || ((Boolean(input.appNotice) || !isNotice(item)) && sameText(item)))
   );
   if (duplicate) {
     const severityRank: Record<AttentionItem["severity"], number> = { info: 0, warning: 1, critical: 2 };
+    const severity = severityRank[input.severity] > severityRank[duplicate.severity] ? input.severity : duplicate.severity;
     const refreshed: AttentionItem = {
       ...duplicate,
-      severity: severityRank[input.severity] > severityRank[duplicate.severity] ? input.severity : duplicate.severity,
-      detail: input.detail,
-      recommendation: input.recommendation,
+      severity,
+      detail,
+      recommendation,
       link: input.link ?? duplicate.link,
       sourceRunId: input.sourceRunId ?? duplicate.sourceRunId,
+      textRedacted: true,
       updatedAt: timestamp
     };
+    if (fromPlaybook) {
+      if (input.appNotice) refreshed.appNotice = true;
+      if (title !== duplicate.title || detail !== duplicate.detail || recommendation !== duplicate.recommendation || severity !== duplicate.severity) {
+        refreshed.title = title;
+        refreshed.history = [...(duplicate.history ?? []), earlierVersion(duplicate)].slice(-MAX_EARLIER_VERSIONS);
+        refreshed.versionCount = (duplicate.versionCount ?? 1) + 1;
+        refreshed.textUpdatedAt = timestamp;
+      }
+      const seen = duplicate.seenRunIds ?? (duplicate.sourceRunId ? [duplicate.sourceRunId] : []);
+      if (!input.sourceRunId || !seen.includes(input.sourceRunId)) {
+        refreshed.seenCount = (duplicate.seenCount ?? 1) + 1;
+        refreshed.lastSeenAt = timestamp;
+        if (input.sourceRunId) refreshed.seenRunIds = [...seen, input.sourceRunId].slice(-MAX_SEEN_RUN_IDS);
+      }
+    }
     upsertRecord(TYPE_ATTENTION_ITEM, refreshed.id, refreshed);
     return { item: refreshed, created: false };
   }
@@ -5233,12 +5341,15 @@ export function createAttentionItem(input: {
     projectId: input.projectId,
     severity: input.severity,
     title,
-    detail: input.detail,
-    recommendation: input.recommendation,
+    detail,
+    recommendation,
     link: input.link,
     sourceRunId: input.sourceRunId,
     sourcePlaybookId: input.sourcePlaybookId,
     ...(input.membersOnly ? { membersOnly: true } : {}),
+    ...(input.appNotice ? { appNotice: true } : {}),
+    textRedacted: true,
+    ...(fromPlaybook && input.sourceRunId ? { seenRunIds: [input.sourceRunId] } : {}),
     status: "open",
     createdAt: timestamp,
     updatedAt: timestamp
@@ -5253,7 +5364,7 @@ export function resolveAttentionItem(itemId: string, status: "acknowledged" | "d
   if (!userId || !item || item.kind === "decision") {
     return undefined;
   }
-  const updated: AttentionItem = { ...item, status, acknowledgedByUserId: userId, updatedAt: new Date().toISOString() };
+  const updated: AttentionItem = { ...withoutHistory(item), status, acknowledgedByUserId: userId, updatedAt: new Date().toISOString() };
   upsertRecord(TYPE_ATTENTION_ITEM, itemId, updated);
   return updated;
 }
@@ -5265,7 +5376,7 @@ export function resolveAttentionItem(itemId: string, status: "acknowledged" | "d
 export function closeSystemAlert(itemId: string): void {
   const item = getAttentionItem(itemId);
   if (item?.membersOnly && item.kind !== "decision" && item.status === "open") {
-    upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...item, status: "acknowledged", updatedAt: new Date().toISOString() });
+    upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...withoutHistory(item), status: "acknowledged", updatedAt: new Date().toISOString() });
   }
 }
 
@@ -5786,7 +5897,7 @@ export function answerDecisionItem(itemId: string, answer: NonNullable<DecisionR
     return undefined;
   }
   const updated: AttentionItem = {
-    ...item,
+    ...withoutHistory(item),
     status: "answered",
     acknowledgedByUserId: answer.answeredByUserId,
     decision: { ...item.decision, answer },
@@ -5807,7 +5918,7 @@ export function setDecisionOutcome(itemId: string, outcome: string): void {
 export function withdrawDecisionItem(itemId: string): void {
   const item = getAttentionItem(itemId);
   if (item?.kind === "decision" && item.status === "open") {
-    upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...item, status: "dismissed", updatedAt: new Date().toISOString() });
+    upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...withoutHistory(item), status: "dismissed", updatedAt: new Date().toISOString() });
   }
 }
 
@@ -5878,6 +5989,8 @@ export function patchImprovementTask(
 const field = (name: string, alias = "r") => `json_extract(${alias}.json, '$.${name}')`;
 
 const ATTENTION_RANK = `(CASE ${field("severity")} WHEN 'critical' THEN 2 WHEN 'warning' THEN 1 ELSE 0 END)`;
+
+const ATTENTION_CHANGED = `COALESCE(${field("textUpdatedAt")}, r.created_at)`;
 
 interface SortKey {
   sql: string;
@@ -6313,11 +6426,11 @@ function attentionSegment(scope: ListScope, filters: AttentionListFilters, order
   if (filters.kind) add(where, `COALESCE(${field("kind")}, 'info') ${filters.kind === "decision" ? "=" : "<>"} 'decision'`);
   whereCreated(where, filters);
   whereSearch(where, filters, [field("title"), field("detail"), field("recommendation")]);
-  segment.keys = [{ sql: ATTENTION_RANK, desc: true, shape: "n" }, ...CREATED_DESC];
+  segment.keys = [{ sql: ATTENTION_RANK, desc: true, shape: "n" }, { sql: ATTENTION_CHANGED, desc: true, shape: "s" }, CREATED_DESC[1]!];
   return segment;
 }
 
-/** Most severe first, then newest. */
+/** Most severe first, then newest; an item whose text a repeat changed counts from that change. */
 export function pageAttentionItems(scope: ListScope, filters: AttentionListFilters, page: PageRequest): Page<AttentionItem> {
   return pageSegments([attentionSegment(scope, filters, true)], page, parseJson<AttentionItem>);
 }

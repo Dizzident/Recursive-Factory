@@ -158,6 +158,12 @@ describe("loosening a developer profile", () => {
     expect(refusedLoosenings("admin", loosened)).toEqual([]);
   });
 
+  it("tells a language by position unless the person saving asks for names", () => {
+    const after = content({ languages: [{ name: "Zanzibarish", patterns: ["*.zz"], rules: [] }] });
+    expect(profileLoosenings(before, after)).toEqual(["Added language 1.", "Removed language 1."]);
+    expect(profileLoosenings(before, after, { named: true })).toEqual(["Added the language Zanzibarish.", "Removed the language TypeScript."]);
+  });
+
   it("lets a power user tighten, and a standard user do neither", () => {
     const tighter = { ...before, languages: [{ ...typeScript, rules: [...typeScript.rules, { text: "More", mode: "report" as const }] }] };
     expect(profileLoosenings(before, tighter)).toEqual([]);
@@ -209,11 +215,11 @@ describe("developer profile storage", () => {
     expect(getDb().prepare("SELECT name FROM sqlite_master WHERE name = 'idx_list_developer_profile_version'").get()).toBeDefined();
   };
 
-  it("upgrades from schema 24, twice, and on an empty database", () => {
-    upgradeFrom(24);
-    upgradeFrom(24);
+  it("upgrades from schema 25, twice, and on an empty database", () => {
+    upgradeFrom(25);
+    upgradeFrom(25);
     getDb().exec("DELETE FROM records; DROP INDEX idx_list_developer_profile_version");
-    upgradeFrom(24);
+    upgradeFrom(25);
   });
 });
 

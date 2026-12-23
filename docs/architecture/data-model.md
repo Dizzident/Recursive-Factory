@@ -29,19 +29,21 @@ One file: `RF_DB_PATH` (default `<data root>/recursive-factory.sqlite`); tests u
 
 A decision request is an `attention_item` of kind `decision`.
 
+An item a playbook raised again (`../decisions/0033-attention-repeats.md`) may hold `seenCount`, `lastSeenAt`, `seenRunIds` (the last 20), `textUpdatedAt`, `versionCount` and `history`: at most 10 earlier wordings, each with title, detail and recommendation together at most 2,000 characters, redacted. `history` and `seenRunIds` are removed when the item is acknowledged, dismissed or answered. `sourceRunId` is the newest run, so run quality signals credit the item to that run and do not read `seenRunIds`.
+
 A `session` may hold `planJob` (a queued, running or failed manual plan proposal, `lib/plan-job.ts`; removed when a plan is saved), `dependencyInstall` (outcome, duration and time of the last `npm ci` the app ran in its worktree) and `integrationState.retried` (a person retried its integration). Both are optional, so there is no upgrade step.
 
 Builder instructions (`../decisions/0020-owner-builder-instructions.md`): a playbook may hold `supervises` (`plan`, `build`; absent on an owner means both) and `builderInstructions` (path, accepted git blob id, when, session); a session holds `instructionCandidates` until it is completed; an `accept_work` action may name `instructionVersions`. `instruction_proposal` records (`ip-<n>`, one owner each) are deleted with their playbook, and so with the project.
 
 `git_derived_commit` records (`../decisions/0019-held-back-protected-files.md`) are read and written by `lib/git-derived-records.ts` itself, not `lib/mock-db.ts`, which imports the git code. The id is `<projectId>:<owner/name in lower case>:<derived commit id>`, so saving again is safe; the JSON holds `projectId`, `repository`, `derived`, `source` and `branch`. They are deleted with the project, and with a repository when no other entry of the project names the same GitHub repository.
 
-A `developer_profile` record (id: the project id; `../decisions/0033-developer-profile.md`) holds `version`, `languages` (name, patterns, rules) and `unmatched`. Each save adds a `developer_profile_version` (`<project>@<n>`: content, note, author, `loosened`). Both are deleted with the project, with the metadata key `developer_profile_digest:<project>` (the newest loosenings a daily digest has listed).
+A `developer_profile` record (id: the project id; `../decisions/0034-developer-profile.md`) holds `version`, `languages` (name, patterns, rules) and `unmatched`. Each save adds a `developer_profile_version` (`<project>@<n>`: content, note, author, `loosened`). Both are deleted with the project, with the metadata key `developer_profile_digest:<project>` (the newest loosenings a daily digest has listed).
 
 ### Paged lists
 
 Screens, counts and list APIs of record types that grow (tasks, sessions, audit, playbook runs and proposals, instruction proposals, workflow runs and threads, attention items, investigations, feedback, developer profile versions) and the two list APIs filter, sort, count and limit in SQLite (`pageSegments` in `lib/mock-db.ts`; `../decisions/0017-paged-lists-in-sqlite.md`):
 
-- Keyset pagination on the sort values and id; a cursor carries the position only (`lib/list-query.ts`). Newest first by `created_at`, except: attention items by severity first; threads by `seq`; proposals by grade priority; the pipeline shows queued playbook updates first by grade priority (that segment sorts the queued updates).
+- Keyset pagination on the sort values and id; a cursor carries the position only (`lib/list-query.ts`). Newest first by `created_at`, except: attention items by severity first, then by `textUpdatedAt` where a repeat changed the text and `created_at` otherwise; threads by `seq`; proposals by grade priority; the pipeline shows queued playbook updates first by grade priority (that segment sorts the queued updates).
 - Indexes (`listIndexStatements`) are partial per type and lead with `type`, so SQLite prefers them to the plain type index. A query must write the type as a literal and each `json_extract` expression exactly as the index does.
 - `tests/list-scale.test.ts` checks with 20,000 records per busy type that a page is one bounded, indexed read.
 
@@ -76,7 +78,7 @@ A `github_authorization` record is one user's connection to one account or organ
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"25"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"26"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version with each step. Each step runs in an immediate transaction, which holds the write lock, and re-reads the version under it, so processes opening the same database at once (the build's page-data workers, the app and the agent host) apply each step once.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -109,7 +111,8 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"25"`) in `lib/mock-db.
 | 22 | saved change delivery workflows get the Quality review step and release workflows the Quality Manager release review; unedited names of the other owners' review are updated; `test_reruns:<project>` metadata records |
 | 23 | the `tool_permission` decision action; no stored record changes |
 | 24 | the review at integration: optional `reviewRecord` on sessions, `reviewRequests`, `heldTree`, `personMustAccept` and `reacceptanceRequired` on `integrationState`, statuses `changes_requested` and `awaiting_review`, decision type `integration_review` (no stored record changes) |
-| 25 | record types `developer_profile` and `developer_profile_version` and the index of the paged version history; no stored record changes |
+| 25 | repeats in the attention inbox: optional `appNotice`, `seenCount`, `lastSeenAt`, `seenRunIds`, `textUpdatedAt`, `versionCount` and `history` on attention items (no stored record changes); the two attention list indexes are replaced by ones ordered by the last text change |
+| 26 | record types `developer_profile` and `developer_profile_version` and the index of the paged version history; no stored record changes |
 
 ## Id allocation
 

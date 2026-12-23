@@ -45,7 +45,7 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 | `lib/claude/` | Claude runtime: auth, one-shots, plans, background jobs, recorder, runtime sessions |
 | `lib/agent-host/` | host process, protocol, client, reconcile, drain |
 | `lib/playbooks/` | playbooks, owners, collectors, proposals, grading |
-| `lib/developer-profile.ts` | the developer profile's rules: validation, loosening, file matching, judging and prompt text; pure (`../decisions/0033-developer-profile.md`) |
+| `lib/developer-profile.ts` | the developer profile's rules: validation, loosening, file matching, judging and prompt text; pure (`../decisions/0034-developer-profile.md`) |
 | `lib/git-runtime.ts`, `git-network.ts`, `git-worktrees.ts`, `git-base.ts`, `git-protected-paths.ts`, `git-derived-records.ts`, `held-files-decision.ts`, `plan-checkout.ts`, `plan-drift.ts`, `session-workspace.ts`, `integration.ts`, `integration-additions.ts`, `integration-handback.ts` | git |
 | `lib/auth.ts`, `access-*.ts`, `oauth.ts`, `security/`, `project-user-runtime.ts` | sign-in, access, encryption, sandbox |
 | `lib/project-files.ts` | file work in project homes and checkouts, run as the project's user (`../decisions/0022-project-file-work-as-project-user.md`) |

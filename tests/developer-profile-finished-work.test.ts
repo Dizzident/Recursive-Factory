@@ -97,8 +97,8 @@ describe("the developer profile on finished work", () => {
     const { result, startAgent } = await finish({}, { script: noLint });
     expect(result.action).toBe("accepted");
     expect(startAgent).not.toHaveBeenCalled();
-    expect(audit()[0].outcome).toContain("Not checked: TypeScript: Keep the code tidy");
-    expect(audit()[0].outcome).toContain("Not checked: TypeScript: Screens use Tailwind");
+    expect(audit()[0].outcome).toContain("Not checked: Language 1, rule 1 (check: Lint)");
+    expect(audit()[0].outcome).toContain("Not checked: Language 1, rule 2");
   });
 
   it("sends work back when an enforced rule's check could not run", async () => {
@@ -108,6 +108,24 @@ describe("the developer profile on finished work", () => {
     expect(messageOf(startAgent)).toContain("[Enforce] Not met: TypeScript: Keep the code tidy (check: Lint)");
     expect(getSessionById(session.id)?.status).toBe("executing");
     expect(decisions()).toHaveLength(0);
+  });
+
+  it.each([
+    ["sent back", "balanced"],
+    ["asked about", "guided"]
+  ] as const)("keeps language names and rule text out of the decision, the activity list and the returned reasons when work is %s", async (_name, preset) => {
+    setPolicy(preset);
+    profile({
+      languages: [{ name: "Zanzibarish", patterns: ["*.ts"], rules: [{ text: "Quokkas stay nocturnal", mode: "enforce", check: "lint" }, { text: "Wombats dig", mode: "report" }] }],
+      unmatched: "enforce"
+    });
+    const { result, startAgent } = await finish({ files: ["lib/a.ts", "tool.py"] }, { script: noLint });
+    const shown = JSON.stringify([result.action === "unfinished_handed_back" ? result.reasons : [], listAttentionItems({ status: "open" }), listAutopilotAudit(PROJECT)]);
+    expect(shown).toContain("Language 1, rule 1 (check: Lint)");
+    expect(shown).toContain("tool.py");
+    expect(shown).not.toMatch(/Zanzibarish|Quokkas|Wombats/);
+    if (preset === "balanced") expect(messageOf(startAgent)).toContain("Zanzibarish: Quokkas stay nocturnal");
+    else expect(decisions()[0].detail).toContain("Language 1, rule 2");
   });
 
   it.each([

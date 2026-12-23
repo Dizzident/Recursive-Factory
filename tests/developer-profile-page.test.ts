@@ -35,6 +35,8 @@ import DeveloperProfilePage from "@/app/(workspace)/playbooks/developer-profile/
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { createProject, getDeveloperProfile, listAttentionItems, listAutopilotAudit } from "@/lib/mock-db";
+import { applyPlaybookReport } from "@/lib/playbooks/output";
+import { makePlaybook } from "./playbooks-helpers";
 import type { DeveloperProfileContent } from "@/lib/types";
 
 const PROJECT = "p-recursive-core";
@@ -101,6 +103,19 @@ describe("saving the developer profile", () => {
     expect(await save(content({ unmatched: "note" }), 1)).toMatchObject({ status: "saved", version: 2 });
     expect(listAutopilotAudit(PROJECT).find((entry) => entry.summary === "Loosened the developer profile (version 2)")).toMatchObject({ actor: "u-admin" });
     expect(listAttentionItems({ projectIds: [PROJECT] }).map((item) => item.title)).toContain("Developer profile loosened (version 2)");
+  });
+
+  it.each([["the inbox stands in for the digest", false], ["there is a daily digest", true]])("keeps language names and rule text out of what lists a loosening when %s", async (_name, digest) => {
+    const rules = [{ text: "Quokkas stay nocturnal", mode: "report" as const }];
+    await save(content({ languages: [...content().languages, { name: "Zanzibarish", patterns: ["*.zz"], rules }] }));
+    const orchestrator = digest ? makePlaybook({ name: "Orchestrator", category: "orchestrator" }) : undefined;
+    const result = await save(content(), 1);
+    expect(result).toMatchObject({ status: "saved", loosened: ["Removed the language Zanzibarish."] });
+    if (orchestrator) applyPlaybookReport(orchestrator, { id: "pr-1" } as never, { health: "ok", summary: "Fine.", findings: [] } as never);
+    const listed = JSON.stringify([listAttentionItems({ projectIds: [PROJECT] }), listAutopilotAudit(PROJECT)]);
+    expect(listed).toContain("Removed language 2.");
+    expect(listed).toContain(digest ? "Developer profile loosened:" : "Developer profile loosened (version 2)");
+    expect(listed).not.toMatch(/Zanzibarish|Quokkas/);
   });
 
   it("refuses a flagged line by name, a stale save, an unchanged one and unreadable input", async () => {
