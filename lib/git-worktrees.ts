@@ -1,11 +1,12 @@
-import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 
 import { baseRefCandidates, resolveRef, resolveSessionBase } from "@/lib/git-base";
 import { resolveGitMode, runGit, SAFE_BRANCH_NAME } from "@/lib/git-runtime";
 import type { GitRuntimeMode, RuntimeFailure } from "@/lib/git-runtime";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { runAsProjectUser, runAsProjectUserAsync } from "@/lib/project-user-runtime";
+import { makeProjectDirectory } from "@/lib/project-files";
+import { ensureProjectUnixIdentity, runAsProjectUser, runAsProjectUserAsync } from "@/lib/project-user-runtime";
 import { stripUntrusted } from "@/lib/untrusted-text";
 
 const logger = getLogger("git-worktrees");
@@ -146,7 +147,11 @@ export async function createSessionWorktree(input: WorktreeInput): Promise<Workt
   const { sharedRepoPath, worktreesRoot } = projectCheckoutPaths(input.sourceCodeRoot, input.projectId);
 
   if (mode === "mock") {
-    mkdirSync(path, { recursive: true });
+    try {
+      makeProjectDirectory(ensureProjectUnixIdentity(input.projectId), path);
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : `Could not create ${path}.`);
+    }
     return { ok: true, path, branch, baseBranch: requestedBase ?? input.defaultBranch, created: true, fetched: false, dependencies: "skipped" };
   }
   if (!existsSync(join(sharedRepoPath, ".git"))) {

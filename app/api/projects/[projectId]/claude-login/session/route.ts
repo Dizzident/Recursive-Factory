@@ -1,4 +1,3 @@
-import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { NextResponse } from "next/server";
 
@@ -7,6 +6,7 @@ import { requireClaudeLoginApiAccess } from "@/lib/claude/claude-login-access";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { logRequestEnd, logRequestError, logRequestStart } from "@/lib/logging/request-log";
 import { getSystemSettings } from "@/lib/mock-db";
+import { makeProjectDirectory } from "@/lib/project-files";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
 
@@ -37,8 +37,8 @@ export async function POST(request: Request, context: { params: Promise<{ projec
     const payload = (await request.json().catch(() => ({}))) as { cols?: number; rows?: number; forceNew?: boolean };
     const settings = getSystemSettings();
     const cwd = join(settings.sourceCodeRoot, projectId, "repo");
-    mkdirSync(cwd, { recursive: true });
     const identity = ensureProjectUnixIdentity(projectId);
+    makeProjectDirectory(identity, cwd);
 
     const created = createOrReuseAuthTerminalSession({
       userId: access.user.id,

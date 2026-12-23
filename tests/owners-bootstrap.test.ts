@@ -19,11 +19,12 @@ import { buildOwnerGuidance, queueOwnerBootstrapTasks } from "@/lib/playbooks/ow
 import { reviewFinishedWork } from "@/lib/playbooks/owner-review";
 import type { GitRunner } from "@/lib/playbooks/owner-review";
 import { plannedSecurityWeakening } from "@/lib/playbooks/plan-owners";
+import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { parsePlaybookReport } from "@/lib/playbooks/schema";
 import type { ImprovementTask, Project } from "@/lib/types";
 import { PROJECT, clearQueuedTasks, executingSession } from "./autonomy-helpers";
 import { makeFactoryProject, makePlaybook } from "./playbooks-helpers";
-import { makeTempDir } from "./temp";
+import { makePassableTempDir, makeTempDir } from "./temp";
 
 // Contents avoid `word: value` lines, which redaction would rewrite.
 const DOCUMENTS = [
@@ -60,7 +61,8 @@ function filesInBrief(brief: string): Map<string, string> {
 }
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, {
+  // As root (CI) the session worktree belongs to the project's user, which git would otherwise refuse.
+  return execFileSync("git", ["-c", "safe.directory=*", ...args], {
     cwd,
     encoding: "utf8",
     env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }
@@ -69,7 +71,7 @@ function git(cwd: string, ...args: string[]): string {
 
 /** A session worktree, on its own branch, of a repository that has no docs/security/. */
 function sessionWorktree(): string {
-  const root = makeTempDir("rf-bootstrap-");
+  const root = makePassableTempDir("rf-bootstrap-");
   const repo = join(root, "repo");
   const worktree = join(root, "session");
   mkdirSync(repo);
@@ -79,6 +81,11 @@ function sessionWorktree(): string {
   git(repo, "commit", "-q", "-m", "init");
   git(repo, "branch", "rf/integration");
   git(repo, "worktree", "add", "-q", "-b", "rf/session-test", worktree, "rf/integration");
+  // Plan checks read the worktree as the project's user, as the app's own checkouts are owned by it.
+  if (process.getuid?.() === 0) {
+    const { uid, gid } = ensureProjectUnixIdentity(PROJECT);
+    execFileSync("chown", ["-R", "-h", `${uid}:${gid}`, root]);
+  }
   return worktree;
 }
 
@@ -141,7 +148,7 @@ describe("the Security owner's starting documents", () => {
     securityOwner();
     const worktree = sessionWorktree();
     const task = { docChange: { files: DOCUMENTS, reason: REASON } } as unknown as ImprovementTask;
-    expect(plannedSecurityWeakening([task], worktree)).toEqual([]);
+    expect(plannedSecurityWeakening(PROJECT, [task], worktree)).toEqual([]);
 
     for (const doc of DOCUMENTS) {
       expect(existsSync(join(worktree, doc.path))).toBe(false);
