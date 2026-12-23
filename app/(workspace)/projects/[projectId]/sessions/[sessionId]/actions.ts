@@ -197,7 +197,7 @@ export async function retryReflectionAction(formData: FormData) {
         redirect(basePath);
       }
 
-      updateSessionReflectionStatus(sessionId, "pending");
+      updateSessionReflectionStatus(sessionId, "pending", undefined, { requestedByPerson: true });
       scheduleSessionReflection(sessionId);
       redirect(basePath);
     }

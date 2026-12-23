@@ -120,7 +120,7 @@ function isNetworkCommand(args: string[]): boolean {
   return NETWORK_COMMANDS.has(args[0]) || (args[0] === "submodule" && (args[1] === "add" || args[1] === "update"));
 }
 
-function spawnCheckoutGit(projectId: string, cwd: string, args: string[], options: { input?: string; stdoutFd?: number } = {}) {
+function spawnCheckoutGit(projectId: string, cwd: string, args: string[], options: { input?: string; stdoutFd?: number; timeoutMs?: number } = {}) {
   return runAsProjectUser({
     projectId,
     command: "git",
@@ -163,6 +163,8 @@ export function runGit(input: {
   args: string[];
   /** Text for git's standard input, for example the blob `hash-object --stdin` writes. */
   input?: string;
+  /** Kills git after this long, and the call fails. Without it there is no limit. */
+  timeoutMs?: number;
   mode?: GitRuntimeMode;
 }): RuntimeResult<{ stdout: string; stderr: string }> | RuntimeFailure {
   return runGitCommand(input);
@@ -263,6 +265,7 @@ function runGitCommand(input: {
   cwd: string;
   args: string[];
   input?: string;
+  timeoutMs?: number;
   mode?: GitRuntimeMode;
 }): RuntimeResult<{ stdout: string; stderr: string }> | RuntimeFailure {
   const mode = resolveMode(input.mode);
@@ -274,7 +277,7 @@ function runGitCommand(input: {
     return { ok: false, error: "git_failure", errorDescription: `"git ${input.args[0]}" cannot run in a checkout.` };
   }
 
-  const processResult = spawnCheckoutGit(input.projectId, input.cwd, input.args, { input: input.input });
+  const processResult = spawnCheckoutGit(input.projectId, input.cwd, input.args, { input: input.input, timeoutMs: input.timeoutMs });
   if (processResult.error || processResult.status !== 0) {
     const stderr = (processResult.stderr || "").trim();
     const stdout = (processResult.stdout || "").trim();
