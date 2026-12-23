@@ -27,7 +27,7 @@ export function OwnersChatPanel({ projectId, page, params }: { projectId: string
           Message to the owners
           <textarea name="message" required maxLength={3000} rows={2} className="rf-input mt-2" />
         </label>
-        <PendingSubmitButton pendingLabel="Posting..." className="rf-button-secondary">
+        <PendingSubmitButton pendingLabel="Posting…" className="rf-button-secondary">
           Post
         </PendingSubmitButton>
       </form>

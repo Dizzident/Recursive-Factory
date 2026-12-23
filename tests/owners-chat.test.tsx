@@ -11,6 +11,13 @@ vi.mock("next/headers", () => ({
     delete: (name: string) => void cookieStore.delete(name)
   }))
 }));
+vi.mock("@/components/auto-refresh", () => ({ AutoRefresh: () => null }));
+// The waiting label only shows while a form is being sent: render it beside the button's own text.
+vi.mock("@/components/pending-submit-button", () => ({
+  PendingSubmitButton: ({ children, pendingLabel }: { children: React.ReactNode; pendingLabel?: string }) => (
+    <button data-pending={pendingLabel}>{children}</button>
+  )
+}));
 vi.mock("next/link", () => ({
   default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a>
 }));
@@ -23,6 +30,7 @@ vi.mock("@/lib/logging/logger", async (original) => {
 });
 
 import { postOwnersChatAction } from "@/app/(workspace)/projects/[projectId]/actions";
+import ProjectPage from "@/app/(workspace)/projects/[projectId]/page";
 import { OwnersChatPanel } from "@/components/owners-chat";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { getDb } from "@/lib/db/connection";
@@ -116,6 +124,7 @@ describe("the panel and the post", () => {
     expect(markup).toContain("Tasks: it-501");
     expect(markup).toContain("(person)");
     expect(markup).toContain("Message to the owners");
+    expect(markup).toContain('data-pending="Posting…"');
   });
 
   it("stores a member's message as a person's, without logging its text", async () => {
@@ -128,5 +137,15 @@ describe("the panel and the post", () => {
     await expect(postOwnersChatAction(data)).rejects.toThrow();
     expect(listOwnersChatMessages(CORE)).toEqual([expect.objectContaining({ authorType: "person", authorName: "dev", userId: "u-standard", personInfluenced: true })]);
     expect(JSON.stringify(logged)).not.toContain("purple-elephant");
+  });
+
+  it.each([
+    [{ saved: "chat" }, "status", "Message posted."],
+    [{ error: "chat_empty" }, "alert", "Write a message first."]
+  ])("announces the result of a post: %o", async (query, role, text) => {
+    cookieStore.clear();
+    await loginWithInternalOAuth("dev", "dev");
+    const markup = renderToStaticMarkup(await ProjectPage({ params: Promise.resolve({ projectId: CORE }), searchParams: Promise.resolve(query) }));
+    expect(markup).toMatch(new RegExp(`<p role="${role}"[^>]*>${text}`));
   });
 });

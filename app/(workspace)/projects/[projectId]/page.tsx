@@ -79,8 +79,8 @@ export default async function ProjectOverviewPage({
 
       {query.saved === "queue_check" ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Checking the queue now. Reload in a moment to see the result.</p> : null}
       {query.error === "check_queue_forbidden" ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Only administrators and this project&apos;s power users can check the queue.</p> : null}
-      {query.saved === "chat" ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Message posted. The next owners&apos; review reads it.</p> : null}
-      {query.error === "chat_empty" ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Write a message first.</p> : null}
+      {query.saved === "chat" ? <p role="status" className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Message posted. The next owners&apos; review reads it.</p> : null}
+      {query.error === "chat_empty" ? <p role="alert" className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Write a message first.</p> : null}
       {query.saved === "question" ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Question sent. The answer appears below when the owner has looked at the documents and the code.</p> : null}
       {query.error?.startsWith("ask_") ? <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">The question could not be sent ({query.error.slice(4).replace("_", " ")}).</p> : null}
       {query.saved === "settings" ? (
