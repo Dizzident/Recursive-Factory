@@ -1,5 +1,10 @@
 import {
-  clearAllPermissionRequestsForRuntime,
+  armPermissionRequest,
+  armStoredPermissionRequests,
+  dropPermissionRequests,
+  wasPermissionDelivered
+} from "@/lib/claude/permission-requests";
+import {
   markRuntimeSessionStopped,
   persistPermissionRequest,
   persistRuntimeEvent,
@@ -44,8 +49,11 @@ export function attachRuntimeRecorder(input: {
 
     switch (event.type) {
       case "permission_request":
-        persistPermissionRequest(runtimeSessionId, { toolUseId: event.toolUseId, toolName: event.toolName, input: event.input });
         noteAgentWorking(appSessionId);
+        // A replayed event of a request that was already answered is not stored or asked about again.
+        if (wasPermissionDelivered(runtimeSessionId, event.toolUseId)) break;
+        persistPermissionRequest(runtimeSessionId, { toolUseId: event.toolUseId, toolName: event.toolName, input: event.input });
+        armPermissionRequest(runtimeSessionId, event.toolUseId);
         break;
       case "user_message":
       case "assistant_text":
@@ -64,7 +72,7 @@ export function attachRuntimeRecorder(input: {
         break;
       }
       case "result": {
-        clearAllPermissionRequestsForRuntime(runtimeSessionId);
+        dropPermissionRequests(runtimeSessionId);
         const claudeSessionId = event.claudeSessionId || manager.getClaudeSessionId();
         updateRuntimeClaudeSessionId(runtimeSessionId, claudeSessionId);
         updateSessionClaudeRuntime({ sessionId: appSessionId, claudeSessionId });
@@ -80,8 +88,15 @@ export function attachRuntimeRecorder(input: {
     }
   });
   manager.on("exit", () => {
+    dropPermissionRequests(runtimeSessionId);
     markRuntimeSessionStopped(runtimeSessionId);
   });
+  manager.on("state", (hostState: string) => {
+    // A pause for a host update ends the turn, so nothing waits for the answer any more.
+    if (hostState === "paused" || hostState === "exited") dropPermissionRequests(runtimeSessionId);
+  });
+  // After a restart of this server: requests stored before it may still be waiting.
+  armStoredPermissionRequests(runtimeSessionId);
   // The manager emits "error" next to an error event; without a listener Node would throw on it.
   manager.on("error", () => undefined);
 }

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { canChangePolicy, loadPolicy } from "@/lib/autonomy/policy-store";
+import { getRuntimeSessionById } from "@/lib/claude/runtime-session-repo";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { getLogger } from "@/lib/logging/logger";
 import {
@@ -94,7 +95,7 @@ export function withdrawDecision(projectId: string, dedupeKey: string): void {
 
 /**
  * Who may answer: members of the project and administrators. Policy changes need someone allowed to change the policy,
- * a workflow change an administrator.
+ * a workflow change an administrator, a tool permission the conversation's owner (no administrator override).
  */
 export function canAnswerDecision(user: Pick<User, "id" | "role">, item: AttentionItem): boolean {
   if (item.kind !== "decision" || !item.decision) {
@@ -102,6 +103,10 @@ export function canAnswerDecision(user: Pick<User, "id" | "role">, item: Attenti
   }
   if (item.membersOnly && !hasProjectAccess(user.id, item.projectId)) {
     return false;
+  }
+  if (item.decision.action.type === "tool_permission") {
+    const conversation = getRuntimeSessionById(item.decision.action.runtimeSessionId);
+    return conversation?.userId === user.id && conversation.projectId === item.projectId && hasProjectAccess(user.id, item.projectId);
   }
   if (item.decision.action.type === "policy_change") {
     return canChangePolicy(user, item.projectId);

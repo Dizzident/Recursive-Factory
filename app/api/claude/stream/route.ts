@@ -7,6 +7,7 @@ import { resolveStartOffset, resolveTail } from "@/lib/agent-host/stream-offset"
 import { noteHostReachable, noteHostUnreachable } from "@/lib/agent-host/backoff";
 import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { initialExecutionPrompt } from "@/lib/claude/session-plan";
+import { browserAttached } from "@/lib/claude/permission-requests";
 import { queueOwnerBootstrapTasks } from "@/lib/playbooks/owner-guidance";
 import { detectPlanDrift } from "@/lib/plan-drift";
 import { makeProjectDirectory } from "@/lib/project-files";
@@ -331,7 +332,9 @@ export async function GET(request: Request) {
         emit({ type: "heartbeat", at: new Date().toISOString() });
       }, 15000);
 
+      const detach = browserAttached(runtimeSessionId);
       cleanupStream = () => {
+        detach();
         clearInterval(heartbeatTimer);
         subscription?.close();
       };
@@ -363,10 +366,13 @@ export async function GET(request: Request) {
         }
       });
 
-      request.signal.addEventListener("abort", () => {
+      const onAbort = () => {
         logRequestEnd(logger, requestLog, 499, { userId: user.id, runtimeSessionId, aborted: true });
         closeStream();
-      });
+      };
+      request.signal.addEventListener("abort", onAbort);
+      // Gone before the stream was built: no event follows, and the browser would count as attached for good.
+      if (request.signal.aborted) onAbort();
     },
     cancel() {
       cleanupStream?.();

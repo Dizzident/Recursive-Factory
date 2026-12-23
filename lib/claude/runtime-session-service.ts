@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 
+import { dropPermissionRequests } from "@/lib/claude/permission-requests";
 import {
   attachRuntimeManager,
   destroyRuntimeManager,
@@ -16,8 +17,6 @@ import {
 import { isLiveState } from "@/lib/agent-host/protocol";
 import { getHostClient } from "@/lib/agent-host/client";
 import {
-  clearPermissionRequests,
-  deletePermissionRequest,
   deleteRuntimeSession,
   getRuntimeSessionByComposite,
   getRuntimeSessionById,
@@ -34,7 +33,7 @@ import type { ClaudeRuntimeSessionRow, ClaudeRuntimeSessionStatus } from "@/lib/
 import type { RuntimeManager } from "@/lib/claude/session-store";
 import type { ClaudeEvent, ClaudePermissionRequest, ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
 
-const SESSION_TTL_MS = 30 * 60 * 1000;
+export const SESSION_TTL_MS = 30 * 60 * 1000;
 const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
 const RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -80,7 +79,7 @@ function writeMeta(input: {
   });
 }
 
-function runMaintenance(): void {
+export function runMaintenance(): void {
   const now = Date.now();
   const activeOrDetached = listRuntimeSessionsByStatuses(["active", "detached"]);
   for (const session of activeOrDetached) {
@@ -94,6 +93,8 @@ function runMaintenance(): void {
       lastActivityAt: nowIso()
     });
     destroyRuntimeManager(session.runtimeSessionId);
+    // Now, not on the exit event: the host may be unreachable and the question must not outlive the conversation.
+    dropPermissionRequests(session.runtimeSessionId);
     if (session.hostOwned) {
       // The idle process is the host's: ask it to stop (best effort; an unreachable host keeps it until the next pass).
       void getHostClient().request({ op: "stop", runtimeSessionId: session.runtimeSessionId }).catch(() => undefined);
@@ -332,7 +333,13 @@ export function markRuntimeSessionStopped(runtimeSessionId: string): void {
   markRuntimeManagerStarted(runtimeSessionId, false);
 }
 
+/** A conversation whose process is gone waits for nothing. */
+function dropRequestsIfNotRunning(runtimeSessionId: string): void {
+  if (!isLiveState(getRuntimeSessionById(runtimeSessionId)?.hostState)) dropPermissionRequests(runtimeSessionId);
+}
+
 export function endRuntimeSession(runtimeSessionId: string): void {
+  dropRequestsIfNotRunning(runtimeSessionId);
   updateRuntimeSession(runtimeSessionId, {
     status: "ended",
     lastActivityAt: nowIso()
@@ -341,6 +348,7 @@ export function endRuntimeSession(runtimeSessionId: string): void {
 }
 
 export function markRuntimeSessionDetached(runtimeSessionId: string): void {
+  dropRequestsIfNotRunning(runtimeSessionId);
   updateRuntimeSession(runtimeSessionId, {
     status: "detached",
     lastActivityAt: nowIso()
@@ -353,20 +361,13 @@ export function touchRuntimeSessionActivity(runtimeSessionId: string): void {
 }
 
 export function persistPermissionRequest(runtimeSessionId: string, request: ClaudePermissionRequest): void {
+  // The input is not stored here: it is read in the conversation only.
   upsertPermissionRequest({
     runtimeSessionId,
     toolUseId: request.toolUseId,
     toolName: request.toolName,
-    input: request.input
+    input: {}
   });
-}
-
-export function clearPermissionRequestForRuntime(runtimeSessionId: string, toolUseId: string): void {
-  deletePermissionRequest(runtimeSessionId, toolUseId);
-}
-
-export function clearAllPermissionRequestsForRuntime(runtimeSessionId: string): void {
-  clearPermissionRequests(runtimeSessionId);
 }
 
 /**

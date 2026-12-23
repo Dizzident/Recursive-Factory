@@ -3,6 +3,7 @@ import { allowSessionOverBudget, clearFailures } from "@/lib/autonomy/guards";
 import { allowOverBudget, declineTasks, dispatchApprovedTasks, holdTasksForBudget, onSessionFailed, releaseRejectedSession, startOrQueueSession } from "@/lib/autonomy/dispatcher";
 import { isRestarting, RESTART_MESSAGE, restartSession } from "@/lib/autonomy/recovery";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
+import { denyFromDecision } from "@/lib/claude/permission-requests";
 import { hasHostOwnedRuntimeForAppSession, hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
 import {
   getImprovementTask,
@@ -176,6 +177,8 @@ export async function runDecisionContinuation(
       }
       return applyApprovedWorkflowChange(item.projectId, action.workflowId, action.patch, user.id, action.version);
     }
+    case "tool_permission":
+      return option.id === "deny" ? denyFromDecision(action) : "Only Deny can be answered here; nothing was sent.";
     case "record_only":
       return `Noted. The app does not ${action.topic === "merge" ? "merge" : "deploy"} yet, so nothing else happened.`;
   }

@@ -1,3 +1,4 @@
+import { dropPermissionRequests } from "@/lib/claude/permission-requests";
 import { HostRequestError, HostUnreachable, ProtocolMismatch, getHostClient } from "@/lib/agent-host/client";
 import type { HostClient } from "@/lib/agent-host/client";
 import { ensureLinkForRow } from "@/lib/agent-host/links";
@@ -108,12 +109,15 @@ async function runReconcile(deps: ReconcileDeps): Promise<ReconcileResult> {
     if (!info || info.state === "exited") {
       updateRuntimeSession(row.runtimeSessionId, { hostState: "exited", pausedAt: null });
       markRuntimeSessionStopped(row.runtimeSessionId);
+      dropPermissionRequests(row.runtimeSessionId);
       // The link of the lost conversation stops following it; a restart creates a fresh one.
       destroyRuntimeManager(row.runtimeSessionId);
       result.markedExited.push(row.runtimeSessionId);
       continue;
     }
     updateRuntimeSession(row.runtimeSessionId, { hostState: info.state, pausedAt: info.state === "paused" ? (info.pausedAt ?? null) : null });
+    // The new link starts from the row just written, so it reports no change of state: drop here.
+    if (info.state === "paused") dropPermissionRequests(row.runtimeSessionId);
     ensureLinkForRow(getRuntimeSessionById(row.runtimeSessionId) ?? row, client).follow();
     result.followed += 1;
   }
