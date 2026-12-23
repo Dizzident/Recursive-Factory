@@ -64,7 +64,7 @@ export function ProjectDeleteDialog({ projectId, projectName, imported = false }
 
   return (
     <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/85 p-4">
-      <div className="rf-panel rf-clip w-full max-w-xl p-6">
+      <div className="rf-panel rf-clip max-h-[90vh] w-full max-w-xl overflow-y-auto p-6">
         <div className="mb-5 flex items-center justify-between">
           <h2 className="text-lg uppercase tracking-wider text-danger">Delete Project</h2>
           <Link href={`/projects/${projectId}?modal=settings`} className="text-muted hover:text-accent">

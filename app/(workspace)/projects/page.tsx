@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { requireSessionUser } from "@/lib/auth";
 import {
   getGithubAppSettingsSummary,
@@ -56,8 +57,8 @@ export default async function ProjectsPage({
   const githubOrganizations = listGithubOrganizationsForUser(user.id);
   const githubSettingsSummary = getGithubAppSettingsSummary();
   const githubConnections = listGithubConnectionsForUser(user.id);
-  const githubResultMessage =
-    params.githubResult && Object.hasOwn(GITHUB_DISCONNECT_MESSAGES, params.githubResult) ? GITHUB_DISCONNECT_MESSAGES[params.githubResult] : undefined;
+  const githubResult =
+    params.githubResult && Object.hasOwn(GITHUB_DISCONNECT_RESULTS, params.githubResult) ? GITHUB_DISCONNECT_RESULTS[params.githubResult] : undefined;
   const selectedGithubOrg = params.githubOrg ?? githubOrganizations[0] ?? "";
   const requestedProjectName = params.name ?? "";
   const requestedProjectDescription = params.description ?? "";
@@ -248,11 +249,15 @@ export default async function ProjectsPage({
 
             <div className="mt-6 space-y-3 border-t border-border pt-4">
               <h3 className="text-sm uppercase tracking-wider text-accent">Your GitHub Accounts</h3>
-              {githubResultMessage ? <p className="text-xs text-warning">{githubResultMessage}</p> : null}
+              {githubResult ? (
+                <p role={githubResult.tone === "danger" ? "alert" : "status"} className={`border px-3 py-2 text-sm ${RESULT_TONE_CLASSES[githubResult.tone]}`}>
+                  {githubResult.message}
+                </p>
+              ) : null}
               {githubConnections.length === 0 ? <p className="text-xs text-muted">No accounts connected.</p> : null}
               <ul className="space-y-3">
                 {githubConnections.map((connection) => (
-                  <li key={connection.githubOrg} className="rounded-sm border border-border bg-panel/70 p-3 text-xs">
+                  <li key={connection.githubOrg} className="border border-border bg-panel/70 p-3 text-xs">
                     <div className="flex items-center justify-between gap-3">
                       <span>
                         {connection.githubOrg}{" "}
@@ -260,9 +265,9 @@ export default async function ProjectsPage({
                       </span>
                       <form action={disconnectGithubAction}>
                         <input type="hidden" name="githubOrg" value={connection.githubOrg} />
-                        <button type="submit" className="rf-button-secondary">
+                        <PendingSubmitButton pendingLabel={connection.status === "connected" ? "Disconnecting…" : "Removing…"} className={DESTRUCTIVE_BUTTON}>
                           {connection.status === "connected" ? "Disconnect" : "Remove"}
-                        </button>
+                        </PendingSubmitButton>
                       </form>
                     </div>
                     {connection.status === "unreadable" ? (
@@ -275,9 +280,9 @@ export default async function ProjectsPage({
                           Revoking failed. If you remove it without revoking, the token still works at GitHub until you revoke it in
                           GitHub&apos;s settings.
                         </p>
-                        <button type="submit" className="rf-button-secondary">
+                        <PendingSubmitButton pendingLabel="Removing…" className={DESTRUCTIVE_BUTTON}>
                           Remove without revoking
-                        </button>
+                        </PendingSubmitButton>
                       </form>
                     ) : null}
                   </li>
@@ -291,14 +296,22 @@ export default async function ProjectsPage({
   );
 }
 
-const GITHUB_DISCONNECT_MESSAGES: Record<string, string> = {
-  disconnected: "Disconnected: the token was revoked at GitHub and removed here.",
-  removed_shared: "Removed. Its token was not revoked, because another connection still uses it.",
-  removed_unrevoked: "Removed without revoking. The token still works at GitHub until you revoke it in GitHub's settings.",
-  revoke_failed: "The token could not be revoked, so the connection was kept.",
-  changed: "The connection changed while GitHub was answering. Check it and try again.",
-  not_allowed: "Try to disconnect first.",
-  not_found: "That connection no longer exists."
+const DESTRUCTIVE_BUTTON = "border border-danger px-3 py-2 text-xs font-semibold uppercase tracking-wider text-danger hover:bg-danger hover:text-black";
+
+const RESULT_TONE_CLASSES = {
+  success: "border-success bg-success/10 text-success",
+  warning: "border-warning bg-warning/10 text-warning",
+  danger: "border-danger bg-danger/10 text-danger"
+};
+
+const GITHUB_DISCONNECT_RESULTS: Record<string, { tone: keyof typeof RESULT_TONE_CLASSES; message: string }> = {
+  disconnected: { tone: "success", message: "Disconnected: the token was revoked at GitHub and removed here." },
+  removed_shared: { tone: "success", message: "Removed. Its token was not revoked, because another connection still uses it." },
+  removed_unrevoked: { tone: "warning", message: "Removed without revoking. The token still works at GitHub until you revoke it in GitHub's settings." },
+  revoke_failed: { tone: "danger", message: "The token could not be revoked, so the connection was kept." },
+  changed: { tone: "danger", message: "The connection changed while GitHub was answering. Check it and try again." },
+  not_allowed: { tone: "danger", message: "Try to disconnect first." },
+  not_found: { tone: "danger", message: "That connection no longer exists." }
 };
 
 function errorMessage(error: string): string {

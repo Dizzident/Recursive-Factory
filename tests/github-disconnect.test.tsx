@@ -142,6 +142,31 @@ describe("disconnecting a GitHub account", () => {
     expect(names()).toEqual([]);
   });
 
+  it.each([
+    ["disconnected", "status", "border-success bg-success/10"],
+    ["removed_unrevoked", "status", "border-warning bg-warning/10"],
+    ["revoke_failed", "alert", "border-danger bg-danger/10"]
+  ])("shows the result %s as a bordered %s message", async (githubResult, role, classes) => {
+    const html = renderToStaticMarkup(await ProjectsPage({ searchParams: Promise.resolve({ modal: "githubSettingsModal", githubResult }) }));
+    expect(html).toContain(`role="${role}" class="border px-3 py-2 text-sm ${classes}`);
+  });
+
+  it("gives the removing buttons the destructive style and square account cards", async () => {
+    answers = [500, 200];
+    await disconnectGithubAccount("u-standard", "mine");
+    const html = await modal();
+    const accounts = html.slice(html.indexOf("Your GitHub Accounts"));
+    const buttons = accounts.match(/<button[^>]*>/g) ?? [];
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
+      expect(button).toContain("border-danger");
+      expect(button).toContain("hover:bg-danger");
+      // PendingSubmitButton: disabled while the submit is waiting.
+      expect(button).toContain('aria-busy="false"');
+    }
+    expect(accounts).not.toContain("rounded");
+  });
+
   it("ignores a result code from a crafted link", async () => {
     const html = renderToStaticMarkup(await ProjectsPage({ searchParams: Promise.resolve({ modal: "githubSettingsModal", githubResult: "__proto__" }) }));
     expect(html).toContain("Your GitHub Accounts");
