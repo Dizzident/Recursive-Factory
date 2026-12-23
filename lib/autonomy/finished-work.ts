@@ -603,7 +603,7 @@ export async function concludeFinishedTurn(
     });
     log.info("finished work accepted automatically", { branch: inspection.branch, commits: inspection.commitsAhead });
     recordMergeDeployDecisions(sessionId);
-    recordSecurityChanges(sessionId, ownerDecisions);
+    recordSecurityChanges(sessionId, ownerDecisions, { gitMode: deps.gitMode });
     return { action: "accepted", sessionId, gate, inspection };
   }
 
