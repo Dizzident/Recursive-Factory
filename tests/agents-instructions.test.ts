@@ -193,6 +193,19 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("asks to merge rf/integration before the first change to the dispatcher", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "Before the first change to `lib/autonomy/dispatcher.ts`",
+      "if `rf/integration` exists",
+      "commit any work so far",
+      "`git merge rf/integration`",
+      "never rebase",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("warns about schema-version collisions between parallel sessions", () => {
     const section = sessionSection();
     for (const rule of [
