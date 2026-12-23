@@ -9,6 +9,7 @@ import {
   budgetQuestionKey,
   checkSpend,
   clearFailures,
+  clearSpendAllowance,
   estimateSessionCostUsd,
   failureCount,
   findOpenSpendQuestion,
@@ -591,7 +592,7 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
   patchSession(session.id, { type: "improvement", dispatchedTaskIds: taskIds, areas: planAreas(brief, planResult), priorWork: priorWork?.length ? priorWork : undefined });
   recordPriorWork(projectId, session.id, priorWork ?? []);
   if (allowedOverBudget) {
-    // So that revisions and a restart of this approved work are not asked about again.
+    // Covers one over-budget revision or restart of this approved work without asking again.
     allowSessionOverBudget(session.id);
   }
   for (const task of tasks) {
@@ -758,6 +759,8 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
         logger.info("a plan is not revised over budget", context);
         break;
       }
+      // One "Allow it" covers one over-budget revision or restart, whether or not the revision succeeds.
+      clearSpendAllowance(sessionId);
       recordAllowanceUse(projectId, sessionId, "revise its plan");
     }
     logger.info("revising a plan after owner review", { ...context, revision: revisions + 1 });

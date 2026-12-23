@@ -38,7 +38,7 @@ export function checkSpend(rules: PolicyRules, projectId: string, estimateUsd: n
 }
 
 /**
- * `spend_allowance` (session: a person allowed one restart over budget) and `spend_hold` (task: times it was held for the
+ * `spend_allowance` (session: a person allowed one revision or restart over budget) and `spend_hold` (task: times it was held for the
  * budget) are not failures. They share the counter keys so that deleting a project removes them too.
  */
 export type FailureKind = "session" | "playbook" | "task" | "resume" | "checks" | "owner_review" | "integration_update" | "unfinished" | "spend_allowance" | "spend_hold";
@@ -64,7 +64,7 @@ export function checkEscalation(rules: PolicyRules, kind: FailureKind, refId: st
   return decideEscalation(rules, failureCount(kind, refId));
 }
 
-/** A person allowed going over the budget for this session. It covers one restart; a successful turn ends it too. */
+/** A person allowed going over the budget for this session. One revision or restart uses it up; a successful turn ends it too. */
 export function allowSessionOverBudget(sessionId: string): void {
   if (!hasSpendAllowance(sessionId)) {
     recordFailure("spend_allowance", sessionId);

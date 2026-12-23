@@ -15,7 +15,8 @@ vi.mock("@/lib/logging/logger", async (original) => {
 });
 
 import { gatePlanWithoutReview, launchBatch } from "@/lib/autonomy/dispatcher";
-import { clearFailures, failureCount } from "@/lib/autonomy/guards";
+import { clearFailures, failureCount, hasSpendAllowance } from "@/lib/autonomy/guards";
+import { recoverInterruptedSessions } from "@/lib/autonomy/recovery";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import {
   createDocumentationTask,
@@ -29,7 +30,8 @@ import {
   listPlaybookRuns,
   listPlaybooks,
   patchSession,
-  recordClaudeUsage
+  recordClaudeUsage,
+  transitionSessionStatus
 } from "@/lib/mock-db";
 import { askOwner } from "@/lib/playbooks/consult";
 import { consultPlanOwners, isSensitivePath, needsPlanningConsult } from "@/lib/playbooks/plan-owners";
@@ -183,12 +185,35 @@ describe("revising a plan over budget", () => {
     expect(decisions()[0].detail).toMatch(/not revised as the owners asked\. Claude has cost \$65\.00 today/);
   });
 
-  it("still revises work a person allowed over budget, and lists each use", async () => {
+  const uses = () => listAutopilotAudit(PROJECT).filter((entry) => entry.summary.includes("over-budget allowance"));
+
+  async function allowedAndSentBack() {
     const { oneShot, prompts, planRunner } = sentBack();
     const allowed = [{ ...change(), spendApprovedAt: new Date().toISOString() }];
-    await launchBatch(PROJECT, allowed, { planRunner, startAgent, owner: { oneShot } });
-    expect(prompts).toHaveLength(3);
-    expect(listAutopilotAudit(PROJECT).filter((entry) => entry.summary.includes("over-budget allowance"))).toHaveLength(2);
+    const result = await launchBatch(PROJECT, allowed, { planRunner, startAgent, owner: { oneShot } });
+    return { prompts, result: result as { sessionId: string; plan: string } };
+  }
+
+  it("revises allowed work once, then asks a person instead of revising again", async () => {
+    const { prompts, result } = await allowedAndSentBack();
+    // The first plan and one revision: the owners still object, and the second revision is not covered.
+    expect(prompts).toHaveLength(2);
+    expect(uses()).toHaveLength(1);
+    expect(hasSpendAllowance(result.sessionId)).toBe(false);
+    expect(result.plan).toBe("asked");
+    expect(decisions()[0].detail).toContain("not revised as the owners asked");
+  });
+
+  it("asks again before a restart once a revision has used the allowance", async () => {
+    const { result } = await allowedAndSentBack();
+    transitionSessionStatus(result.sessionId, "executing");
+    setPolicy("balanced", { spend: { dailyUsd: 1, monthlyUsd: 1000 } });
+    const start = vi.fn(startAgent);
+    const results = await recoverInterruptedSessions({ start, now: new Date(Date.now() + 10 * 60_000) });
+    expect(results).toEqual([{ sessionId: result.sessionId, outcome: "asked" }]);
+    expect(start).not.toHaveBeenCalled();
+    expect(decisions().filter((item) => item.decision?.ruleId === "spend")).toHaveLength(1);
+    expect(uses()).toHaveLength(1);
   });
 });
 
