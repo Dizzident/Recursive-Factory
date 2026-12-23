@@ -6,8 +6,8 @@
 //
 // It starts a git process the way lib/project-user-runtime.ts (runAsGitNetworkUser) does, copying rather than calling
 // that code, and confirms that a project user cannot read its environment, find the key in any command line, or open a
-// mirror or another project's hand-over file. Each of these has a control that shows the check can fail. A check that
-// is refused, allowed or could not be run is told apart, and only the expected answer passes.
+// mirror or another project's hand-over file. Each of these has a control that shows the check can fail. A probe's
+// answer is refused, allowed or unknown (it could not be run), and only the expected one passes.
 //
 // The key is a dummy: a new random value each run. The script never reads the app's stored GitHub token, the database
 // or the real rf-git process's environment; the only other process's environment it reads is that of the stand-in git
@@ -18,7 +18,7 @@
 // An interrupted run can leave them behind. No network.
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, chownSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, chownSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 
@@ -27,6 +27,7 @@ import {
   createClosedDirectory,
   createClosedFile,
   errorCode,
+  HOLDS,
   isGone,
   listMirrors,
   OPEN,
@@ -62,7 +63,7 @@ const CHECK = {
   settings: "the uid settings are usable and the git user is outside the project range",
   start: "a project user can be started",
   entries: "the check's own mirror and hand-over file are created closed",
-  keyHeld: "the stand-in git process holds the dummy key in its environment",
+  keyHeld: "control: the git user finds the dummy key in that environment",
   environment: "a project user cannot read that environment",
   commandLines: "the key is in no command line",
   mirror: "a project user cannot open a mirror",
@@ -165,26 +166,11 @@ async function checkOwnEntries(root) {
   });
   await new Promise((resolve) => setTimeout(resolve, 200));
 
-  // A process that has ended but is not yet collected would "refuse" its environment for the wrong reason.
-  const running = () => {
-    try {
-      return !/^\d+ \(.*\) [ZX]/s.test(readFileSync(`/proc/${git.pid}/stat`, "utf8"));
-    } catch {
-      return false;
-    }
-  };
-  // Without CAP_SYS_PTRACE (Docker's default) even root may not read another user's environment: that is stricter,
-  // not a failure, and the project-user checks below still run.
-  try {
-    const rootView = readFileSync(`/proc/${git.pid}/environ`, "utf8");
-    report(rootView.includes(DUMMY), CHECK.keyHeld);
-  } catch (error) {
-    const refused = /^(EACCES|EPERM)$/.test(errorCode(error));
-    report(refused, CHECK.keyHeld, refused ? "not confirmed: even root cannot read it here, no ptrace capability" : errorCode(error));
-  }
-  const environment = probe({ uid: PROJECT, body: READ, args: [`/proc/${git.pid}/environ`] });
-  const answer = verdict(environment, "refused");
-  report(answer.ok && running(), CHECK.environment, answer.ok && !running() ? "the git process was not running" : answer.detail);
+  const environ = `/proc/${git.pid}/environ`;
+  expectProbe(CHECK.environment, "refused", { uid: PROJECT, body: READ, args: [environ] });
+  // The control for that refusal, read afterwards as the git user itself (which needs no ptrace capability): the
+  // process was there, its environment was readable and it held the key.
+  expectProbe(CHECK.keyHeld, "allowed", { uid: GIT_UID, body: HOLDS, args: [environ], input: DUMMY, search: true });
 
   expectProbe(CHECK.commandLines, "refused", { uid: PROJECT, body: SEARCH, input: DUMMY, search: true });
   expectProbe(CHECK.mirror, "refused", { uid: PROJECT, body: OPEN, args: [mirror] });
@@ -195,7 +181,7 @@ async function checkOwnEntries(root) {
   expectProbe(CHECK.selfControl, "allowed", { uid: PROJECT, body: READ, args: ["/proc/self/environ"] });
 
   const planted = `dummy-isolation-check-control-${randomBytes(24).toString("hex")}`;
-  const holder = await start(process.execPath, ["-e", "setInterval(() => {}, 1000)", planted], {
+  const holder = await start(process.execPath, ["-e", "setTimeout(() => {}, 60_000)", planted], {
     uid: GIT_UID,
     gid: GIT_UID,
     cwd: "/",

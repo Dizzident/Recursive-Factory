@@ -203,6 +203,13 @@ export const OPEN = "const p = process.argv[1]; fs.statSync(p).isDirectory() ? f
 /** Reads the first argument as a file. */
 export const READ = "fs.readFileSync(process.argv[1]);";
 
+/** Looks for the value given on stdin in the file named by the first argument (a process's environment). */
+export const HOLDS = `
+const key = fs.readFileSync(0, "utf8");
+if (!key) throw new Error("no value to look for");
+return fs.readFileSync(process.argv[1], "utf8").includes(key) ? "allowed" : "refused";
+`;
+
 /** Looks for the value given on stdin in every other command line. */
 export const SEARCH = `
 const key = fs.readFileSync(0, "utf8");

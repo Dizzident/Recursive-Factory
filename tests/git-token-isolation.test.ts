@@ -1,6 +1,6 @@
 // The token isolation check (scripts/check-git-token-isolation.mjs). Its layout, creation and probe code runs here as any
 // user; the whole script needs root and runs in CI's container, only against temporary roots.
-import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { spawn as spawnChild, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { chmodSync, chownSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error -- plain JavaScript on purpose: the deploy and CI run the script with plain node.
-import { checkLayout, OPEN, probe, SEARCH, verdict } from "../scripts/git-token-isolation-layout.mjs";
+import { checkLayout, HOLDS, OPEN, probe, SEARCH, verdict } from "../scripts/git-token-isolation-layout.mjs";
 import { makePassableTempDir, makeTempDir } from "./temp";
 
 const isRoot = process.getuid?.() === 0;
@@ -203,7 +203,24 @@ describe("the probe", () => {
     expect(real({ uid: OTHER, body: OPEN, args: [file] })).toBe("refused");
   });
 
-  it("finds a value in another command line only when it is there, and never takes a failed search as not found", () => {
+  it("finds a value in another process's command line and environment only when it is there", async () => {
+    const value = `planted-${process.pid}-${Math.random()}`;
+    const holder = spawnChild(process.execPath, ["-e", "setTimeout(() => {}, 60_000)", value], {
+      env: { PLANTED: value } as unknown as NodeJS.ProcessEnv,
+      stdio: "ignore"
+    });
+    try {
+      await new Promise((done, fail) => holder.once("spawn", done).once("error", fail));
+      const environ = [`/proc/${holder.pid}/environ`];
+      expect(real({ uid: OTHER, body: SEARCH, input: value, search: true })).toBe("allowed");
+      expect(real({ uid: OTHER, body: HOLDS, args: environ, input: value, search: true })).toBe("allowed");
+      expect(real({ uid: OTHER, body: HOLDS, args: environ, input: `${value}-absent`, search: true })).toBe("refused");
+    } finally {
+      holder.kill("SIGKILL");
+    }
+  });
+
+  it("never takes a failed search as not found", () => {
     // This process's own arguments hold nothing random; the search is given the value on stdin.
     expect(real({ uid: OTHER, body: SEARCH, input: `absent-${process.pid}-${Math.random()}`, search: true })).toBe("refused");
     const refusedSearch = 'throw Object.assign(new Error("x"), { code: "EACCES" });';
@@ -266,6 +283,7 @@ describe.skipIf(!isRoot)("the whole check, as root", () => {
     expect(result.failures).toEqual([]);
     expect(result.status).toBe(0);
     expect(result.out).toContain("ok   a project user cannot open a mirror");
+    expect(result.out).toContain("ok   control: the git user finds the dummy key in that environment");
     expect(result.out).toContain("ok   existing real mirrors are closed to project users (none exist)");
   });
 
