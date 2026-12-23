@@ -172,6 +172,13 @@ const PROPOSAL = { playbookId: "pb-smoke-target", field: "effort", value: "low",
 const REVIEWER_OUTPUT = { ...BASE, grades: [GRADE], proposals: [PROPOSAL] };
 const TRIAGE_OUTPUT = { ...BASE, triage: ["fb-smoke-1", "fb-smoke-2"].map((feedbackId) => ({ feedbackId, theme: "t", concerns: "c" })) };
 
+const OWNER_OUTPUTS = [
+  { summary: "s", findings: [{ title: "t", why: "w", evidence: ["lib/a.ts"], priority: 50, size: "small" }], comments: [{ taskId: "it-501", action: "raise", reason: "r" }] },
+  { summary: "s", responses: [{ ref: "F1", stance: "object", reason: "r" }] },
+  { summary: "s", ranked: [{ ref: "F1", action: "create", reason: "r", priority: 50 }] },
+  { decision: "approve", summary: "s", ownersChat: "c" }
+];
+
 const INIT = { type: "system", subtype: "init", tools: ["StructuredOutput"], mcp_servers: [] as unknown[] };
 
 function cli(output: unknown, result: Record<string, unknown> = {}, init: unknown = INIT): RunnerResult {
@@ -179,14 +186,15 @@ function cli(output: unknown, result: Record<string, unknown> = {}, init: unknow
   return { code: 0, stdout: JSON.stringify(init ? [init, event] : [event]) };
 }
 
-/** Answers --help, then the probe, reviewer and triage calls. */
+/** Answers --help, then the probe, reviewer, triage and owner calls. */
 function fakeRunner(overrides: { help?: string; probe?: RunnerResult; reviewer?: RunnerResult; triage?: RunnerResult } = {}) {
   const calls: Array<{ args: string[]; cwd: string; env: NodeJS.ProcessEnv }> = [];
   const answers = [
     { code: 0, stdout: overrides.help ?? HELP },
     overrides.probe ?? cli({ ok: true }),
     overrides.reviewer ?? cli(REVIEWER_OUTPUT),
-    overrides.triage ?? cli(TRIAGE_OUTPUT)
+    overrides.triage ?? cli(TRIAGE_OUTPUT),
+    ...OWNER_OUTPUTS.map((output) => cli(output))
   ];
   const runner: SmokeRunner = async (_command, args, { cwd, env }) => {
     calls.push({ args, cwd, env });
@@ -214,17 +222,18 @@ async function smoke(overrides: Parameters<typeof fakeRunner>[0] = {}, record = 
 }
 
 describe("smoke run", () => {
-  it("passes and records both fixtures", async () => {
+  it("passes and records every fixture", async () => {
     const { outcome, calls, written } = await smoke();
     expect(outcome).toEqual({ ok: true });
     expect(calls.map((call) => call.args)).toEqual([
       ["--help"],
       buildSmokeArgs({ type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] }),
       buildSmokeArgs(REVIEWER.schema),
-      buildSmokeArgs(TRIAGE.schema)
+      buildSmokeArgs(TRIAGE.schema),
+      ...buildSmokeCases().slice(2).map((smokeCase) => buildSmokeArgs(smokeCase.schema))
     ]);
     expect(calls[2].env).toEqual({ PATH: "/bin", CLAUDE_CODE_OAUTH_TOKEN: "login-value" });
-    expect(Object.keys(written)).toEqual([REVIEWER.fixture, TRIAGE.fixture]);
+    expect(Object.keys(written)).toEqual(buildSmokeCases().map((smokeCase) => smokeCase.fixture));
     expect(written[REVIEWER.fixture]).not.toContain('"init"');
   });
 
@@ -273,6 +282,13 @@ describe("smoke run", () => {
     expect(outcome).toMatchObject({ ok: false, failure: { kind } });
     expect(JSON.stringify([outcome, lines])).not.toContain("RAW-SENTINEL");
     expect(written).toEqual({});
+  });
+
+  it("fails an owner case whose entries the parser would drop", () => {
+    const review = buildSmokeCases().find((smokeCase) => smokeCase.name === "owners-joint-review")!;
+    const bad = { ...OWNER_OUTPUTS[0], comments: [{ taskId: "nope", action: "raise", reason: "r" }] };
+    expect(evaluateResult(review, { structured_output: bad })).toMatchObject({ kind: "dropped_entries" });
+    expect(evaluateResult(review, { structured_output: OWNER_OUTPUTS[0] })).toBeUndefined();
   });
 
   it("records nothing when a fixture fails the scan", async () => {
@@ -373,7 +389,7 @@ describe("smoke script", () => {
     const [bin, home, tmp] = ["bin", "home", "tmp"].map((name) => join(dir, name));
     [bin, home, tmp].forEach((path) => mkdirSync(path));
     const seen = join(dir, "seen.jsonl");
-    const answers = [cli({ ok: true }), cli(REVIEWER_OUTPUT), cli(TRIAGE_OUTPUT)].map((answer) => answer.stdout);
+    const answers = [cli({ ok: true }), cli(REVIEWER_OUTPUT), cli(TRIAGE_OUTPUT), ...OWNER_OUTPUTS.map((output) => cli(output))].map((answer) => answer.stdout);
     writeFileSync(
       join(bin, "claude"),
       `#!${process.execPath}
@@ -399,7 +415,7 @@ process.stdout.write(process.argv.includes("--help") ? ${JSON.stringify(HELP)} :
       expect(run.stderr).toBe("");
       expect(run.status).toBe(0);
       const calls = readFileSync(seen, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
-      expect(calls).toHaveLength(4);
+      expect(calls).toHaveLength(8);
       expect(calls.flat().filter((name) => name.startsWith("RF_"))).toEqual([]);
     }
     expect(existsSync(env.RF_LOG_DIR)).toBe(false);
@@ -425,7 +441,7 @@ describe("recorded smoke fixtures", () => {
       const text = readFileSync(path, "utf8");
       const parsed = parseOneShotOutput(text);
       expect(parsed.ok).toBe(true);
-      expect(parsed.ok && parsePlaybookReport(parsed.text)).toBeTruthy();
+      expect(parsed.ok && (smokeCase.keeps ? parsed.text : parsePlaybookReport(parsed.text))).toBeTruthy();
       expect(evaluateResult(smokeCase, JSON.parse(text))).toBeUndefined();
       expect(scanFixture(text)).toEqual([]);
     });

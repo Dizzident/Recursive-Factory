@@ -69,6 +69,7 @@ export function sameProblem(a: ImprovementTask, b: ImprovementTask): boolean {
 function sameGate(a: ImprovementTask, b: ImprovementTask): boolean {
   const securityLabels = (task: ImprovementTask) =>
     (task.labels ?? []).map((label) => label.toLowerCase()).filter((label) => label.includes("security")).sort().join();
+  if (Boolean(a.askBeforeStart) !== Boolean(b.askBeforeStart)) return false;
   return Boolean(a.ownerApproved) === Boolean(b.ownerApproved) && securityLabels(a) === securityLabels(b) && a.priority === b.priority;
 }
 

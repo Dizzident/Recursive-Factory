@@ -37,6 +37,8 @@ export interface DecisionDraft {
   link?: string;
   severity?: AttentionItem["severity"];
   action: DecisionAction;
+  /** Shown to, and answered by, project members only, administrators included. */
+  membersOnly?: boolean;
 }
 
 export const APPROVE_OPTION: DecisionOption = { id: "approve", label: "Approve", description: "Go ahead." };
@@ -60,6 +62,7 @@ export function requestDecision(draft: DecisionDraft): { item: AttentionItem; cr
     recommendation: undefined,
     severity: draft.severity ?? "warning",
     link: draft.link,
+    membersOnly: draft.membersOnly,
     decision: {
       question: draft.question,
       options: draft.options,
@@ -95,6 +98,9 @@ export function withdrawDecision(projectId: string, dedupeKey: string): void {
  */
 export function canAnswerDecision(user: Pick<User, "id" | "role">, item: AttentionItem): boolean {
   if (item.kind !== "decision" || !item.decision) {
+    return false;
+  }
+  if (item.membersOnly && !hasProjectAccess(user.id, item.projectId)) {
     return false;
   }
   if (item.decision.action.type === "policy_change") {
