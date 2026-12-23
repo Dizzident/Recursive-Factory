@@ -3,6 +3,7 @@ import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
 import { buildInstructionSection, executionPromptAreas, planPromptAreas } from "@/lib/playbooks/builder-instructions";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
+import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
 import { describePlanDrift } from "@/lib/plan-drift";
 import type { PlanDrift } from "@/lib/plan-drift";
 import { MAX_APPROVAL_NOTE_CHARS, listPersonPlanApprovals } from "@/lib/playbooks/plan-decisions";
@@ -173,6 +174,7 @@ export function buildPlanPrompt(input: SessionPlanInput, packageScripts?: Packag
     "If the change limits who can see an item, list every way to read it and act on it (list, count, detail, server actions, API routes, where they exist), state who is allowed for each, and include a test that a refused user cannot act on it.",
     "Any weakened result or widened access is a choice for the approver, never an assumption. When the change moves who runs something (user, process, container or host) or drops configuration it used to obey, list each setting and value that is lost or newly reaches the new identity (registry, CA, proxy, credentials), from every config source (environment, repository, user, global and application config, command-line flags). For each one that can make a check report clean without checking, or expose a value, either plan to fail closed or name it as a weakening to accept.",
     "Put each such weakening in `summary` and in the first entries of `steps`, starting `Weakening to accept:`. Say what is weakened or widened and give the fail-closed option the approver can choose instead, by writing it in the approval conditions or sending the plan back. Include these two sentences as written: A person's acceptance is needed; only a person's approval of this plan counts as that acceptance; automatic or owner approval does not, and records such as the security change log must then say that no person has accepted it. When no person has accepted it, the builder takes the stricter fail-closed option and records the weakening as not accepted. Do not leave the weakening under `assumptions`, and do not describe it as a tightening. A change with none says nothing about this.",
+    `In a project that has \`docs/security/change-log.md\`: ${BUILDER_RULE_CHANGE_LOG} Plan the line as its own step, not as an assumption, and do not say that no line is needed.`,
     "Inspect the code as needed, then respond with ONLY a JSON object (no prose, no code fence) of this shape:",
     "{",
     '  "summary": "one sentence describing the outcome",',

@@ -806,3 +806,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-767 (s-1367): what a change-log line for a builder instruction must state
 
 - [x] it-767: `AGENTS.md` session rules say what a change-log line for a new or changed `builder-instructions.md` rule must state; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts` checks only the wording)
+
+## Scaffolding update it-768 (s-1368): plans include the change-log line for Security builder instructions
+
+- [x] it-768: `AGENTS.md`, the planner prompt and the Security planning consult say a Security builder instruction needs a change-log line in the same commit (wording only; `tests/agents-instructions.test.ts`, `tests/session-plan.test.ts`, `tests/owners-planning.test.ts`)

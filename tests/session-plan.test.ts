@@ -12,6 +12,7 @@ import {
   generateSessionPlan,
   parsePlanResponse
 } from "@/lib/claude/session-plan";
+import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
 import type { SessionPlanInput } from "@/lib/claude/session-plan";
 import { createSession, getSessionById, setSessionPlan } from "@/lib/mock-db";
 
@@ -87,6 +88,13 @@ describe("buildPlanPrompt", () => {
     expect(instructions).not.toMatch(/as written (accepts|is acceptance)|approving (the|this) plan as written/i);
   });
 
+  it("asks for a change-log step when a task adds a Security builder instruction", () => {
+    const instructions = buildPlanPrompt(baseInput).split("## Instructions")[1];
+    expect(instructions).toContain(
+      `In a project that has \`docs/security/change-log.md\`: ${BUILDER_RULE_CHANGE_LOG} Plan the line as its own step, not as an assumption, and do not say that no line is needed.`
+    );
+  });
+
   it("adds the owners' advice, redacted and capped, and redacts the request, notes and rejected plan", () => {
     const secret = "sk-ant-abcdefghijklmnopqrstuvwx";
     const prompt = buildPlanPrompt({
@@ -99,7 +107,7 @@ describe("buildPlanPrompt", () => {
     expect(prompt).toContain("## Advice from the owners of the affected areas");
     expect(prompt).toContain("advice truncated");
     expect(prompt).not.toContain(secret);
-    expect(prompt.length).toBeLessThan(12_500);
+    expect(prompt.length).toBeLessThan(13_500);
   });
 });
 
