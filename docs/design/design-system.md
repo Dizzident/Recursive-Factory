@@ -39,12 +39,22 @@ The mockups use pink (`#EC4899`) as the accent ([DashboardScreen](../../screens/
 
 - Panels: `rf-panel` (1px accent border, panel fill) (all mockups).
 - `rf-clip` cuts the bottom-right corner: cards and dialogs (DashboardScreen, ProjectListScreen). Code is not consistent: many panels omit it.
-- No rounded corners, except status dots and the avatar (mockups). `rounded-*` elsewhere is a departure.
-- Glow only for emphasis: `rf-button-critical` and the active project tab (ProjectSessionsListScreen, ProjectListScreen). Ordinary cards have no shadow.
+- Corners are square (all mockups, with the exceptions below). The mockup exceptions:
+  - round (`rounded-full`): status dots, avatars and icon circles (DashboardScreen, InvestigationViewScreen);
+  - slightly rounded: the sign-in button (LoginScreen), a status badge (AdminDashboardScreen), chat avatar squares and the "Following Tail" chip (SessionRunnerScreen), the table frame and header tabs (DocumentationWikiScreen).
+- Outside those cases, `rounded-*` is a departure. Do not copy the exceptions to other elements (no mockup behind that).
+- Glow is for emphasis, in the accent or action colour. The mockups put it on:
+  - dialogs and their main buttons (ProjectListScreen, AdminDashboardScreen, AgentManagementScreen);
+  - main action buttons (ProjectOverviewScreen, SessionCreatorScreen, ImprovementPipelineQueueScreen, AdminDashboardScreen's save button);
+  - the active project tab (ProjectSessionsListScreen) and the selected agent card (SessionCreatorScreen);
+  - the sign-in panel, and the sign-in button on hover (LoginScreen);
+  - the approve button on hover and the focused input (SessionRunnerScreen).
+- Ordinary cards have no shadow.
 - `rf-shell` gives the faint grid background (LoginScreen). The workspace pages use it too (no mockup).
 
 ## Departures found in code
 
+- Glow: in [app/globals.css](../../app/globals.css) only `rf-button-critical` glows. `rf-button-primary`, `rf-input` and the dialogs have none, and there is no selected agent card glow. The other glows are written inline on the project tab and the sign-in panel; the [feedback widget](../../components/feedback-widget.tsx) has a plain shadow (no mockup).
 - [error.tsx](<../../app/(workspace)/error.tsx>), [loading.tsx](<../../app/(workspace)/loading.tsx>) and the auto-verified note on the [improvement pipeline](<../../app/(workspace)/improvement-pipeline/page.tsx>) use light-theme colours and rounded corners.
 - The sub-nav glow ([project-sub-nav.tsx](../../components/project-sub-nav.tsx)), the login shadow ([login page](<../../app/(auth)/login/page.tsx>), pink) and the [terminal theme](../../app/components/claude-auth-terminal.tsx) hard-code colours.
 - The mockups use `lucide` icons; the app has none.

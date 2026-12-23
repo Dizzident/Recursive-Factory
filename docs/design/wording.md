@@ -15,7 +15,7 @@ The users may not be developers. Say what happened and what to do, in short sent
 
 ## Buttons
 
-Verb first, naming the thing: "Start Session", "Delete Repository", "Propose Plan" (SessionCreatorScreen). While waiting, the same verb with "…": "Saving…", "Pushing…" (no mockup; the delete dialogs still use three dots). A dialog's other button is "Cancel" (AdminDashboardScreen; the new project dialog says "Abort", as ProjectListScreen does).
+Verb first, naming the thing: "Start Session" (SessionCreatorScreen); "Delete Repository" and "Propose Plan" are taken from the code. While waiting, the same verb with "…": "Saving…", "Pushing…" (no mockup). Some code still uses three dots: the delete dialogs, the [sign-in terminal](../../app/components/claude-auth-terminal.tsx) and the empty [chat](../../app/components/claude-chat.tsx) message. A dialog's other button is "Cancel" (AgentManagementScreen; the new project dialog says "Abort", as ProjectListScreen does).
 
 ## Statuses
 
