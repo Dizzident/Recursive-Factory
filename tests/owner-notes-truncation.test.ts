@@ -8,8 +8,12 @@ import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { createImprovementTaskFromPlaybook, getImprovementTask, installOwnerTemplatesForProject, listImprovementTasks, listPlaybooks } from "@/lib/mock-db";
 import { parseConsultAnswer, parseVerdict } from "@/lib/playbooks/owner-run";
 import { truncateAtSentence } from "@/lib/playbooks/text";
+import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
+import { advanceRun, startRun } from "@/lib/workflows/engine";
 import { listThread, postMessage } from "@/lib/workflows/thread";
-import { PROJECT, clearBusyProject, clearQueuedTasks, setPolicy } from "./autonomy-helpers";
+import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { approve, customDefinition, installOwners, ownerVerdicts, reviewLoopSteps } from "./workflows-helpers";
 
 const MARKER = /…\[truncated: (\d+) more characters omitted\]$/;
 
@@ -98,6 +102,56 @@ describe("owner verdicts and thread notes", () => {
     const [kept, cut] = listThread(run.id)[0].reasons!;
     expect(kept).toBe(`Architect: ${LONG_REASON}`);
     expect(cut).toMatch(MARKER);
+  });
+});
+
+describe("no silent cut of review comments", () => {
+  const LONG = "This comment is long and every word of it matters. ".repeat(100).trim();
+
+  it("says how many reasons beyond the limit were left out", () => {
+    const reasons = Array.from({ length: 15 }, (_, index) => `Change ${index + 1}.`);
+    const parsed = parseVerdict(verdict({ reasons })) as { reasons: string[] };
+    expect(parsed.reasons).toEqual([...reasons.slice(0, 12), "…[3 more reasons omitted]"]);
+  });
+
+  it("marks a long summary and reasons beyond 30 on the run thread", () => {
+    const run = { id: "wr-cuts", projectId: PROJECT };
+    postMessage(run, { stepId: "s", role: "Architect", kind: "step", summary: LONG, reasons: Array.from({ length: 33 }, (_, index) => `Reason ${index + 1}.`) });
+    const [message] = listThread(run.id);
+    expect(message.summary).toMatch(MARKER);
+    expect(message.reasons).toHaveLength(31);
+    expect(message.reasons![30]).toBe("…[3 more reasons omitted]");
+  });
+
+  it("marks a long audit entry, and redacts it before the cut", () => {
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    const entry = recordAutopilotEvent({ projectId: PROJECT, ruleId: "owner_review", kind: "automatic", summary: LONG, outcome: `${"x".repeat(480)} ${token} ${LONG}` });
+    expect(entry.summary).toMatch(MARKER);
+    expect(entry.outcome).toMatch(MARKER);
+    expect(entry.outcome).not.toContain("ghp_");
+  });
+
+  it("marks a step's detail that is cut", async () => {
+    installOwners();
+    const run = startRun({ definition: customDefinition(reviewLoopSteps(2)), trigger: { kind: "manual", key: "cuts" }, title: "Cuts" }).run;
+    const done = (await advanceRun(run.id, { deps: { owner: { oneShot: ownerVerdicts({ architect: () => approve(LONG), security: () => approve() }) } } }))!;
+    expect(done.states.architect.detail).toMatch(MARKER);
+  });
+
+  it("hands twelve long reasons back to the session whole", async () => {
+    clearBusyProject();
+    installOwnerTemplatesForProject(PROJECT, { enableSchedules: false });
+    for (const owner of listPlaybooks({ projectIds: [PROJECT] })) clearFailures("playbook", owner.id);
+    const reasons = Array.from({ length: 12 }, (_, index) => `${index + 1}. ${"Keep this rule as the document states it. ".repeat(40)}END-${index + 1}.`);
+    const startAgent = vi.fn(async (_input: { message: string }) => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
+    const result = await evaluateFinishedSession(executingSession().id, {
+      runner: fakeRunner().runner,
+      hasScript: () => true,
+      startAgent: startAgent as never,
+      owner: { change: async () => ({ files: ["Dockerfile"], diffs: {} }), oneShot: async () => ({ ok: true, text: verdict({ reasons }), costUsd: 0.01 }), repoRoot: "/nonexistent" }
+    });
+    expect(result.action).toBe("owner_changes_requested");
+    for (const reason of reasons) expect(startAgent.mock.calls[0][0].message).toContain(reason);
   });
 });
 

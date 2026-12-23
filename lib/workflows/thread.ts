@@ -18,6 +18,15 @@ export function listThread(runId: string): ThreadMessage[] {
   return listWorkflowMessages(runId);
 }
 
+const MAX_THREAD_REASONS = 30;
+
+/** Redacted, each cut visibly, and those past the limit counted. */
+function capReasons(reasons: readonly string[]): string[] {
+  const kept = reasons.slice(0, MAX_THREAD_REASONS).map((reason) => truncateAtSentence(redactText(reason), MAX_THREAD_REASON_CHARS));
+  const omitted = reasons.length - kept.length;
+  return omitted > 0 ? [...kept, `…[${omitted} more reasons omitted]`] : kept;
+}
+
 export function postMessage(
   run: Pick<WorkflowRun, "id" | "projectId">,
   input: Omit<ThreadMessage, "id" | "runId" | "projectId" | "seq" | "createdAt">
@@ -31,8 +40,8 @@ export function postMessage(
     projectId: run.projectId,
     seq,
     role: oneLine(input.role, 80),
-    summary: redactText(input.summary).slice(0, MAX_SUMMARY_CHARS),
-    reasons: input.reasons?.map((reason) => truncateAtSentence(redactText(reason), MAX_THREAD_REASON_CHARS)).slice(0, 30),
+    summary: truncateAtSentence(redactText(input.summary), MAX_SUMMARY_CHARS),
+    reasons: input.reasons && capReasons(input.reasons),
     evidence: input.evidence?.filter((entry) => isAppPath(entry.href) && redactText(entry.href) === entry.href).slice(0, 10).map((entry) => ({ label: oneLine(entry.label, 120), href: entry.href })),
     createdAt: new Date().toISOString()
   });

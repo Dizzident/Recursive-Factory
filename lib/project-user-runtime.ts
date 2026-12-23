@@ -438,7 +438,8 @@ export interface AsyncRunResult {
   timedOut: boolean;
 }
 
-const MAX_ASYNC_OUTPUT = 200_000;
+/** Output beyond this is silently dropped; a caller that must see everything treats output this long as cut. */
+export const MAX_ASYNC_OUTPUT = 200_000;
 
 /**
  * Runs an allowlisted command as the project user without blocking the server (typecheck and tests take minutes).

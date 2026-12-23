@@ -46,6 +46,10 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 4. If all pass, owners whose `ownedPaths` or `reviewPaths` match the diff review it, in parallel (see Workflows); all must approve. `request_changes` resumes the session with the reasons (counted against the failure limit); `escalate` or an unavailable review asks a person. A change that weakens a security document, or touches the host safety list or `lib/autonomy/policy*.ts`, asks a person. Security also reviews `lib/mock-db.ts`, the Architect is left out of version-only dependency bumps, and reviewers of sent-back work see the last round (`../decisions/0016-cheaper-owner-review-rounds.md`).
 5. `session_acceptance` gate: accept (`transitionSession` to completed) or raise a decision. After automatic acceptance of work the Security owner approved, a task to add the security change-log line is queued, unless the session's diff already adds its own; work a person accepts gets no such task.
 
+The review material lists every changed file with its status and how much of its diff follows (`full`, `truncated`, `not shown`), owned paths first; names that do not fit are counted and the reviewer is told to escalate. An owned security document whose diff is missing, cut or binary escalates, and so does a file list cut at the command output limit (`lib/playbooks/owner-review.ts`; `full` means all that git printed, `../security/threat-model.md` gap 32).
+
+When a new conversation starts, the app (not an owner) queues one documentation task per owner that has no document at all, once (`queueOwnerBootstrapTasks`). It is not owner-approved and follows the normal approval rules.
+
 ## GitHub traffic
 
 `lib/git-network.ts`, called by `lib/git-runtime.ts`.

@@ -8,18 +8,21 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { createPlaybookRun, installOwnerTemplatesForProject, listImprovementTasks, listPlaybooks } from "@/lib/mock-db";
+import { loadPolicy } from "@/lib/autonomy/policy-store";
+import { decideTaskDispatch } from "@/lib/autonomy/policy";
+import { createDocumentationTask, createPlaybookRun, installOwnerTemplatesForProject, listImprovementTasks, listPlaybooks, patchImprovementTask } from "@/lib/mock-db";
 import { collectOwnedDocuments } from "@/lib/playbooks/collectors/owned-documents";
 import { askOwner } from "@/lib/playbooks/consult";
 import { describeDocChange } from "@/lib/playbooks/doc-change";
 import { applyPlaybookReport } from "@/lib/playbooks/output";
+import { buildOwnerGuidance, queueOwnerBootstrapTasks } from "@/lib/playbooks/owner-guidance";
 import { reviewFinishedWork } from "@/lib/playbooks/owner-review";
 import type { GitRunner } from "@/lib/playbooks/owner-review";
 import { plannedSecurityWeakening } from "@/lib/playbooks/plan-owners";
 import { parsePlaybookReport } from "@/lib/playbooks/schema";
 import type { ImprovementTask, Project } from "@/lib/types";
 import { PROJECT, clearQueuedTasks, executingSession } from "./autonomy-helpers";
-import { makePlaybook } from "./playbooks-helpers";
+import { makeFactoryProject, makePlaybook } from "./playbooks-helpers";
 import { makeTempDir } from "./temp";
 
 // Contents avoid `word: value` lines, which redaction would rewrite.
@@ -164,5 +167,83 @@ describe("the Security owner's starting documents", () => {
     const unifiedDiff = "@@ -1,3 +1,4 @@\n ```\n code\n ```\n+more";
     const brief = describeDocChange({ reason: REASON, files: [{ path: "docs/security/policy.md", unifiedDiff }] });
     expect(filesInBrief(brief).get("docs/security/policy.md")).toBe(unifiedDiff);
+  });
+});
+
+describe("the app's own bootstrap task for an owner without documents", () => {
+  function factory(...documents: string[]) {
+    const project = makeFactoryProject();
+    installOwnerTemplatesForProject(project.id, { enableSchedules: false });
+    const root = makeTempDir("rf-bootstrap-");
+    for (const path of documents) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), "# doc\n");
+    }
+    const owners = listPlaybooks({ projectIds: [project.id] }).filter((playbook) => playbook.owner);
+    const id = (name: string) => owners.find((owner) => owner.name === name)!.id;
+    const tasks = () => listImprovementTasks().filter((task) => task.projectId === project.id);
+    return { project, root, id, tasks };
+  }
+
+  it("is queued once, limited to the owned paths, and is not owner-approved", () => {
+    const { project, root, id, tasks } = factory("docs/architecture/overview.md");
+    queueOwnerBootstrapTasks(project.id, root);
+    queueOwnerBootstrapTasks(project.id, root);
+    expect(tasks()).toHaveLength(1);
+    const [task] = tasks();
+    expect(task).toMatchObject({
+      type: "documentation_update",
+      ownerApproved: false,
+      ownerPlaybookId: id("Security"),
+      labels: ["security"],
+      status: "queued",
+      // What is really stored, which is what the "once" check reads.
+      sourcePlaybookRunId: `owner-bootstrap:${id("Security")}`,
+      sourceSessionId: `playbook-run:owner-bootstrap:${id("Security")}`,
+      docChange: { files: [{ path: "docs/security/**" }] }
+    });
+    expect(task.proposedChange).toContain("The owner has not approved it.");
+    expect(task.proposedChange).not.toContain("approved by the owner");
+  });
+
+  it("is asked about when the policy asks for documentation tasks", () => {
+    const { project, root, tasks } = factory("docs/architecture/overview.md");
+    queueOwnerBootstrapTasks(project.id, root);
+    const [task] = tasks();
+    const rules = loadPolicy(project.id).rules;
+    const asking = { ...rules, taskDispatch: { ...rules.taskDispatch, documentation_update: { mode: "ask" as const, minPriority: 0 } } };
+    expect(decideTaskDispatch(asking, { type: task.type, priority: 0, ownerApproved: task.ownerApproved }).outcome).toBe("ask");
+    expect(decideTaskDispatch(asking, { type: task.type, priority: 0, ownerApproved: true }).outcome).toBe("auto");
+  });
+
+  it("is not queued again after an earlier one was closed", () => {
+    const { project, root, tasks } = factory("docs/architecture/overview.md");
+    queueOwnerBootstrapTasks(project.id, root);
+    patchImprovementTask(tasks()[0].id, { status: "deployed" });
+    queueOwnerBootstrapTasks(project.id, root);
+    expect(tasks()).toHaveLength(1);
+  });
+
+  it("is not queued when documents exist, or when the worktree cannot be checked", () => {
+    const { project, root, tasks } = factory("docs/architecture/overview.md", "docs/security/policy.md");
+    queueOwnerBootstrapTasks(project.id, root);
+    queueOwnerBootstrapTasks(project.id, undefined);
+    queueOwnerBootstrapTasks(project.id, join(root, "missing"));
+    queueOwnerBootstrapTasks(undefined, root);
+    expect(tasks()).toHaveLength(0);
+  });
+
+  it("leaves other documentation tasks owner-approved", () => {
+    const { project, id } = factory();
+    const task = createDocumentationTask({ projectId: project.id, ownerPlaybookId: id("Security"), runId: "r", title: "T", proposedChange: "c", docChange: { files: [], reason: "r" } });
+    expect(task?.ownerApproved).toBe(true);
+  });
+
+  it("tells a session which owned paths have no document and not to look for them", () => {
+    const { project, root } = factory("docs/architecture/overview.md");
+    const text = buildOwnerGuidance(project.id, root).join("\n");
+    expect(text).toContain("Architect owns docs/architecture/**. No document exists yet for docs/decisions/**: do not look for it.");
+    expect(text).toContain("Security has no documents yet: none exists for docs/security/**, so do not look for one.");
+    expect(buildOwnerGuidance(project.id).join("\n")).not.toContain("do not look");
   });
 });

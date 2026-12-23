@@ -1,8 +1,12 @@
 import { lstatSync, opendirSync } from "node:fs";
 import { join } from "node:path";
 
-import { listPlaybooks } from "@/lib/mock-db";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import { createDocumentationTask, listImprovementTasks, listPlaybooks } from "@/lib/mock-db";
+import { OWNER_TASK_LABELS } from "@/lib/playbooks/owner-templates";
 import { isOwnerPlaybook, matchesPattern } from "@/lib/playbooks/ownership";
+
+const logger = getLogger("playbooks.owner-guidance");
 
 /** Directory entries looked at per pattern before the answer counts as unknown. */
 const MAX_ENTRIES = 10_000;
@@ -116,7 +120,9 @@ export function buildOwnerGuidance(projectId: string | undefined, worktreeRoot?:
       : "Parts of this project's specification and documentation are owned by owner playbooks. None of them has documents yet.",
     ...listed.map(({ owner, paths }) => {
       const watched = owner.reviewPaths?.length ? ` Reviews changes to: ${owner.reviewPaths.slice(0, 12).join(", ")}.` : "";
-      return paths.length ? `- ${owner.name} owns ${paths.join(", ")}.${watched}` : `- ${owner.name} has no documents yet.${watched}`;
+      const missing = owner.ownedPaths!.filter((pattern) => !paths.includes(pattern)).join(", ");
+      if (!paths.length) return `- ${owner.name} has no documents yet: none exists for ${missing}, so do not look for one.${watched}`;
+      return `- ${owner.name} owns ${paths.join(", ")}.${missing ? ` No document exists yet for ${missing}: do not look for it.` : ""}${watched}`;
     }),
     `- ${allPresent ? "Changing an owned document" : "Adding or changing a document an owner owns"} needs that owner's approval: when your work is finished the owner reviews the diff, and it may send the work back with reasons (fix them) or ask a person. Keep changes to owned documents small and say why in the commit message.`
   ];
@@ -124,4 +130,40 @@ export function buildOwnerGuidance(projectId: string | undefined, worktreeRoot?:
     lines.push("- If a design or security rule in an owner document conflicts with your plan, follow the document and say so, instead of working around it.");
   }
   return lines;
+}
+
+/**
+ * Queues, once per owner, a task to write its first documents when the worktree has none for any path it owns. The app
+ * asks for this itself, so the task is not owner-approved and follows the project's normal approval rules. "Once" is read
+ * from the stored source id, in any status. Never throws: a session start does not depend on it.
+ */
+export function queueOwnerBootstrapTasks(projectId: string | undefined, worktreeRoot: string | undefined): void {
+  try {
+    if (!projectId || !isCheckable(worktreeRoot)) return;
+    for (const owner of listPlaybooks({ projectIds: [projectId] })) {
+      const paths = owner.ownedPaths ?? [];
+      // A disabled owner only has its schedule off: it still reviews, so it still needs its documents.
+      if (!isOwnerPlaybook(owner) || !paths.length || paths.some((pattern) => ownedPatternMayExist(worktreeRoot, pattern))) continue;
+      const source = `owner-bootstrap:${owner.id}`;
+      if (listImprovementTasks().some((task) => task.sourcePlaybookRunId === source)) continue;
+      const label = owner.templateKey ? OWNER_TASK_LABELS[owner.templateKey] : undefined;
+      const task = createDocumentationTask({
+        projectId,
+        ownerPlaybookId: owner.id,
+        ownerApproved: false,
+        runId: source,
+        title: `Write the first ${owner.name} documents`,
+        proposedChange: [
+          `The app queued this because the ${owner.name} has no documents yet. The owner has not approved it.`,
+          "Write the first documents for this area from the code as it is: short, and linked to code paths instead of copying code. Never write secret values.",
+          `Change only files matching: ${paths.join(", ")}. Do not change code. If such a document already exists when you start, change nothing. Commit when done.`
+        ].join("\n"),
+        docChange: { files: paths.map((path) => ({ path })), reason: `The ${owner.name} has no documents yet.` },
+        ...(label ? { labels: [label] } : {})
+      });
+      if (task) logger.info("owner bootstrap task queued", { projectId, playbookId: owner.id, taskId: task.id });
+    }
+  } catch (error) {
+    logger.error("could not queue an owner bootstrap task", { projectId, error: serializeError(error) });
+  }
 }

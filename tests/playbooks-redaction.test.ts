@@ -158,3 +158,19 @@ describe("logger and redactText agree", () => {
     }
   });
 });
+
+describe("a secret written as a ternary", () => {
+  // Built at run time so no secret-shaped literal sits in the repository.
+  const VALUE = ["hunter", "2value"].join("");
+
+  it.each([
+    `const v = prod ? "password" : "${VALUE}";`,
+    `const v = prod ? "api key" : "${VALUE}";`,
+    `const v = prod ? 'token' : '${VALUE}';`,
+    `const v = prod\n  ? "client_secret"\n  : "${VALUE}";`,
+    `headers = debug ? "authorization" : "Bearer ${VALUE}"`,
+    `what? "password": "${VALUE}"`
+  ])("stays redacted: %s", (line) => {
+    expect(redactText(line)).not.toContain(VALUE);
+  });
+});

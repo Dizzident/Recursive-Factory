@@ -7,7 +7,7 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getAttentionItem, sumClaudeUsage } from "@/lib/mock-db";
-import { redactText } from "@/lib/playbooks/text";
+import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import { decideWithOwner } from "@/lib/workflows/owner";
 import type { OwnerChoice } from "@/lib/workflows/owner";
 import { emitWorkflowSignal } from "@/lib/workflows/signals";
@@ -261,7 +261,7 @@ async function applyResult(runId: string, step: StepDefinition, result: StepResu
   const summary = result.summary ?? `${step.name}: ${result.outcome}`;
   updateRun(runId, (fresh) => {
     const current = fresh.states[step.id];
-    fresh.states[step.id] = { ...current, status: "done", outcome: result.outcome, ref: { ...current.ref, ...result.ref }, detail: summary.slice(0, 500), reasons: result.reasons, data: result.data ? { ...current.data, ...result.data } : current.data, awaitingPerson: false, finishedAt: timestamp };
+    fresh.states[step.id] = { ...current, status: "done", outcome: result.outcome, ref: { ...current.ref, ...result.ref }, detail: truncateAtSentence(summary, 500), reasons: result.reasons, data: result.data ? { ...current.data, ...result.data } : current.data, awaitingPerson: false, finishedAt: timestamp };
   });
   if (!result.silent) {
     postMessage(run, { stepId: step.id, role: step.role, kind: "step", verdict: result.outcome, summary, reasons: result.reasons, evidence: result.evidence });

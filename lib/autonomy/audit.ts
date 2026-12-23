@@ -1,10 +1,18 @@
 import { getLogger } from "@/lib/logging/logger";
 import { appendAutopilotAudit } from "@/lib/mock-db";
+import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import type { AutopilotAuditEntry } from "@/lib/types";
 
 const logger = getLogger("autonomy.audit");
 
 export const AUTOPILOT_ACTOR = "autopilot";
+const MAX_CHARS = 500;
+
+/**
+ * A marked cut, redacted first so it cannot leave part of a secret. Text that fits is stored as given: the redactor would
+ * rewrite the app's own sentences ("secrets or tokens: …").
+ */
+const fit = (text: string) => (text.length <= MAX_CHARS ? text : truncateAtSentence(redactText(text), MAX_CHARS));
 
 /** Writes one line of the project's autopilot audit list and a structured log entry. Never put secrets in `summary`. */
 export function recordAutopilotEvent(input: {
@@ -21,8 +29,8 @@ export function recordAutopilotEvent(input: {
     actor: input.actor ?? AUTOPILOT_ACTOR,
     ruleId: input.ruleId,
     kind: input.kind,
-    summary: input.summary.slice(0, 500),
-    outcome: input.outcome.slice(0, 500),
+    summary: fit(input.summary),
+    outcome: fit(input.outcome),
     refs: input.refs
   });
   logger.info("autopilot event", {
