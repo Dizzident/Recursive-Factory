@@ -12,11 +12,12 @@ import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { buildExecutionPrompt, generateSessionPlan } from "@/lib/claude/session-plan";
 import * as mockDb from "@/lib/mock-db";
 import { createSession, getSessionById, patchSession, setSessionPlan, transitionSessionStatus, updateSessionClaudeRuntime } from "@/lib/mock-db";
+import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { MAX_RELATED_COMMITS, MAX_RELATED_PATHS, MAX_RELATED_SESSIONS, describeRelatedWork, gatherRelatedWork } from "@/lib/related-work";
 import type { Session } from "@/lib/types";
 import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
 import { PROJECT, clearBusyProject } from "./autonomy-helpers";
-import { makeTempDir } from "./temp";
+import { makePassableTempDir, makeTempDir } from "./temp";
 
 const HEADING = "## Related work";
 
@@ -99,8 +100,8 @@ describe("which sessions are listed", () => {
   });
 });
 
-// Real git in a temp repository. As root the project user could not read the temp dir.
-describe.skipIf(process.getuid?.() === 0)("recently merged commits", () => {
+// Real git in a temp repository. As root (CI) the app runs git as the project's user, who must reach and own it.
+describe("recently merged commits", () => {
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd, encoding: "utf8" }).trim();
   const commit = (repo: string, name: string) => {
     writeFileSync(join(repo, name), name);
@@ -110,7 +111,7 @@ describe.skipIf(process.getuid?.() === 0)("recently merged commits", () => {
   };
 
   function repository() {
-    const root = makeTempDir("rf-related-");
+    const root = makePassableTempDir("rf-related-");
     vi.stubEnv("RF_SOURCE_CODE_ROOT", root);
     const repo = join(root, PROJECT, "repo");
     mkdirSync(repo, { recursive: true });
@@ -118,7 +119,16 @@ describe.skipIf(process.getuid?.() === 0)("recently merged commits", () => {
     return repo;
   }
 
-  const commits = (baseBranch?: string) => gatherRelatedWork({ projectId: PROJECT, baseBranch }, { mode: "real" });
+  /** Call after the last commit: the test's own git, run as root, refuses a repository it no longer owns. */
+  function handOver() {
+    if (process.getuid?.() !== 0) return;
+    const { uid, gid } = ensureProjectUnixIdentity(PROJECT);
+    execFileSync("chown", ["-R", "-h", `${uid}:${gid}`, join(process.env.RF_SOURCE_CODE_ROOT!, PROJECT)]);
+  }
+  const gather = (baseBranch?: string) => {
+    handOver();
+    return gatherRelatedWork({ projectId: PROJECT, baseBranch }, { mode: "real" });
+  };
 
   it("lists commit ids of rf/integration without subjects or merge commits", () => {
     const repo = repository();
@@ -129,7 +139,7 @@ describe.skipIf(process.getuid?.() === 0)("recently merged commits", () => {
     git(repo, "merge", "-q", "--no-ff", "-m", "merge", "side");
     const merge = git(repo, "rev-parse", "HEAD").slice(0, 12);
     git(repo, "checkout", "-q", "main");
-    const work = commits();
+    const work = gather();
     expect([...work.commits!].sort()).toEqual([first, side].sort());
     expect(work.commits).not.toContain(merge);
     const text = describeRelatedWork(work, "plan").join("\n");
@@ -144,13 +154,13 @@ describe.skipIf(process.getuid?.() === 0)("recently merged commits", () => {
     git(repo, "checkout", "-q", "develop");
     const tip = commit(repo, "on-develop");
     git(repo, "checkout", "-q", "main");
-    const work = commits("develop");
+    const work = gather("develop");
     expect(work.commits).toHaveLength(MAX_RELATED_COMMITS);
     expect(work.commits![0]).toBe(tip);
   });
 
   const planned = (files: string[]) => other({ files });
-  const real = () => describeRelatedWork(gatherRelatedWork({ projectId: PROJECT }, { mode: "real" }), "build").join("\n");
+  const real = () => describeRelatedWork(gather(), "build").join("\n");
 
   it("passes on only names that exist in the repository, or the directory of a new file", () => {
     const repo = repository();
@@ -185,8 +195,8 @@ describe.skipIf(process.getuid?.() === 0)("recently merged commits", () => {
   });
 
   it("says so when there is no repository to read", () => {
-    vi.stubEnv("RF_SOURCE_CODE_ROOT", makeTempDir("rf-related-"));
-    const work = commits();
+    vi.stubEnv("RF_SOURCE_CODE_ROOT", makePassableTempDir("rf-related-"));
+    const work = gatherRelatedWork({ projectId: PROJECT }, { mode: "real" });
     expect(work.commits).toBeUndefined();
     expect(describeRelatedWork(work, "plan").join("\n")).toContain("could not read the recently merged commits");
   });

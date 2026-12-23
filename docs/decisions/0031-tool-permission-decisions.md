@@ -12,7 +12,7 @@ In `manual` permission mode (0007) a conversation waits for an answer before it 
 - After a short grace period with no browser attached, the app raises a `tool_permission` decision (`lib/claude/permission-requests.ts`).
 - **Who answers:** only the conversation's owner, while a member of the project. No administrator override, and no automatic, owner-playbook, policy or timeout answer.
 - **Who sees what:** project members, administrators who are members included, see that the session is waiting and the tool's name. The tool's input is not in the decision, the audit, the logs or the stored request; it is read in the owner's conversation.
-- **Deny only.** Allowing without the input in view was proposed and not accepted by the person who approved the change. Allow stays in the conversation.
+- **Deny only.** Allowing without the input in view was proposed and not approved when the plan was approved. Allow stays in the conversation.
 - The browser route and the decision send through one claim, so one answer reaches the agent. A failed send releases it, and a new decision is raised if the earlier one was used up.
 - **Expiry:** a conversation idle for 30 minutes is expired and stopped as before; the decision is withdrawn then, also when the agent host cannot be reached. It is also withdrawn when the turn ends, the process is gone or paused, or the session ends.
 

@@ -196,19 +196,24 @@ describe("raising the question", () => {
 
   it("keeps the tool input and a secret in it out of the decision, audit, logs and stored records", async () => {
     const { c, item } = await asked();
-    await browserAnswer(c, false);
     const second = conversation();
     second.attach();
     second.ask();
     await later();
     await answer(decision(second)!);
+    // Last, because it logs a line: once that line is in the file, the earlier ones are too.
+    await browserAnswer(c, false);
     vi.useRealTimers();
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    const logDir = process.env.RF_LOG_DIR!;
+    const readLogs = () => (existsSync(logDir) ? readdirSync(logDir).filter((file) => file.endsWith(".log")).map((file) => readFileSync(join(logDir, file), "utf8")).join("") : "");
+    const logs = await vi.waitFor(() => {
+      const text = readLogs();
+      expect(text.split("\n").some((line) => line.includes("request.end") && line.includes(c.runtimeSessionId))).toBe(true);
+      return text;
+    }, { timeout: 10_000 });
     const database = getDb();
     const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>;
     const everything = JSON.stringify(tables.map(({ name }) => database.prepare(`SELECT * FROM "${name}"`).all()));
-    const logDir = process.env.RF_LOG_DIR!;
-    const logs = existsSync(logDir) ? readdirSync(logDir).filter((file) => file.endsWith(".log")).map((file) => readFileSync(join(logDir, file), "utf8")).join("") : "";
     for (const text of [JSON.stringify(item), JSON.stringify(listAutopilotAudit(PROJECT)), everything, logs]) {
       expect(text).not.toContain("PLANTEDSECRET");
       expect(text).not.toContain("deploy-everything");
