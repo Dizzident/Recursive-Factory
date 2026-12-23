@@ -218,7 +218,11 @@ export function createProposalsFromReport(reviewerRun: PlaybookRun, proposals: R
   return intake;
 }
 
-export type DecisionResult = { ok: true; proposal: PlaybookProposal } | { ok: false; error: string };
+export type DecisionResult = { ok: true; proposal: PlaybookProposal } | { ok: false; error: string; /** Set when there are several problems; `error` joins them. */ errors?: string[] };
+
+function refused(problems: string[]): DecisionResult {
+  return { ok: false, error: problems.join(" "), ...(problems.length > 1 ? { errors: problems } : {}) };
+}
 
 /** Approval applies the change as a new version (author "proposal:<id>") and marks the task deployed. */
 export function approveProposal(proposalId: string, userId: string): DecisionResult {
@@ -228,10 +232,10 @@ export function approveProposal(proposalId: string, userId: string): DecisionRes
   const playbook = getPlaybook(proposal.playbookId);
   if (!playbook) return { ok: false, error: "The playbook no longer exists." };
   const problems = validateProposedChange(playbook, proposal.change);
-  if (problems.length) return { ok: false, error: problems.join(" ") };
+  if (problems.length) return refused(problems);
   const config = applyChangeToConfig(snapshotPlaybook(playbook), proposal.change);
   const result = applyPlaybookConfig(playbook.id, config, { author: `proposal:${proposal.id}`, note: oneLine(`Proposal ${proposal.id}: ${proposal.rationale}`, 300) });
-  if (!result?.ok) return { ok: false, error: result ? result.errors.join(" ") : "The playbook no longer exists." };
+  if (!result?.ok) return result ? refused(result.errors) : { ok: false, error: "The playbook no longer exists." };
   const updated = updatePlaybookProposal(proposal.id, {
     status: "approved",
     appliedVersion: getCurrentPlaybookVersionNumber(playbook.id),

@@ -186,135 +186,137 @@ export default async function AutonomyPage({
           <p className="text-sm text-muted">Fine-tune single rules. Anything different from {PRESET_DESCRIPTIONS[policy.basePreset].name} makes this project Custom.</p>
         </div>
 
-        <table className="w-full text-left text-sm">
-          <thead className="text-[10px] uppercase tracking-wider text-muted">
-            <tr>
-              <th className="py-2 pr-4">Rule</th>
-              <th className="py-2 pr-4">Setting</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-neutral-900">
-            <tr>
-              <td className="py-2 pr-4">Approving a plan</td>
-              <td className="py-2">
-                <select name="planApproval" defaultValue={rules.planApproval} className={SELECT} disabled={false}>
-                  <option value="ask">Ask me every time</option>
-                  <option value="ask_when_risky">Ask me only when it looks risky</option>
-                  <option value="auto">Approve automatically</option>
-                </select>
-              </td>
-            </tr>
-            <tr>
-              <td className="py-2 pr-4">Accepting finished work</td>
-              <td className="py-2">
-                <select name="sessionAcceptance" defaultValue={rules.sessionAcceptance} className={SELECT}>
-                  <option value="ask">Ask me every time</option>
-                  <option value="auto">Accept when it is saved, clean and the checks pass</option>
-                </select>
-              </td>
-            </tr>
-            {TASK_DISPATCH_TYPES.map((type) => (
-              <tr key={type}>
-                <td className="py-2 pr-4">Starting work from {type.replace("_", " ")} tasks</td>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="text-[10px] uppercase tracking-wider text-muted">
+              <tr>
+                <th className="py-2 pr-4">Rule</th>
+                <th className="py-2 pr-4">Setting</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-neutral-900">
+              <tr>
+                <td className="py-2 pr-4">Approving a plan</td>
+                <td className="py-2">
+                  <select name="planApproval" defaultValue={rules.planApproval} className={SELECT} disabled={false}>
+                    <option value="ask">Ask me every time</option>
+                    <option value="ask_when_risky">Ask me only when it looks risky</option>
+                    <option value="auto">Approve automatically</option>
+                  </select>
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2 pr-4">Accepting finished work</td>
+                <td className="py-2">
+                  <select name="sessionAcceptance" defaultValue={rules.sessionAcceptance} className={SELECT}>
+                    <option value="ask">Ask me every time</option>
+                    <option value="auto">Accept when it is saved, clean and the checks pass</option>
+                  </select>
+                </td>
+              </tr>
+              {TASK_DISPATCH_TYPES.map((type) => (
+                <tr key={type}>
+                  <td className="py-2 pr-4">Starting work from {type.replace("_", " ")} tasks</td>
+                  <td className="py-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select name={`dispatch_${type}_mode`} defaultValue={rules.taskDispatch[type].mode} className={SELECT}>
+                        <option value="ask">Ask me</option>
+                        <option value="auto">Automatically</option>
+                      </select>
+                      <label className="text-xs text-muted">
+                        only at priority ≥{" "}
+                        <input name={`dispatch_${type}_min`} type="number" min={0} max={100} defaultValue={rules.taskDispatch[type].minPriority} className="rf-input w-20" />
+                      </label>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              <tr>
+                <td className="py-2 pr-4">Applying playbook improvements</td>
                 <td className="py-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <select name={`dispatch_${type}_mode`} defaultValue={rules.taskDispatch[type].mode} className={SELECT}>
+                    <select name="proposalMode" defaultValue={rules.playbookProposalApply.mode} className={SELECT}>
                       <option value="ask">Ask me</option>
                       <option value="auto">Automatically</option>
                     </select>
                     <label className="text-xs text-muted">
-                      only at priority ≥{" "}
-                      <input name={`dispatch_${type}_min`} type="number" min={0} max={100} defaultValue={rules.taskDispatch[type].minPriority} className="rf-input w-20" />
+                      only at grade ≥{" "}
+                      <input name="proposalMinGrade" type="number" min={0} max={100} defaultValue={rules.playbookProposalApply.minGrade} className="rf-input w-20" />
+                    </label>
+                    <span className="text-xs text-muted">Never automatic when it raises a budget or schedule.</span>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2 pr-4">Merging to the main branch</td>
+                <td className="py-2">
+                  <select name="mergeToDefaultBranch" defaultValue={rules.mergeToDefaultBranch} className={SELECT}>
+                    <option value="ask">Ask me</option>
+                    <option value="auto">Automatically</option>
+                  </select>
+                  <span className="ml-2 text-xs text-muted">Saved only; the app does not merge yet.</span>
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2 pr-4">Deploying</td>
+                <td className="py-2">
+                  <select name="deploy" defaultValue={rules.deploy} className={SELECT}>
+                    <option value="ask">Ask me</option>
+                    <option value="auto">Automatically</option>
+                  </select>
+                  <span className="ml-2 text-xs text-muted">Saved only; the app does not deploy yet.</span>
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2 pr-4">Claude budget (USD)</td>
+                <td className="py-2">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
+                    <label>
+                      per day <input name="dailyUsd" type="number" min={0} step="1" defaultValue={rules.spend.dailyUsd} className="rf-input w-24" />
+                    </label>
+                    <label>
+                      per month <input name="monthlyUsd" type="number" min={0} step="1" defaultValue={rules.spend.monthlyUsd} className="rf-input w-24" />
+                    </label>
+                    <span>Anything that would go over asks you.</span>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2 pr-4">Stop retrying after</td>
+                <td className="py-2">
+                  <label className="text-xs text-muted">
+                    <input name="maxFailures" type="number" min={1} max={20} defaultValue={rules.escalation.maxFailures} className="rf-input w-20" /> failures in a row
+                  </label>
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2 pr-4">A plan counts as large from</td>
+                <td className="py-2">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
+                    <label>
+                      <input name="maxFiles" type="number" min={1} defaultValue={rules.risk.maxFiles} className="rf-input w-24" /> files
                     </label>
                   </div>
                 </td>
               </tr>
-            ))}
-            <tr>
-              <td className="py-2 pr-4">Applying playbook improvements</td>
-              <td className="py-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <select name="proposalMode" defaultValue={rules.playbookProposalApply.mode} className={SELECT}>
-                    <option value="ask">Ask me</option>
-                    <option value="auto">Automatically</option>
-                  </select>
-                  <label className="text-xs text-muted">
-                    only at grade ≥{" "}
-                    <input name="proposalMinGrade" type="number" min={0} max={100} defaultValue={rules.playbookProposalApply.minGrade} className="rf-input w-20" />
-                  </label>
-                  <span className="text-xs text-muted">Never automatic when it raises a budget or schedule.</span>
-                </div>
-              </td>
-            </tr>
-            <tr>
-              <td className="py-2 pr-4">Merging to the main branch</td>
-              <td className="py-2">
-                <select name="mergeToDefaultBranch" defaultValue={rules.mergeToDefaultBranch} className={SELECT}>
-                  <option value="ask">Ask me</option>
-                  <option value="auto">Automatically</option>
-                </select>
-                <span className="ml-2 text-xs text-muted">Saved only; the app does not merge yet.</span>
-              </td>
-            </tr>
-            <tr>
-              <td className="py-2 pr-4">Deploying</td>
-              <td className="py-2">
-                <select name="deploy" defaultValue={rules.deploy} className={SELECT}>
-                  <option value="ask">Ask me</option>
-                  <option value="auto">Automatically</option>
-                </select>
-                <span className="ml-2 text-xs text-muted">Saved only; the app does not deploy yet.</span>
-              </td>
-            </tr>
-            <tr>
-              <td className="py-2 pr-4">Claude budget (USD)</td>
-              <td className="py-2">
-                <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
-                  <label>
-                    per day <input name="dailyUsd" type="number" min={0} step="1" defaultValue={rules.spend.dailyUsd} className="rf-input w-24" />
-                  </label>
-                  <label>
-                    per month <input name="monthlyUsd" type="number" min={0} step="1" defaultValue={rules.spend.monthlyUsd} className="rf-input w-24" />
-                  </label>
-                  <span>Anything that would go over asks you.</span>
-                </div>
-              </td>
-            </tr>
-            <tr>
-              <td className="py-2 pr-4">Stop retrying after</td>
-              <td className="py-2">
-                <label className="text-xs text-muted">
-                  <input name="maxFailures" type="number" min={1} max={20} defaultValue={rules.escalation.maxFailures} className="rf-input w-20" /> failures in a row
-                </label>
-              </td>
-            </tr>
-            <tr>
-              <td className="py-2 pr-4">A plan counts as large from</td>
-              <td className="py-2">
-                <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
-                  <label>
-                    <input name="maxFiles" type="number" min={1} defaultValue={rules.risk.maxFiles} className="rf-input w-24" /> files
-                  </label>
-                </div>
-              </td>
-            </tr>
-            <tr>
-              <td className="py-2 pr-4">How questions reach you</td>
-              <td className="py-2">
-                <div className="flex flex-wrap items-center gap-3">
-                  <select name="delivery" defaultValue={rules.notifications.delivery} className={SELECT}>
-                    <option value="digest">Grouped (one batch per day)</option>
-                    <option value="immediate">Each one on its own</option>
-                  </select>
-                  <label className="text-xs text-muted">
-                    <input name="feedbackCheckins" type="checkbox" defaultChecked={rules.notifications.feedbackCheckins} /> Show feedback check-ins
-                  </label>
-                  <span className="text-xs text-muted">In the app for now.</span>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+              <tr>
+                <td className="py-2 pr-4">How questions reach you</td>
+                <td className="py-2">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <select name="delivery" defaultValue={rules.notifications.delivery} className={SELECT}>
+                      <option value="digest">Grouped (one batch per day)</option>
+                      <option value="immediate">Each one on its own</option>
+                    </select>
+                    <label className="text-xs text-muted">
+                      <input name="feedbackCheckins" type="checkbox" defaultChecked={rules.notifications.feedbackCheckins} /> Show feedback check-ins
+                    </label>
+                    <span className="text-xs text-muted">In the app for now.</span>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
 
         <div>
           <p className="text-[10px] uppercase tracking-wider text-muted">Always asks you, whatever you choose</p>
