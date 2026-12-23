@@ -352,7 +352,8 @@ function session(context: GitNetworkContext) {
       });
     }
     const sent = mirror(mirrorPath, ["rev-parse", "--verify", `${staged}^{commit}`]).trim();
-    // Compared in the mirror, which the project's user cannot write: what is sent below is this commit or made from it.
+    // Compared in the mirror, which the project's user cannot write: nothing is sent unless the staged commit is the
+    // expected one. A filtered push then sends a commit derived from it (below).
     if (expectedCommit !== undefined && sent !== expectedCommit) {
       throw new GitStepError(PUSH_BRANCH_MOVED);
     }
