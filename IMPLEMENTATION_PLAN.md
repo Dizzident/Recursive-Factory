@@ -798,3 +798,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-758 (s-1362): record that the containers run as root
 
 - [x] it-758: the containers running as root are an open threat-model Known gap, with a test of the facts it states (`tests/container-root-gap.test.ts`). Only the record and its test: accepting the risk is a person's decision, and the narrower-privilege helper stays with the it-653 line
+
+## Application update it-766 (s-1365): the container gap's test checks all the compose facts
+
+- [x] it-766: `tests/container-root-gap.test.ts` also fails if the agent host gains an app secret, an `env_file` or settings from elsewhere, or if it or the app loses the data, code or homes mount, or the app's database leaves the data volume. Test only; gap 39 is unchanged
