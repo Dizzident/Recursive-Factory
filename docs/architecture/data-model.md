@@ -61,6 +61,10 @@ Tables are created by `initializeSchema()` with `CREATE TABLE IF NOT EXISTS`, ex
 
 `deleteProjectWithOptions` writes `project_cleanup:<project>` (the derived user name, uid and gid, the home, code and log paths, whether the code is to be removed, and the finished steps) in the transaction that deletes the project's rows. `createProject` never gives out an id that has such a record. The record goes when the cleanup finishes, except when the code folder was kept: then it stays for good (`../decisions/0028-durable-project-cleanup.md`). The runtime session rows (`claude_runtime_sessions`, `claude_permission_requests`) and their log folders are deleted by the cleanup, not by that transaction.
 
+### GitHub connections
+
+A `github_authorization` record is one user's connection to one account or organisation (token encrypted; one token is usually shared by several records). `revokeFailedAt` is set when revoking it at GitHub failed and allows "Remove without revoking"; connecting again drops it. Each such removal writes an `autopilot_audit` entry with an empty `projectId`, which no project page shows.
+
 ## Files next to the database
 
 | Path under the data root | Writer | Content |

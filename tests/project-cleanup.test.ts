@@ -329,6 +329,30 @@ describe("rolling back a failed import", () => {
   beforeEach(() => void (clone.fails = true));
   afterEach(() => void (clone.fails = false));
 
+  it("keeps the copied connection when the one it was copied from was removed during the rollback", async () => {
+    connectGithubForUserOrg({ userId: "u-power", githubOrg: "mine", accessToken: "gho_only" });
+    vi.resetModules();
+    const data = await import("@/lib/mock-db");
+    const cleanup = await import("@/lib/project-cleanup");
+    cleanup.setProjectCleanupDepsForTests({
+      isRoot: true,
+      // Stands for a disconnect of the original connection that lands before the rollback removes its copy.
+      run: () => {
+        data.deleteGithubConnection("u-power", "mine");
+        return { status: 2, stdout: "" };
+      }
+    });
+    const result = await data.importProjectFromGithub({
+      name: "Rolled",
+      description: "d",
+      repository: "acme/thing",
+      createdByUserId: "u-power",
+      fetchRepository: async () => ({ ok: true, value: { id: "1", owner: "acme", name: "thing", githubUrl: "https://github.com/acme/thing", defaultBranch: "main", archived: false, canPush: true } }) as never
+    });
+    expect(result.ok).toBe(false);
+    expect(data.listGithubConnectionsForUser("u-power").map((entry) => entry.githubOrg)).toEqual(["acme"]);
+  });
+
   it("removes the home and code folder the attempt made", async () => {
     const left = await failedImport(() => undefined);
     expect([left.homePath, left.codePath].map((path) => existsSync(path))).toEqual([false, false]);

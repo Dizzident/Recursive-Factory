@@ -838,3 +838,12 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-772 (s-1370): what fills the code volume
 
 - [x] it-772: the Deployment Check totals the Recursive Factory project's own code folders and home by category (all-project totals not built: no person accepted them)
+
+## Application updates it-534, it-535, it-536, it-617 (s-1346): live lists, deletion cleanup, GitHub disconnect, planning in the background
+
+- [x] it-534: open pages refetch when sessions, decisions, attention items or runs change (`tests/change-counters.test.ts`, `tests/live-refresh.test.tsx`; not checked in a browser)
+- [x] it-617: manual plan proposals run as background jobs in the plan lane (`tests/plan-job.test.ts`; no real Claude planning run)
+- [x] it-535: deleting a project removes its server artifacts (`tests/project-cleanup.test.ts`, fake users and groups)
+- [ ] it-535, person: after deploy, delete a throwaway project and check as root that its user, group and home are gone, and a kept code folder is root 0700
+- [x] it-536: a user can disconnect their own GitHub accounts (`tests/github-disconnect.test.tsx`, fake `fetch`)
+- [ ] it-536, person: after deploy, disconnect a throwaway GitHub connection and check at GitHub that the token was revoked

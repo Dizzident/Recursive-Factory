@@ -73,6 +73,8 @@ When a new conversation starts, the app (not an owner) queues one documentation 
 
 ## GitHub traffic
 
+- **Disconnect** (`lib/github-disconnect.ts`, the GitHub Settings dialog): a user acts on their own connections only. The token is revoked with the app's client id and secret (`DELETE /applications/{client_id}/token`) and the stored connection removed on success, or when GitHub answers 401 to the token itself. A token another connection still holds is not revoked; only this record goes. After a failed attempt the user may remove the record without revoking (audited).
+
 `lib/git-network.ts`, called by `lib/git-runtime.ts`.
 
 - **In** (clone, refresh, base fetch, submodules): `rf-git` fetches from GitHub into the project's private mirror, then streams a bundle that the project user unpacks into the checkout.

@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { runLoggedAction } from "@/lib/actions/run-action";
 import { requireSessionUser } from "@/lib/auth";
 import { createGithubRepositoryRemote, deleteGithubRepositoryRemote, fetchGithubRepository } from "@/lib/github";
+import { disconnectGithubAccount, removeGithubAccountWithoutRevoking } from "@/lib/github-disconnect";
 import { getLogger } from "@/lib/logging/logger";
 import { importProjectFromGithub, initializeProjectWithGithub, upsertGithubAppCredentials } from "@/lib/mock-db";
 
@@ -100,6 +101,25 @@ export async function connectGithubAction() {
     const nextPath = "/projects?modal=createProjectModal";
     redirect(`/api/github/connect/start?next=${encodeURIComponent(nextPath)}`);
   });
+}
+
+/** A user's own connections only: the user id comes from the session, never from the form. */
+async function changeGithubConnection(route: string, formData: FormData, change: (userId: string, githubOrg: string) => string | Promise<string>) {
+  await runLoggedAction(logger, { route }, async (_log, setMeta) => {
+    const actor = await requireSessionUser();
+    const githubOrg = String(formData.get("githubOrg") || "").trim();
+    const result = await change(actor.id, githubOrg);
+    setMeta({ userId: actor.id, result });
+    redirect(`/projects?${new URLSearchParams({ modal: "githubSettingsModal", githubResult: result }).toString()}`);
+  });
+}
+
+export async function disconnectGithubAction(formData: FormData) {
+  await changeGithubConnection("/projects#disconnectGithub", formData, disconnectGithubAccount);
+}
+
+export async function removeGithubWithoutRevokingAction(formData: FormData) {
+  await changeGithubConnection("/projects#removeGithubWithoutRevoking", formData, removeGithubAccountWithoutRevoking);
 }
 
 export async function saveGithubSettingsAction(formData: FormData) {

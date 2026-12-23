@@ -165,6 +165,39 @@ function githubApiHeaders(accessToken: string): Record<string, string> {
   };
 }
 
+/**
+ * Revokes one token of this OAuth app (DELETE /applications/{client_id}/token), leaving the user's grant alone.
+ * When GitHub refuses, the token is tried once: a 401 means it is already invalid. The result never holds the token.
+ */
+export async function revokeGithubToken(
+  accessToken: string
+): Promise<{ ok: true; alreadyInvalid: boolean } | { ok: false; reason: "missing_config" | "refused" | "unreachable" }> {
+  const config = getGithubConfig();
+  if (!config.ok) {
+    return { ok: false, reason: "missing_config" };
+  }
+  try {
+    const response = await fetch(`https://api.github.com/applications/${encodeURIComponent(config.value.clientId)}/token`, {
+      method: "DELETE",
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Basic ${Buffer.from(`${config.value.clientId}:${config.value.clientSecret}`).toString("base64")}`,
+        "Content-Type": "application/json",
+        "X-GitHub-Api-Version": "2022-11-28"
+      },
+      body: JSON.stringify({ access_token: accessToken }),
+      signal: AbortSignal.timeout(15_000)
+    });
+    if (response.status === 204) {
+      return { ok: true, alreadyInvalid: false };
+    }
+    const check = await fetch("https://api.github.com/user", { headers: githubApiHeaders(accessToken), signal: AbortSignal.timeout(15_000) });
+    return check.status === 401 ? { ok: true, alreadyInvalid: true } : { ok: false, reason: "refused" };
+  } catch {
+    return { ok: false, reason: "unreachable" };
+  }
+}
+
 /** The login of the GitHub account the token belongs to (its personal account). */
 export async function fetchGithubViewerLogin(accessToken: string): Promise<string | undefined> {
   try {

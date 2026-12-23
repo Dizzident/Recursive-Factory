@@ -4,10 +4,17 @@ import { requireSessionUser } from "@/lib/auth";
 import {
   getGithubAppSettingsSummary,
   getGithubAuthorization,
+  listGithubConnectionsForUser,
   listGithubOrganizationsForUser,
   listProjectsForUser
 } from "@/lib/mock-db";
-import { createProjectAction, connectGithubAction, saveGithubSettingsAction } from "./actions";
+import {
+  createProjectAction,
+  connectGithubAction,
+  disconnectGithubAction,
+  removeGithubWithoutRevokingAction,
+  saveGithubSettingsAction
+} from "./actions";
 
 const CREATE_PROJECT_ERRORS: Record<string, string> = {
   invalid_project_input: "Project initialization cannot continue because required fields are missing.",
@@ -36,6 +43,7 @@ export default async function ProjectsPage({
     modal?: "createProjectModal" | "githubSettingsModal";
     githubConnected?: string;
     githubOrg?: string;
+    githubResult?: string;
     name?: string;
     description?: string;
     repoSource?: string;
@@ -47,6 +55,9 @@ export default async function ProjectsPage({
   const params = await searchParams;
   const githubOrganizations = listGithubOrganizationsForUser(user.id);
   const githubSettingsSummary = getGithubAppSettingsSummary();
+  const githubConnections = listGithubConnectionsForUser(user.id);
+  const githubResultMessage =
+    params.githubResult && Object.hasOwn(GITHUB_DISCONNECT_MESSAGES, params.githubResult) ? GITHUB_DISCONNECT_MESSAGES[params.githubResult] : undefined;
   const selectedGithubOrg = params.githubOrg ?? githubOrganizations[0] ?? "";
   const requestedProjectName = params.name ?? "";
   const requestedProjectDescription = params.description ?? "";
@@ -196,14 +207,14 @@ export default async function ProjectsPage({
 
       {params.modal === "githubSettingsModal" ? (
         <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/85 p-4">
-          <form action={saveGithubSettingsAction} className="rf-panel rf-clip w-full max-w-xl p-6">
+          <div className="rf-panel rf-clip max-h-[90vh] w-full max-w-xl overflow-y-auto p-6">
             <div className="mb-5 flex items-center justify-between">
               <h2 className="text-lg uppercase tracking-wider text-accent">GitHub OAuth App Settings</h2>
               <Link href="/projects" className="text-muted hover:text-accent">
                 Close
               </Link>
             </div>
-            <div className="space-y-4">
+            <form action={saveGithubSettingsAction} className="space-y-4">
               <div className="rounded-sm border border-border bg-panel/70 p-3 text-xs text-muted">
                 <p>Status: {githubSettingsSummary.configured ? "Configured" : "Not configured"}</p>
                 <p>Client ID: {githubSettingsSummary.clientIdMasked || "not set"}</p>
@@ -233,13 +244,62 @@ export default async function ProjectsPage({
                   Save Settings
                 </button>
               </div>
+            </form>
+
+            <div className="mt-6 space-y-3 border-t border-border pt-4">
+              <h3 className="text-sm uppercase tracking-wider text-accent">Your GitHub Accounts</h3>
+              {githubResultMessage ? <p className="text-xs text-warning">{githubResultMessage}</p> : null}
+              {githubConnections.length === 0 ? <p className="text-xs text-muted">No accounts connected.</p> : null}
+              <ul className="space-y-3">
+                {githubConnections.map((connection) => (
+                  <li key={connection.githubOrg} className="rounded-sm border border-border bg-panel/70 p-3 text-xs">
+                    <div className="flex items-center justify-between gap-3">
+                      <span>
+                        {connection.githubOrg}{" "}
+                        <span className="text-muted">{connection.status === "connected" ? "Connected" : "Unreadable: re-connect or remove"}</span>
+                      </span>
+                      <form action={disconnectGithubAction}>
+                        <input type="hidden" name="githubOrg" value={connection.githubOrg} />
+                        <button type="submit" className="rf-button-secondary">
+                          {connection.status === "connected" ? "Disconnect" : "Remove"}
+                        </button>
+                      </form>
+                    </div>
+                    {connection.status === "unreadable" ? (
+                      <p className="mt-2 text-muted">The app cannot read this token, so it cannot revoke it. Revoke it in GitHub&apos;s own settings.</p>
+                    ) : null}
+                    {connection.revokeFailed ? (
+                      <form action={removeGithubWithoutRevokingAction} className="mt-2 space-y-2">
+                        <input type="hidden" name="githubOrg" value={connection.githubOrg} />
+                        <p className="text-warning">
+                          Revoking failed. If you remove it without revoking, the token still works at GitHub until you revoke it in
+                          GitHub&apos;s settings.
+                        </p>
+                        <button type="submit" className="rf-button-secondary">
+                          Remove without revoking
+                        </button>
+                      </form>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
             </div>
-          </form>
+          </div>
         </div>
       ) : null}
     </section>
   );
 }
+
+const GITHUB_DISCONNECT_MESSAGES: Record<string, string> = {
+  disconnected: "Disconnected: the token was revoked at GitHub and removed here.",
+  removed_shared: "Removed. Its token was not revoked, because another connection still uses it.",
+  removed_unrevoked: "Removed without revoking. The token still works at GitHub until you revoke it in GitHub's settings.",
+  revoke_failed: "The token could not be revoked, so the connection was kept.",
+  changed: "The connection changed while GitHub was answering. Check it and try again.",
+  not_allowed: "Try to disconnect first.",
+  not_found: "That connection no longer exists."
+};
 
 function errorMessage(error: string): string {
   if (error === "github_not_connected") {

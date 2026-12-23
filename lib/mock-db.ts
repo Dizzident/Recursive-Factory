@@ -2068,6 +2068,8 @@ type StoredGithubAuthorization = Omit<GithubAuthorization, "accessToken"> & {
   accessTokenEncrypted?: EncryptedSecret;
   /** Plain-text tokens from before schema v5; the v5 upgrade encrypts them. */
   accessToken?: string;
+  /** Set when revoking the token at GitHub failed; connecting again writes a new record without it. */
+  revokeFailedAt?: string;
 };
 
 function toStoredGithubAuthorization(authorization: GithubAuthorization): StoredGithubAuthorization {
@@ -2185,6 +2187,44 @@ export function getAnyGithubAuthorizationForUser(userId: string): GithubAuthoriz
     .find((authorization) => authorization !== undefined);
 }
 
+export interface GithubConnection {
+  githubOrg: string;
+  status: "connected" | "unreadable";
+  revokeFailed: boolean;
+}
+
+/** The user's own stored connections, for the disconnect list. Never carries a token. */
+export function listGithubConnectionsForUser(userId: string): GithubConnection[] {
+  return listRecords<StoredGithubAuthorization>(TYPE_GITHUB_AUTH)
+    .filter((record) => record.userId === userId)
+    .map((record) => ({
+      githubOrg: record.githubOrg,
+      status: fromStoredGithubAuthorization(record) ? ("connected" as const) : ("unreadable" as const),
+      revokeFailed: Boolean(record.revokeFailedAt)
+    }))
+    .sort((a, b) => a.githubOrg.localeCompare(b.githubOrg));
+}
+
+/** Whether any other stored connection, of any user, holds this same token. */
+export function isGithubTokenUsedElsewhere(userId: string, githubOrg: string, accessToken: string): boolean {
+  return listRecords<StoredGithubAuthorization>(TYPE_GITHUB_AUTH)
+    .filter((record) => record.userId !== userId || record.githubOrg !== githubOrg)
+    .some((record) => fromStoredGithubAuthorization(record)?.accessToken === accessToken);
+}
+
+export function markGithubRevokeFailed(userId: string, githubOrg: string): void {
+  const key = githubAuthorizationKey(userId, githubOrg);
+  const stored = getRecord<StoredGithubAuthorization>(TYPE_GITHUB_AUTH, key);
+  if (stored) upsertRecord(TYPE_GITHUB_AUTH, key, { ...stored, revokeFailedAt: new Date().toISOString() });
+}
+
+export function deleteGithubConnection(userId: string, githubOrg: string): void {
+  db().transaction(() => {
+    deleteRecord(TYPE_GITHUB_AUTH, githubAuthorizationKey(userId, githubOrg));
+    deleteRecord(TYPE_GITHUB_ORG, githubOrganizationKey(userId, githubOrg));
+  })();
+}
+
 /** Parses "owner/name", "https://github.com/owner/name(.git)" or "git@github.com:owner/name.git". */
 export function parseGithubRepositoryReference(value: string): { owner: string; name: string } | undefined {
   const trimmed = value.trim().replace(/\/+$/, "").replace(/\.git$/, "");
@@ -2235,6 +2275,10 @@ export async function importProjectFromGithub(input: {
   const remote = await input.fetchRepository({ accessToken: authorization.accessToken, owner: reference.owner, name: reference.name });
   if (!remote.ok) {
     return remote;
+  }
+  // The user may have disconnected while GitHub was answering: a removed connection must not be written back.
+  if (getGithubAuthorization(input.createdByUserId, authorization.githubOrg)?.accessToken !== authorization.accessToken) {
+    return { ok: false, error: "github_not_connected", errorDescription: "The GitHub connection changed. Connect GitHub and import again." };
   }
   if (remote.value.archived) {
     return { ok: false, error: "repository_archived", errorDescription: "Archived repositories are read-only and cannot be imported." };
@@ -2298,7 +2342,13 @@ export async function importProjectFromGithub(input: {
     if (createdProject) {
       await rollbackProjectArtifacts(createdProject.id, before);
     }
-    if (registeredOwner) {
+    // The copy made above goes only while another record holds the token: as the last one it stays, so that the
+    // user can still revoke it (they may have disconnected the other while the rollback ran).
+    if (
+      registeredOwner &&
+      getGithubAuthorization(input.createdByUserId, remote.value.owner)?.accessToken === authorization.accessToken &&
+      isGithubTokenUsedElsewhere(input.createdByUserId, remote.value.owner, authorization.accessToken)
+    ) {
       deleteRecord(TYPE_GITHUB_AUTH, githubAuthorizationKey(input.createdByUserId, remote.value.owner));
       deleteRecord(TYPE_GITHUB_ORG, githubOrganizationKey(input.createdByUserId, remote.value.owner));
     }
