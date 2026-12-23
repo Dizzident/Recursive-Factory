@@ -157,6 +157,16 @@ function loadProjectIds() {
   }
   const db = new Database(dbPath, { readonly: true });
   try {
+    // On a new data root the database holds only the version table until the app first starts
+    // (scripts/run-data-upgrades.mjs runs just before this script): there are no projects yet. Any other database
+    // without a records table is not one this script understands, and the start stops as before.
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => String(row.name));
+    if (!tables.includes("records")) {
+      if (tables.every((name) => name === "metadata")) {
+        return [];
+      }
+      throw new Error("The database has tables but no records table: refusing to guess which projects exist.");
+    }
     const rows = db.prepare("SELECT id FROM records WHERE type = ?").all("project");
     return rows.map((row) => String(row.id)).filter(Boolean);
   } finally {
