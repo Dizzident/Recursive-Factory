@@ -78,7 +78,7 @@ describe("negated and protective mentions", () => {
     expect(detectHardStops(text)).toContain(category);
   });
 
-  const risk = (text: string) => assessPlanRisk({ newRepositories: 0, filesToModify: 1, text }, { maxFiles: 15, maxLines: 800 }).reasons;
+  const risk = (text: string) => assessPlanRisk({ newRepositories: 0, filesToModify: 1, text }, { maxFiles: 15 }).reasons;
 
   // Here the negation takes a protection away.
   it.each([
@@ -208,14 +208,14 @@ describe("access stops for people, not for the project's Unix user", () => {
   );
 
   it("still treats the sandbox as risky", () => {
-    expect(assessPlanRisk({ newRepositories: 0, filesToModify: 1, text: "Change the project user runtime." }, { maxFiles: 15, maxLines: 800 }).reasons).toContain(
+    expect(assessPlanRisk({ newRepositories: 0, filesToModify: 1, text: "Change the project user runtime." }, { maxFiles: 15 }).reasons).toContain(
       "it touches project users and the sandbox"
     );
   });
 });
 
 describe("sign-in and sign-up wording", () => {
-  const risk = (text: string) => assessPlanRisk({ newRepositories: 0, filesToModify: 1, text }, { maxFiles: 15, maxLines: 800 }).reasons;
+  const risk = (text: string) => assessPlanRisk({ newRepositories: 0, filesToModify: 1, text }, { maxFiles: 15 }).reasons;
 
   it.each(["sign-in", "sign in", "signin", "sign-up", "sign up", "signup", "Sign-In", "SIGN UP", "SignUp"])("is risky: %s", (word) => {
     expect(risk(`Change the ${word} flow.`)).toEqual(["it touches sign-in and authorization"]);

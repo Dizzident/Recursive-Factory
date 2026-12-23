@@ -55,7 +55,7 @@ const baseRules = (): PolicyRules => ({
   deploy: "ask",
   spend: { dailyUsd: 10, monthlyUsd: 100 },
   escalation: { maxFailures: 2 },
-  risk: { maxFiles: 15, maxLines: 800 },
+  risk: { maxFiles: 15 },
   notifications: { delivery: "immediate", feedbackCheckins: true }
 });
 
@@ -356,8 +356,7 @@ export function sanitizeRules(rules: PolicyRules): PolicyRules {
     },
     escalation: { maxFailures: Math.round(clampNumber(rules.escalation?.maxFailures, 1, 20, fallback.escalation.maxFailures)) },
     risk: {
-      maxFiles: Math.round(clampNumber(rules.risk?.maxFiles, 1, 10_000, fallback.risk.maxFiles)),
-      maxLines: Math.round(clampNumber(rules.risk?.maxLines, 1, 1_000_000, fallback.risk.maxLines))
+      maxFiles: Math.round(clampNumber(rules.risk?.maxFiles, 1, 10_000, fallback.risk.maxFiles))
     },
     notifications: {
       delivery: rules.notifications?.delivery === "immediate" ? "immediate" : "digest",
@@ -475,8 +474,6 @@ export interface PlanRiskInput {
   /** Number of new repositories the plan proposes. */
   newRepositories: number;
   filesToModify: number;
-  /** Estimated changed lines, when known. */
-  estimatedLines?: number;
   /** Plan steps, assumptions and anything else describing the work. */
   text: string;
 }
@@ -502,9 +499,6 @@ export function assessPlanRisk(input: PlanRiskInput, limits: PolicyRules["risk"]
   }
   if (input.filesToModify >= limits.maxFiles) {
     reasons.push(`it changes about ${input.filesToModify} files (the limit is ${limits.maxFiles})`);
-  }
-  if ((input.estimatedLines ?? 0) >= limits.maxLines) {
-    reasons.push(`it changes about ${input.estimatedLines} lines (the limit is ${limits.maxLines})`);
   }
   for (const area of SENSITIVE_AREAS) {
     if (mentionsWithIntent(input.text, area.pattern)) {
@@ -690,7 +684,7 @@ export function previewAsked(rules: PolicyRules): string[] {
     rules.planApproval === "ask"
       ? "Every plan, before work starts"
       : rules.planApproval === "ask_when_risky"
-        ? `Risky plans (new repository, more than ${rules.risk.maxFiles} files or ${rules.risk.maxLines} lines, or security-sensitive areas)`
+        ? `Risky plans (new repository, more than ${rules.risk.maxFiles} files, or security-sensitive areas)`
         : "Plans are approved without asking (except hard stops)"
   );
   lines.push(rules.sessionAcceptance === "ask" ? "Every piece of finished work" : "Finished work only when its checks fail or cannot run");

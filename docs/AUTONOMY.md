@@ -10,7 +10,7 @@ Each gate resolves to `auto` or `ask` (`lib/autonomy/policy.ts`, pure and unit-t
 
 | Gate | Values | Meaning |
 |---|---|---|
-| `plan_approval` | `auto` / `ask` / `ask_when_risky` | Risky = a new repository, a large change (default 15 files / 800 lines), or a plan touching auth, secrets/encryption, the git runtime, project users/sandbox or data migrations |
+| `plan_approval` | `auto` / `ask` / `ask_when_risky` | Risky = a new repository, a large change (default 15 files), or a plan touching auth, secrets/encryption, the git runtime, project users/sandbox or data migrations |
 | `session_acceptance` | `auto` / `ask` | `auto` accepts finished work only when the branch has commits, the tree is clean and typecheck + tests pass in the session's worktree; unfinished work (uncommitted changes, failing checks) goes back to the agent first, otherwise it asks |
 | `task_dispatch` | per type (`application_update`, `scaffolding_update`, `playbook_update`): `auto`/`ask` + minimum priority | Queued improvement tasks become work. A `playbook_update` also needs the proposal rule |
 | `playbook_proposal_apply` | `auto` above a grade (0-100) / `ask` | Never automatic for a budget increase or a schedule that runs more often |

@@ -171,7 +171,13 @@ describe("risky plan detection", () => {
     expect(assessPlanRisk({ ...routine, newRepositories: 2 }, limits).reasons.join()).toMatch(/2 new repositories/);
     expect(assessPlanRisk({ ...routine, filesToModify: limits.maxFiles }, limits).risky).toBe(true);
     expect(assessPlanRisk({ ...routine, filesToModify: limits.maxFiles - 1 }, limits).risky).toBe(false);
-    expect(assessPlanRisk({ ...routine, estimatedLines: limits.maxLines }, limits).risky).toBe(true);
+  });
+
+  it("drops a stored line limit, which was never applied (it-587)", () => {
+    const resolved = resolvePolicy({ preset: "balanced", overrides: { risk: { maxLines: 5 } } as never });
+    expect(resolved).toMatchObject({ label: "balanced", overrides: {} });
+    expect(resolved.rules.risk).toEqual({ maxFiles: 15 });
+    expect(assessPlanRisk({ ...routine, filesToModify: 15 }, resolved.rules.risk).risky).toBe(true);
   });
 
   it.each([

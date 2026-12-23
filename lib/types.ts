@@ -944,7 +944,7 @@ export interface PolicyRules {
   deploy: "auto" | "ask";
   spend: { dailyUsd: number; monthlyUsd: number };
   escalation: { maxFailures: number };
-  risk: { maxFiles: number; maxLines: number };
+  risk: { maxFiles: number };
   notifications: { delivery: "immediate" | "digest"; feedbackCheckins: boolean };
 }
 
