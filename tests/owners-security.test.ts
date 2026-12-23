@@ -223,7 +223,16 @@ describe("published port exposure report", () => {
     ["quoted host networking", app(`    network_mode: "host"`)],
     ["a variable network mode", app("    network_mode: ${NET:-bridge}")],
     ["a network mode on the next line", app("    network_mode:", "      host")],
-    ["a flow host network mode", `services:\n  app: {image: x, network_mode: host}\n`]
+    ["a flow host network mode", `services:\n  app: {image: x, network_mode: host}\n`],
+    ["a brace closed only in a comment", `services:\n  app: {"image": x, # }\n    x-a: "\n  # ", ports: ["80:80"]}\n`],
+    ["braces balanced by stray apostrophes", `services:\n  app: {image: x, x-b: y', x-c: "'}", x-a: "\n  # ", ports: ["80:80"]}\n`],
+    ["a flow mapping after a document marker", `--- {"services": {"app": {"image": "x", # }}}\n  "x-a": "\n# "}}}\n`],
+    ["an external network named host", `${app("    networks: [outside]")}networks:\n  outside:\n    external: true\n    name: host\n`],
+    ["a quoted host network name with a comment", `networks:\n  outside:\n    name: "host" # shared\n`],
+    ["a network keyed host", `networks:\n  host:\n    external: true\n`],
+    ["a host network name on the next line", "networks:\n  outside:\n    name: >-\n      host\n"],
+    ["a macvlan network", "networks:\n  default:\n    driver: macvlan\n"],
+    ["an ipvlan network", "networks:\n  default:\n    driver: ipvlan\n"]
   ])("could not verify: %s", async (_name, text) => {
     expectUnverified(await composeLine(text));
   });
@@ -251,7 +260,10 @@ describe("published port exposure report", () => {
     ["CRLF line endings", app("    ports:", LOOP).replace(/\n/g, "\r\n")],
     ["a plain entry", app("    ports:", "      - 127.0.0.1:3000:3000")],
     ["bridge networking", app("    network_mode: bridge", "    ports:", LOOP)],
-    ["no networking", app("    network_mode: none", "    ports:", LOOP)]
+    ["no networking", app("    network_mode: none", "    ports:", LOOP)],
+    ["empty flow mappings", `${app("    ports:", LOOP)}volumes:\n  data: {}\n`],
+    ["a healthcheck with escaped quotes", app(`    healthcheck:`, `      test: ["CMD-SHELL", "echo \\"ok\\""]`, "    ports:", LOOP)],
+    ["a local volume driver and a hostname", app("    hostname: web", "    ports:", LOOP, "    logging:", "      driver: local")]
   ])("reads %s", async (_name, text) => {
     const line = await composeLine(text);
     expect(line).not.toContain(UNVERIFIED);
@@ -281,7 +293,7 @@ describe("published port exposure report", () => {
     expectUnverified(await reportLine(root));
   });
 
-  it.each(["docker-compose.override.yml", "docker-compose.override.yaml", "compose.yaml", "compose.yml"])(
+  it.each(["docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml", "compose.override.yaml", "docker-compose.yaml", "compose.yaml", "compose.yml"])(
     "could not verify when %s is present, with or without docker-compose.yml",
     async (name) => {
       const other = app("    ports:", `      - "3000:3000"`);

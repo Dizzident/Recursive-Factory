@@ -224,7 +224,10 @@ export function collectAuthzScan(context: CollectorContext): string {
 const LOOPBACK_PUBLISH = /^(?:127\.0\.0\.1|\[::1\]):/;
 
 // Files Docker Compose can read besides, or instead of, docker-compose.yml. They are not read here.
-const OTHER_COMPOSE_FILES = ["docker-compose.override.yml", "docker-compose.override.yaml", "compose.yaml", "compose.yml"];
+const OTHER_COMPOSE_FILES = [
+  "docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml", "compose.override.yaml",
+  "docker-compose.yaml", "compose.yaml", "compose.yml"
+];
 
 /** A `- value` entry on one line: fully quoted without backslashes, or one plain token. */
 const PORT_ENTRY = /^- +(?:"[^"\\]*"|'[^']*'|[^\s"'&*![\]{}|>#%@`,?](?:\S*[^\s:])?)(?:\s+#.*)?$/;
@@ -269,10 +272,11 @@ function unverifiedPortForms(compose: string): string[] {
     if (/(?:^|[[{,]\s*|-\s+)\?(?:\s|$)/.test(code)) reasons.add("a complex key");
     // A backslash in the last part of a quoted key can spell any key name.
     if (/\\[^"\\]*"\s*:/.test(code)) reasons.add("an escaped quoted key");
-    // A flow collection that stays open can hold a line that only looks like a comment.
-    if (/(?:^|:\s+|["']:|-\s+|\?\s+)[[{]/.test(code)) {
-      const bare = code.replace(/"[^"\\]*"|'[^']*'/g, "");
-      if (/["']/.test(bare) || (bare.match(/[[{]/g)?.length ?? 0) !== (bare.match(/[\]}]/g)?.length ?? 0)) reasons.add("a flow collection not closed on its line");
+    // A flow mapping can run over lines that only look like comments, so any that is not empty is not read.
+    if (/(?:^|^---\s+|:\s+|["']:|-\s+|\?\s+|[[{,]\s*)\{(?!\s*\})/.test(code)) reasons.add("a flow mapping");
+    // A network named `host`, or a macvlan or ipvlan one, opens ports without a `ports:` entry.
+    if (/^(?:- +)?["']?host["']?\s*:|^["']?(?:host|macvlan|ipvlan)["']?$|(?<![A-Za-z0-9_])(?:name|driver):\s*["']?(?:host|macvlan|ipvlan)(?![A-Za-z0-9_.-])/.test(code)) {
+      reasons.add("a host, macvlan or ipvlan network");
     }
   }
   return [...reasons];
