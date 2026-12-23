@@ -1,4 +1,5 @@
 
+import { Dialog } from "@/components/dialog";
 import { requireRole } from "@/lib/auth";
 import { getAgentById, listAgents, listAgentVersionNotes } from "@/lib/mock-db";
 import { createAgentAction, saveDraftAction, saveVersionNoteAction, runTestSuiteAction } from "./actions";
@@ -145,9 +146,13 @@ export default async function AgentsPage({
       </div>
 
       {params.modal === "createAgentModal" ? (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/80 p-4">
+        <Dialog
+          labelledBy="create-agent-title"
+          closeHref="/agents"
+          className="fixed inset-0 z-20 flex items-center justify-center bg-black/80 p-4"
+        >
           <div className="rf-panel rf-clip w-full max-w-xl p-6">
-            <h3 className="text-lg font-semibold">Create Agent</h3>
+            <h3 id="create-agent-title" className="text-lg font-semibold">Create Agent</h3>
             <form action={createAgentAction} className="mt-4 space-y-4">
               <label className="block text-xs uppercase tracking-wider text-accent">
                 Agent Name
@@ -180,13 +185,17 @@ export default async function AgentsPage({
               </div>
             </form>
           </div>
-        </div>
+        </Dialog>
       ) : null}
 
       {params.modal === "saveVersionNoteModal" && selectedAgent ? (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/80 p-4">
+        <Dialog
+          labelledBy="version-note-title"
+          closeHref={`/agents?agentId=${selectedAgent.id}`}
+          className="fixed inset-0 z-20 flex items-center justify-center bg-black/80 p-4"
+        >
           <div className="rf-panel rf-clip w-full max-w-lg p-6">
-            <h3 className="text-lg font-semibold">Save Version Note</h3>
+            <h3 id="version-note-title" className="text-lg font-semibold">Save Version Note</h3>
             <form action={saveVersionNoteAction} className="mt-4 space-y-4">
               <input type="hidden" name="agentId" value={selectedAgent.id} />
               <label className="block text-xs uppercase tracking-wider text-accent">
@@ -203,7 +212,7 @@ export default async function AgentsPage({
               </div>
             </form>
           </div>
-        </div>
+        </Dialog>
       ) : null}
     </section>
   );

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { getAgentHostHealth } from "@/lib/agent-host/update";
 import { requireRole } from "@/lib/auth";
 import { requireSessionUser } from "@/lib/auth";
+import { Dialog } from "@/components/dialog";
 import { ListPager } from "@/components/list-pager";
 import type { RawParams } from "@/components/list-filters";
 import { adminErrorSentence } from "@/lib/error-messages";
@@ -454,9 +455,13 @@ export default async function AdminPage({
       ) : null}
 
       {params.modal === "inviteUserModal" ? (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/80 p-4">
+        <Dialog
+          labelledBy="invite-user-title"
+          closeHref="/admin?tab=userManagement"
+          className="fixed inset-0 z-20 flex items-center justify-center bg-black/80 p-4"
+        >
           <div className="rf-panel rf-clip w-full max-w-md p-6">
-            <h3 className="text-lg font-semibold">Invite User</h3>
+            <h3 id="invite-user-title" className="text-lg font-semibold">Invite User</h3>
             <form action={inviteUserAction} className="mt-4 space-y-4">
               <label className="block text-xs uppercase tracking-wider text-accent">
                 User Email
@@ -480,13 +485,17 @@ export default async function AdminPage({
               </div>
             </form>
           </div>
-        </div>
+        </Dialog>
       ) : null}
 
       {params.modal === "editUserRoleModal" && editingUser ? (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/80 p-4">
+        <Dialog
+          labelledBy="edit-role-title"
+          closeHref="/admin?tab=userManagement"
+          className="fixed inset-0 z-20 flex items-center justify-center bg-black/80 p-4"
+        >
           <div className="rf-panel rf-clip w-full max-w-md p-6">
-            <h3 className="text-lg font-semibold">Edit User Role</h3>
+            <h3 id="edit-role-title" className="text-lg font-semibold">Edit User Role</h3>
             <form action={editUserRoleAction} className="mt-4 space-y-4">
               <input type="hidden" name="userId" value={editingUser.id} />
               <label className="block text-xs uppercase tracking-wider text-accent">
@@ -511,7 +520,7 @@ export default async function AdminPage({
               </div>
             </form>
           </div>
-        </div>
+        </Dialog>
       ) : null}
     </section>
   );
