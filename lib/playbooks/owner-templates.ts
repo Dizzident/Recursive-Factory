@@ -28,6 +28,7 @@ export const ARCHITECT_TEMPLATE: PlaybookTemplate = {
   enabled: false,
   trigger: { kind: "cron", cron: "0 5 * * 1" },
   owner: true,
+  supervises: ["plan", "build"],
   ownedPaths: [...OWNER_DOC_PATHS.architect],
   reviewPaths: [
     "package.json",
@@ -68,6 +69,7 @@ export const SECURITY_TEMPLATE: PlaybookTemplate = {
   enabled: false,
   trigger: { kind: "cron", cron: "30 3 * * *" },
   owner: true,
+  supervises: ["plan", "build"],
   ownedPaths: [...OWNER_DOC_PATHS.security],
   reviewPaths: [
     "lib/auth*",

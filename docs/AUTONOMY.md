@@ -96,6 +96,8 @@ Owner playbooks (`docs/OWNERS.md`) take decisions off the user's plate inside th
 - **Owners still object after the revisions**: the session is closed and its tasks are planned again after 30 minutes with the owners' notes in the brief (`replanAfterOwnerReview`), even when a hard stop, an escalation or a possible weakening would also ask; the notes include those concerns. After `MAX_OWNER_REPLANS` (2) such sends for a task, the user is asked. An owner that could not review, or a policy that asks for every plan, asks at once.
 - **Weakening** a security policy is escalated even if the owner approved; tightening is the owner's call (`lib/playbooks/policy-diff.ts`).
 - Every owner decision is an audit entry (`owner_review`) and a run in the owner's history.
+- **Instructions** to planners and builders (`docs/OWNERS.md`): a first version, a removed or reworded rule, or an added line a check finds anything in makes accepting the work ask a person, whatever the preset.
+- **Digest measures**: the orchestrator's Daily digest ends with sessions, plan revisions, finished-work send-backs and answered person decisions, per session: before and since the first accepted instruction, or the last 7 days against the 7 before while there is none. It is a plain comparison and shows no cause.
 
 ## Workflows
 

@@ -46,6 +46,7 @@ import { AttentionPanel } from "@/components/attention-panel";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { createAttentionItem, createPlaybookRun, listAttentionItemsForUser, updatePlaybookRun } from "@/lib/mock-db";
+import { recordInstructionCorrection } from "@/lib/playbooks/instruction-proposals";
 import { canManagePlaybooks } from "@/lib/playbooks/access";
 import type { UserRole } from "@/lib/types";
 import { makeFactoryProject, makePlaybook } from "./playbooks-helpers";
@@ -225,5 +226,49 @@ describe("playbook pages", () => {
     expect(await redirectOf(PlaybookDetailPage({ params: Promise.resolve({ playbookId: playbook.id }), searchParams: noQuery }))).toBe("/playbooks");
     const list = renderToStaticMarkup(await PlaybooksPage({ searchParams: noQuery }));
     expect(list).not.toContain("Foreign playbook");
+  });
+});
+
+describe("an owner's page", () => {
+  const owner = () => {
+    const project = makeFactoryProject();
+    const playbook = makePlaybook({ name: "Design owner", projectId: project.id, owner: true, ownedPaths: ["docs/architecture/**"] });
+    recordInstructionCorrection(playbook, { rule: "Record the design choice.", recurring: false }, { sessionId: "s-77", kind: "work", reason: "No record was written.", at: "2026-12-20T00:00:00.000Z" });
+    return playbook;
+  };
+  const render = async (playbookId: string) => renderToStaticMarkup(await PlaybookDetailPage({ params: Promise.resolve({ playbookId }), searchParams: noQuery }));
+
+  it("shows what it instructs and the corrections behind its proposed rules", async () => {
+    const playbook = owner();
+    await signInAs("admin");
+    const html = await render(playbook.id);
+    expect(html).toContain("Instructions to planners and builders");
+    expect(html).toContain("planning and building");
+    expect(html).toContain("Record the design choice.");
+    expect(html).toContain("No record was written.");
+  });
+
+  it("pages the corrections, newest first", async () => {
+    const playbook = owner();
+    for (let n = 0; n < 50; n += 1) {
+      const at = new Date(Date.UTC(2026, 11, 21, 0, n)).toISOString();
+      recordInstructionCorrection(playbook, { rule: `Later rule number ${n}x.` }, { sessionId: "s-78", kind: "work", reason: "Again.", at });
+    }
+    await signInAs("admin");
+    const first = await render(playbook.id);
+    expect(first).toContain("Later rule number 49x.");
+    expect(first).not.toContain("Record the design choice.");
+    const cursor = /ins_cursor=([\w-]+)/.exec(first)![1];
+    const second = renderToStaticMarkup(await PlaybookDetailPage({ params: Promise.resolve({ playbookId: playbook.id }), searchParams: Promise.resolve({ ins_cursor: cursor }) }));
+    expect(second).toContain("Record the design choice.");
+    expect(second).not.toContain("Later rule number 49x.");
+  });
+
+  it("shows none of it to a user who may not see the project or manage playbooks", async () => {
+    const playbook = owner();
+    for (const account of ["power", "dev"] as const) {
+      await signInAs(account);
+      expect(await redirectOf(PlaybookDetailPage({ params: Promise.resolve({ playbookId: playbook.id }), searchParams: noQuery }))).toBeTruthy();
+    }
   });
 });
