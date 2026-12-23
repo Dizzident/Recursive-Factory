@@ -158,6 +158,17 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("asks to read the code before documenting what the app does or does not do", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "Before committing a document line you add or change that says what app code does, reads or checks, or does not do, search for every code path that uses that input or data and read it.",
+      "This includes `Enforced by` cells in `docs/architecture/conventions.md`.",
+      "A negative claim (`does not read`, `nothing checks`) needs that search too.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("keeps plan edits to the session's own task", () => {
     expect(sessionSection()).toContain(
       "In `IMPLEMENTATION_PLAN.md`, tick or edit only the checkbox lines of your own task. Never tick, reword, reorder or reformat another task's lines; record new work as new lines.",
