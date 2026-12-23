@@ -1138,7 +1138,8 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
   });
 });
 
-describe("lint after a merge (it-593)", () => {
+// Real git in a root-owned checkout, like the groups above: as root the merge runs as the project's user, who cannot read it.
+describe.skipIf(process.getuid?.() === 0)("lint after a merge (it-593)", () => {
   const SECRET = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
   const onlyLint = (_cwd: string, name: string) => name === "lint";
 
