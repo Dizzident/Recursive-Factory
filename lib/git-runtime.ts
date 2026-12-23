@@ -67,7 +67,7 @@ function resolveMode(mode?: GitRuntimeMode): GitRuntimeMode {
  *  - before a GitHub operation for a checkout its config is checked for settings that run programs or
  *    reroute/downgrade traffic (proxies, sslVerify, url rewrites, filters, includes…) and refused if present.
  */
-const HARDENING_ARGS = [
+export const HARDENING_ARGS = [
   "-c",
   "core.hooksPath=/dev/null",
   "-c",
