@@ -551,6 +551,11 @@ export function defaultBranchHasHeldFiles(input: {
  * is moved to `fallbackBranch` first), never forced, to the project's GitHub repository by explicit URL
  * (not the checkout's own remote config) and without hooks, through the git user (lib/git-network.ts).
  */
+/** Where uncommitted work and unpushed commits are saved (`rf/rescued-…`). Local only: never pushed. */
+export function isRescueBranch(branch: string): boolean {
+  return /(^|\/)rf\/rescued-/i.test(branch);
+}
+
 export function pushSessionBranch(input: {
   projectId: string;
   parentRepositoryPath: string;
@@ -601,7 +606,7 @@ export function pushSessionBranch(input: {
     branch = input.fallbackBranch;
   }
 
-  if (!SAFE_BRANCH_NAME.test(branch) || branch === input.defaultBranch) {
+  if (isRescueBranch(branch) || !SAFE_BRANCH_NAME.test(branch) || branch === input.defaultBranch) {
     return { ok: false, error: "git_failure", errorDescription: `Refusing to push branch "${branch}".` };
   }
   const commits = aheadOf(`refs/heads/${branch}`);

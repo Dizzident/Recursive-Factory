@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import type { ParallelSummary } from "@/lib/parallel/summary";
+import { formatSeconds, INTEGRATION_STATUS_LABELS } from "@/lib/session-status";
 
 const INTEGRATION_LABEL: Record<ParallelSummary["integration"]["status"], string> = {
   empty: "Nothing merged yet",
@@ -40,6 +41,26 @@ export function ParallelSessionsPanel({ projectId, summary }: { projectId: strin
         </ul>
       )}
 
+      {summary.failedInstalls.total ? (
+        <div>
+          <h3 className="text-xs font-bold uppercase tracking-wider text-danger">Failed dependency installs ({summary.failedInstalls.total})</h3>
+          <p className="mt-1 text-xs text-muted">Open a session and ask its agent to run npm ci and fix what it reports.</p>
+          <ul className="mt-1 space-y-1 text-sm">
+            {summary.failedInstalls.newest.map((session) => (
+              <li key={session.id}>
+                <Link href={`/projects/${projectId}/sessions/${session.id}`} className="text-accent">
+                  {session.title}
+                </Link>{" "}
+                <span className="text-muted">— npm ci failed after {formatSeconds(session.durationMs)}</span>
+              </li>
+            ))}
+          </ul>
+          {summary.failedInstalls.total > summary.failedInstalls.newest.length ? (
+            <p className="mt-1 text-xs text-muted">Showing the newest {summary.failedInstalls.newest.length}.</p>
+          ) : null}
+        </div>
+      ) : null}
+
       <div>
         <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Waiting</h3>
         {summary.waitingSessions.length === 0 && summary.waitingBatches.length === 0 ? (
@@ -75,7 +96,7 @@ export function ParallelSessionsPanel({ projectId, summary }: { projectId: strin
           <ul className="mt-2 space-y-1 text-xs text-muted">
             {summary.integrationSessions.map((session) => (
               <li key={session.id}>
-                {session.id}: {session.status.replace("_", " ")}
+                {session.id}: {INTEGRATION_STATUS_LABELS[session.status]}
                 {session.message ? ` — ${session.message}` : ""}
               </li>
             ))}

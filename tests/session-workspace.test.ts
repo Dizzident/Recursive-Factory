@@ -247,7 +247,7 @@ describe.skipIf(process.getuid?.() === 0)("worktree lifecycle of sessions with r
     updateSessionClaudeRuntime({ sessionId: session.id, claudeSessionId: "claude-1" });
     recordAgentTurn(session.id, { state: "working" });
 
-    // The worktree vanished (a rescue removal); recovery recreates it from the rescued branch.
+    // The worktree vanished (a rescue removal); recovery recreates it from the session branch, not the rescue branch.
     const { removeSessionWorktree } = await import("@/lib/git-worktrees");
     removeSessionWorktree({ projectId: PROJECT, sessionId: session.id, sourceCodeRoot: getSystemSettings().sourceCodeRoot, mode: "real" });
     expect(existsSync(made.cwd)).toBe(false);
@@ -261,7 +261,9 @@ describe.skipIf(process.getuid?.() === 0)("worktree lifecycle of sessions with r
     const options = (spawn.mock.calls[0] as unknown as [string, string[], { cwd: string }])[2];
     expect(options.cwd).toBe(made.cwd);
     expect(readFileSync(join(made.cwd, "work.txt"), "utf8")).toBe("committed\n");
-    expect(readFileSync(join(made.cwd, "wip.txt"), "utf8")).toBe("uncommitted\n");
+    expect(existsSync(join(made.cwd, "wip.txt"))).toBe(false);
+    const rescue = git(shared, "branch", "--list", `rf/rescued-session-${session.id}-*`, "--format=%(refname:short)");
+    expect(git(shared, "show", `${rescue}:wip.txt`)).toBe("uncommitted");
     expect(git(shared, "rev-parse", "--abbrev-ref", "HEAD")).toBe(defaultBranch());
     expect(RESTART_MESSAGE).toContain("git status");
   });

@@ -1,6 +1,6 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { APPROVE_OPTION, requestDecision } from "@/lib/autonomy/decisions";
-import { clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
+import { checkRetrySpend, clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
 import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy";
 import type { AcceptanceChecks, GateOutcome } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
@@ -364,7 +364,9 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
     if (!(await containsIntegration(session, deps))) {
       const attempts = recordFailure("integration_update", sessionId);
       const detail = session.integrationState?.message ?? "";
-      if (attempts <= policy.rules.escalation.maxFailures) {
+      // A session a person retried is resumed only within the spend budget; over it, a person is asked.
+      const overBudget = session.integrationState?.retried && checkRetrySpend(policy.rules, projectId, sessionId).outcome === "ask";
+      if (attempts <= policy.rules.escalation.maxFailures && !overBudget) {
         const info = refreshHandBack(session, { kind: handedBack, cwd: sessionWorkingDirectory(session), mode: deps.gitMode });
         const started = await (deps.startAgent ?? startAgentInBackground)({
           sessionId,
@@ -494,6 +496,8 @@ export async function concludeFinishedTurn(
     (candidate) => candidate.needsPerson && (inspection.changedFiles?.includes(candidate.path) ?? true)
   );
   const instructionNote = instructions.length ? `\n\n${describeInstructionCandidates(instructions)}` : "";
+  // A session a person retried is resumed only within the spend budget; over it, a person is asked.
+  const overBudget = Boolean(getSessionById(sessionId)?.integrationState?.retried) && checkRetrySpend(policy.rules, projectId, sessionId).outcome === "ask";
   const acceptAction = {
     type: "accept_work" as const,
     sessionId,
@@ -524,7 +528,7 @@ export async function concludeFinishedTurn(
   const dirtyKey = `unfinished_dirty:${sessionId}`;
   const dirtyNow = inspection.clean ? "" : [...inspection.dirtyFiles].sort().join("\n");
   const sameDirtyAgain = Boolean(dirtyNow) && readMetadataValue(dirtyKey) === dirtyNow;
-  if (unfinished.length && policy.rules.sessionAcceptance !== "ask" && !asksForPerson(turn.lastText ?? "") && !sameDirtyAgain) {
+  if (unfinished.length && !overBudget && policy.rules.sessionAcceptance !== "ask" && !asksForPerson(turn.lastText ?? "") && !sameDirtyAgain) {
     const limit = Math.min(MAX_UNFINISHED_HANDBACKS, policy.rules.escalation.maxFailures);
     if (failureCount("unfinished", sessionId) < limit) {
       const started = await (deps.startAgent ?? startAgentInBackground)({ sessionId, message: buildUnfinishedHandBackMessage(unfinished) });
@@ -551,7 +555,7 @@ export async function concludeFinishedTurn(
     }
     if (review.status === "changes_requested") {
       const attempts = recordFailure("owner_review", sessionId);
-      if (attempts <= policy.rules.escalation.maxFailures) {
+      if (attempts <= policy.rules.escalation.maxFailures && !overBudget) {
         const started = await (deps.startAgent ?? startAgentInBackground)({ sessionId, message: buildOwnerHandBackMessage(review.reasons) });
         if (started.ok) {
           recordAutopilotEvent({ projectId, ruleId: "owner_review", kind: "automatic", summary: `Sent ${sessionId} back to the owners' requested changes`, outcome: review.reasons.join(" | "), refs: { sessionId } });

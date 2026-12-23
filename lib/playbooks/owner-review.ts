@@ -224,7 +224,7 @@ export function changeLogLineFor(content: string, sessionId: string): string | u
  * The change log as committed on the integration branch of the project's shared checkout, read by git as the project
  * user as a committed blob, never from a worktree file. `undefined`: it could not be read (no checkout, branch or file, or
  * more output than git may return), so nothing is known to be logged. Sessions of the project can write that branch and
- * repository (threat-model gap 44).
+ * repository (threat-model gap 45).
  */
 function readIntegrationChangeLog(projectId: string, mode?: GitRuntimeMode): string | undefined {
   try {

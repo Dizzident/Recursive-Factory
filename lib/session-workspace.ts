@@ -99,7 +99,11 @@ async function doPrepare(sessionId: string, deps: WorkspaceDeps): Promise<Sessio
       worktreePath: result.path,
       baseBranch: result.baseBranch,
       branchName: result.branch,
-      ...(result.baseCommit ? { baseCommit: result.baseCommit } : {})
+      ...(result.baseCommit ? { baseCommit: result.baseCommit } : {}),
+      // Only when an install ran: a later start that finds `node_modules` must not erase a failure.
+      ...(result.dependencies === "installed" || result.dependencies === "failed"
+        ? { dependencyInstall: { outcome: result.dependencies, durationMs: result.dependencyInstallMs ?? 0, at: new Date().toISOString() } }
+        : {})
     });
     return { ok: true, cwd: result.path, worktree: true, branch: result.branch };
   } catch (error) {

@@ -820,3 +820,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-768 (s-1368): plans include the change-log line for Security builder instructions
 
 - [x] it-768: `AGENTS.md`, the planner prompt and the Security planning consult say a Security builder instruction needs a change-log line in the same commit (wording only; `tests/agents-instructions.test.ts`, `tests/session-plan.test.ts`, `tests/owners-planning.test.ts`)
+## Application updates it-530, it-531, it-532 (s-1333): integration state, deletion cleanup, install cost
+
+- [x] it-530: the session page shows the integration state and waiting reason, with a retry button after an escalation
+- [x] it-531: deleting a project removes its session and integration worktrees, and a squash-merged `rf/integration` is reset
+- [x] it-532: each worktree's `npm ci` duration and outcome is recorded, and failures are shown on the project page
