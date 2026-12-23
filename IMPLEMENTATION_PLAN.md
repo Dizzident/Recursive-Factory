@@ -787,3 +787,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-732 (s-1353): finished-work reviewers see the verified approval note in full
 
 - [x] it-732: owners reviewing finished work see each approval note from the decision records up to 4000 characters, quoted; a cut note turns an approval into a question; the plan step's text is left out of their workflow notes (`tests/owners-review.test.ts`, `tests/workflows-delivery.test.ts`)
+
+## Scaffolding update it-749 (s-1357): read the code before documenting what it does
+
+- [x] it-749: `AGENTS.md` session rules ask to read the code paths before committing a document line about what app code does or does not do, `Enforced by` cells included; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts` checks only the wording)
