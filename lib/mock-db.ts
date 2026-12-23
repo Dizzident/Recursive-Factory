@@ -1,6 +1,6 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { dirname, join } from "node:path";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { ALL_PROJECTS, emitDispatchEvent } from "@/lib/dispatch/events";
 import {
   addOrSyncSubmodule,
@@ -18,7 +18,8 @@ import { removeGitMirrors, type GitHubRepository } from "@/lib/git-network";
 
 import { demoNow, seededIso } from "@/lib/demo-seed";
 import { getDb } from "@/lib/db/connection";
-import { applyProjectOwnership } from "@/lib/project-user-runtime";
+import { isSafeRelativePath, makeProjectDirectory, ProjectFileError, writeProjectFile } from "@/lib/project-files";
+import { applyProjectOwnership, ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { deploymentPathOverrides, resolveRuntimeDataRoot, resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 import { decryptSecret, encryptSecret, type EncryptedSecret } from "@/lib/security/secrets";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -3315,19 +3316,25 @@ export function checkoutProjectRepositories(input: {
     return undefined;
   }
 
-  const configuredStoragePath = input.destinationRoot?.trim() || getSystemSettings().sourceCodeRoot;
-  const runtimePaths = ensureProjectRuntimeLayout({
-    storagePath: configuredStoragePath,
-    projectId: input.projectId
-  });
-  if (!runtimePaths.ok) {
-    return undefined;
+  // An export destination is named by the caller: the app creates and owns nothing there, everything is done as the
+  // project's user.
+  const destinationRoot = input.destinationRoot?.trim();
+  const configuredStoragePath = destinationRoot || getSystemSettings().sourceCodeRoot;
+  let projectRootPath: string;
+  let parentRepositoryPath: string;
+  if (destinationRoot) {
+    projectRootPath = join(destinationRoot, input.projectId);
+    parentRepositoryPath = join(destinationRoot, parentRepository.githubRepoName);
+  } else {
+    const runtimePaths = ensureProjectRuntimeLayout({
+      storagePath: configuredStoragePath,
+      projectId: input.projectId
+    });
+    if (!runtimePaths.ok) {
+      return undefined;
+    }
+    ({ projectRootPath, parentRepositoryPath } = runtimePaths.value);
   }
-
-  const projectRootPath = runtimePaths.value.projectRootPath;
-  const parentRepositoryPath = input.destinationRoot?.trim()
-    ? join(configuredStoragePath, parentRepository.githubRepoName)
-    : runtimePaths.value.parentRepositoryPath;
   const timestamp = new Date().toISOString();
   const modules = listServiceRepositories(project.id);
 
@@ -3348,19 +3355,24 @@ export function checkoutProjectRepositories(input: {
     }
   }
 
-  mkdirSync(parentRepositoryPath, { recursive: true });
+  // The checkout is the project user's: it can hold links, so every folder and file is made as that user.
+  const owner = ensureProjectUnixIdentity(project.id);
+  if (destinationRoot) {
+    makeProjectDirectory(owner, projectRootPath);
+  }
+  makeProjectDirectory(owner, parentRepositoryPath);
   // A real git checkout is the source of truth: writing the stored guide files, .gitmodules and module stubs
   // over it clobbered the repository's own AGENTS.md/CLAUDE.md (and reverted changes made by sessions).
   // Materialize them only for non-git trees (simulated runtime, exports to a separate destination).
   const isGitCheckout = existsSync(join(parentRepositoryPath, ".git"));
   if (!isGitCheckout) {
-    writeFileSync(join(parentRepositoryPath, "AGENTS.md"), parentRepository.agentsMdContent, "utf8");
-    writeFileSync(join(parentRepositoryPath, "CLAUDE.md"), parentRepository.claudeMdContent, "utf8");
+    writeProjectFile(owner, join(parentRepositoryPath, "AGENTS.md"), parentRepository.agentsMdContent);
+    writeProjectFile(owner, join(parentRepositoryPath, "CLAUDE.md"), parentRepository.claudeMdContent);
 
     const gitmodulesContent = modules
       .map((repo) => [`[submodule "${repo.submodulePath}"]`, `\tpath = ${repo.submodulePath}`, `\turl = ${repo.githubUrl}`].join("\n"))
       .join("\n\n");
-    writeFileSync(join(parentRepositoryPath, ".gitmodules"), gitmodulesContent, "utf8");
+    writeProjectFile(owner, join(parentRepositoryPath, ".gitmodules"), gitmodulesContent);
   }
 
   const modulePaths = modules.map((repo) => {
@@ -3368,12 +3380,17 @@ export function checkoutProjectRepositories(input: {
     if (isGitCheckout) {
       return modulePath;
     }
-    mkdirSync(modulePath, { recursive: true });
-    writeFileSync(join(modulePath, "README.md"), `# ${repo.name}\n\n${repo.description}\n\nRemote: ${repo.githubUrl}\n`, "utf8");
-    for (const file of listRepositoryGeneratedFiles(repo.id)) {
+    const files = listRepositoryGeneratedFiles(repo.id);
+    const unsafe = [repo.submodulePath, ...files.map((file) => file.path)].find((path) => !isSafeRelativePath(path));
+    if (unsafe !== undefined) {
+      throw new ProjectFileError("outside", unsafe);
+    }
+    makeProjectDirectory(owner, modulePath);
+    writeProjectFile(owner, join(modulePath, "README.md"), `# ${repo.name}\n\n${repo.description}\n\nRemote: ${repo.githubUrl}\n`);
+    for (const file of files) {
       const filePath = join(modulePath, file.path);
-      mkdirSync(dirname(filePath), { recursive: true });
-      writeFileSync(filePath, file.content, "utf8");
+      makeProjectDirectory(owner, dirname(filePath));
+      writeProjectFile(owner, filePath, file.content);
     }
     return modulePath;
   });

@@ -1,15 +1,18 @@
 import { createHash } from "node:crypto";
-import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 
 import { readProjectClaudeOAuthToken } from "@/lib/claude/oauth-token-store";
+import { getLogger, serializeError } from "@/lib/logging/logger";
 import { buildMaintenanceEnv } from "@/lib/maintenance-command";
+import { createProjectFile } from "@/lib/project-files";
 import { resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 
 const UID_MIN = Number(process.env.RF_PROJECT_UID_MIN || "20000");
 const UID_RANGE = Number(process.env.RF_PROJECT_UID_RANGE || "40000");
 const DEFAULT_HOME_MODE = 0o700;
+const HOME_ROOT_MODE = 0o711;
 // Group-shared, closed to everyone else: one project's agent must not read another project's code.
 const PROJECT_DIR_MODE = 0o2770;
 
@@ -38,6 +41,7 @@ export function stripAppSecrets(env: Record<string, string | undefined>): NodeJS
 }
 const MAX_COLLISION_RETRIES = 128;
 const APP_USER_FALLBACK = process.env.RF_APP_USER || "root";
+const logger = getLogger("project-user-runtime");
 
 const ALLOWED_COMMANDS = new Set(["git", "mkdir", "rm", "chown", "chmod", "tee", "touch"]);
 /** Commands the autopilot runs asynchronously as the project user to verify a checkout (see runAsProjectUserAsync). */
@@ -165,8 +169,13 @@ function ensureUser(identity: ProjectUnixIdentity): void {
 }
 
 function ensureHome(identity: ProjectUnixIdentity): void {
-  mkdirSync(resolveUserHomeRoot(), { recursive: true, mode: PROJECT_DIR_MODE });
+  // Project users must pass through (not list) the home root: their own files are read as them. An existing folder is
+  // left as the operator made it.
+  if (mkdirSync(resolveUserHomeRoot(), { recursive: true, mode: HOME_ROOT_MODE })) {
+    chmodSync(resolveUserHomeRoot(), HOME_ROOT_MODE);
+  }
   mkdirSync(identity.homeDir, { recursive: true, mode: DEFAULT_HOME_MODE });
+  // Safe as root: the home root belongs to the app, so no project can put a link where its home is.
   if (isRootRuntime()) {
     chownSync(identity.homeDir, identity.uid, identity.gid);
   }
@@ -182,14 +191,15 @@ export const AGENT_GIT_NAME = "Recursive Factory Agent";
  */
 export function writeDefaultGitIdentity(identity: Pick<ProjectUnixIdentity, "homeDir" | "username" | "uid" | "gid">): void {
   const gitconfigPath = join(identity.homeDir, ".gitconfig");
-  if (existsSync(gitconfigPath)) {
+  // Only spares a process when something is already there; the write itself never replaces or follows anything.
+  if (lstatSync(gitconfigPath, { throwIfNoEntry: false })) {
     return;
   }
-  writeFileSync(gitconfigPath, `[user]\n\tname = ${AGENT_GIT_NAME}\n\temail = ${identity.username}@recursive-factory.invalid\n`, {
-    mode: 0o644
-  });
-  if (isRootRuntime()) {
-    chownSync(gitconfigPath, identity.uid, identity.gid);
+  try {
+    createProjectFile(identity, gitconfigPath, `[user]\n\tname = ${AGENT_GIT_NAME}\n\temail = ${identity.username}@recursive-factory.invalid\n`);
+  } catch (error) {
+    // The project still starts; its commits fail until the identity can be written.
+    logger.warn("could not write the default git identity", { file: gitconfigPath, error: serializeError(error) });
   }
 }
 
@@ -304,7 +314,7 @@ export function withProjectEnv(projectId: string, baseEnv?: NodeJS.ProcessEnv): 
 
   // A project's own Claude login wins; otherwise the deployment-wide CLAUDE_CODE_OAUTH_TOKEN (from
   // `claude setup-token`) lets every project use the operator's Claude account without a per-project login.
-  const storedToken = readProjectClaudeOAuthToken(identity.homeDir);
+  const storedToken = readProjectClaudeOAuthToken(identity);
   if (storedToken) {
     merged.CLAUDE_CODE_OAUTH_TOKEN = storedToken;
   } else if (!merged.CLAUDE_CODE_OAUTH_TOKEN?.trim()) {
@@ -441,6 +451,8 @@ export interface AsyncRunResult {
 
 /** Output beyond this is silently dropped; a caller that must see everything treats output this long as cut. */
 export const MAX_ASYNC_OUTPUT = 200_000;
+/** With `maintenanceEnv`: how long the pipes may stay open after the process has exited. */
+const EXIT_GRACE_MS = 2_000;
 
 /**
  * Runs an allowlisted command as the project user without blocking the server (typecheck and tests take minutes).
@@ -449,6 +461,9 @@ export const MAX_ASYNC_OUTPUT = 200_000;
  * `maintenanceEnv` swaps the stripped environment for the maintenance allow list (buildMaintenanceEnv) with the
  * project user's HOME, USER and LOGNAME, without withProjectEnv: no Claude login or unlisted variable. Only the
  * dependency audit uses it (tests/npm-audit-project-user.test.ts).
+ *
+ * It also stops waiting for pipes that stay open after exit (a process that left the group holds them, out of the
+ * timeout kill's reach): they are closed after a grace period and the result reads as `timedOut`.
  */
 export function runAsProjectUserAsync(input: {
   projectId: string;
@@ -500,12 +515,23 @@ export function runAsProjectUserAsync(input: {
     child.stderr?.on("data", (chunk: Buffer) => {
       stderr = append(stderr, chunk);
     });
+    let grace: NodeJS.Timeout | undefined;
+    if (input.maintenanceEnv) {
+      child.on("exit", () => {
+        grace = setTimeout(() => {
+          timedOut = true;
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        }, EXIT_GRACE_MS);
+      });
+    }
     child.on("error", (error) => {
       clearTimeout(timer);
       resolvePromise({ status: null, stdout, stderr: `${stderr}${error.message}`, timedOut });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearTimeout(grace);
       resolvePromise({ status: code, stdout, stderr, timedOut });
     });
   });

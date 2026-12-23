@@ -74,6 +74,11 @@ export async function runNpmAudit(projectId: string, checkout: string): Promise<
       throw new Error("the checkout's git config holds a setting the app refuses");
     }
 
+    // npm would prefer a shrinkwrap to the lockfile; auditing the lockfile alone could read clean when it is stale.
+    const tree = await run("git", [...git, "--no-replace-objects", "ls-tree", "--name-only", "HEAD", "--", "npm-shrinkwrap.json"], GIT_TIMEOUT_MS);
+    if (tree.timedOut || tree.status !== 0) throw new Error("the committed files could not be listed");
+    if (tree.stdout.trim()) throw new Error("the repository commits npm-shrinkwrap.json, which this audit does not read");
+
     for (const { name, maxBytes } of PACKAGE_FILES) {
       const blob = await capture("git", [...git, "--no-replace-objects", "cat-file", "blob", `HEAD:${name}`], GIT_TIMEOUT_MS, `stdout-${name}`, maxBytes);
       if (blob.status !== 0) throw new Error(`the committed ${name} could not be read`);

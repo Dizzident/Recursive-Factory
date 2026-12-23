@@ -270,6 +270,13 @@ describe("checkout of a real git repository", () => {
     updateParentRepositoryGuideContent(project.id, "# Stored template");
     const { makePassableTempDir } = await import("./temp");
     const root = makePassableTempDir("rf-real-checkout-");
+    // An export destination is written as the project's user, which as root (CI) must therefore own it.
+    if (process.getuid?.() === 0) {
+      const { chownSync } = await import("node:fs");
+      const { ensureProjectUnixIdentity } = await import("@/lib/project-user-runtime");
+      const { uid, gid } = ensureProjectUnixIdentity(project.id);
+      chownSync(root, uid, gid);
+    }
     try {
       const repoPath = join(root, getParentRepositoryByProjectId(project.id)!.githubRepoName);
       mkdirSync(join(repoPath, ".git"), { recursive: true });

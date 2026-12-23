@@ -7,6 +7,9 @@ import {
   sanitizeClaudeTerminalDebugText,
   writeProjectClaudeOAuthToken
 } from "@/lib/claude/oauth-token-store";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+
+const logger = getLogger("claude.auth-terminal");
 
 export type AuthTerminalSessionStatus = "active" | "ended" | "expired" | "error";
 
@@ -198,13 +201,30 @@ function captureOAuthToken(record: AuthTerminalSessionRecord, chunk: string): vo
     return;
   }
 
-  writeProjectClaudeOAuthToken({
-    homeDir: record.projectHomeDir,
-    token,
-    uid: record.uid,
-    gid: record.gid
-  });
+  // Also remembered when the write fails: it would otherwise be tried again for every later chunk of output.
   record.lastCapturedTokenHash = tokenHash;
+  try {
+    writeProjectClaudeOAuthToken({
+      homeDir: record.projectHomeDir,
+      token,
+      uid: record.uid,
+      gid: record.gid
+    });
+  } catch (error) {
+    // This runs in the terminal's output handler: a throw here would stop the app.
+    logger.error("could not store the captured Claude login", {
+      userId: record.session.userId,
+      projectId: record.session.projectId,
+      error: serializeError(error)
+    });
+    appendHistory(record, "status", "oauth_token.store_failed");
+    broadcast(record, {
+      type: "status",
+      status: record.session.status,
+      message: "Claude printed a token, but it could not be stored for this project user."
+    });
+    return;
+  }
   appendHistory(record, "status", `oauth_token.captured hash=${tokenHash}`);
   broadcast(record, {
     type: "status",

@@ -51,7 +51,7 @@ interface Reply {
 }
 
 let calls: Call[] = [];
-let replies: { npm: Reply; config: Reply; blob: Record<string, Reply> };
+let replies: { npm: Reply; config: Reply; tree: Reply; blob: Record<string, Reply> };
 let realGit = false;
 
 function fakeChild(reply: Reply, stdio: unknown[]) {
@@ -103,7 +103,7 @@ async function load() {
       }
       if (realGit) return real.spawn(command, args, options as never);
       const name = args.at(-1) ?? "";
-      const reply = args.includes("config") ? replies.config : (replies.blob[name.replace("HEAD:", "")] ?? { status: 128 });
+      const reply = args.includes("config") ? replies.config : args.includes("ls-tree") ? replies.tree : (replies.blob[name.replace("HEAD:", "")] ?? { status: 128 });
       return fakeChild(reply, options.stdio);
     }
   }));
@@ -133,6 +133,7 @@ beforeEach(() => {
   replies = {
     npm: { stdout: REPORT, status: 1 },
     config: { stdout: "core.bare=false\n" },
+    tree: { stdout: "" },
     blob: { "package.json": { stdout: PACKAGE_JSON }, "package-lock.json": { stdout: LOCK_JSON } }
   };
   vi.stubEnv("RF_USER_HOME_ROOT", makePassableTempDir("rf-audit-homes-"));
@@ -159,7 +160,7 @@ describe("npm audit runs as the project's user", () => {
     const text = await collectNpmAudit(context(checkout()));
 
     expect(text).toContain("lodash [high]");
-    expect(calls.map((call) => call.command)).toEqual(["git", "git", "git", "npm"]);
+    expect(calls.map((call) => call.command)).toEqual(["git", "git", "git", "git", "npm"]);
     const allowed = new Set([...MAINTENANCE_ENV_KEYS, "USER", "LOGNAME"]);
     for (const { options } of calls) {
       expect(options.uid).toBe(identity.uid);
@@ -199,6 +200,8 @@ describe("npm audit runs as the project's user", () => {
   });
 
   const unknown: Array<[string, () => void]> = [
+    ["a committed shrinkwrap", () => (replies.tree = { stdout: "npm-shrinkwrap.json\n" })],
+    ["an unreadable tree", () => (replies.tree = { status: 128 })],
     ["empty output", () => (replies.npm = { stdout: "", status: 1, stderr: "ENOTFOUND registry.npmjs.org" })],
     ["a spawn error", () => (replies.npm = { spawnError: "spawn npm ENOENT" })],
     ["a signal", () => (replies.npm = { stdout: REPORT, status: null })],
@@ -279,6 +282,16 @@ describe("runAsProjectUserAsync options", () => {
     } finally {
       closeSync(fd);
     }
+  });
+
+  it("with the maintenance environment, returns even when a process outside the group keeps a pipe open", async () => {
+    const { runAsProjectUserAsync } = await load();
+    realGit = true;
+    const started = Date.now();
+    // Real git: the alias leaves a short-lived process in a new session that holds stderr after git has exited.
+    const result = await runAsProjectUserAsync({ ...base, args: ["-c", "alias.linger=!setsid sleep 15 >/dev/null &", "linger"], cwd: tmpdir(), maintenanceEnv: true });
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(result.timedOut).toBe(true);
   });
 
   it("without the options, pipes and caps output and builds the environment as before", async () => {

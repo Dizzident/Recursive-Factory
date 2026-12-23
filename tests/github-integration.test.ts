@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
+import { chownSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -23,6 +24,14 @@ import {
   updateParentRepositoryGuideContent
 } from "@/lib/mock-db";
 import { makePassableTempDir, makeTempDir } from "./temp";
+
+/** An export destination is written as the project's user, which as root (CI) must therefore own it. */
+function giveToProjectUser(projectId: string, path: string): void {
+  if (process.getuid?.() === 0) {
+    const { uid, gid } = ensureProjectUnixIdentity(projectId);
+    chownSync(path, uid, gid);
+  }
+}
 
 describe("github integration", () => {
   it("creates a parent repository for each new project", () => {
@@ -138,6 +147,7 @@ describe("github integration", () => {
     updateParentRepositoryGuideContent(project.id, guideContent);
 
     const checkoutRoot = makePassableTempDir("rf-checkout-");
+    giveToProjectUser(project.id, checkoutRoot);
     try {
       const checkout = checkoutProjectRepositories({ projectId: project.id, destinationRoot: checkoutRoot });
       expect(checkout).toBeTruthy();
@@ -197,6 +207,7 @@ describe("github integration", () => {
     ]);
 
     const checkoutRoot = makePassableTempDir("rf-checkout-init-files-");
+    giveToProjectUser(project.id, checkoutRoot);
     try {
       const checkout = checkoutProjectRepositories({ projectId: project.id, destinationRoot: checkoutRoot });
       expect(checkout).toBeTruthy();

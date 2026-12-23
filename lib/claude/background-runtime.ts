@@ -1,5 +1,3 @@
-import { mkdirSync } from "node:fs";
-
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import type { ResolveClaudeAuthResult } from "@/lib/claude/auth-resolver";
 import { HostUnreachable, ProtocolMismatch, HostRequestError } from "@/lib/agent-host/client";
@@ -18,6 +16,7 @@ import { queueOwnerBootstrapTasks } from "@/lib/playbooks/owner-guidance";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSessionById, getSystemSettings, updateSessionClaudeRuntime } from "@/lib/mock-db";
 import { detectPlanDrift } from "@/lib/plan-drift";
+import { makeProjectDirectory } from "@/lib/project-files";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import { prepareSessionWorkspace } from "@/lib/session-workspace";
 import { transitionSession } from "@/lib/session-lifecycle";
@@ -69,7 +68,7 @@ export async function startAgentInBackground(
   }
   const workingDirectory = workspace.cwd;
   const identity = ensureProjectUnixIdentity(session.projectId);
-  mkdirSync(workingDirectory, { recursive: true });
+  makeProjectDirectory(identity, workingDirectory);
   const resolveAuth = deps.resolveAuth ?? resolveClaudeRuntimeAuth;
   const auth: ResolveClaudeAuthResult = await resolveAuth({
     env: withProjectEnv(session.projectId),

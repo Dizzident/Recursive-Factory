@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import {
@@ -11,7 +11,16 @@ import {
   pushReviewBranchToGitHub
 } from "@/lib/git-network";
 import type { GitNetworkContext } from "@/lib/git-network";
-import { applyProjectOwnership, enforceProjectPath, runAsProjectUser } from "@/lib/project-user-runtime";
+import {
+  isSafeRelativePath,
+  makeProjectDirectory,
+  ProjectFileError,
+  readProjectFile,
+  removeInProject,
+  renameInProject,
+  writeProjectFile
+} from "@/lib/project-files";
+import { ensureProjectUnixIdentity, applyProjectOwnership, enforceProjectPath, runAsProjectUser } from "@/lib/project-user-runtime";
 import type { HeldFiles, ServiceRepository } from "@/lib/types";
 
 export type GitRuntimeMode = "real" | "mock";
@@ -286,38 +295,45 @@ function runGitCommand(input: {
   };
 }
 
-function upsertGitmodulesEntry(parentRepositoryPath: string, submodulePath: string, repoUrl: string): void {
-  const gitmodulesPath = join(parentRepositoryPath, ".gitmodules");
+/** `.gitmodules` is in a checkout the project's user controls: read and written only as that user. */
+function readGitmodules(projectId: string, parentRepositoryPath: string): string | undefined {
+  return readProjectFile(ensureProjectUnixIdentity(projectId), join(parentRepositoryPath, ".gitmodules"));
+}
+
+function writeGitmodules(projectId: string, parentRepositoryPath: string, content: string): void {
+  writeProjectFile(ensureProjectUnixIdentity(projectId), join(parentRepositoryPath, ".gitmodules"), content);
+}
+
+function upsertGitmodulesEntry(projectId: string, parentRepositoryPath: string, submodulePath: string, repoUrl: string): void {
   const section = [`[submodule "${submodulePath}"]`, `\tpath = ${submodulePath}`, `\turl = ${repoUrl}`].join("\n");
-  if (!existsSync(gitmodulesPath)) {
-    writeFileSync(gitmodulesPath, `${section}\n`, "utf8");
+  const current = readGitmodules(projectId, parentRepositoryPath);
+  if (current === undefined) {
+    writeGitmodules(projectId, parentRepositoryPath, `${section}\n`);
     return;
   }
 
-  const current = readFileSync(gitmodulesPath, "utf8");
   const blockPattern = new RegExp(`\\[submodule "${submodulePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\\][\\s\\S]*?(?=\\n\\[submodule "|$)`, "m");
   if (blockPattern.test(current)) {
     const updated = current.replace(blockPattern, section);
-    writeFileSync(gitmodulesPath, updated.endsWith("\n") ? updated : `${updated}\n`, "utf8");
+    writeGitmodules(projectId, parentRepositoryPath, updated.endsWith("\n") ? updated : `${updated}\n`);
     return;
   }
 
   const suffix = current.endsWith("\n") ? "" : "\n";
-  writeFileSync(gitmodulesPath, `${current}${suffix}\n${section}\n`, "utf8");
+  writeGitmodules(projectId, parentRepositoryPath, `${current}${suffix}\n${section}\n`);
 }
 
-function removeGitmodulesEntry(parentRepositoryPath: string, submodulePath: string): void {
-  const gitmodulesPath = join(parentRepositoryPath, ".gitmodules");
-  if (!existsSync(gitmodulesPath)) {
+function removeGitmodulesEntry(projectId: string, parentRepositoryPath: string, submodulePath: string): void {
+  const current = readGitmodules(projectId, parentRepositoryPath);
+  if (current === undefined) {
     return;
   }
-  const current = readFileSync(gitmodulesPath, "utf8");
   const blockPattern = new RegExp(
     `\\n?\\[submodule "${submodulePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\\][\\s\\S]*?(?=\\n\\[submodule "|$)`,
     "m"
   );
   const updated = current.replace(blockPattern, "");
-  writeFileSync(gitmodulesPath, updated.trim().length === 0 ? "" : `${updated.trim()}\n`, "utf8");
+  writeGitmodules(projectId, parentRepositoryPath, updated.trim().length === 0 ? "" : `${updated.trim()}\n`);
 }
 
 function hasLegacySubmodulePath(path: string): boolean {
@@ -390,7 +406,7 @@ export function cloneOrUpdateParentRepository(input: {
 
   if (mode === "mock") {
     try {
-      mkdirSync(parentRepositoryPath, { recursive: true });
+      makeProjectDirectory(ensureProjectUnixIdentity(input.projectId), parentRepositoryPath);
       return { ok: true, value: paths.value };
     } catch (error) {
       return {
@@ -622,12 +638,14 @@ export function addOrSyncSubmodule(input: {
   const mode = resolveMode(input.mode);
   const repository = { owner: input.githubOrg, name: input.githubRepoName };
   const repoUrl = githubRemoteUrl(repository);
-  const absoluteSubmodulePath = join(input.parentRepositoryPath, input.submodulePath);
 
   if (mode === "mock") {
     try {
-      mkdirSync(absoluteSubmodulePath, { recursive: true });
-      upsertGitmodulesEntry(input.parentRepositoryPath, input.submodulePath, repoUrl);
+      if (!isSafeRelativePath(input.submodulePath)) {
+        throw new ProjectFileError("outside", input.submodulePath);
+      }
+      makeProjectDirectory(ensureProjectUnixIdentity(input.projectId), join(input.parentRepositoryPath, input.submodulePath));
+      upsertGitmodulesEntry(input.projectId, input.parentRepositoryPath, input.submodulePath, repoUrl);
       return {
         ok: true,
         value: {
@@ -703,23 +721,21 @@ export function migrateLegacySubmodulePaths(input: {
   }
 
   try {
+    const owner = ensureProjectUnixIdentity(input.projectId);
     for (const migration of migrations) {
-      const oldPathAbsolute = join(input.parentRepositoryPath, migration.oldPath);
-      const newPathAbsolute = join(input.parentRepositoryPath, migration.newPath);
-      if (existsSync(oldPathAbsolute) && !existsSync(newPathAbsolute)) {
-        mkdirSync(join(input.parentRepositoryPath), { recursive: true });
-        renameSync(oldPathAbsolute, newPathAbsolute);
+      if (!isSafeRelativePath(migration.oldPath) || !isSafeRelativePath(migration.newPath)) {
+        throw new ProjectFileError("outside", migration.oldPath);
       }
+      renameInProject(owner, input.parentRepositoryPath, migration.oldPath, migration.newPath);
     }
 
-    const gitmodulesPath = join(input.parentRepositoryPath, ".gitmodules");
-    if (existsSync(gitmodulesPath)) {
-      let content = readFileSync(gitmodulesPath, "utf8");
+    let content = readGitmodules(input.projectId, input.parentRepositoryPath);
+    if (content !== undefined) {
       for (const migration of migrations) {
         content = content.replaceAll(`[submodule "${migration.oldPath}"]`, `[submodule "${migration.newPath}"]`);
         content = content.replaceAll(`path = ${migration.oldPath}`, `path = ${migration.newPath}`);
       }
-      writeFileSync(gitmodulesPath, content, "utf8");
+      writeGitmodules(input.projectId, input.parentRepositoryPath, content);
     }
   } catch (error) {
     return {
@@ -843,18 +859,26 @@ export function removeSubmoduleAndCommitParent(input: {
   mode?: GitRuntimeMode;
 }): RuntimeResult<{ committed: boolean }> | RuntimeFailure {
   const mode = resolveMode(input.mode);
-  const absoluteSubmodulePath = join(input.parentRepositoryPath, input.submodulePath);
+
+  // Removes only inside the project's own checkout, as the project's user.
+  const removeFolder = () => {
+    if (!isSafeRelativePath(input.submodulePath)) {
+      throw new ProjectFileError("outside", input.submodulePath);
+    }
+    removeInProject(ensureProjectUnixIdentity(input.projectId), input.parentRepositoryPath, input.submodulePath);
+  };
+  const failure = (error: unknown): RuntimeFailure => ({
+    ok: false,
+    error: "storage_failure",
+    errorDescription: error instanceof Error ? error.message : "Failed to remove submodule from parent repository."
+  });
 
   if (mode === "mock") {
     try {
-      rmSync(absoluteSubmodulePath, { recursive: true, force: true });
-      removeGitmodulesEntry(input.parentRepositoryPath, input.submodulePath);
+      removeFolder();
+      removeGitmodulesEntry(input.projectId, input.parentRepositoryPath, input.submodulePath);
     } catch (error) {
-      return {
-        ok: false,
-        error: "storage_failure",
-        errorDescription: error instanceof Error ? error.message : "Failed to remove submodule from parent repository."
-      };
+      return failure(error);
     }
     return commitAndPushParent({
       projectId: input.projectId,
@@ -885,12 +909,17 @@ export function removeSubmoduleAndCommitParent(input: {
     if (!rmResult.ok) {
       return rmResult;
     }
-  } else if (existsSync(absoluteSubmodulePath)) {
-    // Path exists but isn't tracked as a git submodule entry.
-    rmSync(absoluteSubmodulePath, { recursive: true, force: true });
   }
 
-  removeGitmodulesEntry(input.parentRepositoryPath, input.submodulePath);
+  try {
+    // Path exists but isn't tracked as a git submodule entry.
+    if (!statusBefore.ok) {
+      removeFolder();
+    }
+    removeGitmodulesEntry(input.projectId, input.parentRepositoryPath, input.submodulePath);
+  } catch (error) {
+    return failure(error);
+  }
 
   return commitAndPushParent({
     projectId: input.projectId,
