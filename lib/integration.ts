@@ -9,6 +9,7 @@ import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { findMergeOverrides, pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
+import { raiseHeldFilesDecision } from "@/lib/held-files-decision";
 import type { GitRuntimeMode, MergeOverrides } from "@/lib/git-runtime";
 import { projectCheckoutPaths } from "@/lib/git-worktrees";
 import { buildHandBackMessage, conflictFileLines, getProjectIntegrationState, INTEGRATION_BRANCH, integrationWorktreePath, saveProjectIntegrationState } from "@/lib/integration-state";
@@ -715,6 +716,19 @@ async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeo
       : result.value.pushed
         ? ` Pushed to ${INTEGRATION_BRANCH} on GitHub for review.`
         : "";
+    const held = result.ok ? result.value.held : undefined;
+    if (held) {
+      const count = held.names.length + held.omitted;
+      pushNote += ` ${count} file${count === 1 ? "" : "s"} under .github or CODEOWNERS ${count === 1 ? "was" : "were"} held back: a person applies ${count === 1 ? "it" : "them"} to ${parent.defaultBranch} by hand.`;
+      raiseHeldFilesDecision({
+        projectId,
+        held,
+        branch: INTEGRATION_BRANCH,
+        pushed: result.ok && result.value.pushed,
+        defaultBranch: parent.defaultBranch,
+        link: `/projects/${projectId}`
+      });
+    }
   } else {
     pushNote = " It was not pushed: no GitHub connection for the project's organisation.";
   }

@@ -56,6 +56,10 @@ When a new conversation starts, the app (not an owner) queues one documentation 
 
 - **In** (clone, refresh, base fetch, submodules): `rf-git` fetches from GitHub into the project's private mirror, then streams a bundle that the project user unpacks into the checkout.
 - **Out** (session, integration and parent pushes): the mirror fetches the default branch; the project user streams a bundle of one branch; `rf-git` verifies it, fetches that refspec and pushes it without force.
+- **Protected files** (`lib/git-protected-paths.ts`, `../decisions/0019-held-back-protected-files.md`): a review branch whose unpublished commits change `.github/**` or a `CODEOWNERS` file is not pushed as it is. In the mirror, without the key, the app applies the branch's other changes (three-way, renames off) to the default branch's tip, keeps that tip's protected files and commits as `Recursive Factory Bot` on top of it (with GitHub's review branch as a second parent, so the push is never forced). If that conflicts, or there is not exactly one merge base, nothing is pushed. The session records what was held, a record-only decision asks a person to apply it, and the local branch keeps the full copy.
+- **After a filtered push is merged:** the mirror records each derived commit and its source. Once the default branch contains the derived commit, its source counts as common history, so later pushes carry only newer work. This needs a **merge commit**: after a squash or rebase merge, a push that overlaps it is refused. The way out is a session that merges `origin/<default>` (and `rf/integration` if relevant) into its branch, resolves and pushes again; for `rf/integration`, such a session that is then integrated.
+- **The parent repository's default-branch push** is refused whole when it would change a protected file; nothing is derived.
+- **Worktree:** a session with held files keeps its worktree until the default branch, as the mirror last fetched it, has them (or had them since the branch left it). The release can lag until the next fetch.
 
 ## Integration and hand-backs
 

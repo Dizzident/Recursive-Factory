@@ -3,10 +3,11 @@ import { join } from "node:path";
 
 import { hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
 import { createSessionWorktree, defaultSessionBranch, parseBriefBranches, reconcileProjectWorktrees, removeSessionWorktree } from "@/lib/git-worktrees";
+import { defaultBranchHasHeldFiles } from "@/lib/git-runtime";
 import type { WorktreeInput, WorktreeResult } from "@/lib/git-worktrees";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getGithubAuthorization, getParentRepositoryByProjectId, getSessionById, getSystemSettings, listAllProjects, listSessionsForProject, patchSession } from "@/lib/mock-db";
-import type { Session } from "@/lib/types";
+import type { HeldFiles, Session } from "@/lib/types";
 
 const logger = getLogger("session-workspace");
 
@@ -107,12 +108,38 @@ async function doPrepare(sessionId: string, deps: WorkspaceDeps): Promise<Sessio
   }
 }
 
-export type CleanupOutcome = "removed" | "kept_agent_running" | "kept_unpublished" | "nothing_to_remove" | "failed";
+export type CleanupOutcome = "removed" | "kept_agent_running" | "kept_unpublished" | "kept_held_files" | "nothing_to_remove" | "failed";
+
+/**
+ * Whether the default branch, as last fetched, has the files a push held back. Anything that cannot be read is "no",
+ * so the folder stays.
+ */
+function heldFilesApplied(session: Session, held: HeldFiles): boolean {
+  const parent = getParentRepositoryByProjectId(session.projectId);
+  if (!parent) {
+    return false;
+  }
+  try {
+    return [held, ...(held.earlier ?? [])].every((one) =>
+      defaultBranchHasHeldFiles({
+        projectId: session.projectId,
+        githubOrg: parent.githubOrg,
+        githubRepoName: parent.githubRepoName,
+        defaultBranch: parent.defaultBranch,
+        held: one
+      })
+    );
+  } catch (error) {
+    logger.warn("held files could not be checked", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
+    return false;
+  }
+}
 
 /**
  * Removes a finished session's worktree (its branch stays). Accepted sessions only once the branch is published or had
  * nothing to publish; failed sessions always (uncommitted work goes to a rescue branch first). A worktree whose agent
- * is still running is left for the next sweep.
+ * is still running is left for the next sweep. While a push holds files back that the default branch does not have, the
+ * worktree stays whatever the status.
  */
 export function cleanupSessionWorktree(sessionId: string, deps: { mode?: WorktreeInput["mode"] } = {}): CleanupOutcome {
   const session = getSessionById(sessionId);
@@ -122,7 +149,12 @@ export function cleanupSessionWorktree(sessionId: string, deps: { mode?: Worktre
   if (session.status !== "completed" && session.status !== "failed") {
     return "kept_unpublished";
   }
-  if (session.status === "completed" && !(session.branchPush?.status === "pushed" || session.branchPush?.reason === "nothing_to_push")) {
+  const held = session.branchPush?.held;
+  if (held && !heldFilesApplied(session, held)) {
+    return "kept_held_files";
+  }
+  const reason = session.branchPush?.reason;
+  if (session.status === "completed" && !(session.branchPush?.status === "pushed" || reason === "nothing_to_push" || reason === "held_only")) {
     return "kept_unpublished";
   }
   if (hasLiveRuntimeForAppSession(sessionId)) {

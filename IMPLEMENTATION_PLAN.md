@@ -736,6 +736,17 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-712: scheduled read-only CI watch of `rf/integration` and the default branch, one deduplicated fix task per failing test set with marked excerpts, result on the project page, deployment collector reads both branches (`lib/ci-watch/`, `lib/untrusted-text.ts`, `tests/ci-watch*.test.*`)
 - [ ] it-712, for a person: after deploy, check the watch against real GitHub (nothing was tried against it), including that the log redirect host is one `lib/github.ts` allows
 
+## Application update it-697 (s-1328): held-back protected files
+
+- [x] it-697: review pushes leave out `.github/**` and CODEOWNERS changes, a person is asked to apply them, and the worktree is kept until the default branch has them (`lib/git-protected-paths.ts`, `lib/held-files-decision.ts`, `tests/git-protected-push.test.ts`, `tests/held-files.test.ts`). Not tried against real GitHub
+- [ ] it-697, for a person: after deploy, re-run `scripts/check-git-token-isolation.mjs` (not run) and confirm GitHub accepts the first real filtered push
 ## Application update it-516 (s-1331): cleanup in commit chains
 
 - [x] it-516: `AGENTS.md` says never to put `rm` or other cleanup in a command chain that commits (`tests/agents-instructions.test.ts`). A written rule only; nothing enforces it
+
+## Application update it-724 (s-1336): linear glued JWT rule for CI excerpts
+
+- [x] it-724: CI excerpts redact glued JWTs with a linear rule (`GLUED_TOKEN_SHAPE_PATTERNS`), compared with the earlier rule by a seeded differential test and timed on 1 MB inputs
+## Application update it-667 (s-1335): automated token isolation check
+
+- [x] it-667: the two-user token isolation check runs after every `scripts/deploy-web.sh` run and in CI on a fresh temporary root (`scripts/check-git-token-isolation.mjs`, `scripts/git-token-isolation-layout.mjs`, `tests/git-token-isolation.test.ts`, threat-model gap 1). Not verified: the real CI run, the real deploy run (operator), the Docker build and the root-only tests

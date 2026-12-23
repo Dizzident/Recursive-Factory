@@ -306,6 +306,7 @@ describe.skipIf(process.getuid?.() === 0)("session worktrees with real git", () 
         githubRepoName: "r",
         defaultBranch: "main",
         fallbackBranch: "rf/session-fallback",
+        reviewBranches: ["rf/session-s-1"],
         accessToken: "secret-token",
         mode: "real",
         ...extra

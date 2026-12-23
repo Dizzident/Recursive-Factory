@@ -14,6 +14,7 @@ import { preparePlanCheckout } from "@/lib/plan-checkout";
 import { consultPlanOwners, describeUnavailableOwners } from "@/lib/playbooks/plan-owners";
 import type { PlanConsult } from "@/lib/playbooks/plan-owners";
 import type { PlanCheckout } from "@/lib/plan-checkout";
+import { raiseSessionHeldFiles } from "@/lib/held-files-decision";
 import {
   checkoutProjectRepositories,
   getAgentById,
@@ -220,6 +221,7 @@ export async function pushSessionBranchAction(formData: FormData) {
         redirect(basePath);
       }
       const outcome = pushSessionWork(sessionId, user.id);
+      raiseSessionHeldFiles(sessionId, outcome);
       setMeta({ pushStatus: outcome?.status });
       redirect(basePath);
     }
