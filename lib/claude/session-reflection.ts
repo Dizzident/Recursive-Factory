@@ -352,7 +352,7 @@ export async function runSessionReflection(sessionId: string, runner: OneShotRun
 
 /** Queues the reflection job for a session (deduplicated per session). */
 export function scheduleSessionReflection(sessionId: string, runner?: OneShotRunner): boolean {
-  return enqueueBackgroundJob(`reflection:${sessionId}`, () => runSessionReflection(sessionId, runner));
+  return enqueueBackgroundJob(`reflection:${sessionId}`, () => runSessionReflection(sessionId, runner), { projectId: getSessionById(sessionId)?.projectId ?? "" });
 }
 
 /**

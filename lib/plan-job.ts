@@ -55,7 +55,11 @@ export function queuePlanJob(input: { sessionId: string; requesterId: string; re
   const now = new Date().toISOString();
   const job: PlanJob = { id: randomUUID(), state: "queued", requesterId: input.requesterId, refinement: input.refinement, queuedAt: now, updatedAt: now };
   patchSession(session.id, { planJob: job });
-  const queued = enqueueBackgroundJob(`plan-session:${session.id}`, () => runPlanJob(session.id, job.id, input.requestId), { lane: "plan", priority: PLAN_PRIORITY });
+  const queued = enqueueBackgroundJob(`plan-session:${session.id}`, () => runPlanJob(session.id, job.id, input.requestId), {
+    projectId: session.projectId,
+    lane: "plan",
+    priority: PLAN_PRIORITY
+  });
   if (!queued) fail(session.id, job.id, "An earlier plan job for this session has not finished. Propose again.");
   logger.info("plan job queued", { requestId: input.requestId, userId: input.requesterId, projectId: session.projectId, sessionId: session.id });
   return "queued";

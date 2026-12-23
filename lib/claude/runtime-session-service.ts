@@ -29,7 +29,7 @@ import {
   upsertRuntimeSessionByComposite
 } from "@/lib/claude/runtime-session-repo";
 import { noteAgentWorking } from "@/lib/autonomy/turns";
-import { listSessionsForProject, recordClaudeUsage } from "@/lib/mock-db";
+import { listSessionsForProject, recordClaudeUsage, getProjectById } from "@/lib/mock-db";
 import type { ClaudeRuntimeSessionRow, ClaudeRuntimeSessionStatus } from "@/lib/claude/runtime-session-repo";
 import type { RuntimeManager } from "@/lib/claude/session-store";
 import type { ClaudeEvent, ClaudePermissionRequest, ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
@@ -212,6 +212,10 @@ export function ensureRuntimeSession(input: {
   createManager: (options: { resumeSessionId?: string; snapshotDir: string; runtimeSessionId: string }) => RuntimeManager;
 }): RuntimeSessionHydrated {
   ensureRuntimeSessionMaintenance();
+  // Callers await between loading the project and this call: it may have been deleted since.
+  if (!getProjectById(input.projectId)) {
+    throw new Error("This project was deleted.");
+  }
 
   const runtimeCandidate = randomUUID();
   const snapshotDir = resolveRuntimeSessionSnapshotDir(input.storagePath, runtimeCandidate);

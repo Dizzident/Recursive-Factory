@@ -10,6 +10,7 @@ import { getLogger } from "@/lib/logging/logger";
 import { runDiskMaintenance } from "@/lib/maintenance/disk-maintenance";
 import { failOrphanedPlaybookRuns, installOwnerTemplatesForAllProjects, seedPlaybookTemplates } from "@/lib/mock-db";
 import { failInterruptedPlanJobs } from "@/lib/plan-job";
+import { runPendingProjectCleanups } from "@/lib/project-cleanup";
 import { syncPlaybookSchedules } from "@/lib/playbooks/schedule";
 import { ensureSchedulerStarted, registerJob, unregisterJob } from "@/lib/scheduler";
 import { reconcileAllWorktrees } from "@/lib/session-workspace";
@@ -71,6 +72,17 @@ export function ensureApplicationRuntimeStarted(): void {
       return { status: "success", output: "started in the background" };
     }
   });
+  // Deletions whose cleanup failed or waited for a background job are finished here and at boot.
+  registerJob({
+    key: "project_cleanup",
+    scheduleKind: "cron",
+    cronExpression: "*/10 * * * *",
+    isEnabled: () => true,
+    run: async () => {
+      const result = await runPendingProjectCleanups();
+      return { status: "success", output: `cleaned ${result.done}, pending ${result.pending}` };
+    }
+  });
   // The fixed 30-minute dispatcher job was replaced by events and per-project timers: drop its stored schedule.
   unregisterJob("autopilot_dispatch");
   // Playbook templates exist once the Recursive Factory project does; each enabled cron playbook is a scheduler job.
@@ -97,6 +109,8 @@ export function ensureApplicationRuntimeStarted(): void {
   if (worktrees.removed.length || worktrees.failed.length) {
     logger.info("worktrees reconciled", worktrees);
   }
+
+  void runPendingProjectCleanups();
 
   // The agent host owns the conversations and keeps them running across restarts of this server: follow them again
   // (the recorder resumes from each conversation's stored cursor) and resume what a host update paused.

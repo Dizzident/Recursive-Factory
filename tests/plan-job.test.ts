@@ -57,7 +57,7 @@ const job = (sessionId: string) => getSessionById(sessionId)?.planJob;
 function holdPlanLane(): () => void {
   setBackgroundJobCapsProvider(() => ({ general: 1, plan: 1 }));
   let free!: () => void;
-  enqueueBackgroundJob("holder", () => new Promise<void>((resolve) => (free = resolve)), { lane: "plan", priority: 100 });
+  enqueueBackgroundJob("holder", () => new Promise<void>((resolve) => (free = resolve)), { projectId: "p-x", lane: "plan", priority: 100 });
   return () => free();
 }
 

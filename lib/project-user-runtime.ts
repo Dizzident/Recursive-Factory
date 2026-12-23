@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { chmodSync, chownSync, closeSync, constants, existsSync, fchmodSync, fchownSync, lstatSync, mkdirSync, openSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 
 import { readProjectClaudeOAuthToken } from "@/lib/claude/oauth-token-store";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { buildMaintenanceEnv } from "@/lib/maintenance-command";
-import { createProjectFile } from "@/lib/project-files";
+import { createProjectFile, emptyProjectFolder } from "@/lib/project-files";
 import { resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 
 const UID_MIN = Number(process.env.RF_PROJECT_UID_MIN || "20000");
@@ -288,7 +288,21 @@ export function resolveProjectUnixIdentity(projectId: string): ProjectUnixIdenti
   throw new Error(`Unable to resolve deterministic unix identity for ${projectId}`);
 }
 
+const globalGuard = globalThis as typeof globalThis & { __rfSealedProject?: (projectId: string) => boolean };
+
+/**
+ * The web app says which deleted projects are being, or have been, cleaned up (lib/mock-db.ts): their user, home and
+ * closed code folder must not be made again. A hook, because this module also runs in the agent host, which has no
+ * database (and there nothing is refused).
+ */
+export function setSealedProjectCheck(check: (projectId: string) => boolean): void {
+  globalGuard.__rfSealedProject = check;
+}
+
 export function ensureProjectUnixIdentity(projectId: string): ProjectUnixIdentity {
+  if (globalGuard.__rfSealedProject?.(sanitizeProjectId(projectId))) {
+    throw new Error(`Project ${projectId} was deleted; its user and folders are not made again.`);
+  }
   const identity = resolveProjectUnixIdentity(projectId);
   if (!isRootRuntime()) {
     if (strictProjectUserMode() && !isTestRuntime()) {
@@ -613,6 +627,83 @@ export function applyProjectOwnership(projectId: string, targetPath: string): vo
   }
   if (existsSync(projectRoot)) {
     chmodSync(projectRoot, PROJECT_DIR_MODE);
+  }
+}
+
+/** Removing a large code folder takes minutes; a helper past this is killed and the step retried. */
+const CLEANUP_TIMEOUT_MS = 30 * 60_000;
+
+/** A process as the given user (or as root, without one), killed after a timeout; resolves with its exit status. */
+function runToEnd(command: string, args: string[], as?: { uid: number; gid: number }): Promise<number | null> {
+  return new Promise((done) => {
+    const child = spawn(command, args, {
+      cwd: "/",
+      env: { PATH: process.env.PATH ?? "" } as unknown as NodeJS.ProcessEnv,
+      stdio: "ignore",
+      timeout: CLEANUP_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+      ...as
+    });
+    child.once("error", () => done(null));
+    child.once("exit", (status) => done(status));
+  });
+}
+
+/**
+ * The root must be a real folder and `target` one of its own entries. Returns the target under the root's real path, or
+ * `undefined` when there is no root.
+ */
+function directChild(root: string, target: string): { root: string; target: string } | undefined {
+  const stat = lstatSync(root, { throwIfNoEntry: false });
+  if (!stat) return undefined;
+  if (stat.isSymbolicLink() || !stat.isDirectory() || resolve(root) !== root || resolve(target) !== target || dirname(target) !== root) {
+    throw new Error(`Refused to remove ${target}: ${root} is not the real folder it must be directly inside.`);
+  }
+  const real = realpathSync(root);
+  return { root: real, target: join(real, basename(target)) };
+}
+
+/**
+ * Removes a deleted project's home or code folder, `folder`, directly inside `root`. A link there is removed as a link.
+ * What is in the folder is handed to the recorded user and removed by a process of that user, never by root; root
+ * removes only the link or the emptied folder. It never creates the user. It relies on `root` being writable by root
+ * alone, and a process still running as that user can add files during the removal, which makes it fail for a retry.
+ */
+export async function removeProjectFolder(owner: { uid: number; gid: number }, rootPath: string, folderPath: string): Promise<void> {
+  const found = directChild(rootPath, folderPath);
+  if (!found) return;
+  const { root, target: folder } = found;
+  const stat = lstatSync(folder, { throwIfNoEntry: false });
+  if (!stat) return;
+  if (!stat.isDirectory()) {
+    unlinkSync(folder);
+    return;
+  }
+  const as = isRootRuntime() ? { uid: owner.uid, gid: owner.gid } : undefined;
+  if (as) {
+    // -h and -R's physical walk: a link is handed over itself, never what it points to.
+    const status = await runToEnd("chown", ["-R", "-h", `${owner.uid}:${owner.gid}`, folder]);
+    if (status !== 0) throw new Error(`Could not hand ${folder} to the project's user (chown ${status}).`);
+  }
+  // A folder the user had locked would stop its own removal. Best effort: the removal reports what is left.
+  await runToEnd("chmod", ["-R", "u+rwX", folder], as);
+  await emptyProjectFolder(owner, root, folder);
+  rmdirSync(folder);
+}
+
+/**
+ * Closes a kept code folder: owner root, mode 0700, so a later project that gets the same Unix user cannot read it.
+ * Opened without following a link. A process that already has its working folder inside keeps that access.
+ */
+export function closeProjectFolder(root: string, folderPath: string): void {
+  const folder = directChild(root, folderPath)?.target;
+  if (!folder || !lstatSync(folder, { throwIfNoEntry: false })) return;
+  const handle = openSync(folder, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    if (isRootRuntime()) fchownSync(handle, 0, 0);
+    fchmodSync(handle, DEFAULT_HOME_MODE);
+  } finally {
+    closeSync(handle);
   }
 }
 

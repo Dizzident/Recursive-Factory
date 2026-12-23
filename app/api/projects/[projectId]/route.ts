@@ -83,10 +83,11 @@ export async function DELETE(request: Request, context: { params: Promise<{ proj
     return NextResponse.json({ error: result.error, error_description: result.errorDescription }, { status: 500 });
   }
 
-  logRequestEnd(logger, requestLog, 200, { userId: user.id, deletedRepositories: result.value.deletedRepositories });
+  logRequestEnd(logger, requestLog, 200, { userId: user.id, deletedRepositories: result.value.deletedRepositories, cleanup: result.value.cleanup });
   return NextResponse.json({
     ok: true,
     projectId: result.value.projectId,
-    deletedRepositories: result.value.deletedRepositories
+    deletedRepositories: result.value.deletedRepositories,
+    cleanup: result.value.cleanup
   });
 }

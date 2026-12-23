@@ -1,6 +1,6 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { dirname, join } from "node:path";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { ALL_PROJECTS, emitDispatchEvent } from "@/lib/dispatch/events";
 import {
   addOrSyncSubmodule,
@@ -19,7 +19,7 @@ import { removeGitMirrors, type GitHubRepository } from "@/lib/git-network";
 import { demoNow, seededIso } from "@/lib/demo-seed";
 import { getDb } from "@/lib/db/connection";
 import { isSafeRelativePath, makeProjectDirectory, ProjectFileError, writeProjectFile } from "@/lib/project-files";
-import { applyProjectOwnership, ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
+import { applyProjectOwnership, ensureProjectUnixIdentity, setSealedProjectCheck } from "@/lib/project-user-runtime";
 import { deploymentPathOverrides, resolveRuntimeDataRoot, resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 import { decryptSecret, encryptSecret, type EncryptedSecret } from "@/lib/security/secrets";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -65,6 +65,7 @@ import type {
   ReferenceExample,
   PlaybookRun,
   PlaybookRunStatus,
+  ProjectCleanup,
   DocumentationNode,
   GithubAuthorization,
   AgentTurnState,
@@ -508,6 +509,29 @@ function buildInitializationGeneratedFiles(input: {
     source: "initialization",
     generatedAt: input.generatedAt
   }));
+}
+
+// --- Pending cleanups of deleted projects (lib/project-cleanup.ts) ---
+
+const cleanupKey = (projectId: string) => `project_cleanup:${projectId}`;
+
+export function getProjectCleanup(projectId: string): ProjectCleanup | undefined {
+  const stored = getMetadata(cleanupKey(projectId));
+  return stored ? (JSON.parse(stored) as ProjectCleanup) : undefined;
+}
+
+export function saveProjectCleanup(cleanup: ProjectCleanup): void {
+  setMetadata(cleanupKey(cleanup.projectId), JSON.stringify(cleanup));
+}
+
+export function deleteProjectCleanup(projectId: string): void {
+  deleteMetadata(cleanupKey(projectId));
+}
+
+export function listProjectCleanups(): ProjectCleanup[] {
+  // ':' + 1 is ';', so the range is exactly the keys that start with "project_cleanup:".
+  const rows = db().prepare("SELECT value FROM metadata WHERE key >= ? AND key < ? ORDER BY key").all("project_cleanup:", "project_cleanup;") as Array<{ value: string }>;
+  return rows.map((row) => JSON.parse(row.value) as ProjectCleanup);
 }
 
 /** Metadata key of a project's latest CI results (lib/ci-watch/state.ts); deleted with the project. */
@@ -1267,6 +1291,8 @@ function initializeStorage(): void {
 }
 
 initializeStorage();
+// A deleted project's user and folders are not made again once their removal has begun (lib/project-cleanup.ts).
+setSealedProjectCheck((projectId) => Boolean(getProjectCleanup(projectId)?.sealed));
 
 function parseSchemaVersion(raw: string | undefined): number {
   const parsed = Number(raw || "0");
@@ -2227,6 +2253,7 @@ export async function importProjectFromGithub(input: {
   }
 
   let createdProject: Project | undefined;
+  let before: ProjectCleanup["leave"];
   let registeredOwner = false;
   try {
     // Later git operations look the token up by repository owner.
@@ -2252,6 +2279,7 @@ export async function importProjectFromGithub(input: {
         defaultBranch: remote.value.defaultBranch
       }
     });
+    before = (await import("@/lib/project-cleanup")).existingProjectArtifacts(createdProject.id);
     installOwnerTemplatesForProject(createdProject.id, { enableSchedules: true });
     const settings = getSystemSettings();
     const checkoutResult = cloneOrUpdateParentRepository({
@@ -2268,12 +2296,7 @@ export async function importProjectFromGithub(input: {
     return { ok: true, value: createdProject, canPush: remote.value.canPush };
   } catch (error) {
     if (createdProject) {
-      const settings = getSystemSettings();
-      const layout = ensureProjectRuntimeLayout({ storagePath: settings.sourceCodeRoot, projectId: createdProject.id });
-      if (layout.ok) {
-        rmSync(layout.value.projectRootPath, { recursive: true, force: true });
-      }
-      rollbackProjectCreation(createdProject.id);
+      await rollbackProjectArtifacts(createdProject.id, before);
     }
     if (registeredOwner) {
       deleteRecord(TYPE_GITHUB_AUTH, githubAuthorizationKey(input.createdByUserId, remote.value.owner));
@@ -2352,6 +2375,21 @@ function removeWorktreesAfterDeletion(projectId: string, mode?: GitRuntimeMode):
   } catch (error) {
     logger.warn("worktree cleanup after a project deletion failed", { projectId, error: serializeError(error) });
   }
+}
+
+/**
+ * Undoes a creation or import that failed: the records, then the server artifacts, by the same cleanup a deletion runs.
+ * Only what this attempt made is removed (`before` says what was there already).
+ */
+async function rollbackProjectArtifacts(projectId: string, before: ProjectCleanup["leave"]): Promise<void> {
+  const { planProjectCleanup, runProjectCleanup } = await import("@/lib/project-cleanup");
+  db().transaction(() => {
+    // Planned before the records go; the settings that place the folders are not the project's.
+    // Without a look at what was there, nothing on the server is taken to be this attempt's.
+    saveProjectCleanup({ ...planProjectCleanup(projectId, true), leave: before ?? { home: true, code: true, user: true } });
+    rollbackProjectCreation(projectId);
+  })();
+  await runProjectCleanup(projectId);
 }
 
 function rollbackProjectCreation(projectId: string): void {
@@ -2450,6 +2488,7 @@ export async function initializeProjectWithGithub(input: {
   }
 
   let createdProject: Project | undefined;
+  let before: ProjectCleanup["leave"];
   let failure: { error: "storage_failure" | "git_failure"; errorDescription: string } | undefined;
   try {
     if (input.simulateStorageFailure) {
@@ -2462,6 +2501,7 @@ export async function initializeProjectWithGithub(input: {
       githubOrg: input.githubOrg,
       createdByUserId: input.createdByUserId
     });
+    before = (await import("@/lib/project-cleanup")).existingProjectArtifacts(createdProject.id);
     installOwnerTemplatesForProject(createdProject.id, { enableSchedules: true });
 
     const parentRepository = getParentRepositoryByProjectId(createdProject.id);
@@ -2512,12 +2552,7 @@ export async function initializeProjectWithGithub(input: {
     }
 
     if (createdProject) {
-      const settings = getSystemSettings();
-      const layout = ensureProjectRuntimeLayout({ storagePath: settings.sourceCodeRoot, projectId: createdProject.id });
-      if (layout.ok) {
-        rmSync(layout.value.projectRootPath, { recursive: true, force: true });
-      }
-      rollbackProjectCreation(createdProject.id);
+      await rollbackProjectArtifacts(createdProject.id, before);
     }
 
     return {
@@ -2544,7 +2579,8 @@ export function createProject(input: {
   const baseSlug = slugify(input.name) || `project-${Date.now()}`;
   let nameSlug = baseSlug;
   let suffix = 1;
-  while (projects.some((project) => project.id === `p-${nameSlug}`)) {
+  // An id whose cleanup is pending, or whose code folder was kept, is never given out again.
+  while (projects.some((project) => project.id === `p-${nameSlug}`) || getProjectCleanup(`p-${nameSlug}`)) {
     nameSlug = `${baseSlug}-${suffix}`;
     suffix += 1;
   }
@@ -2635,7 +2671,7 @@ export async function deleteProjectWithOptions(input: {
   /** Tests run the worktree cleanup with real git. */
   gitMode?: GitRuntimeMode;
 }): Promise<
-  | { ok: true; value: { projectId: string; deletedRepositories: "none" | "all" } }
+  | { ok: true; value: { projectId: string; deletedRepositories: "none" | "all"; cleanup: "done" | "pending" } }
   | {
       ok: false;
       error:
@@ -2720,8 +2756,12 @@ export async function deleteProjectWithOptions(input: {
     }
   }
 
+  // Loaded when needed: lib/project-cleanup.ts imports this module.
+  const { planProjectCleanup, runProjectCleanup } = await import("@/lib/project-cleanup");
   try {
+    const cleanup = planProjectCleanup(input.projectId, input.deleteRepositories);
     const deleteTransaction = db().transaction(() => {
+      saveProjectCleanup(cleanup);
       const sessions = listSessionsForProject(input.projectId);
       const sessionIds = new Set(sessions.map((session) => session.id));
       const moduleRepositories = listServiceRepositories(input.projectId);
@@ -2795,12 +2835,14 @@ export async function deleteProjectWithOptions(input: {
   // Also when the GitHub repositories are kept, an imported parent's included.
   removeMirrorsAfterDeletion(input.projectId);
   removeWorktreesAfterDeletion(input.projectId, input.gitMode);
+  const cleanupState = await runProjectCleanup(input.projectId);
 
   return {
     ok: true,
     value: {
       projectId: input.projectId,
-      deletedRepositories: input.deleteRepositories ? "all" : "none"
+      deletedRepositories: input.deleteRepositories ? "all" : "none",
+      cleanup: cleanupState
     }
   };
 }

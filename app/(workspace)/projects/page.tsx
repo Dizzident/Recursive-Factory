@@ -32,6 +32,7 @@ export default async function ProjectsPage({
   searchParams: Promise<{
     error?: string;
     toast?: string;
+    cleanup?: string;
     modal?: "createProjectModal" | "githubSettingsModal";
     githubConnected?: string;
     githubOrg?: string;
@@ -76,6 +77,9 @@ export default async function ProjectsPage({
       ) : null}
       {params.toast === "project_deleted" ? (
         <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Project deleted.</p>
+      ) : null}
+      {params.toast === "project_deleted" && params.cleanup === "pending" ? (
+        <p className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">Some of its files on the server are not removed yet. The app keeps trying.</p>
       ) : null}
       {params.error ? <p className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">{errorMessage(params.error)}</p> : null}
 

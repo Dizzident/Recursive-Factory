@@ -140,6 +140,14 @@ const ops = {
     if (state === "outside") return stop(8);
     if (state === "ok") fs.rmSync(target, { recursive: true, force: true });
   },
+  empty(root, target) {
+    const state = contained(root, target);
+    if (state === "outside") return stop(8);
+    const stat = state === "ok" ? lstat(target) : null;
+    if (!stat) return;
+    if (!stat.isDirectory()) return stop(4);
+    for (const name of fs.readdirSync(target)) fs.rmSync(path.join(target, name), { recursive: true, force: true });
+  },
   stat(...targets) {
     out(JSON.stringify(targets.map((target) => {
       try {
@@ -256,9 +264,17 @@ export function removeInProject(owner: FileOwner, root: string, target: string):
  * killed after `timeoutMs`, which can leave part of the folder behind.
  */
 export function removeInProjectLater(owner: FileOwner, root: string, target: string, timeoutMs = BACKGROUND_REMOVE_TIMEOUT_MS): Promise<void> {
-  const absolute = resolve(root, target);
+  return runLater(owner, "remove", root, resolve(root, target), timeoutMs);
+}
+
+/** Removes everything inside `folder`, a real folder inside `root`, leaving `folder` itself (links are not followed). */
+export function emptyProjectFolder(owner: FileOwner, root: string, folder: string, timeoutMs = 30 * 60_000): Promise<void> {
+  return runLater(owner, "empty", root, resolve(root, folder), timeoutMs);
+}
+
+function runLater(owner: FileOwner, op: "remove" | "empty", root: string, absolute: string, timeoutMs: number): Promise<void> {
   return new Promise((done, fail) => {
-    const child = spawn(process.execPath, ["-e", SCRIPT, "--", "remove", resolve(root), absolute], {
+    const child = spawn(process.execPath, ["-e", SCRIPT, "--", op, resolve(root), absolute], {
       ...helperOptions(owner, absolute),
       stdio: "ignore",
       timeout: timeoutMs,

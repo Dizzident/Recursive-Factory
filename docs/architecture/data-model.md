@@ -47,7 +47,7 @@ Screens, counts and list APIs of record types that grow (tasks, sessions, audit,
 
 | Table | Holds |
 |---|---|
-| `metadata` | key/value: schema version, id counters, dispatch status, waiting batches, integration state, change counters (`changes:<project>`, `changes_members:<project>`, deleted with the project and on a creation rollback), latest CI result per branch (`ci_state:<project>`, deleted with the project) and the CI watch's place in the project list (`ci_watch_cursor`) |
+| `metadata` | key/value: schema version, id counters, dispatch status, waiting batches, integration state, pending and kept-folder records of deleted projects (`project_cleanup:<project>`, below), change counters (`changes:<project>`, `changes_members:<project>`, deleted with the project and on a creation rollback), latest CI result per branch (`ci_state:<project>`, deleted with the project) and the CI watch's place in the project list (`ci_watch_cursor`) |
 | `secure_settings` | encrypted settings (GitHub app client id, client secret, callback URL) |
 | `repositories` | project repositories (one `parent` per project, any number of `module`) |
 | `claude_runtime_sessions` | one row per user, project, app session and browser tab; host state and `host_last_offset` |
@@ -56,6 +56,10 @@ Screens, counts and list APIs of record types that grow (tasks, sessions, audit,
 | `oauth_records` | authorization codes, access and refresh tokens (created by `lib/oauth.ts`) |
 
 Tables are created by `initializeSchema()` with `CREATE TABLE IF NOT EXISTS`, except `oauth_records`. Columns added later use a guarded `ALTER TABLE` (`ensureScheduledJobColumns`, `applyUpgradeToV10`).
+
+### Deleted projects
+
+`deleteProjectWithOptions` writes `project_cleanup:<project>` (the derived user name, uid and gid, the home, code and log paths, whether the code is to be removed, and the finished steps) in the transaction that deletes the project's rows. `createProject` never gives out an id that has such a record. The record goes when the cleanup finishes, except when the code folder was kept: then it stays for good (`../decisions/0028-durable-project-cleanup.md`). The runtime session rows (`claude_runtime_sessions`, `claude_permission_requests`) and their log folders are deleted by the cleanup, not by that transaction.
 
 ## Files next to the database
 

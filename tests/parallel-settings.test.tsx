@@ -214,7 +214,7 @@ describe("background job lanes", () => {
       enqueueBackgroundJob(key, async () => {
         started.push(key);
         await blocker.promise;
-      });
+      }, { projectId: "p-x" });
     }
     expect(started).toEqual(["a", "b", "c"]);
     blocker.release();
@@ -224,11 +224,11 @@ describe("background job lanes", () => {
 
   it("runs plan proposals in their own lane while the general lane is full", async () => {
     const blocker = gate();
-    enqueueBackgroundJob("playbook:long-1", () => blocker.promise);
-    enqueueBackgroundJob("playbook:long-2", () => blocker.promise);
-    enqueueBackgroundJob("playbook:queued", async () => undefined);
+    enqueueBackgroundJob("playbook:long-1", () => blocker.promise, { projectId: "p-x" });
+    enqueueBackgroundJob("playbook:long-2", () => blocker.promise, { projectId: "p-x" });
+    enqueueBackgroundJob("playbook:queued", async () => undefined, { projectId: "p-x" });
     let planned = false;
-    const plan = runInPlanLane("plan:b-1", async () => {
+    const plan = runInPlanLane("plan:b-1", "p-x", async () => {
       planned = true;
       return "plan text";
     });
@@ -242,16 +242,16 @@ describe("background job lanes", () => {
     setBackgroundJobCapsProvider(() => ({ general: 1, plan: 1 }));
     const blocker = gate();
     const order: string[] = [];
-    enqueueBackgroundJob("first", () => blocker.promise);
-    enqueueBackgroundJob("low", async () => void order.push("low"));
-    enqueueBackgroundJob("high", async () => void order.push("high"), { priority: 5 });
+    enqueueBackgroundJob("first", () => blocker.promise, { projectId: "p-x" });
+    enqueueBackgroundJob("low", async () => void order.push("low"), { projectId: "p-x" });
+    enqueueBackgroundJob("high", async () => void order.push("high"), { projectId: "p-x", priority: 5 });
     const planBlocker = gate();
     const planOrder: string[] = [];
-    const p1 = runInPlanLane("p1", async () => {
+    const p1 = runInPlanLane("p1", "p-x", async () => {
       planOrder.push("p1");
       await planBlocker.promise;
     });
-    const p2 = runInPlanLane("p2", async () => void planOrder.push("p2"));
+    const p2 = runInPlanLane("p2", "p-x", async () => void planOrder.push("p2"));
     expect(planOrder).toEqual(["p1"]);
     planBlocker.release();
     await Promise.all([p1, p2]);
@@ -263,9 +263,9 @@ describe("background job lanes", () => {
 
   it("keeps the keyed de-duplication and surfaces a plan failure to the caller", async () => {
     const blocker = gate();
-    expect(enqueueBackgroundJob("same", () => blocker.promise)).toBe(true);
-    expect(enqueueBackgroundJob("same", async () => undefined)).toBe(false);
-    await expect(runInPlanLane("boom", async () => Promise.reject(new Error("plan failed")))).rejects.toThrow("plan failed");
+    expect(enqueueBackgroundJob("same", () => blocker.promise, { projectId: "p-x" })).toBe(true);
+    expect(enqueueBackgroundJob("same", async () => undefined, { projectId: "p-x" })).toBe(false);
+    await expect(runInPlanLane("boom", "p-x", async () => Promise.reject(new Error("plan failed")))).rejects.toThrow("plan failed");
     blocker.release();
     await waitForBackgroundJobsForTests();
   });

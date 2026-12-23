@@ -12,7 +12,7 @@ import { getRuntimeSessionById, listHostOwnedRuntimeSessions, updateRuntimeSessi
 import { markRuntimeSessionStopped } from "@/lib/claude/runtime-session-service";
 import { destroyRuntimeManager } from "@/lib/claude/session-store";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { closeSystemAlert, getSessionById } from "@/lib/mock-db";
+import { closeSystemAlert, getSessionById, getProjectById } from "@/lib/mock-db";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 
 const logger = getLogger("agent-host.reconcile");
@@ -134,6 +134,9 @@ async function runReconcile(deps: ReconcileDeps): Promise<ReconcileResult> {
     }
     try {
       const env = await (deps.resolveEnv ?? defaultResolveEnv)(info);
+      if (!getProjectById(info.projectId)) {
+        continue;
+      }
       await client.request({ op: "resume", runtimeSessionId: info.runtimeSessionId, env });
       result.resumed.push(info.runtimeSessionId);
       markResuming(info.runtimeSessionId);
