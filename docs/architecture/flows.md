@@ -44,6 +44,7 @@ Each owner keeps `<first owned directory>/builder-instructions.md`: headings and
 - The app starts the conversation through `HostSessionLink` (`lib/claude/background-runtime.ts`, or `app/api/claude/stream/route.ts` for a browser). The host spawns `claude` as the project user with `withProjectEnv`; only Claude credentials travel in the request.
 - The host logs every event with an offset; the app's **runtime recorder** (`lib/claude/runtime-recorder.ts`) applies them to the database from `host_last_offset`. Browsers get them as SSE and replay with `Last-Event-ID`.
 - The execution prompt is sent only to a conversation that never existed; the host refuses it otherwise.
+- That first message carries the conditions a person typed when approving the plan, read from the decision records and quoted (`lib/playbooks/plan-decisions.ts`). A resumed or sent-back conversation does not get them again.
 - Idle conversations stop after 30 minutes; a completed or failed session stops at once (`lib/agent-host/release.ts`).
 
 ## Finished work and owner review

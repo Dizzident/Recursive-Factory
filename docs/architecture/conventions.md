@@ -8,6 +8,7 @@ Owner: Architect. The rules a change must follow. "Enforced by" names what catch
 |---|---|
 | `npm run typecheck` and `npm test` pass | finished-work checks (`lib/autonomy/finished-work.ts`) and integration (`lib/integration.ts`) |
 | Typecheck and tests are chained to the commit with `&&` | **written only** (the execution prompt asks for it; `tests/session-plan.test.ts` checks only the wording, and nothing enforces it) |
+| Before reporting done, each condition a person set is checked against the code and its test, one by one; conditions only narrow the work | **written only** (the execution prompt asks for it and the report is the agent's own; `tests/plan-conditions.test.ts` checks only the wording, and nothing enforces it) |
 | `npm run lint` passes | **written only** (`AGENTS.md`); finished-work checks, integration and CI do not run it (`tests/lint-config.test.ts` checks only the lint configuration) |
 | Tests leave nothing outside their temp dir; check with `npm run test:leftovers` (a private `TMPDIR`) | the test run fails on anything left in its per-run TMPDIR (`tests/global-setup.ts`, `tests/temp-guard.test.ts`); running the script is **written only** (`AGENTS.md`), as are writes to a hard-coded path or by a child started without TMPDIR |
 | Prefer Write/Edit; verify that bulk scripted edits and heredoc files were applied (`git status`, `ls`, `git diff`) | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |

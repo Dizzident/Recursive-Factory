@@ -763,3 +763,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-730: derived review-commit records are kept in the app database and the mirror refs are rebuilt from them before a review push is compared (`lib/git-derived-records.ts`, `tests/git-protected-push.test.ts`, `tests/git-derived-records.test.ts`)
 - [ ] it-730, for a person: after deploy, confirm the token isolation check passed (`scripts/check-git-token-isolation.mjs`) and that GitHub accepts a real filtered push; a branch whose tip is already an unrecorded derived commit may need one more "ours" merge
+## Scaffolding update it-729 (s-1348): check approval conditions before reporting done
+
+- [x] it-729: the execution prompt carries the approver's note and asks for a condition-by-condition check against code and tests; optional conditions input on plan approval (`tests/plan-conditions.test.ts`, `tests/autonomy-actions.test.tsx`)
