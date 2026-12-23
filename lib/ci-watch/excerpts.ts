@@ -86,6 +86,14 @@ function safeName(name: string): string {
   return isSecretKey(clean) ? WITHHELD : redact(clean).slice(0, MAX_LINE_CHARS);
 }
 
+export const NOT_RUN_REASON = "GitHub started no steps in the failed jobs.";
+
+/** GitHub's note on a job it did not start, as the project page may show it: cleaned, redacted and capped. */
+export function notRunReason(note: string): string {
+  const reason = safeName(note).trim();
+  return reason && reason !== WITHHELD ? reason : NOT_RUN_REASON;
+}
+
 /**
  * What failed (raw names, for the key that tells failures apart) and the marked excerpt. A job without failing tests
  * is named by its failed steps; a run without jobs by its workflow.

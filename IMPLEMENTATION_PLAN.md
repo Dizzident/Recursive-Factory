@@ -928,3 +928,9 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-792 (s-1404): user journeys for the release check
 
 - [x] it-792: `docs/quality/user-journeys.md` written from the journeys of `SPEC.md` and the code, with covering tests or "not covered"; no code changed
+
+## Application update it-778 (s-1384): CI runs GitHub did not start
+
+- [x] it-778: a red run whose failed jobs have no steps and GitHub's "not started" note is labelled "CI did not run" next to the red state, and the older failure behind it is still reported; red state and task queueing unchanged (`lib/ci-watch/`, `tests/ci-watch*.test.*`)
+- [ ] it-778, for a person: after deploy, check against real GitHub the step list of a never-started job, the annotation endpoint for its job id, and the token permission it needs
+
