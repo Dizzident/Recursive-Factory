@@ -221,15 +221,46 @@ function participated(run: WorkflowRun, ownerId: string): boolean {
   return tookPart(reviewData(run).reviews, ownerId) && tookPart(discussData(run).replies1, ownerId);
 }
 
+/**
+ * Words that make a new or re-ranked task ask although detectHardStops finds nothing. Words only: no sentence is judged,
+ * so a negated safeguard asks too, and a risk worded without them does not (docs/security/threat-model.md, gap 42).
+ */
+const ASK_WORDS: ReadonlyArray<readonly [string, RegExp]> = [
+  ["credentials", /credential/],
+  ["secrets", /secret/],
+  ["tokens", /token/],
+  ["passwords", /pass ?(word|phrase)/],
+  ["deleting", /delet/],
+  ["purging", /purg/],
+  // Removing only together with something that holds data.
+  ["removing data", /^(?=[\s\S]*remov)[\s\S]*\b(data|database|records?|accounts?|users?|tables?|rows?|files?|backups?|history|logs?)\b/],
+  ["access", /\baccess(es|ed|ing)?\b/],
+  ["roles", /\broles?\b/],
+  ["admins", /admin/],
+  ["permissions", /permission/],
+  ["the sandbox", /sandbox/],
+  ["redaction", /redact/],
+  ["logs", /\blog(s|ged|ging|ger|gers)?\b/],
+  ["the policy", /\bpolic(y|ies)\b/]
+];
+
+export function askWords(text: string): string[] {
+  // "accessToken" and "API_TOKEN" name a token too.
+  const plain = text.replace(/([a-z0-9])([A-Z])|([A-Z])([A-Z][a-z])/g, "$1$3 $2$4").replace(/_/g, " ").toLowerCase();
+  return ASK_WORDS.filter(([, pattern]) => pattern.test(plain)).map(([label]) => label);
+}
+
 function askReasons(context: ApplyContext, entry: Resolved, text: string): AskBeforeStart | undefined {
   const { run, owners } = context;
   const categories = detectHardStops(text);
+  const words = askWords(text);
   const personInfluenced = Boolean(reviewData(run).personInfluenced);
   const area = areaOfEntry(owners, entry);
   // Any owner, not only the area's: the area is judged from paths an author chose to name.
   const absent = (reviewData(run).owners ?? owners).filter((owner) => !participated(run, owner.id));
   const reasons = [
     categories.length ? `It names a safety topic (${categories.map((category) => HARD_STOPS[category].toLowerCase()).join("; ")}).` : "",
+    words.length ? `Its text mentions ${words.join(", ")}.` : "",
     personInfluenced ? "A person's chat message reached the owners' review that wrote it." : "",
     !area.length ? "The owners' review could not tell whose area it is." : "",
     absent.length ? `${absent.map((owner) => owner.name).join(" and ")} did not take part in the owners' review.` : "",
@@ -314,14 +345,17 @@ function changePriority(context: ApplyContext, entry: Resolved, result: Applied)
   // planner's brief, so a person's words or a safety topic in it make the task ask as well.
   const personInfluenced = Boolean(reviewData(run).personInfluenced);
   const named = detectHardStops(reason);
+  const words = askWords(`${task.description}\n${task.proposedChange}\n${task.reflectionText}\n${reason}`);
   const askBeforeStart =
-    (raise && (!task.ownerApproved || context.fromDispute)) || personInfluenced || named.length
+    (raise && (!task.ownerApproved || context.fromDispute)) || personInfluenced || named.length || words.length
       ? {
           reason: personInfluenced
             ? "A person's chat message reached the owners' review that changed its priority."
             : named.length
               ? "The owners' review gave a reason that names a safety topic."
-              : "The owners' review raised its priority.",
+              : words.length
+                ? `The owners' review changed its priority, and its text or their reason mentions ${words.join(", ")}.`
+                : "The owners' review raised its priority.",
           categories: detectHardStops(`${task.description}\n${task.proposedChange}\n${reason}`),
           ...(personInfluenced ? { personInfluenced } : {})
         }

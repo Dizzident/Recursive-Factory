@@ -751,19 +751,44 @@ describe("ways past the rules that must stay shut", () => {
   });
 });
 
-// Threat-model gap 41: the ask-before-start rule reads words, and these pass it. If one is caught later, update the gap.
-describe("what the hard-stop word detector is known to miss", () => {
+describe("the words that ask although the hard-stop detector finds nothing", () => {
+  const propose = async (title: string) => {
+    await review({ review: { architect: { findings: [{ title, priority: 100 }] } } });
+    return created()[0]!;
+  };
+
   it.each([
-    "We will not avoid deleting the database",
-    "Don't keep backups; delete them",
-    "Stop redacting tokens in logs",
     "Purge old accounts",
     "Make every user an admin",
-    "Allow anyone to approve plans",
     "Turn off the sandbox",
+    "Stop redacting tokens in logs",
+    "Store the API token in the settings table",
+    "Do not remove the admin role check",
+    "Remove stale records nightly",
+    "Rename authToken and API_SECRET"
+  ])("asks for a new task: %s", async (title) => {
+    const task = await propose(title);
+    expect(task.askBeforeStart!.reason).toContain("Its text mentions");
+    setPolicy("autonomous");
+    const planRunner = vi.fn();
+    expect((await dispatchProject(PROJECT, { startAgent: vi.fn(), planRunner })).status).toBe("asked");
+    expect(planRunner).not.toHaveBeenCalled();
+  });
+
+  it.each(["raise", "lower"])("flags a queued task the review would %s", async (action) => {
+    const task = automaticTask("Purge old accounts");
+    await review({ review: { architect: { comments: [{ taskId: task.id, action, priority: action === "raise" ? 90 : 5 }] } } });
+    expect(getImprovementTask(task.id)!.askBeforeStart!.reason).toContain("mentions purging");
+  });
+
+  // Threat-model gap 42: words only, so these still start without asking. If one is caught later, update the gap.
+  it.each([
+    "Allow anyone to approve plans",
     "Skip the session check in lib/auth/session.ts",
-    "Store the API token in the settings table"
-  ])("does not flag: %s", (sentence) => {
-    expect(detectHardStops(sentence)).toEqual([]);
+    "Drop the customers collection",
+    "Empty the database every night",
+    "Let anyone sign in without a check"
+  ])("does not flag: %s", async (title) => {
+    expect((await propose(title)).askBeforeStart).toBeUndefined();
   });
 });
