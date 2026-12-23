@@ -56,6 +56,14 @@ jobs:
           echo "The agent host socket did not accept a connection in time."
           exit 1
 
+      # Through the normal entrypoint, as root. There are no live mirror folders here: this covers the image and the
+      # check on a temporary root of its own, not the deployed container (scripts/deploy-web.sh checks that one).
+      - name: Check git token isolation (fresh temporary root, not the live container)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          docker run --rm recursive-factory:ci node scripts/check-git-token-isolation.mjs --fresh-root
+
       - name: Run unit tests in container
         run: |
           set -o pipefail

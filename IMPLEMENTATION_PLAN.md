@@ -747,3 +747,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-724 (s-1336): linear glued JWT rule for CI excerpts
 
 - [x] it-724: CI excerpts redact glued JWTs with a linear rule (`GLUED_TOKEN_SHAPE_PATTERNS`), compared with the earlier rule by a seeded differential test and timed on 1 MB inputs
+## Application update it-667 (s-1335): automated token isolation check
+
+- [x] it-667: the two-user token isolation check runs after every `scripts/deploy-web.sh` run and in CI on a fresh temporary root (`scripts/check-git-token-isolation.mjs`, `scripts/git-token-isolation-layout.mjs`, `tests/git-token-isolation.test.ts`, threat-model gap 1). Not verified: the real CI run, the real deploy run (operator), the Docker build and the root-only tests
