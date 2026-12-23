@@ -743,3 +743,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-516 (s-1331): cleanup in commit chains
 
 - [x] it-516: `AGENTS.md` says never to put `rm` or other cleanup in a command chain that commits (`tests/agents-instructions.test.ts`). A written rule only; nothing enforces it
+
+## Application update it-667 (s-1335): automated token isolation check
+
+- [x] it-667: the two-user token isolation check runs after every web deploy (`scripts/deploy-web.sh`) and in CI on a fresh temporary root (`scripts/check-git-token-isolation.mjs`, `scripts/git-token-isolation-layout.mjs`, `tests/git-token-isolation.test.ts`, threat-model gap 1). Not verified: the real CI run, the real deploy run (operator), the Docker build and the root-only tests
