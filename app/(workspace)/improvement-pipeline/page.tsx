@@ -5,6 +5,7 @@ import { EmptyState } from "@/components/empty-state";
 import { ListFilters, TRANSIENT_PARAMS, type RawParams } from "@/components/list-filters";
 import { ListPager, pageHref } from "@/components/list-pager";
 import { ProposalCard } from "@/components/playbook-loop-panels";
+import { errorSentences } from "@/lib/error-messages";
 import { LIST_SPECS, parseListParams } from "@/lib/list-query";
 import { pipelineScope } from "@/lib/list-scope";
 import {
@@ -47,6 +48,7 @@ export default async function ImprovementPipelinePage({
   await requireRole(["power_user", "admin"]);
   const user = await requireSessionUser();
   const params: RawParams = await searchParams;
+  const errors = errorSentences(params.error);
   const text = (name: string) => (typeof params[name] === "string" ? (params[name] as string) : undefined);
   const { filters, page: request } = parseListParams("tasks", { ...params, status: text("filter") });
   const filter = filters.status ?? "all";
@@ -73,10 +75,12 @@ export default async function ImprovementPipelinePage({
           Improvement task updated.
         </p>
       ) : null}
-      {params.error ? (
-        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
-          {params.error === "use_proposal_actions" ? "Playbook updates are approved or rejected through their proposal." : params.error === "invalid_update" ? "Unable to apply task update." : params.error}
-        </p>
+      {errors.length ? (
+        <div role="alert" className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
+          {errors.map((sentence) => (
+            <p key={sentence}>{sentence}</p>
+          ))}
+        </div>
       ) : null}
 
       <div className="flex flex-wrap gap-2 border border-accent bg-panel p-2">
@@ -166,7 +170,7 @@ export default async function ImprovementPipelinePage({
               {selectedTask.type === "playbook_update" ? <PlaybookUpdateDetail task={selectedTask} /> : null}
               <div className="flex flex-wrap gap-2">
                 {selectedTask.type === "playbook_update" ? null : selectedTask.autoVerified ? (
-                  <p className="rounded-md bg-emerald-100 px-3 py-2 text-xs font-semibold text-emerald-700">
+                  <p className="border border-success bg-success/10 px-3 py-2 text-xs font-semibold text-success">
                     Auto-Verified Task: moved to deployed automatically.
                   </p>
                 ) : (

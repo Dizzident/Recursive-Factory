@@ -30,7 +30,7 @@ Utilities in [app/globals.css](../../app/globals.css); there is no button compon
 
 ## Tables
 
-Used on sessions, users, playbooks and the autonomy rules: full width, left aligned, muted header, row dividers, wrapped in `overflow-x-auto` (autonomy rules are not wrapped). The only table mockup is in DocumentationWikiScreen; ProjectSessionsListScreen shows rows, not a table. See the [sessions page](<../../app/(workspace)/projects/[projectId]/sessions/page.tsx>). No shared component.
+Used on sessions, users, playbooks and the autonomy rules: full width, left aligned, muted header, row dividers, wrapped in `overflow-x-auto`. The only table mockup is in DocumentationWikiScreen; ProjectSessionsListScreen shows rows, not a table. See the [sessions page](<../../app/(workspace)/projects/[projectId]/sessions/page.tsx>). No shared component.
 
 ## Badges
 
@@ -56,9 +56,9 @@ A dimmed full-screen layer with a centred `rf-panel`, a title and Cancel or Clos
 
 ## Empty, loading and error states
 
-- Empty: [EmptyState](../../components/empty-state.tsx), dashed border, title and one sentence (ImprovementPipelineQueueScreen, InvestigationViewScreen). Short lists often use a muted line instead.
+- Empty: [EmptyState](../../components/empty-state.tsx), dashed border, title and one sentence (ImprovementPipelineQueueScreen, InvestigationViewScreen). The sessions list shows it in place of the table, with separate text for no sessions and for a filter that matches none ([sessions page](<../../app/(workspace)/projects/[projectId]/sessions/page.tsx>); no mockup). Short lists often use a muted line instead.
 - Loading: a pulsing accent line for background work ([investigations](<../../app/(workspace)/investigations/page.tsx>)), with `AutoRefresh`. SessionRunnerScreen has a pulsing terminal line; no other mockup.
-- Route loading and error: [loading.tsx](<../../app/(workspace)/loading.tsx>) and [error.tsx](<../../app/(workspace)/error.tsx>). No mockup; both are off-theme.
+- Route loading and error: [loading.tsx](<../../app/(workspace)/loading.tsx>) and [error.tsx](<../../app/(workspace)/error.tsx>). No mockup. Loading is `rf-panel` blocks with a screen-reader "Loading"; the error is a `danger` box with a fixed sentence and Retry.
 - Failure in a page: a `border-l-4` `danger` block with what to do next (SessionRunnerScreen).
 
 ## Feedback, chat and workflow views

@@ -16,6 +16,7 @@ No mockup sets accessibility rules, so these rules have none behind them unless 
 
 - `rf-input` removes the outline and only changes the border colour on focus.
 - Buttons and links have no focus style of their own; the browser default applies.
+- The [phone menu](../../components/mobile-menu.tsx) is a button named "Menu" with `aria-expanded` and `aria-controls`; the attention count is its description, not part of its name. Its closed panel is `hidden`, so Tab skips it. Escape closes it and returns focus to the button. It does not move focus on opening or trap it. It sets `aria-current` to `page` on the current page and `true` on a page inside a section.
 
 ## Known gaps
 
@@ -23,9 +24,8 @@ No mockup sets accessibility rules, so these rules have none behind them unless 
 - Dialogs have no `role="dialog"` or `aria-modal`, do not trap or return focus, and do not close on Escape. Only the [feedback widget](../../components/feedback-widget.tsx) sets the role.
 - Only the two delete dialogs move focus into the dialog.
 - No skip link to `main`.
-- No small-screen navigation ([page-patterns.md](page-patterns.md)).
 - Some controls rely on a placeholder or nothing for their name, for example the follow-up box in the [chat](../../app/components/claude-chat.tsx) and "Critical error summary" on the session page.
 - Most messages after a form post have no live-region role.
-- The navigation does not set `aria-current`.
+- The wide navigation does not set `aria-current`.
 - The disabled "Export Report" link on investigations is very faint, and `aria-disabled` alone does not remove it from the tab order.
-- Loading pulses ignore reduced motion, except in the workflow graph.
+- Loading pulses ignore reduced motion, except in the workflow graph and the route [loading screen](<../../app/(workspace)/loading.tsx>).

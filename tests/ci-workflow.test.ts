@@ -1,4 +1,4 @@
-// CI builds the image on the branches sessions push and starts the built agent host. The smoke step's script runs here
+// CI (started by hand) and scripts/ci-local.sh build the image and start the built agent host. The smoke step's script runs here
 // against a stand-in for docker: no container is built or started.
 import { spawnSync } from "node:child_process";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
@@ -41,11 +41,10 @@ function run(container: { running: boolean; connects: boolean }) {
 const count = (calls: string[], command: string) => calls.filter((call) => call.startsWith(`${command} `)).length;
 
 describe("CI workflow", () => {
-  it("runs on main, on pull requests and on session and integration branches", () => {
-    expect(workflow).toMatch(/^ {2}pull_request:$/m);
-    const branches = /^ {2}push:\n {4}branches:\n((?: {6}.*\n)+)/m.exec(workflow)![1];
-    expect(branches).toMatch(/^ {6}- main$/m);
-    expect(branches).toMatch(/^ {6}- "rf\/\*\*"$/m);
+  it("runs only when started by hand, so pushes spend no Actions minutes", () => {
+    const triggers = /^on:\n((?: {2}.*\n)+)/m.exec(workflow)![1];
+    expect(triggers).toBe("  workflow_dispatch:\n");
+    expect(workflow).not.toMatch(/^ {2}(push|pull_request|pull_request_target|schedule|workflow_run):/m);
   });
 
   it("gives the workflow token read access only, for the whole workflow and every job", () => {
@@ -91,5 +90,44 @@ describe("CI workflow", () => {
     expect(count(result.calls, "exec")).toBe(60);
     expect(result.output).toContain("HOST LOG LINE");
     expect(result.calls.at(-1)).toBe("rm --force rf-agent-host-smoke");
+  });
+});
+
+describe("scripts/ci-local.sh, the same steps on the server", () => {
+  const local = read("scripts/ci-local.sh");
+  const ciImage = (text: string) => text.replaceAll("recursive-factory:ci-local", "IMAGE").replaceAll('"$tag"', "IMAGE").replaceAll("recursive-factory:ci", "IMAGE");
+  const testStep = workflow.slice(workflow.indexOf("- name: Run unit tests in container"));
+  const envOf = (text: string) => [...text.matchAll(/-e ([A-Z_]+=\S+)/g)].map((match) => match[1]).sort();
+
+  it("stops at the first failure; only the cleanup of the smoke container ignores errors", () => {
+    expect(local).toMatch(/^set -euo pipefail$/m);
+    const cleanup = /^cleanup\(\) \{\n[\s\S]*?^\}\n/m.exec(local)![0];
+    expect(local.replace(cleanup, "")).not.toMatch(/\|\|\s*true|\|\|\s*:|set \+e/);
+  });
+
+  it("builds the working tree and runs every CI step in the same order", () => {
+    const order = ["docker build --pull", "node dist/agent-host.js", "check-git-token-isolation.mjs --fresh-root", "npm run lint", "npm test"];
+    const positions = order.map((needle) => local.indexOf(needle));
+    expect(positions.every((position) => position > 0)).toBe(true);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+    for (const needle of order) expect(workflow).toContain(needle);
+  });
+
+  it("starts the agent host and probes its socket as CI does", () => {
+    expect(local).toContain(`node -e "${/node -e "(.+)"/.exec(smokeStep)![1]}"`);
+    expect(envOf(local.slice(local.indexOf("docker run --detach"), local.indexOf("node dist/agent-host.js")))).toEqual(envOf(smokeStep));
+  });
+
+  it("runs the token check, lint and tests with the same commands and environment", () => {
+    expect(ciImage(local)).toContain("docker run --rm IMAGE node scripts/check-git-token-isolation.mjs --fresh-root");
+    expect(ciImage(local)).toContain("docker run --rm IMAGE npm run lint");
+    const localTest = local.slice(local.indexOf('step "Run unit tests'));
+    expect(envOf(localTest)).toEqual(envOf(testStep));
+    expect(envOf(localTest).length).toBeGreaterThan(0);
+  });
+
+  it("mounts nothing and changes no user or entrypoint, so no live data or container is reached", () => {
+    expect(local).not.toMatch(/(^|\s)(-v|--volume|--mount|--user|-u|--entrypoint|--privileged|--network(=|\s)host)(\s|=)/m);
+    expect(local).not.toMatch(/docker[ -]compose\s/);
   });
 });

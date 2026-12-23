@@ -1,14 +1,12 @@
 name: CI
 
+# Only when started by hand (`gh workflow run CI --ref <branch>`): Actions minutes are limited for this private
+# repository. Before moving main the operator runs the same steps on the server with scripts/ci-local.sh; keep the two
+# in step. The CI watch (lib/ci-watch/) reads push runs only, so it does not see these runs.
 on:
-  pull_request:
-  push:
-    branches:
-      - main
-      # Session and integration branches, so a broken image shows before the operator deploys.
-      - "rf/**"
+  workflow_dispatch:
 
-# A push to rf/** runs agent-written code: the workflow token can only read.
+# A run on an rf/** branch runs agent-written code: the workflow token can only read.
 permissions:
   contents: read
 

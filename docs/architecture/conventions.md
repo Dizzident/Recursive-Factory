@@ -1,6 +1,6 @@
 # Conventions
 
-Owner: Architect. The rules a change must follow. "Enforced by" names what catches a break; **written only** means nothing does and reviewers must look. CI (`.github/workflows/ci.yml`) builds the image, smoke-starts the built agent host until its socket answers and runs `npm run lint` and `npm test`, on pull requests and pushes to `main` and `rf/**`; it also runs the token isolation check (`scripts/check-git-token-isolation.mjs --fresh-root`) against a fresh temporary root, which does not cover the live container; it does not run `npm run typecheck` as a separate step (the image build runs `next build`).
+Owner: Architect. The rules a change must follow. "Enforced by" names what catches a break; **written only** means nothing does and reviewers must look. CI (`.github/workflows/ci.yml`) builds the image, smoke-starts the built agent host until its socket answers and runs `npm run lint` and `npm test`, only when started by hand (`workflow_dispatch`; `scripts/ci-local.sh` runs the same steps on the server, which the operator does before moving `main`); it also runs the token isolation check (`scripts/check-git-token-isolation.mjs --fresh-root`) against a fresh temporary root, which does not cover the live container; it does not run `npm run typecheck` as a separate step (the image build runs `next build`).
 
 ## Before committing
 
