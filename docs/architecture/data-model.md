@@ -23,11 +23,13 @@ One file: `RF_DB_PATH` (default `<data root>/recursive-factory.sqlite`); tests u
 | People and projects | `user`, `project`, `project_member`, `project_settings`, `system_settings` |
 | Work | `agent`, `agent_version_note`, `session`, `session_touchpoint`, `improvement_task`, `investigation`, `documentation_node`, `feedback`, `feedback_prompt_state` |
 | Repositories | `service_repository`, `parent_repository`, `repository_generated_file`, `github_authorization`, `github_org`, `github_remote_repo` |
-| Playbooks | `playbook`, `playbook_run`, `playbook_version`, `playbook_proposal`, `reference_example`, `attention_item`, `claude_usage` |
+| Playbooks | `playbook`, `playbook_run`, `playbook_version`, `playbook_proposal`, `reference_example`, `instruction_proposal`, `attention_item`, `claude_usage` |
 | Autopilot | `intervention_policy`, `autopilot_audit`, `autopilot_counter` |
 | Workflows | `workflow_definition`, `workflow_version`, `workflow_run`, `workflow_message` |
 
 A decision request is an `attention_item` of kind `decision`.
+
+Builder instructions (`../decisions/0019-owner-builder-instructions.md`): a playbook may hold `supervises` (`plan`, `build`; absent on an owner means both) and `builderInstructions` (path, accepted git blob id, when, session); a session holds `instructionCandidates` until it is completed; an `accept_work` action may name `instructionVersions`. `instruction_proposal` records (`ip-<n>`, one owner each) are deleted with their playbook, and so with the project.
 
 ### Paged lists
 
@@ -60,7 +62,7 @@ Tables are created by `initializeSchema()` with `CREATE TABLE IF NOT EXISTS`, ex
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"15"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"16"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version after each step.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -84,6 +86,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"15"`) in `lib/mock-db.
 | 13 | queue triage and reflect-once (no stored change: `mergedIntoTaskId`, `closedAsFixedByTaskId`, `suspectedFixedByTaskId` and `triageKept` on improvement tasks, the `close_task` decision action and the `skipped` reflection status are optional) |
 | 14 | list indexes (`idx_list_*`); no stored record changes |
 | 15 | installed Security owners get `lib/git-network.ts` in their review paths; where the list is full, the playbook is unchanged and an attention item is raised |
+| 16 | owners' builder instructions (no stored change: the `instruction_proposal` type and the fields above are new and optional) |
 
 ## Id allocation
 

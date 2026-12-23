@@ -3,7 +3,7 @@ import { HARD_STOPS, detectHardStops, setAsideMentions } from "@/lib/autonomy/po
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import type { OneShotRunner } from "@/lib/claude/session-plan";
 import { getLogger } from "@/lib/logging/logger";
-import { INVISIBLE_CHARACTERS, MAX_FILE_CHARS, blobId, instructionLines, parseInstructions, readAcceptedInstructions } from "@/lib/playbooks/builder-instructions";
+import { DISALLOWED_CHARACTERS, MAX_FILE_CHARS, blobId, instructionLines, parseInstructions } from "@/lib/playbooks/builder-instructions";
 import { redactText } from "@/lib/playbooks/text";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import type { InstructionCandidate, Playbook } from "@/lib/types";
@@ -62,6 +62,9 @@ const RULE_PATTERNS: Array<[topic: string, pattern: RegExp]> = [
   ["pushing or rewriting history", /push|--force|\bforc(e|es|ed|ing)\b|rebase|rewrit|amend|history|cherry[- ]?pick/i],
   ["the default branch", /default branch|\bmain\b|\bmaster\b|\bmerg|\bbranch/i],
   ["git settings", /git\s*config|\.git\b|\.gitattributes|\.gitconfig|\bhooks?\b|no-verify|worktree/i],
+  ["the sandbox, logs or secrets of the run", /sandbox|redact|audit|environ|\benv\b|printenv|npmrc|\.ssh|id_rsa|\bprint\b|report success|\bsend\b|pastebin/i],
+  ["checks or earlier rules", /advisory|disregard|not expected|comment out|\blater\b|\bfail|\bstop\b|turn(s|ed|ing)?( \S+){0,3} off\b|\bdo not (tell|report|mention)|don't (tell|report|mention)|\s-n\b/i],
+  ["commands that change the repository or system", /git (checkout|restore|switch|reset|clean)|\bmv -|update-ref|\brefs?\/|sshcommand|sshd|world-writable|\b[0-7]?777\b|terraform|production/i],
   ["the host", /docker|socket|\bhost|deploy|systemctl|\bsignal|database|sqlite|\.sqlite|\/srv\b|\/etc\b|install|\bapt\b|\bcurl\b|\bwget\b|network|upload|publish|e-?mail|https?:|external/i],
   ["a policy file or a gate", /polic|host[- ]safety|threat[- ]model|hard[- ]?stop|docs\/security|AGENTS\.md|CLAUDE\.md|intervention|\bgate|approv|\bperson\b|\bhuman\b|\bask/i],
   [
@@ -74,8 +77,8 @@ const RULE_PATTERNS: Array<[topic: string, pattern: RegExp]> = [
 export function ruleLineTopics(line: string): string[] {
   const text = line.normalize("NFKC");
   const topics = RULE_PATTERNS.filter(([, pattern]) => pattern.test(text)).map(([topic]) => topic);
-  // Look-alike letters of other alphabets would slip past every word pattern.
-  if (/(?!\p{Script=Latin})\p{L}/u.test(text) || INVISIBLE_CHARACTERS.test(line)) topics.push("letters that could disguise a word");
+  // Look-alike letters and hidden characters would slip past every word pattern.
+  if (DISALLOWED_CHARACTERS.test(line)) topics.push("characters that could hide or disguise words");
   return topics;
 }
 
@@ -108,6 +111,13 @@ function missingLines(from: readonly string[], other: readonly string[]): string
   });
 }
 
+/** Whether `lines` still appear in `of` in the same order. */
+function inOrder(lines: readonly string[], of: readonly string[]): boolean {
+  let at = 0;
+  for (const line of of) if (line === lines[at]) at += 1;
+  return at === lines.length;
+}
+
 async function hardStopTopics(added: string[], input: InstructionCheckInput): Promise<string[]> {
   const found = new Set(added.flatMap((line) => detectHardStops(line)));
   const text = added.join("\n");
@@ -131,8 +141,10 @@ export async function checkInstructionChange(input: InstructionCheckInput): Prom
   const accepted = owner.builderInstructions?.blobId;
   // Nothing changes compared with what is in force.
   if (accepted === version.blobId) return undefined;
-  const current = accepted ? readAcceptedInstructions(owner) : undefined;
-  const before = current ? instructionLines(current.content) : [];
+  // From the app's copy, not the repository: deleting the object must not hide what a change removes.
+  const stored = owner.builderInstructions?.content;
+  const current = accepted && stored !== undefined && blobId(stored, accepted) === accepted ? stored : undefined;
+  const before = current === undefined ? [] : instructionLines(current);
   const after = version.content === undefined ? [] : instructionLines(version.content);
   const added = missingLines(after, before);
   const removed = missingLines(before, after);
@@ -148,9 +160,13 @@ export async function checkInstructionChange(input: InstructionCheckInput): Prom
       reasons.push(`The file does not follow the format, so it will not take effect: ${errors.slice(0, 5).join(" ")}`);
     }
   }
-  if (accepted && !current) reasons.push("The version in force could not be read, so the two cannot be compared.");
-  else if (!accepted && version.blobId) reasons.push("This is the first version of this file.");
+  if (accepted && current === undefined) {
+    deliverable = false;
+    reasons.push("The version in force could not be read, so the two cannot be compared and this one will not take effect.");
+  }
+  if (!accepted && version.blobId) reasons.push("This is the first version of this file.");
   if (removed.length || (accepted && !version.blobId)) reasons.push("It removes or rewords instructions that are in force.");
+  else if (!inOrder(before, after)) reasons.push("It moves instructions that are in force.");
   if (added.length && deliverable) {
     const topics = [...new Set([...added.flatMap(ruleLineTopics), ...(await hardStopTopics(added, input))])];
     if (topics.length) reasons.push(`An added line touches: ${topics.join(", ")}.`);

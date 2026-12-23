@@ -1,6 +1,6 @@
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { createDocumentationTask, listInstructionProposals, saveInstructionProposal } from "@/lib/mock-db";
-import { INVISIBLE_CHARACTERS, instructionsPath, parseInstructions } from "@/lib/playbooks/builder-instructions";
+import { DISALLOWED_CHARACTERS, instructionsPath, parseInstructions } from "@/lib/playbooks/builder-instructions";
 import { OWNER_TASK_LABELS } from "@/lib/playbooks/owner-templates";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import type { InstructionOccurrence, InstructionProposal, InstructionProposalInput, Playbook } from "@/lib/types";
@@ -23,11 +23,11 @@ const MAX_SHOWN = 20;
 /** One redacted line: no line breaks, invisible characters or comment markers, capped. */
 function clean(text: string, max: number): string {
   const flat = redactText(text)
-    .replace(new RegExp(INVISIBLE_CHARACTERS.source, "g"), " ")
+    .replace(new RegExp(DISALLOWED_CHARACTERS.source, "gu"), " ")
     .replace(/<!--|-->/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  return flat.length > max ? `${flat.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…` : flat;
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
 export function proposalLine(proposal: Pick<InstructionProposal, "rule" | "when" | "why">): string {

@@ -33,6 +33,8 @@ Detection reads words, not meaning (`lib/autonomy/hard-stops.ts`): a mention is 
 
 **A second check at the plan gates** (`lib/autonomy/policy-intent.ts`): when the word rules set a mention aside as negated or protective, a one-shot on the cheap model (`haiku`, file tools denied, capped at 0.05 USD and 60 s) is asked whether the sentence, with its neighbours and heading, only rules the action out. It can only **add** a stop: it never removes one the words found, and its categories follow the same owner-clearance rules (payments and force pushes are never cleared). An error, timeout, missing login, spent budget, unreadable or incomplete answer, more than 30 sentences, a sentence too long to send whole, or redaction that moves the sentence breaks adds the stop. The whole plan is redacted before anything is taken from it: the sentences sent, and the sentences named in the gate reason, are redacted (when redaction moves the sentence breaks, none is sent or named). It is on by default; `RF_HARD_STOP_JUDGE=0` turns it off. It does not run under "ask every plan", on task dispatch or on finished work, and does not read credentials that are only named.
 
+**Instructions to planners and builders** (`../OWNERS.md`; `lib/playbooks/instruction-gate.ts`): owners' rules reach prompts only from the git blob an owner review accepted, hashed against its id. Without a person only one thing changes them: rules added to a file whose first version a person accepted, on that owner's review, when no check finds anything in an added line. The first version, a removed, reworded or moved line, and any added line a check finds anything in need a person's yes on the decision that shows the lines. No rule permits anything this policy forbids.
+
 ## 2. What agents may and may not do
 
 - Project processes (sessions, one-shots, checks, git) run as the project's Unix user (`lib/project-user-runtime.ts`). With `RF_STRICT_PROJECT_USERS=1` (set in the image) the app refuses to run them without root.
@@ -81,6 +83,8 @@ Detection reads words, not meaning (`lib/autonomy/hard-stops.ts`): a mention is 
 ## 7. Changes to this policy
 
 Tightening is the Security owner's call. Weakening, or removing a host safety list entry, is a person's decision. Accepted security changes are recorded in `change-log.md`.
+
+Adding a rule to an owner's instructions on that owner's review alone (section 1) is a loosening, accepted by Claude acting as operator, to whom the project owner delegated these decisions in chat on 2026-12-22 (decision dec-28d5f10f23bd). Removing or rewording a rule always stays with a person, clarifications included.
 
 Owner review weakenings accepted by the deciding person on 2026-12-22 (decision `dec-b588b7c6ea22`), with their conditions in `../OWNERS.md` (its items (a), (c), (d) and (f); item (b), a cheaper Architect model and budget, was declined): a `lib/mock-db.ts` change that Security reviewed gets no change-log task unless it touches hashing, encryption or redaction; the Architect does not review version-only `package.json` edits (only version strings of dependencies that already exist, with a Security owner reviewing; never for plans); a second-round reviewer may drop a repeated request after finding the evidence itself; and an overlapping scheduled playbook run is logged at info, not warn.
 

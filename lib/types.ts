@@ -516,6 +516,8 @@ export interface AcceptedInstructions {
   path: string;
   /** The git blob the owner reviewed; the only text read for rules. Absent once an accepted change deleted the file. */
   blobId?: string;
+  /** The app's own copy, only to compare a new version with (so deleting the object cannot hide what is removed). */
+  content?: string;
   acceptedAt: string;
   /** When the first version was accepted (the digest compares before and after this). */
   firstAcceptedAt: string;

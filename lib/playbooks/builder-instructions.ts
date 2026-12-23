@@ -32,13 +32,22 @@ const logger = getLogger("playbooks.builder-instructions");
 export const INSTRUCTIONS_FILE = "builder-instructions.md";
 export const MAX_RULE_CHARS = 500;
 export const MAX_FILE_CHARS = 6000;
-/** The whole section in a planner's or builder's prompt. */
-export const MAX_SECTION_CHARS = 4000;
+/**
+ * One owner's rules together (rule and reason text). A file over it does not take effect, so with up to three owners an
+ * added rule cannot push an older one out of the prompt (with more, each share is smaller than a file may be).
+ */
+export const MAX_OWNER_CHARS = 2000;
+/** The rules of all owners in one prompt; shared equally, so one owner's rules never push out another's. */
+export const MAX_SECTION_CHARS = 6000;
 
 const RULE_LINE = /^- \[when: ([^\]]+)\] (.+) \(why: (.+)\)$/;
 const HEADING_LINE = /^#{1,6} \S/;
-/** Control, zero-width and text-direction characters: what a reviewer reads must be what is delivered. */
-export const INVISIBLE_CHARACTERS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/;
+/**
+ * What a rule file may not hold: anything but printable ASCII and a few punctuation marks. A list of what is allowed,
+ * because invisible characters (tags, variation selectors) and look-alike or accented letters carry text or words that a
+ * person does not see and the word checks do not match.
+ */
+export const DISALLOWED_CHARACTERS = /[^\x20-\x7e\u2013\u2014\u2018\u2019\u201c\u201d\u2026\u2192\u2264\u2265]/u;
 
 export interface InstructionRule {
   /** `always`, `area` or a comma-separated list of path globs. */
@@ -85,7 +94,7 @@ export function parseInstructions(content: string): { rules: InstructionRule[]; 
     const line = raw.replace(/[ \t\r]+$/, "");
     if (!line) return;
     const fail = (why: string) => errors.push(`Line ${index + 1} ${why}.`);
-    if (INVISIBLE_CHARACTERS.test(line)) return fail("has invisible or control characters");
+    if (DISALLOWED_CHARACTERS.test(line)) return fail("has characters other than plain text");
     if (line.includes("<!--") || line.includes("-->")) return fail("has an HTML comment");
     if (line.length > MAX_RULE_CHARS) return fail(`is longer than ${MAX_RULE_CHARS} characters`);
     if (HEADING_LINE.test(line)) return;
@@ -93,8 +102,11 @@ export function parseInstructions(content: string): { rules: InstructionRule[]; 
     if (!match || !validWhen(match[1].trim())) return fail("is neither a heading nor `- [when: always|area|<globs>] rule (why: reason)`");
     rules.push({ when: match[1].trim(), rule: match[2].trim(), why: match[3].trim() });
   });
+  if (rules.reduce((sum, rule) => sum + ruleSize(rule), 0) > MAX_OWNER_CHARS) errors.push(`The rules together are longer than ${MAX_OWNER_CHARS} characters.`);
   return { rules, errors };
 }
+
+const ruleSize = (rule: Pick<InstructionRule, "rule" | "why">) => rule.rule.length + rule.why.length;
 
 /** Git's object id of a blob with this content, in the hash the id's length names. */
 export function blobId(content: string, like: string): string {
@@ -174,26 +186,26 @@ export function executionPromptAreas(session: Pick<Session, "initialPrompt" | "p
 /** The prompt section with the matching rules of the project's owners for one step: `always` rules first, size-capped. */
 export function buildInstructionSection(projectId: string | undefined, step: SupervisedStep, areas: readonly string[]): string[] {
   if (!projectId) return [];
-  const rules = listPlaybooks({ projectIds: [projectId] })
+  const owners = listPlaybooks({ projectIds: [projectId] })
     .filter((owner) => supervisedSteps(owner).includes(step) && owner.builderInstructions?.blobId)
-    .flatMap((owner) =>
-      (readAcceptedInstructions(owner)?.rules ?? [])
-        .filter((rule) => ruleApplies(rule, owner, areas))
-        .map((rule) => ({ always: rule.when === "always", line: `- [${redactText(owner.name)}] ${redactText(`${rule.rule} (why: ${rule.why})`)}` }))
-    )
-    .sort((a, b) => Number(b.always) - Number(a.always));
-  if (!rules.length) return [];
-  const lines: string[] = [];
-  let used = 0;
+    .map((owner) => ({ owner, rules: (readAcceptedInstructions(owner)?.rules ?? []).filter((rule) => ruleApplies(rule, owner, areas)) }))
+    .filter((entry) => entry.rules.length);
+  if (!owners.length) return [];
+  const share = Math.min(MAX_OWNER_CHARS, Math.floor(MAX_SECTION_CHARS / owners.length));
+  const delivered: Array<{ always: boolean; line: string }> = [];
   let left = 0;
-  for (const { line } of rules) {
-    if (used + line.length + 1 > MAX_SECTION_CHARS) {
-      left += 1;
-      continue;
+  for (const { owner, rules } of owners) {
+    let used = 0;
+    for (const rule of [...rules].sort((a, b) => Number(b.when === "always") - Number(a.when === "always"))) {
+      if (used + ruleSize(rule) > share) {
+        left += 1;
+        continue;
+      }
+      used += ruleSize(rule);
+      delivered.push({ always: rule.when === "always", line: `- [${redactText(owner.name)}] ${redactText(`${rule.rule} (why: ${rule.why})`)}` });
     }
-    used += line.length + 1;
-    lines.push(line);
   }
+  const lines = delivered.sort((a, b) => Number(b.always) - Number(a.always)).map((entry) => entry.line);
   return [
     "",
     "## Owner instructions",
@@ -204,8 +216,9 @@ export function buildInstructionSection(projectId: string | undefined, step: Sup
 }
 
 /** Identifies one reviewed version; a decision that shows it carries this. */
-export function instructionVersionKey(candidate: Pick<InstructionCandidate, "ownerId" | "path" | "commit" | "blobId">): string {
-  return `${candidate.ownerId}:${candidate.path}:${candidate.commit}:${candidate.blobId ?? "deleted"}`;
+export function instructionVersionKey(candidate: Pick<InstructionCandidate, "ownerId" | "path" | "commit" | "blobId" | "previousBlobId">): string {
+  // The version it replaces is part of it: the lines a person was shown are the difference between the two.
+  return `${candidate.ownerId}:${candidate.path}:${candidate.commit}:${candidate.previousBlobId ?? "none"}:${candidate.blobId ?? "deleted"}`;
 }
 
 /** Stores or drops one owner's waiting version on a session. */
@@ -307,6 +320,7 @@ export function activateInstructionCandidates(sessionId: string): void {
       setPlaybookBuilderInstructions(owner.id, {
         path: candidate.path,
         blobId: candidate.blobId,
+        content,
         acceptedAt: now,
         firstAcceptedAt: owner.builderInstructions?.firstAcceptedAt ?? now,
         sessionId
