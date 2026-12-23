@@ -38,7 +38,8 @@ const sessionEvidence = (projectId: string, sessionId: string) => [{ label: `Ses
 
 export const plan = guarded(async ({ run, deps }, bag) => {
   if (run.subject.sessionId) return { status: "done", outcome: "pass", summary: "The plan exists already." };
-  // Only the dispatcher may plan: it holds the gates, the project lock and the capacity reservation.
+  // Only the dispatcher may plan: it holds the gates and the capacity reservation, and chose and marked the tasks under
+  // the project lock (the planning itself may run after the lock is let go).
   if (!bag.launch) return { status: "done", outcome: "failed", summary: "Planning was interrupted; the tasks are still queued." };
   const planned = await planBatch(run.projectId, bag.launch.tasks, deps.dispatch, bag.launch.hooks);
   if (!planned.ok) {
