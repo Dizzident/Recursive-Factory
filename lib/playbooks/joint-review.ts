@@ -14,8 +14,8 @@ export const JOINT_BUDGET_USD: Record<JointKind, number> = { joint_review: 1.5, 
 
 export const MAX_FINDINGS = 10;
 export const MAX_COMMENTS = 20;
-const MAX_RESPONSES = 60;
-const MAX_RANKED = 60;
+const MAX_RESPONSES = 200;
+const MAX_RANKED = 200;
 
 export interface JointFinding {
   title: string;
@@ -140,6 +140,8 @@ const entries = (value: unknown, max: number): Json[] => (Array.isArray(value) ?
 const oneOf = <T extends string>(value: unknown, allowed: readonly T[]): T | undefined => (allowed.includes(value as T) ? (value as T) : undefined);
 const TASK_ID = /^it-\d{1,9}$/;
 const REF = /^[FC]\d{1,4}$/;
+/** "c1", "[C1]" and "C1." all mean C1. */
+const refOf = (value: unknown) => line(value, 12).replace(/^[[(\s]+|[\])\s.:,]+$/g, "").toUpperCase();
 
 export function parseJointReview(raw: string): JointReviewOutput | undefined {
   const obj = parseObject(raw);
@@ -149,7 +151,8 @@ export function parseJointReview(raw: string): JointReviewOutput | undefined {
     const title = line(entry.title, 180);
     if (!title) continue;
     const evidence = paths(entry.evidence)
-      .map((path) => normalizeRepoPath(line(path, 200)))
+      // "file.ts:12" would match no owned or reviewed path.
+      .map((path) => normalizeRepoPath(line(path, 200).replace(/(?::\d+(?:-\d+)?)+$|#L\d+(?:-L?\d+)?$/, "")))
       .filter((path): path is string => Boolean(path))
       .slice(0, 10);
     findings.push({ title, why: prose(entry.why, 1500), evidence, priority: rank(entry.priority) ?? 50, size: oneOf(entry.size, ["small", "medium", "large"] as const) ?? "medium" });
@@ -172,14 +175,19 @@ function paths(value: unknown): unknown[] {
 
 export function parseJointReply(raw: string): JointReplyOutput | undefined {
   const obj = parseObject(raw);
-  if (!obj || !Array.isArray(obj.responses)) return undefined;
+  // Too many to read in full: fail, rather than lose an objection past the cap.
+  if (!obj || !Array.isArray(obj.responses) || obj.responses.length > MAX_RESPONSES) return undefined;
   const responses: JointResponse[] = [];
   for (const entry of entries(obj.responses, MAX_RESPONSES)) {
-    const ref = line(entry.ref, 8);
-    if (!REF.test(ref)) continue;
     // An unknown stance counts as an objection: a malformed answer must never pass for agreement.
     const stance = oneOf(entry.stance, ["agree", "object", "merge", "order", "concern"] as const) ?? "object";
-    const mergeWith = line(entry.mergeWith, 8);
+    const ref = refOf(entry.ref);
+    if (!REF.test(ref)) {
+      // An objection to nothing readable must not turn into silent agreement.
+      if (stance === "object") return undefined;
+      continue;
+    }
+    const mergeWith = refOf(entry.mergeWith);
     responses.push({ ref, stance, reason: prose(entry.reason, 600), mergeWith: REF.test(mergeWith) ? mergeWith : undefined });
   }
   return { summary: prose(obj.summary, 800), responses };
@@ -190,7 +198,7 @@ export function parseJointChair(raw: string): JointChairOutput | undefined {
   if (!obj || !Array.isArray(obj.ranked)) return undefined;
   const ranked: ChairEntry[] = [];
   for (const entry of entries(obj.ranked, MAX_RANKED)) {
-    const ref = line(entry.ref, 8);
+    const ref = refOf(entry.ref);
     const action = oneOf(entry.action, ["create", "raise", "lower", "duplicate", "none"] as const);
     if (!REF.test(ref) || !action || ranked.some((known) => known.ref === ref)) continue;
     ranked.push({ ref, action, reason: prose(entry.reason, 600), priority: rank(entry.priority), proposedChange: prose(entry.proposedChange, 2000) || undefined });

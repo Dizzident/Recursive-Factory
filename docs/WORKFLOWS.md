@@ -68,7 +68,7 @@ If the project's copy is switched off or lacks a required step, the built-in def
 
 ### Owners' review
 
-Every installed owner reviews the application as a whole (its documents, what merged since the last review, the open queue, the last outcome, the owners' chat and one of seven slices of the tracked file list), answers the others once (a second time only where an objection is open) and the chair ranks the result. Call caps: $1.5 per review, $0.5 per reply, $1 for the chair; run budget $12. Each result is saved as it arrives, and a call under way at a restart is not paid for again. A failed, refused, over-budget or interrupted call means "did not take part", never agreement.
+Every installed owner reviews the application as a whole (its documents, what merged since the last review, the open queue, the last outcome, the owners' chat and one of seven slices of the tracked file list), answers the others once (a second time only where an objection is open) and the chair ranks the result. Call caps: $1.5 per review, $0.5 per reply, $1 for the chair; run budget $12. Each result is saved as it arrives, and a call under way at a restart is not paid for again. A failed, refused, over-budget or interrupted call means "did not take part", never agreement; so does a reply with more than 200 responses or with an objection to an item that does not exist.
 
 **Switching it on.** It is installed switched off and cannot start while off, by cron or by hand. A person runs `npm run smoke:reviewer-schemas` (paid; agents never run it, `PLAYBOOKS.md`), switches it on only after it passes, and reads the first run's output. It never runs twice at once.
 
@@ -76,10 +76,10 @@ Every installed owner reviews the application as a whole (its documents, what me
 
 - Only with at least two owners having taken part, and not after the run is cancelled.
 - At most 8 new tasks and 15 priority changes per run. New tasks are owner-approved, so they **start without asking** unless one of the exceptions below or an existing gate applies.
-- A new task always asks before starting when a hard stop matches its title, proposed change or detail, when a person's chat message reached the run, when an owner of its area did not take part or the area is unknown, or when a person settled a dispute about it. A priority raise on a task that is not owner-approved makes it ask too.
-- Priorities change only on queued tasks with no session, raised by an automatic playbook or owner run. Tasks a person filed, asked for, kept or allowed over budget, tasks from feedback triage, sessions, `operator-*` or unknown sources get a comment in the chat only.
+- A new task always asks before starting when a hard stop matches its title, proposed change or detail, when a person's chat message reached the run, when **any** installed owner did not take part or the area is unknown, or when a person settled a dispute about it. A priority raise on a task that is not owner-approved makes it ask too, and so does any priority change in a run a person's message reached or whose stated reason matches a hard stop.
+- Priorities change only on queued tasks with no session, raised by an automatic playbook or owner run. Tasks a person filed, asked for, kept or allowed over budget, tasks a person answered a question about, tasks raised in a workflow a person, their feedback or their answer started, tasks from feedback triage or a playbook that reads feedback, sessions, `operator-*` or unknown sources, and tasks whose plan is being written get a comment in the chat only.
 - Duplicates are suggested in the chat; nothing is closed, merged or reworded.
-- On an objection the owner of the area wins (Security, then UX Designer, then Architect). A disagreement involving a hard stop becomes one decision for project members, and those items wait for the answer; the run does not.
+- On an objection the highest-ranked owner of the area who is a party wins (Security, then UX Designer, then Architect); the area comes from the evidence, every path named in the item and the task's labels. An objection also holds for other items that propose the same change, the same new title, or were said to merge. A disagreement involving a hard stop becomes one decision for project members, and those items wait for the answer; the run does not.
 
 Step details and the thread carry counts only. The text is in the owners' chat (`OWNERS.md`). Tasks it creates are visible as all pipeline tasks are.
 

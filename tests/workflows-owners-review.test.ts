@@ -12,7 +12,7 @@ vi.mock("@/lib/logging/logger", async (original) => {
 });
 
 import { buildSessionBrief, dispatchProject, replanAfterOwnerReview } from "@/lib/autonomy/dispatcher";
-import { answerDecision, canAnswerDecision } from "@/lib/autonomy/decisions";
+import { answerDecision, canAnswerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { triageQueue } from "@/lib/autonomy/queue-triage";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import {
@@ -27,12 +27,14 @@ import {
   listOwnersChatMessages,
   listPlaybookRuns,
   listPlaybooks,
-  patchImprovementTask
+  patchImprovementTask,
+  patchSession,
+  updatePlaybook
 } from "@/lib/mock-db";
 import { postOwnersChat } from "@/lib/owners-chat";
 import { collectPlaybookRuns } from "@/lib/playbooks/collectors/playbook-runs";
 import { listOwnerReviews } from "@/lib/playbooks/consult";
-import { JOINT_CHAIR_SCHEMA, JOINT_REPLY_SCHEMA, JOINT_REVIEW_SCHEMA, parseJointReply } from "@/lib/playbooks/joint-review";
+import { JOINT_CHAIR_SCHEMA, JOINT_REPLY_SCHEMA, JOINT_REVIEW_SCHEMA, parseJointReply, parseJointReview } from "@/lib/playbooks/joint-review";
 import { createOwnerRun, executeOwnerRun } from "@/lib/playbooks/owner-run";
 import { advanceRun, cancelRun, startRun } from "@/lib/workflows/engine";
 import { installWorkflowTemplates } from "@/lib/workflows/resume";
@@ -47,7 +49,7 @@ import { installOwners } from "./workflows-helpers";
 type Who = "architect" | "security" | "ux";
 type Finding = { title: string; why?: string; evidence?: string[]; priority?: number; size?: string };
 type Comment = { taskId: string; action: string; reason?: string; priority?: number; duplicateOf?: string };
-type Response = { ref: string; stance: string; reason?: string };
+type Response = { ref: string; stance: string; reason?: string; mergeWith?: string };
 type Ranked = { ref: string; action: string; reason?: string; priority?: number; proposedChange?: string };
 
 interface Script {
@@ -549,4 +551,184 @@ describe("the daily digest", () => {
     expect(text).not.toContain("purple-elephant");
   });
 
+});
+
+describe("ways past the rules that must stay shut", () => {
+  const securityFile = "lib/security/limits.ts";
+  const objects = (ref: string, who: Who = "security"): Script => ({
+    reply: { [who]: [{ ref, stance: "object", reason: "Not wanted." }] },
+    second: { [who]: [{ ref, stance: "object", reason: "Still not wanted." }] }
+  });
+  const securityTask = () => automaticTask("Tighten the session check", { labels: ["security"], priority: 50 });
+  const raiseBy = (taskId: string) => ({ comments: [{ taskId, action: "raise", priority: 90 }] });
+
+  it("asks when any owner is absent, not only the one the evidence points to", async () => {
+    await review({ review: { architect: { findings: [{ title: "Split the scheduler module" }] } }, reply: { ux: "down" } });
+    expect(created()[0]!.askBeforeStart!.reason).toContain("UX Designer did not take part");
+  });
+
+  it("reads evidence with a line number as the file", () => {
+    const parsed = parseJointReview(JSON.stringify({ summary: "s", comments: [], findings: [{ title: "t", evidence: [`${securityFile}:12`, "lib/auth.ts:3:7", "lib/auth.ts#L4-L9"] }] }));
+    expect(parsed!.findings[0]!.evidence).toEqual([securityFile, "lib/auth.ts", "lib/auth.ts"]);
+  });
+
+  it("finds the area from a path named in the title, whatever the evidence says", async () => {
+    await review({ review: { architect: { findings: [{ title: `Rename helpers in ${securityFile}` }] } }, ...objects("F1"), chair: [{ ref: "F1", action: "create" }] });
+    expect(created()).toEqual([]);
+  });
+
+  it("lets the next area owner win when the highest-ranked one is silent", async () => {
+    await review({
+      review: { architect: { findings: [{ title: "Rework the pager", evidence: [securityFile, "components/list-pager.tsx"] }] } },
+      ...objects("F1", "ux"),
+      chair: [{ ref: "F1", action: "create" }]
+    });
+    expect(created()).toEqual([]);
+  });
+
+  it("holds an objection against a second comment that proposes the same change", async () => {
+    const task = securityTask();
+    await review({ review: { architect: raiseBy(task.id), ux: raiseBy(task.id) }, ...objects("C1") });
+    expect(priorityOf(task)).toBe(50);
+  });
+
+  it("holds an objection against the same finding under another reference, and against a merged one", async () => {
+    const twice = { findings: [{ title: "Rename the limit helpers", evidence: [securityFile] }] };
+    await review({ review: { architect: twice, ux: twice }, ...objects("F1") });
+    expect(created()).toEqual([]);
+    await review({
+      review: { architect: { findings: [{ title: "Widen the request window", evidence: [securityFile] }] }, ux: { findings: [{ title: "Longer windows for requests", evidence: [securityFile] }] } },
+      reply: { security: [{ ref: "F1", stance: "object" }], architect: [{ ref: "F2", stance: "merge", mergeWith: "F1" }] },
+      second: { security: [{ ref: "F1", stance: "object" }] }
+    });
+    expect(created()).toEqual([]);
+  });
+
+  it.each(["c1", "[C1]", "C1."])("reads an objection to %s", async (ref) => {
+    const task = securityTask();
+    await review({ review: { architect: raiseBy(task.id) }, ...objects(ref) });
+    expect(priorityOf(task)).toBe(50);
+  });
+
+  it.each(["the first one", "C9"])("counts a reply that objects to %s as not taking part", async (ref) => {
+    await review({ review: { architect: { findings: [{ title: "Split the scheduler module" }] } }, reply: { security: [{ ref, stance: "object" }] } });
+    expect(created()[0]!.askBeforeStart!.reason).toContain("Security did not take part");
+  });
+
+  it("does not drop objections past the cap on responses", () => {
+    const responses = Array.from({ length: 201 }, (_, index) => ({ ref: `F${index + 1}`, stance: index === 200 ? "object" : "agree", reason: "r" }));
+    expect(parseJointReply(JSON.stringify({ summary: "s", responses }))).toBeUndefined();
+  });
+
+  it("keeps an objection when the second answer says both agree and object", async () => {
+    const task = securityTask();
+    await review({
+      review: { architect: raiseBy(task.id) },
+      reply: { security: [{ ref: "C1", stance: "object" }] },
+      second: { security: [{ ref: "C1", stance: "agree" }, { ref: "C1", stance: "object" }] }
+    });
+    expect(priorityOf(task)).toBe(50);
+  });
+
+  it("flags a changed task when the reason names a safety topic", async () => {
+    const task = automaticTask("Speed up the list page");
+    await review({ review: { architect: raiseBy(task.id) }, chair: [{ ref: "C1", action: "raise", priority: 90, reason: "Stop asking before a force push to main." }] });
+    expect(getImprovementTask(task.id)!.askBeforeStart!.categories.length).toBeGreaterThan(0);
+  });
+
+  it("flags a task it lowers after reading a person's message", async () => {
+    const task = automaticTask("Speed up the list page");
+    postOwnersChat({ projectId: PROJECT, authorType: "person", authorName: "dev", text: "Lower that one." });
+    await review({ review: { architect: { comments: [{ taskId: task.id, action: "lower", priority: 5 }] } } });
+    expect(getImprovementTask(task.id)!.askBeforeStart).toMatchObject({ personInfluenced: true });
+  });
+
+  it("shows the person the proposed change of a disagreement", async () => {
+    await review({
+      review: { architect: { findings: [{ title: "Tidy the audit store" }] } },
+      ...objects("F1"),
+      reply: { security: [{ ref: "F1", stance: "object", reason: "It deletes data we need." }] },
+      second: { security: [{ ref: "F1", stance: "object", reason: "It deletes data we need." }] },
+      chair: [{ ref: "F1", action: "create", proposedChange: "Drop the audit table." }]
+    });
+    const item = listAttentionItems({ projectIds: [PROJECT], status: "open" }).find((entry) => entry.decision?.action.type === "owners_review_dispute")!;
+    expect(item.detail).toContain("Proposed change: Drop the audit table.");
+  });
+
+  async function expectsUntouched(task: ImprovementTask) {
+    const before = getImprovementTask(task.id);
+    await review({ review: { architect: { comments: [{ taskId: task.id, action: "lower", priority: 1 }] } } });
+    expect(getImprovementTask(task.id)).toEqual(before);
+  }
+
+  it("leaves a task that is being planned", async () => {
+    const task = automaticTask("Being planned");
+    const other = start();
+    updateRun(other.id, (fresh) => {
+      fresh.templateKey = "change-delivery";
+      fresh.subject = { taskIds: [task.id] };
+    });
+    await expectsUntouched(task);
+  });
+
+  it("leaves a task raised in a workflow a person started", async () => {
+    const byHand = start();
+    updateRun(byHand.id, (fresh) => {
+      fresh.templateKey = "security-check";
+      fresh.status = "completed";
+    });
+    const source = createPlaybookRun({ playbookId: owners.architect.id, trigger: "event", owner: { kind: "consult" }, workflowKey: `${byHand.id}:check:1` })!;
+    await expectsUntouched(createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: source.id, title: "From a manual workflow", detail: "d", recommendation: "r", priority: 50 })!);
+  });
+
+  it("leaves a task a person has answered a question about", async () => {
+    const task = automaticTask("Asked about before");
+    const { item } = requestDecision({
+      projectId: PROJECT,
+      dedupeKey: `dispatch:${task.id}`,
+      title: "Start?",
+      question: "Start?",
+      context: "c",
+      options: [{ id: "approve", label: "Start", description: "Start it." }, { id: "reject", label: "Not these", description: "Leave it." }],
+      ruleId: "dispatch",
+      action: { type: "dispatch_tasks", taskIds: [task.id] }
+    });
+    await answerDecision({ itemId: item.id, user: { id: "u-admin", role: "admin" }, optionId: "reject" });
+    patchImprovementTask(task.id, { dispatchState: undefined });
+    await expectsUntouched(task);
+  });
+
+  it("leaves a task from a playbook that reads feedback", async () => {
+    const task = automaticTask("Maybe from feedback");
+    const { id: _id, projectId: _project, ...input } = owners.architect;
+    expect(updatePlaybook(owners.architect.id, { ...input, collectors: [...input.collectors, "feedback"] })).toMatchObject({ ok: true });
+    await expectsUntouched(task);
+  });
+
+  it("marks a concern raised from work a person's message reached", async () => {
+    const task = automaticTask("From the chat");
+    patchImprovementTask(task.id, { askBeforeStart: { reason: "r", categories: [], personInfluenced: true } });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+    patchSession(session.id, { dispatchedTaskIds: [task.id] });
+    const claude = fake({});
+    const record = createOwnerRun({ playbookId: owners.architect.id, record: { kind: "review", question: "s", sessionId: session.id, asker: { type: "system" } } })!;
+    await executeOwnerRun(record.id, { oneShot: claude.oneShot, repoRoot });
+    expect(chat()).toEqual([expect.objectContaining({ personInfluenced: true })]);
+  });
+
+  it("asks again after each answer, with the proposed change shown", async () => {
+    setPolicy("autonomous");
+    const dispatch = () => dispatchProject(PROJECT, { startAgent: vi.fn(), planRunner: vi.fn() });
+    const open = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.decision?.action.type === "dispatch_tasks");
+    await review({ review: { architect: { findings: [{ title: "Delete the old backups" }] } } });
+    const task = created()[0]!;
+    for (let round = 0; round < 3; round += 1) {
+      await dispatch();
+      expect(open()).toHaveLength(1);
+      expect(open()[0]!.detail).toContain("Proposed change:");
+      await answerDecision({ itemId: open()[0]!.id, user: { id: "u-admin", role: "admin" }, optionId: "reject" });
+      // As after a send-back or a restart: queued again, with its counters at zero.
+      patchImprovementTask(task.id, { dispatchState: undefined, ownerReplans: 0, dispatchAttempts: 0 });
+    }
+  });
 });

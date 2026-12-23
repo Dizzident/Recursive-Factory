@@ -13,6 +13,7 @@ import {
   getPlaybook,
   getPlaybookRun,
   getProjectById,
+  getImprovementTask,
   getSessionById,
   getSystemSettings,
   updatePlaybookRun
@@ -71,6 +72,15 @@ export function guardOwnerRun(owner: Pick<Playbook, "id" | "projectId" | "budget
     logger.warn("owner run refused", { projectId: owner.projectId, playbookId: owner.id, refusal, estimateUsd, failures: failureCount("playbook", owner.id) });
   }
   return refusal;
+}
+
+/** The session works on a task a person's chat message reached, so what an owner says about it may carry that message. */
+function fromPersonInfluencedWork(sessionId: string | undefined): boolean {
+  const ids = sessionId ? (getSessionById(sessionId)?.dispatchedTaskIds ?? []) : [];
+  return ids.some((id) => {
+    const task = getImprovementTask(id);
+    return Boolean(task?.askBeforeStart?.personInfluenced || task?.ownerNotes?.some((note) => note.includes("(after a person's chat message")));
+  });
 }
 
 /**
@@ -402,7 +412,7 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
     clearFailures("playbook", playbook.id);
     if (ownersChat) {
       try {
-        postOwnersChat({ projectId: playbook.projectId, runId, runKind: "playbook", key: "concern", authorType: "owner", authorName: playbook.name, playbookId: playbook.id, text: `Cross-area concern: ${ownersChat}` });
+        postOwnersChat({ projectId: playbook.projectId, runId, runKind: "playbook", key: "concern", authorType: "owner", authorName: playbook.name, playbookId: playbook.id, text: `Cross-area concern: ${ownersChat}`, personInfluenced: fromPersonInfluencedWork(record.sessionId) });
       } catch (error) {
         logger.warn("owners chat post failed", { ...context, error: serializeError(error) });
       }

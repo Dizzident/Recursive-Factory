@@ -1225,7 +1225,13 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     const askFirst = askFirstGate(batch.tasks);
     const gate = askFirst ?? decideTaskDispatch(policy.rules, { type: batch.type, priority: taskPriority(batch.tasks[0]) });
     // A plan sent back or a failed start leaves such a task queued after its answer was used up: ask again, never stall.
-    const attempts = askFirst ? batch.tasks.reduce((total, task) => total + (task.ownerReplans ?? 0) + (task.dispatchAttempts ?? 0), 0) : 0;
+    // Counted from the answers, which stay, not from task counters, which a start resets.
+    const attempts = askFirst
+      ? listAttentionItems({ projectIds: [projectId], status: "answered" }).filter((entry) => {
+          const action = entry.decision?.action;
+          return action?.type === "dispatch_tasks" && action.taskIds.some((id) => ids.includes(id));
+        }).length
+      : 0;
     // After "Not now" on a budget question the earlier "Start the work" answer is used up: the count makes a new question.
     const budgetHolds = ids.reduce((total, id) => total + failureCount("spend_hold", id), 0);
     const { item } = requestDecision({
@@ -1234,7 +1240,9 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
       dedupeKey: `dispatch:${ids.join(",")}${batch.tasks.some((task) => task.triageKept) ? ":kept" : ""}${budgetHolds ? `:budget${budgetHolds}` : ""}${attempts ? `:again${attempts}` : ""}`,
       title: `Start work on queued improvements: ${titleOfBatch(batch.tasks)}`,
       question: "There are queued improvements the app could start working on. Should it?",
-      context: `${gate.reason}\n\n${batch.tasks.map((task) => `- ${task.id}: ${task.description}`).join("\n")}\n\nApproving makes a plan and starts the work (a plan approval may follow). Rejecting leaves these tasks alone.`,
+      context: `${gate.reason}\n\n${batch.tasks
+        .map((task) => `- ${task.id}: ${task.description}${task.askBeforeStart ? `\n  Proposed change: ${truncateAtSentence(task.proposedChange, 1500)}` : ""}`)
+        .join("\n")}\n\nApproving makes a plan and starts the work (a plan approval may follow). Rejecting leaves these tasks alone.`,
       options: [
         { id: "approve", label: "Start the work", description: "Plan these improvements and start a session." },
         { id: "reject", label: "Not these", description: "Never ask about these tasks again." }

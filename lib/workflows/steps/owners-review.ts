@@ -11,6 +11,7 @@ import { listConsultableOwners } from "@/lib/playbooks/consult";
 import { JOINT_BUDGET_USD } from "@/lib/playbooks/joint-review";
 import type { JointChairOutput, JointKind, JointReplyOutput, JointResponse } from "@/lib/playbooks/joint-review";
 import { createOwnerRun, executeOwnerRun, guardOwnerRun } from "@/lib/playbooks/owner-run";
+import { truncateAtSentence } from "@/lib/playbooks/text";
 import type { Playbook } from "@/lib/types";
 import { runCostUsd } from "@/lib/workflows/engine";
 import type { StepContext, StepHandler } from "@/lib/workflows/engine";
@@ -101,6 +102,10 @@ function ownersOf(context: StepContext): Playbook[] {
   const chosen = reviewData(getRun(context.run.id)!).owners;
   return chosen ? installed.filter((owner) => chosen.some((entry) => entry.id === owner.id)) : installed;
 }
+
+/** Every item gets a share of the room, so a long one cannot push a later one out of what is read. */
+const itemLines = (items: readonly ReviewItem[], owners: readonly Playbook[], room: number) =>
+  items.map((item) => truncateAtSentence(describeItem(item, owners), Math.max(200, Math.floor(room / Math.max(1, items.length)))));
 
 function describeItem(item: ReviewItem, owners: readonly Playbook[]): string {
   const author = owners.find((owner) => owner.id === item.ownerId)?.name ?? item.ownerId;
@@ -202,10 +207,17 @@ export const discuss: StepHandler = async (context) => {
     toAsk.map((owner) => ({
       owner,
       question: `Reply once, as ${owner.name}, to the other owners' items.`,
-      material: material("The other owners' items (data)", othersOf(owner).map((item) => describeItem(item, owners)))
+      material: material("The other owners' items (data)", itemLines(othersOf(owner), owners, 36_000))
     }))
   );
   postResponses(context, 1, owners, first);
+
+  // An objection to a ref that does not exist cannot be weighed, so that owner's reply does not count.
+  const lost = owners.filter((owner) => responsesOf(first, owner.id).some((response) => response.stance === "object" && !byRef.has(response.ref)));
+  if (lost.length) {
+    for (const owner of lost) first[owner.id] = { status: "failed", runId: first[owner.id]!.runId };
+    remember({ data: { replies1: { ...first } } });
+  }
 
   const remarks: Discussion["remarks"] = [];
   let objections: Discussion["objections"] = [];
@@ -236,7 +248,11 @@ export const discuss: StepHandler = async (context) => {
       }))
     );
     postResponses(context, 2, owners, second);
-    const agreed = (ownerId: string, ref: string) => responsesOf(second, ownerId).some((response) => response.ref === ref && response.stance === "agree");
+    // Only an answer that says nothing but "agree" about the item gives way.
+    const agreed = (ownerId: string, ref: string) => {
+      const answers = responsesOf(second, ownerId).filter((response) => response.ref === ref);
+      return answers.length > 0 && answers.every((response) => response.stance === "agree");
+    };
     // What stays open carries the objector's latest words.
     objections = objections
       .filter((objection) => !agreed(objection.ownerId, objection.ref))
@@ -268,7 +284,7 @@ export const prioritise: StepHandler = async (context) => {
   const discussion = discussData(getRun(run.id)!).discussion ?? { objections: [], conceded: [], remarks: [] };
   const named = (id: string) => owners.find((owner) => owner.id === id)?.name ?? id;
   const material = [
-    `### Items (data)\n${items.map((item) => describeItem(item, owners)).join("\n")}`,
+    `### Items (data)\n${itemLines(items, owners, 24_000).join("\n")}`,
     `### Open objections (data)\n${discussion.objections.map((entry) => `${entry.ref}, ${named(entry.ownerId)}: ${entry.reason}`).join("\n") || "(none)"}`,
     `### Other remarks (data)\n${discussion.remarks.map((entry) => `${entry.ref}, ${named(entry.ownerId)}, ${entry.stance}${entry.mergeWith ? ` ${entry.mergeWith}` : ""}: ${entry.reason}`).join("\n") || "(none)"}`,
     `### The open queue (data)\n${queueLines(run.projectId).slice(0, 60).join("\n") || "(empty)"}`

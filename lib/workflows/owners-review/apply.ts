@@ -12,6 +12,8 @@ import {
   getPlaybook,
   getPlaybookRun,
   improvementTaskProjectId,
+  getSessionById,
+  listAttentionItems,
   listImprovementTasks,
   patchImprovementTask
 } from "@/lib/mock-db";
@@ -31,7 +33,8 @@ import {
   tookPart
 } from "@/lib/workflows/owners-review/data";
 import type { Discussion, ReviewItem, ReviewOutcome } from "@/lib/workflows/owners-review/data";
-import { getRun, updateRun } from "@/lib/workflows/store";
+import { getRun, listRuns, updateRun } from "@/lib/workflows/store";
+import { ACTIVE_RUN } from "@/lib/workflows/types";
 import type { WorkflowRun } from "@/lib/workflows/types";
 
 const logger = getLogger("workflows.owners-review");
@@ -80,21 +83,49 @@ function taskPaths(task: ImprovementTask | undefined): string[] {
   return task ? [...new Set(`${task.description}\n${task.proposedChange}`.match(FILE_PATTERN) ?? [])] : [];
 }
 
-function areaOfEntry(owners: readonly Playbook[], entry: Pick<Resolved, "evidence" | "taskId">): Playbook[] {
+/** Paths named anywhere in the item count, not only its evidence: what an author leaves out must not narrow the area. */
+function areaOfEntry(owners: readonly Playbook[], entry: Pick<Resolved, "evidence" | "taskId" | "title" | "why" | "proposedChange">): Playbook[] {
   const task = entry.taskId ? getImprovementTask(entry.taskId) : undefined;
-  return areaOwners(owners, [...entry.evidence, ...taskPaths(task)], task?.labels);
+  const named = `${entry.title}\n${entry.why}\n${entry.proposedChange ?? ""}`.match(FILE_PATTERN) ?? [];
+  return areaOwners(owners, [...entry.evidence, ...named, ...taskPaths(task)], task?.labels);
+}
+
+/** Items that propose the same thing: the same change to one task, the same new task, or two an owner said to merge. */
+function sameProposal(items: readonly ReviewItem[], remarks: Discussion["remarks"]): (ref: string) => Set<string> {
+  const links = new Map<string, Set<string>>(items.map((item) => [item.ref, new Set([item.ref])]));
+  const join = (a: string, b: string) => {
+    const left = links.get(a);
+    const right = links.get(b);
+    if (!left || !right || left === right) return;
+    for (const ref of right) {
+      left.add(ref);
+      links.set(ref, left);
+    }
+  };
+  const keys = new Map<string, string>();
+  for (const item of items) {
+    const key = item.finding ? `new:${item.finding.title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()}` : `${item.comment!.action}:${item.comment!.taskId}`;
+    const first = keys.get(key);
+    if (first) join(first, item.ref);
+    else keys.set(key, item.ref);
+  }
+  for (const remark of remarks) if (remark.stance === "merge" && remark.mergeWith) join(remark.ref, remark.mergeWith);
+  return (ref) => links.get(ref) ?? new Set([ref]);
 }
 
 /** Puts the chair's ranking together with the discussion (rule 4: on an objection the area's owner wins in its area). */
 export function resolveList(items: readonly ReviewItem[], discussion: Discussion, ranked: readonly ChairEntry[], owners: readonly Playbook[]): Resolved[] {
   const name = (id: string) => owners.find((owner) => owner.id === id)?.name ?? id;
+  const linked = sameProposal(items, discussion.remarks);
   const resolved = items.map((item) => {
     const chair = ranked.find((entry) => entry.ref === item.ref);
     const comment = item.comment;
     const own: ChairAction = item.finding ? "create" : comment!.action === "comment" ? "none" : comment!.action;
     // The chair may take an item or leave it, never turn it into something its author did not propose.
     const chairAction: ChairAction = chair && chair.action === own ? own : "none";
-    const objections = discussion.objections.filter((objection) => objection.ref === item.ref && objection.ownerId !== item.ownerId);
+    // An objection holds for every item that proposes the same thing, so a second copy cannot get past it.
+    const group = linked(item.ref);
+    const objections = discussion.objections.filter((objection) => group.has(objection.ref) && objection.ownerId !== item.ownerId);
     const task = comment ? getImprovementTask(comment.taskId) : undefined;
     const base: Resolved = {
       ref: item.ref,
@@ -116,9 +147,10 @@ export function resolveList(items: readonly ReviewItem[], discussion: Discussion
     if (!objections.length) return base;
     const text = [base.title, base.why, base.proposedChange, task?.description, task?.proposedChange, ...objections.map((objection) => objection.reason)].join("\n");
     if (detectHardStops(text).length) return { ...base, action: own, disputed: true };
-    const winner = areaOfEntry(owners, base)[0];
+    // The highest-ranked area owner who is a party wins: one that stayed silent does not hide the next.
+    const winner = areaOfEntry(owners, base).find((owner) => owner.id === item.ownerId || objections.some((objection) => objection.ownerId === owner.id));
     const objectorNames = [...new Set(objections.map((objection) => name(objection.ownerId)))];
-    if (winner && objections.some((objection) => objection.ownerId === winner.id)) return { ...base, action: "none" as const, dissent: [name(item.ownerId)] };
+    if (winner && winner.id !== item.ownerId) return { ...base, action: "none" as const, dissent: [name(item.ownerId)] };
     if (winner && winner.id === item.ownerId) return { ...base, action: own, priority: chair?.priority ?? item.finding?.priority ?? comment?.priority, dissent: objectorNames };
     return { ...base, dissent: objectorNames };
   });
@@ -130,6 +162,25 @@ export function resolveList(items: readonly ReviewItem[], discussion: Discussion
   return resolved.sort((a, b) => position(a) - position(b));
 }
 
+/** A person started this workflow run, or what they filed or answered did, directly or through an earlier run. */
+function personStarted(runId: string, depth = 0): boolean {
+  const run = getRun(runId);
+  if (!run || depth > 5) return true;
+  const { kind, key } = run.trigger;
+  if (kind === "manual" || run.subject.userId || key.startsWith("feedback:") || key.startsWith("event:decision_answered")) return true;
+  return key.startsWith("workflow:") && personStarted(key.slice("workflow:".length), depth + 1);
+}
+
+/** A person answered a question about starting this task, or about a plan for it. */
+function answeredByPerson(task: ImprovementTask, projectId: string): boolean {
+  return listAttentionItems({ projectIds: [projectId], status: "answered" }).some((item) => {
+    const action = item.decision?.action;
+    if (!item.decision?.answer?.answeredByUserId) return false;
+    if (action?.type === "dispatch_tasks") return action.taskIds.includes(task.id);
+    return action?.type === "approve_plan" && Boolean(getSessionById(action.sessionId)?.dispatchedTaskIds?.includes(task.id));
+  });
+}
+
 /**
  * Why the review may not change a task, or undefined when it may. A task is person-owned unless it can be shown to come
  * from an automatic playbook or owner run; the app does not record who set a priority.
@@ -138,12 +189,23 @@ export function protection(task: ImprovementTask | undefined, projectId: string)
   if (!task || improvementTaskProjectId(task) !== projectId) return "there is no such task in this project";
   if (task.status !== "queued" || task.dispatchSessionId || task.dispatchState) return "it is not waiting in the queue";
   if (!SESSION_TYPES.has(task.type) || task.suspectedFixedByTaskId) return "it waits for another decision";
+  // Still "queued" while its plan is being written.
+  if (listRuns(projectId).some((run) => ACTIVE_RUN.includes(run.status) && run.subject.taskIds?.includes(task.id))) return "work on it is being planned";
   const runId = /^playbook-run:(.+)$/.exec(task.sourceSessionId)?.[1];
   const source = runId ? getPlaybookRun(runId) : undefined;
-  const automatic = source && source.projectId === projectId && source.trigger !== "manual" && !source.input && !source.startedByUserId;
+  const playbook = source ? getPlaybook(source.playbookId) : undefined;
+  const automatic =
+    source &&
+    source.projectId === projectId &&
+    source.trigger !== "manual" &&
+    !source.input &&
+    !source.startedByUserId &&
+    !(source.workflowKey && personStarted(source.workflowKey.split(":")[0]));
   // Feedback triage turns what people filed into tasks.
-  const fromFeedback = source && getPlaybook(source.playbookId)?.templateKey === "feedback-triage";
-  if (!automatic || fromFeedback || task.triageKept || task.spendApprovedAt || task.holdReason === "rejected_plan") return "a person filed or prioritised it";
+  const fromFeedback = playbook && (playbook.templateKey === "feedback-triage" || playbook.collectors.includes("feedback"));
+  if (!automatic || fromFeedback || task.triageKept || task.spendApprovedAt || task.holdReason === "rejected_plan" || answeredByPerson(task, projectId)) {
+    return "a person filed or prioritised it";
+  }
   return undefined;
 }
 
@@ -164,7 +226,8 @@ function askReasons(context: ApplyContext, entry: Resolved, text: string): AskBe
   const categories = detectHardStops(text);
   const personInfluenced = Boolean(reviewData(run).personInfluenced);
   const area = areaOfEntry(owners, entry);
-  const absent = area.filter((owner) => !participated(run, owner.id));
+  // Any owner, not only the area's: the area is judged from paths an author chose to name.
+  const absent = (reviewData(run).owners ?? owners).filter((owner) => !participated(run, owner.id));
   const reasons = [
     categories.length ? `It names a safety topic (${categories.map((category) => HARD_STOPS[category].toLowerCase()).join("; ")}).` : "",
     personInfluenced ? "A person's chat message reached the owners' review that wrote it." : "",
@@ -247,10 +310,21 @@ function changePriority(context: ApplyContext, entry: Resolved, result: Applied)
   updateRun(run.id, (fresh) => {
     fresh.states.prioritise.data = { ...fresh.states.prioritise.data, changed: [...done, { taskId, from, to }] };
   });
-  // A raise must not carry a task that nobody approved past the question it would have had.
+  // A raise must not carry a task that nobody approved past the question it would have had. The reason goes into the
+  // planner's brief, so a person's words or a safety topic in it make the task ask as well.
+  const personInfluenced = Boolean(reviewData(run).personInfluenced);
+  const named = detectHardStops(reason);
   const askBeforeStart =
-    raise && (!task.ownerApproved || context.fromDispute)
-      ? { reason: "The owners' review raised its priority.", categories: detectHardStops(`${task.description}\n${task.proposedChange}\n${reason}`) }
+    (raise && (!task.ownerApproved || context.fromDispute)) || personInfluenced || named.length
+      ? {
+          reason: personInfluenced
+            ? "A person's chat message reached the owners' review that changed its priority."
+            : named.length
+              ? "The owners' review gave a reason that names a safety topic."
+              : "The owners' review raised its priority.",
+          categories: detectHardStops(`${task.description}\n${task.proposedChange}\n${reason}`),
+          ...(personInfluenced ? { personInfluenced } : {})
+        }
       : undefined;
   patchImprovementTask(taskId, { priority: to, ownerNotes: [...(task.ownerNotes ?? []), note].slice(-40), ...(askBeforeStart ? { askBeforeStart } : {}) });
   result.changed.push({ taskId, from, to });
@@ -289,6 +363,8 @@ export function askAboutDisputes(run: WorkflowRun, disputed: readonly Resolved[]
       [
         `${entry.ref}: ${entry.action} "${entry.title}"${entry.priority !== undefined ? ` (priority ${entry.priority})` : ""}`,
         `- ${name(entry.ownerId)} proposes it: ${entry.why}`,
+        ...(entry.proposedChange ? [`- Proposed change: ${entry.proposedChange}`] : []),
+        ...(entry.reason !== entry.why ? [`- The chair's reason: ${entry.reason}`] : []),
         ...entry.objections.map((objection) => `- ${name(objection.ownerId)} objects: ${objection.reason}`)
       ].join("\n")
     )
