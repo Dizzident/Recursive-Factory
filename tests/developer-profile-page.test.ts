@@ -34,6 +34,7 @@ import { saveDeveloperProfileAction } from "@/app/(workspace)/playbooks/develope
 import DeveloperProfilePage from "@/app/(workspace)/playbooks/developer-profile/page";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
+import { getDb } from "@/lib/db/connection";
 import { createProject, getDeveloperProfile, listAttentionItems, listAutopilotAudit } from "@/lib/mock-db";
 import { applyPlaybookReport } from "@/lib/playbooks/output";
 import { makePlaybook } from "./playbooks-helpers";
@@ -96,6 +97,18 @@ describe("saving the developer profile", () => {
       expect(JSON.stringify(result)).toContain("only an administrator may loosen");
     }
     expect(getDeveloperProfile(PROJECT)?.version).toBe(2);
+  });
+
+  it("refuses a power user's save over a damaged profile, where no loosening could be told", async () => {
+    await save(content());
+    const damaged = JSON.stringify({ id: PROJECT, projectId: PROJECT, version: 1, languages: "all", unmatched: "enforce" });
+    const stored = () => (getDb().prepare("SELECT json FROM records WHERE type = 'developer_profile' AND id = ?").get(PROJECT) as { json: string }).json;
+    getDb().prepare("UPDATE records SET json = ? WHERE type = 'developer_profile' AND id = ?").run(damaged, PROJECT);
+    await signInAs("power");
+    const result = await save(content({ unmatched: "note" }), 1);
+    expect(result).toMatchObject({ status: "error" });
+    expect(JSON.stringify(result)).toContain("could not be read");
+    expect(stored()).toBe(damaged);
   });
 
   it("records an administrator's loosening, and puts it in the inbox where there is no daily digest", async () => {
