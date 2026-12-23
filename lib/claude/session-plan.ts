@@ -1,6 +1,7 @@
 import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
+import { buildInstructionSection, executionPromptAreas, planPromptAreas } from "@/lib/playbooks/builder-instructions";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { describePlanDrift } from "@/lib/plan-drift";
 import type { PlanDrift } from "@/lib/plan-drift";
@@ -151,6 +152,7 @@ export function buildPlanPrompt(input: SessionPlanInput, packageScripts?: Packag
     }
   }
 
+  sections.push(...buildInstructionSection(input.projectId, "plan", planPromptAreas(input.prompt, input.rejectedPlan)));
   sections.push(...priorWorkSection(input.priorWork, false));
 
   if (packageScripts) {
@@ -406,7 +408,7 @@ function deniedName(rule: string): string {
  * approved plan rather than the raw initial prompt.
  */
 export function buildExecutionPrompt(
-  session: Pick<Session, "initialPrompt" | "plan" | "refinement" | "priorWork"> & { id?: string; projectId?: string; worktreePath?: string; branchName?: string; baseBranch?: string },
+  session: Pick<Session, "initialPrompt" | "plan" | "refinement" | "priorWork"> & { id?: string; projectId?: string; worktreePath?: string; branchName?: string; baseBranch?: string; areas?: string[] },
   disallowedTools?: readonly string[],
   drift?: PlanDrift
 ): string {
@@ -439,7 +441,8 @@ export function buildExecutionPrompt(
     `- These are denied in this session: ${resolveDisallowedTools(disallowedTools).map(deniedName).join(", ")}. Do not work around a denial, for example with another command or script that does the same.`,
     "- Before starting, check `git status`, the current branch and `git log` for work that already matches the plan. If it is there and the tests pass, report it as done instead of repeating it (the task may have been re-submitted).",
     "- When a new test is meant to catch a regression, see it fail by writing and running it before the fix, or by another method that never disables or weakens a safety check in the working tree. If neither is possible, report the test as not seen to fail and do not claim the test would catch it. Do not use `git stash` or `git reset --hard` for this. Commits still need passing typecheck and tests, so do not commit a failing test on its own.",
-    ...buildOwnerGuidance(session.projectId, session.worktreePath)
+    ...buildOwnerGuidance(session.projectId, session.worktreePath),
+    ...buildInstructionSection(session.projectId, "build", executionPromptAreas(session))
   ];
 
   if (!approvedPlan) {
@@ -469,7 +472,7 @@ export function buildExecutionPrompt(
  * existing conversation, and re-sending the prompt there made the agent redo finished work.
  */
 export function initialExecutionPrompt(
-  session: Pick<Session, "initialPrompt" | "plan" | "refinement" | "claudeSessionId" | "priorWork"> & { id?: string; projectId?: string; worktreePath?: string; branchName?: string; baseBranch?: string },
+  session: Pick<Session, "initialPrompt" | "plan" | "refinement" | "claudeSessionId" | "priorWork"> & { id?: string; projectId?: string; worktreePath?: string; branchName?: string; baseBranch?: string; areas?: string[] },
   runtimeClaudeSessionId?: string,
   disallowedTools?: readonly string[],
   drift?: PlanDrift

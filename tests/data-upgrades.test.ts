@@ -161,6 +161,26 @@ describe("data upgrades", () => {
   });
 });
 
+describe("v16: the list index of instruction proposals", () => {
+  const INDEX = "idx_list_instruction_owner";
+  const hasIndex = () => Boolean(getDb().prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?").get(INDEX));
+
+  function upgradeFromV15() {
+    getDb().prepare("UPDATE metadata SET value = '15' WHERE key = 'data_schema_version'").run();
+    runDataUpgrades();
+    expect(getDataSchemaVersionForTests()).toBe(CURRENT_DATA_SCHEMA_VERSION);
+  }
+
+  it.each(["with records", "with no records"])("adds it to an existing database %s, and can run twice", (state) => {
+    getDb().exec(`DROP INDEX IF EXISTS ${INDEX}`);
+    if (state === "with no records") getDb().prepare("DELETE FROM records").run();
+    upgradeFromV15();
+    expect(hasIndex()).toBe(true);
+    upgradeFromV15();
+    expect(hasIndex()).toBe(true);
+  });
+});
+
 describe("v15: the Security owner reviews lib/git-network.ts", () => {
   const PATH = "lib/git-network.ts";
 
