@@ -30,3 +30,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0018-ci-watch.md` | The app reads CI logs unattended and queues fixes; outside text never chooses a branch |
 | `0019-held-back-protected-files.md` | `.github` and CODEOWNERS changes are held back from review pushes for a person to apply |
 | `0020-owner-builder-instructions.md` | Owners own the instructions to planners and builders, read only from the reviewed blob |
+| `0021-ux-designer-owner.md` | A UX Designer owner; mockups always need a person; its approval never replaces one |

@@ -14,11 +14,12 @@ export function installOwners() {
 
 export type Verdict = { decision: "approve" | "request_changes" | "escalate"; summary: string; reasons?: string[] };
 
-/** A fake Claude for owner runs: the verdict depends on whether the system prompt is Security's or the Architect's. */
-export function ownerVerdicts(map: { architect?: () => Verdict; security?: () => Verdict }, seen: ClaudeOneShotInput[] = []) {
+/** A fake Claude for owner runs: the verdict depends on whose system prompt it is (Security, UX Designer, Architect). */
+export function ownerVerdicts(map: { architect?: () => Verdict; security?: () => Verdict; ux?: () => Verdict }, seen: ClaudeOneShotInput[] = []) {
   return async (input: ClaudeOneShotInput) => {
     seen.push(input);
-    const verdict = (input.systemPrompt ?? "").includes("docs/security/") ? map.security : map.architect;
+    const system = input.systemPrompt ?? "";
+    const verdict = system.includes("docs/security/") ? map.security : system.includes("docs/design/") ? map.ux : map.architect;
     if (!verdict) return { ok: false as const, code: "claude_error" as const, reason: "down" };
     return { ok: true as const, text: JSON.stringify(verdict()), costUsd: 0.05 };
   };

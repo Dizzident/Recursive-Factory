@@ -53,7 +53,7 @@ function storedPolicy(): { actingUserId?: string } {
 function failNextClone(): void {
   vi.mocked(cloneOrUpdateParentRepository).mockImplementationOnce(() => {
     expect(storedRows().policy).toBeDefined();
-    expect(storedRows().markers).toHaveLength(2);
+    expect(storedRows().markers).toHaveLength(3);
     incrementAutopilotCounter(counterKey);
     appendAutopilotAudit({ projectId, actor: "autopilot", ruleId: "test", kind: "recorded", summary: "Kept", outcome: "kept" });
     return { ok: false, error: "git_failure", errorDescription: "clone failed" };
@@ -91,7 +91,8 @@ function expectRolledBack(): void {
 function expectFreshProject(userId: string): void {
   expect(listPlaybooks({ projectIds: [projectId] }).map((playbook) => playbook.id).sort()).toEqual([
     "pb-architect-owner-rollback-probe",
-    "pb-security-owner-rollback-probe"
+    "pb-security-owner-rollback-probe",
+    "pb-ux-designer-owner-rollback-probe"
   ]);
   expect(storedPolicy().actingUserId).toBe(userId);
 }

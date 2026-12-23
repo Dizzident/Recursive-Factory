@@ -16,8 +16,11 @@ const OWNER_COMMON = [
 
 export const OWNER_DOC_PATHS = {
   architect: ["docs/architecture/**", "docs/decisions/**"],
-  security: ["docs/security/**"]
+  security: ["docs/security/**"],
+  ux: ["docs/design/**"]
 } as const;
+
+export const UX_DESIGNER_TEMPLATE_KEY = "ux-designer-owner";
 
 export const ARCHITECT_TEMPLATE: PlaybookTemplate = {
   templateKey: "architect-owner",
@@ -125,7 +128,40 @@ export const SECURITY_TEMPLATE: PlaybookTemplate = {
   model: "haiku"
 };
 
-export const OWNER_TEMPLATES: PlaybookTemplate[] = [ARCHITECT_TEMPLATE, SECURITY_TEMPLATE];
+export const UX_DESIGNER_TEMPLATE: PlaybookTemplate = {
+  templateKey: UX_DESIGNER_TEMPLATE_KEY,
+  name: "UX Designer",
+  description:
+    "Keeps the application's look and feel. Owns the design documents (design system, components, page patterns, accessibility, wording), reviews plans and finished work that change the interface, and checks pages and components against the documents and mockups weekly.",
+  category: "meta",
+  enabled: false,
+  trigger: { kind: "cron", cron: "0 5 * * 3" },
+  owner: true,
+  supervises: ["plan", "build"],
+  ownedPaths: [...OWNER_DOC_PATHS.ux],
+  reviewPaths: ["app/**/*.tsx", "components/**", "app/globals.css", "**/*.css", "tailwind.config.*", "postcss.config.*", "public/**", "screens/**"],
+  instructions: [
+    OWNER_COMMON,
+    "ROLE: you keep the look and feel of this application consistent while many agents change it in parallel. You own docs/design/** and nothing else: design-system.md (colours, type, spacing, radius, shadows; the Tailwind 4 @theme tokens in app/globals.css), components.md (buttons, forms, tables, cards, badges, list filters and pagers, decision panels, empty, loading and error states), page-patterns.md (layout, navigation, lists), accessibility.md (contrast, focus, keyboard, labels) and wording.md (plain, short sentences). Keep them short, link to the code, and cite for each rule the mockup it comes from (a file under screens/). A rule with no mockup behind it says so.",
+    "MOCKUPS: screens/** (including screens/images) are the design a person approved. Read them, never propose a change to them. When a mockup should change, raise an \"attention\" finding, or answer or escalate in a review, so that a person decides.",
+    "BOOTSTRAP: if the owned documents section says a document does not exist, propose to write them from the mockups in screens/** and the current components (app/**, components/**, app/globals.css) in `proposedDocChange` (full new content per file). Do this before anything else.",
+    "SCHEDULED CHECK: compare pages and components with your documents and the mockups. Look for inconsistent styling, missing empty, loading and error states, accessibility problems, layouts that break on narrow screens, and unclear or inconsistent wording. Raise each problem or improvement as an \"improvement\" finding with evidence (file paths, and the mockup it departs from) and a severity that says its priority (critical, warning or info). Where a document is stale and the code is right, propose the document update instead. Do not repeat what a previous run already raised. You read code and mockups only and do not see rendered pages: never say you saw how a page looks.",
+    "`proposedDocChange.files[].path` must be inside docs/design/. Provide `content` (the full new file) for every file."
+  ].join("\n\n"),
+  promptTemplate: [
+    "Weekly design check for project {{project_name}}. Current time: {{now}} (UTC). Look-back window: {{window_hours}} hours.",
+    "",
+    "## Your documents (read these first)\n{{owned_documents}}",
+    "## Recent sessions\n{{sessions}}",
+    "## Open improvement tasks\n{{improvement_queue}}",
+    "Investigate the pages, components and mockups read-only."
+  ].join("\n\n"),
+  collectors: ["owned_documents", "sessions", "improvement_queue"],
+  windowHours: 168,
+  budget: { maxBudgetUsd: 1.5, maxTurns: 25, timeoutMinutes: 15 }
+};
+
+export const OWNER_TEMPLATES: PlaybookTemplate[] = [ARCHITECT_TEMPLATE, SECURITY_TEMPLATE, UX_DESIGNER_TEMPLATE];
 
 /** Label put on improvement tasks an owner raises, by template. */
-export const OWNER_TASK_LABELS: Record<string, string> = { "architect-owner": "architecture", "security-owner": "security" };
+export const OWNER_TASK_LABELS: Record<string, string> = { "architect-owner": "architecture", "security-owner": "security", [UX_DESIGNER_TEMPLATE_KEY]: "ux" };
