@@ -2,7 +2,7 @@
 
 Owner: Quality Manager. What runs the tests today, as which user, and what nothing checks. Written from the code on 2026-12-23; nothing here was observed by running CI.
 
-Related: [quality rules](quality-rules.md), [flaky tests](flaky-tests.md). The user journeys belong in `user-journeys.md` in this folder; it did not exist when this was written (task it-792 is to write it).
+Related: [quality rules](quality-rules.md), [flaky tests](flaky-tests.md), [user journeys](user-journeys.md) (each step with its tests, or "not covered").
 
 ## Commands
 
