@@ -816,4 +816,4 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 ## Application update it-719 (s-1340): no record task for a session the change log already has
 
-- [x] it-719: no `Record security change from <session>` task is created, and a queued one is closed or put to a person before dispatch, when the change log on `rf/integration` already has that session's line (`lib/playbooks/owner-review.ts`, `lib/autonomy/dispatcher.ts`; decision dec-eed4352fa68e)
+- [x] it-719: no `Record security change from <session>` task is created, and a queued one is closed or put to a person before dispatch, when the change log on `rf/integration` already has that session's line (`lib/playbooks/owner-review.ts`, `lib/autonomy/dispatcher.ts`)

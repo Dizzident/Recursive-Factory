@@ -122,6 +122,7 @@ beforeEach(() => {
   clearQueuedTasks();
   setPolicy("autonomous");
   startAgent.mockClear();
+  vi.mocked(runClaudeOneShot).mockClear();
   root = makePassableTempDir("rf-code-");
   vi.stubEnv("RF_SOURCE_CODE_ROOT", root);
   repo = join(root, PROJECT, "repo");
@@ -264,6 +265,22 @@ describe("before a queued record task is dispatched", () => {
     expect(get(id).status).toBe("queued");
     await answerDecision({ itemId: question(id)!.id, user: ADMIN, optionId: "reject" });
     expect(get(id)).toMatchObject({ status: "queued", dispatchState: "declined" });
+  });
+
+  it("holds an approved record task and asks while the log cannot be read, and runs it when the person says so", async () => {
+    // A checkout with no integration branch commit, so there is no change log to read.
+    const id = recordTask("s-12");
+    const result = await dispatchApprovedTasks([id], deps);
+    expect(result).toMatchObject({ status: "asked", code: "decision_pending", decisionIds: [question(id)!.id] });
+    expect(question(id)!.detail).toContain("could not read");
+    expect(get(id)).toMatchObject({ status: "queued", dispatchState: "blocked" });
+    expect(listSessionsForProject(PROJECT).some((session) => session.dispatchedTaskIds?.includes(id))).toBe(false);
+    expect(runClaudeOneShot).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+
+    await answerDecision({ itemId: question(id)!.id, user: ADMIN, optionId: "approve" });
+    expect(get(id).dispatchState).toBeUndefined();
+    expect(runClaudeOneShot).toHaveBeenCalled();
   });
 
   it("starts no record task on an approved dispatch when the check itself fails", async () => {

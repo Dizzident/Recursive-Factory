@@ -1399,7 +1399,7 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
     return { status: "idle", reason: "the tasks are no longer queued" };
   }
   return withProjectLock(projectId, async () => {
-    // A record task whose line is already in the change log is not run without asking.
+    // A record task whose line is in the change log, or cannot be checked there, is not run without asking.
     let recorded: ReturnType<typeof closeRecordedSecurityTasks> = { held: [], decisionIds: [] };
     try {
       recorded = closeRecordedSecurityTasks(projectId, deps.gitMode, taskIds);
@@ -1421,7 +1421,7 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
         return { status: "asked", decisionIds: recorded.decisionIds, code: "decision_pending" } satisfies DispatchResult;
       }
       if (recorded.held.length) {
-        return { status: "waiting", reason: "the change log already has its line, or could not be checked against it", code: "held" } satisfies DispatchResult;
+        return { status: "waiting", reason: "the change log already has its line, or it could not be checked", code: "held" } satisfies DispatchResult;
       }
       return { status: "idle", reason: "the tasks are no longer queued" } satisfies DispatchResult;
     }

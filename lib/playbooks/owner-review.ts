@@ -928,7 +928,8 @@ function withdrawQuestionsAbout(projectId: string, taskId: string): void {
  * Before queued record tasks are dispatched: one whose session already has its line in the change log on the integration
  * branch is rejected, with an autopilot event as the note. A task a person touched is never rejected here, and neither is
  * any task of an approved dispatch (`approvedTaskIds`): a person is asked instead, once, and the task waits for the answer.
- * Returns the tasks that wait and the questions about them.
+ * When the log cannot be read, a pass leaves every task as it is, and an approved dispatch asks the same way: it could not
+ * tell whether the line is there. Returns the tasks that wait and the questions about them.
  */
 export function closeRecordedSecurityTasks(projectId: string, gitMode?: GitRuntimeMode, approvedTaskIds?: readonly string[]): { held: string[]; decisionIds: string[] } {
   const held: string[] = [];
@@ -942,12 +943,14 @@ export function closeRecordedSecurityTasks(projectId: string, gitMode?: GitRunti
   });
   if (!candidates.length) return { held, decisionIds };
   const log = readIntegrationChangeLog(projectId, gitMode);
-  if (log === undefined) return { held, decisionIds };
+  if (log === undefined && !approvedTaskIds) return { held, decisionIds };
 
   for (const { task, sessionId } of candidates) {
-    const line = changeLogLineFor(log, sessionId);
-    if (!line) continue;
-    const found = `${CHANGE_LOG} on ${INTEGRATION_BRANCH} already has the line: ${redactText(line)}`;
+    const line = log === undefined ? undefined : changeLogLineFor(log, sessionId);
+    if (log !== undefined && !line) continue;
+    const found = line
+      ? `${CHANGE_LOG} on ${INTEGRATION_BRANCH} already has the line: ${redactText(line)}`
+      : `The app could not read ${CHANGE_LOG} on ${INTEGRATION_BRANCH}, so it cannot tell whether the line is there.`;
     if (!approvedTaskIds && !mayBeTouchedByPerson(projectId, task)) {
       updateImprovementTaskStatus(task.id, "rejected");
       withdrawQuestionsAbout(projectId, task.id);
@@ -964,16 +967,18 @@ export function closeRecordedSecurityTasks(projectId: string, gitMode?: GitRunti
     }
     const dedupeKey = `recorded_change:${task.id}`;
     if (findDecisionByKey(projectId, dedupeKey)?.decision?.answer?.optionId === "approve") continue;
-    logger.info("asking a person about a record task whose line exists", { projectId, sessionId, taskId: task.id });
+    logger.info("asking a person about a record task", { projectId, sessionId, taskId: task.id, logRead: log !== undefined });
     const { item } = requestDecision({
       projectId,
       dedupeKey,
-      title: `Already recorded? ${task.description}`.slice(0, 120),
-      question: "The security change log already has a line for this session. Should the task to record it still run?",
+      title: `${line ? "Already recorded?" : "Cannot check:"} ${task.description}`.slice(0, 120),
+      question: line
+        ? "The security change log already has a line for this session. Should the task to record it still run?"
+        : "The app could not check whether the security change log already has a line for this session. Should the task to record it run?",
       context: redactText(`${task.id}: ${task.description}`) + `\n${found}\n\nApproving runs the task. Rejecting leaves it in the queue and the app does not run it.`,
       options: [
         { id: "approve", label: "Run it", description: "Plan the task and start a session." },
-        { id: "reject", label: "Do not run it", description: "The line is enough." }
+        { id: "reject", label: "Do not run it", description: "Leave the task in the queue." }
       ],
       ruleId: "task_dispatch",
       link: `/improvement-pipeline?taskId=${encodeURIComponent(task.id)}&filter=all`,
