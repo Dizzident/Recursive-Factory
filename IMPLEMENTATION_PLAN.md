@@ -834,3 +834,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-771 (s-1369): every failure path of a limiting condition
 
 - [x] it-771: the execution prompt asks, for each condition that limits what may happen without a person, what the code does on an unreadable input and a thrown check on every calling path, with tests (written rule only, not enforced by the app; `tests/plan-conditions.test.ts` checks only the wording)
+
+## Scaffolding update it-772 (s-1370): what fills the code volume
+
+- [x] it-772: the Deployment Check totals the Recursive Factory project's own code folders and home by category (all-project totals not built: no person accepted them)

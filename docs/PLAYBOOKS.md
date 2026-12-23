@@ -177,7 +177,7 @@ enabled; the first six are the original templates, the last two are the self-imp
 2. **Log Monitor** — monitoring, every 4 hours, $0.25, `haiku`. Error/warn patterns, new errors since the last run, likely causes.
 3. **Cost Monitor** — monitoring, daily, 7-day window. Spend by source, anomalies, budget stops, savings.
 4. **Deployment Check** — devops, every 6 hours. Disk/database growth, scheduler health, agent host health (reachability, version/protocol mismatch, draining, paused conversations), CI of `rf/integration` and the default branch,
-   Claude CLI drift, configuration problems, anything that would break the next deploy.
+   Claude CLI drift, configuration problems, anything that would break the next deploy. For the Recursive Factory project only, its summary also totals that project's own code folders and home by category (no paths; other projects are not measured).
 5. **Improvement Runbook** — improvement, manual. Takes the oldest approved improvement task and proposes a concrete plan
    (report only).
 6. **New Feature Runbook** — feature, manual, with a free-text feature request. Investigates the codebase and returns
