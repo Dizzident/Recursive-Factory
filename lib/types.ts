@@ -1,3 +1,4 @@
+import type { OutcomeComparison } from "@/lib/playbooks/proposals";
 export type UserRole = "standard" | "power_user" | "admin";
 
 export interface User {
@@ -903,6 +904,8 @@ export interface PlaybookProposal {
   /** Version created when the proposal was approved. */
   appliedVersion?: number;
   appliedAt?: string;
+  /** The last comparison of the runs before and after the applied version (`checkProposalOutcome`). */
+  outcomeCheck?: OutcomeComparison & { checkedAt: string };
   decidedByUserId?: string;
   createdAt: string;
   updatedAt: string;

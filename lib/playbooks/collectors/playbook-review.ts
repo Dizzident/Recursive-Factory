@@ -8,7 +8,7 @@ import {
   listReferenceExamples
 } from "@/lib/mock-db";
 import { GRADE_CRITERION_LABELS, reviewTargetsOf } from "@/lib/playbooks/grading";
-import { compareProposalOutcome, describeChange } from "@/lib/playbooks/proposals";
+import { checkProposalOutcome, describeChange } from "@/lib/playbooks/proposals";
 import { computeRunSignals, describeSignals } from "@/lib/playbooks/signals";
 import { capText, oneLine, redactText } from "@/lib/playbooks/text";
 import { cycleRunsOf } from "@/lib/workflows/cycle";
@@ -147,7 +147,7 @@ function reviewPlaybook(playbook: Playbook): ReviewSection {
     essential.push(`- REJECTED earlier, do not re-propose: ${describeChange(rejected.change)} — reason: ${oneLine(rejected.rejectionReason ?? "none given", 200)}`);
   }
   for (const applied of proposals.filter((proposal) => proposal.status === "approved").slice(0, 2)) {
-    const comparison = compareProposalOutcome(applied, (run) => computeRunSignals(run, playbook));
+    const comparison = checkProposalOutcome(applied, (run) => computeRunSignals(run, playbook));
     if (comparison) {
       essential.push(
         `- applied proposal ${applied.id} (${describeChange(applied.change)}, now version ${comparison.appliedVersion}): outcome ${comparison.verdict.toUpperCase()} — ${comparison.reasons.join("; ")}` +

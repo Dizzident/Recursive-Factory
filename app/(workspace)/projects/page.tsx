@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { FeedbackSlot } from "@/components/feedback-slot";
 import { Dialog } from "@/components/dialog";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { requireSessionUser } from "@/lib/auth";
@@ -130,6 +131,8 @@ export default async function ProjectsPage({
           </article>
         ))}
       </div>
+
+      <FeedbackSlot subjectType="page" subjectId="/projects" pagePath="/projects" />
 
       {params.modal === "createProjectModal" ? (
         <Dialog

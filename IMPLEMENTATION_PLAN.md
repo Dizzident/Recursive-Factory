@@ -348,8 +348,8 @@ Not part of `SPEC.md`; see `docs/PLAYBOOKS.md` ("The self-improvement loop"). Br
 - [ ] Not done: no production build, Docker build or deploy from this session (the operator deploys after review); the Playbook Reviewer is seeded enabled, so the first real run happens at 06:30 UTC after deploy and its cost/quality is unverified against the real CLI
 - [ ] Not done: the `--json-schema` shapes for `grades` / `proposals` / `triage` have still not been accepted or rejected by the real CLI. it-520 added `npm run smoke:reviewer-schemas` (see `docs/PLAYBOOKS.md`), tested with a fake CLI; the session had no Claude login, so no case ran and no fixture is recorded. Exercised with Claude Code 2.1.354: the flags in `--help`, and that `--tools ""` with `--strict-mcp-config` leaves only the structured-output tool (init event). Next: a person (not an agent session) runs it with `-- --record` and commits the two fixtures. A full-size reviewer prompt (a long `value` string may need a higher turn/budget limit) is not covered by it
 - [ ] Not done: the feedback prompt's browser behaviour (localStorage, dismiss, text box) is covered by logic tests and server-rendered markup only; no browser test was run
-- [ ] Next: the outcome check is computed by the app and shown to the reviewer; the reviewer's findings about it are not persisted separately
-- [ ] Next: "Report a problem" is on session, investigation and playbook run pages only (the form accepts `page` subjects for other pages)
+- [x] Next: the outcome check is computed by the app and shown to the reviewer; the reviewer's findings about it are not persisted separately
+- [x] Next: "Report a problem" is on session, investigation and playbook run pages only (the form accepts `page` subjects for other pages)
 - [ ] Next: auto-applying low-risk proposals (needs the host-safety list from section 23 and a track record of outcome checks)
 
 ### 27) Intervention policies and autopilot (2026-12-21)
@@ -932,3 +932,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-805 (s-1420): CI watch and a job log that answers 404
 
 - [ ] it-805, person: not built. Stopping the retry is a weakening that no person has accepted; CI watch still retries. To build it, a person records an acceptance, then it is planned again.
+
+## Application updates it-522 and it-523 (s-1410): feedback tests, stored outcome checks, report links
+
+- [x] it-522: the check-in prompt is tested in jsdom: shown, dismissed, "What went wrong?", cooldown and never twice (`tests/feedback-widget.test.tsx`)
+- [x] it-523: a proposal keeps its last outcome check (`outcomeCheck`); "Report a problem" is also on the dashboard, projects, improvement pipeline, playbooks, agents and admin pages

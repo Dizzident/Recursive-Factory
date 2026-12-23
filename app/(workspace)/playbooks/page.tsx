@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { FeedbackSlot } from "@/components/feedback-slot";
 import { EmptyState } from "@/components/empty-state";
 import { PlaybookRunStatusBadge } from "@/components/playbook-status-badge";
 import { requireRole } from "@/lib/auth";
@@ -120,6 +121,8 @@ export default async function PlaybooksPage({ searchParams }: { searchParams: Pr
           </table>
         </div>
       )}
+
+      <FeedbackSlot subjectType="page" subjectId="/playbooks" pagePath="/playbooks" />
     </section>
   );
 }

@@ -371,3 +371,26 @@ export function compareProposalOutcome(
     reasons: reasons.length ? reasons : ["No meaningful difference in grades or signals."]
   };
 }
+
+/**
+ * The outcome comparison, kept on the proposal (`outcomeCheck`). Saved only when the verdict, the numbers or the reasons
+ * changed, so reading a page does not keep writing, and a stored final verdict is never replaced with "pending" (older
+ * runs can leave the window or be deleted): the stored one is then returned.
+ */
+export function checkProposalOutcome(
+  proposal: PlaybookProposal,
+  signalsOf: Parameters<typeof compareProposalOutcome>[1],
+  now: Date = new Date()
+): OutcomeComparison | undefined {
+  const comparison = compareProposalOutcome(proposal, signalsOf);
+  if (!comparison) return undefined;
+  const stored = getPlaybookProposal(proposal.id)?.outcomeCheck;
+  if (stored) {
+    const { checkedAt: _checkedAt, ...previous } = stored;
+    if (comparison.verdict === "pending" && previous.verdict !== "pending") return previous;
+    const judged = (value: OutcomeComparison) => JSON.stringify([value.appliedVersion, value.verdict, value.recommendRestoreVersion, value.before, value.after, value.reasons]);
+    if (judged(previous) === judged(comparison)) return comparison;
+  }
+  updatePlaybookProposal(proposal.id, { outcomeCheck: { ...comparison, checkedAt: now.toISOString() } });
+  return comparison;
+}
