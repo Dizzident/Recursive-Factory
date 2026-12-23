@@ -251,6 +251,11 @@ describe("published port exposure report", () => {
     expect(line).not.toContain("PLANTED");
   });
 
+  it("still lists the entries it read, after reasons that quote nothing from the file", async () => {
+    const line = await composeLine(app("    network_mode: PLANTEDVALUE", "    ports:", LOOP));
+    expect(line).toBe("Published ports: could not verify (a network mode other than bridge or none); entries read, incomplete: 127.0.0.1:3000:3000");
+  });
+
   it.each([
     ["a comment after the key", app("    ports: # published ports", LOOP)],
     ["a comment after an entry", app("    ports:", `${LOOP} # the only one of the ports`)],
