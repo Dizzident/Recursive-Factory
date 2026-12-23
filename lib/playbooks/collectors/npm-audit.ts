@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { findUnsafeGitConfigKeys, HARDENING_ARGS } from "@/lib/git-runtime";
-import { ensureProjectUnixIdentity, MAX_ASYNC_OUTPUT, runAsProjectUserAsync } from "@/lib/project-user-runtime";
+import { buildMaintenanceEnv } from "@/lib/maintenance-command";
+import { ensureProjectUnixIdentity, isCredentialedProxy, MAX_ASYNC_OUTPUT, runAsProjectUserAsync } from "@/lib/project-user-runtime";
 
 const GIT_TIMEOUT_MS = 30_000;
 const NPM_TIMEOUT_MS = 90_000;
@@ -23,6 +24,10 @@ const PACKAGE_FILES = [
 const MAX_REPORT_BYTES = 10 * 1024 * 1024;
 
 export async function runNpmAudit(projectId: string, checkout: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  // The runner would drop such a value and npm would try without the proxy; report unknown instead.
+  if (Object.entries(buildMaintenanceEnv(process.env)).some(([name, value]) => isCredentialedProxy(name, value))) {
+    throw new Error("a proxy setting holds a login, which is not given to the project's user");
+  }
   const identity = ensureProjectUnixIdentity(projectId);
   const temp = mkdtempSync(join(tmpdir(), "rf-npm-audit-"));
   try {

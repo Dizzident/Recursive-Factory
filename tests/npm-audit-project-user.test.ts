@@ -241,6 +241,19 @@ describe("npm audit runs as the project's user", () => {
     }
   });
 
+  for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) {
+    for (const value of ["http://planted-user:planted-pass@proxy.invalid:3128", "planted-user:planted-pass@proxy.invalid:3128", "http://planted-token@proxy.invalid"]) {
+      it(`starts nothing and reads as unknown when ${name} is ${value}`, async () => {
+        const { collectNpmAudit } = await load();
+        vi.stubEnv(name, value);
+        const text = await collectNpmAudit(context(checkout()));
+        expect(text).toContain("Treat as unknown, not as clean");
+        expect(text).not.toContain("planted");
+        expect(calls).toEqual([]);
+      });
+    }
+  }
+
   it("audits what is committed, not an uncommitted edit (real git, fake npm)", async () => {
     const { collectNpmAudit, resolveProjectUnixIdentity, ensureProjectUnixIdentity } = await load();
     const root = checkout();
@@ -292,6 +305,16 @@ describe("runAsProjectUserAsync options", () => {
     const result = await runAsProjectUserAsync({ ...base, args: ["-c", "alias.linger=!setsid sleep 15 >/dev/null &", "linger"], cwd: tmpdir(), maintenanceEnv: true });
     expect(Date.now() - started).toBeLessThan(10_000);
     expect(result.timedOut).toBe(true);
+  });
+
+  it("with the maintenance environment, passes no proxy value that carries a login", async () => {
+    const { runAsProjectUserAsync } = await load();
+    for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) vi.stubEnv(name, `http://planted-user:planted-pass@${name}.invalid`);
+    vi.stubEnv("NO_PROXY", "localhost");
+    await runAsProjectUserAsync({ ...base, cwd: tmpdir(), maintenanceEnv: true, env: { HTTPS_PROXY: "planted-user:planted-pass@caller.invalid" } as never });
+    const { env } = calls[0].options;
+    expect(Object.values(env).join("\n")).not.toContain("planted");
+    expect(env.NO_PROXY).toBe("localhost");
   });
 
   it("without the options, pipes and caps output and builds the environment as before", async () => {

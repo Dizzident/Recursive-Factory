@@ -442,6 +442,18 @@ export function withoutClaudeLogin(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return result;
 }
 
+/**
+ * A proxy setting that carries a login (`user:password@host` or `token@host`, with or without a scheme). The app may
+ * hold one; the maintenance path does not hand it to a project's user, whose sessions could read it.
+ */
+export function isCredentialedProxy(name: string, value: string | undefined): boolean {
+  return /_proxy$/i.test(name) && Boolean(value?.includes("@"));
+}
+
+function withoutProxyLogins(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name, value]) => !isCredentialedProxy(name, value))) as NodeJS.ProcessEnv;
+}
+
 export interface AsyncRunResult {
   status: number | null;
   stdout: string;
@@ -459,7 +471,8 @@ const EXIT_GRACE_MS = 2_000;
  * Same stripped environment and identity as runAsProjectUser; output is capped and the process is killed on timeout.
  *
  * `maintenanceEnv` swaps the stripped environment for the maintenance allow list (buildMaintenanceEnv) with the
- * project user's HOME, USER and LOGNAME, without withProjectEnv: no Claude login or unlisted variable. Only the
+ * project user's HOME, USER and LOGNAME, without withProjectEnv: no Claude login, unlisted variable or proxy value
+ * with a login (isCredentialedProxy). Only the
  * dependency audit uses it (tests/npm-audit-project-user.test.ts).
  *
  * It also stops waiting for pipes that stay open after exit (a process that left the group holds them, out of the
@@ -481,7 +494,7 @@ export function runAsProjectUserAsync(input: {
   }
   const identity = ensureProjectUnixIdentity(input.projectId);
   const env: NodeJS.ProcessEnv = input.maintenanceEnv
-    ? { ...buildMaintenanceEnv({ ...process.env, ...input.env }), HOME: identity.homeDir, USER: identity.username, LOGNAME: identity.username }
+    ? { ...withoutProxyLogins(buildMaintenanceEnv({ ...process.env, ...input.env })), HOME: identity.homeDir, USER: identity.username, LOGNAME: identity.username }
     : withoutClaudeLogin(withProjectEnv(input.projectId, input.env));
   return new Promise((resolvePromise) => {
     let stdout = "";

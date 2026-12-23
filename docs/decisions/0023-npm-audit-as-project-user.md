@@ -5,7 +5,7 @@
 
 **Context.** The Security collector ran `npm audit --prefix <checkout>` as root. npm obeys that folder's `.npmrc`, which agents can write, so a project could choose where root created files, and the registry and CA file used.
 
-**Decision.** The audit runs as the project's Unix user, on an app-owned copy of the committed `package.json` and `package-lock.json` (`lib/playbooks/collectors/npm-audit.ts`). Its environment is the maintenance allow list plus that user's HOME, USER and LOGNAME, not `withProjectEnv`, through an opt-in on `runAsProjectUserAsync` that only the audit uses. Every failure reads as unknown.
+**Decision.** The audit runs as the project's Unix user, on an app-owned copy of the committed `package.json` and `package-lock.json` (`lib/playbooks/collectors/npm-audit.ts`). Its environment is the maintenance allow list plus that user's HOME, USER and LOGNAME and minus any proxy value with a login, not `withProjectEnv`, through an opt-in on `runAsProjectUserAsync` that only the audit uses. Every failure reads as unknown.
 
 Accepted, the move and the opt-in, by Claude acting as operator, to whom the project owner delegated these decisions in chat on 2026-12-22 (decision dec-aceac71412a9).
 
