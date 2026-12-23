@@ -7,6 +7,7 @@ import { failInterruptedInvestigations } from "@/lib/claude/investigation";
 import { recoverPendingReflections } from "@/lib/claude/session-reflection";
 import { getDispatchController } from "@/lib/dispatch/controller";
 import { getLogger } from "@/lib/logging/logger";
+import { runDiskMaintenance } from "@/lib/maintenance/disk-maintenance";
 import { failOrphanedPlaybookRuns, installOwnerTemplatesForAllProjects, seedPlaybookTemplates } from "@/lib/mock-db";
 import { syncPlaybookSchedules } from "@/lib/playbooks/schedule";
 import { ensureSchedulerStarted, registerJob, unregisterJob } from "@/lib/scheduler";
@@ -55,6 +56,18 @@ export function ensureApplicationRuntimeStarted(): void {
     run: async () => {
       const result = await runCiWatch();
       return { status: "success", output: `projects ${result.projects}, tasks queued ${result.queued}, notes ${result.noted}` };
+    }
+  });
+  // Disk space: alerts at 85% and removes node_modules of finished worktrees. Not awaited: deletions take minutes,
+  // and the scheduler runs its jobs one after another.
+  registerJob({
+    key: "disk_maintenance",
+    scheduleKind: "cron",
+    cronExpression: "*/15 * * * *",
+    isEnabled: () => true,
+    run: async () => {
+      void runDiskMaintenance();
+      return { status: "success", output: "started in the background" };
     }
   });
   // The fixed 30-minute dispatcher job was replaced by events and per-project timers: drop its stored schedule.

@@ -128,7 +128,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "20";
+export const CURRENT_DATA_SCHEMA_VERSION = "21";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1549,11 +1549,20 @@ function applyUpgradeToV19(): void {
 }
 
 /**
- * v20: the integration review. New optional session fields (`reviewRecord`, `integrationState.reviewRequests` and
- * `heldTree`), two new integration statuses and the `integration_review` decision, so no stored record changes. The bump
- * stops older code, which knows neither, from running on the database. Safe to run twice and on an empty database.
+ * v20: the optional session field `reflectionRequestedByPerson`, so no stored record changes. The bump stops older code
+ * from running on a database that holds it.
  */
 function applyUpgradeToV20(): void {
+  // Nothing to rewrite.
+}
+
+/**
+ * v21: the integration review. New optional session fields (`reviewRecord`, `integrationState.reviewRequests`,
+ * `personMustAccept` and `heldTree`), two new integration statuses and the `integration_review` decision, so no stored
+ * record changes. The bump stops older code, which knows neither, from running on the database. Safe to run twice and on
+ * an empty database.
+ */
+function applyUpgradeToV21(): void {
   // Nothing to rewrite.
 }
 
@@ -1640,6 +1649,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 19) {
     applyUpgradeToV20();
+    return;
+  }
+  if (fromVersion === 20) {
+    applyUpgradeToV21();
     return;
   }
 
@@ -3622,7 +3635,8 @@ export interface ReflectionImprovementInput {
 export function updateSessionReflectionStatus(
   sessionId: string,
   status: NonNullable<Session["reflectionStatus"]>,
-  error?: string
+  error?: string,
+  options: { requestedByPerson?: boolean } = {}
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
@@ -3630,6 +3644,7 @@ export function updateSessionReflectionStatus(
   }
   const updated: Session = {
     ...session,
+    ...(options.requestedByPerson ? { reflectionRequestedByPerson: true } : {}),
     reflectionStatus: status,
     // Why it failed, or why it was skipped.
     reflectionError: status === "failed" ? error || "Reflection failed." : status === "skipped" ? error : undefined,

@@ -86,6 +86,8 @@ export interface Session {
   /** Lifecycle of the session-end reflection hook. Absent on legacy records (treat reflectionData as final). */
   reflectionStatus?: "pending" | "running" | "completed" | "failed" | "skipped";
   reflectionError?: string;
+  /** A person asked for this reflection (a retry), so the backlog limit does not skip it. */
+  reflectionRequestedByPerson?: boolean;
   /** Outcome of pushing the session's branch to GitHub when it was completed. */
   branchPush?: SessionBranchPushRecord;
   claudeRuntimeSessionId?: string;

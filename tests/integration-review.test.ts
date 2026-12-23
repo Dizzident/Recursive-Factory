@@ -580,9 +580,9 @@ describe("what finished work records and shows", () => {
   });
 });
 
-describe("the v20 upgrade", () => {
+describe("the v21 upgrade", () => {
   it("runs twice, and on a database with no version", () => {
-    for (const version of ["19", "0"]) {
+    for (const version of ["20", "0"]) {
       writeMetadataValue("data_schema_version", version);
       runDataUpgrades();
       runDataUpgrades();
