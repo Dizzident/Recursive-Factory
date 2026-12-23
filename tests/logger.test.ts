@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { getLogger, __resetLoggerForTests, redactMeta, serializeError } from "@/lib/logging/logger";
+import { getLogger, __resetLoggerForTests, MAX_LOGGED_ERROR_CHARS, redactMeta, serializeError } from "@/lib/logging/logger";
 
 const previousEnv = {
   RF_LOG_DIR: process.env.RF_LOG_DIR,
@@ -46,6 +46,70 @@ describe("logger", () => {
     const serializedUnknown = serializeError({ reason: "bad", secret: "abc" });
     expect(serializedUnknown.message).toBe("Non-Error throwable");
     expect((serializedUnknown.value as Record<string, unknown>).secret).toBe("[REDACTED]");
+  });
+
+  describe("long error text", () => {
+    const TOKEN = `ghp_${"A1b2C3d4E5".repeat(3)}abcdef`;
+
+    it("keeps a short message and stack as they are, with the same fields", () => {
+      const error = new Error("short");
+      const serialized = serializeError(error);
+      expect(Object.keys(serialized)).toEqual(["name", "message", "stack"]);
+      expect(serialized.message).toBe("short");
+      expect(serialized.stack).toBe(error.stack);
+    });
+
+    it("caps a 1 MiB message and stack, and says how much was left out", () => {
+      const error = new Error(`# Security change log\n${"x".repeat(1_048_576)}`);
+      const serialized = serializeError(error);
+      const message = serialized.message as string;
+      expect(message.length).toBeLessThan(MAX_LOGGED_ERROR_CHARS + 60);
+      expect(message.startsWith("# Security change log\nxxx")).toBe(true);
+      expect(message).toMatch(new RegExp(`…\\[${error.message.length - MAX_LOGGED_ERROR_CHARS} more characters omitted\\]$`));
+      expect((serialized.stack as string).length).toBeLessThan(MAX_LOGGED_ERROR_CHARS + 60);
+      expect(JSON.stringify(serialized).length).toBeLessThan(3 * MAX_LOGGED_ERROR_CHARS);
+    });
+
+    it("keeps a message of exactly the limit whole", () => {
+      const serialized = serializeError(new Error("y".repeat(MAX_LOGGED_ERROR_CHARS)));
+      expect(serialized.message).toBe("y".repeat(MAX_LOGGED_ERROR_CHARS));
+    });
+
+    it("caps a long thrown string too", () => {
+      expect((serializeError("z".repeat(50_000)).message as string).length).toBeLessThan(MAX_LOGGED_ERROR_CHARS + 60);
+    });
+
+    // A cut must never leave part of a token that the redaction pattern would then no longer match. `at` is where the
+    // token starts; the pattern needs a word boundary before it, as in real output.
+    it.each([
+      ["across the cut", MAX_LOGGED_ERROR_CHARS - 10],
+      ["ending exactly at the cut", MAX_LOGGED_ERROR_CHARS - TOKEN.length],
+      ["starting just before the cut", MAX_LOGGED_ERROR_CHARS - 1],
+      ["well before the cut", 100]
+    ])("redacts a token %s", (_name, at) => {
+      const text = `${"p".repeat(at - 1)} ${TOKEN} ${"q".repeat(10_000)}`;
+      expect(text.indexOf(TOKEN)).toBe(at);
+      for (const serialized of [serializeError(new Error(text)), serializeError(text)]) {
+        const json = JSON.stringify(serialized);
+        expect(json).not.toContain("ghp_");
+        expect(json).not.toContain("A1b2C3d4E5");
+      }
+    });
+
+    it("redacts a token in the stack before capping it", () => {
+      const error = new Error("boom");
+      error.stack = `${"s".repeat(MAX_LOGGED_ERROR_CHARS - 9)} ${TOKEN}\n    at somewhere`;
+      const stack = serializeError(error).stack as string;
+      expect(stack).not.toContain("ghp_");
+      expect(stack).not.toContain("A1b2C3d4E5");
+    });
+
+    it("keeps a capped error out of the log line through the logger", () => {
+      const meta = redactMeta({ error: serializeError(new Error(`${TOKEN} ${"x".repeat(2_000_000)}`)) });
+      const json = JSON.stringify(meta);
+      expect(json.length).toBeLessThan(3 * MAX_LOGGED_ERROR_CHARS);
+      expect(json).not.toContain("ghp_");
+    });
   });
 
   it("writes daily-rotated file logs and keeps console transport enabled", async () => {
