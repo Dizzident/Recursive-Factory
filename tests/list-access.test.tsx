@@ -21,6 +21,8 @@ vi.mock("next/headers", () => ({
     delete: (name: string) => void cookieStore.delete(name)
   }))
 }));
+// The layout asks the agent host for the frame status; these tests must not reach a real one.
+vi.mock("@/lib/frame-status", () => ({ getFrameStatus: vi.fn(async () => "unknown") }));
 vi.mock("@/components/auto-refresh", () => ({ AutoRefresh: () => null }));
 vi.mock("@/components/live-refresh", () => ({ LiveRefresh: () => null }));
 vi.mock("@/components/main-nav", () => ({ MainNav: ({ attentionCount }: { attentionCount: number }) => <nav data-attention={attentionCount} /> }));

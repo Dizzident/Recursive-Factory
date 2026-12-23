@@ -6,8 +6,17 @@ import { LiveRefresh } from "@/components/live-refresh";
 import { MainNav } from "@/components/main-nav";
 import { MobileMenu } from "@/components/mobile-menu";
 import { requireSessionUser, signOut } from "@/lib/auth";
+import { getFrameStatus, type FrameStatus } from "@/lib/frame-status";
 import { countOpenAttentionForUser, listActiveUsersWithDefaultPasswords, readChangeVersion } from "@/lib/mock-db";
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
+import packageJson from "@/package.json";
+
+// "Online" says that the agent host answers, not that everything is healthy.
+const FRAME_STATUS: Record<FrameStatus, { chip: string; footer: string; dot: string; text: string }> = {
+  online: { chip: "System Online", footer: "FACTORY::ONLINE", dot: "animate-pulse bg-success", text: "text-success" },
+  degraded: { chip: "System Degraded", footer: "FACTORY::DEGRADED", dot: "bg-warning", text: "text-warning" },
+  unknown: { chip: "System Status Unknown", footer: "FACTORY::UNKNOWN", dot: "bg-muted", text: "text-muted" }
+};
 
 async function signOutAction() {
   "use server";
@@ -22,6 +31,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   // Admins see which active accounts still use a published default password.
   const defaultPasswordUsers = user.role === "admin" ? listActiveUsersWithDefaultPasswords() : [];
   const attentionCount = countOpenAttentionForUser(user.id);
+  const status = FRAME_STATUS[await getFrameStatus()];
 
   return (
     <div className="rf-shell flex min-h-screen flex-col">
@@ -36,8 +46,8 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
           </div>
           <div className="flex items-center gap-4">
             <div className="hidden items-center gap-2 border border-accent bg-panel px-3 py-1 text-[10px] uppercase text-accent sm:flex">
-              <span className="h-2 w-2 animate-pulse rounded-full bg-success" />
-              <span>System Online</span>
+              <span className={`h-2 w-2 rounded-full ${status.dot}`} />
+              <span>{status.chip}</span>
             </div>
             <div className="hidden h-8 w-8 overflow-hidden rounded-full sm:block border border-accent bg-panel">
               <img
@@ -78,11 +88,11 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
 
       <footer className="border-t border-accent bg-panel">
         <div className="mx-auto flex h-8 max-w-384 items-center justify-between px-4 text-[10px] uppercase tracking-wider">
-          <div className="flex items-center text-success">
-            <span className="mr-2 h-2 w-2 rounded-full bg-success" />
-            FACTORY::ONLINE
+          <div className={`flex items-center ${status.text}`}>
+            <span className={`mr-2 h-2 w-2 rounded-full ${status.dot.replace("animate-pulse ", "")}`} />
+            {status.footer}
           </div>
-          <span className="text-muted">LAT: 12ms | MEM: 128MB | V: 2.4.1</span>
+          <span className="text-muted">V: {packageJson.version}</span>
         </div>
       </footer>
     </div>

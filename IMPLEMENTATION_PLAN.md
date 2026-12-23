@@ -870,3 +870,13 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [ ] it-743, person: check on a phone-sized screen that the autonomy rule table scrolls and the page does not
 - [x] it-745: the pipeline, playbook and Admin pages show fixed sentences for error codes (`lib/error-messages.ts`, `tests/error-messages.test.tsx`)
 - [ ] it-745, follow-up: the same for Workflows ("Not done:"), Dashboard `decisionError`, project page `ask_…` and the playbook pages' `toast`
+
+## Application update it-751 (s-1371): real-git integration tests in CI
+
+- [x] it-751: `tests/integration-branch.test.ts` no longer skips any group as root (the fixtures belong to the project's user and test git runs as that user); run as the normal user only, including once with the root branch forced on
+- [ ] it-751, person: run the file as root and check that nothing is skipped and all tests pass (`bash scripts/ci-local.sh`, or `gh workflow run CI --ref <branch>`); not run as root in the session
+- [ ] it-751, follow-up: the same for `tests/integration-handback.test.ts`, `tests/git-worktrees.test.ts`, `tests/session-workspace.test.ts` and the other real-git files that skip as root (`grep -n 'skipIf(process.getuid' tests/*.ts`)
+
+## Application update it-780 (s-1385): real status readouts in the page frame
+
+- [x] it-780: the header chip and footer show online, degraded or unknown from the agent host check (`lib/frame-status.ts`) and the version from `package.json`; the made-up latency and memory figures are removed (`tests/frame-status.test.tsx`)

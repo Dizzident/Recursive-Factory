@@ -3,14 +3,14 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { onDispatchEvent } from "@/lib/dispatch/events";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
-import { buildHandBackMessage, enqueueIntegration, integrationEnabled, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
+import { buildHandBackMessage, enqueueIntegration, integrationEnabled, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration as appRunIntegration } from "@/lib/integration";
 import { getProjectIntegrationState } from "@/lib/integration-state";
 import { getLogger } from "@/lib/logging/logger";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
@@ -30,13 +30,64 @@ import {
 } from "@/lib/mock-db";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { PROJECT, clearBusyProject } from "./autonomy-helpers";
-import { makeTempDir } from "./temp";
+import { makePassableTempDir } from "./temp";
 
 const shared = () => join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
 const defaultBranch = () => getParentRepositoryByProjectId(PROJECT)!.defaultBranch;
 
+// As root (CI) the app runs git as the project's user, so the fixtures belong to that user and the test's own git runs
+// as that user too. For any other user nothing here switches or changes owners.
+const AS_ROOT = process.getuid?.() === 0;
+/** The folders `reachableTempDir` made in the current test. */
+const reachable: string[] = [];
+
+/** Gives the project's folder under this test's code root, and the reachable temp folders, to the project's user. */
+function handOver() {
+  if (!AS_ROOT) return;
+  const { uid, gid } = ensureProjectUnixIdentity(PROJECT);
+  const folders = [join(getSystemSettings().sourceCodeRoot, PROJECT), ...reachable].filter((folder) => existsSync(folder));
+  // -h: a link a test made is handed over itself, never what it points to.
+  if (folders.length) execFileSync("chown", ["-R", "-h", `${uid}:${gid}`, ...folders]);
+}
+
+/** A temp folder the project's user can reach and write, so that the app is not stopped only by its permissions. */
+function reachableTempDir(prefix: string) {
+  const dir = makePassableTempDir(prefix);
+  reachable.push(dir);
+  handOver();
+  return dir;
+}
+
+function asProjectUser() {
+  if (!AS_ROOT) return {};
+  const { uid, gid, homeDir } = ensureProjectUnixIdentity(PROJECT);
+  return { uid, gid, env: { ...process.env, HOME: homeDir } };
+}
+
 function git(cwd: string, ...args: string[]) {
-  return execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd, encoding: "utf8" }).trim();
+  handOver();
+  return execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd, encoding: "utf8", ...asProjectUser() }).trim();
+}
+
+/**
+ * The control for "this program did not run": run as the project's user, it can leave its marker. Without that, a
+ * marker that is missing after the merge would prove nothing.
+ */
+function expectCanLeaveMarker(marker: string, command: string, args: string[] = []) {
+  handOver();
+  try {
+    execFileSync(command, args, { stdio: "ignore", ...asProjectUser() });
+  } catch {
+    // The fake gpg exits 1 after leaving its marker.
+  }
+  expect(existsSync(marker)).toBe(true);
+  rmSync(marker);
+}
+
+/** Every call of the app: first hand over what the test wrote since its last git command. */
+function runIntegration(...args: Parameters<typeof appRunIntegration>) {
+  handOver();
+  return appRunIntegration(...args);
 }
 
 /** A shared checkout with `origin/<default>` and a package.json with typecheck and test scripts. */
@@ -45,7 +96,7 @@ function setupRepo() {
   rmSync(join(repo, ".."), { recursive: true, force: true });
   mkdirSync(repo, { recursive: true });
   writeDefaultGitIdentity(ensureProjectUnixIdentity(PROJECT));
-  execFileSync("git", ["init", "-q", "-b", defaultBranch(), repo]);
+  git(repo, "init", "-q", "-b", defaultBranch(), repo);
   writeFileSync(join(repo, "shared.txt"), "line 1\nline 2\nline 3\n");
   writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { typecheck: "x", test: "y" } }));
   git(repo, "add", "-A");
@@ -101,9 +152,18 @@ const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "rs
 const deps = (extra: Record<string, unknown> = {}) => ({ mode: "real" as const, hasScript: () => true, startAgent: startAgent as never, ...extra });
 
 beforeEach(() => {
+  // A code root of this test's own: `setupRepo` deletes the project's folder, never under a configured one.
+  const codeRoot = makePassableTempDir("rf-merge-code-");
+  vi.stubEnv("RF_SOURCE_CODE_ROOT", codeRoot);
+  expect(getSystemSettings().sourceCodeRoot).toBe(codeRoot);
+  reachable.length = 0;
   clearBusyProject();
   startAgent.mockClear();
   setProjectMaxParallelSessions(PROJECT, 2);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe("when integration applies", () => {
@@ -156,7 +216,7 @@ describe("when integration applies", () => {
   });
 });
 
-describe.skipIf(process.getuid?.() === 0)("merging with real git", () => {
+describe("merging with real git", () => {
   it("merges accepted branches one at a time in acceptance order and checks after each merge", async () => {
     const repo = setupRepo();
     branchWith(repo, "rf/session-a", "a.txt", "from a\n");
@@ -383,7 +443,7 @@ describe.skipIf(process.getuid?.() === 0)("merging with real git", () => {
   });
 });
 
-describe.skipIf(process.getuid?.() === 0)("data schema version collisions, with real git", () => {
+describe("data schema version collisions, with real git", () => {
   const writeVersion = (repo: string, version: number) =>
     writeFileSync(join(repo, "lib", "mock-db.ts"), `export const CURRENT_DATA_SCHEMA_VERSION = "${version}";\n`);
 
@@ -483,7 +543,7 @@ describe.skipIf(process.getuid?.() === 0)("data schema version collisions, with 
   });
 });
 
-describe.skipIf(process.getuid?.() === 0)("additions to the shared logs, with real git", () => {
+describe("additions to the shared logs, with real git", () => {
   const CHANGE_LOG = "docs/security/change-log.md";
   const PLAN = "IMPLEMENTATION_PLAN.md";
   const LOG_BASE = "# Security change log\n\n- old entry\n";
@@ -669,7 +729,7 @@ describe.skipIf(process.getuid?.() === 0)("additions to the shared logs, with re
   });
 });
 
-describe.skipIf(process.getuid?.() === 0)("git settings that replace how files combine, with real git", () => {
+describe("git settings that replace how files combine, with real git", () => {
   const lines = Array.from({ length: 20 }, (_, index) => `line ${index}\n`).join("");
   const edit = (line: number, text: string) => lines.replace(`line ${line}\n`, `${text}\n`);
   const integration = () => integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
@@ -788,7 +848,7 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
       name: "an included file names the driver",
       setting: "merge.default",
       forge: (repo, command) => {
-        const included = join(makeTempDir("rf-merge-include-"), "config");
+        const included = join(reachableTempDir("rf-merge-include-"), "config");
         git(repo, "config", "--file", included, "merge.default", "forge");
         git(repo, "config", "--file", included, "merge.forge.driver", command);
         git(repo, "config", "include.path", included);
@@ -829,7 +889,7 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
       name: "info/attributes is a link to another file",
       setting: "info/attributes",
       forge: () => {
-        const target = join(makeTempDir("rf-merge-attrs-"), "attrs");
+        const target = join(reachableTempDir("rf-merge-attrs-"), "attrs");
         writeFileSync(target, "data.txt merge=union\n");
         mkdirSync(dirname(attributesFile()), { recursive: true });
         symlinkSync(target, attributesFile());
@@ -859,7 +919,10 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
 
   it.each(forgeries)("does not merge while $name, asks a person, and merges once it is gone", async ({ setting, forge, undo, base }) => {
     const { repo, b, head } = await mergedAndWaiting({ base });
-    const marker = join(makeTempDir("rf-merge-marker-"), "ran");
+    const marker = join(reachableTempDir("rf-merge-marker-"), "ran");
+    expectCanLeaveMarker(marker, "touch", [marker]);
+    const config = () => readFileSync(globalConfig(), "utf8");
+    const globalBefore = config();
     const attempts = getSessionById(b)!.integrationState!.attempts;
     forge(repo, driver(marker));
     try {
@@ -880,6 +943,8 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
     } finally {
       undo(repo);
     }
+    // A forgery in the project user's own config is taken out again, so no later test sees it.
+    expect(config()).toBe(globalBefore);
     expect(await run()).toEqual([{ sessionId: b, result: "merged" }]);
     expect(readFileSync(join(integration(), "data.txt"), "utf8")).toBe(edit(2, "from a").replace("line 17\n", "from b\n"));
     expect(getProjectIntegrationState(PROJECT).status).toBe("ready");
@@ -911,7 +976,7 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
 
   it("ignores an attributes file the config points to", async () => {
     const { repo, b } = await mergedAndWaiting(clash);
-    const file = join(makeTempDir("rf-merge-attrs-"), "attrs");
+    const file = join(reachableTempDir("rf-merge-attrs-"), "attrs");
     writeFileSync(file, "data.txt merge=union\n");
     git(repo, "config", "core.attributesFile", file);
     expect(await run()).toEqual([expect.objectContaining({ sessionId: b, result: "conflict" })]);
@@ -936,7 +1001,7 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
 
   it("merges the real objects, not their replacements", async () => {
     const { repo, b } = await mergedAndWaiting();
-    const forged = join(makeTempDir("rf-merge-blob-"), "forged");
+    const forged = join(reachableTempDir("rf-merge-blob-"), "forged");
     writeFileSync(forged, edit(17, "forged"));
     git(repo, "replace", git(repo, "rev-parse", "rf/session-b:data.txt"), git(repo, "hash-object", "-w", forged));
     expect(await run()).toEqual([{ sessionId: b, result: "merged" }]);
@@ -967,11 +1032,12 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
     ["names a diff order file that is not there", [["diff.orderFile", "/nonexistent/order"]]]
   ])("merges as usual when the config %s", async (_name, settings) => {
     const { repo, b } = await mergedAndWaiting();
-    const dir = makeTempDir("rf-merge-gpg-");
+    const dir = reachableTempDir("rf-merge-gpg-");
     const marker = join(dir, "ran");
     const program = join(dir, "gpg");
     writeFileSync(program, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`);
     chmodSync(program, 0o755);
+    expectCanLeaveMarker(marker, program);
     git(repo, "config", "gpg.program", program);
     for (const [key, value] of settings) git(repo, "config", key, value);
     expect(await run()).toEqual([{ sessionId: b, result: "merged" }]);
@@ -991,7 +1057,7 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
     const { repo, b, head } = await mergedAndWaiting();
     writeAttributes("data.txt -merge\n");
     try {
-      const empty = join(makeTempDir("rf-merge-blob-"), "empty");
+      const empty = join(reachableTempDir("rf-merge-blob-"), "empty");
       writeFileSync(empty, "");
       git(repo, "replace", git(repo, "hash-object", "-w", attributesFile()), git(repo, "hash-object", "-w", empty));
       expect(await run()).toEqual([expect.objectContaining({ sessionId: b, result: "refused" })]);
@@ -1013,7 +1079,7 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
 
   it("does not let the integration worktree be moved to another directory", async () => {
     const { repo, b, head } = await mergedAndWaiting();
-    const elsewhere = makeTempDir("rf-merge-elsewhere-");
+    const elsewhere = reachableTempDir("rf-merge-elsewhere-");
     writeFileSync(join(elsewhere, "keep.txt"), "keep\n");
     git(repo, "config", "extensions.worktreeConfig", "true");
     git(integration(), "config", "--worktree", "core.worktree", elsewhere);
@@ -1025,8 +1091,8 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
 
   it("does not use an integration worktree that points into another repository", async () => {
     const { b } = await mergedAndWaiting();
-    const other = makeTempDir("rf-merge-repo-");
-    execFileSync("git", ["clone", "-q", "--no-local", shared(), other]);
+    const other = reachableTempDir("rf-merge-repo-");
+    git(other, "clone", "-q", "--no-local", shared(), other);
     git(other, "checkout", "-q", "-B", "rf/integration");
     writeFileSync(join(integration(), ".git"), `gitdir: ${join(other, ".git")}\n`);
     const before = git(other, "rev-parse", "HEAD");
@@ -1040,7 +1106,7 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
     let victim = repo;
     let gitDir = join(repo, ".git");
     if (which === "another session's worktree") {
-      victim = join(makeTempDir("rf-merge-session-"), "s-other");
+      victim = join(reachableTempDir("rf-merge-session-"), "s-other");
       git(repo, "worktree", "add", "-q", "-b", "rf/session-other", victim, defaultBranch());
       gitDir = git(victim, "rev-parse", "--absolute-git-dir");
     }
@@ -1071,7 +1137,7 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
     ["its index is a link to the shared checkout's", ({ registration }) => linked(join("..", "..", "index"), join(registration, "index"))]
   ])("touches no other checkout when %s", async (_name, redirect) => {
     const { repo, b } = await mergedAndWaiting();
-    const session = join(makeTempDir("rf-merge-session-"), "s-other");
+    const session = join(reachableTempDir("rf-merge-session-"), "s-other");
     git(repo, "worktree", "add", "-q", "-b", "rf/session-other", session, defaultBranch());
     writeFileSync(join(session, "draft.txt"), "not committed\n");
     writeFileSync(join(repo, "staged.txt"), "staged\n");
@@ -1090,11 +1156,12 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
 
   it("runs no garbage-collection program as part of a merge", async () => {
     const { repo, b } = await mergedAndWaiting();
-    const dir = makeTempDir("rf-merge-gc-");
+    const dir = reachableTempDir("rf-merge-gc-");
     const marker = join(dir, "ran");
     const hook = join(dir, "hook");
     writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\n`);
     chmodSync(hook, 0o755);
+    expectCanLeaveMarker(marker, hook);
     for (const [key, value] of [["gc.auto", "1"], ["gc.autoPackLimit", "1"], ["gc.autoDetach", "false"], ["maintenance.autoDetach", "false"], ["gc.pruneExpire", "now"], ["gc.cruftPacks", "true"], ["gc.recentObjectsHook", hook]]) {
       git(repo, "-c", "gc.auto=0", "config", key, value);
     }
@@ -1147,8 +1214,7 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
   });
 });
 
-// Real git in a root-owned checkout, like the groups above: as root the merge runs as the project's user, who cannot read it.
-describe.skipIf(process.getuid?.() === 0)("lint after a merge (it-593)", () => {
+describe("lint after a merge (it-593)", () => {
   const SECRET = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
   const onlyLint = (_cwd: string, name: string) => name === "lint";
 
@@ -1201,7 +1267,7 @@ describe.skipIf(process.getuid?.() === 0)("lint after a merge (it-593)", () => {
   });
 });
 
-describe.skipIf(process.getuid?.() === 0)("hand-backs after a person's retry, with real git", () => {
+describe("hand-backs after a person's retry, with real git", () => {
   /** An accepted branch that conflicts with the default branch, so it is handed back. */
   function conflicting() {
     const repo = setupRepo();
@@ -1251,7 +1317,7 @@ describe.skipIf(process.getuid?.() === 0)("hand-backs after a person's retry, wi
   });
 });
 
-describe.skipIf(process.getuid?.() === 0)("a squash-merged rf/integration, with real git", () => {
+describe("a squash-merged rf/integration, with real git", () => {
   const PLAN = "IMPLEMENTATION_PLAN.md";
   const integration = () => integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
   const run = () => runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
