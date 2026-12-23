@@ -1,7 +1,7 @@
 import { applyPolicyChange, isPolicyPreset } from "@/lib/autonomy/policy-store";
 import { allowSessionOverBudget, clearFailures } from "@/lib/autonomy/guards";
 import { allowOverBudget, declineTasks, dispatchApprovedTasks, holdTasksForBudget, onSessionFailed, releaseRejectedSession, startOrQueueSession } from "@/lib/autonomy/dispatcher";
-import { RESTART_MESSAGE, restartSession } from "@/lib/autonomy/recovery";
+import { isRestarting, RESTART_MESSAGE, restartSession } from "@/lib/autonomy/recovery";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { hasHostOwnedRuntimeForAppSession, hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
 import {
@@ -172,7 +172,7 @@ async function answerResumeSpend(sessionId: string, optionId: string): Promise<s
   if (optionId !== "retry") {
     return "Not now: the work stays paused. The app asks again on a later day, or resumes it once it fits the budget.";
   }
-  if (hasLiveRuntimeForAppSession(sessionId) || hasHostOwnedRuntimeForAppSession(sessionId)) {
+  if (isRestarting(sessionId) || hasLiveRuntimeForAppSession(sessionId) || hasHostOwnedRuntimeForAppSession(sessionId)) {
     return "The agent is already running; nothing to do.";
   }
   allowSessionOverBudget(sessionId);

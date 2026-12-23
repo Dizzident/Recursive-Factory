@@ -87,7 +87,7 @@ The scheduler job `ci_watch` queues a priority-95 task when GitHub CI fails on `
 
 "Allow it" on a batch records a one-time approval on the tasks and starts the batch at once (if no session comes of that attempt, the retry does not ask again). The session made from it gets an **allowance**: its plan may be revised, and its agent restarted **once**, over budget. "Allow it" on a resume question covers that one restart (an unreachable agent host does not use it up). A successful turn ends the allowance, and each use is in the audit list. "Not now" keeps a batch queued and held until the daily or monthly window that is over its limit starts again (raising the budget does not end that hold early); a later day can ask again. A revision that is over budget is not written: the last plan goes to a person with the reason.
 
-**Not covered by this check:** a person's own plan request on the session page, "Try again" on a repeated-failure resume question, and the agent host's resume after its own update.
+**Not covered by this check:** a person's own plan request on the session page, "Try again" on a repeated-failure resume question, the agent host's resume after its own update, the start of an already approved session that waited for a slot, and messages that send a running piece of work on (hand-backs, "keep going", answers to the agent).
 
 ## Owners
 

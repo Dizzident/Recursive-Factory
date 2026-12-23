@@ -237,6 +237,35 @@ describe("dispatching to a session", () => {
     expect(result).toMatchObject({ ok: true, outcome: expect.stringContaining("over your Claude budget") });
   });
 
+  it("withdraws a budget question once its tasks are planned another way, so it cannot allow a later run", async () => {
+    lowBudget();
+    const queued = task("Tidy lib/a.ts");
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    const [stale] = budgetQuestions();
+    setPolicy("balanced", { spend: { dailyUsd: 100, monthlyUsd: 100 } });
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    expect(budgetQuestions()).toHaveLength(0);
+    await answerDecision({ itemId: stale.id, user: admin, optionId: "approve" });
+    expect(getImprovementTask(queued.id)?.spendApprovedAt).toBeUndefined();
+  });
+
+  it("does not mark tasks that are already being worked on as allowed over budget", async () => {
+    const queued = task("Tidy lib/a.ts");
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    allowOverBudget([queued.id]);
+    expect(getImprovementTask(queued.id)?.spendApprovedAt).toBeUndefined();
+  });
+
+  it("replaces an open budget question when the batch changes, so a task has only one", async () => {
+    lowBudget();
+    const first = task("Tidy lib/a.ts one");
+    await launchBatch(PROJECT, [first], { planRunner: plan(), startAgent });
+    const second = task("Tidy lib/a.ts two");
+    await launchBatch(PROJECT, [first, second], { planRunner: plan(), startAgent });
+    expect(budgetQuestions()).toHaveLength(1);
+    expect(budgetQuestions()[0].decision?.action).toEqual({ type: "dispatch_tasks", taskIds: [first.id, second.id] });
+  });
+
   it("plans an allowed batch without asking again", async () => {
     const queued = task("Tidy lib/a.ts");
     allowOverBudget([queued.id]);

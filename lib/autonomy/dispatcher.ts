@@ -15,7 +15,8 @@ import {
   hasSpendAllowance,
   projectSpend,
   recordAllowanceUse,
-  recordFailure
+  recordFailure,
+  withdrawBatchSpendQuestions
 } from "@/lib/autonomy/guards";
 import { describeOwnerDecisions, diffHardStopPaths, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary, PlanObjection, PlanReviewResult } from "@/lib/playbooks/owner-review";
@@ -395,6 +396,7 @@ function askBatchSpend(projectId: string, tasks: ImprovementTask[], spend: GateO
     const until = holdTasksForBudget(projectId, ids);
     return { status: "waiting", reason: "going over the budget was not allowed", code: "spend_limit", until };
   }
+  withdrawBatchSpendQuestions(projectId, ids);
   const { item } = requestDecision({
     projectId,
     dedupeKey: key,
@@ -595,6 +597,7 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
   for (const task of tasks) {
     patchImprovementTask(task.id, { status: "testing", dispatchSessionId: session.id, holdUntil: undefined, holdReason: undefined, spendApprovedAt: undefined });
   }
+  withdrawBatchSpendQuestions(projectId, taskIds);
   hooks.onSessionCreated?.();
   return { ok: true, session, facts: planFacts(planResult, owners) };
 }
@@ -1378,6 +1381,9 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
 /** Remembers that a person allowed going over the budget for these tasks, so a failed first start does not ask again. */
 export function allowOverBudget(taskIds: string[], now: Date = new Date()): void {
   for (const id of taskIds) {
+    const task = getImprovementTask(id);
+    // Never on work already under way: the mark would outlive it and let a later run go over budget unasked.
+    if (task?.status !== "queued" || task.dispatchSessionId) continue;
     patchImprovementTask(id, { spendApprovedAt: now.toISOString(), holdUntil: undefined, holdReason: undefined });
   }
 }

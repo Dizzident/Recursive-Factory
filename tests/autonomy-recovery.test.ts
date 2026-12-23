@@ -239,6 +239,35 @@ describe("the budget check before resuming", () => {
     expect(startAgentInBackground).not.toHaveBeenCalled();
   });
 
+  it("does not ask again the same day when 'Not now' was answered a day after the question", async () => {
+    overBudgetSession();
+    const start = vi.fn(started);
+    await recoverInterruptedSessions({ start, now: later });
+    vi.useFakeTimers({ toFake: ["Date"], now: nextDay });
+    try {
+      await answer("later");
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await recoverInterruptedSessions({ start, now: nextDay })).toEqual(expect.arrayContaining([expect.objectContaining({ outcome: "skipped" })]));
+    expect(openQuestions()).toHaveLength(0);
+  });
+
+  it("leaves a session alone while its allowed restart is still starting", async () => {
+    overBudgetSession();
+    await recoverInterruptedSessions({ start: vi.fn(started), now: later });
+    let release = () => {};
+    vi.mocked(startAgentInBackground).mockImplementationOnce(() => new Promise((resolve) => (release = () => resolve({ ok: true, runtimeSessionId: "rs", alreadyRunning: false }))));
+    const answering = answer("retry");
+    await vi.waitFor(() => expect(startAgentInBackground).toHaveBeenCalledTimes(1));
+    const start = vi.fn(started);
+    expect(await recoverInterruptedSessions({ start, now: later })).toEqual([]);
+    expect(openQuestions()).toHaveLength(0);
+    release();
+    await answering;
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it("'Allow it' covers one restart, shows the use in the audit list and asks again for the next one", async () => {
     const session = overBudgetSession();
     const start = vi.fn(started);

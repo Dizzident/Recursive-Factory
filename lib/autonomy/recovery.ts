@@ -12,6 +12,7 @@ import {
   hasSpendAllowance,
   recordAllowanceUse,
   recordFailure,
+  resumeSpendRefusedOn,
   withdrawResumeSpendQuestion
 } from "@/lib/autonomy/guards";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
@@ -58,6 +59,13 @@ function restartMessageFor(session: Session, gitMode?: GitRuntimeMode): string {
   return buildRestartMessage(session, info);
 }
 
+/** Sessions whose restart is under way: the agent has no live runtime yet, but they are not to be restarted or asked about. */
+const restarting = new Set<string>();
+
+export function isRestarting(sessionId: string): boolean {
+  return restarting.has(sessionId);
+}
+
 /**
  * Restarts the agent of an interrupted session. `overBudget` uses up the session's allowance: it covers this one attempt,
  * and is given back only when the agent host was unreachable, so nothing was attempted.
@@ -71,11 +79,13 @@ export async function restartSession(
     clearSpendAllowance(session.id);
   }
   let attempted = true;
+  restarting.add(session.id);
   try {
     const started = await (options.start ?? startAgentInBackground)({ sessionId: session.id, message });
     attempted = started.ok || !started.hostUnreachable;
     return started;
   } finally {
+    restarting.delete(session.id);
     if (options.overBudget) {
       if (attempted) {
         recordAllowanceUse(session.projectId, session.id, "restart the agent");
@@ -92,8 +102,9 @@ function askResumeSpend(session: Session, title: string, spend: GateOutcome, now
   if (findOpenSpendQuestion(projectId, (action) => action.type === "resume_session" && action.sessionId === sessionId)) {
     return "asked";
   }
-  const { key, refused } = budgetQuestionKey(projectId, `spend:resume:${sessionId}:${now.toISOString().slice(0, 10)}`, "later");
-  if (refused) {
+  const day = now.toISOString().slice(0, 10);
+  const { key, refused } = budgetQuestionKey(projectId, `spend:resume:${sessionId}:${day}`, "later");
+  if (refused || resumeSpendRefusedOn(projectId, sessionId, day)) {
     return "skipped";
   }
   requestDecision({
@@ -165,6 +176,10 @@ export async function recoverInterruptedSessions(deps: RecoveryDeps = {}): Promi
   /** Resumed in this pass, per project: their cost is not in the ledger yet. */
   const resumed = new Map<string, number>();
   for (const session of findInterruptedSessions(deps.now)) {
+    // The list was made before this pass started restarting agents; an answer may have started this one meanwhile.
+    if (isRestarting(session.id) || hasLiveRuntimeForAppSession(session.id) || hasHostOwnedRuntimeForAppSession(session.id)) {
+      continue;
+    }
     const rules = loadPolicy(session.projectId).rules;
     const context = { projectId: session.projectId, sessionId: session.id };
     const link = `/projects/${session.projectId}/sessions/${session.id}`;

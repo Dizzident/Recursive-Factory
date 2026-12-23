@@ -97,6 +97,26 @@ export function findOpenSpendQuestion(projectId: string, matches: (action: Decis
   );
 }
 
+/** A batch question about any of these tasks is out of date once they are planned, or asked about as another batch. */
+export function withdrawBatchSpendQuestions(projectId: string, taskIds: string[]): void {
+  const ids = new Set(taskIds);
+  for (let open; (open = findOpenSpendQuestion(projectId, (action) => action.type === "dispatch_tasks" && action.taskIds.some((id) => ids.has(id)))); ) {
+    withdrawDecisionItem(open.id);
+  }
+}
+
+/** Whether "Not now" was answered for this session on `day` (YYYY-MM-DD, UTC), whatever day the question was asked. */
+export function resumeSpendRefusedOn(projectId: string, sessionId: string, day: string): boolean {
+  return listAttentionItems({ projectIds: [projectId], status: "answered" }).some(
+    (item) =>
+      item.decision?.ruleId === "spend" &&
+      item.decision.action.type === "resume_session" &&
+      item.decision.action.sessionId === sessionId &&
+      item.decision.answer?.optionId === "later" &&
+      item.decision.answer.answeredAt.startsWith(day)
+  );
+}
+
 export function withdrawResumeSpendQuestion(projectId: string, sessionId: string): void {
   const open = findOpenSpendQuestion(projectId, (action) => action.type === "resume_session" && action.sessionId === sessionId);
   if (open) {
