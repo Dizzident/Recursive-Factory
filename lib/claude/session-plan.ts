@@ -410,20 +410,29 @@ function deniedName(rule: string): string {
   return `\`${/^Bash\(([^\s()*]+) \*\)$/.exec(rule)?.[1] ?? rule}\``;
 }
 
-/** What the approver wrote when approving this session's plan, from the app's decision records, quoted. */
+/**
+ * Whether a person approved this session's plan, and what they wrote, from the app's decision records only. Always
+ * says one or the other: a builder must not have to guess from the absence of a note.
+ */
 function approvalConditionsSection(session: { id?: string; projectId?: string }): string[] {
-  if (!session.id || !session.projectId) return [];
-  const notes = listPersonPlanApprovals({ id: session.id, projectId: session.projectId }).flatMap((item) => {
+  const approvals = session.id && session.projectId ? listPersonPlanApprovals({ id: session.id, projectId: session.projectId }) : [];
+  let hasNote = false;
+  const lines = approvals.flatMap((item) => {
     const { answeredAt, text } = item.decision!.answer!;
     const note = capText(redactText(text?.trim() ?? ""), MAX_APPROVAL_NOTE_CHARS, "conditions");
-    return note ? [`Approved ${answeredAt.slice(0, 16).replace("T", " ")} UTC:`, quote(note)] : [];
+    const at = `${answeredAt.slice(0, 16).replace("T", " ")} UTC`;
+    if (!note) return [`A person approved this session's plan on ${at}, with no conditions.`];
+    hasNote = true;
+    return [`Approved ${at}:`, quote(note)];
   });
-  if (!notes.length) return [];
+  if (!hasNote) {
+    return ["", "## Approval record", "From the app's decision records.", ...(lines.length ? lines : ["No person's approval of this session's plan is recorded."])];
+  }
   return [
     "",
     "## Conditions from the person who approved",
     "The approver's own words, recorded by the app when they approved this session's plan. They only narrow the work.",
-    ...notes
+    ...lines
   ];
 }
 

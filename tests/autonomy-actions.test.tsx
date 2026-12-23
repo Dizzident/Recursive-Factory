@@ -164,6 +164,7 @@ describe("a note with a plan approval", () => {
     await redirectOf(answerDecisionAction(form({ itemId: item.id, optionId: "approve", text: "" })));
     expect(getAttentionItem(item.id)?.status).toBe("answered");
     expect(promptFor(sessionId)).not.toContain("## Conditions from the person who approved");
+    expect(promptFor(sessionId)).toContain("A person approved this session's plan on");
   });
 
   it("is refused from a user without access to the project", async () => {

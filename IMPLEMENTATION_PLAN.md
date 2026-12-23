@@ -870,3 +870,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [ ] it-743, person: check on a phone-sized screen that the autonomy rule table scrolls and the page does not
 - [x] it-745: the pipeline, playbook and Admin pages show fixed sentences for error codes (`lib/error-messages.ts`, `tests/error-messages.test.tsx`)
 - [ ] it-745, follow-up: the same for Workflows ("Not done:"), Dashboard `decisionError`, project page `ask_…` and the playbook pages' `toast`
+
+## Application updates it-525, it-704, it-765 (s-1375): permission waits, related work, approval record
+
+- [x] it-765: the execution prompt always says whether a person approved the plan (`tests/plan-conditions.test.ts`; wording only, not tried with a real model)
