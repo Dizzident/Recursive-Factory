@@ -20,7 +20,7 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 ## Live refresh
 
 - `upsertRecord` and `deleteRecord` (`lib/mock-db.ts`) add one to a per-project counter for every write or delete of a `session`, `attention_item` (decisions included) or `playbook_run`; `membersOnly` items count apart. Other types do not count.
-- The workspace layout renders with the numbers (`readChangeVersion`), and `components/live-refresh.tsx` asks `GET /api/changes` every 10 seconds while the tab is visible. When the numbers differ it calls `router.refresh()`, which re-reads the page's server data and keeps client state (`../decisions/0027-live-refresh-change-counters.md`).
+- The workspace layout renders with the numbers (`readChangeVersion`), and `components/live-refresh.tsx` asks `GET /api/changes` every 10 seconds while the tab is visible. When the numbers differ it calls `router.refresh()`, which re-reads the page's server data and keeps client state (`../decisions/0029-live-refresh-change-counters.md`).
 
 ## Planning
 
