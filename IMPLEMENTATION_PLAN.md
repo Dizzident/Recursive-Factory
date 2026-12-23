@@ -766,3 +766,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-729 (s-1348): check approval conditions before reporting done
 
 - [x] it-729: the execution prompt carries the approver's note and asks for a condition-by-condition check against code and tests; optional conditions input on plan approval (`tests/plan-conditions.test.ts`, `tests/autonomy-actions.test.tsx`)
+
+## it-728: npm audit as the project user
+
+- [x] it-728: the Security audit runs `npm audit` as the project's user with the maintenance environment, on a copy of the committed package files; every failure reads as unknown (`tests/npm-audit-project-user.test.ts`). Not done: a real audit in the deployed container and the token-isolation recheck (operator)

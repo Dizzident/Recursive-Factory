@@ -65,6 +65,9 @@ describe("security collectors never expose secret values", () => {
     expect(text).toContain("Treat as unknown");
     const down = await COLLECTORS.npm_audit({ project, playbook: { id: "x", windowHours: 1 }, now: new Date(), repoRoot: root, runCommand: async () => { throw new Error("spawn npm ENOENT"); } });
     expect(down).toContain("could not run");
+    const errorJson = await COLLECTORS.npm_audit({ project, playbook: { id: "x", windowHours: 1 }, now: new Date(), repoRoot: root, runCommand: async () => ({ code: 1, stdout: JSON.stringify({ error: { code: "ENOAUDIT", summary: "audit endpoint returned an error" } }), stderr: "" }) });
+    expect(errorJson).toContain("Treat as unknown");
+    expect(errorJson).not.toContain("total 0");
   });
 
   it("describes a secret by presence, length and age, resetting the age when it changes", () => {

@@ -1,0 +1,95 @@
+/**
+ * `npm audit` for the Security collector. npm obeys the `.npmrc` of the folder it audits, which agents can write, so
+ * it does not run in the checkout or as root: it runs as the project's user, with the maintenance environment, on an
+ * app-owned copy of the committed package files. Every failure throws, which the collector reports as unknown.
+ *
+ * The result is not tamper-proof. Agents of the project can write the repository (threat-model gap 8), so what git
+ * prints can be steered, and the config check is not atomic with the reads that follow it. The npm process, its
+ * output and its cache belong to the project's user too. Without root there is no second user.
+ */
+import { chmodSync, chownSync, closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { findUnsafeGitConfigKeys, HARDENING_ARGS } from "@/lib/git-runtime";
+import { ensureProjectUnixIdentity, MAX_ASYNC_OUTPUT, runAsProjectUserAsync } from "@/lib/project-user-runtime";
+
+const GIT_TIMEOUT_MS = 30_000;
+const NPM_TIMEOUT_MS = 90_000;
+const PACKAGE_FILES = [
+  { name: "package.json", maxBytes: 1024 * 1024 },
+  { name: "package-lock.json", maxBytes: 20 * 1024 * 1024 }
+];
+const MAX_REPORT_BYTES = 10 * 1024 * 1024;
+
+export async function runNpmAudit(projectId: string, checkout: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  const identity = ensureProjectUnixIdentity(projectId);
+  const temp = mkdtempSync(join(tmpdir(), "rf-npm-audit-"));
+  try {
+    // Under root: owned by root, readable and not writable by the project's group.
+    const share = (path: string, mode: number) => {
+      if (process.getuid?.() === 0) chownSync(path, 0, identity.gid);
+      chmodSync(path, mode);
+    };
+    share(temp, 0o750);
+    const copy = join(temp, "copy");
+    mkdirSync(copy);
+    share(copy, 0o750);
+    const userConfig = join(temp, "npmrc");
+    writeFileSync(userConfig, "", { flag: "wx" });
+    share(userConfig, 0o640);
+
+    const run = (command: "git" | "npm", args: string[], timeoutMs: number, stdoutFd?: number) =>
+      runAsProjectUserAsync({ projectId, command, args, cwd: copy, timeoutMs, maintenanceEnv: true, stdoutFd });
+
+    /** Stdout goes to a new file of the app's, outside the copy, and is read back through the same descriptor. */
+    const capture = async (command: "git" | "npm", args: string[], timeoutMs: number, file: string, maxBytes: number) => {
+      const fd = openSync(join(temp, file), "wx+", 0o600);
+      try {
+        const result = await run(command, args, timeoutMs, fd);
+        if (result.timedOut) throw new Error(`${command} timed out`);
+        if (result.status === null) throw new Error(`${command} did not finish: ${result.stderr}`);
+        const size = fstatSync(fd).size;
+        if (size > maxBytes) throw new Error(`${command} printed more than ${maxBytes} bytes`);
+        const output = Buffer.alloc(size);
+        let read = 0;
+        while (read < size) {
+          const count = readSync(fd, output, read, size - read, read);
+          if (count === 0) break;
+          read += count;
+        }
+        return { status: result.status, output: output.subarray(0, read), stderr: result.stderr };
+      } finally {
+        closeSync(fd);
+      }
+    };
+
+    const git = [...HARDENING_ARGS, "-C", checkout];
+    const config = await run("git", [...git, "config", "--list", "--includes", "--local"], GIT_TIMEOUT_MS);
+    if (config.timedOut || config.status !== 0 || config.stdout.length >= MAX_ASYNC_OUTPUT) {
+      throw new Error("the checkout's git config could not be read");
+    }
+    // The keys are not named: a key can hold an address with a credential in it.
+    if (findUnsafeGitConfigKeys(config.stdout).length) {
+      throw new Error("the checkout's git config holds a setting the app refuses");
+    }
+
+    for (const { name, maxBytes } of PACKAGE_FILES) {
+      const blob = await capture("git", [...git, "--no-replace-objects", "cat-file", "blob", `HEAD:${name}`], GIT_TIMEOUT_MS, `stdout-${name}`, maxBytes);
+      if (blob.status !== 0) throw new Error(`the committed ${name} could not be read`);
+      writeFileSync(join(copy, name), blob.output, { flag: "wx" });
+      share(join(copy, name), 0o640);
+    }
+
+    const audit = await capture(
+      "npm",
+      ["audit", "--json", "--package-lock-only", "--prefix", copy, "--userconfig", userConfig, "--cache", join(identity.homeDir, ".npm")],
+      NPM_TIMEOUT_MS,
+      "stdout-audit.json",
+      MAX_REPORT_BYTES
+    );
+    return { code: audit.status, stdout: audit.output.toString("utf8"), stderr: audit.stderr };
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}

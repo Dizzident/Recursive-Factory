@@ -1,0 +1,307 @@
+import { spawnSync } from "node:child_process";
+import type * as ChildProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { chownSync, existsSync, fstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { resolveProjectClaudeOAuthTokenPath } from "@/lib/claude/oauth-token-store";
+import { MAINTENANCE_ENV_KEYS } from "@/lib/maintenance-command";
+import { makePassableTempDir, makeTempDir } from "./temp";
+
+const PROJECT_ID = "p-npm-audit";
+const REPORT = JSON.stringify({ metadata: { vulnerabilities: { high: 1, total: 1 } }, vulnerabilities: { lodash: { severity: "high", isDirect: true, via: [{ title: "Prototype pollution" }], fixAvailable: true } } });
+const PACKAGE_JSON = '{"name":"committed","version":"1.0.0"}';
+const LOCK_JSON = '{"name":"committed","lockfileVersion":3,"packages":{}}';
+
+// Made-up values under the names that must not reach git or npm.
+const PLANTED: Record<string, string> = {
+  SOME_VENDOR_KEY: "planted-vendor",
+  NPM_TOKEN: "planted-npm-token",
+  DEPLOY_HOOK_TOKEN: "planted-hook",
+  npm_config_registry: "https://planted.invalid",
+  RF_PLANTED_SETTING: "planted-rf",
+  SESSION_SECRET: "planted-session",
+  APP_ENCRYPTION_KEY: "planted-encryption",
+  GITHUB_TOKEN: "planted-github",
+  CLAUDE_CODE_OAUTH_TOKEN: "planted-oauth",
+  ANTHROPIC_API_KEY: "planted-api-key"
+};
+const STORED_LOGIN = "sk-ant-oat01-PLANTEDSTOREDLOGIN000000000000";
+const APP_HOME = "/planted-app-home";
+
+interface Call {
+  command: string;
+  args: string[];
+  options: { cwd?: string; env: Record<string, string>; uid?: number; gid?: number; stdio: unknown[] };
+  /** What the temp folder looked like when npm ran. */
+  seen?: { files: Record<string, string>; modes: Record<string, number>; userConfig: string; stdoutInCopy: boolean };
+}
+
+interface Reply {
+  stdout?: string;
+  stderr?: string;
+  status?: number | null;
+  spawnError?: string;
+  hang?: boolean;
+  /** Written to piped stdout as a separate chunk after `stdout`. */
+  later?: string;
+}
+
+let calls: Call[] = [];
+let replies: { npm: Reply; config: Reply; blob: Record<string, Reply> };
+let realGit = false;
+
+function fakeChild(reply: Reply, stdio: unknown[]) {
+  const child = new EventEmitter() as EventEmitter & { stdout: PassThrough | null; stderr: PassThrough; pid?: number; kill: () => void };
+  const stdoutFd = typeof stdio[1] === "number" ? stdio[1] : undefined;
+  child.stdout = stdoutFd === undefined ? new PassThrough() : null;
+  child.stderr = new PassThrough();
+  child.kill = () => setImmediate(() => child.emit("close", null));
+  setImmediate(() => {
+    if (reply.spawnError) {
+      child.emit("error", new Error(reply.spawnError));
+      return;
+    }
+    if (stdoutFd === undefined) child.stdout?.write(reply.stdout ?? "");
+    else writeSync(stdoutFd, reply.stdout ?? "");
+    if (reply.later) child.stdout?.write(reply.later);
+    child.stderr.write(reply.stderr ?? "");
+    if (!reply.hang) setImmediate(() => child.emit("close", reply.status === undefined ? 0 : reply.status));
+  });
+  return child;
+}
+
+function observe(args: string[], stdoutFd: number): Call["seen"] {
+  const copy = args[args.indexOf("--prefix") + 1];
+  const temp = dirname(copy);
+  const userConfig = args[args.indexOf("--userconfig") + 1];
+  const files = Object.fromEntries(readdirSync(copy).map((name) => [name, readFileSync(join(copy, name), "utf8")]));
+  const modes = Object.fromEntries(
+    [temp, copy, userConfig, ...readdirSync(temp).map((name) => join(temp, name)), ...Object.keys(files).map((name) => join(copy, name))].map((path) => [
+      path === temp ? "." : path.slice(temp.length + 1),
+      statSync(path).mode & 0o777
+    ])
+  );
+  const inode = fstatSync(stdoutFd).ino;
+  return { files, modes, userConfig: readFileSync(userConfig, "utf8"), stdoutInCopy: Object.keys(files).some((name) => statSync(join(copy, name)).ino === inode) };
+}
+
+async function load() {
+  vi.resetModules();
+  const real = await vi.importActual<typeof ChildProcess>("node:child_process");
+  vi.doMock("node:child_process", () => ({
+    ...real,
+    spawn: (command: string, args: string[], options: Call["options"]) => {
+      const call: Call = { command, args, options };
+      calls.push(call);
+      if (command === "npm") {
+        if (typeof options.stdio[1] === "number") call.seen = observe(args, options.stdio[1]);
+        return fakeChild(replies.npm, options.stdio);
+      }
+      if (realGit) return real.spawn(command, args, options as never);
+      const name = args.at(-1) ?? "";
+      const reply = args.includes("config") ? replies.config : (replies.blob[name.replace("HEAD:", "")] ?? { status: 128 });
+      return fakeChild(reply, options.stdio);
+    }
+  }));
+  const security = await import("@/lib/playbooks/collectors/security");
+  const runtime = await import("@/lib/project-user-runtime");
+  return { ...security, ...runtime };
+}
+
+function checkout() {
+  const root = makePassableTempDir("rf-audit-repo-");
+  writeFileSync(join(root, "package.json"), PACKAGE_JSON);
+  writeFileSync(join(root, "package-lock.json"), LOCK_JSON);
+  return root;
+}
+
+function context(root: string) {
+  return { project: { id: PROJECT_ID } as never, playbook: { id: "x", windowHours: 1 }, now: new Date(), repoRoot: root };
+}
+
+function auditTempDirs() {
+  return readdirSync(tmpdir()).filter((name) => name.startsWith("rf-npm-audit-"));
+}
+
+beforeEach(() => {
+  calls = [];
+  realGit = false;
+  replies = {
+    npm: { stdout: REPORT, status: 1 },
+    config: { stdout: "core.bare=false\n" },
+    blob: { "package.json": { stdout: PACKAGE_JSON }, "package-lock.json": { stdout: LOCK_JSON } }
+  };
+  vi.stubEnv("RF_USER_HOME_ROOT", makePassableTempDir("rf-audit-homes-"));
+  vi.stubEnv("RF_SOURCE_CODE_ROOT", makePassableTempDir("rf-audit-code-"));
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.doUnmock("node:child_process");
+  vi.resetModules();
+});
+
+describe("npm audit runs as the project's user", () => {
+  it("runs every git and npm process as that user with only the approved environment", async () => {
+    const { collectNpmAudit, resolveProjectUnixIdentity } = await load();
+    const identity = resolveProjectUnixIdentity(PROJECT_ID);
+    for (const [name, value] of Object.entries(PLANTED)) vi.stubEnv(name, value);
+    vi.stubEnv("HOME", APP_HOME);
+    vi.stubEnv("HTTPS_PROXY", "http://proxy.invalid:3128");
+    const tokenPath = resolveProjectClaudeOAuthTokenPath(identity.homeDir);
+    mkdirSync(dirname(tokenPath), { recursive: true });
+    writeFileSync(tokenPath, `${STORED_LOGIN}\n`);
+
+    const text = await collectNpmAudit(context(checkout()));
+
+    expect(text).toContain("lodash [high]");
+    expect(calls.map((call) => call.command)).toEqual(["git", "git", "git", "npm"]);
+    const allowed = new Set([...MAINTENANCE_ENV_KEYS, "USER", "LOGNAME"]);
+    for (const { options } of calls) {
+      expect(options.uid).toBe(identity.uid);
+      expect(options.gid).toBe(identity.gid);
+      expect(options.env.HOME).toBe(identity.homeDir);
+      expect(options.env.USER).toBe(identity.username);
+      expect(options.env.LOGNAME).toBe(identity.username);
+      expect(options.env.HTTPS_PROXY).toBe("http://proxy.invalid:3128");
+      expect(Object.keys(options.env).filter((name) => !allowed.has(name))).toEqual([]);
+      const values = Object.values(options.env).join("\n");
+      for (const value of [...Object.values(PLANTED), STORED_LOGIN, APP_HOME]) expect(values).not.toContain(value);
+    }
+    const npm = calls.at(-1)!;
+    expect(npm.args[npm.args.indexOf("--cache") + 1]).toBe(join(identity.homeDir, ".npm"));
+    expect(npm.args).toEqual(expect.arrayContaining(["audit", "--json", "--package-lock-only"]));
+  });
+
+  it("audits a copy that holds only the two package files and removes it afterwards", async () => {
+    const { collectNpmAudit } = await load();
+    const root = checkout();
+    writeFileSync(join(root, ".npmrc"), "cache=/planted\n");
+    await collectNpmAudit(context(root));
+
+    const npm = calls.at(-1)!;
+    const copy = npm.args[npm.args.indexOf("--prefix") + 1];
+    expect(copy).not.toContain(root);
+    expect(npm.options.cwd).toBe(copy);
+    expect(npm.seen!.files).toEqual({ "package.json": PACKAGE_JSON, "package-lock.json": LOCK_JSON });
+    expect(npm.seen!.userConfig).toBe("");
+    expect(npm.seen!.stdoutInCopy).toBe(false);
+    expect(npm.seen!.modes).toMatchObject({ ".": 0o750, copy: 0o750, npmrc: 0o640, "copy/package.json": 0o640, "copy/package-lock.json": 0o640 });
+    const outputs = Object.entries(npm.seen!.modes).filter(([name]) => name.startsWith("stdout-"));
+    expect(outputs).toHaveLength(3);
+    for (const [, mode] of outputs) expect(mode).toBe(0o600);
+    expect(basename(dirname(copy))).toMatch(/^rf-npm-audit-/);
+    expect(existsSync(dirname(copy))).toBe(false);
+  });
+
+  const unknown: Array<[string, () => void]> = [
+    ["empty output", () => (replies.npm = { stdout: "", status: 1, stderr: "ENOTFOUND registry.npmjs.org" })],
+    ["a spawn error", () => (replies.npm = { spawnError: "spawn npm ENOENT" })],
+    ["a signal", () => (replies.npm = { stdout: REPORT, status: null })],
+    ["an unsafe git config", () => (replies.config = { stdout: "url.https://planted@example.invalid/.insteadof=https://\n" })],
+    ["an unreadable git config", () => (replies.config = { status: 128 })],
+    ["a file missing at HEAD", () => delete replies.blob["package-lock.json"]],
+    ["oversize package.json", () => (replies.blob["package.json"] = { stdout: " ".repeat(1024 * 1024 + 1) })],
+    ["an oversize report", () => (replies.npm = { stdout: REPORT + " ".repeat(10 * 1024 * 1024), status: 1 })],
+    ["a cut config list", () => (replies.config = { stdout: "a.b=c\n".repeat(40_000) })],
+    ["npm's error JSON", () => (replies.npm = { stdout: JSON.stringify({ error: { code: "ENOAUDIT" } }), status: 1 })],
+    ["JSON that is not an object", () => (replies.npm = { stdout: "null", status: 0 })]
+  ];
+  for (const [name, arrange] of unknown) {
+    it(`reads ${name} as unknown and removes the temp folder`, async () => {
+      const { collectNpmAudit } = await load();
+      arrange();
+      const before = auditTempDirs();
+      const text = await collectNpmAudit(context(checkout()));
+      expect(text).toContain("Treat as unknown, not as clean");
+      expect(text).not.toContain("planted@");
+      expect(text).not.toContain("total");
+      expect(auditTempDirs()).toEqual(before);
+    });
+  }
+
+  it("reads a timeout as unknown", async () => {
+    const { collectNpmAudit } = await load();
+    replies.npm = { stdout: REPORT, hang: true };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = collectNpmAudit(context(checkout()));
+      await vi.waitFor(() => expect(calls.at(-1)?.command).toBe("npm"));
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(await pending).toContain("Treat as unknown, not as clean");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("audits what is committed, not an uncommitted edit (real git, fake npm)", async () => {
+    const { collectNpmAudit, resolveProjectUnixIdentity, ensureProjectUnixIdentity } = await load();
+    const root = checkout();
+    const git = (...args: string[]) => {
+      const result = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", root, ...args], { encoding: "utf8" });
+      expect(result.stderr, args.join(" ")).not.toContain("fatal");
+    };
+    git("init", "-q");
+    git("add", "package.json", "package-lock.json");
+    git("commit", "-q", "-m", "seed");
+    writeFileSync(join(root, "package.json"), '{"name":"uncommitted"}');
+    if (process.getuid?.() === 0) {
+      const { uid, gid } = ensureProjectUnixIdentity(PROJECT_ID);
+      spawnSync("chown", ["-R", `${uid}:${gid}`, root]);
+      chownSync(root, uid, gid);
+    }
+    resolveProjectUnixIdentity(PROJECT_ID);
+    realGit = true;
+
+    expect(await collectNpmAudit(context(root))).toContain("lodash [high]");
+    expect(calls.at(-1)!.seen!.files["package.json"]).toBe(PACKAGE_JSON);
+  });
+});
+
+describe("runAsProjectUserAsync options", () => {
+  const base = { projectId: PROJECT_ID, command: "git", args: ["config"], timeoutMs: 5000 };
+
+  it("sends only stdout to stdoutFd, leaving stdin ignored and stderr piped", async () => {
+    const { runAsProjectUserAsync } = await load();
+    const { openSync, closeSync } = await import("node:fs");
+    const path = join(makeTempDir("rf-audit-out-"), "out");
+    const fd = openSync(path, "wx", 0o600);
+    replies.config = { stdout: "to-the-file", stderr: "to-the-pipe" };
+    try {
+      const result = await runAsProjectUserAsync({ ...base, cwd: tmpdir(), stdoutFd: fd });
+      expect(calls[0].options.stdio).toEqual(["ignore", fd, "pipe"]);
+      expect(result).toMatchObject({ status: 0, stdout: "", stderr: "to-the-pipe" });
+      expect(readFileSync(path, "utf8")).toBe("to-the-file");
+    } finally {
+      closeSync(fd);
+    }
+  });
+
+  it("without the options, pipes and caps output and builds the environment as before", async () => {
+    const { runAsProjectUserAsync, withProjectEnv, withoutClaudeLogin, MAX_ASYNC_OUTPUT } = await load();
+    vi.stubEnv("SOME_VENDOR_KEY", "kept-as-before");
+    replies.config = { stdout: "x".repeat(MAX_ASYNC_OUTPUT), later: "dropped" };
+    const result = await runAsProjectUserAsync({ ...base, cwd: tmpdir() });
+    expect(calls[0].options.stdio).toEqual(["ignore", "pipe", "pipe"]);
+    expect(calls[0].options.env).toEqual(withoutClaudeLogin(withProjectEnv(PROJECT_ID)));
+    expect(calls[0].options.env.SOME_VENDOR_KEY).toBe("kept-as-before");
+    expect(result.stdout).toHaveLength(MAX_ASYNC_OUTPUT);
+  });
+
+  it("is given the maintenance environment only by the npm audit", () => {
+    const users: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (/\.(ts|tsx|mjs|js)$/.test(entry.name) && readFileSync(path, "utf8").includes("maintenanceEnv")) users.push(path);
+      }
+    };
+    for (const dir of ["app", "components", "lib", "scripts"]) walk(dir);
+    expect(users.sort()).toEqual(["lib/playbooks/collectors/npm-audit.ts", "lib/project-user-runtime.ts"]);
+  });
+});

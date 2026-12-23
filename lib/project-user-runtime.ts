@@ -4,6 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 
 import { readProjectClaudeOAuthToken } from "@/lib/claude/oauth-token-store";
+import { buildMaintenanceEnv } from "@/lib/maintenance-command";
 import { resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 
 const UID_MIN = Number(process.env.RF_PROJECT_UID_MIN || "20000");
@@ -444,6 +445,10 @@ export const MAX_ASYNC_OUTPUT = 200_000;
 /**
  * Runs an allowlisted command as the project user without blocking the server (typecheck and tests take minutes).
  * Same stripped environment and identity as runAsProjectUser; output is capped and the process is killed on timeout.
+ *
+ * `maintenanceEnv` swaps the stripped environment for the maintenance allow list (buildMaintenanceEnv) with the
+ * project user's HOME, USER and LOGNAME, without withProjectEnv: no Claude login or unlisted variable. Only the
+ * dependency audit uses it (tests/npm-audit-project-user.test.ts).
  */
 export function runAsProjectUserAsync(input: {
   projectId: string;
@@ -452,12 +457,17 @@ export function runAsProjectUserAsync(input: {
   cwd: string;
   timeoutMs: number;
   env?: NodeJS.ProcessEnv;
+  maintenanceEnv?: boolean;
+  /** An already-open file that receives stdout instead of `stdout` in the result; the output cap does not apply. */
+  stdoutFd?: number;
 }): Promise<AsyncRunResult> {
   if (!ALLOWED_ASYNC_COMMANDS.has(input.command)) {
     throw new Error(`Command is not allowlisted for project runtime: ${input.command}`);
   }
   const identity = ensureProjectUnixIdentity(input.projectId);
-  const env = withoutClaudeLogin(withProjectEnv(input.projectId, input.env));
+  const env: NodeJS.ProcessEnv = input.maintenanceEnv
+    ? { ...buildMaintenanceEnv({ ...process.env, ...input.env }), HOME: identity.homeDir, USER: identity.username, LOGNAME: identity.username }
+    : withoutClaudeLogin(withProjectEnv(input.projectId, input.env));
   return new Promise((resolvePromise) => {
     let stdout = "";
     let stderr = "";
@@ -468,7 +478,7 @@ export function runAsProjectUserAsync(input: {
       env,
       uid: identity.uid,
       gid: identity.gid,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["ignore", input.stdoutFd ?? "pipe", "pipe"],
       detached: true
     });
     const timer = setTimeout(() => {
@@ -484,10 +494,10 @@ export function runAsProjectUserAsync(input: {
       }
     }, input.timeoutMs);
     const append = (current: string, chunk: Buffer) => (current.length < MAX_ASYNC_OUTPUT ? current + chunk.toString("utf8") : current);
-    child.stdout.on("data", (chunk: Buffer) => {
+    child.stdout?.on("data", (chunk: Buffer) => {
       stdout = append(stdout, chunk);
     });
-    child.stderr.on("data", (chunk: Buffer) => {
+    child.stderr?.on("data", (chunk: Buffer) => {
       stderr = append(stderr, chunk);
     });
     child.on("error", (error) => {
