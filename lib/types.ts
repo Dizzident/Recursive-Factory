@@ -119,6 +119,8 @@ export interface Session {
   instructionCandidates?: InstructionCandidate[];
   /** Where the session's accepted branch is in the integration flow. */
   integrationState?: IntegrationState;
+  /** The last `npm ci` the app ran in the session's worktree. */
+  dependencyInstall?: { outcome: "installed" | "failed"; durationMs: number; at: string };
   context?: SessionContext;
   logFilePath: string;
   createdAt: string;
@@ -138,6 +140,8 @@ export interface IntegrationState {
   status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "escalated";
   /** Merge attempts that were sent back to the session (conflict or failing checks). */
   attempts: number;
+  /** A person retried the integration after an escalation: later hand-backs are held to the spend budget. */
+  retried?: boolean;
   queuedAt: string;
   updatedAt: string;
   /** Plain-language detail: what conflicted or which check failed. */
