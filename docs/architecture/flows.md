@@ -73,10 +73,9 @@ When a new conversation starts, the app (not an owner) queues one documentation 
 
 ## GitHub traffic
 
-- **Disconnect** (`lib/github-disconnect.ts`, the GitHub Settings dialog): a user acts on their own connections only. The token is revoked with the app's client id and secret (`DELETE /applications/{client_id}/token`) and the stored connection removed on success, or when GitHub answers 401 to the token itself. A token another connection still holds is not revoked; only this record goes. After a failed attempt the user may remove the record without revoking (audited).
-
 `lib/git-network.ts`, called by `lib/git-runtime.ts`.
 
+- **Disconnect** (`lib/github-disconnect.ts`, the GitHub Settings dialog): a user acts on their own connections only. The token is revoked with the app's client id and secret (`DELETE /applications/{client_id}/token`) and the stored connection removed on success, or when GitHub answers 401 to the token itself. A token another connection still holds is not revoked; only this record goes. After a failed attempt the user may remove the record without revoking (audited).
 - **In** (clone, refresh, base fetch, submodules): `rf-git` fetches from GitHub into the project's private mirror, then streams a bundle that the project user unpacks into the checkout.
 - **Out** (session, integration and parent pushes): the mirror fetches the default branch; the project user streams a bundle of one branch; `rf-git` verifies it, fetches that refspec and pushes it without force.
 - **Protected files** (`lib/git-protected-paths.ts`, `../decisions/0019-held-back-protected-files.md`): a review branch whose unpublished commits change `.github/**` or a `CODEOWNERS` file is not pushed as it is. In the mirror, without the key, the app applies the branch's other changes (three-way, renames off) to the default branch's tip, keeps that tip's protected files and commits as `Recursive Factory Bot` on top of it (with GitHub's review branch as a second parent, so the push is never forced). If that conflicts, or there is not exactly one merge base, nothing is pushed. The session records what was held, a record-only decision asks a person to apply it, and the local branch keeps the full copy.
