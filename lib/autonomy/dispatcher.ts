@@ -41,6 +41,7 @@ import { isPlanJobActive } from "@/lib/plan-job";
 import { areasFromPaths, changedPathsFromPlanText, firstConflict, predictAreas, SHAREABLE_AREAS } from "@/lib/dispatch/areas";
 import type { ReasonCode } from "@/lib/dispatch/cadence";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
+import { PAUSED_WAIT_REASON, isDispatchPaused } from "@/lib/dispatch/pause";
 import { isProjectLocked, withProjectLock } from "@/lib/dispatch/lock";
 import { backoffMs, clearStartFailure, noteStartFailure, startNotBefore } from "@/lib/dispatch/start-backoff";
 import { noteUsageLimit, usageLimitedUntil } from "@/lib/dispatch/usage-limit";
@@ -292,6 +293,11 @@ export async function startOrQueueSession(sessionId: string, deps: DispatchDeps 
   if (session.status !== "approved") {
     return "failed";
   }
+  // New work is paused: the approved session waits and starts when the pause ends (startProjectWaitingSessions).
+  if (isDispatchPaused(session.projectId)) {
+    patchSession(sessionId, { autoStart: true, waitReason: PAUSED_WAIT_REASON });
+    return "waiting";
+  }
   const blocker = startBlocker(session);
   if (blocker) {
     patchSession(sessionId, { autoStart: true, waitReason: blocker });
@@ -323,7 +329,8 @@ export async function startOrQueueSession(sessionId: string, deps: DispatchDeps 
 export async function startProjectWaitingSessions(projectId: string, deps: DispatchDeps = {}, options: { force?: boolean } = {}): Promise<string[]> {
   const started: string[] = [];
   // The agent host or the subscription was unavailable a moment ago: the sessions stay queued and are tried again later.
-  if (!mayAttemptHostWork() || usageLimitedUntil()) {
+  // New work is paused: approved sessions wait for the pause to end.
+  if (!mayAttemptHostWork() || usageLimitedUntil() || isDispatchPaused(projectId)) {
     return started;
   }
   const waiting = listSessionsForProject(projectId)
@@ -1018,7 +1025,7 @@ export async function startApprovedBatch(sessionId: string, ruleId: string, deps
     sessionId,
     taskIds,
     plan: started === "started" ? "approved" : "waiting",
-    code: started === "started" ? "dispatched" : started === "failed" ? "start_failed" : "no_free_slot"
+    code: started === "started" ? "dispatched" : started === "failed" ? "start_failed" : isDispatchPaused(getSessionById(sessionId)?.projectId ?? "") ? "paused" : "no_free_slot"
   };
 }
 
@@ -1228,6 +1235,10 @@ export function releaseInterruptedPlans(projectId: string, now: Date = new Date(
 export async function dispatchProject(projectId: string, deps: DispatchDeps = {}, options: { outsideLock?: boolean } = {}): Promise<DispatchResult> {
   clearStalePlanningMarks(projectId);
   releaseInterruptedPlans(projectId);
+  if (isDispatchPaused(projectId)) {
+    recordWaitingBatches(projectId, []);
+    return { status: "waiting", reason: "new work is paused for this project", code: "paused" };
+  }
   try {
     triageQueue(projectId, { gitMode: deps.gitMode });
   } catch (error) {
@@ -1561,6 +1572,10 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
   const projectId = first ? improvementTaskProjectId(first) : undefined;
   if (!projectId) {
     return { status: "idle", reason: "the tasks are no longer queued" };
+  }
+  // New work is paused: the tasks stay queued, and the dispatcher takes them up when the pause ends.
+  if (isDispatchPaused(projectId)) {
+    return { status: "waiting", reason: "new work is paused for this project; the tasks stay queued", code: "paused" };
   }
   // The tasks are chosen and marked under the lock; the planning, which takes minutes, runs after it is let go.
   const chosen = await withProjectLock(projectId, async (): Promise<DispatchResult | BatchBeingPlanned> => {
