@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync } from "node:fs";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as backgroundJobs from "@/lib/claude/background-jobs";
 import { waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
@@ -11,6 +11,7 @@ import {
   parseReflectionResponse,
   recoverPendingReflections,
   REFLECTION_SCHEMA,
+  reflectionBacklogLimit,
   reflectionMaxBudgetUsd,
   runSessionReflection,
   scheduleSessionReflection
@@ -290,6 +291,78 @@ describe("runSessionReflection", () => {
     expect(scheduleSessionReflection(sessionId, runner)).toBe(false);
     await waitForBackgroundJobsForTests();
 
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(getSessionById(sessionId)?.reflectionStatus).toBe("completed");
+  });
+});
+
+describe("reflection while the backlog is large", () => {
+  const fine = () => runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) });
+  const number = (sessionId: string) => Number(/(\d+)$/.exec(sessionId)![1]);
+
+  function endedWithParity(parity: "odd" | "even", status: "completed" | "failed" = "completed") {
+    let sessionId = endedSession(status);
+    if (number(sessionId) % 2 !== (parity === "odd" ? 1 : 0)) {
+      sessionId = endedSession(status);
+    }
+    return sessionId;
+  }
+
+  /** Sets the limit to the number of open tasks plus `room`, so 0 is "at the limit". */
+  function limitAt(room: number) {
+    const open = listImprovementTasks("all").filter((task) => task.status === "queued" || task.status === "testing").length;
+    expect(open).toBeGreaterThan(0);
+    vi.stubEnv("RF_REFLECTION_BACKLOG_LIMIT", String(open + room));
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("is 20 unless the environment holds a positive number", () => {
+    expect(reflectionBacklogLimit({} as NodeJS.ProcessEnv)).toBe(20);
+    for (const value of ["", "0", "-3", "many"]) {
+      expect(reflectionBacklogLimit({ RF_REFLECTION_BACKLOG_LIMIT: value } as unknown as NodeJS.ProcessEnv)).toBe(20);
+    }
+    expect(reflectionBacklogLimit({ RF_REFLECTION_BACKLOG_LIMIT: "5" } as unknown as NodeJS.ProcessEnv)).toBe(5);
+  });
+
+  it("skips a completed odd-numbered session at the limit, with a reason", async () => {
+    const sessionId = endedWithParity("odd");
+    limitAt(0);
+    const runner = fine();
+    await runSessionReflection(sessionId, runner);
+    expect(runner).not.toHaveBeenCalled();
+    expect(getSessionById(sessionId)?.reflectionStatus).toBe("skipped");
+    expect(getSessionById(sessionId)?.reflectionError).toContain("every other completed session");
+  });
+
+  it("reflects below the limit, and on even-numbered and failed sessions at it", async () => {
+    for (const [parity, status, room] of [["odd", "completed", 1], ["even", "completed", 0], ["odd", "failed", 0]] as const) {
+      const sessionId = endedWithParity(parity, status);
+      limitAt(room);
+      const runner = fine();
+      await runSessionReflection(sessionId, runner);
+      expect(runner).toHaveBeenCalledTimes(1);
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("runs a retry a person asked for, also after a restart re-queued it", async () => {
+    const sessionId = endedWithParity("odd");
+    updateSessionReflectionStatus(sessionId, "failed", "Not signed in");
+    updateSessionReflectionStatus(sessionId, "pending", undefined, { requestedByPerson: true });
+    limitAt(0);
+    const runner = fine();
+    const enqueue = vi.spyOn(backgroundJobs, "enqueueBackgroundJob").mockReturnValue(true);
+    const bootTime = vi.spyOn(backgroundJobs, "processBootTimeIso").mockReturnValue(new Date(Date.now() + 60_000).toISOString());
+    try {
+      expect(recoverPendingReflections()).toBeGreaterThanOrEqual(1);
+    } finally {
+      enqueue.mockRestore();
+      bootTime.mockRestore();
+    }
+    await runSessionReflection(sessionId, runner);
     expect(runner).toHaveBeenCalledTimes(1);
     expect(getSessionById(sessionId)?.reflectionStatus).toBe("completed");
   });

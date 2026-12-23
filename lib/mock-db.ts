@@ -128,7 +128,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "19";
+export const CURRENT_DATA_SCHEMA_VERSION = "20";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1548,6 +1548,14 @@ function applyUpgradeToV19(): void {
   }
 }
 
+/**
+ * v20: the optional session field `reflectionRequestedByPerson`, so no stored record changes. The bump stops older code
+ * from running on a database that holds it.
+ */
+function applyUpgradeToV20(): void {
+  // Nothing to rewrite.
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1627,6 +1635,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 18) {
     applyUpgradeToV19();
+    return;
+  }
+  if (fromVersion === 19) {
+    applyUpgradeToV20();
     return;
   }
 
@@ -3597,7 +3609,8 @@ export interface ReflectionImprovementInput {
 export function updateSessionReflectionStatus(
   sessionId: string,
   status: NonNullable<Session["reflectionStatus"]>,
-  error?: string
+  error?: string,
+  options: { requestedByPerson?: boolean } = {}
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
@@ -3605,6 +3618,7 @@ export function updateSessionReflectionStatus(
   }
   const updated: Session = {
     ...session,
+    ...(options.requestedByPerson ? { reflectionRequestedByPerson: true } : {}),
     reflectionStatus: status,
     // Why it failed, or why it was skipped.
     reflectionError: status === "failed" ? error || "Reflection failed." : status === "skipped" ? error : undefined,

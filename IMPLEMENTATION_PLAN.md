@@ -817,3 +817,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-768 (s-1368): plans include the change-log line for Security builder instructions
 
 - [x] it-768: `AGENTS.md`, the planner prompt and the Security planning consult say a Security builder instruction needs a change-log line in the same commit (wording only; `tests/agents-instructions.test.ts`, `tests/session-plan.test.ts`, `tests/owners-planning.test.ts`)
+
+## Application updates it-754, it-755 (s-1366): fewer reflections under backlog, disk maintenance
+
+- [x] it-754: reflect on every other completed session while the backlog is large; a person's retry is never skipped by it (schema v20; `tests/session-reflection.test.ts`, `tests/server-action-auth.test.ts`)
+- [ ] it-755: `disk_maintenance` removes `node_modules` from finished worktrees and raises a disk alert at 85% (the log sweep was declined by the approver and is not built)
