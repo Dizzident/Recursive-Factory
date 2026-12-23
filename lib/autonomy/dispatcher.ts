@@ -397,6 +397,8 @@ export function titleOfBatch(tasks: ImprovementTask[]): string {
   return tasks.length === 1 ? tasks[0].description.slice(0, 80) : `${tasks[0].description.slice(0, 60)} (+${tasks.length - 1} more)`;
 }
 
+const askedStartKey = (taskId: string) => `ask-start:${taskId}`;
+
 /**
  * A batch would go over the budget: asks whether to allow it, reusing an open question about the same tasks whatever its
  * date. After "Not now" nothing is asked again that day and the tasks are held.
@@ -453,6 +455,7 @@ export async function launchBatch(
       return askBatchSpend(projectId, tasks, spend);
     }
   }
+  for (const task of tasks) if (task.askBeforeStart) incrementAutopilotCounter(askedStartKey(task.id));
   return launchDelivery(projectId, tasks, deps, hooks);
 }
 
@@ -1225,13 +1228,8 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     const askFirst = askFirstGate(batch.tasks);
     const gate = askFirst ?? decideTaskDispatch(policy.rules, { type: batch.type, priority: taskPriority(batch.tasks[0]) });
     // A plan sent back or a failed start leaves such a task queued after its answer was used up: ask again, never stall.
-    // Counted from the answers, which stay, not from task counters, which a start resets.
-    const attempts = askFirst
-      ? listAttentionItems({ projectIds: [projectId], status: "answered" }).filter((entry) => {
-          const action = entry.decision?.action;
-          return action?.type === "dispatch_tasks" && action.taskIds.some((id) => ids.includes(id));
-        }).length
-      : 0;
+    // Starts attempted, not task counters, which an approval resets: an answer is used up once work on it began.
+    const attempts = askFirst ? batch.tasks.reduce((total, task) => total + getAutopilotCounter(askedStartKey(task.id)) + (task.ownerReplans ?? 0), 0) : 0;
     // After "Not now" on a budget question the earlier "Start the work" answer is used up: the count makes a new question.
     const budgetHolds = ids.reduce((total, id) => total + failureCount("spend_hold", id), 0);
     const { item } = requestDecision({

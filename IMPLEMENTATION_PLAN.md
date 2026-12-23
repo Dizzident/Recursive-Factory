@@ -787,8 +787,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 ## Application update it-714 (s-1330): Owners' joint review
 
-- [ ] it-714: owners' chat record, storage (data schema v19) and members-only panel on the project page
-- [ ] it-714: ask-before-start tasks, owners' review notes in the brief, dispute decision
-- [ ] it-714: joint review, reply and chair owner calls; `owners-review` workflow (ships switched off), limits in code
-- [ ] it-714: tests with fakes, documents and security records
+- [x] it-714: owners' chat record, storage (data schema v19) and members-only panel on the project page
+- [x] it-714: ask-before-start tasks, owners' review notes in the brief, dispute decision
+- [x] it-714: joint review, reply and chair owner calls; `owners-review` workflow (ships switched off), limits in code
+- [x] it-714: tests with fakes, documents and security records
 - [ ] it-714, for a person: run `npm run smoke:reviewer-schemas`; only after it passes switch the workflow on, then read the first run's output

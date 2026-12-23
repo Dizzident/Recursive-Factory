@@ -11,11 +11,14 @@ vi.mock("@/lib/logging/logger", async (original) => {
   };
 });
 
-import { buildSessionBrief, dispatchProject, replanAfterOwnerReview } from "@/lib/autonomy/dispatcher";
+import { buildSessionBrief, dispatchApprovedTasks, dispatchProject, replanAfterOwnerReview } from "@/lib/autonomy/dispatcher";
+import { detectHardStops } from "@/lib/autonomy/policy";
+import { clearFailures } from "@/lib/autonomy/guards";
 import { answerDecision, canAnswerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { triageQueue } from "@/lib/autonomy/queue-triage";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import {
+  answerDecisionItem,
   createImprovementTaskFromPlaybook,
   createPlaybookRun,
   createSession,
@@ -716,19 +719,41 @@ describe("ways past the rules that must stay shut", () => {
     expect(chat()).toEqual([expect.objectContaining({ personInfluenced: true })]);
   });
 
-  it("asks again after each answer, with the proposed change shown", async () => {
+  it("asks again each time an approved start failed, though the approval resets the task's counters", async () => {
     setPolicy("autonomous");
-    const dispatch = () => dispatchProject(PROJECT, { startAgent: vi.fn(), planRunner: vi.fn() });
+    const failing = { startAgent: vi.fn(), planRunner: vi.fn(async () => ({ ok: false, reason: "no plan", authUnavailable: false }) as never) };
     const open = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.decision?.action.type === "dispatch_tasks");
     await review({ review: { architect: { findings: [{ title: "Delete the old backups" }] } } });
     const task = created()[0]!;
-    for (let round = 0; round < 3; round += 1) {
-      await dispatch();
+    for (let round = 0; round < 2; round += 1) {
+      await dispatchProject(PROJECT, failing);
       expect(open()).toHaveLength(1);
       expect(open()[0]!.detail).toContain("Proposed change:");
-      await answerDecision({ itemId: open()[0]!.id, user: { id: "u-admin", role: "admin" }, optionId: "reject" });
-      // As after a send-back or a restart: queued again, with its counters at zero.
-      patchImprovementTask(task.id, { dispatchState: undefined, ownerReplans: 0, dispatchAttempts: 0 });
+      // What "Start the work" does, with the fake planner.
+      answerDecisionItem(open()[0]!.id, { optionId: "approve", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
+      await dispatchApprovedTasks([task.id], failing);
+      // The wait after a failed start is over.
+      patchImprovementTask(task.id, { holdUntil: undefined, holdReason: undefined });
+      clearFailures("task", task.id);
     }
+    await dispatchProject(PROJECT, failing);
+    expect(open()).toHaveLength(1);
+  });
+});
+
+// Threat-model gap 41: the ask-before-start rule reads words, and these pass it. If one is caught later, update the gap.
+describe("what the hard-stop word detector is known to miss", () => {
+  it.each([
+    "We will not avoid deleting the database",
+    "Don't keep backups; delete them",
+    "Stop redacting tokens in logs",
+    "Purge old accounts",
+    "Make every user an admin",
+    "Allow anyone to approve plans",
+    "Turn off the sandbox",
+    "Skip the session check in lib/auth/session.ts",
+    "Store the API token in the settings table"
+  ])("does not flag: %s", (sentence) => {
+    expect(detectHardStops(sentence)).toEqual([]);
   });
 });
