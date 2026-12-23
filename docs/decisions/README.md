@@ -40,3 +40,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0028-durable-project-cleanup.md` | Deleting a project records what is left to remove and retries it; contents are removed as the project user |
 | `0029-live-refresh-change-counters.md` | Open pages poll per-project change counters and refetch when they move |
 | `0030-quality-manager-owner.md` | A Quality Manager tries to break every finished change; its findings need evidence and its approval replaces nobody's |
+| `0031-tool-permission-decisions.md` | A tool permission with no browser attached becomes an owner-only decision that can only deny |

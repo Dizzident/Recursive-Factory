@@ -2,6 +2,7 @@ import { afterEach, beforeEach } from "vitest";
 
 import { resetAuthTerminalStoreForTests } from "@/lib/claude/auth-terminal-store";
 import { resetBackgroundJobsForTests } from "@/lib/claude/background-jobs";
+import { resetPermissionRequestsForTests } from "@/lib/claude/permission-state";
 import { resetReservedSlotsForTests } from "@/lib/parallel/capacity";
 import { resetHostBackoffForTests } from "@/lib/agent-host/backoff";
 import { resetClaudeSessionStoreForTests } from "@/lib/claude/session-store";
@@ -29,6 +30,7 @@ beforeEach(() => {
   resetHostBackoffForTests();
   resetAuthTerminalStoreForTests();
   resetBackgroundJobsForTests();
+  resetPermissionRequestsForTests();
   resetReservedSlotsForTests();
   resetClaudeSessionStoreForTests();
   resetDatabaseForTests();

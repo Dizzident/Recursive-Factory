@@ -44,6 +44,7 @@ Detection reads words, not meaning (`lib/autonomy/hard-stops.ts`): a mention is 
 - Their environment has the app's secrets removed: `SESSION_SECRET`, `APP_ENCRYPTION_KEY`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_TOKEN`, `GH_TOKEN`, names containing `SECRET`, `ENCRYPTION`, `PASSWORD` or `PRIVATE_KEY`, and `RF_*`, `npm_*`, `NODE_ENV` (`stripAppSecrets`).
 - A **Claude credential may be present** (`CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_*`). It must never be written to files, logs, commits or messages. Nothing blocks an agent from reading it.
 - Sessions deny `Bash(rm *)`, `Bash(sudo *)`, `Bash(npm run smoke:reviewer-schemas *)` and `Bash(node *smoke-reviewer-schemas.mjs*)` (`DEFAULT_DISALLOWED_TOOLS`, `lib/claude/claude-session.ts`); permission mode is `auto` unless an administrator sets `manual`.
+- A tool permission (`manual` mode) is answered only by the conversation's owner, in the conversation or, to deny, from a decision; no administrator, policy, owner playbook or timer answers it (`canAnswerDecision`, `lib/autonomy/decisions.ts`; `lib/claude/permission-requests.ts`).
 - One-shots (plans, reviews, playbooks, investigations) are read-only: `Read`, `Grep`, `Glob`; shell, edit and web tools denied (`lib/claude/one-shot.ts`).
 - Typecheck and test runs get no Claude login (`withoutClaudeLogin`).
 - Agents cannot read the database or the app's log files, and get no GitHub credentials: app data and log folders are root-only (`scripts/container-entrypoint.sh`).

@@ -927,6 +927,8 @@ export type DecisionAction =
   | { type: "dispatch_tasks"; taskIds: string[] }
   /** Is the task already fixed by an earlier one? A person closes or keeps it. */
   | { type: "close_task"; taskId: string; fixedByTaskId: string }
+  /** A conversation waits for a tool permission with no browser attached (lib/claude/permission-requests.ts). Ids only. */
+  | { type: "tool_permission"; sessionId: string; runtimeSessionId: string; toolUseId: string; attempt: number }
   | { type: "apply_proposal"; proposalId: string }
   | { type: "policy_change"; patch: Record<string, unknown>; requestedByUserId: string }
   | { type: "record_only"; topic: "merge" | "deploy"; sessionId?: string }
