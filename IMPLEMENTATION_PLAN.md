@@ -788,6 +788,13 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-732: owners reviewing finished work see each approval note from the decision records up to 4000 characters, quoted; a cut note turns an approval into a question; the plan step's text is left out of their workflow notes (`tests/owners-review.test.ts`, `tests/workflows-delivery.test.ts`)
 
+## Application update it-714 (s-1330): Owners' joint review
+
+- [x] it-714: owners' chat record, storage (data schema v19) and members-only panel on the project page
+- [x] it-714: ask-before-start tasks, owners' review notes in the brief, dispute decision
+- [x] it-714: joint review, reply and chair owner calls; `owners-review` workflow (ships switched off), limits in code
+- [x] it-714: tests with fakes, documents and security records
+- [ ] it-714, for a person: run `npm run smoke:reviewer-schemas`; only after it passes switch the workflow on, then read the first run's output
 ## Scaffolding update it-736 (s-1356): plans put weakenings to the approver as a choice
 
 - [x] it-736: the planning prompt asks for any weakened result or widened access as an explicit approver choice with a fail-closed option, which the builder is to take when no person has accepted it (`tests/session-plan.test.ts`). Wording only: nothing checks that the planner did so, and a `Weakening to accept:` line is not itself a reason to ask a person (it-752); not tried in a real Claude run; not live until the operator redeploys.

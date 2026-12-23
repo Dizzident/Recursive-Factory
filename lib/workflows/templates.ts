@@ -15,6 +15,7 @@ function playbookStep(id: string, templateKey: string, name: string, extra: Part
 
 export const DAILY_CYCLE = "daily-cycle";
 export const CHANGE_DELIVERY = "change-delivery";
+export const OWNERS_REVIEW = "owners-review";
 
 const dailyInputs = ["log_monitor", "cost_monitor", "deployment_check", "security_audit", "feedback_triage", "team_manager"];
 
@@ -176,7 +177,25 @@ const processImprovement: WorkflowTemplate = {
   ]
 };
 
-export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [changeDelivery, dailyCycle, release, incident, feedbackToWork, newFeature, processImprovement];
+const ownersReview: WorkflowTemplate = {
+  templateKey: OWNERS_REVIEW,
+  name: "Owners' review",
+  description:
+    "Every owner reviews the whole application, they discuss it in the owners' chat and the chair ranks the queue: up to 8 new tasks and 15 priority changes per run, and nothing is closed. Ships switched off: a person switches it on only after running `npm run smoke:reviewer-schemas` and seeing it pass (agents never run that paid check).",
+  enabled: false,
+  ownerRoles: TEAM_OWNERS,
+  // Before the daily cycle at 06:00, so its digest reports the outcome.
+  triggers: [{ kind: "cron", cron: "0 4 * * *" }, ...manual],
+  budgetUsd: 12,
+  steps: [
+    { id: "review", name: "Each owner reviews", role: "owners", kind: "owner", uses: "owners_review.review", needs: [] },
+    { id: "discuss", name: "Discussion", role: "owners", kind: "owner", uses: "owners_review.discuss", needs: ["review"] },
+    { id: "prioritise", name: "Prioritise", role: "chair", kind: "owner", uses: "owners_review.prioritise", needs: ["discuss"] },
+    { id: "report", name: "Report", role: "chair", kind: "action", uses: "report", needs: ["prioritise"] }
+  ]
+};
+
+export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [changeDelivery, dailyCycle, release, incident, feedbackToWork, newFeature, processImprovement, ownersReview];
 
 export function workflowTemplate(templateKey: string): WorkflowTemplate | undefined {
   return WORKFLOW_TEMPLATES.find((template) => template.templateKey === templateKey);
