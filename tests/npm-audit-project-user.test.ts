@@ -21,7 +21,7 @@ const PLANTED: Record<string, string> = {
   SOME_VENDOR_KEY: "planted-vendor",
   NPM_TOKEN: "planted-npm-token",
   DEPLOY_HOOK_TOKEN: "planted-hook",
-  npm_config_registry: "https://planted.invalid",
+  npm_config_fund: "planted-fund",
   RF_PLANTED_SETTING: "planted-rf",
   SESSION_SECRET: "planted-session",
   APP_ENCRYPTION_KEY: "planted-encryption",
@@ -138,6 +138,10 @@ beforeEach(() => {
   };
   vi.stubEnv("RF_USER_HOME_ROOT", makePassableTempDir("rf-audit-homes-"));
   vi.stubEnv("RF_SOURCE_CODE_ROOT", makePassableTempDir("rf-audit-code-"));
+  // The app's own npm config is read by the audit: none of the host's (`npm test` sets npm_config_*) may count.
+  for (const name of Object.keys(process.env)) if (/^npm_config_/i.test(name)) vi.stubEnv(name, undefined);
+  vi.stubEnv("HOME", makeTempDir("rf-audit-app-home-"));
+  vi.stubEnv("PREFIX", makeTempDir("rf-audit-prefix-"));
 });
 
 afterEach(() => {
@@ -323,6 +327,85 @@ describe("npm audit runs as the project's user", () => {
 
     expect(await collectNpmAudit(context(root))).toContain("lodash [high]");
     expect(calls.at(-1)!.seen!.files["package.json"]).toBe(PACKAGE_JSON);
+  });
+});
+
+describe("the app's own npm config", () => {
+  const home = () => process.env.HOME!;
+  const write = (path: string, text: string) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+  };
+  const elsewhere = (text: string) => {
+    const path = join(makeTempDir("rf-audit-appconf-"), "npmrc");
+    write(path, text);
+    return path;
+  };
+
+  const sources: Array<[string, () => void]> = [];
+  for (const line of ["registry=https://planted.invalid/", "cafile=/planted/ca.pem", "ca[]=planted", "https-proxy=http://planted.invalid"]) {
+    sources.push(
+      [`~/.npmrc with ${line}`, () => write(join(home(), ".npmrc"), `${line}\n`)],
+      [`the global npmrc with ${line}`, () => write(join(process.env.PREFIX!, "etc/npmrc"), `${line}\n`)],
+      [`npm_config_userconfig with ${line}`, () => vi.stubEnv("npm_config_userconfig", elsewhere(`${line}\n`))],
+      [`npm_config_globalconfig with ${line}`, () => vi.stubEnv("npm_config_globalconfig", elsewhere(`${line}\n`))],
+      [`npm_config_prefix with ${line}`, () => vi.stubEnv("npm_config_prefix", dirname(dirname(prefixWith(line))))]
+    );
+  }
+  function prefixWith(line: string) {
+    const path = join(makeTempDir("rf-audit-appprefix-"), "etc/npmrc");
+    write(path, `${line}\n`);
+    return path;
+  }
+  for (const name of [
+    "npm_config_registry",
+    "NPM_CONFIG_REGISTRY",
+    "npm_config_@acme:registry",
+    "npm_config_cafile",
+    "npm_config_ca",
+    "npm_config_proxy",
+    "npm_config_https_proxy",
+    "npm_config_https-proxy",
+    "npm_config_noproxy"
+  ]) {
+    sources.push([`the variable ${name}`, () => vi.stubEnv(name, "planted.invalid")]);
+  }
+  sources.push(["a ~/.npmrc that cannot be read", () => mkdirSync(join(home(), ".npmrc"))]);
+
+  for (const [name, arrange] of sources) {
+    it(`reads as unknown, starts nothing and prints no value: ${name}`, async () => {
+      const { collectNpmAudit } = await load();
+      arrange();
+      const printed: string[] = [];
+      const keep = (chunk: unknown) => (printed.push(String(chunk)), true);
+      const spies = [vi.spyOn(process.stdout, "write").mockImplementation(keep), vi.spyOn(process.stderr, "write").mockImplementation(keep)];
+      for (const method of ["log", "info", "warn", "error", "debug"] as const) spies.push(vi.spyOn(console, method).mockImplementation(keep) as never);
+      let text: string;
+      try {
+        text = await collectNpmAudit(context(checkout()));
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+      expect(text).toContain("Treat as unknown, not as clean");
+      expect(text).not.toContain("planted");
+      expect(printed.join("")).not.toContain("planted");
+      expect(calls).toEqual([]);
+    });
+  }
+
+  it("still audits when the app's npm config sets no registry, CA or proxy", async () => {
+    const { collectNpmAudit } = await load();
+    write(join(home(), ".npmrc"), "# registry=https://old.invalid/\nfund=false\n");
+    write(join(process.env.PREFIX!, "etc/npmrc"), "audit-level=low\n");
+    vi.stubEnv("npm_config_noproxy", "");
+    vi.stubEnv("npm_config_userconfig", join(home(), ".npmrc"));
+    vi.stubEnv("npm_config_cache", "/planted-cache");
+    expect(await collectNpmAudit(context(checkout()))).toContain("lodash [high]");
+  });
+
+  it("looks for the global file beside Node when no prefix is set", async () => {
+    const { appNpmConfigFiles } = await import("@/lib/playbooks/collectors/npm-audit");
+    expect(appNpmConfigFiles({ HOME: "/root" }, "/usr/local/bin/node")).toEqual(["/root/.npmrc", "/usr/local/etc/npmrc"]);
   });
 });
 

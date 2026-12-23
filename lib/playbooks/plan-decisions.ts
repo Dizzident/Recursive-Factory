@@ -1,6 +1,9 @@
 import { listAttentionItems } from "@/lib/mock-db";
 import type { AttentionItem, Session } from "@/lib/types";
 
+/** The longest approval note anyone is shown (builder and finished-work reviewers); the app stores no more. */
+export const MAX_APPROVAL_NOTE_CHARS = 4000;
+
 /**
  * A person's approvals of this session's plan, oldest first, from the app's decision records (only people answer
  * them), never from anything the session wrote.

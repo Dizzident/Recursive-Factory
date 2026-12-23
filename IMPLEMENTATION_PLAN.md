@@ -776,3 +776,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-733 (s-1354): check citations and "all" claims by search
 
 - [x] it-733: `AGENTS.md` session rules ask to search cited files and the whole set before committing citations or "all", "only", "none" or "except" claims; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts`)
+
+## Scaffolding update it-732 (s-1353): finished-work reviewers see the verified approval note in full
+
+- [x] it-732: owners reviewing finished work see each approval note from the decision records up to 4000 characters, quoted; a cut note turns an approval into a question; the plan step's text is left out of their workflow notes (`tests/owners-review.test.ts`, `tests/workflows-delivery.test.ts`)

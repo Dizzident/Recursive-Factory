@@ -7,9 +7,9 @@
  * prints can be steered, and the config check is not atomic with the reads that follow it. The npm process, its
  * output and its cache belong to the project's user too. Without root there is no second user.
  */
-import { chmodSync, chownSync, closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { chmodSync, chownSync, closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 
 import { findUnsafeGitConfigKeys, HARDENING_ARGS } from "@/lib/git-runtime";
 import { buildMaintenanceEnv } from "@/lib/maintenance-command";
@@ -38,11 +38,44 @@ function setsNetworkSetting(npmrc: string): boolean {
   });
 }
 
+/**
+ * The npm config files of the app itself: the user file (`~/.npmrc`, or the one the environment names) and the global
+ * one (under the prefix, by default Node's own, and any the environment names).
+ */
+export function appNpmConfigFiles(env: Record<string, string | undefined>, execPath: string = process.execPath): string[] {
+  const setting = (key: string) => Object.entries(env).find(([name, value]) => value && name.toLowerCase() === `npm_config_${key}`)?.[1];
+  const prefix = setting("prefix") || env.PREFIX || dirname(dirname(execPath));
+  const files = [join(env.HOME || homedir(), ".npmrc"), setting("userconfig"), join(prefix, "etc", "npmrc"), setting("globalconfig")];
+  return [...new Set(files.filter((file): file is string => Boolean(file)))];
+}
+
+/** Why the app's own npm config could point npm at another registry, CA or proxy than the audit uses, if it could. */
+function appNetworkSetting(env: Record<string, string | undefined>): string | undefined {
+  // npm reads `npm_config_https_proxy` as `https-proxy`, in either case, and ignores an empty value.
+  const inEnvironment = Object.entries(env).some(
+    ([name, value]) => value && /^npm_config_/i.test(name) && NETWORK_KEY.test(name.slice("npm_config_".length).toLowerCase().replace(/_/g, "-"))
+  );
+  if (inEnvironment) return "an npm_config variable of the app sets a registry, CA or proxy";
+  for (const file of appNpmConfigFiles(env)) {
+    let text = "";
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (error) {
+      // Neither the path nor the reason is repeated: the path can come from the environment.
+      if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return "the app's own npm config could not be read";
+    }
+    if (setsNetworkSetting(text)) return "the app's own npm config sets a registry, CA or proxy";
+  }
+  return undefined;
+}
+
 export async function runNpmAudit(projectId: string, checkout: string): Promise<{ code: number; stdout: string; stderr: string }> {
   // The runner would drop such a value and npm would try without the proxy; report unknown instead.
   if (Object.entries(buildMaintenanceEnv(process.env)).some(([name, value]) => isCredentialedProxy(name, value))) {
     throw new Error("a proxy setting holds a login, which is not given to the project's user");
   }
+  const appSetting = appNetworkSetting(process.env);
+  if (appSetting) throw new Error(`${appSetting}, which this audit does not use`);
   const identity = ensureProjectUnixIdentity(projectId);
   const temp = mkdtempSync(join(tmpdir(), "rf-npm-audit-"));
   try {
