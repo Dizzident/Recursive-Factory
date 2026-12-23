@@ -4,7 +4,7 @@ As the code implements them. Parts: [components.md](components.md).
 
 ## Shell
 
-[Workspace layout](<../../app/(workspace)/layout.tsx>): a header (name, main navigation, "System Online" chip, avatar, email, Sign Out), an optional warning bar, `main` capped at `max-w-384` with `px-6 py-8`, and a status footer (DashboardScreen). The footer's latency, memory and version are fixed text copied from the mockup, not live values. The width cap has no mockup.
+[Workspace layout](<../../app/(workspace)/layout.tsx>): a header (name, main navigation, status chip, avatar, email, Sign Out), an optional warning bar, `main` capped at `max-w-384` with `px-6 py-8`, and a status footer (DashboardScreen). The chip and footer show one state from the agent host check ([frame-status.ts](../../lib/frame-status.ts)): "System Online" / `FACTORY::ONLINE` in `success` (the agent service answers, not that everything is healthy), "System Degraded" / `FACTORY::DEGRADED` in `warning`, or "System Status Unknown" / `FACTORY::UNKNOWN` in `muted` when the check gives no answer. The chip dot pulses only when online. The state is as of the last page render. The footer's version comes from `package.json`. The mockup's latency and memory figures are left out: the frame has no measurement for them. The width cap has no mockup.
 
 The [login page](<../../app/(auth)/login/page.tsx>) has no shell: one centred panel with corner marks (LoginScreen). It signs in with a password; the mockup shows a GitHub button.
 
@@ -37,5 +37,5 @@ One column in a panel; related fields in a `md:grid-cols-*` grid (SessionCreator
 - Grids start at one column and widen at `md`, `lg` or `xl` (all mockups with grids).
 - Wide tables and graphs scroll sideways (no mockup).
 - Below `md` the main navigation, email and header Sign Out are hidden and the Menu button replaces them (see Navigation). The mockups also hide the navigation but show no menu.
-- Below `sm` the "System Online" chip is hidden (DashboardScreen). The avatar is hidden too, and the product name is smaller and may be cut off with an ellipsis (no mockup).
+- Below `sm` the status chip is hidden (DashboardScreen). The avatar is hidden too, and the product name is smaller and may be cut off with an ellipsis (no mockup).
 - The header row does not wrap. Whether it fits on small screens was not checked.
