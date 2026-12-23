@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getDb } from "@/lib/db/connection";
-import { pushReviewBranchToGitHub, setGitRemoteUrlForTests } from "@/lib/git-network";
+import { PUSH_BRANCH_MOVED, pushReviewBranchToGitHub, setGitRemoteUrlForTests } from "@/lib/git-network";
 import type { GitHubRepository } from "@/lib/git-network";
 import { cloneOrUpdateParentRepository, commitAndPushParent, pushSessionBranch } from "@/lib/git-runtime";
 import { makeTempDir, removeTempDirs } from "./temp";
@@ -158,6 +158,19 @@ afterEach(() => {
 });
 
 describe.skipIf(process.getuid?.() === 0)("filtered review push", () => {
+  it("sends a branch only while it is at the commit the caller names", () => {
+    setup();
+    const checked = commit(parentPath, { "code.txt": "checked\n" });
+    const later = commit(parentPath, { "code.txt": "unchecked\n" });
+    const send = (expectedCommit: string) =>
+      pushSessionBranch({ ...connection, projectId: PROJECT, parentRepositoryPath: parentPath, defaultBranch: "main", fallbackBranch: BRANCH, branch: BRANCH, expectedCommit });
+
+    expect(send(checked)).toMatchObject({ ok: false, errorDescription: PUSH_BRANCH_MOVED });
+    expect(remoteHas()).toBe(false);
+    expect(send(later)).toMatchObject({ ok: true, value: { pushed: true } });
+    expect(remoteHead()).toBe(later);
+  });
+
   it("keeps main's newer workflow file when the branch merged it cleanly (Security's case)", () => {
     setup();
     commit(parentPath, { "code.txt": "work\n", ".github/workflows/mine.yml": "mine\n" });

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,12 +15,17 @@ import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { enqueueIntegration, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
+import { getProjectIntegrationState } from "@/lib/integration-state";
+import { PUSH_BRANCH_MOVED } from "@/lib/git-network";
+import { pushSessionBranch } from "@/lib/git-runtime";
 import { getLogger } from "@/lib/logging/logger";
 import type { IntegrationDeps } from "@/lib/integration";
+import { autopilotActorUserId } from "@/lib/autonomy/policy-store";
 import { diffHardStopPaths, reviewFinishedWork } from "@/lib/playbooks/owner-review";
 import { QUALITY_MANAGER_TEMPLATE } from "@/lib/playbooks/owner-templates";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import {
+  connectGithubForUserOrg,
   createPlaybook,
   CURRENT_DATA_SCHEMA_VERSION,
   createSession,
@@ -164,6 +169,33 @@ function checks(options: { fail?: boolean; during?: () => void } = {}) {
     return { status: options.fail && args[0] === "test" ? 1 : 0, stdout: "", stderr: "", timedOut: false };
   };
   return { runner, calls };
+}
+
+const holdPath = () => join(getSystemSettings().sourceCodeRoot, PROJECT, "integration-hold");
+const attention = (title: string) => listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.title === title);
+const MOVE_REFUSED = "Accepted work was not combined: rf/integration could not be moved after the checks";
+const NOT_PUSHED = "rf/integration was not pushed: it is not where the checks left it";
+const HOLD_FAILED = "Accepted work is waiting: rf/integration could not be held during the merge";
+const succeeds = (cwd: string, ...args: string[]) => {
+  try {
+    git(cwd, ...args);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** A runner that looks at the repository from inside every check, and fails the one named. */
+function watching(look: () => void, failing?: { script: string; timedOut?: boolean }) {
+  const seen: string[] = [];
+  const runner: CheckoutRunner = async ({ args }) => {
+    const script = args.at(-1)!;
+    seen.push(script);
+    look();
+    const fail = script === failing?.script;
+    return { status: fail && !failing.timedOut ? 1 : 0, stdout: "", stderr: "", timedOut: fail && Boolean(failing.timedOut) };
+  };
+  return { runner, seen };
 }
 
 /** Every run of the integration: first hand over what the test wrote since its last git command. */
@@ -354,9 +386,23 @@ describe("the review of a merge, with real git", () => {
       moved = git(shared(), "commit-tree", "-p", "rf/integration", "-m", "elsewhere", "rf/integration^{tree}");
       git(shared(), "update-ref", "refs/heads/rf/integration", moved);
     };
-    expect(await run({ runner: checks({ during }).runner })).toMatchObject([{ result: "failed" }]);
+    expect(await run({ runner: checks({ during }).runner })).toMatchObject([{ result: "refused" }]);
     expect(tip()).toBe(moved);
-    expect(state(id).status).toBe("queued");
+    expect(state(id)).toMatchObject({ status: "queued", attempts: 0 });
+    expect(agentStart).not.toHaveBeenCalled();
+    expect(getProjectIntegrationState(PROJECT)).toMatchObject({ status: "attention" });
+    expect(attention(MOVE_REFUSED)).toHaveLength(1);
+  });
+
+  it("raises an item when the branch became a symbolic ref during the checks, and writes neither ref", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { "a.txt": "a\n" });
+    queue("rf/session-a");
+    const main = git(shared(), "rev-parse", defaultBranch());
+    const during = () => void git(shared(), "symbolic-ref", "refs/heads/rf/integration", `refs/heads/${defaultBranch()}`);
+    expect(await run({ runner: checks({ during }).runner })).toMatchObject([{ result: "refused" }]);
+    expect(git(shared(), "rev-parse", defaultBranch())).toBe(main);
+    expect(attention(MOVE_REFUSED)).toHaveLength(1);
   });
 
   it("starts again after a run that stopped mid-review, keeping ignored files and listing what it removes", async () => {
@@ -711,6 +757,174 @@ describe("the review of a merge, with real git", () => {
       expect(text).not.toContain(token);
     }
     expect(agentStart.mock.calls[0][0].message).toContain("Remove");
+  });
+});
+
+describe("rf/integration while a merge is tried (it-787)", () => {
+  it.each([
+    ["every check passes", undefined],
+    ["the type check fails", { script: "typecheck" }],
+    ["the tests fail", { script: "test" }],
+    ["lint fails", { script: "lint" }],
+    ["lint times out", { script: "lint", timedOut: true }]
+  ])("has not moved during any check when %s, and nothing else can take it", async (_name, failing) => {
+    setupRepo();
+    branchWith("rf/session-a", { "a.txt": "a\n" });
+    queue("rf/session-a");
+    const before = git(shared(), "rev-parse", "HEAD");
+    const during: Array<{ tip: string; head: string; checkedOut: boolean; forced: boolean }> = [];
+    const { runner, seen } = watching(() => {
+      during.push({
+        tip: tip(),
+        head: git(integrationPath(), "rev-parse", "--abbrev-ref", "HEAD"),
+        checkedOut: succeeds(shared(), "checkout", "-q", "rf/integration"),
+        forced: succeeds(shared(), "branch", "-f", "rf/integration", "rf/session-a")
+      });
+    }, failing);
+    expect(await run({ runner })).toMatchObject([{ result: failing ? "checks_failed" : "merged" }]);
+    const ran = ["typecheck", "test", "lint"];
+    expect(seen).toEqual(failing ? ran.slice(0, ran.indexOf(failing.script) + 1) : ran);
+    expect(during).toEqual(seen.map(() => ({ tip: before, head: "HEAD", checkedOut: false, forced: false })));
+    if (failing) expect(tip()).toBe(before);
+    else expect(git(shared(), "rev-parse", "rf/integration^1")).toBe(before);
+    expect(git(integrationPath(), "symbolic-ref", "HEAD")).toBe("refs/heads/rf/integration");
+    expect(existsSync(holdPath())).toBe(false);
+    expect(git(shared(), "worktree", "list", "--porcelain")).not.toContain("integration-hold");
+  });
+
+  it("gets the recorded merge commit although a check moved the worktree's HEAD", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { "a.txt": "a\n" });
+    const id = queue("rf/session-a");
+    const { runner } = watching(() => void git(integrationPath(), "checkout", "-q", "--detach", defaultBranch()));
+    expect(await run({ runner })).toMatchObject([{ result: "merged" }]);
+    expect(tip()).toBe(state(id).mergedCommit);
+    expect(git(shared(), "rev-parse", "rf/integration^2")).toBe(git(shared(), "rev-parse", "rf/session-a"));
+  });
+
+  it("recovers the holder a stopped run left", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { "a.txt": "a\n" });
+    queue("rf/session-a");
+    await run({ runner: checks().runner });
+    git(shared(), "worktree", "add", "-q", "--force", "--no-checkout", holdPath(), "rf/integration");
+    branchWith("rf/session-b", { "b.txt": "b\n" });
+    queue("rf/session-b");
+    expect(await run({ runner: checks().runner })).toMatchObject([{ result: "merged" }]);
+    expect(existsSync(holdPath())).toBe(false);
+  });
+
+  it.each([
+    ["a link to another worktree", (other: string) => symlinkSync(other, holdPath())],
+    ["a folder that is not the app's holder", () => write(holdPath(), "mine.txt", "x\n")],
+    ["a file", () => writeFileSync(holdPath(), "x\n")]
+  ])("merges nothing and removes nothing while the holder's path is %s", async (_name, occupy) => {
+    setupRepo();
+    branchWith("rf/session-a", { "a.txt": "a\n" });
+    const other = join(getSystemSettings().sourceCodeRoot, PROJECT, "other");
+    git(shared(), "worktree", "add", "-q", "-b", "rf/other", other);
+    git(shared(), "branch", "rf/integration");
+    const id = queue("rf/session-a");
+    const before = git(shared(), "rev-parse", "HEAD");
+    handOver();
+    occupy(other);
+    const { runner, calls } = checks();
+    expect(await run({ runner })).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(state(id).status).toBe("queued");
+    expect(tip()).toBe(before);
+    expect(existsSync(join(other, "package.json"))).toBe(true);
+    expect(existsSync(holdPath())).toBe(true);
+    expect(attention("The integration branch could not be prepared")).toHaveLength(1);
+  });
+
+  it("merges nothing when the holder cannot be made", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { "a.txt": "a\n" });
+    // A locked registration without its folder: git will not add the holder again.
+    git(shared(), "worktree", "add", "-q", "--detach", "--lock", holdPath());
+    rmSync(holdPath(), { recursive: true });
+    const id = queue("rf/session-a");
+    const before = git(shared(), "rev-parse", "HEAD");
+    const { runner, calls } = checks();
+    expect(await run({ runner })).toMatchObject([{ result: "refused" }]);
+    expect(calls).toEqual([]);
+    expect(tip()).toBe(before);
+    expect(state(id)).toMatchObject({ status: "queued", attempts: 0 });
+    expect(agentStart).not.toHaveBeenCalled();
+    expect(attention(HOLD_FAILED)).toHaveLength(1);
+  });
+
+  describe("and pushing it", () => {
+    const connect = () => connectGithubForUserOrg({ userId: autopilotActorUserId(PROJECT)!, githubOrg: getParentRepositoryByProjectId(PROJECT)!.githubOrg });
+    const pushed = () =>
+      vi.fn((_input: { branch?: string; expectedCommit?: string }) => ({ ok: true as const, value: { pushed: true as const, branch: "rf/integration", commits: 1 } }));
+
+    async function mergedAndPushed() {
+      setupRepo();
+      connect();
+      branchWith("rf/session-a", { "a.txt": "a\n" });
+      queue("rf/session-a");
+      const push = pushed();
+      expect(await run({ runner: checks().runner, push: push as never })).toMatchObject([{ result: "merged" }]);
+      return push;
+    }
+
+    it("names the branch and the commit that passed the checks", async () => {
+      const push = await mergedAndPushed();
+      expect(push.mock.calls.map(([input]) => [input.branch, input.expectedCommit])).toEqual([["rf/integration", tip()]]);
+    });
+
+    it.each([
+      ["the worktree is on another branch", () => void git(integrationPath(), "checkout", "-q", "-b", "rf/elsewhere")],
+      ["the worktree is detached", () => void git(integrationPath(), "checkout", "-q", "--detach")],
+      ["the branch moved", () => void git(shared(), "update-ref", "refs/heads/rf/integration", "rf/session-a")],
+      ["the branch is a symbolic ref", () => void git(shared(), "symbolic-ref", "refs/heads/rf/integration", "refs/heads/rf/session-a")],
+      ["the worktree is gone", () => rmSync(integrationPath(), { recursive: true })]
+    ])("pushes nothing and raises an item when %s", async (_name, disturb) => {
+      await mergedAndPushed();
+      disturb();
+      const push = pushed();
+      await run({ push: push as never });
+      expect(push).not.toHaveBeenCalled();
+      expect(attention(NOT_PUSHED)).toHaveLength(1);
+      expect(getProjectIntegrationState(PROJECT).status).toBe("attention");
+    });
+
+    it.each([
+      ["reset to the default branch", () => void git(shared(), "update-ref", "refs/heads/rf/integration", defaultBranch())],
+      ["deleted", () => void git(shared(), "update-ref", "-d", "refs/heads/rf/integration")]
+    ])("does not report nothing to push when the branch was %s before the push", async (_name, disturb) => {
+      await mergedAndPushed();
+      const passed = tip();
+      disturb();
+      handOver();
+      const result = pushSessionBranch({
+        projectId: PROJECT,
+        parentRepositoryPath: shared(),
+        githubOrg: "o",
+        githubRepoName: "r",
+        defaultBranch: defaultBranch(),
+        fallbackBranch: "rf/integration",
+        branch: "rf/integration",
+        expectedCommit: passed,
+        accessToken: "t",
+        mode: "real"
+      });
+      expect(result).toMatchObject({ ok: false, errorDescription: PUSH_BRANCH_MOVED });
+    });
+
+    it("raises the item, and does not call the branch ready, when the push finds it moved", async () => {
+      setupRepo();
+      connect();
+      branchWith("rf/session-a", { "a.txt": "a\n" });
+      queue("rf/session-a");
+      const push = vi.fn(() => ({ ok: false as const, error: "git_failure" as const, errorDescription: PUSH_BRANCH_MOVED }));
+      await run({ runner: checks().runner, push: push as never });
+      expect(attention(NOT_PUSHED)).toHaveLength(1);
+      expect(getProjectIntegrationState(PROJECT).status).toBe("attention");
+      expect(attention(`rf/integration is ready to merge into ${defaultBranch()}`)).toEqual([]);
+    });
   });
 });
 

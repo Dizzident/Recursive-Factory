@@ -109,6 +109,9 @@ function sanitizeText(input: string, accessToken: string): string {
 
 class GitStepError extends Error {}
 
+/** The refusal of a push whose caller named a commit the branch is no longer at. */
+export const PUSH_BRANCH_MOVED = "Nothing was pushed: the branch is not at the commit that was to be sent.";
+
 /**
  * The mirror layout, shared by the operations and removeGitMirrors so the two cannot drift:
  * <mirror root>/mirrors/<project folder>/<owner__name.git>.
@@ -287,7 +290,8 @@ function session(context: GitNetworkContext) {
     checkoutPath: string,
     branch: string,
     defaultBranch: string,
-    reviewBranches?: readonly string[]
+    reviewBranches?: readonly string[],
+    expectedCommit?: string
   ): PushReport => {
     assertSafeConfig(checkoutPath);
     if (!SAFE_BRANCH.test(branch) || !SAFE_BRANCH.test(defaultBranch)) {
@@ -322,7 +326,7 @@ function session(context: GitNetworkContext) {
     }
     const id = revision(context.checkout(checkoutPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]));
     if (!id) {
-      throw new GitStepError(`The checkout has no branch "${branch}".`);
+      throw new GitStepError(expectedCommit === undefined ? `The checkout has no branch "${branch}".` : PUSH_BRANCH_MOVED);
     }
     const defaultTip = hasDefault ? revision(mirrorRun(mirrorPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${defaultBranch}^{commit}`])) : undefined;
     const tips = [
@@ -348,6 +352,10 @@ function session(context: GitNetworkContext) {
       });
     }
     const sent = mirror(mirrorPath, ["rev-parse", "--verify", `${staged}^{commit}`]).trim();
+    // Compared in the mirror, which the project's user cannot write: what is sent below is this commit or made from it.
+    if (expectedCommit !== undefined && sent !== expectedCommit) {
+      throw new GitStepError(PUSH_BRANCH_MOVED);
+    }
     const send = (source: string) => mirror(mirrorPath, ["push", "--no-verify", "--no-follow-tags", remoteUrl(repository), refspec(source)], { remote: true });
 
     const git = offline(mirrorPath);
@@ -665,11 +673,11 @@ export function mirrorDefaultHasHeld(
 /** A session or integration branch, for review. This path cannot push the default branch and cannot force. */
 export function pushReviewBranchToGitHub(
   context: GitNetworkContext,
-  input: { repository: GitHubRepository; checkoutPath: string; branch: string; defaultBranch: string; reviewBranches: readonly string[] }
+  input: { repository: GitHubRepository; checkoutPath: string; branch: string; defaultBranch: string; reviewBranches: readonly string[]; expectedCommit?: string }
 ): Outcome<PushReport> {
   return perform(context, "push_review_branch", (git) => {
     assertReviewTarget(input.branch, input.defaultBranch, input.reviewBranches);
-    return git.pushBranch(input.repository, input.checkoutPath, input.branch, input.defaultBranch, input.reviewBranches);
+    return git.pushBranch(input.repository, input.checkoutPath, input.branch, input.defaultBranch, input.reviewBranches, input.expectedCommit);
   });
 }
 

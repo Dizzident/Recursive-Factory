@@ -15,7 +15,8 @@ import { reviewMergedChange } from "@/lib/integration-review";
 import type { MergeReview } from "@/lib/integration-review";
 import { raiseHeldFilesDecision } from "@/lib/held-files-decision";
 import type { GitRuntimeMode, MergeOverrides } from "@/lib/git-runtime";
-import { projectCheckoutPaths } from "@/lib/git-worktrees";
+import { PUSH_BRANCH_MOVED } from "@/lib/git-network";
+import { integrationHoldPath, projectCheckoutPaths } from "@/lib/git-worktrees";
 import { buildHandBackMessage, conflictFileLines, getProjectIntegrationState, isCommitId, INTEGRATION_BRANCH, integrationWorktreePath, saveProjectIntegrationState } from "@/lib/integration-state";
 import type { HandBackKind } from "@/lib/integration-state";
 export { buildHandBackMessage, integrationWorktreePath } from "@/lib/integration-state";
@@ -181,7 +182,10 @@ function refreshBranchState(projectId: string, overrides: { status?: "empty" | "
 
 export interface IntegrationOutcome {
   sessionId: string;
-  /** `refused`: not merged because the checkout's git settings are unsafe; the session stays queued. */
+  /**
+   * `refused`: not merged and the session stays queued, because the checkout's git settings are unsafe, rf/integration
+   * could not be held during the trial, or it could not be moved after it. A person is told and the run stops.
+   */
   result: "merged" | "conflict" | "checks_failed" | "changes_requested" | "held" | "escalated" | "failed" | "refused";
   detail?: string;
 }
@@ -223,7 +227,7 @@ export async function runIntegration(projectId: string, deps: IntegrationDeps = 
       const outcome = await integrateOne(projectId, next, prepared.path, deps);
       outcomes.push(outcome);
       if (outcome.result === "refused") {
-        return outcomes; // nothing is merged or pushed until a person has looked; finishRun would drop the warning
+        return outcomes; // nothing more is merged or pushed in this run; finishRun would drop the warning
       }
       if (outcome.result === "failed" && queuedSessions(projectId)[0]?.id === next.id) {
         break; // still queued after a failure: stop instead of looping on it
@@ -258,6 +262,13 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
   // A symbolic ref would make every merge "into rf/integration" move the branch it points at, the default one included.
   if (git(sharedRepoPath, ["symbolic-ref", "--quiet", `refs/heads/${INTEGRATION_BRANCH}`]).ok) {
     return { ok: false, reason: `${INTEGRATION_BRANCH} is a symbolic ref to another branch in the shared checkout.` };
+  }
+
+  // Left by a run that stopped during a trial. It would stop the checkout below.
+  const stuck = removeHold({ git, sharedRepoPath, holdPath: integrationHoldPath(root, projectId) });
+  if (stuck) {
+    // Git's text can quote what an agent wrote, such as the reason on a locked worktree.
+    return { ok: false, reason: cleanRepositoryText(stuck, 300) };
   }
 
   if (!existsSync(join(path, ".git"))) {
@@ -461,7 +472,7 @@ function unionLostNothing(git: Git, base: string, head: string): boolean {
  * top of its git directory may be a link, and that directory must have the name git gives this one. An agent of the
  * project owns all of these, so this stops a redirect left behind, not one made while git runs.
  */
-function isOwnWorktree(git: Git, path: string, sharedRepoPath: string): boolean {
+function isOwnWorktree(git: Git, path: string, sharedRepoPath: string, name = /^integration\d*$/): boolean {
   const found = git(["rev-parse", "--show-toplevel", "--git-common-dir", "--absolute-git-dir"]);
   if (!found.ok) {
     return false;
@@ -478,7 +489,7 @@ function isOwnWorktree(git: Git, path: string, sharedRepoPath: string): boolean 
       !lstatSync(path).isDirectory() ||
       !lstatSync(join(path, ".git")).isFile() ||
       // The back-pointer can be rewritten; a session's git directory does not have this name.
-      !/^integration\d*$/.test(basename(realpathSync(gitDir))) ||
+      !name.test(basename(realpathSync(gitDir))) ||
       // Git would write through a linked index or HEAD into another checkout's.
       readdirSync(gitDir, { withFileTypes: true }).some((entry) => entry.isSymbolicLink())
     ) {
@@ -491,6 +502,68 @@ function isOwnWorktree(git: Git, path: string, sharedRepoPath: string): boolean 
   } catch {
     return false;
   }
+}
+
+const HOLD_NAME = /^integration-hold\d*$/;
+type GitIn = (cwd: string, args: string[]) => ReturnType<typeof runGit>;
+
+/**
+ * Removes the holder worktree, if there is one; returns why when it could not. It is removed only when it was a real
+ * directory that git knew as the holder when checked: a link there could otherwise have another worktree removed. Not
+ * closed: the project's user can swap the path between the check and git's run, which has that user's rights only.
+ */
+function removeHold({ git, sharedRepoPath, holdPath }: { git: GitIn; sharedRepoPath: string; holdPath: string }): string | undefined {
+  const found = lstatSync(holdPath, { throwIfNoEntry: false });
+  if (!found) {
+    return undefined;
+  }
+  if (!found.isDirectory() || !isOwnWorktree((args) => git(holdPath, args), holdPath, sharedRepoPath, HOLD_NAME)) {
+    return `${holdPath} is not the app's own holder worktree, so it was left alone.`;
+  }
+  const removed = git(sharedRepoPath, ["worktree", "remove", "--force", holdPath]);
+  return removed.ok ? undefined : removed.errorDescription;
+}
+
+/**
+ * Checks rf/integration out in the holder worktree before the integration worktree lets go of it. Returns why when the
+ * branch could not be held, and then nothing may be merged.
+ */
+function holdBranch(input: { git: GitIn; sharedRepoPath: string; holdPath: string }): string | undefined {
+  const { git, sharedRepoPath, holdPath } = input;
+  const stuck = removeHold(input);
+  if (stuck) {
+    return stuck;
+  }
+  // `--force`: the integration worktree still has the branch checked out.
+  const added = git(sharedRepoPath, ["worktree", "add", "--force", "--no-checkout", holdPath, INTEGRATION_BRANCH]);
+  if (!added.ok) {
+    return added.errorDescription;
+  }
+  const head = git(holdPath, ["symbolic-ref", "--quiet", "HEAD"]);
+  return head.ok && head.value.stdout.trim() === `refs/heads/${INTEGRATION_BRANCH}` && isOwnWorktree((args) => git(holdPath, args), holdPath, sharedRepoPath, HOLD_NAME)
+    ? undefined
+    : `${holdPath} does not hold ${INTEGRATION_BRANCH} after it was made.`;
+}
+
+/**
+ * The session is not at fault: it stays queued with its retry count, no agent is started and a person is told. The
+ * autopilot scan tries again.
+ */
+function setAside(session: Session, title: string, reason: string, recommendation: string): IntegrationOutcome {
+  const projectId = session.projectId;
+  const note = `Accepted work was not combined: ${reason}`;
+  setState(session, { status: "queued" });
+  refreshBranchState(projectId, { status: "attention", note });
+  logger.warn("integration could not combine a session", { projectId, sessionId: session.id, reason });
+  createAttentionItem({
+    projectId,
+    severity: "warning",
+    title,
+    detail: `${note} The sessions stay queued, and the app tries again.`,
+    recommendation,
+    link: `/projects/${projectId}`
+  });
+  return { sessionId: session.id, result: "refused", detail: note };
 }
 
 function hasScript(cwd: string, name: string, deps: IntegrationDeps): boolean {
@@ -701,18 +774,41 @@ async function integrateOne(projectId: string, session: Session, path: string, d
   }
 
   // The merge is made on a detached copy: rf/integration, which new sessions start from and sent-back ones merge, only
-  // moves once the result has passed the review and the checks.
-  if (mode !== "mock" && !git(["checkout", "--quiet", "--detach", before]).ok) {
-    setState(session, { status: "queued" });
-    return { sessionId: session.id, result: "failed", detail: "the integration worktree could not be detached" };
-  }
+  // moves once the result has passed the review and the checks. A holder worktree keeps it checked out meanwhile.
+  const root = getSystemSettings().sourceCodeRoot;
+  const holder = {
+    git: (cwd: string, args: string[]) => runGit({ projectId, cwd, args: [...TRUE_HISTORY_CONFIG, ...args], mode }),
+    sharedRepoPath: projectCheckoutPaths(root, projectId).sharedRepoPath,
+    holdPath: integrationHoldPath(root, projectId)
+  };
   const restore = () => {
-    const back = git(["checkout", "--quiet", "--force", INTEGRATION_BRANCH]);
+    // `--ignore-other-worktrees`: the holder has the branch, and is removed only after this worktree has it back.
+    const back = git(["checkout", "--quiet", "--force", "--ignore-other-worktrees", INTEGRATION_BRANCH]);
     if (!back.ok) {
       logger.error("could not check out the integration branch again", { ...context, reason: back.errorDescription });
+      return;
+    }
+    const stuck = mode === "mock" ? undefined : removeHold(holder);
+    if (stuck) {
+      logger.error("could not remove the integration holder worktree", { ...context, reason: stuck });
     }
   };
   try {
+    if (mode !== "mock") {
+      const unheld = holdBranch(holder);
+      if (unheld) {
+        return setAside(
+          session,
+          `Accepted work is waiting: ${INTEGRATION_BRANCH} could not be held during the merge`,
+          cleanRepositoryText(unheld, 300),
+          `On the server, look at the project's worktrees, ${holder.holdPath} above all.`
+        );
+      }
+      if (!git(["checkout", "--quiet", "--detach", before]).ok) {
+        setState(session, { status: "queued" });
+        return { sessionId: session.id, result: "failed", detail: "the integration worktree could not be detached" };
+      }
+    }
     return await mergeReviewAndCheck(session, path, before, branch, deps, restore);
   } finally {
     restore();
@@ -845,9 +941,12 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     const symbolic = git(["symbolic-ref", "--quiet", ref]).ok;
     const moved = symbolic ? undefined : git(["update-ref", "--no-deref", ref, mergedCommit!, before]);
     if (!moved?.ok) {
-      logger.warn("the integration branch moved during a merge, nothing was combined", { ...context, symbolic });
-      setState(session, { status: "queued" });
-      return { sessionId: session.id, result: "failed", detail: `${INTEGRATION_BRANCH} changed while the merge was checked` };
+      return setAside(
+        session,
+        `Accepted work was not combined: ${INTEGRATION_BRANCH} could not be moved after the checks`,
+        symbolic ? `${INTEGRATION_BRANCH} became a symbolic ref while the merge was checked.` : `git did not move ${INTEGRATION_BRANCH} from the commit the merge started at (${before.slice(0, 8)}).`,
+        `Look at ${INTEGRATION_BRANCH} in the project's shared checkout now: the next try starts from whatever it holds, without a review of what was added to it.`
+      );
     }
   }
   setState(session, { status: "merged", mergedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined });
@@ -1045,6 +1144,55 @@ async function handBack(
   return { sessionId: session.id, result: kind, detail };
 }
 
+/**
+ * Why rf/integration may not be pushed: the branch or its worktree is not where the last merge that passed the checks
+ * left them, or that cannot be read. `undefined` when both are.
+ */
+function notWhereChecked(projectId: string, path: string, passed: string | undefined, mode: GitRuntimeMode): string | undefined {
+  if (mode === "mock") {
+    return undefined;
+  }
+  const { sharedRepoPath } = projectCheckoutPaths(getSystemSettings().sourceCodeRoot, projectId);
+  const git = (cwd: string, args: string[]) => runGit({ projectId, cwd, args: [...TRUE_HISTORY_CONFIG, ...args], mode });
+  const ref = `refs/heads/${INTEGRATION_BRANCH}`;
+  try {
+    if (!isCommitId(passed)) {
+      return "the app has no record of the commit that passed the checks";
+    }
+    if (!existsSync(join(path, ".git")) || !isOwnWorktree((args) => git(path, args), path, sharedRepoPath)) {
+      return "the integration worktree is missing or is not a worktree of the shared checkout";
+    }
+    const head = git(path, ["symbolic-ref", "--quiet", "HEAD"]);
+    if (!head.ok || head.value.stdout.trim() !== ref) {
+      return `the integration worktree is not on ${INTEGRATION_BRANCH}`;
+    }
+    // 1: it is not a symbolic ref. Anything else could not be read.
+    const symbolic = git(sharedRepoPath, ["symbolic-ref", "--quiet", ref]);
+    if (symbolic.ok || symbolic.completed?.status !== 1) {
+      return `${INTEGRATION_BRANCH} is a symbolic ref, or could not be read`;
+    }
+    const tip = git(sharedRepoPath, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+    return tip.ok && tip.value.stdout.trim() === passed ? undefined : `${INTEGRATION_BRANCH} is not at ${passed.slice(0, 8)}, the commit that passed the checks`;
+  } catch (error) {
+    logger.error("could not check the integration branch before the push", { projectId, error: serializeError(error) });
+    return `${INTEGRATION_BRANCH} could not be checked`;
+  }
+}
+
+function refusePush(projectId: string, reason: string): void {
+  const note = `${INTEGRATION_BRANCH} was not pushed: ${reason}.`;
+  refreshBranchState(projectId, { status: "attention", note });
+  logger.warn("integration branch not pushed", { projectId, reason });
+  createAttentionItem({
+    projectId,
+    severity: "warning",
+    title: `${INTEGRATION_BRANCH} was not pushed: it is not where the checks left it`,
+    detail: `${note} Something else changed the branch or its worktree after the checks.`,
+    recommendation: `On the server, compare ${INTEGRATION_BRANCH} in the project's shared checkout with the merges the app recorded, before anything is merged from it.`,
+    link: `/projects/${projectId}`
+  });
+}
+
 /** After the queue is empty: record the state, publish the integration branch for review and surface that it is ready. */
 async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeof getParentRepositoryByProjectId>>, deps: IntegrationDeps): Promise<void> {
   const state = getProjectIntegrationState(projectId);
@@ -1057,6 +1205,11 @@ async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeo
   }
   const mode = resolveGitMode(deps.mode);
   const path = integrationWorktreePath(getSystemSettings().sourceCodeRoot, projectId);
+  const elsewhere = notWhereChecked(projectId, path, state.head, mode);
+  if (elsewhere) {
+    refusePush(projectId, elsewhere);
+    return;
+  }
   let pushNote: string;
   const actor = autopilotActorUserId(projectId);
   const authorization = actor ? getGithubAuthorization(actor, parent.githubOrg) : undefined;
@@ -1068,9 +1221,16 @@ async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeo
       githubRepoName: parent.githubRepoName,
       defaultBranch: parent.defaultBranch,
       fallbackBranch: INTEGRATION_BRANCH,
+      // By name and commit, never whatever HEAD is: the branch can change after the check above.
+      branch: INTEGRATION_BRANCH,
+      expectedCommit: state.head,
       accessToken: authorization.accessToken,
       mode
     });
+    if (!result.ok && result.errorDescription === PUSH_BRANCH_MOVED) {
+      refusePush(projectId, `${INTEGRATION_BRANCH} changed while it was being pushed`);
+      return;
+    }
     pushNote = !result.ok
       ? ` It could not be pushed for review: ${result.errorDescription}`
       : result.value.pushed
