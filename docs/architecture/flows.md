@@ -101,6 +101,10 @@ When a new conversation starts, the app (not an owner) queues one documentation 
 - When the queue is empty, `rf/integration` is pushed (no force) and reported as ready. A person merges it.
 - Before the next merge, `rf/integration` is reset to the default branch when it holds nothing the default branch lacks, squash merges included (`holdsNothingNew`; rule and limits in `../PARALLEL_SESSIONS.md`).
 
+## Tool permissions
+
+In `manual` permission mode the recorder stores each `permission_request` (tool name, no input). With no browser attached for 10 seconds, also after the last one leaves or after a web restart, the conversation's owner gets a Deny-only decision. The browser route and the decision send through `deliverPermissionAnswer`, which lets one answer through. The turn's result, process exit, host pause, session end and the 30-minute inactivity expiry withdraw the decision and delete the stored request (`../decisions/0031-tool-permission-decisions.md`).
+
 ## Restart recovery
 
 - Web restart: conversations keep running in the host; the app resubscribes (`lib/agent-host/reconcile.ts`, every 15 s and before each scan).
