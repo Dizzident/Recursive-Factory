@@ -261,6 +261,8 @@ export function applyEntries(context: ApplyContext, entries: readonly Resolved[]
   const result: Applied = { created: [], changed: [], skipped: [] };
   for (const entry of entries) {
     if (getRun(context.run.id)?.status === "cancelled") break;
+    // A disputed item waits for the person's answer.
+    if (entry.disputed && !context.fromDispute) continue;
     if (entry.action === "create") createTask(context, entry, result);
     else if (entry.action === "raise" || entry.action === "lower") changePriority(context, entry, result);
     else if (entry.action === "duplicate") {

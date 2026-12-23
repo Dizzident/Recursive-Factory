@@ -237,7 +237,10 @@ export const discuss: StepHandler = async (context) => {
     );
     postResponses(context, 2, owners, second);
     const agreed = (ownerId: string, ref: string) => responsesOf(second, ownerId).some((response) => response.ref === ref && response.stance === "agree");
-    objections = objections.filter((objection) => !agreed(objection.ownerId, objection.ref));
+    // What stays open carries the objector's latest words.
+    objections = objections
+      .filter((objection) => !agreed(objection.ownerId, objection.ref))
+      .map((objection) => ({ ...objection, reason: responsesOf(second, objection.ownerId).find((response) => response.ref === objection.ref)?.reason || objection.reason }));
     for (const ref of new Set(objections.map((objection) => objection.ref))) {
       if (agreed(byRef.get(ref)!.ownerId, ref)) conceded.push(ref);
     }
