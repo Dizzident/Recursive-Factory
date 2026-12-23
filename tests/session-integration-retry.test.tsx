@@ -29,6 +29,7 @@ vi.mock("next/link", () => ({
   )
 }));
 
+import ProjectOverviewPage from "@/app/(workspace)/projects/[projectId]/page";
 import { retryIntegrationAction } from "@/app/(workspace)/projects/[projectId]/sessions/[sessionId]/actions";
 import SessionRunnerPage from "@/app/(workspace)/projects/[projectId]/sessions/[sessionId]/page";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
@@ -113,6 +114,39 @@ describe("the session page", () => {
     setProjectMaxParallelSessions(PROJECT, 1);
     await signInAs("dev");
     expect(await page(id)).not.toContain("Retry integration");
+  });
+});
+
+describe("dependency installs on the pages", () => {
+  const record = (outcome: "installed" | "failed", at = new Date().toISOString()) => ({ outcome, durationMs: 65_000, at });
+  const projectPage = async () => renderToStaticMarkup(await ProjectOverviewPage({ params: Promise.resolve({ projectId: PROJECT }), searchParams: Promise.resolve({}) }));
+  const panel = (markup: string) => markup.slice(markup.indexOf('id="parallel-sessions"'), markup.indexOf("</article>", markup.indexOf('id="parallel-sessions"')));
+
+  it("shows the outcome and duration on the session page", async () => {
+    const id = session();
+    patchSession(id, { dependencyInstall: record("failed") });
+    await signInAs("dev");
+    expect((await page(id)).replaceAll("<!-- -->", "")).toContain("Dependency install (npm ci) failed after 1 min 5 s.");
+  });
+
+  it("lists the newest failed installs of unfinished sessions with the total", async () => {
+    const ids = Array.from({ length: 7 }, (_, index) => {
+      const id = session();
+      patchSession(id, { dependencyInstall: record("failed", `2026-01-0${index + 1}T00:00:00.000Z`) });
+      return id;
+    });
+    const succeeded = session();
+    patchSession(succeeded, { dependencyInstall: record("installed") });
+    const done = session();
+    patchSession(done, { dependencyInstall: record("failed", "2027-01-01T00:00:00.000Z") });
+    transitionSessionStatus(done, "completed");
+    await signInAs("dev");
+
+    const markup = panel((await projectPage()).replaceAll("<!-- -->", ""));
+    expect(markup).toContain("Failed dependency installs (7)");
+    expect(markup).toContain("Showing the newest 5.");
+    const listed = [...markup.matchAll(/sessions\/([^"]+)"/g)].map((match) => match[1]);
+    expect(listed).toEqual(ids.slice(2).reverse());
   });
 });
 

@@ -91,6 +91,8 @@ export type WorktreeResult =
       created: boolean;
       fetched: boolean;
       dependencies: "installed" | "present" | "skipped" | "failed";
+      /** How long `npm ci` took; only when this call ran it ("installed" or "failed"). */
+      dependencyInstallMs?: number;
     }
   | RuntimeFailure;
 
@@ -188,7 +190,7 @@ export async function createSessionWorktree(input: WorktreeInput): Promise<Workt
       baseCommit: moved ? resolveRef(input.projectId, path, "HEAD", mode) : undefined,
       created: false,
       fetched: false,
-      dependencies: await installDependencies(input, path)
+      ...(await installDependencies(input, path))
     };
   }
   if (existsSync(path) && readdirSync(path).length > 0) {
@@ -237,8 +239,9 @@ export async function createSessionWorktree(input: WorktreeInput): Promise<Workt
   if (!add.ok) {
     return add;
   }
-  logger.info("session worktree created", { projectId: input.projectId, sessionId: input.sessionId, branch, baseBranch, path, fetched });
-  return { ok: true, path, branch, baseBranch, baseCommit, created: true, fetched, dependencies: await installDependencies(input, path) };
+  const install = await installDependencies(input, path);
+  logger.info("session worktree created", { projectId: input.projectId, sessionId: input.sessionId, branch, baseBranch, path, fetched, ...install });
+  return { ok: true, path, branch, baseBranch, baseCommit, created: true, fetched, ...install };
 }
 
 /** Fast-forwards a clean worktree that is strictly behind `ref`. Anything else (dirty, ahead, diverged) is left alone. */
@@ -255,13 +258,20 @@ function fastForwardIfBehind(projectId: string, worktreePath: string, ref: strin
 }
 
 /** `npm ci --prefer-offline` as the project user: the npm cache in its home is shared by every worktree. */
-async function installDependencies(input: WorktreeInput, path: string): Promise<"installed" | "present" | "skipped" | "failed"> {
+async function installDependencies(input: WorktreeInput, path: string): Promise<{ dependencies: "installed" | "present" | "skipped" | "failed"; dependencyInstallMs?: number }> {
   if (input.skipInstall || !existsSync(join(path, "package-lock.json"))) {
-    return "skipped";
+    return { dependencies: "skipped" };
   }
   if (existsSync(join(path, "node_modules"))) {
-    return "present";
+    return { dependencies: "present" };
   }
+  const context = { projectId: input.projectId, sessionId: input.sessionId };
+  const started = Date.now();
+  const failed = (details: Record<string, unknown>) => {
+    const dependencyInstallMs = Date.now() - started;
+    logger.warn("npm ci failed in a session worktree", { ...context, dependencyInstallMs, ...details });
+    return { dependencies: "failed" as const, dependencyInstallMs };
+  };
   try {
     const result = await runAsProjectUserAsync({
       projectId: input.projectId,
@@ -270,14 +280,14 @@ async function installDependencies(input: WorktreeInput, path: string): Promise<
       cwd: path,
       timeoutMs: INSTALL_TIMEOUT_MS
     });
-    if (result.status === 0) {
-      return "installed";
+    if (result.status !== 0) {
+      return failed({ status: result.status, timedOut: result.timedOut });
     }
-    logger.warn("npm ci failed in a session worktree", { projectId: input.projectId, sessionId: input.sessionId, status: result.status, timedOut: result.timedOut });
-    return "failed";
+    const dependencyInstallMs = Date.now() - started;
+    logger.info("npm ci finished in a session worktree", { ...context, dependencyInstallMs });
+    return { dependencies: "installed", dependencyInstallMs };
   } catch (error) {
-    logger.warn("npm ci could not run", { projectId: input.projectId, sessionId: input.sessionId, error: serializeError(error) });
-    return "failed";
+    return failed({ error: serializeError(error) });
   }
 }
 

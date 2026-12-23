@@ -818,4 +818,4 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-530: the session page shows the integration state and waiting reason, with a retry button after an escalation
 - [x] it-531: deleting a project removes its session and integration worktrees, and a squash-merged `rf/integration` is reset
-- [ ] it-532: each worktree's `npm ci` duration and outcome is recorded, and failures are shown on the project page
+- [x] it-532: each worktree's `npm ci` duration and outcome is recorded, and failures are shown on the project page

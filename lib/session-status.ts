@@ -19,6 +19,12 @@ export const INTEGRATION_STATUS_LABELS: Record<NonNullable<Session["integrationS
   escalated: "Needs a person"
 };
 
+/** A duration in plain words: "42 s", "3 min 5 s". */
+export function formatSeconds(durationMs: number): string {
+  const seconds = Math.round(durationMs / 1000);
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}
+
 export function sessionStatusLabel(status: Session["status"]): string {
   return SESSION_STATUS_LABELS[status];
 }

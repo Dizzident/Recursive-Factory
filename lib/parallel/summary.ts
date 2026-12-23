@@ -17,8 +17,22 @@ export interface ParallelSummary {
   integration: IntegrationBranchState;
   /** Latest GitHub CI result of each watched branch (lib/ci-watch). */
   ci: Array<{ branch: string; passed: boolean; commit: string; at: string; url: string }>;
+  /** Unfinished sessions whose last `npm ci` failed: the newest few and how many there are in all. */
+  failedInstalls: { total: number; newest: Array<{ id: string; title: string; durationMs: number }> };
   /** Accepted sessions and where their branch is in the integration flow. */
   integrationSessions: Array<{ id: string; title: string; status: NonNullable<Session["integrationState"]>["status"]; message?: string }>;
+}
+
+const MAX_FAILED_INSTALLS = 5;
+
+function failedInstalls(sessions: Session[]): ParallelSummary["failedInstalls"] {
+  const failed = sessions
+    .filter((session) => session.status !== "completed" && session.dependencyInstall?.outcome === "failed")
+    .sort((a, b) => b.dependencyInstall!.at.localeCompare(a.dependencyInstall!.at));
+  return {
+    total: failed.length,
+    newest: failed.slice(0, MAX_FAILED_INSTALLS).map((session) => ({ id: session.id, title: titleOf(session), durationMs: session.dependencyInstall!.durationMs }))
+  };
 }
 
 function titleOf(session: Pick<Session, "id" | "initialPrompt">): string {
@@ -54,6 +68,7 @@ export function buildParallelSummary(projectId: string): ParallelSummary {
     waitingBatches: getWaitingBatches(projectId),
     integration: getProjectIntegrationState(projectId),
     ci: ciResults(projectId),
+    failedInstalls: failedInstalls(sessions),
     integrationSessions: sessions
       .filter((session) => session.integrationState)
       .map((session) => ({ id: session.id, title: titleOf(session), status: session.integrationState!.status, message: session.integrationState!.message }))

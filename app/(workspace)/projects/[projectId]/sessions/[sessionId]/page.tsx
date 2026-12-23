@@ -13,7 +13,7 @@ import { requireProjectAccess } from "@/lib/access-control";
 import { listPausedConversations } from "@/lib/agent-host/paused";
 import { canRetryIntegration } from "@/lib/integration";
 import { getAgentById, getParentRepositoryByProjectId, getProjectById, getSessionById } from "@/lib/mock-db";
-import { INTEGRATION_STATUS_LABELS } from "@/lib/session-status";
+import { formatSeconds, INTEGRATION_STATUS_LABELS } from "@/lib/session-status";
 import { parsePlanSummary } from "@/lib/session-sim";
 import type { Session } from "@/lib/types";
 import { proposePlanAction, pushSessionBranchAction, retryIntegrationAction, retryReflectionAction, setStatusAction } from "./actions";
@@ -130,6 +130,12 @@ export default async function SessionRunnerPage({
       ) : null}
 
       {session.integrationState ? <IntegrationPanel session={session} /> : null}
+
+      {session.dependencyInstall ? (
+        <p className={`text-xs ${session.dependencyInstall.outcome === "failed" ? "text-danger" : "text-muted"}`}>
+          Dependency install (npm ci) {session.dependencyInstall.outcome === "failed" ? "failed" : "succeeded"} after {formatSeconds(session.dependencyInstall.durationMs)}.
+        </p>
+      ) : null}
 
       <div className="rf-panel p-6">
         {session.context ? (

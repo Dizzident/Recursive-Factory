@@ -117,6 +117,8 @@ export interface Session {
   instructionCandidates?: InstructionCandidate[];
   /** Where the session's accepted branch is in the integration flow. */
   integrationState?: IntegrationState;
+  /** The last `npm ci` the app ran in the session's worktree. */
+  dependencyInstall?: { outcome: "installed" | "failed"; durationMs: number; at: string };
   context?: SessionContext;
   logFilePath: string;
   createdAt: string;
