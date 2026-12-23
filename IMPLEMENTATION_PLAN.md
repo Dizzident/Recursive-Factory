@@ -899,7 +899,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-583: the Dockerfile prunes development dependencies from the image the app and agent host run; a `test` stage keeps them, and `npm run docker:test` rebuilds it (`tests/dockerfile-stages.test.ts`)
 - [x] it-583: `scripts/ci-local.sh` lints and tests in the test image and checks that the shipped image loads its native modules and serves `/login` (`tests/ci-workflow.test.ts`)
-- [ ] it-583, person: apply the held `.github/workflows/ci.yml` change by hand, with the merge
+- [ ] it-583, person: apply the held `.github/workflows/ci.yml` change by hand, with the merge (until then a GitHub CI run fails, because the image it builds is the shipped one, with no lint or test tools; use `bash scripts/ci-local.sh`)
 - [ ] it-583, person: run `bash scripts/ci-local.sh` and `docker compose run --rm --build test`, then deploy with `scripts/deploy-web.sh` and `scripts/deploy-agent-host.sh`
 
 ## Application update it-584 (s-1396): hook dependencies in useClaude

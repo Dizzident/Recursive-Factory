@@ -222,7 +222,7 @@ The image `app` and `agent-host` run is pruned of development dependencies (`npm
 
 CI:
 
-- GitHub Actions (`.github/workflows/ci.yml`) builds the Docker image once and runs unit tests inside that image; once a person applies the held change to that file, it also builds the test image, runs lint and tests there, and checks that the shipped image loads its native modules and serves the login page. It runs only when started by hand (`gh workflow run CI --ref <branch>`), because Actions minutes are limited for this private repository.
+- GitHub Actions (`.github/workflows/ci.yml`): until a person applies the held change to that file, a GitHub CI run fails, because the image it builds is the shipped one, which has no lint or test tools. So apply that change together with the merge, and use `bash scripts/ci-local.sh` in the meantime. A review branch the app pushes leaves `.github` changes out, so CI started on it fails in the same way. With the change applied, CI builds the shipped and test images, runs lint and tests in the test image, and checks that the shipped image loads its native modules and serves the login page. It runs only when started by hand (`gh workflow run CI --ref <branch>`), because Actions minutes are limited for this private repository.
 - `bash scripts/ci-local.sh` builds both images on the server without Actions minutes, checks the shipped one (agent host start, git token isolation, native modules, login page) and runs lint and tests in the test image; the operator runs it before moving `main`.
 
 Reset behavior:
