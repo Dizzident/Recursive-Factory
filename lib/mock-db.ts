@@ -31,6 +31,7 @@ import { decodeCursor, encodeCursor, likePattern, nextDay, pageSize } from "@/li
 import type { Cursor, ListFilters, Page, PageRequest } from "@/lib/list-query";
 import type { ListScope } from "@/lib/list-scope";
 import { MAX_STEPS } from "@/lib/workflows/limits";
+import { ancestorsOf } from "@/lib/workflows/validate";
 import type { StepDefinition, ThreadMessage, WorkflowDefinition, WorkflowRun, WorkflowVersion } from "@/lib/workflows/types";
 import { defaultSessionBranch, removeProjectWorktrees } from "@/lib/git-worktrees";
 import {
@@ -130,7 +131,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "21";
+export const CURRENT_DATA_SCHEMA_VERSION = "22";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1622,6 +1623,119 @@ function applyUpgradeToV21(): void {
   // Nothing to rewrite.
 }
 
+/**
+ * v22: saved change-delivery workflows get the Quality Manager's "Quality review" (after the checks, before acceptance)
+ * and release workflows its release review (beside the Architect's and Security's; the QA journeys slot stays), and the
+ * old name of the other owners' step is changed. Each change is made as a new workflow version and only to what is still
+ * as shipped; people's edits stay. Where they leave no place for a step, the step is not added and the factory project
+ * gets an inbox item. The steps are written out here, not taken from the templates. Safe to run twice and on an empty
+ * database.
+ */
+function applyUpgradeToV22(): void {
+  const templateKey = "quality-manager-owner";
+  const oldName = "Quality Manager review";
+  const newName = "Other owners' review";
+  for (const definition of listRecords<WorkflowDefinition>("workflow_definition")) {
+    if (definition.templateKey !== "change-delivery" && definition.templateKey !== "release") continue;
+    const delivery = definition.templateKey === "change-delivery";
+    const context = { projectId: definition.projectId, workflowId: definition.id };
+    const has = (id: string) => definition.steps.some((step) => step.id === id);
+    const notes: string[] = [];
+    let steps = definition.steps;
+    if (delivery) {
+      steps = steps.map((step) => {
+        if (step.uses !== "delivery.owner_review" || step.params?.templateKey !== "*others" || (step.name !== oldName && step.role !== oldName)) return step;
+        notes.push(`Renamed the other owners' review.`);
+        return { ...step, name: step.name === oldName ? newName : step.name, role: step.role === oldName ? newName : step.role };
+      });
+    }
+    const uses = delivery ? "delivery.owner_review" : "release_review";
+    if (!definition.steps.some((step) => step.uses === uses && step.params?.templateKey === templateKey)) {
+      const id = delivery ? "quality_manager_review" : "quality_release";
+      let added: StepDefinition | undefined;
+      let problem: string | undefined;
+      // The step that waits for the reviews: every acceptance step, or the release gate.
+      let waits: (step: StepDefinition) => boolean = () => false;
+      let before = -1;
+      if (delivery) {
+        const checks = steps.find((step) => step.uses === "delivery.checks");
+        const acceptance = steps.findIndex((step) => step.uses === "delivery.acceptance");
+        if (!checks || acceptance < 0) problem = "it has no checks or acceptance step";
+        else {
+          added = { id, name: "Quality review", role: "Quality review", kind: "owner", uses, params: { templateKey }, needs: [checks.id], guard: true };
+          waits = (step) => step.uses === "delivery.acceptance";
+          const others = steps.findIndex((step) => step.uses === "delivery.owner_review" && step.params?.templateKey === "*others");
+          before = others >= 0 && others < acceptance ? others : acceptance;
+        }
+      } else {
+        const gate = steps.find((step) => step.id === "release_gate" && step.uses === "join" && step.join);
+        const merges = steps.filter((step) => step.uses === "ask" && step.params?.topic === "merge");
+        if (!gate) problem = "it has no Release reviews step";
+        else if (merges.some((merge) => !ancestorsOf(steps, merge.id).has(gate.id))) problem = "the merge no longer waits for the release reviews";
+        else {
+          const peer = steps.find((step) => step.id === "architect_release") ?? steps.find((step) => step.id === "security_release");
+          added = {
+            id,
+            name: "Quality Manager release review",
+            role: "Quality Manager",
+            kind: "owner",
+            uses,
+            params: {
+              templateKey,
+              question:
+                "Release review: check each user journey you own against the combined work on rf/integration, from the code and the tests only (you run nothing and see no rendered page). May it go to the main branch?"
+            },
+            needs: has("qa_journeys") ? ["qa_journeys"] : [...(peer?.needs ?? [])],
+            guard: true
+          };
+          waits = (step) => step.id === gate.id;
+          before = steps.indexOf(gate);
+        }
+      }
+      if (added && has(id)) problem = "the step id is taken";
+      else if (added && steps.length >= MAX_STEPS) problem = "the step limit is reached";
+      if (added && !problem) {
+        steps = steps.map((step) => {
+          if (!waits(step)) return step;
+          // Listed before the other owners' step, as in the shipped copy.
+          const at = step.needs.indexOf("quality_review");
+          return { ...step, needs: at < 0 ? [...step.needs, id] : [...step.needs.slice(0, at), id, ...step.needs.slice(at)] };
+        });
+        steps.splice(before, 0, added);
+        notes.push(`Added "${added.name}".`);
+      } else {
+        logger.warn("Quality Manager step not added to a saved workflow", { ...context, reason: problem });
+        const title = `${definition.name}: no Quality Manager review was added`;
+        const open = listAttentionItems({ projectIds: [definition.projectId], status: "open" }).some((item) => item.title === title);
+        if (definition.projectId === TEMPLATE_PROJECT_ID && !open) {
+          createAttentionItem({
+            projectId: definition.projectId,
+            severity: "warning",
+            title,
+            detail: `Your changes to the "${definition.name}" workflow stay as they are, so the app could not add the Quality Manager's step: ${problem}.${delivery ? (steps.some((step) => step.params?.templateKey === "*others") ? " The other owners' review step still sends changes to the Quality Manager." : " The Quality Manager does not review these changes.") : " The Quality Manager does not check releases."}`,
+            link: `/projects/${definition.projectId}/workflows`
+          });
+        }
+      }
+    }
+    if (!notes.length) continue;
+    const timestamp = new Date().toISOString();
+    const updated: WorkflowDefinition = { ...definition, steps, version: definition.version + 1, updatedAt: timestamp };
+    putWorkflowRecord("workflow_definition", updated);
+    putWorkflowRecord<WorkflowVersion>("workflow_version", {
+      id: `${updated.id}@${updated.version}`,
+      workflowId: updated.id,
+      projectId: updated.projectId,
+      number: updated.version,
+      definition: updated,
+      author: "system",
+      note: notes.join(" "),
+      createdAt: timestamp
+    });
+    logger.info("saved workflow updated for the Quality Manager", { ...context, version: updated.version, changes: notes });
+  }
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1709,6 +1823,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 20) {
     applyUpgradeToV21();
+    return;
+  }
+  if (fromVersion === 21) {
+    applyUpgradeToV22();
     return;
   }
 
