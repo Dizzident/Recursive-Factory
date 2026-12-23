@@ -419,6 +419,8 @@ export interface HeldFiles {
   incomplete?: boolean;
   /** The branch that holds the only full copy. */
   branch?: string;
+  /** What pushes of the session's other branches held back and have not replaced. */
+  earlier?: HeldFiles[];
 }
 
 export interface SessionBranchPushRecord {

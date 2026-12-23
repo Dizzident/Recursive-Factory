@@ -120,13 +120,15 @@ function heldFilesApplied(session: Session, held: HeldFiles): boolean {
     return false;
   }
   try {
-    return defaultBranchHasHeldFiles({
-      projectId: session.projectId,
-      githubOrg: parent.githubOrg,
-      githubRepoName: parent.githubRepoName,
-      defaultBranch: parent.defaultBranch,
-      held
-    });
+    return [held, ...(held.earlier ?? [])].every((one) =>
+      defaultBranchHasHeldFiles({
+        projectId: session.projectId,
+        githubOrg: parent.githubOrg,
+        githubRepoName: parent.githubRepoName,
+        defaultBranch: parent.defaultBranch,
+        held: one
+      })
+    );
   } catch (error) {
     logger.warn("held files could not be checked", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
     return false;

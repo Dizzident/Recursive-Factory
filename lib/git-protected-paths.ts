@@ -162,7 +162,8 @@ type Reader = ReturnType<typeof reader>;
 
 /**
  * Protected files changed by the commits `tip` would send (those not in the default branch's tip). A commit changes
- * one only when its value differs from every parent's (absence is a value); in a root commit every one counts.
+ * one only when its value differs from every parent's (absence is a value). In a root commit every one counts, and so
+ * does each one the default branch has and it lacks: a merge could otherwise take that absence from it unnoticed.
  * Any entry means the branch must not be pushed as it is.
  */
 export function findProtectedChanges(git: MirrorGit, tip: string, defaultTip: string | undefined): string[] {
@@ -177,6 +178,11 @@ export function findProtectedChanges(git: MirrorGit, tip: string, defaultTip: st
     }
     const files = read.protectedFiles(commit);
     const before = parents.map((parent) => read.protectedFiles(parent));
+    if (!parents.length && defaultTip) {
+      for (const path of read.protectedFiles(defaultTip).keys()) {
+        changed.add(path);
+      }
+    }
     for (const path of new Set([...files.keys(), ...before.flatMap((map) => [...map.keys()])])) {
       if (before.every((map) => map.get(path) !== files.get(path))) {
         changed.add(path);
@@ -204,17 +210,29 @@ export function holdsMissingDerivedCommit(git: MirrorGit, remoteTip: string, tip
   return derivedCommits(git).some((derived) => read.isAncestor(derived, remoteTip) && !read.isAncestor(derived, tip));
 }
 
-/** Sources of the derived commits that the default branch has merged and whose source the branch contains. */
+/**
+ * Sources of the derived commits that the default branch took and whose source the branch contains. A derived commit
+ * that is in the default branch only as the earlier review tip under a later derived commit was not taken: the later
+ * one need not hold its work.
+ */
 function mergedSources(read: Reader, defaultTip: string, tip: string): string[] {
   const merged = new Set(read.ids(read.run(["for-each-ref", `--merged=${defaultTip}`, "--format=%(objectname)", "refs/rf-derived/"])));
   if (!merged.size) {
     return [];
   }
+  const derived = new Set(read.ids(read.run(["for-each-ref", "--format=%(objectname)", "refs/rf-derived/"])));
+  const taken = new Set([defaultTip]);
+  for (const line of read.run(["rev-list", "--parents", defaultTip]).split("\n")) {
+    const [commit, ...parents] = line.split(" ");
+    if (!derived.has(commit)) {
+      parents.forEach((parent) => taken.add(parent));
+    }
+  }
   const sources = read
     .run(["for-each-ref", `--merged=${tip}`, "--format=%(refname:lstrip=2) %(objectname)", "refs/rf-derived-source/"])
     .split("\n")
     .map((line) => line.split(" "))
-    .filter(([derived, source]) => merged.has(derived) && OBJECT_ID.test(source ?? ""))
+    .filter(([commit, source]) => merged.has(commit) && taken.has(commit) && OBJECT_ID.test(source ?? ""))
     .map(([, source]) => source);
   return sources.length ? read.ids(read.run(["merge-base", "--independent", ...sources])) : [];
 }
