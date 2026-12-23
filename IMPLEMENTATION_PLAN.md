@@ -817,3 +817,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-719 (s-1340): no record task for a session the change log already has
 
 - [x] it-719: no `Record security change from <session>` task is created, and a queued one is closed or put to a person before dispatch, when the change log on `rf/integration` already has that session's line (`lib/playbooks/owner-review.ts`, `lib/autonomy/dispatcher.ts`)
+## Scaffolding update it-768 (s-1368): plans include the change-log line for Security builder instructions
+
+- [x] it-768: `AGENTS.md`, the planner prompt and the Security planning consult say a Security builder instruction needs a change-log line in the same commit (wording only; `tests/agents-instructions.test.ts`, `tests/session-plan.test.ts`, `tests/owners-planning.test.ts`)

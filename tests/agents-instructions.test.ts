@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { DEFAULT_DISALLOWED_TOOLS, resolveDisallowedTools } from "@/lib/claude/claude-session";
+import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
 
 const HEADING = "## Working in a Recursive Factory session";
 
@@ -69,6 +70,10 @@ describe("AGENTS.md session rules", () => {
     ]) {
       expect(section).toContain(rule);
     }
+  });
+
+  it("counts a Security builder instruction as a change Security reviews, in the words the planner and consult use", () => {
+    expect(sessionSection()).toContain(BUILDER_RULE_CHANGE_LOG);
   });
 
   it("asks to reuse mock-db helpers without dropping their secret handling", () => {

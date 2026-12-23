@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { assessPlanRisk } from "@/lib/autonomy/policy";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
 import { askOwner, listConsultableOwners } from "@/lib/playbooks/consult";
 import { ownersForPlan } from "@/lib/playbooks/owner-review";
 import { UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
@@ -101,6 +102,14 @@ function buildQuestion(brief: string, paths: readonly string[], riskReasons: rea
   return `${intro}\n${capText(redactText(brief), Math.max(0, MAX_QUESTION_CHARS - intro.length - 80), "work")}`;
 }
 
+/** The same question with the change-log sentence above the work, which is capped again to make room for it. */
+function buildSecurityQuestion(brief: string, paths: readonly string[], riskReasons: readonly string[]): string {
+  const heading = "\n\n## Work\n";
+  const before = buildQuestion("", paths, riskReasons).slice(0, -heading.length);
+  const intro = `${before}\nIn a project that has \`docs/security/change-log.md\`: ${BUILDER_RULE_CHANGE_LOG} Do not advise that no line is needed.${heading}`;
+  return `${intro}${capText(redactText(brief), Math.max(0, MAX_QUESTION_CHARS - intro.length - 80), "work")}`;
+}
+
 /**
  * Asks each concerned owner before a plan is written. Never throws for one owner: an owner that cannot be asked, or whose
  * run fails, is listed as unavailable.
@@ -120,6 +129,7 @@ export async function consultPlanOwners(
   const answers: string[] = [];
   const unavailable: UnavailableOwner[] = [];
   const question = buildQuestion(brief, paths, risk.reasons);
+  const securityQuestion = buildSecurityQuestion(brief, paths, risk.reasons);
   for (const owner of owners.values()) {
     const miss = (why: UnavailableOwner["why"]) => unavailable.push({ ownerId: owner.id, ownerName: owner.name, why });
     try {
@@ -128,7 +138,8 @@ export async function consultPlanOwners(
         miss(refusal);
         continue;
       }
-      const result = await askOwner(projectId, owner.id, question, { type: input.asker }, deps);
+      const asked = owner.templateKey === "security-owner" ? securityQuestion : question;
+      const result = await askOwner(projectId, owner.id, asked, { type: input.asker }, deps);
       if (result.ok) {
         answers.push(`### ${owner.name} (confidence: ${result.answer.confidence})\n${result.answer.answer}`);
       } else {
