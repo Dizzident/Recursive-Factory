@@ -835,6 +835,13 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-771: the execution prompt asks, for each condition that limits what may happen without a person, what the code does on an unreadable input and a thrown check on every calling path, with tests (written rule only, not enforced by the app; `tests/plan-conditions.test.ts` checks only the wording)
 
+## Application update it-544 (s-1343): owner review at the integration step
+
+- [x] it-544: the merged change is reviewed on a detached copy before any check, and `rf/integration` moves only after review and checks pass
+- [x] it-544: skipped only for a matching approved result; held work is sent back or kept out; schema 24
+- [x] it-544: a retry holds work a person kept out, or that never reached the agent, until a person accepts it as finished work
+- [x] it-544: flows, overview, data model, decision 0032, security policy, threat model gap 54 and change log updated
+- [x] it-544: the real-git tests of the integration review also run as root (fixtures handed to the project's user, own code root per test); no real root run was done, only runs as a normal user
 ## Scaffolding update it-772 (s-1370): what fills the code volume
 
 - [x] it-772: the Deployment Check totals the Recursive Factory project's own code folders and home by category (all-project totals not built: no person accepted them)
@@ -871,6 +878,12 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-745: the pipeline, playbook and Admin pages show fixed sentences for error codes (`lib/error-messages.ts`, `tests/error-messages.test.tsx`)
 - [ ] it-745, follow-up: the same for Workflows ("Not done:"), Dashboard `decisionError`, project page `ask_…` and the playbook pages' `toast`
 
+## Application updates it-525, it-704, it-765 (s-1375): permission waits, related work, approval record
+
+- [x] it-765: the execution prompt always says whether a person approved the plan (`tests/plan-conditions.test.ts`; wording only, not tried with a real model)
+- [x] it-704: planner, builder and follow-up prompts list other in-flight sessions (ids, planned file paths) and recent commit ids, no titles or subjects (`lib/related-work.ts`, `tests/related-work.test.ts`; not tried with a real model)
+- [x] it-525: a tool permission with no browser attached raises an owner-only, Deny-only decision (`lib/claude/permission-requests.ts`, `tests/tool-permission-decision.test.ts`; data schema 23; fakes only)
+- [ ] it-525, person: in `manual` mode with the real CLI, confirm whether it sends `permission_request` or a `control_request` of subtype `can_use_tool`, and which reply it accepts
 ## Application update it-726 (s-1345): Quality Manager owner
 
 - [x] it-726 safety tests first: evidence filter, send-back rule, unreadable changes, no plan approval, no stop clearance (fakes only)
@@ -909,6 +922,9 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-781: `docs/design/design-system.md` cites commit 966472e as the owner's decision for the cyan accent and says a running session stays green; no colour, code or mockup changed
 
+## Application update it-803 (s-1412): the SQLite type package is a development dependency
+
+- [x] it-803: `@types/better-sqlite3` is under `devDependencies`; of the type packages only `@types/triple-beam` stays in the pruned tree (`tests/dockerfile-stages.test.ts`)
 ## Application update it-792 (s-1404): user journeys for the release check
 
 - [x] it-792: `docs/quality/user-journeys.md` written from the journeys of `SPEC.md` and the code, with covering tests or "not covered"; no code changed

@@ -16,6 +16,7 @@ import { queueOwnerBootstrapTasks } from "@/lib/playbooks/owner-guidance";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSessionById, getSystemSettings, updateSessionClaudeRuntime } from "@/lib/mock-db";
 import { detectPlanDrift } from "@/lib/plan-drift";
+import { describeRelatedWork, gatherRelatedWork } from "@/lib/related-work";
 import { makeProjectDirectory } from "@/lib/project-files";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import { prepareSessionWorkspace } from "@/lib/session-workspace";
@@ -107,7 +108,12 @@ export async function startAgentInBackground(
   const startingSession = getSessionById(session.id) ?? session;
   const drift = detectPlanDrift(startingSession, runtimeSession.claudeSessionId);
   const execution = initialExecutionPrompt(startingSession, runtimeSession.claudeSessionId, disallowedTools, drift);
-  const firstMessage = [execution, message].filter(Boolean).join("\n\n");
+  // A message into an existing conversation (owner, checks or integration send-back, a restart, a user's answer) gets a
+  // fresh list of related work. A first execution prompt already has one.
+  const followUp = message
+    ? [message, ...describeRelatedWork(gatherRelatedWork({ projectId: session.projectId, excludeSessionId: session.id, baseBranch: startingSession.baseBranch }), "build")].join("\n")
+    : undefined;
+  const firstMessage = execution ? [execution, message].filter(Boolean).join("\n\n") : followUp;
   let mode: Awaited<ReturnType<typeof runtimeSession.manager.attachOrStart>>;
   try {
     mode = await runtimeSession.manager.attachOrStart({
@@ -125,7 +131,7 @@ export async function startAgentInBackground(
       },
       message: firstMessage || undefined,
       messageKind: execution ? "execution" : "continuation",
-      followUp: message || undefined
+      followUp
     });
     noteHostReachable();
   } catch (error) {

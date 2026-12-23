@@ -7,7 +7,7 @@ import { resolveGitMode, runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { defaultSessionBranch } from "@/lib/git-worktrees";
 import { INTEGRATION_BRANCH, isCommitId } from "@/lib/integration-state";
-import type { HandBackInfo } from "@/lib/integration-state";
+import type { HandBackInfo, HandBackKind } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { patchSession } from "@/lib/mock-db";
 import { cleanRepositoryText } from "@/lib/plan-drift";
@@ -70,7 +70,7 @@ export function collectHandBackInfo(git: HandBackGit, branch: string, withFiles:
  * Collects what the next hand-back message names and stores it on the session, replacing what an earlier one stored.
  * A schema collision and failing checks get the commit only.
  */
-export function refreshHandBack(session: Session, input: { kind: "conflict" | "checks_failed"; cwd: string; mode?: GitRuntimeMode }): HandBackInfo {
+export function refreshHandBack(session: Session, input: { kind: HandBackKind; cwd: string; mode?: GitRuntimeMode }): HandBackInfo {
   const { projectId, id: sessionId, integrationState } = session;
   const context = { projectId, sessionId };
   let info: HandBackInfo = {};

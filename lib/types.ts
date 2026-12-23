@@ -121,6 +121,7 @@ export interface Session {
   instructionCandidates?: InstructionCandidate[];
   /** Where the session's accepted branch is in the integration flow. */
   integrationState?: IntegrationState;
+  reviewRecord?: SessionReviewRecord;
   /** The last `npm ci` the app ran in the session's worktree. */
   dependencyInstall?: { outcome: "installed" | "failed"; durationMs: number; at: string };
   context?: SessionContext;
@@ -152,8 +153,38 @@ export interface PriorWorkReference {
   excerpt: string;
 }
 
+/** The commit a finished-work review judged: its tree, and the commit the diff was measured from. */
+export interface JudgedChange {
+  commit: string;
+  tree: string;
+  from: string;
+}
+
+/**
+ * What was approved for a session's finished work. Written and read by the server only; the integration review is skipped
+ * only when the merged tree matches it (lib/integration-review.ts). No record, or no tree, means review again.
+ */
+export interface SessionReviewRecord extends JudgedChange {
+  /** Every owner the finished-work review asked approved exactly this commit; `ownerIds` names them. */
+  ownersApproved: boolean;
+  ownerIds: string[];
+  /** A person answered "accept" on the finished-work decision while the branch was still at `commit`. */
+  personAccepted: boolean;
+}
+
 export interface IntegrationState {
-  status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "escalated";
+  status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "changes_requested" | "awaiting_review" | "escalated";
+  /** What the owners' integration review last asked for (redacted); later reviews are shown it, until the merge. */
+  reviewRequests?: string[];
+  /** The work was held or sent back: it is accepted by a person, never automatically, and no earlier approval skips its merge review. */
+  personMustAccept?: boolean;
+  /**
+   * A person kept the work out, or it could not be sent back to the agent: it is held, whatever owners answer on a retry,
+   * until a person accepts it as finished work.
+   */
+  reacceptanceRequired?: boolean;
+  /** `awaiting_review`: the merged tree the open decision is about. */
+  heldTree?: string;
   /** Merge attempts that were sent back to the session (conflict or failing checks). */
   attempts: number;
   /** A person retried the integration after an escalation: later hand-backs are held to the spend budget. */
@@ -921,12 +952,16 @@ export interface DecisionOption {
 export type DecisionAction =
   | { type: "approve_plan"; sessionId: string }
   /** `instructionVersions`: the builder-instruction versions this decision shows; only its yes activates those. */
-  | { type: "accept_work"; sessionId: string; instructionVersions?: string[] }
+  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string }
+  /** The review of a merged change into rf/integration needs a person (lib/integration-review.ts). */
+  | { type: "integration_review"; sessionId: string; tree: string }
   | { type: "agent_question"; sessionId: string }
   | { type: "resume_session"; sessionId: string }
   | { type: "dispatch_tasks"; taskIds: string[] }
   /** Is the task already fixed by an earlier one? A person closes or keeps it. */
   | { type: "close_task"; taskId: string; fixedByTaskId: string }
+  /** A conversation waits for a tool permission with no browser attached (lib/claude/permission-requests.ts). Ids only. */
+  | { type: "tool_permission"; sessionId: string; runtimeSessionId: string; toolUseId: string; attempt: number }
   | { type: "apply_proposal"; proposalId: string }
   | { type: "policy_change"; patch: Record<string, unknown>; requestedByUserId: string }
   | { type: "record_only"; topic: "merge" | "deploy"; sessionId?: string }

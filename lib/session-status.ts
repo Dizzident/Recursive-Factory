@@ -16,6 +16,8 @@ export const INTEGRATION_STATUS_LABELS: Record<NonNullable<Session["integrationS
   merged: "Merged",
   conflict: "Conflict, sent back to the agent",
   checks_failed: "Checks failed, sent back to the agent",
+  changes_requested: "Changes requested, sent back to the agent",
+  awaiting_review: "Waiting for your decision",
   escalated: "Needs a person"
 };
 
