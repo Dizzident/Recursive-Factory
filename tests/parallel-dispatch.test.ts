@@ -304,8 +304,8 @@ describe("plan proposals while playbooks run", () => {
     const hold = new Promise<void>((resolve) => {
       release = resolve;
     });
-    enqueueBackgroundJob("playbook:long-1", () => hold);
-    enqueueBackgroundJob("playbook:long-2", () => hold);
+    enqueueBackgroundJob("playbook:long-1", () => hold, { projectId: "p-x" });
+    enqueueBackgroundJob("playbook:long-2", () => hold, { projectId: "p-x" });
     task("Tidy lib/aaa/one.ts");
     const result = await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
     expect(result).toMatchObject({ status: "dispatched", plan: "approved" });

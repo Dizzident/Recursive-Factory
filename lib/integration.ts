@@ -152,7 +152,7 @@ export function scheduleIntegration(projectId: string): boolean {
   }
   return enqueueBackgroundJob(`integration:${projectId}`, async () => {
     await runIntegration(projectId);
-  });
+  }, { projectId });
 }
 
 function queuedSessions(projectId: string): Session[] {

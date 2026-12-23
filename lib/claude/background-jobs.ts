@@ -12,6 +12,8 @@ const logger = getLogger("claude.background-jobs");
 export type JobLane = "general" | "plan";
 
 export interface EnqueueOptions {
+  /** The project the job works for. Project cleanup waits until none of its jobs is queued or running. */
+  projectId: string;
   lane?: JobLane;
   /** Higher runs first within its lane; same priority keeps arrival order. Default 0. */
   priority?: number;
@@ -19,6 +21,7 @@ export interface EnqueueOptions {
 
 interface QueuedJob {
   key: string;
+  projectId: string;
   lane: JobLane;
   priority: number;
   run: () => Promise<void>;
@@ -26,7 +29,7 @@ interface QueuedJob {
 
 interface JobState {
   queue: QueuedJob[];
-  activeKeys: Map<string, JobLane>;
+  activeKeys: Map<string, { lane: JobLane; projectId: string }>;
   queuedKeys: Set<string>;
 }
 
@@ -67,8 +70,8 @@ function currentCaps(): JobCaps {
 
 function activeIn(lane: JobLane): number {
   let count = 0;
-  for (const activeLane of activeKeys.values()) {
-    if (activeLane === lane) {
+  for (const active of activeKeys.values()) {
+    if (active.lane === lane) {
       count += 1;
     }
   }
@@ -99,7 +102,7 @@ function pump(): void {
   for (let job = nextRunnable(); job; job = nextRunnable()) {
     queue.splice(queue.indexOf(job), 1);
     queuedKeys.delete(job.key);
-    activeKeys.set(job.key, job.lane);
+    activeKeys.set(job.key, { lane: job.lane, projectId: job.projectId });
     logger.info("job start", { jobKey: job.key, lane: job.lane, active: activeKeys.size, queued: queue.length });
 
     void job
@@ -120,18 +123,18 @@ function pump(): void {
  * Jobs live in this process only: callers must persist enough state to recover after a restart.
  * Returns false when the job was deduplicated.
  */
-export function enqueueBackgroundJob(key: string, run: () => Promise<void>, options: EnqueueOptions = {}): boolean {
+export function enqueueBackgroundJob(key: string, run: () => Promise<void>, options: EnqueueOptions): boolean {
   if (activeKeys.has(key) || queuedKeys.has(key)) {
     return false;
   }
   queuedKeys.add(key);
-  queue.push({ key, lane: options.lane ?? "general", priority: options.priority ?? 0, run });
+  queue.push({ key, projectId: options.projectId, lane: options.lane ?? "general", priority: options.priority ?? 0, run });
   pump();
   return true;
 }
 
 /** Runs `work` in the plan lane and resolves with its result (a duplicate key resolves to undefined without running). */
-export function runInPlanLane<T>(key: string, work: () => Promise<T>): Promise<T | undefined> {
+export function runInPlanLane<T>(key: string, projectId: string, work: () => Promise<T>): Promise<T | undefined> {
   return new Promise<T | undefined>((resolve, reject) => {
     const queued = enqueueBackgroundJob(
       key,
@@ -142,12 +145,17 @@ export function runInPlanLane<T>(key: string, work: () => Promise<T>): Promise<T
           reject(error);
         }
       },
-      { lane: "plan", priority: 100 }
+      { projectId, lane: "plan", priority: 100 }
     );
     if (!queued) {
       resolve(undefined);
     }
   });
+}
+
+/** Whether a job of the project is queued or running. */
+export function hasProjectJobs(projectId: string): boolean {
+  return queue.some((job) => job.projectId === projectId) || [...activeKeys.values()].some((job) => job.projectId === projectId);
 }
 
 /** Resolves once every queued and running job has finished. For tests. */

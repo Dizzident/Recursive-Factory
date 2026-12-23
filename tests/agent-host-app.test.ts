@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
+import { getDb } from "@/lib/db/connection";
 import { HostClient, HostUnreachable, ProtocolMismatch } from "@/lib/agent-host/client";
 import { hostBackoffSnapshot, mayAttemptHostWork, noteHostUnreachable } from "@/lib/agent-host/backoff";
 import { reattachHostConversations } from "@/lib/agent-host/links";
@@ -275,6 +276,19 @@ describe("recovery and the host (section 27)", () => {
     expect(sent[sent.length - 1]).toMatch(/git status/);
     await waitUntil(() => getRuntimeSessionById(runtimeSessionId)?.hostState === "idle", 5000, "the app to see it running again");
     expect(getSessionById(session.id)?.status).toBe("executing");
+  });
+
+  it("does not resume a conversation whose project was deleted while its login was being read", async () => {
+    const { host, session, runtimeSessionId } = await conversationInHost();
+    await drainAgentHost({ client: host.client, timeoutMs: 3000 });
+    const updated = await host.restart({ hostVersion: "test-2" });
+    const resolveEnv = vi.fn(async () => {
+      getDb().prepare("DELETE FROM records WHERE type = 'project' AND id = ?").run(session.projectId);
+      return {};
+    });
+    const result = await reconcileHost({ client: updated.client, resolveEnv });
+    expect(resolveEnv).toHaveBeenCalledTimes(1);
+    expect(result.resumed).not.toContain(runtimeSessionId);
   });
 
   it("resumeAfterUpdate cancels a drain on a host that was not replaced", async () => {

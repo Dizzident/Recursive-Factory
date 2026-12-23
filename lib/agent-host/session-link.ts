@@ -12,6 +12,7 @@ import { isLiveState } from "@/lib/agent-host/protocol";
 import type { HostSessionInfo, HostSessionState, HostSpawnOptions } from "@/lib/agent-host/protocol";
 import { getRuntimeSessionById, updateRuntimeSession } from "@/lib/claude/runtime-session-repo";
 import type { ClaudeEvent } from "@/lib/claude/types";
+import { getProjectById } from "@/lib/mock-db";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 
 const logger = getLogger("agent-host.link");
@@ -128,6 +129,11 @@ export class HostSessionLink extends EventEmitter {
       this.applyState(info);
       this.follow();
       return "paused";
+    }
+    // Checked here, with nothing awaited before the request: the host has no database and would make the project's
+    // user and folders again.
+    if (!getProjectById(params.projectId)) {
+      throw new Error("This project was deleted.");
     }
     try {
       const started = await this.client.request<HostSessionInfo>({

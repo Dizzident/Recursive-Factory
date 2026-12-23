@@ -263,7 +263,7 @@ export default async function ProjectOverviewPage({
         </div>
       ) : null}
 
-      {query.modal === "deleteProjectModal" ? <ProjectDeleteDialog projectId={projectId} projectName={project.name} /> : null}
+      {query.modal === "deleteProjectModal" ? <ProjectDeleteDialog projectId={projectId} projectName={project.name} imported={project.repositorySource === "imported"} /> : null}
     </section>
   );
 }

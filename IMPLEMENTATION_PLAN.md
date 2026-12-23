@@ -838,13 +838,21 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-544 (s-1343): owner review at the integration step
 
 - [x] it-544: the merged change is reviewed on a detached copy before any check, and `rf/integration` moves only after review and checks pass
-- [x] it-544: skipped only for a matching approved result; held work is sent back or kept out; schema 21
+- [x] it-544: skipped only for a matching approved result; held work is sent back or kept out; schema 22
 - [x] it-544: a retry holds work a person kept out, or that never reached the agent, until a person accepts it as finished work
-- [x] it-544: flows, overview, data model, decision 0028, security policy, threat model gap 49 and change log updated
+- [x] it-544: flows, overview, data model, decision 0030, security policy, threat model gap 52 and change log updated
 ## Scaffolding update it-772 (s-1370): what fills the code volume
 
 - [x] it-772: the Deployment Check totals the Recursive Factory project's own code folders and home by category (all-project totals not built: no person accepted them)
 
+## Application updates it-534, it-535, it-536, it-617 (s-1346): live lists, deletion cleanup, GitHub disconnect, planning in the background
+
+- [x] it-534: open pages refetch when sessions, decisions, attention items or runs change (`tests/change-counters.test.ts`, `tests/live-refresh.test.tsx`; not checked in a browser)
+- [x] it-617: manual plan proposals run as background jobs in the plan lane (`tests/plan-job.test.ts`; no real Claude planning run)
+- [x] it-535: deleting a project removes its server artifacts (`tests/project-cleanup.test.ts`, fake users and groups)
+- [ ] it-535, person: after deploy, delete a throwaway project and check as root that its user, group and home are gone, and a kept code folder is root 0700
+- [x] it-536: a user can disconnect their own GitHub accounts (`tests/github-disconnect.test.tsx`, fake `fetch`)
+- [ ] it-536, person: after deploy, disconnect a throwaway GitHub connection and check at GitHub that the token was revoked
 ## Scaffolding update it-759 (s-1364): the published port
 
 - [x] it-759: the app's port is published on 127.0.0.1 by default, `RF_HOST_BIND` opens it, and the container report flags any entry it reads under `ports:` that does not read as loopback (approved by the project owner, decision dec-c5f38eb0690d; takes effect at the operator's web deploy, not built or deployed here)

@@ -37,6 +37,7 @@ import type { OneShotRunner, SessionPlanResult } from "@/lib/claude/session-plan
 import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
+import { isPlanJobActive } from "@/lib/plan-job";
 import { areasFromPaths, changedPathsFromPlanText, firstConflict, predictAreas, SHAREABLE_AREAS } from "@/lib/dispatch/areas";
 import type { ReasonCode } from "@/lib/dispatch/cadence";
 import { isProjectLocked, withProjectLock } from "@/lib/dispatch/lock";
@@ -519,7 +520,7 @@ function makePlan(
   const agentId = defaultAgentFor(project)!;
   const failed = (reason: string): MadePlan => ({ result: { ok: false, reason, authUnavailable: false } });
   // Plans run in their own lane of the background job queue, so they never wait behind long playbook runs.
-  return runInPlanLane(`plan:${projectId}:${tasks.map((task) => task.id).join(",")}`, async (): Promise<MadePlan> => {
+  return runInPlanLane(`plan:${projectId}:${tasks.map((task) => task.id).join(",")}`, projectId, async (): Promise<MadePlan> => {
     // Prepared when the plan's turn comes, so it reads the latest accepted work.
     const checkout = preparePlanCheckout({ projectId, userId: actor, brief, briefChoosesBranches: false, mode: deps.gitMode });
     if (!checkout.ok) {
@@ -795,6 +796,12 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     });
     if (!revised.ok) {
       logger.warn("could not revise a plan after owner review", context);
+      break;
+    }
+    // A person may have acted, or a manual plan job may be writing this session's plan, while this revision was made.
+    const current = getSessionById(sessionId);
+    if (!current || isPlanJobActive(current) || current.status !== "approved") {
+      logger.info("a plan revision was not saved: the session is being planned or has moved on", { ...context, status: current?.status });
       break;
     }
     facts = planFacts(revised, facts.owners);

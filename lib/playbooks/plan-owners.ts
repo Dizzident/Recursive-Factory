@@ -69,7 +69,7 @@ export function needsPlanningConsult(tasks: readonly ImprovementTask[]): boolean
 export interface UnavailableOwner {
   ownerId: string;
   ownerName: string;
-  why: "spend_limit" | "failure_limit" | "failed";
+  why: "spend_limit" | "failure_limit" | "failed" | "time_limit";
 }
 
 export interface PlanConsult {
@@ -81,7 +81,8 @@ export interface PlanConsult {
 const WHY: Record<UnavailableOwner["why"], string> = {
   spend_limit: "it would go over your Claude budget",
   failure_limit: "its last runs kept failing",
-  failed: "its run failed"
+  failed: "its run failed",
+  time_limit: "the time limit for planning consults was reached"
 };
 
 export function describeUnavailableOwners(unavailable: readonly UnavailableOwner[]): string {
@@ -115,7 +116,15 @@ function buildSecurityQuestion(brief: string, paths: readonly string[], riskReas
  * run fails, is listed as unavailable.
  */
 export async function consultPlanOwners(
-  input: { projectId: string; brief: string; knownPaths?: readonly string[]; asker: "dispatcher" | "planner"; sessionId?: string },
+  input: {
+    projectId: string;
+    brief: string;
+    knownPaths?: readonly string[];
+    asker: "dispatcher" | "planner";
+    sessionId?: string;
+    /** Epoch ms after which no further consult starts. Manual planning sets it; dispatched planning has none. */
+    deadline?: number;
+  },
   deps: OwnerRunDeps = {}
 ): Promise<PlanConsult> {
   const { projectId, brief, sessionId } = input;
@@ -132,6 +141,10 @@ export async function consultPlanOwners(
   const securityQuestion = buildSecurityQuestion(brief, paths, risk.reasons);
   for (const owner of owners.values()) {
     const miss = (why: UnavailableOwner["why"]) => unavailable.push({ ownerId: owner.id, ownerName: owner.name, why });
+    if (input.deadline !== undefined && Date.now() >= input.deadline) {
+      miss("time_limit");
+      continue;
+    }
     try {
       const refusal = guardOwnerRun(owner);
       if (refusal) {

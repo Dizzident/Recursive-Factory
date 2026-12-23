@@ -16,7 +16,7 @@ describe("background jobs", () => {
     };
 
     for (const key of ["a", "b", "c", "d"]) {
-      expect(enqueueBackgroundJob(key, job(key))).toBe(true);
+      expect(enqueueBackgroundJob(key, job(key), { projectId: "p-x" })).toBe(true);
     }
     await waitForBackgroundJobsForTests();
 
@@ -28,13 +28,13 @@ describe("background jobs", () => {
     const results: string[] = [];
     expect(enqueueBackgroundJob("same", async () => {
       throw new Error("boom");
-    })).toBe(true);
+    }, { projectId: "p-x" })).toBe(true);
     expect(enqueueBackgroundJob("same", async () => {
       results.push("duplicate");
-    })).toBe(false);
+    }, { projectId: "p-x" })).toBe(false);
     expect(enqueueBackgroundJob("other", async () => {
       results.push("other");
-    })).toBe(true);
+    }, { projectId: "p-x" })).toBe(true);
 
     await waitForBackgroundJobsForTests();
     expect(results).toEqual(["other"]);

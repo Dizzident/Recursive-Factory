@@ -590,18 +590,21 @@ describe("what finished work records and shows", () => {
     return runner;
   }
   const judged = { commit: COMMIT, tree: "d".repeat(40), from: "c".repeat(40) };
+  // There is no checkout behind the fake runner, so whether it has scripts is stated too: reading package.json from the
+  // shared checkout would depend on the real-git tests above, which are skipped as root.
+  const hasScript = () => true;
 
   it("records the owners' approval of the commit they judged, and names that commit in a decision", async () => {
     setPolicy("autonomous");
     const session = executingSession();
-    const result = await evaluateFinishedSession(session.id, { runner: judging(), owner: { oneShot: owners().oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never });
+    const result = await evaluateFinishedSession(session.id, { runner: judging(), hasScript, owner: { oneShot: owners().oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never });
     expect(result.action).toBe("accepted");
     const record = getSessionById(session.id)!.reviewRecord!;
     expect(record).toMatchObject({ ...judged, ownersApproved: true, personAccepted: false });
     expect(record.ownerIds.length).toBeGreaterThan(0);
 
     const asked = executingSession();
-    await evaluateFinishedSession(asked.id, { runner: judging(), owner: { oneShot: owners(ESCALATE).oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never });
+    await evaluateFinishedSession(asked.id, { runner: judging(), hasScript, owner: { oneShot: owners(ESCALATE).oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never });
     expect(getSessionById(asked.id)!.reviewRecord).toMatchObject({ ...judged, ownersApproved: false });
     const item = listAttentionItems({ status: "open" }).find((entry) => entry.decision?.action.type === "accept_work" && entry.decision.action.sessionId === asked.id)!;
     expect(item.decision!.action).toMatchObject({ reviewedCommit: COMMIT });
@@ -611,7 +614,7 @@ describe("what finished work records and shows", () => {
     setPolicy("autonomous");
     const session = executingSession();
     patchSession(session.id, { integrationState: { status: "changes_requested", attempts: 1, queuedAt: "", updatedAt: "", personMustAccept: true } });
-    const result = await evaluateFinishedSession(session.id, { runner: judging(), owner: { oneShot: owners().oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never, gitMode: "mock" });
+    const result = await evaluateFinishedSession(session.id, { runner: judging(), hasScript, owner: { oneShot: owners().oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never, gitMode: "mock" });
     expect(result.action).toBe("asked");
   });
 
@@ -624,7 +627,7 @@ describe("what finished work records and shows", () => {
       if (input.args.at(-1) === "HEAD^{commit}" && (heads += 1) === 1) return { status: 0, stdout: `${"e".repeat(40)}\n`, stderr: "", timedOut: false };
       return inner(input);
     };
-    await evaluateFinishedSession(session.id, { runner, owner: { oneShot: owners().oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never });
+    await evaluateFinishedSession(session.id, { runner, hasScript, owner: { oneShot: owners().oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never });
     expect(heads).toBeGreaterThan(1);
     expect(getSessionById(session.id)!.reviewRecord).toBeUndefined();
   });
@@ -647,14 +650,14 @@ describe("what finished work records and shows", () => {
 
     setPolicy("balanced");
     const workflow = owners();
-    await evaluateFinishedSession(session.id, { runner: judging(), owner: { oneShot: workflow.oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never, gitMode: "mock" });
+    await evaluateFinishedSession(session.id, { runner: judging(), hasScript, owner: { oneShot: workflow.oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never, gitMode: "mock" });
     expect(workflow.seen[0].prompt).toContain("MERGE-REQUEST");
   });
 });
 
-describe("the v21 upgrade", () => {
+describe("the v22 upgrade", () => {
   it("runs twice, and on a database with no version", () => {
-    for (const version of ["20", "0"]) {
+    for (const version of ["21", "0"]) {
       writeMetadataValue("data_schema_version", version);
       runDataUpgrades();
       runDataUpgrades();

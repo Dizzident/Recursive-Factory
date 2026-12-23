@@ -361,6 +361,11 @@ export function listRuntimeSessionsForAppSession(appSessionId: string): ClaudeRu
   return rows.map(toRuntimeRow);
 }
 
+export function listRuntimeSessionsForProject(projectId: string): ClaudeRuntimeSessionRow[] {
+  const rows = getDb().prepare("SELECT * FROM claude_runtime_sessions WHERE project_id = ?").all(projectId) as RuntimeSessionDbRow[];
+  return rows.map(toRuntimeRow);
+}
+
 export function listRuntimeSessionsByStatuses(statuses: ClaudeRuntimeSessionStatus[]): ClaudeRuntimeSessionRow[] {
   if (!statuses.length) {
     return [];
