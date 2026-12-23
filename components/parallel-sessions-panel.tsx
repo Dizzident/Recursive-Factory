@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import type { UpdaterOutcome } from "@/lib/host-updater/status";
 import type { ParallelSummary } from "@/lib/parallel/summary";
 import { formatSeconds, INTEGRATION_STATUS_LABELS } from "@/lib/session-status";
 
@@ -9,6 +10,48 @@ const INTEGRATION_LABEL: Record<ParallelSummary["integration"]["status"], string
   ready: "Ready",
   attention: "Needs attention"
 };
+
+/** One sentence per outcome of the host updater; its colour always comes with these words. */
+export const UPDATER_MESSAGES: Record<UpdaterOutcome, { tone: "text-muted" | "text-warning" | "text-danger"; text: string }> = {
+  up_to_date: { tone: "text-muted", text: "No new version on the server." },
+  busy: { tone: "text-muted", text: "Skipped for now: the app is busy. The updater tries again in 15 minutes." },
+  integration_attention: { tone: "text-warning", text: "Waiting: the integration branch needs attention. See Integration branch above." },
+  no_record: { tone: "text-warning", text: "Waiting: the updater does not know which version is running. Record it on the server, see docs/HOST_UPDATER.md." },
+  update_waiting: { tone: "text-warning", text: "A newer version is waiting. The updater only reports: deploy it by hand, see docs/HOST_UPDATER.md." },
+  integration_unavailable: {
+    tone: "text-warning",
+    text: "The integration branch has work the server does not have yet, so the updater cannot compare the two. Update the server by hand, see docs/HOST_UPDATER.md."
+  },
+  check_failed: { tone: "text-danger", text: "The updater could not check the app or the server, so it did nothing. Read its log on the server, see docs/HOST_UPDATER.md." }
+};
+
+const utcMinute = (time: string) => `${time.slice(0, 16).replace("T", " ")} UTC`;
+
+function ServerUpdates({ status }: { status: ParallelSummary["updater"] }) {
+  if (!status || status.state === "missing") return null;
+  return (
+    <div>
+      <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Server Updates</h3>
+      {status.state === "rejected" ? (
+        <p className="mt-1 text-sm text-muted">Updater status could not be read</p>
+      ) : status.stale ? (
+        // The old outcome is left out, so it never looks current.
+        <p className="mt-1 text-sm text-warning">
+          The updater has not reported since {utcMinute(status.report.time)}. Check the timer on the server, see docs/HOST_UPDATER.md.
+        </p>
+      ) : (
+        <>
+          <p className={`mt-1 text-sm ${UPDATER_MESSAGES[status.report.outcome].tone}`}>{UPDATER_MESSAGES[status.report.outcome].text}</p>
+          <p className="mt-1 text-xs text-muted">
+            Checked {utcMinute(status.report.time)}
+            {status.report.deployed ? ` • Running version ${status.report.deployed.slice(0, 7)}` : ""}
+            {status.report.candidate ? ` • Waiting version ${status.report.candidate.slice(0, 7)}` : ""}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
 
 /** Sessions running now against the limit, what is waiting and why, and the state of the integration branch. */
 export function ParallelSessionsPanel({ projectId, summary }: { projectId: string; summary: ParallelSummary }) {
@@ -123,6 +166,8 @@ export function ParallelSessionsPanel({ projectId, summary }: { projectId: strin
           </ul>
         </div>
       ) : null}
+
+      <ServerUpdates status={summary.updater} />
     </article>
   );
 }

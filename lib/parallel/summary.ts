@@ -1,9 +1,12 @@
 import { ciRunUrl, readCiState } from "@/lib/ci-watch/state";
 import { getWaitingBatches } from "@/lib/autonomy/dispatcher";
 import type { WaitingBatch } from "@/lib/autonomy/dispatcher";
+import { readUpdaterStatus } from "@/lib/host-updater/status";
+import type { UpdaterStatus } from "@/lib/host-updater/status";
 import { getProjectIntegrationState } from "@/lib/integration-state";
 import { getParentRepositoryByProjectId, listSessionsForProject } from "@/lib/mock-db";
 import { effectiveSessionLimit, runningSessions, sessionCapacity } from "@/lib/parallel/capacity";
+import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type { IntegrationBranchState, Session } from "@/lib/types";
 
 export interface ParallelSummary {
@@ -17,6 +20,8 @@ export interface ParallelSummary {
   integration: IntegrationBranchState;
   /** Latest GitHub CI result of each watched branch (lib/ci-watch). */
   ci: Array<{ branch: string; passed: boolean; commit: string; at: string; url: string }>;
+  /** What the host updater last reported; it covers the whole server, so only the factory's own project has it. */
+  updater: UpdaterStatus | null;
   /** Unfinished sessions whose last `npm ci` failed: the newest few and how many there are in all. */
   failedInstalls: { total: number; newest: Array<{ id: string; title: string; durationMs: number }> };
   /** Accepted sessions and where their branch is in the integration flow. */
@@ -68,6 +73,7 @@ export function buildParallelSummary(projectId: string): ParallelSummary {
     waitingBatches: getWaitingBatches(projectId),
     integration: getProjectIntegrationState(projectId),
     ci: ciResults(projectId),
+    updater: projectId === TEMPLATE_PROJECT_ID ? readUpdaterStatus() : null,
     failedInstalls: failedInstalls(sessions),
     integrationSessions: sessions
       .filter((session) => session.integrationState)
