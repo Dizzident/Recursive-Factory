@@ -47,6 +47,7 @@ import type {
   Agent,
   AgentVersionNote,
   AttentionItem,
+  ChangeVersion,
   ClaudeUsageRecord,
   ClaudeUsageSource,
   ClaudeTokenUsage,
@@ -128,7 +129,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "20";
+export const CURRENT_DATA_SCHEMA_VERSION = "21";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -571,10 +572,37 @@ function upsertRecord(type: string, id: string, value: unknown): void {
     `
     )
     .run(type, id, JSON.stringify(value), createdAt, updatedAt);
+  countChange(type, value);
 }
 
 function deleteRecord(type: string, id: string): void {
+  // Read first: the counter to bump is the deleted row's project's.
+  const removed = WATCHED_TYPES.has(type) ? getRecord<unknown>(type, id) : undefined;
   db().prepare("DELETE FROM records WHERE type = ? AND id = ?").run(type, id);
+  if (removed) countChange(type, removed);
+}
+
+// --- Change counters: open pages compare them to know when to refetch (app/api/changes) ---
+
+/** Record types whose writes and deletes count. Decisions are attention items. */
+const WATCHED_TYPES: ReadonlySet<string> = new Set([TYPE_SESSION, TYPE_ATTENTION_ITEM, TYPE_PLAYBOOK_RUN]);
+
+const changeKey = (projectId: string) => `changes:${projectId}`;
+/** `membersOnly` attention items count apart, so their changes are reported to members only. */
+const membersChangeKey = (projectId: string) => `changes_members:${projectId}`;
+
+/** Called by `upsertRecord` and `deleteRecord`, the only writers of the watched types, so no caller can miss it. */
+function countChange(type: string, value: unknown): void {
+  if (!WATCHED_TYPES.has(type)) return;
+  const record = value as { projectId?: unknown; membersOnly?: unknown };
+  if (typeof record.projectId !== "string") return;
+  const key = type === TYPE_ATTENTION_ITEM && record.membersOnly ? membersChangeKey(record.projectId) : changeKey(record.projectId);
+  db().prepare("INSERT INTO metadata (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1").run(key);
+}
+
+function deleteChangeCounters(projectId: string): void {
+  deleteMetadata(changeKey(projectId));
+  deleteMetadata(membersChangeKey(projectId));
 }
 
 function listRecords<T>(type: string): T[] {
@@ -1556,6 +1584,15 @@ function applyUpgradeToV20(): void {
   // Nothing to rewrite.
 }
 
+/**
+ * v21: change counters (`metadata`, `changes:<project>`), the optional session field `planJob` and the
+ * `project_cleanup:<project>` records of project deletion, so no stored record changes. The bump stops older code, which
+ * would reuse a deleted project's id while its cleanup is pending, from running on the database.
+ */
+function applyUpgradeToV21(): void {
+  // Nothing to rewrite.
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1639,6 +1676,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 19) {
     applyUpgradeToV20();
+    return;
+  }
+  if (fromVersion === 20) {
+    applyUpgradeToV21();
     return;
   }
 
@@ -2334,6 +2375,8 @@ function rollbackProjectCreation(projectId: string): void {
   for (const { templateKey } of OWNER_TEMPLATES) {
     deleteMetadata(ownerTemplateMarker(projectId, templateKey));
   }
+  // Last: the deletes above count as changes.
+  deleteChangeCounters(projectId);
   removeMirrorsAfterDeletion(projectId);
 }
 
@@ -2731,6 +2774,8 @@ export async function deleteProjectWithOptions(input: {
       deleteDerivedRecordsForProject(input.projectId);
       deleteRepositoriesForProject(input.projectId);
       deleteRecord(TYPE_PROJECT, input.projectId);
+      // Last: the deletes above count as changes.
+      deleteChangeCounters(input.projectId);
     });
 
     deleteTransaction();
@@ -5853,6 +5898,22 @@ export function pageOwnersChat(scope: ListScope, projectId: string, page: PageRe
 export type AttentionListFilters = ListFilters & { kind?: "decision" | "info" };
 
 /** Administrators see every project, others their own; `membersOnly` items need membership for every role. */
+/**
+ * The numbers an open page compares: the sum of the change counters the user may see and the number of projects in that
+ * scope, with the scope of the attention list (administrators every project, members-only changes to members only).
+ */
+export function readChangeVersion(userId: string): ChangeVersion {
+  const scope = attentionScopeForUser(userId);
+  const sum = (sql: string, ...params: string[]) => (db().prepare(`SELECT COALESCE(SUM(CAST(value AS INTEGER)), 0) AS total FROM metadata WHERE ${sql}`).get(...params) as { total: number }).total;
+  const listed = (keys: string[]) => sum("key IN (SELECT value FROM json_each(?))", JSON.stringify(keys));
+  // ':' + 1 is ';', so the range is exactly the keys that start with "changes:".
+  const open = scope.projectIds === null ? sum("key >= ? AND key < ?", "changes:", "changes;") : listed(scope.projectIds.map(changeKey));
+  return {
+    changes: open + listed(scope.memberProjectIds.map(membersChangeKey)),
+    projects: scope.projectIds === null ? listAllProjects().length : scope.projectIds.length
+  };
+}
+
 export function attentionScopeForUser(userId: string): ListScope {
   const user = getUserById(userId);
   if (!user) return { projectIds: [], memberProjectIds: [] };

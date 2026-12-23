@@ -22,6 +22,7 @@ vi.mock("next/headers", () => ({
   }))
 }));
 vi.mock("@/components/auto-refresh", () => ({ AutoRefresh: () => null }));
+vi.mock("@/components/live-refresh", () => ({ LiveRefresh: () => null }));
 vi.mock("@/components/main-nav", () => ({ MainNav: ({ attentionCount }: { attentionCount: number }) => <nav data-attention={attentionCount} /> }));
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode } & Record<string, unknown>) => (

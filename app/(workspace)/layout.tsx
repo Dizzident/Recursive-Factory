@@ -2,9 +2,10 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 
+import { LiveRefresh } from "@/components/live-refresh";
 import { MainNav } from "@/components/main-nav";
 import { requireSessionUser, signOut } from "@/lib/auth";
-import { countOpenAttentionForUser, listActiveUsersWithDefaultPasswords } from "@/lib/mock-db";
+import { countOpenAttentionForUser, listActiveUsersWithDefaultPasswords, readChangeVersion } from "@/lib/mock-db";
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
 
 async function signOutAction() {
@@ -22,6 +23,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
 
   return (
     <div className="rf-shell flex min-h-screen flex-col">
+      <LiveRefresh version={readChangeVersion(user.id)} />
       <header className="border-b border-accent bg-black">
         <div className="mx-auto flex h-16 w-full max-w-384 items-center justify-between gap-4 px-6">
           <div className="flex items-center gap-8">

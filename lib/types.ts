@@ -1025,3 +1025,9 @@ export interface AutopilotAuditEntry {
   refs?: Record<string, string>;
   createdAt: string;
 }
+
+/** What an open page compares to know whether to refetch (app/api/changes). Numbers only. */
+export interface ChangeVersion {
+  changes: number;
+  projects: number;
+}

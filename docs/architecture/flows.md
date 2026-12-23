@@ -17,6 +17,11 @@ Owner: Architect. Background: `../AUTONOMY.md`, `../PARALLEL_SESSIONS.md`, `../A
 - **Limits** (`lib/parallel/capacity.ts`): the project's `maxParallelSessions` (default 2, factory 3), never above the global cap (default 4). Starts reserve a slot.
 - **Waits**: budget guard (`lib/autonomy/guards.ts`; also checked before a dispatched plan is written or revised and before recovery resumes a session, `../AUTONOMY.md` "Budget questions"), failure holds (5 to 60 minutes), usage limit (`lib/dispatch/usage-limit.ts`), host backoff. A rejected plan closes its session and holds its tasks 24 hours.
 
+## Live refresh
+
+- `upsertRecord` and `deleteRecord` (`lib/mock-db.ts`) add one to a per-project counter for every write or delete of a `session`, `attention_item` (decisions included) or `playbook_run`; `membersOnly` items count apart. Other types do not count.
+- The workspace layout renders with the numbers (`readChangeVersion`), and `components/live-refresh.tsx` asks `GET /api/changes` every 10 seconds while the tab is visible. When the numbers differ it calls `router.refresh()`, which re-reads the page's server data and keeps client state (`../decisions/0027-live-refresh-change-counters.md`).
+
 ## Planning
 
 - Dispatched plans run in their own lane (`runInPlanLane`, `lib/claude/background-jobs.ts`) as a read-only one-shot (`lib/claude/session-plan.ts`).

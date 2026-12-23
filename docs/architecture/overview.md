@@ -48,6 +48,7 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 | `lib/project-files.ts` | file work in project homes and checkouts, run as the project's user (`../decisions/0022-project-file-work-as-project-user.md`) |
 | `lib/maintenance/` | the `disk_maintenance` job: disk alert and removal of `node_modules` in finished worktrees (not `maintenance-command.ts`) |
 | `lib/maintenance-command.ts` | allow-listed maintenance commands, without database imports (the Claude auto-update and its operator check) |
+| `app/api/changes`, `components/live-refresh.tsx` | the change check open pages poll, and the refetch when it moves (`../decisions/0027-live-refresh-change-counters.md`) |
 | `lib/logging/`, `lib/scheduler.ts`, `lib/startup.ts`, `lib/feedback/` | logging, scheduled jobs, boot, user feedback |
 | `scripts/` | container entrypoint, data upgrade check, agent host, operator deploy scripts and maintenance check (`build-agent-host.mjs` bundles the host, its control tool and the check) |
 | `tests/` | Vitest suite |
