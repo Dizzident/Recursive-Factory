@@ -1,0 +1,483 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+const agentStart = vi.hoisted(() => vi.fn(async (input: { sessionId: string; message?: string }) => ({ ok: true as const, runtimeSessionId: `rs-${input.sessionId}`, alreadyRunning: false })));
+vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: agentStart }));
+
+import { runDecisionContinuation } from "@/lib/autonomy/continuations";
+import { answerDecision } from "@/lib/autonomy/decisions";
+import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
+import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
+import { clearFailures } from "@/lib/autonomy/guards";
+import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
+import { enqueueIntegration, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
+import type { IntegrationDeps } from "@/lib/integration";
+import { diffHardStopPaths, reviewFinishedWork } from "@/lib/playbooks/owner-review";
+import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
+import {
+  CURRENT_DATA_SCHEMA_VERSION,
+  createSession,
+  getDataSchemaVersionForTests,
+  getParentRepositoryByProjectId,
+  getSessionById,
+  getSystemSettings,
+  installOwnerTemplatesForProject,
+  listAttentionItems,
+  listAutopilotAudit,
+  listPlaybooks,
+  patchSession,
+  runDataUpgrades,
+  setProjectMaxParallelSessions,
+  setSessionPlan,
+  transitionSessionStatus,
+  writeMetadataValue
+} from "@/lib/mock-db";
+import type { SessionReviewRecord } from "@/lib/types";
+import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+
+const shared = () => join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
+const integrationPath = () => integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
+const defaultBranch = () => getParentRepositoryByProjectId(PROJECT)!.defaultBranch;
+
+function git(cwd: string, ...args: string[]) {
+  return execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+function write(root: string, file: string, content: string) {
+  mkdirSync(dirname(join(root, file)), { recursive: true });
+  writeFileSync(join(root, file), content);
+}
+
+const AUTH = "lib/auth/session.ts";
+const POLICY = "docs/security/policy.md";
+const PROTECTED = "lib/workflows/templates.ts";
+
+function setupRepo() {
+  const repo = shared();
+  rmSync(join(repo, ".."), { recursive: true, force: true });
+  mkdirSync(repo, { recursive: true });
+  writeDefaultGitIdentity(ensureProjectUnixIdentity(PROJECT));
+  execFileSync("git", ["init", "-q", "-b", defaultBranch(), repo]);
+  write(repo, "package.json", JSON.stringify({ scripts: { typecheck: "x", test: "y" } }));
+  write(repo, AUTH, "export const a = 1;\n");
+  write(repo, POLICY, "# Policy\nOLD-POLICY\n");
+  write(repo, PROTECTED, "export const t = 1;\n");
+  write(repo, "IMPLEMENTATION_PLAN.md", "# Plan\n- [ ] one\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "base");
+  git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, "HEAD");
+  return repo;
+}
+
+/** A branch with one commit writing `files` on top of `from`, then back to the default branch. */
+function branchWith(branch: string, files: Record<string, string>, from = defaultBranch()) {
+  const repo = shared();
+  git(repo, "checkout", "-q", "-b", branch, from);
+  for (const [file, content] of Object.entries(files)) write(repo, file, content);
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", `work on ${branch}`);
+  git(repo, "checkout", "-q", defaultBranch());
+}
+
+let queued = 0;
+
+/** An accepted session on `branch`, queued for integration. */
+function queue(branch: string, record?: Partial<SessionReviewRecord>) {
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: `Work on ${branch}` });
+  setSessionPlan(session.id, "Steps:\n1. Do it");
+  patchSession(session.id, { branchName: branch });
+  transitionSessionStatus(session.id, "completed");
+  if (record) patchSession(session.id, { reviewRecord: recordFor(branch, record) });
+  enqueueIntegration(session.id);
+  queued += 1;
+  patchSession(session.id, { integrationState: { ...getSessionById(session.id)!.integrationState!, queuedAt: new Date(Date.UTC(2030, 0, 1, 0, 0, queued)).toISOString() } });
+  return session.id;
+}
+
+function recordFor(branch: string, extra: Partial<SessionReviewRecord> = {}): SessionReviewRecord {
+  const repo = shared();
+  return {
+    commit: git(repo, "rev-parse", branch),
+    tree: git(repo, "rev-parse", `${branch}^{tree}`),
+    from: git(repo, "merge-base", defaultBranch(), branch),
+    ownersApproved: false,
+    ownerIds: [],
+    personAccepted: false,
+    ...extra
+  };
+}
+
+const ownerIds = () => listPlaybooks({ projectIds: [PROJECT] }).map((playbook) => playbook.id);
+const tip = () => git(shared(), "rev-parse", "rf/integration");
+const state = (id: string) => getSessionById(id)!.integrationState!;
+const openReviews = () => listAttentionItems({ status: "open" }).filter((item) => item.decision?.action.type === "integration_review");
+
+type Verdict = Record<string, unknown> | (() => never);
+const APPROVE = { decision: "approve", summary: "Fine." };
+const CHANGES = { decision: "request_changes", summary: "No.", reasons: ["Add the missing check."] };
+const ESCALATE = { decision: "escalate", summary: "A person should look.", recommendation: "Look." };
+
+function owners(verdict: Verdict = APPROVE, during?: (input: ClaudeOneShotInput) => void) {
+  const seen: ClaudeOneShotInput[] = [];
+  const oneShot = async (input: ClaudeOneShotInput) => {
+    seen.push(input);
+    during?.(input);
+    const answer = typeof verdict === "function" ? verdict() : verdict;
+    return { ok: true as const, text: JSON.stringify(answer), costUsd: 0.01 };
+  };
+  return { seen, oneShot };
+}
+
+function checks(options: { fail?: boolean; during?: () => void } = {}) {
+  const calls: string[] = [];
+  const runner: CheckoutRunner = async ({ command, args }) => {
+    calls.push(`${command} ${args.join(" ")}`);
+    if (args[0] === "test") options.during?.();
+    return { status: options.fail && args[0] === "test" ? 1 : 0, stdout: "", stderr: "", timedOut: false };
+  };
+  return { runner, calls };
+}
+
+const run = (deps: IntegrationDeps = {}) => runIntegration(PROJECT, { mode: "real", hasScript: () => true, startAgent: agentStart as never, ...deps });
+
+beforeEach(() => {
+  clearBusyProject();
+  clearQueuedTasks();
+  agentStart.mockClear();
+  setProjectMaxParallelSessions(PROJECT, 2);
+  installOwnerTemplatesForProject(PROJECT, { enableSchedules: false });
+  for (const id of ownerIds()) clearFailures("playbook", id);
+});
+
+describe.skipIf(process.getuid?.() === 0)("the review of a merge, with real git", () => {
+  it("has the merged change reviewed before any check, reading documents from before the merge", async () => {
+    setupRepo();
+    const before = git(shared(), "rev-parse", "HEAD");
+    branchWith("rf/session-a", { [AUTH]: "export const a = 'MERGED-LINE';\n", [POLICY]: "# Policy\nOLD-POLICY\nMore rules: ask first.\n" });
+    const id = queue("rf/session-a");
+    const { runner, calls } = checks();
+    const reads: Array<{ head: string; policy: string; checks: number }> = [];
+    const fake = owners(APPROVE, (input) => reads.push({ head: git(input.cwd!, "rev-parse", "HEAD"), policy: readFileSync(join(input.cwd!, POLICY), "utf8"), checks: calls.length }));
+    expect(await run({ runner, owner: { oneShot: fake.oneShot } })).toMatchObject([{ result: "merged" }]);
+    expect(reads[0]).toEqual({ head: before, policy: "# Policy\nOLD-POLICY\n", checks: 0 });
+    expect(fake.seen[0].prompt).toContain("MERGED-LINE");
+    expect(tip()).toBe(state(id).mergedCommit);
+    expect(git(integrationPath(), "symbolic-ref", "HEAD")).toBe("refs/heads/rf/integration");
+  });
+
+  it("shows the owners a resolved conflict, not only the branch", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { "IMPLEMENTATION_PLAN.md": "# Plan\n- [ ] one\n- [ ] from a\n" });
+    branchWith("rf/session-b", { "IMPLEMENTATION_PLAN.md": "# Plan\n- [ ] one\n- [ ] from b\n" });
+    queue("rf/session-a");
+    const b = queue("rf/session-b", { ownersApproved: true, ownerIds: ownerIds() });
+    const fake = owners();
+    expect((await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } })).map((outcome) => outcome.result)).toEqual(["merged", "merged"]);
+    // Approved as a branch, but the merged tree is another one.
+    const prompt = fake.seen.at(-1)!.prompt;
+    expect(prompt).toContain("+- [ ] from b");
+    expect(state(b).status).toBe("merged");
+    expect(readFileSync(join(integrationPath(), "IMPLEMENTATION_PLAN.md"), "utf8")).toContain("from a\n- [ ] from b");
+  });
+
+  it("skips the owners only for the exact tree they, or a person, approved", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+    queue("rf/session-a", { ownersApproved: true, ownerIds: ownerIds() });
+    const fake = owners();
+    expect(await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } })).toMatchObject([{ result: "merged" }]);
+    expect(fake.seen).toHaveLength(0);
+  });
+
+  it.each([
+    ["an owner that did not approve", { ownersApproved: true, ownerIds: ["someone-else"] }],
+    ["no approval", {}],
+    ["another tree", { ownersApproved: true, personAccepted: true, tree: "b".repeat(40) }],
+    ["no tree", { ownersApproved: true, personAccepted: true, tree: "" }]
+  ])("reviews again with %s", async (_name, record) => {
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+    queue("rf/session-a", { ownerIds: ownerIds(), ...record });
+    const fake = owners();
+    await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } });
+    expect(fake.seen.length).toBeGreaterThan(0);
+  });
+
+  it("reviews again when the work was judged from a commit the integration branch does not hold", async () => {
+    setupRepo();
+    branchWith("feature", { [AUTH]: "export const a = 'NEVER-REVIEWED';\n" });
+    branchWith("rf/session-a", { "lib/auth/other.ts": "export {};\n" }, "feature");
+    queue("rf/session-a", { from: git(shared(), "rev-parse", "feature"), ownersApproved: true, personAccepted: true, ownerIds: ownerIds() });
+    const fake = owners();
+    await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } });
+    expect(fake.seen[0].prompt).toContain("NEVER-REVIEWED");
+  });
+
+  it("asks a person about a protected file, unless a person accepted this very result", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [PROTECTED]: "export const t = 2;\n" });
+    const before = git(shared(), "rev-parse", "HEAD");
+    const a = queue("rf/session-a", { ownersApproved: true, ownerIds: ownerIds() });
+    const { runner, calls } = checks();
+    expect(await run({ runner, owner: { oneShot: owners().oneShot } })).toMatchObject([{ result: "held" }]);
+    expect(calls).toEqual([]);
+    expect(tip()).toBe(before);
+    expect(state(a).status).toBe("awaiting_review");
+    expect(openReviews()).toHaveLength(1);
+    expect(openReviews()[0].detail).toContain(PROTECTED);
+    expect(openReviews()[0].decision!.options.map((option) => option.id)).toEqual(["send_back", "keep_out"]);
+
+    branchWith("rf/session-b", { [PROTECTED]: "export const t = 3;\n" });
+    queue("rf/session-b", { personAccepted: true });
+    expect(await run({ runner, owner: { oneShot: owners().oneShot } })).toMatchObject([{ result: "merged" }]);
+  });
+
+  it("asks again when the tree changed after a person accepted it and it touches a protected file", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [PROTECTED]: "export const t = 2;\n" });
+    const stale = recordFor("rf/session-a", { personAccepted: true });
+    git(shared(), "checkout", "-q", "rf/session-a");
+    write(shared(), PROTECTED, "export const t = 'resolved';\n");
+    git(shared(), "commit", "-qam", "resolve");
+    git(shared(), "checkout", "-q", defaultBranch());
+    queue("rf/session-a", stale);
+    expect(await run({ runner: checks().runner, owner: { oneShot: owners().oneShot } })).toMatchObject([{ result: "held" }]);
+  });
+
+  it("treats its own skip rules as a protected file", () => {
+    expect(diffHardStopPaths(["lib/integration-review.ts", "lib/integration.ts"])).toEqual(["lib/integration-review.ts"]);
+  });
+
+  it("sends requested changes back and moves nothing", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+    const id = queue("rf/session-a", {});
+    const before = git(shared(), "rev-parse", "HEAD");
+    const { runner, calls } = checks();
+    expect(await run({ runner, owner: { oneShot: owners(CHANGES).oneShot } })).toMatchObject([{ result: "changes_requested" }]);
+    expect(calls).toEqual([]);
+    expect(tip()).toBe(before);
+    expect(state(id)).toMatchObject({ status: "changes_requested", attempts: 1, reviewRequests: ["Security: Add the missing check."] });
+    expect(getSessionById(id)!.reviewRecord).toBeUndefined();
+    expect(getSessionById(id)!.status).toBe("executing");
+    expect(agentStart.mock.calls[0][0].message).toContain("Add the missing check.");
+    expect(agentStart.mock.calls[0][0].message).toContain("git merge rf/integration");
+  });
+
+  it("stops sending work back after the retry limit", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+    const id = queue("rf/session-a");
+    patchSession(id, { integrationState: { ...state(id), attempts: MAX_INTEGRATION_RETRIES } });
+    expect(await run({ runner: checks().runner, owner: { oneShot: owners(CHANGES).oneShot } })).toMatchObject([{ result: "escalated" }]);
+    expect(agentStart).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an owner that escalates", ESCALATE],
+    ["a review that throws", (): never => { throw new Error("boom"); }],
+    ["an unusable verdict", { decision: "maybe" }]
+  ])("holds the work for %s, asks once, and still combines the others", async (_name, verdict) => {
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+    branchWith("rf/session-b", { "b.txt": "b\n" });
+    const a = queue("rf/session-a");
+    const b = queue("rf/session-b");
+    const fake = owners(verdict as Verdict);
+    const push = vi.fn(() => ({ ok: true as const, value: { pushed: true, branch: "rf/integration", commits: 1 } }));
+    const deps = { runner: checks().runner, owner: { oneShot: fake.oneShot }, push: push as never };
+    expect((await run(deps)).map((outcome) => outcome.result)).toEqual(["held", "merged"]);
+    expect(await run(deps)).toEqual([]);
+    expect(openReviews()).toHaveLength(1);
+    expect(state(a).status).toBe("awaiting_review");
+    expect(state(b).status).toBe("merged");
+    expect(git(shared(), "ls-tree", "--name-only", "rf/integration")).toContain("b.txt");
+    expect(git(shared(), "show", `rf/integration:${AUTH}`)).toBe("export const a = 1;");
+  });
+
+  it("does not move the branch when a check fails", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { "a.txt": "a\n" });
+    queue("rf/session-a");
+    const before = git(shared(), "rev-parse", "HEAD");
+    expect(await run({ runner: checks({ fail: true }).runner })).toMatchObject([{ result: "checks_failed" }]);
+    expect(tip()).toBe(before);
+    expect(git(integrationPath(), "symbolic-ref", "HEAD")).toBe("refs/heads/rf/integration");
+  });
+
+  it("combines nothing when the branch moved while the merge was checked", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { "a.txt": "a\n" });
+    const id = queue("rf/session-a");
+    let moved = "";
+    const during = () => {
+      moved = git(shared(), "commit-tree", "-p", "rf/integration", "-m", "elsewhere", "rf/integration^{tree}");
+      git(shared(), "update-ref", "refs/heads/rf/integration", moved);
+    };
+    expect(await run({ runner: checks({ during }).runner })).toMatchObject([{ result: "failed" }]);
+    expect(tip()).toBe(moved);
+    expect(state(id).status).toBe("queued");
+  });
+
+  it("starts again after a run that stopped mid-review, keeping environment files and listing what it removes", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { "a.txt": "a\n" });
+    queue("rf/session-a");
+    await run({ runner: checks().runner });
+    const path = integrationPath();
+    const before = tip();
+    // As a stopped run leaves it: detached at an unapproved merge, the branch unmoved.
+    git(path, "checkout", "-q", "--detach");
+    write(path, "stray.txt", "x\n");
+    git(path, "add", "stray.txt");
+    git(path, "commit", "-qm", "unapproved");
+    write(shared(), ".git/info/exclude", "ignored.log\n.env.ignored\n");
+    write(path, "ignored.log", "keep\n");
+    write(path, ".env", "keep\n");
+    write(path, "nested/.env.local", "keep\n");
+    write(path, "nested/leftover.txt", "go\n");
+    for (let index = 0; index < 60; index += 1) write(path, `junk/file-number-${index}.txt`, "go\n");
+
+    branchWith("rf/session-b", { "b.txt": "b\n" });
+    queue("rf/session-b");
+    expect(await run({ runner: checks().runner })).toMatchObject([{ result: "merged" }]);
+    expect(git(shared(), "rev-parse", "rf/integration^")).toBe(before);
+    expect(existsSync(join(path, "stray.txt"))).toBe(false);
+    for (const kept of ["ignored.log", ".env", "nested/.env.local"]) expect(existsSync(join(path, kept)), kept).toBe(true);
+    expect(existsSync(join(path, "nested/leftover.txt"))).toBe(false);
+    expect(existsSync(join(path, "junk"))).toBe(false);
+    const listed = listAutopilotAudit(PROJECT, 500).filter((entry) => entry.summary.startsWith("Removed untracked files")).map((entry) => entry.outcome).join(", ");
+    expect(listed).toContain("nested/leftover.txt");
+    for (let index = 0; index < 60; index += 1) expect(listed).toContain(`junk/file-number-${index}.txt`);
+    expect(listed).not.toContain(".env");
+  });
+
+  it("asks about the same result again after it was kept out and retried", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [PROTECTED]: "export const t = 2;\n" });
+    const id = queue("rf/session-a");
+    const deps = { runner: checks().runner, owner: { oneShot: owners().oneShot } };
+    await run(deps);
+    await answerDecision({ itemId: openReviews()[0].id, user: { id: "u-admin", role: "admin" }, optionId: "keep_out" });
+    expect(state(id).status).toBe("escalated");
+    enqueueIntegration(id, { resetAttempts: true });
+    await run(deps);
+    expect(state(id).status).toBe("awaiting_review");
+    expect(openReviews()).toHaveLength(1);
+  });
+
+  it("sends held work back on a person's answer, ignores a stale one and refuses an outsider", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [PROTECTED]: "export const t = 2;\n" });
+    const id = queue("rf/session-a");
+    await run({ runner: checks().runner, owner: { oneShot: owners().oneShot } });
+    const [item] = openReviews();
+    expect(await answerDecision({ itemId: item.id, user: { id: "u-nobody", role: "standard" }, optionId: "send_back" })).toEqual({ ok: false, error: "forbidden" });
+    expect(state(id).status).toBe("awaiting_review");
+    const stale = { ...item, decision: { ...item.decision!, action: { type: "integration_review" as const, sessionId: id, tree: "b".repeat(40) } } };
+    expect(await runDecisionContinuation(stale, item.decision!.options[0], undefined, { id: "u-admin", role: "admin" })).toContain("nothing to do");
+    await answerDecision({ itemId: item.id, user: { id: "u-admin", role: "admin" }, optionId: "send_back" });
+    expect(state(id).status).toBe("changes_requested");
+    expect(getSessionById(id)!.status).toBe("executing");
+    expect(agentStart.mock.calls[0][0].message).toContain(PROTECTED);
+  });
+
+  it("records a person's acceptance only while the branch is at the commit they were shown", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { "a.txt": "a\n" });
+    const accept = async (reviewedCommit: string) => {
+      const session = executingSession();
+      patchSession(session.id, { branchName: "rf/session-a", reviewRecord: recordFor("rf/session-a") });
+      const item = { projectId: PROJECT, decision: { action: { type: "accept_work", sessionId: session.id, reviewedCommit } } };
+      await runDecisionContinuation(item as never, { id: "accept", label: "Accept", description: "" }, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
+      return getSessionById(session.id)!.reviewRecord!.personAccepted;
+    };
+    expect(await accept("b".repeat(40))).toBe(false);
+    const shown = git(shared(), "rev-parse", "rf/session-a");
+    expect(await accept(shown)).toBe(true);
+    git(shared(), "update-ref", "refs/heads/rf/session-a", "HEAD");
+    expect(await accept(shown)).toBe(false);
+  });
+
+  it("keeps a token an owner wrote out of the log, the decision, the audit list and the message", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+    branchWith("rf/session-b", { [AUTH]: "export const a = 3;\n" });
+    const token = `ghp_${"A1b2C3d4".repeat(5)}`;
+    queue("rf/session-a");
+    await run({ runner: checks().runner, owner: { oneShot: owners({ ...ESCALATE, summary: `Saw ${token} here.`, recommendation: `Rotate ${token}.` }).oneShot } });
+    queue("rf/session-b");
+    await run({ runner: checks().runner, owner: { oneShot: owners({ ...CHANGES, summary: `Saw ${token}.`, reasons: [`Remove ${token} now.`] }).oneShot } });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const logs = process.env.RF_LOG_DIR!;
+    const written = readdirSync(logs).filter((name) => name.endsWith(".log")).map((name) => readFileSync(join(logs, name), "utf8")).join("\n");
+    expect(written).toContain("integration review finished");
+    for (const text of [written, JSON.stringify(openReviews()), JSON.stringify(listAutopilotAudit(PROJECT, 500)), agentStart.mock.calls.map((call) => call[0].message).join("\n")]) {
+      expect(text).not.toContain(token);
+    }
+    expect(agentStart.mock.calls[0][0].message).toContain("Remove");
+  });
+});
+
+describe("what finished work records and shows", () => {
+  const COMMIT = "a".repeat(40);
+  /** `fakeRunner`, with object ids for the questions about what is judged. */
+  function judging() {
+    const fake = fakeRunner({ changedFiles: "lib/auth/session.ts\n" });
+    const runner: CheckoutRunner = async (input) => {
+      const args = input.args.filter((arg) => arg !== "--no-replace-objects");
+      if (args.includes("--name-only")) return { status: 0, stdout: "lib/auth/session.ts\n", stderr: "", timedOut: false };
+      if (args[0] === "merge-base" && args[1] !== "--is-ancestor") return { status: 0, stdout: `${"c".repeat(40)}\n`, stderr: "", timedOut: false };
+      if (args[0] === "rev-parse" && (args.at(-1) === "HEAD^{commit}" || args.at(-1)!.startsWith("refs/heads/rf/session-"))) return { status: 0, stdout: `${COMMIT}\n`, stderr: "", timedOut: false };
+      if (args[0] === "rev-parse" && args.at(-1) === `${COMMIT}^{tree}`) return { status: 0, stdout: `${"d".repeat(40)}\n`, stderr: "", timedOut: false };
+      return fake.runner(input);
+    };
+    return runner;
+  }
+  const judged = { commit: COMMIT, tree: "d".repeat(40), from: "c".repeat(40) };
+
+  it("records the owners' approval of the commit they judged, and names that commit in a decision", async () => {
+    setPolicy("autonomous");
+    const session = executingSession();
+    const result = await evaluateFinishedSession(session.id, { runner: judging(), owner: { oneShot: owners().oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never });
+    expect(result.action).toBe("accepted");
+    const record = getSessionById(session.id)!.reviewRecord!;
+    expect(record).toMatchObject({ ...judged, ownersApproved: true, personAccepted: false });
+    expect(record.ownerIds.length).toBeGreaterThan(0);
+
+    const asked = executingSession();
+    await evaluateFinishedSession(asked.id, { runner: judging(), owner: { oneShot: owners(ESCALATE).oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never });
+    expect(getSessionById(asked.id)!.reviewRecord).toMatchObject({ ...judged, ownersApproved: false });
+    const item = listAttentionItems({ status: "open" }).find((entry) => entry.decision?.action.type === "accept_work" && entry.decision.action.sessionId === asked.id)!;
+    expect(item.decision!.action).toMatchObject({ reviewedCommit: COMMIT });
+  });
+
+  it("shows the owners of reworked work what the review of the merge asked for", async () => {
+    const session = executingSession({ lastText: "I added the check." });
+    patchSession(session.id, { integrationState: { status: "changes_requested", attempts: 1, queuedAt: "", updatedAt: "", reviewRequests: ["Security: MERGE-REQUEST."] } });
+    const direct = owners();
+    await reviewFinishedWork(session.id, judging(), { oneShot: direct.oneShot, repoRoot: "/nonexistent" });
+    expect(direct.seen[0].prompt).toContain("MERGE-REQUEST");
+    expect(direct.seen[0].prompt).toContain("I added the check.");
+
+    setPolicy("balanced");
+    const workflow = owners();
+    await evaluateFinishedSession(session.id, { runner: judging(), owner: { oneShot: workflow.oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never, gitMode: "mock" });
+    expect(workflow.seen[0].prompt).toContain("MERGE-REQUEST");
+  });
+});
+
+describe("the v20 upgrade", () => {
+  it("runs twice, and on a database with no version", () => {
+    for (const version of ["19", "0"]) {
+      writeMetadataValue("data_schema_version", version);
+      runDataUpgrades();
+      runDataUpgrades();
+      expect(getDataSchemaVersionForTests()).toBe(CURRENT_DATA_SCHEMA_VERSION);
+    }
+  });
+});

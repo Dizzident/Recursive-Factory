@@ -15,6 +15,7 @@ import {
 } from "@/lib/mock-db";
 import { approveProposalAndSchedule, rejectProposal } from "@/lib/playbooks/service";
 import { runGit } from "@/lib/git-runtime";
+import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { handBackBranch } from "@/lib/integration-handback";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
@@ -30,7 +31,9 @@ export async function runDecisionContinuation(
   item: AttentionItem,
   option: DecisionOption,
   text: string | undefined,
-  user: Pick<User, "id" | "role">
+  user: Pick<User, "id" | "role">,
+  /** Tests read a real repository. */
+  deps: { gitMode?: GitRuntimeMode } = {}
 ): Promise<string> {
   const action = item.decision!.action;
   switch (action.type) {
@@ -54,7 +57,7 @@ export async function runDecisionContinuation(
       }
       if (option.id === "accept") {
         // Before the transition, which queues the integration that reads it.
-        markPersonAccepted(session, action.reviewedCommit);
+        markPersonAccepted(session, action.reviewedCommit, deps.gitMode);
         transitionSession(action.sessionId, "completed", { actorUserId: user.id });
         return "Work accepted; the session is completed and its branch was published for review.";
       }
@@ -180,10 +183,10 @@ export async function runDecisionContinuation(
  * A person accepted the finished work: recorded only while the session's branch is still at the commit the decision was
  * raised for, so work added since is reviewed again at integration.
  */
-function markPersonAccepted(session: Session, reviewedCommit: string | undefined): void {
+function markPersonAccepted(session: Session, reviewedCommit: string | undefined, mode?: GitRuntimeMode): void {
   const record = session.reviewRecord;
   if (!record || !reviewedCommit || record.commit !== reviewedCommit) return;
-  const tip = runGit({ projectId: session.projectId, cwd: sharedCheckoutPath(session.projectId), args: ["--no-replace-objects", "rev-parse", "--verify", `refs/heads/${handBackBranch(session)}^{commit}`] });
+  const tip = runGit({ mode, projectId: session.projectId, cwd: sharedCheckoutPath(session.projectId), args: ["--no-replace-objects", "rev-parse", "--verify", `refs/heads/${handBackBranch(session)}^{commit}`] });
   if (tip.ok && tip.value.stdout.trim() === reviewedCommit) {
     patchSession(session.id, { reviewRecord: { ...record, personAccepted: true } });
   }
