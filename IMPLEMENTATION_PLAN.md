@@ -777,6 +777,9 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-729: the execution prompt carries the approver's note and asks for a condition-by-condition check against code and tests; optional conditions input on plan approval (`tests/plan-conditions.test.ts`, `tests/autonomy-actions.test.tsx`)
 
+## it-728: npm audit as the project user
+
+- [x] it-728: the Security audit runs `npm audit` as the project's user with the maintenance environment, on a copy of the committed package files; every failure reads as unknown (`tests/npm-audit-project-user.test.ts`). Not done: a real audit in the deployed container and the token-isolation recheck (operator)
 ## Scaffolding update it-733 (s-1354): check citations and "all" claims by search
 
 - [x] it-733: `AGENTS.md` session rules ask to search cited files and the whole set before committing citations or "all", "only", "none" or "except" claims; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts`)

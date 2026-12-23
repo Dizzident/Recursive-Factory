@@ -1,4 +1,4 @@
-# 0024 Owners review the application together and rank the queue
+# 0025 Owners review the application together and rank the queue
 
 - **Status:** accepted
 - **Date:** 2026-12-23

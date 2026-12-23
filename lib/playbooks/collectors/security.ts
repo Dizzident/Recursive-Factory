@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { SECRET_KEY_SOURCE, TOKEN_SHAPE_PATTERNS } from "@/lib/logging/redaction-patterns";
 import { getLogDirectory } from "@/lib/logging/logger";
 import { readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
-import { runAllowlistedCommand } from "@/lib/scheduler";
 import { capText, oneLine } from "@/lib/playbooks/text";
+import { runNpmAudit } from "./npm-audit";
 import { listRepoFiles, readTextFile, repoRootFor } from "./repo-files";
 import { blankNonCode, functionBody, isCall, localFunctions } from "./source-scan";
 import type { CollectorContext } from "./types";
@@ -50,7 +50,7 @@ export async function collectNpmAudit(context: CollectorContext): Promise<string
   if (!existsSync(join(root, "package-lock.json"))) {
     return "(no package-lock.json in the repository: nothing to audit)";
   }
-  const run = context.runCommand ?? ((command, args, cwd) => runAllowlistedCommand({ command, args, timeoutMs: 90_000 }));
+  const run = context.runCommand ?? ((_command, _args, cwd) => runNpmAudit(context.project.id, cwd));
   let result;
   try {
     result = await run("npm", ["audit", "--json", "--prefix", root], root);
@@ -60,6 +60,8 @@ export async function collectNpmAudit(context: CollectorContext): Promise<string
   let parsed: AuditJson;
   try {
     parsed = JSON.parse(result.stdout) as AuditJson;
+    // npm reports its own errors as JSON too; without the counts that would read as "total 0".
+    if (!parsed?.metadata?.vulnerabilities) throw new Error("no vulnerability counts");
   } catch {
     return `(npm audit gave no usable output, probably offline: ${oneLine(result.stderr || result.stdout, 200)}. Treat as unknown, not as clean.)`;
   }

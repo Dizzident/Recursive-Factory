@@ -64,7 +64,7 @@ The **Owners' review** workflow (`WORKFLOWS.md`) has every installed owner revie
 
 Each project has one **owners' chat** (`lib/owners-chat.ts`, panel on the project page) that persists across runs. It holds the review's findings, replies and ranking, the tasks created and priorities changed, and cross-area concerns an owner adds to any review or plan review (`ownersChat` in the verdict; it never changes the verdict). Text is redacted and capped at about 3,000 characters.
 
-**Only project members** read and post, administrators included only when they are members. A person's message is read by the next joint review, marked as a person's input. It is never an approval: it answers no decision, lifts no limit and clears no hard stop. A run that read one marks its posts and outcome, every task it creates asks before starting, and later runs are not given its posts, its ranked list or the titles of the tasks it wrote. Other routes can still carry the words (`security/threat-model.md`, gap 38).
+**Only project members** read and post, administrators included only when they are members. A person's message is read by the next joint review, marked as a person's input. It is never an approval: it answers no decision, lifts no limit and clears no hard stop. A run that read one marks its posts and outcome, every task it creates asks before starting, and later runs are not given its posts, its ranked list or the titles of the tasks it wrote. Other routes can still carry the words (`security/threat-model.md`, gap 39).
 
 ## Instructions to planners and builders
 

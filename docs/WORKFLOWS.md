@@ -72,7 +72,7 @@ Every installed owner reviews the application as a whole (its documents, what me
 
 **Switching it on.** It is installed switched off and cannot start while off, by cron or by hand. A person runs `npm run smoke:reviewer-schemas` (paid; agents never run it, `PLAYBOOKS.md`), switches it on only after it passes, and reads the first run's output. It never runs twice at once.
 
-**What it changes**, enforced in `lib/workflows/owners-review/apply.ts` (decision `decisions/0024-owners-joint-review.md`):
+**What it changes**, enforced in `lib/workflows/owners-review/apply.ts` (decision `decisions/0025-owners-joint-review.md`):
 
 - Only with at least two owners having taken part, and not after the run is cancelled.
 - At most 8 new tasks and 15 priority changes per run. New tasks are owner-approved, so they **start without asking** unless one of the exceptions below or an existing gate applies.

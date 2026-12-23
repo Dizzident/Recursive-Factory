@@ -5,7 +5,7 @@
  *
  * Of what a person's chat message may have reached, two things are held back here: earlier person-influenced runs give
  * ids and numbers only, and tasks flagged as person-influenced show id, priority and state only. Other routes, merged
- * commit subjects among them, are not held back (docs/security/threat-model.md, gap 38).
+ * commit subjects among them, are not held back (docs/security/threat-model.md, gap 39).
  */
 import { taskPriority } from "@/lib/autonomy/dispatcher";
 import { runGit } from "@/lib/git-runtime";
