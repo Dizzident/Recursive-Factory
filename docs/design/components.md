@@ -1,0 +1,66 @@
+# Components
+
+What to reuse, and where it is not yet shared. Colour and type: [design-system.md](design-system.md). Wording: [wording.md](wording.md).
+
+## Buttons
+
+Utilities in [app/globals.css](../../app/globals.css); there is no button component.
+
+| Utility | Use | Mockup |
+| --- | --- | --- |
+| `rf-button-primary` | the main action of a form or section | ProjectListScreen |
+| `rf-button-secondary` | other actions, cancel, pager | ProjectOverviewScreen |
+| `rf-button-critical` | a large, one-off start (initialize, edit playbook) | ProjectListScreen (glow) |
+| `rf-input` | inputs, selects, textareas | ProjectListScreen, AdminDashboardScreen |
+
+- A submit that waits on the server uses [PendingSubmitButton](../../components/pending-submit-button.tsx), which disables itself and changes its label. No mockup. Many forms still use a plain button.
+- A destructive button has a `danger` border and text and fills on hover (ImprovementPipelineQueueScreen). No utility: the classes are repeated.
+- Disabled styling exists only where a page adds it. No mockup except SessionCreatorScreen's disabled start button.
+- [owners-panel.tsx](../../components/owners-panel.tsx) uses `rf-button`, which is not defined.
+
+## Forms
+
+- The label sits above the control, inside `<label>` (ProjectListScreen).
+- Errors and results show as a bordered message above the form, `success`, `warning` or `danger` with a 10% fill. No mockup, no shared component.
+
+## Cards and panels
+
+- `rf-panel`, often with `rf-clip`; inner cards are black with `border-neutral-900` (DashboardScreen).
+- Stat cards: small uppercase title and a large number (DashboardScreen, ProjectOverviewScreen). No shared component.
+
+## Tables
+
+Used on sessions, users, playbooks and the autonomy rules: full width, left aligned, muted header, row dividers, wrapped in `overflow-x-auto` (autonomy rules are not wrapped). The only table mockup is in DocumentationWikiScreen; ProjectSessionsListScreen shows rows, not a table. See the [sessions page](<../../app/(workspace)/projects/[projectId]/sessions/page.tsx>). No shared component.
+
+## Badges
+
+- [SessionStatusBadge](../../components/status-badge.tsx) and [PlaybookRunStatusBadge](../../components/playbook-status-badge.tsx): bordered, 20% fill, uppercase `text-[10px]`. No mockup for this shape.
+- Project and repository status badges are solid fills written inline (ProjectListScreen).
+- A new status reuses these shapes, and its label comes from one place (no mockup).
+
+## Filters and pagers
+
+[ListFilters](../../components/list-filters.tsx) and [ListPager](../../components/list-pager.tsx). Filters live in the URL; the pager shows First, Previous and Next only when needed. No mockup: ProjectSessionsListScreen and ImprovementPipelineQueueScreen show filter buttons. The admin feedback list has its own filter form ([admin page](<../../app/(workspace)/admin/page.tsx>)).
+
+## Tabs
+
+A bordered bar; the active tab is filled with `accent`. Used on admin, repository detail and pipeline status. Mockups underline admin and repository tabs (AdminDashboardScreen, ServiceRepositoryDetailScreen) and fill pipeline filters (ImprovementPipelineQueueScreen). No shared component.
+
+## Dialogs
+
+A dimmed full-screen layer with a centred `rf-panel`, a title and Cancel or Close (ProjectListScreen, AdminDashboardScreen, AgentManagementScreen). Most open from a `?modal=` parameter. No shared component. Delete dialogs ([project](../../components/project-delete-dialog.tsx), [repository](../../components/repository-delete-dialog.tsx)) require typing the name (no mockup).
+
+## Decision and attention panels
+
+[DecisionPanel](../../components/decision-panel.tsx) is the only place the app asks the user for something; it has a `warning` border, the question, the reason and one form per option. [AttentionPanel](../../components/attention-panel.tsx) lists information with Acknowledge and Dismiss. No mockup for either.
+
+## Empty, loading and error states
+
+- Empty: [EmptyState](../../components/empty-state.tsx), dashed border, title and one sentence (ImprovementPipelineQueueScreen, InvestigationViewScreen). Short lists often use a muted line instead.
+- Loading: a pulsing accent line for background work ([investigations](<../../app/(workspace)/investigations/page.tsx>)), with `AutoRefresh`. SessionRunnerScreen has a pulsing terminal line; no other mockup.
+- Route loading and error: [loading.tsx](<../../app/(workspace)/loading.tsx>) and [error.tsx](<../../app/(workspace)/error.tsx>). No mockup; both are off-theme.
+- Failure in a page: a `border-l-4` `danger` block with what to do next (SessionRunnerScreen).
+
+## Feedback, chat and workflow views
+
+No mockup for [feedback-widget.tsx](../../components/feedback-widget.tsx) or the [workflow graph](../../app/components/workflows/workflow-graph.tsx). The [session chat](../../app/components/claude-chat.tsx) follows SessionRunnerScreen loosely.
