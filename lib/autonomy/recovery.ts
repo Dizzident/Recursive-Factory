@@ -21,7 +21,7 @@ import { mayAttemptHostWork } from "@/lib/agent-host/backoff";
 import { hasHostOwnedRuntimeForAppSession, hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { listAllProjects, listSessionsForProject } from "@/lib/mock-db";
-import { buildHandBackMessage } from "@/lib/integration-state";
+import { buildHandBackMessage, handBackDetail, isHandedBack } from "@/lib/integration-state";
 import type { HandBackInfo } from "@/lib/integration-state";
 import { refreshHandBack } from "@/lib/integration-handback";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
@@ -43,8 +43,8 @@ export const RESTART_MESSAGE =
  */
 export function buildRestartMessage(session: Session, info: HandBackInfo | undefined = session.integrationState): string {
   const handedBack = session.integrationState?.status;
-  if (handedBack === "conflict" || handedBack === "checks_failed") {
-    return `${RESTART_MESSAGE}\n\nThe approved plan itself is finished; what you were doing when the app restarted is this:\n\n${buildHandBackMessage(handedBack, session.integrationState?.message ?? "", info)}`;
+  if (isHandedBack(handedBack)) {
+    return `${RESTART_MESSAGE}\n\nThe approved plan itself is finished; what you were doing when the app restarted is this:\n\n${buildHandBackMessage(handedBack, handBackDetail(session), info)}`;
   }
   return RESTART_MESSAGE;
 }
@@ -52,8 +52,7 @@ export function buildRestartMessage(session: Session, info: HandBackInfo | undef
 /** The restart message for this session, with the hand-back's instruction refreshed from the branch as it is now. */
 function restartMessageFor(session: Session, gitMode?: GitRuntimeMode): string {
   const handedBack = session.integrationState?.status;
-  const info =
-    handedBack === "conflict" || handedBack === "checks_failed"
+  const info = isHandedBack(handedBack)
       ? refreshHandBack(session, { kind: handedBack, cwd: sessionWorkingDirectory(session), mode: gitMode })
       : undefined;
   return buildRestartMessage(session, info);

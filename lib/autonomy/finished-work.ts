@@ -5,10 +5,10 @@ import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy"
 import type { AcceptanceChecks, GateOutcome } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
-import { buildHandBackMessage, INTEGRATION_BRANCH, isCommitId } from "@/lib/integration-state";
+import { buildHandBackMessage, handBackDetail, INTEGRATION_BRANCH, isCommitId, isHandedBack } from "@/lib/integration-state";
 import { handBackBranch, refreshHandBack } from "@/lib/integration-handback";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
-import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, recordSecurityChanges } from "@/lib/playbooks/owner-review";
+import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, readJudgedChange, recordSecurityChanges } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -21,7 +21,7 @@ import { runAsProjectUserAsync } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import { sessionWorkingDirectory, sharedCheckoutPath } from "@/lib/session-workspace";
 import { transitionSession } from "@/lib/session-lifecycle";
-import type { Session } from "@/lib/types";
+import type { Session, SessionReviewRecord } from "@/lib/types";
 import { evaluateDeliveryTurn } from "@/lib/workflows/delivery";
 
 const logger = getLogger("autonomy.finished-work");
@@ -330,6 +330,8 @@ export type TurnCheck = { proceed: false; result: FinishedWorkResult } | { proce
 /** Phase 1: a question or blocker, an unfinished integration hand-back, then the checkout's state and checks. */
 export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, deps: FinishedWorkDeps = {}): Promise<TurnCheck> {
   const { session, projectId, title, link, log } = turnContext(sessionId, turn);
+  // Whatever was approved for an earlier turn says nothing about this one.
+  if (session.reviewRecord) patchSession(sessionId, { reviewRecord: undefined });
   const messageKind = classifyAgentMessage(turn.lastText);
   if (messageKind !== "done") {
     const excerpt = redactText((turn.lastText ?? "").trim()).slice(-1200);
@@ -360,10 +362,10 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
   // that branch. Without this check an agent that answered something else (e.g. a restart's "continue the plan") went
   // straight to the owners' review and was accepted with the conflict still there.
   const handedBack = session.integrationState?.status;
-  if (handedBack === "conflict" || handedBack === "checks_failed") {
+  if (isHandedBack(handedBack)) {
     if (!(await containsIntegration(session, deps))) {
       const attempts = recordFailure("integration_update", sessionId);
-      const detail = session.integrationState?.message ?? "";
+      const detail = handBackDetail(session);
       // A session a person retried is resumed only within the spend budget; over it, a person is asked.
       const overBudget = session.integrationState?.retried && checkRetrySpend(policy.rules, projectId, sessionId).outcome === "ask";
       if (attempts <= policy.rules.escalation.maxFailures && !overBudget) {
@@ -503,7 +505,14 @@ export async function concludeFinishedTurn(
     sessionId,
     ...(instructions.length ? { instructionVersions: instructions.map(instructionVersionKey) } : {})
   };
-  const askForDecision = (reason: string, ruleId: string, more: string): FinishedWorkResult => {
+  /** Stores what was judged, for the integration review; only where this turn's work is not handed back. */
+  const record = async (): Promise<{ reviewedCommit?: string }> => {
+    const stored = await reviewRecordOf(sessionId, inspection, review, deps);
+    patchSession(sessionId, { reviewRecord: stored });
+    return stored ? { reviewedCommit: stored.commit } : {};
+  };
+  const askForDecision = async (reason: string, ruleId: string, more: string): Promise<FinishedWorkResult> => {
+    const reviewed = await record();
     const { item, created } = requestDecision({
       projectId,
       dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
@@ -513,7 +522,7 @@ export async function concludeFinishedTurn(
       options: acceptOptions(),
       ruleId,
       link,
-      action: acceptAction
+      action: { ...acceptAction, ...reviewed }
     });
     log.info("finished work needs a decision (owner review)", { decisionId: item.id, created, rule: ruleId });
     return { action: "asked", sessionId, decisionId: item.id, created, inspection };
@@ -563,14 +572,14 @@ export async function concludeFinishedTurn(
         }
         log.warn("could not hand work back to its session", { reason: started.reason });
       }
-      return askForDecision(
+      return await askForDecision(
         `The owners asked for changes ${attempts} time${attempts === 1 ? "" : "s"} and the work is not there yet, or the agent could not be restarted.`,
         "owner_review",
         `${review.reasons.join("\n")}${ownerNote}`
       );
     }
     if (review.status === "escalate") {
-      return askForDecision(review.summary, "owner_review", `${review.recommendation}${ownerNote}`);
+      return await askForDecision(review.summary, "owner_review", `${review.recommendation}${ownerNote}`);
     }
     clearFailures("owner_review", sessionId);
   }
@@ -578,20 +587,21 @@ export async function concludeFinishedTurn(
   // changed lib/autonomy/policy.ts and was accepted without a person (2026-12-22).
   ownerHardStop ||= diffHardStopPaths(inspection.changedFiles ?? []).length > 0;
   if (ownerHardStop) {
-    return askForDecision("This work changes a protected file (the intervention policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.", "hard_stop:policy_change", ownerNote);
+    return await askForDecision("This work changes a protected file (the intervention policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.", "hard_stop:policy_change", ownerNote);
   }
   if (inspection.commitsAhead > 0 && inspection.changedFiles === undefined && review.status === "none") {
-    return askForDecision("The app could not read which files this work changes, so it cannot tell whether it changes a protected file.", "hard_stop:policy_change", ownerNote);
+    return await askForDecision("The app could not read which files this work changes, so it cannot tell whether it changes a protected file.", "hard_stop:policy_change", ownerNote);
   }
 
   if (instructions.length) {
-    return askForDecision("This work changes the instructions planners and builders follow in a way that needs a person.", "owner_review", ownerNote);
+    return await askForDecision("This work changes the instructions planners and builders follow in a way that needs a person.", "owner_review", ownerNote);
   }
 
   const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });
   const actor = autopilotActorUserId(projectId);
 
   if (gate.outcome === "auto" && actor) {
+    await record();
     transitionSession(sessionId, "completed", { actorUserId: actor });
     recordAutopilotEvent({
       projectId,
@@ -612,6 +622,7 @@ export async function concludeFinishedTurn(
     repeated >= policy.rules.escalation.maxFailures
       ? `\n\nThe checks have failed ${repeated} times in a row for this work, so the app is not trying again by itself.`
       : "";
+  const reviewed = await record();
   const reason = gate.outcome === "auto" ? "The app has no user to publish the branch as, so it cannot accept this on its own." : gate.reason;
   const { item, created } = requestDecision({
     projectId,
@@ -625,10 +636,30 @@ export async function concludeFinishedTurn(
     ruleId: gate.ruleId,
     link,
     severity: checksFailed(inspection) ? "warning" : "info",
-    action: { type: "accept_work", sessionId }
+    action: { type: "accept_work", sessionId, ...reviewed }
   });
   log.info("finished work needs a decision", { decisionId: item.id, created, rule: gate.ruleId });
   return { action: "asked", sessionId, decisionId: item.id, created, gate, inspection };
+}
+
+/**
+ * The approval record of finished work (`SessionReviewRecord`). Nothing is recorded for unsaved or absent work, or when
+ * the owners' reviews did not all judge one commit.
+ */
+async function reviewRecordOf(sessionId: string, inspection: CheckoutInspection, review: OwnerGateResult, deps: FinishedWorkDeps): Promise<SessionReviewRecord | undefined> {
+  if (inspection.commitsAhead <= 0 || !inspection.clean) return undefined;
+  const decisions = review.status === "none" ? [] : review.decisions;
+  let judged = review.status === "none" ? undefined : review.judged;
+  if (!decisions.length) {
+    try {
+      judged = await readJudgedChange(sessionId, deps.runner ?? defaultCheckoutRunner);
+    } catch (error) {
+      logger.warn("could not record what finished work was judged", { sessionId, error: serializeError(error) });
+    }
+  }
+  if (!judged) return undefined;
+  const ownersApproved = isReviewable(inspection) && review.status === "approved" && decisions.length > 0 && decisions.every((decision) => decision.decision === "approve");
+  return { ...judged, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], personAccepted: false };
 }
 
 function acceptOptions() {

@@ -6,7 +6,7 @@ import { integrationEnabled } from "@/lib/integration";
 import { getAttentionItem, getSessionById } from "@/lib/mock-db";
 import { isSlotReserved } from "@/lib/parallel/capacity";
 import { UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
-import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
+import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, reviewChangeAsOwner, withIntegrationRequests } from "@/lib/playbooks/owner-review";
 import type { ChangeSet, OwnerDecisionSummary, OwnerGateResult, PreviousRound } from "@/lib/playbooks/owner-review";
 import { updateRun } from "@/lib/workflows/store";
 import { listThread } from "@/lib/workflows/thread";
@@ -14,6 +14,7 @@ import { ancestorsOf } from "@/lib/workflows/validate";
 import type { DeliveryBag } from "@/lib/workflows/delivery";
 import type { StepContext, StepHandler, StepResult } from "@/lib/workflows/engine";
 import type { StepDefinition, ThreadMessage } from "@/lib/workflows/types";
+import type { JudgedChange } from "@/lib/types";
 
 /** An unexpected error fails the step and is rethrown to whoever called into the pipeline. */
 function guarded(handler: (context: StepContext, bag: DeliveryBag) => StepResult | Promise<StepResult>): StepHandler {
@@ -188,8 +189,9 @@ export function previousRound(steps: readonly StepDefinition[], thread: readonly
 export const ownerReview = guarded(async (context, bag) => {
   const { run, step, deps } = context;
   const sessionId = run.subject.sessionId!;
+  const session = getSessionById(sessionId);
   if (!bag.turn) {
-    return getSessionById(sessionId)?.status === "completed" ? { status: "skipped", detail: "The work was already accepted." } : waiting(context);
+    return session?.status === "completed" ? { status: "skipped", detail: "The work was already accepted." } : waiting(context);
   }
   if (!bag.inspection || !isReviewable(bag.inspection)) return { status: "skipped", detail: "The work did not pass its checks, so there is nothing to review yet.", silent: true };
   if (!hasOwners(run.projectId)) return { status: "skipped", skip: "unavailable", detail: "This project has no owner playbooks.", silent: true };
@@ -208,7 +210,7 @@ export const ownerReview = guarded(async (context, bag) => {
   const decisions: OwnerDecisionSummary[] = [];
   // The plan step says the plan's text, which its planner wrote: reviewers get what a person said from the records only.
   const notes = context.thread(run.steps.filter((entry) => entry.uses === "delivery.plan").map((entry) => entry.id));
-  const previous = previousRound(run.steps, listThread(run.id));
+  const previous = withIntegrationRequests(session!, previousRound(run.steps, listThread(run.id)));
   for (const match of matches) {
     decisions.push(await reviewChangeAsOwner(sessionId, match, change, deps.owner, notes, previous));
   }
@@ -218,9 +220,14 @@ export const ownerReview = guarded(async (context, bag) => {
     outcome: combined.status === "changes_requested" ? "request_changes" : combined.status === "escalate" ? "escalate" : "pass",
     summary: decisions.map((decision) => `${decision.ownerName} ${decision.decision.replace("_", " ")}: ${decision.summary}`).join("\n"),
     reasons: combined.status === "changes_requested" ? combined.reasons : undefined,
-    data: { decisions, files: change.files, runIds: decisions.flatMap((decision) => (decision.runId ? [decision.runId] : [])) }
+    data: { decisions, files: change.files, judged: change.judged, runIds: decisions.flatMap((decision) => (decision.runId ? [decision.runId] : [])) }
   };
 });
+
+function sameJudged(judged: ReadonlyArray<JudgedChange | undefined>): JudgedChange | undefined {
+  const [first] = judged;
+  return first && judged.every((other) => other?.commit === first.commit && other.tree === first.tree && other.from === first.from) ? first : undefined;
+}
 
 export const acceptance = guarded(async (context, bag) => {
   const { run, step, deps } = context;
@@ -236,8 +243,11 @@ export const acceptance = guarded(async (context, bag) => {
   const decisions: OwnerDecisionSummary[] = [];
   const files = new Set<string>();
   let unreadable = false;
+  // What each owner step judged; the reviews only count as approval of one commit when all judged the same.
+  const judged: Array<JudgedChange | undefined> = [];
   for (const review of reviews) {
-    const data = review.state.data as { decisions?: OwnerDecisionSummary[]; files?: string[]; unreadable?: boolean } | undefined;
+    const data = review.state.data as { decisions?: OwnerDecisionSummary[]; files?: string[]; unreadable?: boolean; judged?: JudgedChange } | undefined;
+    if (data?.decisions?.length) judged.push(data.judged);
     unreadable ||= Boolean(data?.unreadable);
     decisions.push(...(data?.decisions ?? []));
     data?.files?.forEach((file) => files.add(file));
@@ -253,7 +263,7 @@ export const acceptance = guarded(async (context, bag) => {
   const review: OwnerGateResult = unreadable
     ? { status: "escalate", decisions: [], summary: "The app could not read what this work changed, so the owners could not review it.", recommendation: "Look at the session's branch yourself." }
     : decisions.length
-      ? ({ ...combineOwnerDecisions(decisions), files: [...files] } as OwnerGateResult)
+      ? ({ ...combineOwnerDecisions(decisions), files: [...files], judged: sameJudged(judged) } as OwnerGateResult)
       : { status: "none" };
 
   const result = await concludeFinishedTurn(sessionId, bag.turn, bag.inspection, review, deps.finishedWork);
@@ -278,6 +288,7 @@ export const integrate = guarded(({ run }) => {
   const integration = session.integrationState;
   if (!integration) return { status: "skipped", detail: "There is no branch to combine." };
   if (integration.status === "merged") return { status: "done", outcome: "pass", summary: `Merged ${sessionId} into rf/integration.` };
+  if (integration.status === "awaiting_review") return { status: "waiting", awaitingPerson: true, detail: "Waiting for your decision about combining it." };
   if (integration.status === "escalated") return { status: "done", outcome: "failed", summary: integration.message ?? "Could not be combined." };
   return { status: "waiting", detail: integration.status === "queued" || integration.status === "merging" ? "Waiting to be combined." : `Sent back: ${integration.message ?? integration.status}` };
 });

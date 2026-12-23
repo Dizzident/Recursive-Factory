@@ -36,7 +36,7 @@ import { changedLines, isVersionOnlyPackageChange } from "@/lib/playbooks/versio
 import { MAX_ASYNC_OUTPUT } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import { sessionWorkingDirectory, sharedCheckoutPath } from "@/lib/session-workspace";
-import type { HardStopFinding, ImprovementTask, OwnerVerdict, Playbook, Session } from "@/lib/types";
+import type { HardStopFinding, ImprovementTask, JudgedChange, OwnerVerdict, Playbook, Session } from "@/lib/types";
 
 const logger = getLogger("playbooks.owner-review");
 const GIT_TIMEOUT_MS = 60_000;
@@ -68,6 +68,8 @@ export interface ChangeSet {
   packageJson?: { before: string; after: string };
   /** Changed builder-instructions files, each as the blob the owner is shown. */
   instructions?: Record<string, InstructionVersion>;
+  /** The commit that was read, its tree and the commit the diff was measured from; absent when one could not be told. */
+  judged?: JudgedChange;
 }
 
 export interface OwnerDecisionSummary {
@@ -94,9 +96,9 @@ export interface OwnerDecisionSummary {
 
 export type OwnerGateResult =
   | { status: "none" }
-  | { status: "approved"; decisions: OwnerDecisionSummary[]; files?: string[] }
-  | { status: "changes_requested"; decisions: OwnerDecisionSummary[]; reasons: string[]; files?: string[] }
-  | { status: "escalate"; decisions: OwnerDecisionSummary[]; summary: string; recommendation: string; files?: string[] };
+  | { status: "approved"; decisions: OwnerDecisionSummary[]; files?: string[]; judged?: JudgedChange }
+  | { status: "changes_requested"; decisions: OwnerDecisionSummary[]; reasons: string[]; files?: string[]; judged?: JudgedChange }
+  | { status: "escalate"; decisions: OwnerDecisionSummary[]; summary: string; recommendation: string; files?: string[]; judged?: JudgedChange };
 
 /** A file under screens/** (a plan may write `./`, git may quote the name). */
 export function isMockupPath(file: string): boolean {
@@ -116,44 +118,92 @@ export function diffHardStopPaths(files: readonly string[]): string[] {
       /^lib\/autonomy\/(policy(-store|-intent)?|hard-stops|dispatcher)\.ts$/.test(file) ||
       /^lib\/playbooks\/(owner-review|builder-instructions|instruction-gate)\.ts$/.test(file) ||
       /^lib\/workflows\/(templates|loosening)\.ts$/.test(file) ||
+      // The rules for when the review of a merge into rf/integration is skipped.
+      /^lib\/integration-review\.ts$/.test(file) ||
       isMockupPath(file) ||
       // git quotes a path with unusual characters, hence the closing quote.
       /(^|\/)\.gitattributes"?$/i.test(file)
   );
 }
 
-export async function readSessionChange(sessionId: string, runner: GitRunner): Promise<ChangeSet | undefined> {
+type ReadGit = (args: string[]) => Promise<AsyncRunResult>;
+
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+async function objectId(git: ReadGit, args: string[]): Promise<string | undefined> {
+  const result = await git(["--no-replace-objects", ...args]);
+  const id = result.status === 0 ? result.stdout.trim() : "";
+  return OBJECT_ID.test(id) ? id : undefined;
+}
+
+/**
+ * Where a session's finished work is read: its working directory, the commit checked out there (resolved once, so the
+ * diffs, the instruction blobs and the recorded tree describe the same commit) and the bases to try, in order.
+ */
+async function sessionRange(sessionId: string, runner: GitRunner) {
   const session = getSessionById(sessionId);
   if (!session) return undefined;
   const projectId = session.projectId;
   const cwd = sessionWorkingDirectory(session);
   const defaultBranch = getParentRepositoryByProjectId(projectId)?.defaultBranch ?? "main";
-  const git = (args: string[]) => runner({ projectId, cwd, command: "git", args, timeoutMs: GIT_TIMEOUT_MS });
+  const git: ReadGit = (args) => runner({ projectId, cwd, command: "git", args, timeoutMs: GIT_TIMEOUT_MS });
+  const commit = await objectId(git, ["rev-parse", "--verify", "HEAD^{commit}"]);
   // The integration branch first: sessions merge it in, so measured from the default branch (which lags behind) a change
-  // also showed every other session's accepted work, and owners reviewed, or stopped on, files it never touched.
-  let base: string = INTEGRATION_BRANCH;
-  // Resolved once, so the diffs and the instruction blobs describe the same commit.
-  const resolved = await git(["--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}"]);
-  const commit = resolved.status === 0 && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(resolved.stdout.trim()) ? resolved.stdout.trim() : undefined;
-  const head = commit ?? "HEAD";
-  // Replace refs are ignored throughout: sessions can write them, and they change what a commit appears to contain.
-  const list = (kind: "--name-only" | "--name-status") => git(["--no-replace-objects", "diff", kind, "--no-renames", `${base}...${head}`]);
-  let names = await list("--name-only");
-  // Else the session's own starting commit when known (it may be ahead of the default branch), else the default branch.
-  if (names.status !== 0) {
-    base = session.baseCommit ?? `origin/${defaultBranch}`;
-    names = await list("--name-only");
+  // also showed every other session's accepted work, and owners reviewed, or stopped on, files it never touched. Else the
+  // session's own starting commit when known (it may be ahead of the default branch), else the default branch.
+  const bases = [INTEGRATION_BRANCH, ...(session.baseCommit ? [session.baseCommit] : []), `origin/${defaultBranch}`, defaultBranch];
+  return { git, commit, bases };
+}
+
+/** The commit a diff from `base` to `commit` is measured from, with the tree of `commit`. */
+async function judgedAt(git: ReadGit, base: string, commit: string | undefined): Promise<JudgedChange | undefined> {
+  if (!commit) return undefined;
+  const from = await objectId(git, ["merge-base", base, commit]);
+  const tree = from ? await objectId(git, ["rev-parse", "--verify", `${commit}^{tree}`]) : undefined;
+  return from && tree ? { commit, tree, from } : undefined;
+}
+
+/** What finished work would be judged as, without reading its change. */
+export async function readJudgedChange(sessionId: string, runner: GitRunner): Promise<JudgedChange | undefined> {
+  const range = await sessionRange(sessionId, runner);
+  if (!range) return undefined;
+  for (const base of range.bases) {
+    const judged = await judgedAt(range.git, base, range.commit);
+    if (judged) return judged;
   }
-  if (names.status !== 0 && session.baseCommit) {
-    base = `origin/${defaultBranch}`;
-    names = await list("--name-only");
+  return undefined;
+}
+
+export async function readSessionChange(sessionId: string, runner: GitRunner): Promise<ChangeSet | undefined> {
+  const range = await sessionRange(sessionId, runner);
+  if (!range) return undefined;
+  const head = range.commit ?? "HEAD";
+  for (const base of range.bases) {
+    const read = await readRange(range.git, { range: `${base}...${head}`, base, head, commit: range.commit });
+    if (read === "no_base") continue;
+    if (!read) return undefined;
+    const judged = await judgedAt(range.git, base, range.commit);
+    return judged ? { ...read, judged } : read;
   }
-  if (names.status !== 0) {
-    base = defaultBranch;
-    names = await list("--name-only");
-  }
+  return undefined;
+}
+
+/** The change between two commits named by their ids. `undefined`: it could not be read, or its file list was cut. */
+export async function readCommitChange(git: ReadGit, from: string, to: string): Promise<ChangeSet | undefined> {
+  if (!OBJECT_ID.test(from) || !OBJECT_ID.test(to)) return undefined;
+  const read = await readRange(git, { range: `${from}..${to}`, base: from, head: to, commit: to });
+  return read === "no_base" ? undefined : read;
+}
+
+/** `no_base`: git could not list the files of this range. Replace refs are ignored throughout: sessions can write them. */
+async function readRange(git: ReadGit, input: { range: string; base: string; head: string; commit: string | undefined }): Promise<ChangeSet | "no_base" | undefined> {
+  const { range, base, head, commit } = input;
+  const diffArgs = ["--no-replace-objects", "diff", "--no-renames", "--ignore-submodules=none"];
+  const list = (kind: "--name-only" | "--name-status") => git([...diffArgs, kind, range]);
+  const names = await list("--name-only");
+  if (names.status !== 0) return "no_base";
   // A list cut at the output limit would hide files from every owner and check: the change then counts as unreadable.
-  if (names.status !== 0 || names.stdout.length >= MAX_ASYNC_OUTPUT) return undefined;
+  if (names.stdout.length >= MAX_ASYNC_OUTPUT) return undefined;
   // Not trimmed: git does not quote a name that begins or ends with a space.
   const files = names.stdout.split("\n").filter(Boolean);
   const listed = await list("--name-status");
@@ -166,7 +216,7 @@ export async function readSessionChange(sessionId: string, runner: GitRunner): P
   const rest = files.filter((file) => !SECURITY_DOCUMENT_PATH.test(file)).slice(0, Math.max(0, MAX_DIFF_FILES - security.length));
   for (const file of [...security, ...rest]) {
     // The name is taken literally, and no configured colour, diff program or text filter shapes the text.
-    const diff = await git(["--literal-pathspecs", "--no-replace-objects", "diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", `${base}...${head}`, "--", file]);
+    const diff = await git(["--literal-pathspecs", ...diffArgs, "--no-color", "--no-ext-diff", "--no-textconv", range, "--", file]);
     if (diff.status !== 0) continue;
     diffs[file] = diff.stdout;
     if (diff.stdout.length >= MAX_ASYNC_OUTPUT) incomplete.push(file);
@@ -341,11 +391,12 @@ export async function reviewFinishedWork(sessionId: string, runner: GitRunner, d
   if (!matches.length) return { status: "none" };
 
   const decisions: OwnerDecisionSummary[] = [];
+  const previous = withIntegrationRequests(session);
   for (const match of matches) {
-    decisions.push(await reviewChangeAsOwner(sessionId, match, change, deps));
+    decisions.push(await reviewChangeAsOwner(sessionId, match, change, deps, "", previous));
   }
   logger.info("owner review finished", { projectId, sessionId, owners: decisions.map((d) => `${d.ownerName}:${d.decision}`) });
-  return { ...combineOwnerDecisions(decisions), files: change.files } as OwnerGateResult;
+  return { ...combineOwnerDecisions(decisions), files: change.files, ...(change.judged ? { judged: change.judged } : {}) } as OwnerGateResult;
 }
 
 export type OwnerMatch = ReturnType<typeof findOwnersForPaths>[number] & { codeRuleFiles?: string[] };
@@ -418,6 +469,20 @@ export interface PreviousRound {
 }
 
 const MAX_REQUEST_CHARS = 4000;
+
+/**
+ * The previous round a reviewer is shown, with what the review of the merge into rf/integration asked for (stored on the
+ * session by the server until the work is merged). Those requests come first, so the cap cuts them last.
+ */
+export function withIntegrationRequests(session: Pick<Session, "integrationState" | "agentTurn">, previous?: PreviousRound): PreviousRound | undefined {
+  const requests = session.integrationState?.reviewRequests;
+  if (!requests?.length) return previous;
+  const reply = redactText((session.agentTurn?.replyText || session.agentTurn?.lastText || "").trim()).slice(-2000);
+  return {
+    requests: ["From the review of the merge into rf/integration:", ...requests, ...(previous ? ["", previous.requests] : [])].join("\n"),
+    replies: reply ? [reply] : (previous?.replies ?? [])
+  };
+}
 const MAX_REPLY_CHARS = 2000;
 /** The older notes are cut shorter when a previous round is shown, so the diffs are not pushed out of the material. */
 const MAX_NOTES_CHARS = 4000;

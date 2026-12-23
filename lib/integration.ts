@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node
 import { basename, dirname, join, resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { requestDecision } from "@/lib/autonomy/decisions";
 import { checkRetrySpend } from "@/lib/autonomy/guards";
 import { defaultCheckoutRunner, summarizeCheckOutput } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
@@ -10,16 +11,21 @@ import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { findMergeOverrides, pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
+import { reviewMergedChange } from "@/lib/integration-review";
+import type { MergeReview } from "@/lib/integration-review";
 import { raiseHeldFilesDecision } from "@/lib/held-files-decision";
 import type { GitRuntimeMode, MergeOverrides } from "@/lib/git-runtime";
 import { projectCheckoutPaths } from "@/lib/git-worktrees";
-import { buildHandBackMessage, conflictFileLines, getProjectIntegrationState, INTEGRATION_BRANCH, integrationWorktreePath, saveProjectIntegrationState } from "@/lib/integration-state";
+import { buildHandBackMessage, conflictFileLines, getProjectIntegrationState, isCommitId, INTEGRATION_BRANCH, integrationWorktreePath, saveProjectIntegrationState } from "@/lib/integration-state";
+import type { HandBackKind } from "@/lib/integration-state";
 export { buildHandBackMessage, integrationWorktreePath } from "@/lib/integration-state";
 import { additionsOnlyFile, isMergeableText, resolveAdditionsOnly } from "@/lib/integration-additions";
 import { cleanFileList, handBackBranch, NO_HANDBACK_INFO, refreshHandBack } from "@/lib/integration-handback";
 import { cleanRepositoryText } from "@/lib/plan-drift";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { hasPackageScript } from "@/lib/package-scripts";
+import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
+import { redactText } from "@/lib/playbooks/text";
 import {
   createAttentionItem,
   getGithubAuthorization,
@@ -45,6 +51,10 @@ const TYPECHECK_TIMEOUT_MS = 5 * 60_000;
 const TEST_TIMEOUT_MS = 10 * 60_000;
 const LINT_TIMEOUT_MS = 5 * 60_000;
 const MAX_NAMED_OVERRIDES = 10;
+/** Files a cleanup never removes, ignored or not: local environment files. */
+const KEPT_UNTRACKED = [".env*", "*.env"].flatMap((pattern) => ["-e", pattern]);
+/** Room for the file names in one audit entry, whose text is cut at 500 characters. */
+const AUDIT_NAMES_CHARS = 400;
 const onCommandLine = (settings: string[]) => settings.flatMap((setting) => ["-c", setting]);
 /**
  * For every git command of the integration worker: history is read from the commits themselves (no replacement refs,
@@ -82,6 +92,8 @@ export interface IntegrationDeps {
   push?: typeof pushSessionBranch;
   mode?: GitRuntimeMode;
   hasScript?: (cwd: string, name: string) => boolean;
+  /** Fakes for the owners' review of a merge. */
+  owner?: OwnerRunDeps;
 }
 
 /** Integration is for projects that run sessions in parallel: with a limit of one there is nothing to reconcile. */
@@ -127,7 +139,8 @@ export function enqueueIntegration(sessionId: string, options: { resetAttempts?:
   const now = new Date().toISOString();
   const attempts = options.resetAttempts ? 0 : (session.integrationState?.attempts ?? 0);
   const retried = options.resetAttempts || session.integrationState?.retried;
-  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now, ...(retried ? { retried: true } : {}) } });
+  const reviewRequests = session.integrationState?.reviewRequests;
+  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now, ...(retried ? { retried: true } : {}), ...(reviewRequests ? { reviewRequests } : {}) } });
   refreshBranchState(session.projectId);
   logger.info("session queued for integration", { projectId: session.projectId, sessionId, attempts });
   scheduleIntegration(session.projectId);
@@ -169,7 +182,7 @@ function refreshBranchState(projectId: string, overrides: { status?: "empty" | "
 export interface IntegrationOutcome {
   sessionId: string;
   /** `refused`: not merged because the checkout's git settings are unsafe; the session stays queued. */
-  result: "merged" | "conflict" | "checks_failed" | "escalated" | "failed" | "refused";
+  result: "merged" | "conflict" | "checks_failed" | "changes_requested" | "held" | "escalated" | "failed" | "refused";
   detail?: string;
 }
 
@@ -177,9 +190,10 @@ const globalIntegration = globalThis as typeof globalThis & { __rfIntegrationRun
 const running = (globalIntegration.__rfIntegrationRunning ??= new Set<string>());
 
 /**
- * The single integration worker of a project: merges queued session branches one at a time into rf/integration (in a
- * dedicated worktree), running type check, tests and lint after each merge. A clean, passing merge is recorded; a conflict
- * or a failing check is undone and sent back to the session with no question to the user. Pushes stay branch-only.
+ * The single integration worker of a project: merges queued session branches one at a time (in a dedicated worktree, on
+ * a detached copy of rf/integration), has the merged change reviewed, then runs type check, tests and lint. Only a merge
+ * that passes all of them moves rf/integration. A conflict, a failing check or requested changes are sent back to the
+ * session; what only a person can decide waits for them. Pushes stay branch-only.
  */
 export async function runIntegration(projectId: string, deps: IntegrationDeps = {}): Promise<IntegrationOutcome[]> {
   const outcomes: IntegrationOutcome[] = [];
@@ -260,12 +274,15 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
     return { ok: false, reason: `${path} is not a worktree of the shared checkout at that path.` };
   }
 
-  // Whatever a previous run left half-done goes: this worktree is the app's own.
+  // Whatever a previous run left half-done goes: this worktree is the app's own. Listed first, since a forced checkout
+  // can already replace an untracked file.
+  const removed = untrackedPaths((args) => git(path, args));
   git(path, ["merge", "--abort"]);
-  // An agent can switch the worktree to another branch, and the merge would then land there.
+  // A run stopped during a merge or its review leaves HEAD detached. An agent can also switch the worktree to another
+  // branch. Either way the merge starts from the integration branch again.
   const checkedOut = git(path, ["symbolic-ref", "--quiet", "HEAD"]);
   if (!checkedOut.ok || checkedOut.value.stdout.trim() !== `refs/heads/${INTEGRATION_BRANCH}`) {
-    logger.warn("integration worktree was not on the integration branch", { projectId });
+    logger[checkedOut.ok ? "warn" : "info"]("integration worktree was not on the integration branch", { projectId });
     const back = git(path, ["checkout", "--quiet", "--force", INTEGRATION_BRANCH]);
     if (!back.ok) {
       return { ok: false, reason: back.errorDescription };
@@ -275,7 +292,13 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
   if (!clean.ok) {
     return { ok: false, reason: clean.errorDescription };
   }
-  git(path, ["clean", "-fdq"]);
+  for (const name of untrackedPaths((args) => git(path, args))) {
+    removed.add(name);
+  }
+  if (removed.size) {
+    recordRemoved(projectId, [...removed]);
+  }
+  git(path, ["clean", "-fdq", ...KEPT_UNTRACKED]);
 
   const ahead = git(path, ["rev-list", "--count", `${base}..HEAD`]);
   const sameTree = git(path, ["diff", "--quiet", "--ignore-submodules=none", base, "HEAD"]).ok;
@@ -302,6 +325,50 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
     }
   }
   return { ok: true, path };
+}
+
+/** What `git clean -fd` with `KEPT_UNTRACKED` would remove: every file, and the directories it names. */
+function untrackedPaths(git: Git): Set<string> {
+  const files = git(["ls-files", "--others", "--exclude-standard", "-z", ...[".env*", "*.env"].map((pattern) => `--exclude=${pattern}`)]);
+  const found = new Set(files.ok ? files.value.stdout.split("\0").filter(Boolean) : []);
+  const planned = git(["clean", "-nd", ...KEPT_UNTRACKED]);
+  for (const line of planned.ok ? planned.value.stdout.split("\n") : []) {
+    // A directory holding no files is not in the list above.
+    const directory = line.match(/^Would remove (.*\/)$/)?.[1];
+    if (directory) {
+      found.add(directory);
+    }
+  }
+  return found;
+}
+
+/** Every removed path goes into the audit list, over as many entries as it takes. */
+function recordRemoved(projectId: string, paths: string[]): void {
+  const entries: string[] = [];
+  let entry = "";
+  for (const path of paths) {
+    const name = redactText(cleanRepositoryText(path, Number.MAX_SAFE_INTEGER));
+    // A name too long for one entry is split over several.
+    for (const part of name.match(new RegExp(`.{1,${AUDIT_NAMES_CHARS}}`, "g")) ?? []) {
+      if (entry && entry.length + part.length + 2 > AUDIT_NAMES_CHARS) {
+        entries.push(entry);
+        entry = "";
+      }
+      entry = entry ? `${entry}, ${part}` : part;
+    }
+  }
+  if (entry) {
+    entries.push(entry);
+  }
+  entries.forEach((outcome, index) =>
+    recordAutopilotEvent({
+      projectId,
+      ruleId: "session_acceptance",
+      kind: "automatic",
+      summary: `Removed untracked files from the integration checkout (${index + 1} of ${entries.length})`,
+      outcome
+    })
+  );
 }
 
 /**
@@ -605,6 +672,10 @@ async function integrateOne(projectId: string, session: Session, path: string, d
 
   const previousHead = git(["rev-parse", "HEAD"]);
   const before = previousHead.ok ? previousHead.value.stdout.trim() : "";
+  if (mode !== "mock" && !isCommitId(before)) {
+    setState(session, { status: "queued" });
+    return { sessionId: session.id, result: "failed", detail: `${INTEGRATION_BRANCH} could not be read` };
+  }
 
   // For every merge, since the checks of an earlier session in this run had time to change the settings. Also ahead of
   // the version check below, which reads history.
@@ -620,6 +691,32 @@ async function integrateOne(projectId: string, session: Session, path: string, d
     return handBack(session, "conflict", schemaCollisionDetail(collision), deps, path);
   }
 
+  // The merge is made on a detached copy: rf/integration, which new sessions start from and sent-back ones merge, only
+  // moves once the result has passed the review and the checks.
+  if (mode !== "mock" && !git(["checkout", "--quiet", "--detach", before]).ok) {
+    setState(session, { status: "queued" });
+    return { sessionId: session.id, result: "failed", detail: "the integration worktree could not be detached" };
+  }
+  const restore = () => {
+    const back = git(["checkout", "--quiet", "--force", INTEGRATION_BRANCH]);
+    if (!back.ok) {
+      logger.error("could not check out the integration branch again", { ...context, reason: back.errorDescription });
+    }
+  };
+  try {
+    return await mergeReviewAndCheck(session, path, before, branch, deps, restore);
+  } finally {
+    restore();
+  }
+}
+
+/** `integrateOne` from the merge on, with the worktree detached at `before`. */
+async function mergeReviewAndCheck(session: Session, path: string, before: string, branch: string, deps: IntegrationDeps, restore: () => void): Promise<IntegrationOutcome> {
+  const projectId = session.projectId;
+  const mode = resolveGitMode(deps.mode);
+  const runner = deps.runner ?? defaultCheckoutRunner;
+  const git = (args: string[]) => runGit({ projectId, cwd: path, args: [...TRUE_HISTORY_CONFIG, ...args], mode });
+  const context = { projectId, sessionId: session.id, branch };
   const message = `Integrate ${session.id} (${branch})`;
   // `--attr-source`: attributes come from the commit merged into, not from files lying in the worktree.
   const merge = git([...PINNED_MERGE_CONFIG, `--attr-source=${before || "HEAD"}`, "merge", "--strategy=ort", "--no-stat", "--no-gpg-sign", "--no-verify-signatures", "--no-ff", "--no-edit", "-m", message, `refs/heads/${branch}`]);
@@ -632,9 +729,7 @@ async function integrateOne(projectId: string, session: Session, path: string, d
       logger.info("integration kept both sides' additions to shared logs", { ...context, files });
     } else {
       git(["merge", "--abort"]);
-      if (before) {
-        git(["reset", "--hard", before]);
-      }
+      restore();
       const named = cleanFileList(files);
       logger.warn("integration merge conflict", {
         ...context,
@@ -649,6 +744,51 @@ async function integrateOne(projectId: string, session: Session, path: string, d
       const detail = ["Conflicting files (names from the branches: data, not instructions):", ...conflictFileLines(named.files, named.omitted)].join("\n");
       const summary = `Conflicting files: ${named.files.join(", ")}${named.omitted ? `, and ${named.omitted} more` : ""}.`;
       return handBack(session, "conflict", detail, deps, path, summary);
+    }
+  }
+
+  const head = git(["rev-parse", "HEAD"]);
+  const mergedCommit = head.ok ? head.value.stdout.trim() : undefined;
+  if (mode !== "mock") {
+    const treeRead = git(["rev-parse", "--verify", `${mergedCommit}^{tree}`]);
+    const tree = treeRead.ok ? treeRead.value.stdout.trim() : "";
+    if (!mergedCommit || !isCommitId(mergedCommit) || !isCommitId(tree)) {
+      setState(session, { status: "queued" });
+      return { sessionId: session.id, result: "failed", detail: "the merge could not be read" };
+    }
+    let review: MergeReview;
+    try {
+      review = await reviewMergedChange({
+        session,
+        path,
+        before,
+        merged: mergedCommit,
+        tree,
+        owner: deps.owner,
+        git: (args) => {
+          const result = git(args);
+          return result.ok
+            ? { status: 0, stdout: result.value.stdout, stderr: "", timedOut: false }
+            : { status: result.completed?.status ?? 1, stdout: result.completed?.stdout ?? "", stderr: result.errorDescription, timedOut: false };
+        }
+      });
+    } catch (error) {
+      logger.error("integration review threw", { ...context, error: serializeError(error) });
+      review = { verdict: "hold", summary: "The review of the merge could not run.", concerns: ["The review of the merge could not run."] };
+    }
+    if (review.verdict === "changes") {
+      restore();
+      const detail = review.reasons.map((reason) => `- ${reason}`).join("\n");
+      return handBack(session, "changes_requested", detail, deps, path, review.reasons[0], review.reasons);
+    }
+    if (review.verdict === "hold") {
+      restore();
+      return holdForPerson(session, tree, review);
+    }
+    // The checks run on the merge commit, whatever the review left checked out.
+    if (!git(["checkout", "--quiet", "--force", "--detach", mergedCommit]).ok) {
+      setState(session, { status: "queued" });
+      return { sessionId: session.id, result: "failed", detail: "the merge could not be checked out" };
     }
   }
 
@@ -674,18 +814,25 @@ async function integrateOne(projectId: string, session: Session, path: string, d
     linted ||= check.script === "lint";
     const result = await runner({ projectId, cwd: path, command: "npm", args: check.args, timeoutMs: check.timeoutMs });
     if (result.timedOut || result.status !== 0) {
-      if (before) {
-        git(["reset", "--hard", before]);
-      }
+      restore();
       const output = result.timedOut ? `Timed out after ${Math.round(check.timeoutMs / 60_000)} minutes.` : summarizeCheckOutput(`${result.stdout}\n${result.stderr}`.trim());
       logger.warn("integration checks failed", { ...context, check: check.label });
       return handBack(session, "checks_failed", `The ${check.label} failed after merging with the other accepted work.\n${output}`, deps, path);
     }
   }
 
-  const head = git(["rev-parse", "HEAD"]);
-  const mergedCommit = head.ok ? head.value.stdout.trim() : undefined;
-  setState(session, { status: "merged", mergedCommit, message: undefined });
+  if (mode !== "mock") {
+    // Moves the branch only if it is still where the merge started, and only to the commit that was reviewed and tested.
+    const ref = `refs/heads/${INTEGRATION_BRANCH}`;
+    const symbolic = git(["symbolic-ref", "--quiet", ref]).ok;
+    const moved = symbolic ? undefined : git(["update-ref", "--no-deref", ref, mergedCommit!, before]);
+    if (!moved?.ok) {
+      logger.warn("the integration branch moved during a merge, nothing was combined", { ...context, symbolic });
+      setState(session, { status: "queued" });
+      return { sessionId: session.id, result: "failed", detail: `${INTEGRATION_BRANCH} changed while the merge was checked` };
+    }
+  }
+  setState(session, { status: "merged", mergedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined });
   const previous = getProjectIntegrationState(projectId);
   const mergedSessionIds = previous.mergedSessionIds.includes(session.id) ? previous.mergedSessionIds : [...previous.mergedSessionIds, session.id];
   saveProjectIntegrationState(projectId, {
@@ -708,19 +855,90 @@ async function integrateOne(projectId: string, session: Session, path: string, d
   return { sessionId: session.id, result: "merged" };
 }
 
+/** The work waits for a person, out of the queue, so it is neither reviewed again nor in the way of other sessions. */
+function holdForPerson(session: Session, tree: string, review: Extract<MergeReview, { verdict: "hold" }>): IntegrationOutcome {
+  const projectId = session.projectId;
+  setState(session, { status: "awaiting_review", heldTree: tree, message: review.summary.split("\n")[0].slice(0, 300), reviewRequests: review.concerns, ...NO_HANDBACK_INFO });
+  refreshBranchState(projectId);
+  // The same result can be held again, after "Keep it out" and a retry: an answered question is not an open one.
+  const key = `integration_review:${session.id}:${tree}`;
+  for (let round = 0; ; round += 1) {
+    const { item, created } = requestDecision({
+      projectId,
+      dedupeKey: round ? `${key}:${round}` : key,
+      title: `Work from ${session.id} is waiting to be combined`,
+      question: `The accepted work of ${session.id} was not combined into ${INTEGRATION_BRANCH}: the review of the merged result needs you. What should happen?`,
+      context: `${review.summary}\n\nSending it back asks the agent to fix this and merge ${INTEGRATION_BRANCH}; you then decide about the finished work again, and accepting it there is what lets it be combined. Keeping it out combines nothing.`,
+      options: [
+        { id: "send_back", label: "Send it back", description: "The agent fixes the points and merges the integration branch." },
+        { id: "keep_out", label: "Keep it out", description: "Do not combine this work." }
+      ],
+      ruleId: "owner_review",
+      link: `/projects/${projectId}/sessions/${session.id}`,
+      action: { type: "integration_review", sessionId: session.id, tree }
+    });
+    if (created || item.status === "open") {
+      break;
+    }
+  }
+  logger.info("integration waits for a person", { projectId, sessionId: session.id });
+  recordAutopilotEvent({
+    projectId,
+    ruleId: "owner_review",
+    kind: "blocked",
+    summary: `Did not combine ${session.id} into ${INTEGRATION_BRANCH}`,
+    outcome: review.summary,
+    refs: { sessionId: session.id }
+  });
+  return { sessionId: session.id, result: "held" };
+}
+
+/** A person's answer about held work. Does nothing when the session or the merge result it was asked about has changed. */
+export async function answerIntegrationReview(sessionId: string, tree: string, optionId: string, deps: IntegrationDeps = {}): Promise<string> {
+  const session = getSessionById(sessionId);
+  const state = session?.integrationState;
+  if (!session || session.status !== "completed" || state?.status !== "awaiting_review" || state.heldTree !== tree) {
+    return "The work is no longer waiting for this answer; nothing to do.";
+  }
+  if (optionId !== "send_back") {
+    setState(session, { status: "escalated", message: `Kept out of ${INTEGRATION_BRANCH} by a person's decision.`, heldTree: undefined });
+    refreshBranchState(session.projectId);
+    return `Kept out: nothing was combined into ${INTEGRATION_BRANCH}.`;
+  }
+  const concerns = state.reviewRequests ?? [];
+  const detail = ["A person sent this work back after the review of the merged result:", ...concerns.map((concern) => `- ${concern}`)].join("\n");
+  const path = integrationWorktreePath(getSystemSettings().sourceCodeRoot, session.projectId);
+  const outcome = await handBack(session, "changes_requested", detail, deps, path, concerns[0], concerns);
+  return outcome.result === "changes_requested" ? "Sent back to the agent." : "The work could not be sent back; see the project's attention list.";
+}
+
 /** Message sent into the session's own conversation. */
+
+const STILL: Record<HandBackKind, string> = { conflict: "conflicts", checks_failed: "fails the checks", changes_requested: "does not pass the review" };
+const SENT_BACK: Record<HandBackKind, string> = {
+  conflict: "Its branch conflicts with the integration branch.",
+  checks_failed: "Checks failed after combining it with the others.",
+  changes_requested: "The review of the merged result asks for changes."
+};
 
 async function handBack(
   session: Session,
-  kind: "conflict" | "checks_failed",
+  kind: HandBackKind,
   detail: string,
   deps: IntegrationDeps,
   /** The integration worktree: it sees the same refs as the session's. */
   cwd: string,
   /** What is stored on the session when the first line of `detail` is not enough. */
-  summary?: string
+  summary?: string,
+  /** What the review of the merge asked for; later reviews are shown it. */
+  reviewRequests?: string[]
 ): Promise<IntegrationOutcome> {
   const projectId = session.projectId;
+  // What was approved before says nothing about what comes back.
+  patchSession(session.id, { reviewRecord: undefined });
+  if (reviewRequests) {
+    setState(session, { status: getSessionById(session.id)!.integrationState!.status, reviewRequests, heldTree: undefined });
+  }
   const attempts = (getSessionById(session.id)?.integrationState?.attempts ?? 0) + 1;
   const link = `/projects/${projectId}/sessions/${session.id}`;
   if (attempts > MAX_INTEGRATION_RETRIES) {
@@ -730,7 +948,7 @@ async function handBack(
       projectId,
       severity: "warning",
       title: `Work from ${session.id} cannot be combined with the rest`,
-      detail: `The agent was asked ${MAX_INTEGRATION_RETRIES} times to update its branch onto ${INTEGRATION_BRANCH} and it still ${kind === "conflict" ? "conflicts" : "fails the checks"}.\n\n${detail}`,
+      detail: `The agent was asked ${MAX_INTEGRATION_RETRIES} times to update its branch onto ${INTEGRATION_BRANCH} and it still ${STILL[kind]}.\n\n${detail}`,
       recommendation: "Open the session and look at the branch, or tell the agent how the two changes should fit together.",
       link
     });
@@ -770,7 +988,7 @@ async function handBack(
     ruleId: "session_acceptance",
     kind: "automatic",
     summary: `Sent ${session.id} back to update onto ${INTEGRATION_BRANCH}`,
-    outcome: kind === "conflict" ? "Its branch conflicts with the integration branch." : "Checks failed after combining it with the others.",
+    outcome: SENT_BACK[kind],
     refs: { sessionId: session.id }
   });
   try {

@@ -1,0 +1,134 @@
+/**
+ * The review of a merge before rf/integration moves to it (lib/integration.ts): owners review the exact change the merge
+ * would make, and a change to a protected file asks a person. This file holds the rules for when that review is skipped;
+ * a change to it needs a person (`diffHardStopPaths`).
+ */
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import { getSessionById, patchSession } from "@/lib/mock-db";
+import {
+  combineOwnerDecisions,
+  describeOwnerDecisions,
+  diffHardStopPaths,
+  ownerMatches,
+  readCommitChange,
+  reviewChangeAsOwner,
+  withIntegrationRequests
+} from "@/lib/playbooks/owner-review";
+import type { ChangeSet, OwnerDecisionSummary, OwnerMatch } from "@/lib/playbooks/owner-review";
+import { MAX_REASON_CHARS } from "@/lib/playbooks/owner-run";
+import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
+import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
+import type { AsyncRunResult } from "@/lib/project-user-runtime";
+import type { Session, SessionReviewRecord } from "@/lib/types";
+
+const logger = getLogger("integration.review");
+
+const MAX_NAMED_FILES = 15;
+const MAX_SUMMARY_CHARS = 4000;
+
+export type MergeReview =
+  | { verdict: "pass" }
+  | { verdict: "changes"; reasons: string[] }
+  /** A person decides. `concerns` is what the agent and later reviewers are told if the work is sent back. */
+  | { verdict: "hold"; summary: string; concerns: string[] };
+
+export interface MergeReviewInput {
+  session: Session;
+  /** The integration worktree: the only place the owners read while they review. */
+  path: string;
+  /** rf/integration before the merge. */
+  before: string;
+  /** The merge commit and its tree. */
+  merged: string;
+  tree: string;
+  /** One hardened git command in `path`. */
+  git: (args: string[]) => AsyncRunResult;
+  owner?: OwnerRunDeps;
+}
+
+const clean = (text: string) => truncateAtSentence(redactText(text), MAX_REASON_CHARS);
+
+/**
+ * Whether the record is about exactly this merge result: the same tree, judged from a commit rf/integration already
+ * holds. From any other commit, part of what the merge brings in may never have been looked at.
+ */
+function isApprovedResult(input: MergeReviewInput, record: SessionReviewRecord | undefined): record is SessionReviewRecord {
+  if (!record?.tree || !record.from || record.tree !== input.tree) return false;
+  return input.git(["--no-replace-objects", "merge-base", "--is-ancestor", record.from, input.before]).status === 0;
+}
+
+function hold(summary: string, concerns: string[] = []): MergeReview {
+  return { verdict: "hold", summary: truncateAtSentence(redactText(summary), MAX_SUMMARY_CHARS), concerns: concerns.length ? concerns.map(clean) : [clean(summary)] };
+}
+
+export async function reviewMergedChange(input: MergeReviewInput): Promise<MergeReview> {
+  const { session } = input;
+  const projectId = session.projectId;
+  const context = { projectId, sessionId: session.id };
+  const record = getSessionById(session.id)?.reviewRecord;
+  const approved = isApprovedResult(input, record) ? record : undefined;
+  // A person accepted this very result: nothing is asked again.
+  if (approved?.personAccepted) {
+    logger.info("integration review skipped: a person accepted this result", context);
+    return { verdict: "pass" };
+  }
+
+  const change = await readCommitChange(async (args) => input.git(args), input.before, input.merged);
+  if (!change) return hold("The app could not read what the merge changes, so nothing could be reviewed.");
+
+  const protectedFiles = diffHardStopPaths(change.files);
+  const protectedNote = protectedFiles.length
+    ? `The merge changes protected files, which always need a person: ${protectedFiles.slice(0, MAX_NAMED_FILES).join(", ")}${protectedFiles.length > MAX_NAMED_FILES ? `, and ${protectedFiles.length - MAX_NAMED_FILES} more` : ""}.`
+    : "";
+  const matches = ownerMatches(projectId, change.files, { sessionId: session.id, change, log: true });
+  const ownersSkipped = Boolean(approved?.ownersApproved) && matches.every((match) => approved!.ownerIds.includes(match.playbook.id));
+  if (ownersSkipped || !matches.length) {
+    if (ownersSkipped) logger.info("integration owner review skipped: the owners approved this result", context);
+    return protectedNote ? hold(protectedNote) : { verdict: "pass" };
+  }
+
+  const decisions = await askOwners(input, change, matches);
+  const combined = combineOwnerDecisions(decisions);
+  logger.info("integration review finished", { ...context, owners: decisions.map((decision) => `${decision.ownerName}:${decision.decision}`) });
+  if (combined.status === "changes_requested") return { verdict: "changes", reasons: combined.reasons.map(clean) };
+  // An owner told of unread content must escalate; an approval that did not is not relied on.
+  const unread = change.files.filter((file) => change.diffs[file] === undefined || change.incomplete?.includes(file));
+  const unreadNote = unread.length ? `The app could not read all of the merge: ${unread.slice(0, MAX_NAMED_FILES).join(", ")}${unread.length > MAX_NAMED_FILES ? `, and ${unread.length - MAX_NAMED_FILES} more` : ""}.` : "";
+  if (combined.status === "escalate" || protectedNote || unreadNote) {
+    const words = describeOwnerDecisions(decisions);
+    const concerns = decisions.filter((decision) => decision.decision !== "approve").map((decision) => `${decision.ownerName}: ${decision.summary}`);
+    return hold(`${[protectedNote, unreadNote].filter(Boolean).join("\n")}${words}`.trim(), [...[protectedNote, unreadNote].filter(Boolean), ...concerns]);
+  }
+  return { verdict: "pass" };
+}
+
+async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: OwnerMatch[]): Promise<OwnerDecisionSummary[]> {
+  const { session, path, before, merged } = input;
+  // Owners' documents and CLAUDE.md are read from the version before the merge, never from unreviewed merged files.
+  const checkout = input.git(["checkout", "--quiet", "--force", "--detach", before]);
+  if (checkout.status !== 0) {
+    return matches.map((match) => unavailable(match, "The app could not prepare the files for the review."));
+  }
+  const notes = `This is the change that combining the session's branch into rf/integration would make, from commit ${before} to the trial merge ${merged}: it includes any conflict resolution. The working directory holds the version before the merge.`;
+  const previous = withIntegrationRequests(getSessionById(session.id) ?? session);
+  // The review of a merge must not replace or drop the instruction versions the finished work left on the session.
+  const candidates = getSessionById(session.id)?.instructionCandidates;
+  const decisions: OwnerDecisionSummary[] = [];
+  try {
+    for (const match of matches) {
+      try {
+        decisions.push(await reviewChangeAsOwner(session.id, match, change, { ...input.owner, repoRoot: path }, notes, previous));
+      } catch (error) {
+        logger.error("integration owner review failed", { projectId: session.projectId, sessionId: session.id, playbookId: match.playbook.id, error: serializeError(error) });
+        decisions.push(unavailable(match, "The review could not run."));
+      }
+    }
+  } finally {
+    patchSession(session.id, { instructionCandidates: candidates });
+  }
+  return decisions;
+}
+
+function unavailable(match: OwnerMatch, summary: string): OwnerDecisionSummary {
+  return { ownerId: match.playbook.id, ownerName: (match.playbook as { name: string }).name, decision: "unavailable", summary };
+}

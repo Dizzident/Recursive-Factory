@@ -1,5 +1,5 @@
 import { readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
-import type { IntegrationBranchState } from "@/lib/types";
+import type { IntegrationBranchState, IntegrationState, Session } from "@/lib/types";
 
 export const INTEGRATION_BRANCH = "rf/integration";
 
@@ -44,8 +44,27 @@ export function conflictFileLines(files: readonly string[], omitted = 0): string
   return [...files.map((file) => `- ${file}`), ...(omitted ? [`- and ${omitted} more`] : [])];
 }
 
+/** Why a session was sent back to update its branch. */
+export type HandBackKind = "conflict" | "checks_failed" | "changes_requested";
+
+export function isHandedBack(status: IntegrationState["status"] | undefined): status is HandBackKind {
+  return status === "conflict" || status === "checks_failed" || status === "changes_requested";
+}
+
+/** The detail to repeat when a sent-back session is told again. */
+export function handBackDetail(session: Pick<Session, "integrationState">): string {
+  const state = session.integrationState;
+  return (state?.status === "changes_requested" && state.reviewRequests?.map((request) => `- ${request}`).join("\n")) || (state?.message ?? "");
+}
+
+const HAND_BACK_REASON: Record<HandBackKind, string> = {
+  conflict: `Your accepted branch no longer merges cleanly into ${INTEGRATION_BRANCH}, where the other accepted sessions' work is combined.`,
+  checks_failed: `Your branch merges into ${INTEGRATION_BRANCH}, but the checks fail once it is combined with the other accepted work.`,
+  changes_requested: `Your accepted work was not combined into ${INTEGRATION_BRANCH}: the review of the merged result asks for changes. Fix each point below as well as merging.`
+};
+
 /** What a session is told when its accepted branch must be updated onto the integration branch. */
-export function buildHandBackMessage(kind: "conflict" | "checks_failed", detail: string, info: HandBackInfo = {}): string {
+export function buildHandBackMessage(kind: HandBackKind, detail: string, info: HandBackInfo = {}): string {
   const sha = isCommitId(info.integrationCommit) ? info.integrationCommit : undefined;
   const files = sha && kind === "conflict" ? info.conflictFiles : undefined;
   const namesFiles = detail.startsWith("Conflicting files");
@@ -69,9 +88,7 @@ export function buildHandBackMessage(kind: "conflict" | "checks_failed", detail:
     }
   }
   return [
-    kind === "conflict"
-      ? `Your accepted branch no longer merges cleanly into ${INTEGRATION_BRANCH}, where the other accepted sessions' work is combined.`
-      : `Your branch merges into ${INTEGRATION_BRANCH}, but the checks fail once it is combined with the other accepted work.`,
+    HAND_BACK_REASON[kind],
     ...shown,
     ...named,
     "",
