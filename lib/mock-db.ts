@@ -1724,18 +1724,32 @@ function applyUpgradeStep(fromVersion: number): void {
 export function runDataUpgrades(): void {
   ensureMetadataTableExists();
   const targetVersion = parseSchemaVersion(CURRENT_DATA_SCHEMA_VERSION);
-  let currentVersion = parseSchemaVersion(getMetadata(METADATA_DATA_SCHEMA_VERSION));
-
-  if (currentVersion > targetVersion) {
-    throw new Error(
-      `Database schema version ${currentVersion} is newer than supported version ${targetVersion}. Refusing startup.`
-    );
+  const readVersion = () => {
+    const version = parseSchemaVersion(getMetadata(METADATA_DATA_SCHEMA_VERSION));
+    if (version > targetVersion) {
+      throw new Error(`Database schema version ${version} is newer than supported version ${targetVersion}. Refusing startup.`);
+    }
+    return version;
+  };
+  if (readVersion() === targetVersion) {
+    return;
   }
 
-  while (currentVersion < targetVersion) {
+  // Several processes can open a database that is behind: the build's page-data workers share one new file, and the
+  // app and the agent host share the live one. Each step runs with the write lock held (an immediate transaction) and
+  // re-reads the version under it, so a step runs once and its version is written with it. Two build workers each
+  // adding the same column failed a deploy on 2026-12-23 ("duplicate column name").
+  const step = db().transaction((): boolean => {
+    const currentVersion = readVersion();
+    if (currentVersion >= targetVersion) {
+      return false;
+    }
     applyUpgradeStep(currentVersion);
-    currentVersion += 1;
-    setMetadata(METADATA_DATA_SCHEMA_VERSION, String(currentVersion));
+    setMetadata(METADATA_DATA_SCHEMA_VERSION, String(currentVersion + 1));
+    return true;
+  });
+  while (step.immediate()) {
+    // One step per transaction keeps each hold of the write lock short.
   }
 }
 
