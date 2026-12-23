@@ -5,6 +5,7 @@ import { requireRole } from "@/lib/auth";
 import { requireSessionUser } from "@/lib/auth";
 import { ListPager } from "@/components/list-pager";
 import type { RawParams } from "@/components/list-filters";
+import { adminErrorSentence } from "@/lib/error-messages";
 import { parseListParams } from "@/lib/list-query";
 import { adminScope } from "@/lib/list-scope";
 import { getSystemSettings, listAllProjects, listUsers, pageFeedback } from "@/lib/mock-db";
@@ -42,6 +43,7 @@ export default async function AdminPage({
   const pinnedPaths = deploymentPathOverrides();
   const params = await searchParams;
 
+  const errorSentence = adminErrorSentence(params.error);
   const tab = params.tab ?? "userManagement";
   const agentHost = tab === "systemSettings" ? await getAgentHostHealth() : undefined;
   const rawQuery: RawParams = params;
@@ -74,8 +76,10 @@ export default async function AdminPage({
         <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Settings Saved</p>
       ) : null}
 
-      {params.error ? (
-        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Request validation failed. Check inputs and try again.</p>
+      {errorSentence ? (
+        <p role="alert" className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
+          {errorSentence}
+        </p>
       ) : null}
 
       <div className="flex flex-wrap gap-2 border border-accent bg-panel p-2">
@@ -307,7 +311,6 @@ export default async function AdminPage({
                   Resumed {params.resumed ?? "0"} conversation(s){params.failed && params.failed !== "0" ? `, ${params.failed} could not be resumed` : ""}.
                 </p>
               ) : null}
-              {params.error === "agent_host_unreachable" ? <p className="text-xs text-danger">The agent host did not answer. Nothing was changed.</p> : null}
               <div className="flex flex-wrap gap-3">
                 <form action={drainAgentHostAction}>
                   <button type="submit" className="rf-button-secondary" disabled={!agentHost.reachable || agentHost.state === "protocol_mismatch"}>

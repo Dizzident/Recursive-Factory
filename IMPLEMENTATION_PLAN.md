@@ -862,3 +862,11 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-737 (s-1372): menu on narrow screens
 
 - [x] it-737: below `md` a header "Menu" button opens the role-filtered links, Account and Sign Out (`components/mobile-menu.tsx`, `tests/mobile-menu.test.tsx`; appearance, layering and screen reader behaviour not checked in a browser).
+## Application updates it-738, it-742, it-743, it-745 (s-1373): screen states and error messages
+
+- [x] it-738: the route error and loading screens and the auto-verified note use theme colours and square corners (`tests/workspace-screen-states.test.tsx`; not checked in a browser)
+- [x] it-742: the sessions list shows an empty message, with different text when a filter matches nothing
+- [x] it-743: the autonomy rule table scrolls sideways (markup only)
+- [ ] it-743, person: check on a phone-sized screen that the autonomy rule table scrolls and the page does not
+- [x] it-745: the pipeline, playbook and Admin pages show fixed sentences for error codes (`lib/error-messages.ts`, `tests/error-messages.test.tsx`)
+- [ ] it-745, follow-up: the same for Workflows ("Not done:"), Dashboard `decisionError`, project page `ask_…` and the playbook pages' `toast`

@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 
 import { runLoggedAction } from "@/lib/actions/run-action";
 import { requireSessionUser, safeNextPath } from "@/lib/auth";
+import { errorCodes } from "@/lib/error-messages";
 import { getLogger } from "@/lib/logging/logger";
 import { getAttentionItem, getPlaybook, getPlaybookRun, hasProjectAccess, markReferenceExample, removeReferenceExample, listReferenceExamples, resolveAttentionItem } from "@/lib/mock-db";
 import { parseGradeForm, setHumanGrade } from "@/lib/playbooks/grading";
@@ -39,7 +40,7 @@ function playbookForManager(actor: User, playbookId: string) {
 }
 
 function errorRedirect(path: string, errors: string[]): never {
-  redirect(`${path}${path.includes("?") ? "&" : "?"}error=${encodeURIComponent(errors.join(" ").slice(0, 300))}`);
+  redirect(`${path}${path.includes("?") ? "&" : "?"}error=${encodeURIComponent(errorCodes(errors))}`);
 }
 
 export async function createPlaybookAction(formData: FormData) {

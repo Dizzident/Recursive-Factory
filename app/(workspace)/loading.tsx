@@ -1,9 +1,12 @@
 export default function WorkspaceLoading() {
   return (
     <section className="space-y-4">
-      <div className="h-8 w-64 animate-pulse rounded-sm bg-slate-200" />
-      <div className="h-32 animate-pulse rounded-xl bg-slate-200" />
-      <div className="h-32 animate-pulse rounded-xl bg-slate-200" />
+      <p role="status" className="sr-only">
+        Loading
+      </p>
+      <div aria-hidden="true" className="rf-panel h-8 w-64 animate-pulse motion-reduce:animate-none" />
+      <div aria-hidden="true" className="rf-panel h-32 animate-pulse motion-reduce:animate-none" />
+      <div aria-hidden="true" className="rf-panel h-32 animate-pulse motion-reduce:animate-none" />
     </section>
   );
 }
