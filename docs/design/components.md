@@ -14,9 +14,9 @@ Utilities in [app/globals.css](../../app/globals.css); there is no button compon
 | `rf-input` | inputs, selects, textareas | ProjectListScreen, AdminDashboardScreen |
 
 - A submit that waits on the server uses [PendingSubmitButton](../../components/pending-submit-button.tsx), which disables itself and changes its label. No mockup. Many forms still use a plain button.
+- The three button utilities and `rf-input` share the keyboard focus ring described in [accessibility.md](accessibility.md).
+- A disabled `rf-button-*` is faded (60% opacity), has a `not-allowed` pointer and does not change on hover; a disabled PendingSubmitButton shows the `wait` pointer instead, whether it is waiting or the page disabled it. A page that adds its own hover colour to a button that can be disabled writes it as `not-disabled:hover:…`. SessionCreatorScreen draws its disabled start button flat grey instead; the shared look is faded. Buttons that use none of these utilities are disabled-styled only where a page adds it.
 - A destructive button has a `danger` border and text and fills on hover (ImprovementPipelineQueueScreen). No utility: the classes are repeated.
-- Disabled styling exists only where a page adds it. No mockup except SessionCreatorScreen's disabled start button.
-- [owners-panel.tsx](../../components/owners-panel.tsx) uses `rf-button`, which is not defined.
 
 ## Forms
 
