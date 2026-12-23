@@ -908,3 +908,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-781 (s-1398): accent colour decision recorded
 
 - [x] it-781: `docs/design/design-system.md` cites commit 966472e as the owner's decision for the cyan accent and says a running session stays green; no colour, code or mockup changed
+
+## Application update it-803 (s-1412): the SQLite type package is a development dependency
+
+- [x] it-803: `@types/better-sqlite3` is under `devDependencies`; of the type packages only `@types/triple-beam` stays in the pruned tree (`tests/dockerfile-stages.test.ts`)
