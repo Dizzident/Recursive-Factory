@@ -171,7 +171,13 @@ describe("risky plan detection", () => {
     expect(assessPlanRisk({ ...routine, newRepositories: 2 }, limits).reasons.join()).toMatch(/2 new repositories/);
     expect(assessPlanRisk({ ...routine, filesToModify: limits.maxFiles }, limits).risky).toBe(true);
     expect(assessPlanRisk({ ...routine, filesToModify: limits.maxFiles - 1 }, limits).risky).toBe(false);
-    expect(assessPlanRisk({ ...routine, estimatedLines: limits.maxLines }, limits).risky).toBe(true);
+  });
+
+  it("drops a stored line limit, which was never applied (it-587)", () => {
+    const resolved = resolvePolicy({ preset: "balanced", overrides: { risk: { maxLines: 5 } } as never });
+    expect(resolved).toMatchObject({ label: "balanced", overrides: {} });
+    expect(resolved.rules.risk).toEqual({ maxFiles: 15 });
+    expect(assessPlanRisk({ ...routine, filesToModify: 15 }, resolved.rules.risk).risky).toBe(true);
   });
 
   it.each([
@@ -219,15 +225,16 @@ describe("risky plan detection", () => {
     expect(flags(text.replace("git network", "git runtime")), text).toBe(true);
   });
 
-  // What the existing negation reading does with purely protective wording: only "do not ..." is set aside.
+  // Asks since the closed forms (it-567): no form speaks of the git runtime, so protective wording about it is risky too.
+  // The first two were risky before; the last two were not.
   it.each([
-    ["The git network mirror is not removed", true],
-    ["The git network module is out of scope and is not changed", true],
-    ["Do not touch git-network", false],
-    ["Do not change the git network code", false]
-  ])("reads a protective sentence as it reads the git runtime: %s", (text, flagged) => {
-    expect(flags(text)).toBe(flagged);
-    expect(flags(text.replace(/git[- ]network/, "git runtime"))).toBe(flagged);
+    "The git network mirror is not removed",
+    "The git network module is out of scope and is not changed",
+    "Do not touch git-network",
+    "Do not change the git network code"
+  ])("reads a protective sentence as it reads the git runtime: %s", (text) => {
+    expect(flags(text)).toBe(true);
+    expect(flags(text.replace(/git[- ]network/, "git runtime"))).toBe(true);
   });
 
   it("leaves routine work alone", () => {

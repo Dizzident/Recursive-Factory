@@ -58,7 +58,7 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 2. **Dispatch**: queued tasks the policy allows are batched by type and area (`lib/autonomy/dispatcher.ts`).
 3. **Plan**: a read-only one-shot plans against the commit the session will start from; risky plans go to the owners and/or a person.
 4. **Execute**: the agent host runs Claude in the session's own worktree on `rf/session-<id>` or the branch the brief names.
-5. **Check**: clean tree, commits, `npm run typecheck`, `npm test`, then owner review (`lib/autonomy/finished-work.ts`).
+5. **Check**: clean tree, commits, `npm run typecheck`, `npm test`, `npm run lint` (if the project has it), then owner review (`lib/autonomy/finished-work.ts`).
 6. **Accept**: the session is completed, its branch pushed, its reflection queued (`lib/session-lifecycle.ts`).
 7. **Integrate**: with a parallel limit above 1, the branch is merged and re-checked on `rf/integration`.
 8. **Merge and deploy**: a person merges into the default branch; the operator deploys (`scripts/deploy-web.sh`, `scripts/deploy-agent-host.sh`).
