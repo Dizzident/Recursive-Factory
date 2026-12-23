@@ -60,7 +60,7 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 4. **Execute**: the agent host runs Claude in the session's own worktree on `rf/session-<id>` or the branch the brief names.
 5. **Check**: clean tree, commits, `npm run typecheck`, `npm test`, `npm run lint` (if the project has it), then owner review (`lib/autonomy/finished-work.ts`).
 6. **Accept**: the session is completed, its branch pushed, its reflection queued (`lib/session-lifecycle.ts`).
-7. **Integrate**: with a parallel limit above 1, the branch is merged and re-checked on `rf/integration`.
+7. **Integrate**: with a parallel limit above 1, the branch is merged, the merged change reviewed and checked, and only then is `rf/integration` moved to it (`lib/integration.ts`, `lib/integration-review.ts`).
 8. **Merge and deploy**: a person merges into the default branch; the operator deploys (`scripts/deploy-web.sh`, `scripts/deploy-agent-host.sh`).
 
 Details: `flows.md`.

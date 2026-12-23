@@ -829,3 +829,9 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-771 (s-1369): every failure path of a limiting condition
 
 - [x] it-771: the execution prompt asks, for each condition that limits what may happen without a person, what the code does on an unreadable input and a thrown check on every calling path, with tests (written rule only, not enforced by the app; `tests/plan-conditions.test.ts` checks only the wording)
+
+## Application update it-544 (s-1343): owner review at the integration step
+
+- [x] it-544: the merged change is reviewed on a detached copy before any check, and `rf/integration` moves only after review and checks pass
+- [x] it-544: skipped only for a matching approved result; held work is sent back or kept out; schema 20
+- [x] it-544: flows, overview, data model, decision 0026, security policy, threat model gap 46 and change log updated
