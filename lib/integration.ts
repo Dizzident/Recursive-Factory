@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node
 import { basename, dirname, join, resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { checkSpend, estimateSessionCostUsd } from "@/lib/autonomy/guards";
 import { defaultCheckoutRunner, summarizeCheckOutput } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
@@ -103,18 +104,30 @@ function setState(session: Session, patch: Partial<IntegrationState> & Pick<Inte
   });
 }
 
+/** Only projects that run sessions in parallel integrate, and only sessions with a branch name are queued. */
+function canBeQueued(session: Session): boolean {
+  return integrationEnabled(session.projectId) && Boolean(session.worktreePath || session.branchName || session.branchPush?.branch);
+}
+
+/** Whether a person may queue the session again: it was accepted and the app stopped trying. */
+export function canRetryIntegration(session: Session): boolean {
+  return session.status === "completed" && session.integrationState?.status === "escalated" && canBeQueued(session);
+}
+
 /**
  * An accepted session's branch joins the integration queue (in acceptance order). The retry count survives a hand-back,
- * so a branch that keeps failing is escalated instead of looping. Only sessions with a branch name are queued.
+ * so a branch that keeps failing is escalated instead of looping. `resetAttempts` is a person's retry: the count starts
+ * again in the same write that queues the session, and its later hand-backs are held to the spend budget (`handBack`).
  */
-export function enqueueIntegration(sessionId: string): boolean {
+export function enqueueIntegration(sessionId: string, options: { resetAttempts?: boolean } = {}): boolean {
   const session = getSessionById(sessionId);
-  if (!session || !integrationEnabled(session.projectId) || !(session.worktreePath || session.branchName || session.branchPush?.branch)) {
+  if (!session || !canBeQueued(session)) {
     return false;
   }
   const now = new Date().toISOString();
-  const attempts = session.integrationState?.attempts ?? 0;
-  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now } });
+  const attempts = options.resetAttempts ? 0 : (session.integrationState?.attempts ?? 0);
+  const retried = options.resetAttempts || session.integrationState?.retried;
+  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now, ...(retried ? { retried: true } : {}) } });
   refreshBranchState(session.projectId);
   logger.info("session queued for integration", { projectId: session.projectId, sessionId, attempts });
   scheduleIntegration(session.projectId);
@@ -649,6 +662,23 @@ async function handBack(
       refs: { sessionId: session.id }
     });
     return { sessionId: session.id, result: "escalated", detail };
+  }
+
+  // A retry a person asked for stays within the spend budget: over it, no agent is started.
+  const spend = getSessionById(session.id)?.integrationState?.retried ? checkSpend(loadPolicy(projectId).rules, projectId, estimateSessionCostUsd(projectId)) : undefined;
+  if (spend?.outcome === "ask") {
+    const reason = `The agent was not asked to update the branch. ${spend.reason}`;
+    setState(session, { status: "escalated", message: reason, ...NO_HANDBACK_INFO });
+    refreshBranchState(projectId, { status: "attention", note: `${session.id} was not sent back: it would go over your Claude budget.` });
+    createAttentionItem({
+      projectId,
+      severity: "warning",
+      title: `Work from ${session.id} needs an update but would go over your Claude budget`,
+      detail: `${reason}\n\n${detail}`,
+      recommendation: "Retry the integration from the session page once the budget allows it.",
+      link
+    });
+    return { sessionId: session.id, result: "escalated", detail: reason };
   }
 
   const stored = (summary ?? detail.split("\n")[0]).slice(0, 300);

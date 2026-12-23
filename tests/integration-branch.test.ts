@@ -23,6 +23,7 @@ import {
   listAttentionItems,
   listAutopilotAudit,
   patchSession,
+  recordClaudeUsage,
   setProjectMaxParallelSessions,
   setSessionPlan,
   transitionSessionStatus
@@ -1197,5 +1198,41 @@ describe.skipIf(process.getuid?.() === 0)("lint after a merge (it-593)", () => {
     const items = listAttentionItems({ status: "open" }).filter((item) => item.title.includes(id));
     expect(items[0].detail).toContain("The lint check failed");
     expect(JSON.stringify([items, getSessionById(id)?.integrationState])).not.toContain(SECRET);
+  });
+});
+
+describe.skipIf(process.getuid?.() === 0)("hand-backs after a person's retry, with real git", () => {
+  /** An accepted branch that conflicts with the default branch, so it is handed back. */
+  function conflicting() {
+    const repo = setupRepo();
+    branchWith(repo, "rf/session-a", "shared.txt", "a\n");
+    branchWith(repo, "rf/session-b", "shared.txt", "b\n");
+    const a = acceptedSession("rf/session-a");
+    const b = acceptedSession("rf/session-b");
+    enqueueIntegration(a);
+    enqueueIntegration(b);
+    patchSession(b, { integrationState: { ...getSessionById(b)!.integrationState!, queuedAt: "2030-01-01T00:00:02.000Z" } });
+    return b;
+  }
+
+  const overBudget = () => recordClaudeUsage({ projectId: PROJECT, source: "session", refId: "s-cost", costUsd: 100_000 });
+
+  it("start no agent once the spend budget is used up", async () => {
+    const b = conflicting();
+    enqueueIntegration(b, { resetAttempts: true });
+    overBudget();
+    const outcomes = await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(outcomes.at(-1)).toMatchObject({ sessionId: b, result: "escalated" });
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(getSessionById(b)).toMatchObject({ status: "completed", integrationState: { status: "escalated", attempts: 0 } });
+    expect(getSessionById(b)?.integrationState?.message).toContain("limit");
+  });
+
+  it("start the agent within the budget", async () => {
+    const b = conflicting();
+    enqueueIntegration(b, { resetAttempts: true });
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(startAgent).toHaveBeenCalledTimes(1);
+    expect(getSessionById(b)?.integrationState).toMatchObject({ status: "conflict", attempts: 1, retried: true });
   });
 });

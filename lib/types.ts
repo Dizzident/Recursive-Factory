@@ -136,6 +136,8 @@ export interface IntegrationState {
   status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "escalated";
   /** Merge attempts that were sent back to the session (conflict or failing checks). */
   attempts: number;
+  /** A person retried the integration after an escalation: later hand-backs are held to the spend budget. */
+  retried?: boolean;
   queuedAt: string;
   updatedAt: string;
   /** Plain-language detail: what conflicted or which check failed. */

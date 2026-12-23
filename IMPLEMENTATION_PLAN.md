@@ -806,3 +806,9 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-767 (s-1367): what a change-log line for a builder instruction must state
 
 - [x] it-767: `AGENTS.md` session rules say what a change-log line for a new or changed `builder-instructions.md` rule must state; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts` checks only the wording)
+
+## Application updates it-530, it-531, it-532 (s-1333): integration state, deletion cleanup, install cost
+
+- [x] it-530: the session page shows the integration state and waiting reason, with a retry button after an escalation
+- [ ] it-531: deleting a project removes its session and integration worktrees, and a squash-merged `rf/integration` is reset
+- [ ] it-532: each worktree's `npm ci` duration and outcome is recorded, and failures are shown on the project page

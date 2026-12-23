@@ -11,9 +11,12 @@ import { WorkflowHistoryLink } from "@/components/workflow-history-link";
 import { SessionStatusBadge } from "@/components/status-badge";
 import { requireProjectAccess } from "@/lib/access-control";
 import { listPausedConversations } from "@/lib/agent-host/paused";
+import { canRetryIntegration } from "@/lib/integration";
 import { getAgentById, getParentRepositoryByProjectId, getProjectById, getSessionById } from "@/lib/mock-db";
+import { INTEGRATION_STATUS_LABELS } from "@/lib/session-status";
 import { parsePlanSummary } from "@/lib/session-sim";
-import { proposePlanAction, pushSessionBranchAction, retryReflectionAction, setStatusAction } from "./actions";
+import type { Session } from "@/lib/types";
+import { proposePlanAction, pushSessionBranchAction, retryIntegrationAction, retryReflectionAction, setStatusAction } from "./actions";
 
 export default async function SessionRunnerPage({
   params,
@@ -118,6 +121,15 @@ export default async function SessionRunnerPage({
           </form>
         </div>
       ) : null}
+
+      {session.status === "approved" && session.waitReason ? (
+        <div role="status" className="border-l-4 border-warning bg-panel p-4 text-sm">
+          <p className="font-semibold uppercase tracking-wider text-warning">Waiting to start</p>
+          <p className="mt-1 text-muted">{session.waitReason}</p>
+        </div>
+      ) : null}
+
+      {session.integrationState ? <IntegrationPanel session={session} /> : null}
 
       <div className="rf-panel p-6">
         {session.context ? (
@@ -301,6 +313,32 @@ export default async function SessionRunnerPage({
         )}
       </div>
     </section>
+  );
+}
+
+/** Where an accepted session's branch is on its way into the integration branch. The message is repository text. */
+function IntegrationPanel({ session }: { session: Session }) {
+  const state = session.integrationState!;
+  const inProgress = state.status === "queued" || state.status === "merging";
+  const tone = state.status === "merged" ? "border-success text-success" : state.status === "escalated" ? "border-danger text-danger" : "border-warning text-warning";
+  return (
+    <div className={`border-l-4 bg-panel p-4 text-sm ${tone}`} aria-live="polite">
+      {inProgress ? <AutoRefresh /> : null}
+      <p className="font-semibold uppercase tracking-wider">Integration: {INTEGRATION_STATUS_LABELS[state.status]}</p>
+      <p className="mt-1 text-muted">
+        Sent back to the agent {state.attempts} time{state.attempts === 1 ? "" : "s"}.
+      </p>
+      {state.message ? <p className="mt-1 whitespace-pre-wrap text-muted">{state.message}</p> : null}
+      {canRetryIntegration(session) ? (
+        <form action={retryIntegrationAction} className="mt-3">
+          <input type="hidden" name="projectId" value={session.projectId} />
+          <input type="hidden" name="sessionId" value={session.id} />
+          <PendingSubmitButton pendingLabel="Queuing…" className="rf-button-secondary border-danger text-danger hover:bg-danger">
+            Retry integration
+          </PendingSubmitButton>
+        </form>
+      ) : null}
+    </div>
   );
 }
 
