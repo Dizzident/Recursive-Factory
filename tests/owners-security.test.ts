@@ -162,8 +162,153 @@ describe("published port exposure report", () => {
   it("reads the repository's own compose file as loopback by default, with the note", async () => {
     const line = await reportLine(join(__dirname, ".."));
     expect(line).not.toContain(OPEN);
+    expect(line).not.toContain(UNVERIFIED);
     expect(line).toContain(NOTE);
   });
+
+  const UNVERIFIED = "could not verify";
+  const LOOP = `      - "127.0.0.1:3000:3000"`;
+  /** The line for a checkout holding exactly these files. */
+  function filesLine(files: Record<string, string>) {
+    const root = makeTempDir("rf-ports-");
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(root, name), text);
+    return reportLine(root);
+  }
+  const composeLine = (text: string) => filesLine({ "docker-compose.yml": text });
+  const app = (...lines: string[]) => `services:\n  app:\n${lines.join("\n")}\n`;
+  function expectUnverified(line: string | undefined) {
+    expect(line).toMatch(/^Published ports: could not verify \(/);
+    expect(line).not.toContain("Published ports: none");
+  }
+
+  it.each([
+    ["an inline list", app(`    ports: ["3000:3000"]`)],
+    ["a flow list on the next line", app("    ports:", `      ["3000:3000"]`)],
+    ["a flow-style service", `services:\n  app: {image: x, ports: ["3000:3000"]}\n`],
+    ["a flow-style service on several lines", `services:\n  app: {image: x,\n    ports\n    : ["3000:3000"]}\n`],
+    ["a double-quoted key", app(`    "ports":`, `      - "3000:3000"`)],
+    ["a single-quoted key", app("    'ports':", `      - "3000:3000"`)],
+    ["a space before the colon", app("    ports :", `      - "3000:3000"`)],
+    ["a complex key", app("    ? ports", `    : ["3000:3000"]`)],
+    ["a complex key split over lines", app("    ?", "      ports", `    : ["3000:3000"]`)],
+    ["an escaped quoted key", app(`    "p\\x6Frts": ["3000:3000"]`)],
+    ["an anchor on the key line", app("    ports: &p", `      - "3000:3000"`)],
+    ["a tag on the key line", app("    ports: !override", `      - "3000:3000"`)],
+    ["a tag before the key", app("    !!str ports:", `      - "3000:3000"`)],
+    ["an anchor on its own line", app("    ports:", "      &p", `      - "3000:3000"`)],
+    ["a tag on its own line", app("    ports:", "      !!seq", `      - "3000:3000"`)],
+    ["an alias as the value", app("    ports:", "      *p")],
+    ["an alias entry", app("    ports:", "      - *public")],
+    ["an anchored entry", app("    ports:", `      - &public "3000:3000"`)],
+    ["an alias service", "x-a: &a\n  image: x\nservices:\n  app: *a\n"],
+    ["a merge key", app("    <<: *defaults")],
+    ["extends", app("    extends:", "      file: other.yml", "      service: web")],
+    ["include", "include:\n  - other.yml\n"],
+    ["a flow include", "{include: [other.yml]}\n"],
+    ["a continued quoted entry", app("    ports:", `      - "127.0.0.1:3000:`, `        3000"`, `      - "3000:3000"`)],
+    ["a continued plain entry", app("    ports:", "      - 127.0.0.1:3000:3000", "        -x")],
+    ["a deeper dash line", app("    ports:", "      - 127.0.0.1:3000:3000", "        - 3000")],
+    ["long-syntax entries", app("    ports:", "      - target: 3000", `        published: "3000"`)],
+    ["a flow entry", app("    ports:", "      - {target: 3000, published: 3000}")],
+    ["an entry on the line after its dash", app("    ports:", "      -", `        "3000:3000"`)],
+    ["an escaped quoted entry", app("    ports:", `      - "127.0.0.1:\\x33000:3000"`)],
+    ["a block-scalar entry", app("    ports:", "      - >-", "        3000:3000")],
+    ["an unexpected line ending the list", app("    ports:", LOOP, "      3000:3000")],
+    ["a deeper key ending the list", app("    ports:", LOOP, "        x: y")],
+    ["lone carriage returns", app("    ports:", `${LOOP}\r      - "3000:3000"`)],
+    ["a next-line character", app("    ports:", `${LOOP}\u0085      - "3000:3000"`)],
+    ["a line separator", app("    ports:", `${LOOP}\u2028      - "3000:3000"`)],
+    ["a paragraph separator", app("    ports:", `${LOOP}\u2029      - "3000:3000"`)],
+    ["host networking", app("    network_mode: host")],
+    ["quoted host networking", app(`    network_mode: "host"`)],
+    ["a variable network mode", app("    network_mode: ${NET:-bridge}")],
+    ["a network mode on the next line", app("    network_mode:", "      host")],
+    ["a flow host network mode", `services:\n  app: {image: x, network_mode: host}\n`],
+    ["a brace closed only in a comment", `services:\n  app: {"image": x, # }\n    x-a: "\n  # ", ports: ["80:80"]}\n`],
+    ["braces balanced by stray apostrophes", `services:\n  app: {image: x, x-b: y', x-c: "'}", x-a: "\n  # ", ports: ["80:80"]}\n`],
+    ["a flow mapping after a document marker", `--- {"services": {"app": {"image": "x", # }}}\n  "x-a": "\n# "}}}\n`],
+    ["an external network named host", `${app("    networks: [outside]")}networks:\n  outside:\n    external: true\n    name: host\n`],
+    ["a quoted host network name with a comment", `networks:\n  outside:\n    name: "host" # shared\n`],
+    ["a network keyed host", `networks:\n  host:\n    external: true\n`],
+    ["a host network name on the next line", "networks:\n  outside:\n    name: >-\n      host\n"],
+    ["a macvlan network", "networks:\n  default:\n    driver: macvlan\n"],
+    ["an ipvlan network", "networks:\n  default:\n    driver: ipvlan\n"]
+  ])("could not verify: %s", async (_name, text) => {
+    expectUnverified(await composeLine(text));
+  });
+
+  it("keeps the public flag, and lists what it read as incomplete, beside an unreadable form", async () => {
+    const line = await composeLine(app("    ports:", `      - "3000:3000"`, "  web:", `    ports: ["127.0.0.1:1:1"]`));
+    expectUnverified(line);
+    expect(line).toContain(OPEN);
+    expect(line).toContain("incomplete");
+    expect(line).toContain("3000:3000");
+  });
+
+  it("gives reasons that quote no file content", async () => {
+    const line = await composeLine(app("    network_mode: PLANTEDVALUE", "    ports: [PLANTEDENTRY]"));
+    expectUnverified(line);
+    expect(line).not.toContain("PLANTED");
+  });
+
+  it("still lists the entries it read, after reasons that quote nothing from the file", async () => {
+    const line = await composeLine(app("    network_mode: PLANTEDVALUE", "    ports:", LOOP));
+    expect(line).toBe("Published ports: could not verify (a network mode other than bridge or none); entries read, incomplete: 127.0.0.1:3000:3000");
+  });
+
+  it.each([
+    ["a comment after the key", app("    ports: # published ports", LOOP)],
+    ["a comment after an entry", app("    ports:", `${LOOP} # the only one of the ports`)],
+    ["a full-line comment naming ports: [..]", app(`    # ports: ["3000:3000"]`, "    ports:", LOOP)],
+    ["a sibling key after the list", app("    ports:", LOOP, "    restart: unless-stopped")],
+    ["a top-level key after the list", `${app("    ports:", LOOP)}volumes:\n  data:\n`],
+    ["CRLF line endings", app("    ports:", LOOP).replace(/\n/g, "\r\n")],
+    ["a plain entry", app("    ports:", "      - 127.0.0.1:3000:3000")],
+    ["bridge networking", app("    network_mode: bridge", "    ports:", LOOP)],
+    ["no networking", app("    network_mode: none", "    ports:", LOOP)],
+    ["empty flow mappings", `${app("    ports:", LOOP)}volumes:\n  data: {}\n`],
+    ["a healthcheck with escaped quotes", app(`    healthcheck:`, `      test: ["CMD-SHELL", "echo \\"ok\\""]`, "    ports:", LOOP)],
+    ["a local volume driver and a hostname", app("    hostname: web", "    ports:", LOOP, "    logging:", "      driver: local")]
+  ])("reads %s", async (_name, text) => {
+    const line = await composeLine(text);
+    expect(line).not.toContain(UNVERIFIED);
+    expect(line).not.toContain(OPEN);
+  });
+
+  const PLAIN = app("    ports:", LOOP);
+
+  it.each([
+    ["over 100,000 bytes", (path: string) => writeFileSync(path, `${PLAIN}#${"x".repeat(100_000)}\n`)],
+    ["holding a NUL byte", (path: string) => writeFileSync(path, `${PLAIN}\u0000`)],
+    ["a symlink", (path: string) => { writeFileSync(`${path}.real`, PLAIN); symlinkSync(`${path}.real`, path); }],
+    ["a directory", (path: string) => mkdirSync(path)]
+  ])("could not verify a docker-compose.yml that is %s, with or without a Dockerfile", async (_name, plant) => {
+    for (const dockerfile of [false, true]) {
+      const root = makeTempDir("rf-ports-");
+      plant(join(root, "docker-compose.yml"));
+      if (dockerfile) writeFileSync(join(root, "Dockerfile"), "FROM node\n");
+      expectUnverified(await reportLine(root));
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)("could not verify a docker-compose.yml without read permission", async () => {
+    const root = makeTempDir("rf-ports-");
+    writeFileSync(join(root, "docker-compose.yml"), PLAIN);
+    chmodSync(join(root, "docker-compose.yml"), 0o000);
+    expectUnverified(await reportLine(root));
+  });
+
+  it.each(["docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml", "compose.override.yaml", "docker-compose.yaml", "compose.yaml", "compose.yml"])(
+    "could not verify when %s is present, with or without docker-compose.yml",
+    async (name) => {
+      const other = app("    ports:", `      - "3000:3000"`);
+      const both = await filesLine({ "docker-compose.yml": PLAIN, [name]: other });
+      expectUnverified(both);
+      expect(both).toContain(name);
+      expectUnverified(await filesLine({ [name]: other }));
+      expectUnverified(await filesLine({ [name]: other, Dockerfile: "FROM node\n" }));
+    }
+  );
 });
 
 describe("owner findings and execution prompts", () => {

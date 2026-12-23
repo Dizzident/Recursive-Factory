@@ -850,6 +850,9 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-759: the app's port is published on 127.0.0.1 by default, `RF_HOST_BIND` opens it, and the container report flags any entry it reads under `ports:` that does not read as loopback (approved by the project owner, decision dec-c5f38eb0690d; takes effect at the operator's web deploy, not built or deployed here)
 - [x] it-759, accepted weakening of the exposure check: a variable with a loopback default is only noted, not flagged, and `.env` can open the port without the report seeing it (threat-model gap 48; accepted 2026-12-23 by Claude acting as operator)
 
+## Improvement it-773 (s-1380): the published-port check says when it could not verify
+
+- [x] it-773: the container report says `could not verify` when it cannot fully read what the compose setup publishes (text check, threat-model gap 48; no real Docker check from the session).
 ## Application update it-756 (s-1377): merge before changing the dispatcher
 
 - [x] it-756: `AGENTS.md` asks builders to merge `rf/integration` before their first change to `lib/autonomy/dispatcher.ts` (written rule only, not enforced by the app; `tests/agents-instructions.test.ts` checks only the wording)
