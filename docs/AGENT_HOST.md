@@ -209,7 +209,7 @@ deploy script exists.
 
 ## Deploys without an outage
 
-Both scripts are run by the **operator** on the server, never by an agent (agents have no Docker access).
+Both scripts are run by the **operator** on the server, never by an agent (agents have no Docker access). The host updater (`HOST_UPDATER.md`) runs neither: it only reports that a newer version waits.
 
 **Web only** — `scripts/deploy-web.sh`: build, `docker compose up -d --no-deps --force-recreate app`, wait for the port,
 print the host status as the new app sees it. The host and every conversation keep running; the new app reconnects to

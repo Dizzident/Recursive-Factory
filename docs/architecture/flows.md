@@ -130,6 +130,22 @@ In `manual` permission mode the recorder stores each `permission_request` (tool 
 - The improvement pipeline shows a CI task's text (excerpts, run and commit) to members of its project only, and its search matches only id and title. Not covered: a plan-approval question, and owner consult and review summaries, about a session working on such a task can quote it to administrators outside the project, as they can for any session.
 - A run created before its failure's task was closed is not queued again, even when it was first read afterwards; the next failing push is.
 
+## Host updater
+
+A root timer on the server runs `scripts/host-updater.sh` every 15 minutes; it only reports (`../decisions/0034-host-updater-report-only.md`, setup in `../HOST_UPDATER.md`). It is not part of the app and not a scheduler job.
+
+Order of a pass: check that the config file and state folder are root's and not writable by group or others → take a lock (a second run stops there) → check the same of the checkout (write bits only) and the status folder → no recorded deployed commit: report that and stop → the checkout is clean, the app container runs → ask `scripts/host-updater-state.mjs` inside the app container → busy: report it (the factory's integration branch needing attention alone has its own message) → the configured branch differs from the recorded commit: a newer version waits, with whether the database schema differs → else, the integration branch is ready and the server lacks its commit (or none is recorded): it cannot compare → else up to date. Anything that cannot be read or does not look as expected ends the pass as `check_failed`; when the checkout or status folder is unsafe, nothing is written.
+
+**Busy kinds** (the helper's header lists them): a task marked as being planned; a playbook run queued or running; a workflow step running, also while it waits for a person; a planning job queued or running; an integration merge (any project) or the factory's integration branch needing attention; a running reflection; a scheduled job started after the app container did; an executing session with no agent turn yet or changed within the 30-minute preparation window, or whose turn ended within it; and any status the helper does not know.
+
+**Limits.**
+- Left out: agent conversations (they run in the agent host and survive an app restart) and pending project cleanups (durable and retried, decision 0028; a refused one would block for good).
+- Work held only in the app's memory (workspace preparation, finished-work evaluation, one-shot investigations) cannot be seen, so the time windows are a heuristic.
+- A planning mark left by an earlier restart counts until the dispatcher clears it. A pass clears it even while dispatch is paused; an approved dispatch decision returns before clearing while paused. With the scheduler off only "Check the queue now" runs a pass, and a project the autopilot no longer works on gets none, so its mark keeps the updater busy. A batch already being planned when a pause is set carries on and counts.
+- An executing session that never gets an agent turn counts until it leaves that state.
+
+**Report.** `status.json` holds the time, an outcome code, the waiting and the recorded commit and the schema flag, written atomically into `<checkout>/.data/updater-status`, mounted read-only into `app`. `lib/host-updater/status.ts` accepts only a small regular file with exactly these fields. The project page of `p-recursive-factory` shows it under "Server Updates": nothing when there is no file, "could not be read" when a check fails, "not reported since" after 45 minutes, else one sentence per outcome. Nothing in the app can act on it.
+
 ## Playbooks and scheduler
 
 - `lib/scheduler.ts`: polls every 60 s, takes a lock in `scheduler_locks`, runs due jobs (`cron` in UTC, or `daily_midnight`). Jobs: `claude_auto_update`, `autopilot_scan` (every 5 minutes), `ci_watch` (every 10 minutes), `disk_maintenance` (every 15 minutes), `playbook:<id>`.

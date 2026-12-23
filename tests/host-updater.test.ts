@@ -307,6 +307,7 @@ describe("what it cannot check ends the pass as check_failed", () => {
     appSays();
     writeFileSync(join(checkout, "stray"), "x");
     failed(run());
+    expect(logText()).toContain("stopped: the deploy checkout is not clean");
     expect(lines("docker.log")).toEqual([]);
   });
 
@@ -372,6 +373,40 @@ describe("what it refuses outright, writing no report", () => {
   });
 });
 
+describe("what git and the app's answer cannot do", () => {
+  it("fetches nothing for a commit a partial clone lacks, whatever id the app names", () => {
+    write("upload-pack", `#!/bin/sh\ntouch '${at("fetched")}'\nexit 1\n`, 0o755);
+    git("init", "-q", "--bare", at("remote.git"));
+    for (const [key, value] of [
+      ["core.repositoryformatversion", "1"],
+      ["extensions.partialclone", "origin"],
+      ["remote.origin.url", at("remote.git")],
+      ["remote.origin.promisor", "true"],
+      ["remote.origin.uploadpack", at("upload-pack")]
+    ]) {
+      git("config", "--local", key!, value!);
+    }
+    expect(pass({ status: "ready", head: "3".repeat(40) }).status).toBe(0);
+    expect(report()).toMatchObject({ outcome: "integration_unavailable" });
+    expect(existsSync(at("fetched"))).toBe(false);
+  });
+
+  it("does not record the commit a branch points at when the branch is named like a short id", () => {
+    const other = commit("lib/other.ts", "x\n");
+    const short = deployedSha.slice(0, 9);
+    git("branch", short, other);
+    expect(run(["--record-deployed", short]).status).not.toBe(0);
+    expect(existsSync(join(stateDir, "deployed"))).toBe(false);
+  });
+
+  it("does not take in an answer of any size", () => {
+    record(deployedSha);
+    write("state.json", "x".repeat(100_000));
+    expect(run().status).not.toBe(0);
+    expect(report()).toMatchObject({ outcome: "check_failed" });
+  });
+});
+
 describe("how it runs", () => {
   it("lets one run at a time: the second exits, writes no report and cannot record", () => {
     record(deployedSha);
@@ -431,6 +466,8 @@ describe("how it runs", () => {
     expect(env).toContain(`DOCKER_CONFIG=${stateDir}/docker`);
     expect(env).toContain(`HOME=${stateDir}/home`);
     expect(env).toContain("GIT_CONFIG_GLOBAL=/dev/null");
+    expect(env).toContain("GIT_NO_LAZY_FETCH=1");
+    expect(env).toContain("GIT_ALLOW_PROTOCOL=none");
   });
 
   it("keeps the report and log private, leaves .env alone and no temp file behind", () => {

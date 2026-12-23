@@ -163,6 +163,8 @@ Deploying (run by the operator on the server, never by an agent):
 - `scripts/deploy-web.sh` recreates only the app container; running agents are not interrupted.
 - `scripts/deploy-agent-host.sh` updates the agent host: pauses every conversation at a turn boundary, recreates the host, resumes them.
   The first time after the host became a bundle, run `deploy-web.sh` before it.
+- `scripts/host-updater.sh`, installed on a timer, reports on the factory's project page whether a newer version waits.
+  It only reports and deploys nothing; see `docs/HOST_UPDATER.md`.
 
 After `scripts/deploy-web.sh`, the operator can check the maintenance commands in the deployed container, while no
 Claude auto-update is running:
