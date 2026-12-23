@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useState } from "react";
 
+import { Dialog } from "@/components/dialog";
+
 export function RepositoryDeleteDialog({
   projectId,
   repositoryId,
@@ -59,10 +61,15 @@ export function RepositoryDeleteDialog({
   }
 
   return (
-    <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/85 p-4">
+    <Dialog
+      labelledBy="repository-delete-title"
+      closeHref={`/projects/${projectId}/repositories/${repositoryId}`}
+      escapeDisabled={submitting}
+      className="fixed inset-0 z-20 flex items-center justify-center bg-black/85 p-4"
+    >
       <div className="rf-panel rf-clip w-full max-w-xl p-6">
         <div className="mb-5 flex items-center justify-between">
-          <h2 className="text-lg uppercase tracking-wider text-danger">Delete Repository</h2>
+          <h2 id="repository-delete-title" className="text-lg uppercase tracking-wider text-danger">Delete Repository</h2>
           <Link href={`/projects/${projectId}/repositories/${repositoryId}`} className="text-muted hover:text-accent">
             Close
           </Link>
@@ -106,6 +113,6 @@ export function RepositoryDeleteDialog({
           </div>
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }

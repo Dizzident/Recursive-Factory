@@ -78,3 +78,7 @@ describe("earlier messages", () => {
     expect(button()).toBeUndefined();
   });
 });
+
+it("names the message box for screen readers", () => {
+  expect(container.querySelector("textarea")!.getAttribute("aria-label")).toBe("Message to the agent");
+});

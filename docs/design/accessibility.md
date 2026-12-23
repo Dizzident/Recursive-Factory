@@ -12,6 +12,16 @@ No mockup sets accessibility rules, so these rules have none behind them unless 
 - Animation that carries meaning respects reduced motion, as the [workflow views](../../app/components/workflows/live-workflows.tsx) do.
 - A graphic has a text equivalent, as the [workflow graph](../../app/components/workflows/workflow-graph.tsx) does with its list.
 
+## Dialogs
+
+No mockup is behind these rules.
+
+- A pop-up that blocks the page uses [Dialog](../../components/dialog.tsx). It has `role="dialog"`, `aria-modal`, and its visible heading as its name.
+- Focus moves into it on opening, unless a field inside already took it. Tab and Shift+Tab stay inside. On closing, focus returns to what opened it, if that is still in the page.
+- Escape does what Cancel or Close does, and does nothing while a delete is running. A held key and text composition are ignored. An Escape that a native suggestion list takes without telling the page cannot be detected.
+- On a permission request, Escape means Deny. Focus starts on the dialog, not on Allow or Deny, and goes back there when a new request replaces the one shown. The request can appear while the user is typing elsewhere.
+- The [feedback box](../../components/feedback-widget.tsx) does not block the page: it has a title link but no `aria-modal` or focus trap, and Escape closes it only from inside, keeping an unsent comment.
+
 ## Current focus and keyboard behaviour
 
 - `rf-input` removes the outline and only changes the border colour on focus.
@@ -21,10 +31,8 @@ No mockup sets accessibility rules, so these rules have none behind them unless 
 ## Known gaps
 
 - The input focus change (accent to a similar cyan) is weak.
-- Dialogs have no `role="dialog"` or `aria-modal`, do not trap or return focus, and do not close on Escape. Only the [feedback widget](../../components/feedback-widget.tsx) sets the role.
-- Only the two delete dialogs move focus into the dialog.
 - No skip link to `main`.
-- Some controls rely on a placeholder or nothing for their name, for example the follow-up box in the [chat](../../app/components/claude-chat.tsx) and "Critical error summary" on the session page.
+- Some controls rely on a placeholder or nothing for their name, for example "Critical error summary" on the session page.
 - Most messages after a form post have no live-region role.
 - The wide navigation does not set `aria-current`.
 - The disabled "Export Report" link on investigations is very faint, and `aria-disabled` alone does not remove it from the tab order.
