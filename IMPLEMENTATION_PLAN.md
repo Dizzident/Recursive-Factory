@@ -935,3 +935,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-785: "Server Updates" on the factory's project page reads the report from a read-only mount (`lib/host-updater/status.ts`, `tests/host-updater-status.test.tsx`)
 - [ ] it-785 (operator): deploy the web app, install the script, config and 15-minute timer and record the deployed commit (`docs/HOST_UPDATER.md`); not run from a session
 - [ ] it-785 (needs a person): unattended deploy and moving `main` are not built and not accepted (`docs/decisions/0034-host-updater-report-only.md`)
+## Application update it-805 (s-1420): CI watch and a job log that answers 404
+
+- [ ] it-805, person: not built. Stopping the retry is a weakening that no person has accepted; CI watch still retries. To build it, a person records an acceptance, then it is planned again.
