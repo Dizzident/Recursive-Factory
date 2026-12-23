@@ -204,6 +204,16 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("keeps cleanup out of command chains that commit", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "Never put `rm` or other cleanup in a command chain that commits (for example after `git commit`): a denial can block the whole chain.",
+      "Chain only the checks and the commit; leave temp files that the code did not remove and report their full paths.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("names every command that sessions deny by default", () => {
     const denied = sessionSection()
       .split("\n")
