@@ -11,6 +11,7 @@ import { resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths"
 const UID_MIN = Number(process.env.RF_PROJECT_UID_MIN || "20000");
 const UID_RANGE = Number(process.env.RF_PROJECT_UID_RANGE || "40000");
 const DEFAULT_HOME_MODE = 0o700;
+const HOME_ROOT_MODE = 0o711;
 // Group-shared, closed to everyone else: one project's agent must not read another project's code.
 const PROJECT_DIR_MODE = 0o2770;
 
@@ -167,7 +168,11 @@ function ensureUser(identity: ProjectUnixIdentity): void {
 }
 
 function ensureHome(identity: ProjectUnixIdentity): void {
-  mkdirSync(resolveUserHomeRoot(), { recursive: true, mode: PROJECT_DIR_MODE });
+  // Project users must pass through (not list) the home root: their own files are read as them. An existing folder is
+  // left as the operator made it.
+  if (mkdirSync(resolveUserHomeRoot(), { recursive: true, mode: HOME_ROOT_MODE })) {
+    chmodSync(resolveUserHomeRoot(), HOME_ROOT_MODE);
+  }
   mkdirSync(identity.homeDir, { recursive: true, mode: DEFAULT_HOME_MODE });
   // Safe as root: the home root belongs to the app, so no project can put a link where its home is.
   if (isRootRuntime()) {

@@ -1,7 +1,7 @@
 // File work in folders a project's user controls (its home and checkout). The app runs as root, and such a folder can
 // hold links planted by that user, so the work is done by a short-lived Node process running *as* that user: a link, at
 // the file or at any folder above it, then reaches only what the project could reach by itself
-// (docs/decisions/0019-project-file-work-as-project-user.md).
+// (docs/decisions/0020-project-file-work-as-project-user.md).
 //
 // Imports nothing from lib/project-user-runtime.ts, which uses this module: callers pass the identity.
 import { spawnSync } from "node:child_process";
@@ -36,7 +36,8 @@ const MESSAGES: Record<ProjectFileErrorCode, string> = {
 
 const DEFAULT_MAX_BYTES = 1024 * 1024;
 const MAX_WRITE_BYTES = 16 * 1024 * 1024;
-const TIMEOUT_MS = 20_000;
+// The call blocks the app, and the project's user can stop the helper (threat-model gap 23), so it is kept short.
+const TIMEOUT_MS = 10_000;
 
 const EXIT_MISSING = 3;
 const EXIT_EXISTS = 6;
@@ -80,8 +81,9 @@ const ops = {
   read(target, max, root) {
     let file = target;
     if (root) {
-      // Links are followed here, but only to a file that really is inside the root.
-      if (!fs.existsSync(target)) return stop(3);
+      // Links are followed here, but only to a file that really is inside the root (a folder swapped between this check
+      // and the open can still redirect it, to what this user could read anyway). Only a missing file reports as
+      // missing: one this user may not reach fails.
       file = fs.realpathSync(target);
       if (!inside(fs.realpathSync(root), file)) return stop(4);
     }
@@ -121,12 +123,13 @@ const ops = {
     fs.mkdirSync(target, { recursive: true, mode: Number(mode) });
   },
   rename(root, from, to) {
-    for (const target of [from, to]) {
-      const state = contained(root, target);
-      if (state === "outside") return stop(8);
-      if (state === "missing") return stop(3);
-    }
-    if (!lstat(from)) return stop(3);
+    const source = contained(root, from);
+    if (source === "outside") return stop(8);
+    if (source === "missing" || !lstat(from)) return stop(3);
+    const destination = contained(root, to);
+    if (destination === "outside") return stop(8);
+    // There is something to move and no folder to move it to: a failure, not "nothing to do".
+    if (destination === "missing") return stop(1);
     if (lstat(to)) return stop(6);
     fs.renameSync(from, to);
   },
@@ -221,7 +224,7 @@ export function makeProjectDirectory(owner: FileOwner, path: string, mode = 0o77
   if (outcome.status !== "ok") throw new ProjectFileError("failed", target, outcome.status);
 }
 
-/** Moves inside `root`. Does nothing when `from` is missing or `to` exists. */
+/** Moves inside `root`. Does nothing when `from` is missing or `to` exists; fails when `to` has no folder. */
 export function renameInProject(owner: FileOwner, root: string, from: string, to: string): void {
   run(owner, "rename", [resolve(root), resolve(root, from), resolve(root, to)], resolve(root, from));
 }

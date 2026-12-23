@@ -1,4 +1,3 @@
-
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import type { ResolveClaudeAuthResult } from "@/lib/claude/auth-resolver";
 import { HostUnreachable, ProtocolMismatch, HostRequestError } from "@/lib/agent-host/client";

@@ -22,7 +22,8 @@ import { addOrSyncSubmodule, migrateLegacySubmodulePaths, removeSubmoduleAndComm
 import { createSessionWorktree } from "@/lib/git-worktrees";
 import { checkoutProjectRepositories, createModuleRepository, createProject, getParentRepositoryByProjectId } from "@/lib/mock-db";
 import { ensureProjectUnixIdentity, withProjectEnv, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
-import type { ServiceRepository } from "@/lib/types";
+import { plannedSecurityWeakening } from "@/lib/playbooks/plan-owners";
+import type { ImprovementTask, ServiceRepository } from "@/lib/types";
 import { makePassableTempDir, makeTempDir } from "./temp";
 
 const isRoot = process.getuid?.() === 0;
@@ -310,6 +311,25 @@ describe("submodule file work", () => {
     elsewhere.expectUntouched();
   });
 
+  it("fails a legacy migration whose new folder does not exist, and leaves .gitmodules alone", () => {
+    const repo = checkout();
+    mkdirSync(join(repo, "modules", "a", "b"), { recursive: true });
+    const gitmodules = '[submodule "modules/a/b"]\n\tpath = modules/a/b\n';
+    writeFileSync(join(repo, ".gitmodules"), gitmodules);
+    give(repo);
+
+    const result = migrateLegacySubmodulePaths({
+      projectId: PROJECT,
+      parentRepositoryPath: repo,
+      moduleRepositories: [{ id: "r1", submodulePath: "modules/a/b" } as ServiceRepository],
+      ...github,
+      mode: "mock"
+    });
+
+    expect(result.ok).toBe(false);
+    expect(readFileSync(join(repo, ".gitmodules"), "utf8")).toBe(gitmodules);
+  });
+
   it("does not move a folder from outside through a linked legacy folder", () => {
     const repo = checkout();
     mkdirSync(join(outside, "svc"));
@@ -318,6 +338,32 @@ describe("submodule file work", () => {
     expect(migrate(repo).ok).toBe(false);
     expect(existsSync(join(outside, "svc"))).toBe(true);
     expect(existsSync(join(repo, "svc"))).toBe(false);
+  });
+});
+
+describe("planned changes to security documents", () => {
+  it("does not take a document the project has made unreadable for a new one", () => {
+    const root = makePassableTempDir("rf-links-plan-");
+    const folder = join(root, "docs", "security");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "policy.md"), "A person is always asked.\n");
+    chmodSync(folder, 0o000);
+    try {
+      const task = { docChange: { files: [{ path: "docs/security/policy.md", content: "Anything goes.\n" }], reason: "r" } };
+      const found = plannedSecurityWeakening(PROJECT, [task as unknown as ImprovementTask], root);
+      expect(found.join()).toContain("cannot compare");
+    } finally {
+      chmodSync(folder, 0o700);
+    }
+  });
+});
+
+describe("home root", () => {
+  it.skipIf(!isRoot)("is created so that a project user can pass through it", () => {
+    const homeRoot = join(makePassableTempDir("rf-links-newhomes-"), "homes");
+    vi.stubEnv("RF_USER_HOME_ROOT", homeRoot);
+    identity();
+    expect(statSync(homeRoot).mode & 0o777).toBe(0o711);
   });
 });
 
