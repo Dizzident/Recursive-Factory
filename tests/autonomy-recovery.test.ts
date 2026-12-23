@@ -6,11 +6,19 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
+// Passes through, so a test can replace one start: the answer to a budget question starts the agent itself.
+vi.mock("@/lib/claude/background-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/claude/background-runtime")>();
+  return { ...actual, startAgentInBackground: vi.fn(actual.startAgentInBackground) };
+});
+
+import { answerDecision } from "@/lib/autonomy/decisions";
+import { setPolicy } from "./autonomy-helpers";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { findLiveRuntimeTabForAppSession, hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
 import { findInterruptedSessions, recoverInterruptedSessions, RESTART_MESSAGE } from "@/lib/autonomy/recovery";
 import { noteAgentTurnEnded } from "@/lib/autonomy/turns";
-import { checkEscalation } from "@/lib/autonomy/guards";
+import { allowSessionOverBudget, checkEscalation, failureCount, hasSpendAllowance } from "@/lib/autonomy/guards";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { createSession, getSessionById, listAttentionItems, listAutopilotAudit, listClaudeUsage, setSessionPlan, transitionSessionStatus, updateSessionClaudeRuntime } from "@/lib/mock-db";
 import { PROJECT, clearBusyProject, executingSession } from "./autonomy-helpers";
@@ -181,6 +189,131 @@ describe("recovering interrupted sessions", () => {
     await recoverInterruptedSessions({ start, now: later });
     noteAgentTurnEnded(session.id, { subtype: "success", text: "ok" });
     expect(checkEscalation(loadPolicy(PROJECT).rules, "resume", session.id).outcome).toBe("auto");
+  });
+});
+
+describe("the budget check before resuming", () => {
+  const admin = { id: "u-admin", role: "admin" as const };
+  const started = async () => ({ ok: true as const, runtimeSessionId: "rs", alreadyRunning: false });
+  // Both days are over the $1 limit: the estimate alone is $2.
+  const nextDay = new Date(later.getTime() + 24 * 60 * 60_000);
+  const openQuestions = () => listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision");
+
+  function overBudgetSession() {
+    setPolicy("balanced", { spend: { dailyUsd: 1, monthlyUsd: 100 } });
+    return executingSession({ idle: false });
+  }
+
+  async function answer(optionId: string, user: { id: string; role: "admin" | "standard" } = admin) {
+    const [question] = openQuestions();
+    return answerDecision({ itemId: question.id, user, optionId });
+  }
+
+  beforeEach(() => {
+    vi.mocked(startAgentInBackground).mockClear();
+  });
+
+  it("starts nothing, counts no failure and keeps one open question across days", async () => {
+    const session = overBudgetSession();
+    const start = vi.fn(started);
+    expect(await recoverInterruptedSessions({ start, now: later })).toEqual([{ sessionId: session.id, outcome: "asked" }]);
+    expect(await recoverInterruptedSessions({ start, now: nextDay })).toEqual([{ sessionId: session.id, outcome: "asked" }]);
+    expect(start).not.toHaveBeenCalled();
+    expect(getSessionById(session.id)?.status).toBe("executing");
+    expect(failureCount("resume", session.id)).toBe(0);
+    expect(openQuestions()).toHaveLength(1);
+    expect(openQuestions()[0].decision).toMatchObject({ ruleId: "spend", action: { type: "resume_session", sessionId: session.id } });
+  });
+
+  it("leaves the session paused on 'Not now' and asks again only on a later day", async () => {
+    const session = overBudgetSession();
+    const start = vi.fn(started);
+    await recoverInterruptedSessions({ start, now: later });
+    await answer("later");
+    expect(getSessionById(session.id)?.status).toBe("executing");
+    expect(await recoverInterruptedSessions({ start, now: later })).toEqual([{ sessionId: session.id, outcome: "skipped" }]);
+    expect(openQuestions()).toHaveLength(0);
+    expect(await recoverInterruptedSessions({ start, now: nextDay })).toEqual([{ sessionId: session.id, outcome: "asked" }]);
+    expect(openQuestions()).toHaveLength(1);
+    expect(start).not.toHaveBeenCalled();
+    expect(startAgentInBackground).not.toHaveBeenCalled();
+  });
+
+  it("'Allow it' covers one restart, shows the use in the audit list and asks again for the next one", async () => {
+    const session = overBudgetSession();
+    const start = vi.fn(started);
+    await recoverInterruptedSessions({ start, now: later });
+    vi.mocked(startAgentInBackground).mockImplementationOnce(started);
+    await answer("retry");
+    expect(startAgentInBackground).toHaveBeenCalledTimes(1);
+    expect(listAutopilotAudit(PROJECT).filter((entry) => entry.summary.includes("over-budget allowance"))).toHaveLength(1);
+
+    expect(await recoverInterruptedSessions({ start, now: later })).toEqual([{ sessionId: session.id, outcome: "asked" }]);
+    expect(start).not.toHaveBeenCalled();
+    expect(openQuestions()).toHaveLength(1);
+  });
+
+  it("keeps the allowance when the agent host was unreachable, because nothing was attempted", async () => {
+    const session = overBudgetSession();
+    await recoverInterruptedSessions({ start: vi.fn(started), now: later });
+    vi.mocked(startAgentInBackground).mockImplementationOnce(async () => ({ ok: false, reason: "down", authUnavailable: false, hostUnreachable: true }));
+    await answer("retry");
+    const start = vi.fn(started);
+    expect(await recoverInterruptedSessions({ start, now: later })).toEqual([{ sessionId: session.id, outcome: "resumed" }]);
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not let a person without access to the project allow it", async () => {
+    overBudgetSession();
+    await recoverInterruptedSessions({ start: vi.fn(started), now: later });
+    expect(await answer("retry", { id: "u-nobody", role: "standard" })).toEqual({ ok: false, error: "forbidden" });
+    expect(startAgentInBackground).not.toHaveBeenCalled();
+    expect(openQuestions()).toHaveLength(1);
+  });
+
+  it("stops the session when asked to", async () => {
+    const session = overBudgetSession();
+    await recoverInterruptedSessions({ start: vi.fn(started), now: later });
+    await answer("stop");
+    expect(getSessionById(session.id)?.status).toBe("failed");
+  });
+
+  it("withdraws the question once the resume fits the budget, or the agent finishes a turn", async () => {
+    const first = overBudgetSession();
+    await recoverInterruptedSessions({ start: vi.fn(started), now: later });
+    setPolicy("balanced", { spend: { dailyUsd: 100, monthlyUsd: 100 } });
+    expect(await recoverInterruptedSessions({ start: vi.fn(started), now: later })).toEqual([{ sessionId: first.id, outcome: "resumed" }]);
+    expect(openQuestions()).toHaveLength(0);
+
+    setPolicy("balanced", { spend: { dailyUsd: 1, monthlyUsd: 100 } });
+    await recoverInterruptedSessions({ start: vi.fn(started), now: later });
+    expect(openQuestions()).toHaveLength(1);
+    noteAgentTurnEnded(first.id, { subtype: "success", text: "ok" });
+    expect(openQuestions()).toHaveLength(0);
+  });
+
+  it("does not ask for a session of an allowed batch, until it finishes a turn", async () => {
+    const session = overBudgetSession();
+    allowSessionOverBudget(session.id);
+    noteAgentTurnEnded(session.id, { subtype: "success", text: "ok" });
+    expect(hasSpendAllowance(session.id)).toBe(false);
+
+    const other = executingSession({ idle: false });
+    allowSessionOverBudget(other.id);
+    const start = vi.fn(started);
+    expect(await recoverInterruptedSessions({ start, now: later })).toEqual([{ sessionId: other.id, outcome: "resumed" }]);
+    expect(openQuestions()).toHaveLength(0);
+    expect(hasSpendAllowance(other.id)).toBe(false);
+  });
+
+  it("counts the sessions already resumed in the same pass", async () => {
+    setPolicy("balanced", { spend: { dailyUsd: 3, monthlyUsd: 100 } });
+    executingSession({ idle: false });
+    executingSession({ idle: false });
+    const start = vi.fn(started);
+    const results = await recoverInterruptedSessions({ start, now: later });
+    expect(results.map((entry) => entry.outcome).sort()).toEqual(["asked", "resumed"]);
+    expect(start).toHaveBeenCalledTimes(1);
   });
 });
 

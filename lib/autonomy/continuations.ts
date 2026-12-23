@@ -1,8 +1,9 @@
 import { applyPolicyChange, isPolicyPreset } from "@/lib/autonomy/policy-store";
-import { clearFailures } from "@/lib/autonomy/guards";
+import { allowSessionOverBudget, clearFailures } from "@/lib/autonomy/guards";
 import { allowOverBudget, declineTasks, dispatchApprovedTasks, holdTasksForBudget, onSessionFailed, releaseRejectedSession, startOrQueueSession } from "@/lib/autonomy/dispatcher";
-import { RESTART_MESSAGE } from "@/lib/autonomy/recovery";
+import { RESTART_MESSAGE, restartSession } from "@/lib/autonomy/recovery";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
+import { hasHostOwnedRuntimeForAppSession, hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
 import {
   getImprovementTask,
   getPlaybookProposal,
@@ -65,6 +66,9 @@ export async function runDecisionContinuation(
       return stopSession(action.sessionId);
     }
     case "resume_session": {
+      if (item.decision!.ruleId === "spend") {
+        return answerResumeSpend(action.sessionId, option.id);
+      }
       if (option.id === "retry") {
         clearFailures("resume", action.sessionId);
         const started = await startAgentInBackground({ sessionId: action.sessionId, message: RESTART_MESSAGE });
@@ -90,7 +94,11 @@ export async function runDecisionContinuation(
         ? `Work planned as session ${result.sessionId}.`
         : result.status === "failed"
           ? `Could not start: ${result.reason}`
-          : "The tasks are no longer queued.";
+          : result.status === "asked"
+            ? "Not started yet: it would go over your Claude budget, so a budget question is open."
+            : result.status === "waiting"
+              ? `Not started: ${result.reason}.`
+              : "The tasks are no longer queued.";
     }
     case "close_task": {
       const task = getImprovementTask(action.taskId);
@@ -150,6 +158,26 @@ export async function runDecisionContinuation(
     case "record_only":
       return `Noted. The app does not ${action.topic === "merge" ? "merge" : "deploy"} yet, so nothing else happened.`;
   }
+}
+
+/** The answer to "resuming would go over the budget". Anything but "Allow it" or "Stop" leaves the session paused. */
+async function answerResumeSpend(sessionId: string, optionId: string): Promise<string> {
+  const session = getSessionById(sessionId);
+  if (!session || session.status !== "executing") {
+    return "The session is no longer executing; nothing to do.";
+  }
+  if (optionId === "stop") {
+    return stopSession(sessionId);
+  }
+  if (optionId !== "retry") {
+    return "Not now: the work stays paused. The app asks again on a later day, or resumes it once it fits the budget.";
+  }
+  if (hasLiveRuntimeForAppSession(sessionId) || hasHostOwnedRuntimeForAppSession(sessionId)) {
+    return "The agent is already running; nothing to do.";
+  }
+  allowSessionOverBudget(sessionId);
+  const started = await restartSession(session, { overBudget: true });
+  return started.ok ? "The agent was resumed." : `Could not resume the agent: ${started.reason}`;
 }
 
 function stopSession(sessionId: string): string {

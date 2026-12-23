@@ -28,7 +28,8 @@ import {
   listImprovementTasks,
   listPlaybookRuns,
   listPlaybooks,
-  patchSession
+  patchSession,
+  recordClaudeUsage
 } from "@/lib/mock-db";
 import { askOwner } from "@/lib/playbooks/consult";
 import { consultPlanOwners, isSensitivePath, needsPlanningConsult } from "@/lib/playbooks/plan-owners";
@@ -154,12 +155,52 @@ describe("which batches consult", () => {
   });
 });
 
+describe("revising a plan over budget", () => {
+  /** The owners ask for changes; by then the project has spent enough that another session would not fit. */
+  function sentBack() {
+    owners();
+    setPolicy("balanced", { spend: { dailyUsd: 100, monthlyUsd: 1000 } });
+    const fake = claude({ verdict: { decision: "request_changes", summary: "No.", reasons: ["Keep per-project users"] } });
+    let spent = false;
+    const oneShot = async (input: ClaudeOneShotInput) => {
+      if (!isConsult(input) && !spent) {
+        spent = true;
+        recordClaudeUsage({ projectId: PROJECT, source: "session", costUsd: 65 });
+      }
+      return fake.oneShot(input);
+    };
+    return { oneShot, ...planner(["lib/project-user-runtime.ts"]) };
+  }
+  const change = () => codeTask("Change the sandbox in lib/project-user-runtime.ts");
+
+  it("writes only the first plan and asks a person to approve it, with the reason", async () => {
+    const { oneShot, prompts, planRunner } = sentBack();
+    const result = await launchBatch(PROJECT, [change()], { planRunner, startAgent, owner: { oneShot } });
+    expect(prompts).toHaveLength(1);
+    expect(result).toMatchObject({ status: "dispatched", plan: "asked" });
+    expect(decisions()).toHaveLength(1);
+    expect(decisions()[0].decision?.action.type).toBe("approve_plan");
+    expect(decisions()[0].detail).toMatch(/not revised as the owners asked\. Claude has cost \$65\.00 today/);
+  });
+
+  it("still revises work a person allowed over budget, and lists each use", async () => {
+    const { oneShot, prompts, planRunner } = sentBack();
+    const allowed = [{ ...change(), spendApprovedAt: new Date().toISOString() }];
+    await launchBatch(PROJECT, allowed, { planRunner, startAgent, owner: { oneShot } });
+    expect(prompts).toHaveLength(3);
+    expect(listAutopilotAudit(PROJECT).filter((entry) => entry.summary.includes("over-budget allowance"))).toHaveLength(2);
+  });
+});
+
 describe("an owner that cannot be consulted", () => {
   it("is logged and sends the plan to the user when the budget refuses it, under every policy", async () => {
     owners();
     setPolicy("autonomous", { spend: { dailyUsd: 0, monthlyUsd: 0 } });
     const fake = claude();
-    const result = await launchBatch(PROJECT, [codeTask("Change the sandbox rules")], { planRunner: planner().planRunner, startAgent, owner: { oneShot: fake.oneShot } });
+    // A person allowed the batch over budget, so it is planned; owner runs still have no budget.
+    const queued = codeTask("Change the sandbox rules");
+    const allowed = [{ ...queued, spendApprovedAt: new Date().toISOString() }];
+    const result = await launchBatch(PROJECT, allowed, { planRunner: planner().planRunner, startAgent, owner: { oneShot: fake.oneShot } });
     expect(fake.consults).toHaveLength(0);
     expect(result).toMatchObject({ plan: "asked" });
     expect(decisions()[0].detail).toContain("Security could not be consulted before planning (it would go over your Claude budget)");

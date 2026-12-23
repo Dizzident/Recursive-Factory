@@ -4,7 +4,19 @@ import { findPriorWork } from "@/lib/autonomy/prior-work";
 import { triageQueue } from "@/lib/autonomy/queue-triage";
 import { createIntentJudge, describeIntentFinding } from "@/lib/autonomy/policy-intent";
 import type { IntentJudge } from "@/lib/autonomy/policy-intent";
-import { checkSpend, clearFailures, estimateSessionCostUsd, failureCount, projectSpend, recordFailure } from "@/lib/autonomy/guards";
+import {
+  allowSessionOverBudget,
+  budgetQuestionKey,
+  checkSpend,
+  clearFailures,
+  estimateSessionCostUsd,
+  failureCount,
+  findOpenSpendQuestion,
+  hasSpendAllowance,
+  projectSpend,
+  recordAllowanceUse,
+  recordFailure
+} from "@/lib/autonomy/guards";
 import { describeOwnerDecisions, diffHardStopPaths, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary, PlanObjection, PlanReviewResult } from "@/lib/playbooks/owner-review";
 import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, plannedSecurityWeakening, securityOwners } from "@/lib/playbooks/plan-owners";
@@ -368,9 +380,41 @@ export function titleOfBatch(tasks: ImprovementTask[]): string {
 }
 
 /**
+ * A batch would go over the budget: asks whether to allow it, reusing an open question about the same tasks whatever its
+ * date. After "Not now" nothing is asked again that day and the tasks are held.
+ */
+function askBatchSpend(projectId: string, tasks: ImprovementTask[], spend: GateOutcome): DispatchResult {
+  const ids = tasks.map((task) => task.id);
+  const wanted = [...ids].sort().join(",");
+  const open = findOpenSpendQuestion(projectId, (action) => action.type === "dispatch_tasks" && [...action.taskIds].sort().join(",") === wanted);
+  if (open) {
+    return { status: "asked", decisionIds: [open.id], code: "spend_limit" };
+  }
+  const { key, refused } = budgetQuestionKey(projectId, `spend:${ids.join(",")}:${new Date().toISOString().slice(0, 10)}`, "reject");
+  if (refused) {
+    const until = holdTasksForBudget(projectId, ids);
+    return { status: "waiting", reason: "going over the budget was not allowed", code: "spend_limit", until };
+  }
+  const { item } = requestDecision({
+    projectId,
+    dedupeKey: key,
+    title: `Over budget: ${titleOfBatch(tasks)}`,
+    question: "Starting this work would go over your Claude budget. Do you want to allow it?",
+    context: `${spend.reason}\n\nTasks: ${ids.join(", ")}. Approving lets this one go ahead; your limits stay as they are.`,
+    options: [
+      { id: "approve", label: "Allow it", description: "Start the work this once." },
+      { id: "reject", label: "Not now", description: "Leave the tasks in the queue." }
+    ],
+    ruleId: spend.ruleId,
+    action: { type: "dispatch_tasks", taskIds: ids }
+  });
+  return { status: "asked", decisionIds: [item.id], code: "spend_limit" };
+}
+
+/**
  * Turns one batch of tasks into a session: brief, plan, owner plan review, plan_approval gate, then start (or wait for
  * the checkout). The order is the change delivery workflow's (lib/workflows); the phases are below.
- * `approved` skips the task_dispatch and spend gates because a person already approved this batch.
+ * No plan is written over budget unless a person allowed it for every task (`spendApprovedAt`).
  */
 export async function launchBatch(
   projectId: string,
@@ -383,6 +427,12 @@ export async function launchBatch(
   const agentId = project ? defaultAgentFor(project) : undefined;
   if (!project || !actor || !agentId) {
     return { status: "failed", reason: "The project has no user or agent for the autopilot to work as.", taskIds: tasks.map((task) => task.id) };
+  }
+  if (!tasks.every((task) => task.spendApprovedAt)) {
+    const spend = checkSpend(loadPolicy(projectId).rules, projectId, estimateSessionCostUsd(projectId));
+    if (spend.outcome === "ask") {
+      return askBatchSpend(projectId, tasks, spend);
+    }
   }
   return launchDelivery(projectId, tasks, deps, hooks);
 }
@@ -511,6 +561,7 @@ function recordPriorWork(projectId: string, sessionId: string, priorWork: readon
 export async function planBatch(projectId: string, tasks: ImprovementTask[], deps: DispatchDeps = {}, hooks: { onSessionCreated?: () => void } = {}): Promise<PlanBatchResult> {
   const taskIds = tasks.map((task) => task.id);
   const actor = autopilotActorUserId(projectId)!;
+  const allowedOverBudget = tasks.every((task) => task.spendApprovedAt);
   const agentId = defaultAgentFor(getProjectById(projectId)!)!;
   const brief = buildSessionBrief(tasks);
   const { result: planResult, owners, priorWork } = await makePlan(projectId, tasks, brief, deps);
@@ -537,6 +588,10 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
   setSessionPlan(session.id, planResult.planText, { summary: planResult.summary, refinement: "", planCommit: planResult.planCommit });
   patchSession(session.id, { type: "improvement", dispatchedTaskIds: taskIds, areas: planAreas(brief, planResult), priorWork: priorWork?.length ? priorWork : undefined });
   recordPriorWork(projectId, session.id, priorWork ?? []);
+  if (allowedOverBudget) {
+    // So that revisions and a restart of this approved work are not asked about again.
+    allowSessionOverBudget(session.id);
+  }
   for (const task of tasks) {
     patchImprovementTask(task.id, { status: "testing", dispatchSessionId: session.id, holdUntil: undefined, holdReason: undefined, spendApprovedAt: undefined });
   }
@@ -660,6 +715,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   let last: PlanReviewResult | undefined;
   const objectors = new Map<string, PlanObjection>();
   const decisions: OwnerDecisionSummary[] = [];
+  let overBudget: string | undefined;
   const flagged = () => gate.outcome === "ask" && policy.rules.planApproval !== "ask" && (risk.risky || stops.size > 0);
   while (sensitive || objectors.size || flagged()) {
     const review = await reviewPlanWithOwners(
@@ -691,6 +747,15 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     if (!review.reasons?.length || revisions >= MAX_PLAN_REVISIONS) {
       logger.info("plan review escalated to a person", context);
       break;
+    }
+    const spend = checkSpend(policy.rules, projectId, estimateSessionCostUsd(projectId));
+    if (spend.outcome === "ask") {
+      if (!hasSpendAllowance(sessionId)) {
+        overBudget = spend.reason;
+        logger.info("a plan is not revised over budget", context);
+        break;
+      }
+      recordAllowanceUse(projectId, sessionId, "revise its plan");
     }
     logger.info("revising a plan after owner review", { ...context, revision: revisions + 1 });
     const { result: revised } = await makePlan(projectId, tasks, brief, deps, {
@@ -731,7 +796,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   // Only a change request on the final version counts: an owner that asked for changes earlier and now escalates is
   // asking for a person, not for another plan.
   const changesAsked = lastDecisions.some((decision) => decision.decision === "request_changes");
-  if (objectors.size && changesAsked && !ownerMissing && policy.rules.planApproval !== "ask" && tasks.every((task) => (task.ownerReplans ?? 0) < MAX_OWNER_REPLANS)) {
+  if (objectors.size && changesAsked && !overBudget && !ownerMissing && policy.rules.planApproval !== "ask" && tasks.every((task) => (task.ownerReplans ?? 0) < MAX_OWNER_REPLANS)) {
     // An owner still asks for changes after the revisions ran out: plan again later with every owner's concerns instead of
     // asking a person now, even when a person would also be asked (a hard stop, an escalation, a possible weakening). The
     // person then decides on the final plan, not on one the owners already sent back. Nothing is approved here; the next
@@ -746,6 +811,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     ];
     return { gate, ownerNote, facts, decisions, revisions, replan };
   }
+  if (overBudget) blockers.push(`The plan was not revised as the owners asked. ${overBudget}`);
   if (objectors.size) blockers.push(`Still asking for changes: ${[...objectors.values()].map((objection) => objection.ownerName).join(", ")}.`);
   const documentationOnly = tasks.length > 0 && tasks.every((task) => task.type === "documentation_update" && task.ownerApproved);
   if (blockers.length) {
@@ -1081,24 +1147,11 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     const affordable: TaskBatch[] = [];
     let spendAsked: DispatchResult | undefined;
     for (const batch of chosen) {
-      const ids = batch.tasks.map((task) => task.id);
       const spend = checkSpend(policy.rules, projectId, estimateSessionCostUsd(projectId) * (affordable.length + 1));
       // A person already allowed this batch to go over (and the first attempt did not get as far as a session).
       if (spend.outcome === "ask" && !batch.tasks.every((task) => task.spendApprovedAt)) {
-        const { item } = requestDecision({
-          projectId,
-          dedupeKey: `spend:${ids.join(",")}:${new Date().toISOString().slice(0, 10)}`,
-          title: `Over budget: ${titleOfBatch(batch.tasks)}`,
-          question: "Starting this work would go over your Claude budget. Do you want to allow it?",
-          context: `${spend.reason}\n\nTasks: ${ids.join(", ")}. Approving lets this one go ahead; your limits stay as they are.`,
-          options: [
-            { id: "approve", label: "Allow it", description: "Start the work this once." },
-            { id: "reject", label: "Not now", description: "Leave the tasks in the queue." }
-          ],
-          ruleId: spend.ruleId,
-          action: { type: "dispatch_tasks", taskIds: ids }
-        });
-        spendAsked = { status: "asked", decisionIds: [...decisionIds, item.id], code: "spend_limit" };
+        const answer = askBatchSpend(projectId, batch.tasks, spend);
+        spendAsked = answer.status === "asked" ? { ...answer, decisionIds: [...decisionIds, ...answer.decisionIds] } : answer;
         break;
       }
       affordable.push(batch);
@@ -1143,10 +1196,12 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     const batch = groupTasks(asked)[0];
     const ids = batch.tasks.map((task) => task.id);
     const gate = decideTaskDispatch(policy.rules, { type: batch.type, priority: taskPriority(batch.tasks[0]) });
+    // After "Not now" on a budget question the earlier "Start the work" answer is used up: the count makes a new question.
+    const budgetHolds = ids.reduce((total, id) => total + failureCount("spend_hold", id), 0);
     const { item } = requestDecision({
       projectId,
       // A task a person kept or requeued may have dropped out of the earlier answer: ask once more.
-      dedupeKey: `dispatch:${ids.join(",")}${batch.tasks.some((task) => task.triageKept) ? ":kept" : ""}`,
+      dedupeKey: `dispatch:${ids.join(",")}${batch.tasks.some((task) => task.triageKept) ? ":kept" : ""}${budgetHolds ? `:budget${budgetHolds}` : ""}`,
       title: `Start work on queued improvements: ${titleOfBatch(batch.tasks)}`,
       question: "There are queued improvements the app could start working on. Should it?",
       context: `${gate.reason}\n\n${batch.tasks.map((task) => `- ${task.id}: ${task.description}`).join("\n")}\n\nApproving makes a plan and starts the work (a plan approval may follow). Rejecting leaves these tasks alone.`,
@@ -1292,7 +1347,10 @@ export function releaseRejectedSession(sessionId: string, actorUserId: string, n
   return true;
 }
 
-/** Continues a dispatch a person approved: the task_dispatch and spend gates are skipped, the plan gate still applies. */
+/**
+ * Continues a dispatch a person approved: the task_dispatch gate is skipped, the plan gate still applies, and the budget is
+ * checked unless going over it was allowed.
+ */
 export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDeps = {}): Promise<DispatchResult> {
   const first = taskIds.map((id) => getImprovementTask(id)).find((task) => task?.status === "queued");
   const projectId = first ? improvementTaskProjectId(first) : undefined;
@@ -1333,6 +1391,7 @@ export function holdTasksForBudget(projectId: string, taskIds: string[], now: Da
   ).toISOString();
   for (const id of taskIds) {
     patchImprovementTask(id, { holdUntil: until, holdReason: "spend" });
+    recordFailure("spend_hold", id);
   }
   return until;
 }

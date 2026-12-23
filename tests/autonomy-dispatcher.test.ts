@@ -2,7 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { areaOf, buildSessionBrief, dispatchProject, groupTasks, launchBatch, MAX_BATCH_SIZE, releaseRejectedSession, onSessionAccepted, runDispatcherOnce, startWaitingSessions } from "@/lib/autonomy/dispatcher";
+// An answered budget question continues with the real planner: this keeps every such call away from a real `claude`.
+vi.mock("@/lib/claude/one-shot", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/claude/one-shot")>()),
+  runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" }))
+}));
+
+import { runClaudeOneShot } from "@/lib/claude/one-shot";
+import { dispatchApprovedTasks, allowOverBudget, areaOf, buildSessionBrief, dispatchProject, groupTasks, launchBatch, MAX_BATCH_SIZE, releaseRejectedSession, onSessionAccepted, runDispatcherOnce, startWaitingSessions } from "@/lib/autonomy/dispatcher";
 import { setProjectMaxParallelSessions, recordClaudeUsage, createImprovementTaskFromPlaybook, getImprovementTask, patchImprovementTask, getSessionById, listAttentionItems, listAutopilotAudit, listSessionsForProject } from "@/lib/mock-db";
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { transitionSession } from "@/lib/session-lifecycle";
@@ -160,6 +167,85 @@ describe("dispatching to a session", () => {
     expect(await dispatchProject(PROJECT, { planRunner: plan(), startAgent })).toMatchObject({ status: "dispatched" });
     expect(listAttentionItems({ status: "open" })).toHaveLength(0);
     expect(getImprovementTask(queued.id)?.spendApprovedAt).toBeUndefined();
+  });
+
+  const budgetQuestions = () => listAttentionItems({ status: "open" }).filter((item) => item.decision?.ruleId === "spend");
+  const lowBudget = () => setPolicy("balanced", { spend: { dailyUsd: 1, monthlyUsd: 100 } });
+  const admin = { id: "u-admin", role: "admin" as const };
+
+  it("writes no plan over budget and raises one question, also on a later day", async () => {
+    lowBudget();
+    const queued = task("Tidy lib/a.ts");
+    const planRunner = vi.fn(plan());
+    expect(await launchBatch(PROJECT, [queued], { planRunner, startAgent })).toMatchObject({ status: "asked", code: "spend_limit" });
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 24 * 60 * 60_000 });
+    try {
+      expect(await dispatchProject(PROJECT, { planRunner, startAgent })).toMatchObject({ status: "asked", code: "spend_limit" });
+      expect(await launchBatch(PROJECT, [queued], { planRunner, startAgent })).toMatchObject({ status: "asked", code: "spend_limit" });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(planRunner).not.toHaveBeenCalled();
+    expect(listSessionsForProject(PROJECT).filter((session) => session.dispatchedTaskIds?.length)).toHaveLength(0);
+    expect(budgetQuestions()).toHaveLength(1);
+  });
+
+  it.each(["the dispatcher pass", "an approved dispatch"])("asks again after an 'Allow it' was used up, without holding the tasks: %s", async (path) => {
+    lowBudget();
+    const queued = task("Tidy lib/a.ts");
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    const [first] = budgetQuestions();
+    await answerDecision({ itemId: first.id, user: admin, optionId: "approve" });
+    expect(runClaudeOneShot).toHaveBeenCalled();
+    patchImprovementTask(queued.id, { holdUntil: undefined });
+    const allowed = (await dispatchProject(PROJECT, { planRunner: plan(), startAgent })) as { sessionId: string };
+    transitionSession(allowed.sessionId, "failed", { errorSummary: "tests broke" });
+    patchImprovementTask(queued.id, { holdUntil: undefined });
+
+    const planRunner = vi.fn(plan());
+    const again = path === "an approved dispatch" ? await dispatchApprovedTasks([queued.id], { planRunner, startAgent }) : await dispatchProject(PROJECT, { planRunner, startAgent });
+    expect(again).toMatchObject({ status: "asked", code: "spend_limit" });
+    expect(planRunner).not.toHaveBeenCalled();
+    expect(budgetQuestions()).toHaveLength(1);
+    expect(budgetQuestions()[0].decision?.dedupeKey).not.toBe(first.decision?.dedupeKey);
+    expect(getImprovementTask(queued.id)?.holdReason).not.toBe("spend");
+  });
+
+  it("can ask to start the work again after 'Not now' on a later budget question", async () => {
+    setPolicy("guided", { spend: { dailyUsd: 1, monthlyUsd: 100 } });
+    const queued = task("Tidy lib/a.ts");
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    const [start] = listAttentionItems({ status: "open" });
+    await answerDecision({ itemId: start.id, user: admin, optionId: "approve" });
+    const [budget] = budgetQuestions();
+    await answerDecision({ itemId: budget.id, user: admin, optionId: "reject" });
+    expect(getImprovementTask(queued.id)?.holdReason).toBe("spend");
+
+    patchImprovementTask(queued.id, { holdUntil: undefined });
+    expect(await dispatchProject(PROJECT, { planRunner: plan(), startAgent })).toMatchObject({ status: "asked" });
+    const open = listAttentionItems({ status: "open" });
+    expect(open).toHaveLength(1);
+    expect(open[0].id).not.toBe(start.id);
+  });
+
+  it("says that a budget question is open when an approved start is over budget", async () => {
+    setPolicy("guided", { spend: { dailyUsd: 1, monthlyUsd: 100 } });
+    task("Tidy lib/a.ts");
+    await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    const [start] = listAttentionItems({ status: "open" });
+    const result = await answerDecision({ itemId: start.id, user: admin, optionId: "approve" });
+    expect(result).toMatchObject({ ok: true, outcome: expect.stringContaining("over your Claude budget") });
+  });
+
+  it("plans an allowed batch without asking again", async () => {
+    const queued = task("Tidy lib/a.ts");
+    allowOverBudget([queued.id]);
+    lowBudget();
+    const planRunner = vi.fn(plan());
+    const result = await dispatchApprovedTasks([queued.id], { planRunner, startAgent });
+    expect(result).toMatchObject({ status: "dispatched" });
+    expect(planRunner).toHaveBeenCalledTimes(1);
+    expect(budgetQuestions()).toHaveLength(0);
   });
 
   it("with a limit of one, starts only one executing session per project and lets the rest wait", async () => {
