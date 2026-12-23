@@ -35,6 +35,14 @@ export const DEFAULT_REFLECTION_MODEL = "sonnet";
 export const DEFAULT_REFLECTION_MAX_BUDGET_USD = 0.5;
 /** A completed session whose recorded execution spend is below this is not reflected on. */
 export const TRIVIAL_SESSION_USD = 0.25;
+/** From this many open improvement tasks on, only every other completed session is reflected on. */
+export const REFLECTION_BACKLOG_LIMIT = 20;
+
+/** RF_REFLECTION_BACKLOG_LIMIT: a positive number; anything else falls back to the default. */
+export function reflectionBacklogLimit(env: NodeJS.ProcessEnv = process.env): number {
+  const value = Number(env.RF_REFLECTION_BACKLOG_LIMIT?.trim() || Number.NaN);
+  return Number.isFinite(value) && value > 0 ? value : REFLECTION_BACKLOG_LIMIT;
+}
 
 export function reflectionModel(env: NodeJS.ProcessEnv = process.env): string {
   return env.RF_REFLECTION_MODEL?.trim() || DEFAULT_REFLECTION_MODEL;
@@ -60,6 +68,22 @@ function trivialReason(session: Session): string | undefined {
 
 function openTasks() {
   return listImprovementTasks("all").filter((task) => task.status === "queued" || task.status === "testing");
+}
+
+/**
+ * While the backlog (all projects) is large, completed sessions with an odd id number are not reflected on. Failed
+ * sessions, ids without a number and a retry a person asked for are never skipped by this.
+ */
+function backlogReason(session: Session): string | undefined {
+  const number = /(\d+)$/.exec(session.id)?.[1];
+  if (session.status !== "completed" || session.reflectionRequestedByPerson || !number || Number(number) % 2 === 0) {
+    return undefined;
+  }
+  const open = openTasks().length;
+  const limit = reflectionBacklogLimit();
+  return open >= limit
+    ? `${open} improvement tasks are still open (${limit} or more), so only every other completed session is reflected on; this one was not.`
+    : undefined;
 }
 
 /** At most `limit` improvements, none of them already open (or filed twice in this reflection). */
@@ -273,7 +297,7 @@ export async function runSessionReflection(sessionId: string, runner: OneShotRun
     return;
   }
 
-  const skip = trivialReason(session);
+  const skip = trivialReason(session) ?? backlogReason(session);
   if (skip) {
     updateSessionReflectionStatus(sessionId, "skipped", skip);
     logger.info("reflection skipped", { sessionId, projectId: session.projectId });

@@ -432,11 +432,13 @@ describe("investigation and reflection actions", () => {
     await signInAs("dev");
     await expectRedirect(retryReflectionAction(form({ projectId: "p-security-audit", sessionId: session.id })), "/projects");
     expect(scheduleSessionReflection).not.toHaveBeenCalled();
+    expect(getSessionById(session.id)?.reflectionRequestedByPerson).toBeUndefined();
 
     await signInAs("admin");
     await expectRedirect(retryReflectionAction(form({ projectId: "p-security-audit", sessionId: session.id })), "/projects");
     expect(getSessionById(session.id)?.reflectionStatus).toBe("pending");
     expect(scheduleSessionReflection).toHaveBeenCalledWith(session.id);
+    expect(getSessionById(session.id)?.reflectionRequestedByPerson).toBe(true);
 
     vi.mocked(scheduleSessionReflection).mockClear();
     await expectRedirect(retryReflectionAction(form({ projectId: "p-security-audit", sessionId: session.id })), "/projects");

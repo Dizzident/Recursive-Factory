@@ -35,3 +35,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0023-closed-protective-forms.md` | Only closed protective forms set a hard-stop mention aside |
 | `0024-npm-audit-as-project-user.md` | The dependency audit runs as the project's user, with the maintenance environment |
 | `0025-owners-joint-review.md` | Owners review together in a members-only chat; code limits what the ranking changes |
+| `0026-disk-maintenance.md` | Disk is freed by deleting only rebuildable folders, as the project user; an alert from 85% |

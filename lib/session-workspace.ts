@@ -45,19 +45,41 @@ export interface WorkspaceDeps {
   skipInstall?: boolean;
 }
 
-const preparing = new Map<string, Promise<SessionWorkspace>>();
+/** How long after a preparation a session still counts as starting: its agent may not be live yet. */
+export const PREPARATION_GRACE_MS = 30 * 60_000;
+
+// Shared across module copies: the scheduler's maintenance job must see what the routes prepare.
+const globalWorkspaces = globalThis as typeof globalThis & {
+  __rfPreparingWorkspaces?: { running: Map<string, Promise<SessionWorkspace>>; finishedAt: Map<string, number> };
+};
+const preparing = (globalWorkspaces.__rfPreparingWorkspaces ??= { running: new Map(), finishedAt: new Map() });
+
+/** Tests reset the database, and with it the session ids; this forgets what was prepared under the old ones. */
+export function resetWorkspacePreparationsForTests(): void {
+  preparing.running.clear();
+  preparing.finishedAt.clear();
+}
+
+/** True while a session's workspace is being prepared, and for PREPARATION_GRACE_MS afterwards. */
+export function workspaceRecentlyPrepared(sessionId: string, now = Date.now()): boolean {
+  const finished = preparing.finishedAt.get(sessionId);
+  return preparing.running.has(sessionId) || (finished !== undefined && now - finished < PREPARATION_GRACE_MS);
+}
 
 /**
  * Makes sure a session has its own worktree (created on first start, reused on resume or after a restart) and records it
  * on the session. Concurrent callers for the same session share one creation.
  */
 export function prepareSessionWorkspace(sessionId: string, deps: WorkspaceDeps = {}): Promise<SessionWorkspace> {
-  const existing = preparing.get(sessionId);
+  const existing = preparing.running.get(sessionId);
   if (existing) {
     return existing;
   }
-  const work = doPrepare(sessionId, deps).finally(() => preparing.delete(sessionId));
-  preparing.set(sessionId, work);
+  const work = doPrepare(sessionId, deps).finally(() => {
+    preparing.running.delete(sessionId);
+    preparing.finishedAt.set(sessionId, Date.now());
+  });
+  preparing.running.set(sessionId, work);
   return work;
 }
 
