@@ -825,3 +825,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-530: the session page shows the integration state and waiting reason, with a retry button after an escalation
 - [x] it-531: deleting a project removes its session and integration worktrees, and a squash-merged `rf/integration` is reset
 - [x] it-532: each worktree's `npm ci` duration and outcome is recorded, and failures are shown on the project page
+
+## Scaffolding update it-771 (s-1369): every failure path of a limiting condition
+
+- [x] it-771: the execution prompt asks, for each condition that limits what may happen without a person, what the code does on an unreadable input and a thrown check on every calling path, with tests (written rule only, not enforced by the app; `tests/plan-conditions.test.ts` checks only the wording)
