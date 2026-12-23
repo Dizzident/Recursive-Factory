@@ -143,7 +143,7 @@ export const checks = guarded(async (context, bag) => {
   return {
     status: "done",
     outcome: "pass",
-    summary: `${inspection.commitsAhead} commit(s) on ${inspection.branch || "(unknown)"}; ${inspection.clean ? "clean" : "unsaved changes"}; type check ${inspection.typecheck}; tests ${inspection.tests}.`,
+    summary: `${inspection.commitsAhead} commit(s) on ${inspection.branch || "(unknown)"}; ${inspection.clean ? "clean" : "unsaved changes"}; type check ${inspection.typecheck}; tests ${inspection.tests}; lint ${inspection.lint ?? "skipped"}.`,
     data
   };
 });

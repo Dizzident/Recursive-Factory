@@ -529,6 +529,8 @@ export interface AcceptanceChecks {
   /** Not "passed" means we cannot vouch for the work. */
   typecheck: "passed" | "failed" | "unavailable";
   tests: "passed" | "failed" | "unavailable";
+  /** "skipped" when the project has no lint script. Missing on results stored before lint was run (it-593). */
+  lint?: "passed" | "failed" | "skipped";
   onDefaultBranch?: boolean;
 }
 
@@ -546,6 +548,7 @@ export function describeAcceptanceProblems(checks: AcceptanceChecks): string[] {
     if (checks.typecheck === "unavailable") problems.push("the type check could not be run");
     if (checks.tests === "failed") problems.push("the tests failed");
     if (checks.tests === "unavailable") problems.push("the tests could not be run");
+    if (checks.lint === "failed") problems.push("the lint check failed");
   }
   return problems;
 }
@@ -558,7 +561,7 @@ export function decideSessionAcceptance(rules: PolicyRules, checks: AcceptanceCh
   } else if (problems.length) {
     outcome = ask("session_acceptance", `The app cannot accept this work on its own: ${problems.join("; ")}.`);
   } else {
-    outcome = auto("session_acceptance", "The work is committed and the type check and tests pass.");
+    outcome = auto("session_acceptance", `The work is committed and the type check${checks.lint === "passed" ? ", lint check" : ""} and tests pass.`);
   }
   return applyHardStops(outcome, context);
 }

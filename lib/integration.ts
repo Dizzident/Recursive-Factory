@@ -42,6 +42,7 @@ const GIT_TIMEOUT_MS = 60_000;
 const INSTALL_TIMEOUT_MS = 10 * 60_000;
 const TYPECHECK_TIMEOUT_MS = 5 * 60_000;
 const TEST_TIMEOUT_MS = 10 * 60_000;
+const LINT_TIMEOUT_MS = 5 * 60_000;
 const MAX_NAMED_OVERRIDES = 10;
 const onCommandLine = (settings: string[]) => settings.flatMap((setting) => ["-c", setting]);
 /**
@@ -164,7 +165,7 @@ const running = (globalIntegration.__rfIntegrationRunning ??= new Set<string>())
 
 /**
  * The single integration worker of a project: merges queued session branches one at a time into rf/integration (in a
- * dedicated worktree), running type check and tests after each merge. A clean, passing merge is recorded; a conflict
+ * dedicated worktree), running type check, tests and lint after each merge. A clean, passing merge is recorded; a conflict
  * or a failing check is undone and sent back to the session with no question to the user. Pushes stay branch-only.
  */
 export async function runIntegration(projectId: string, deps: IntegrationDeps = {}): Promise<IntegrationOutcome[]> {
@@ -568,12 +569,15 @@ async function integrateOne(projectId: string, session: Session, path: string, d
 
   const checks: Array<{ label: string; script: string; args: string[]; timeoutMs: number }> = [
     { label: "type check", script: "typecheck", args: ["run", "typecheck"], timeoutMs: TYPECHECK_TIMEOUT_MS },
-    { label: "tests", script: "test", args: ["test"], timeoutMs: TEST_TIMEOUT_MS }
+    { label: "tests", script: "test", args: ["test"], timeoutMs: TEST_TIMEOUT_MS },
+    { label: "lint check", script: "lint", args: ["run", "lint"], timeoutMs: LINT_TIMEOUT_MS }
   ];
+  let linted = false;
   for (const check of checks) {
     if (!hasScript(path, check.script, deps)) {
       continue;
     }
+    linted ||= check.script === "lint";
     const result = await runner({ projectId, cwd: path, command: "npm", args: check.args, timeoutMs: check.timeoutMs });
     if (result.timedOut || result.status !== 0) {
       if (before) {
@@ -602,7 +606,7 @@ async function integrateOne(projectId: string, session: Session, path: string, d
     ruleId: "session_acceptance",
     kind: "automatic",
     summary: `Merged ${session.id} into ${INTEGRATION_BRANCH}`,
-    outcome: `${keptBoth.length ? `Kept both sides' additions in ${keptBoth.join(", ")}` : "Clean merge"}; type check and tests passed${mergedCommit ? ` (${mergedCommit.slice(0, 8)})` : ""}.`,
+    outcome: `${keptBoth.length ? `Kept both sides' additions in ${keptBoth.join(", ")}` : "Clean merge"}; type check${linted ? ", lint check" : ""} and tests passed${mergedCommit ? ` (${mergedCommit.slice(0, 8)})` : ""}.`,
     refs: { sessionId: session.id }
   });
   logger.info("session merged into the integration branch", { ...context, mergedCommit });
@@ -737,12 +741,12 @@ async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeo
   const mergePolicy = rules.mergeToDefaultBranch;
   const sessions = state.mergedSessionIds.join(", ");
   emitWorkflowSignal({ kind: "integration_ready", projectId, head: state.head });
-  refreshBranchState(projectId, { status: "ready", note: `${state.mergedSessionIds.length} session${state.mergedSessionIds.length === 1 ? "" : "s"} merged; type check and tests passed.${pushNote}` });
+  refreshBranchState(projectId, { status: "ready", note: `${state.mergedSessionIds.length} session${state.mergedSessionIds.length === 1 ? "" : "s"} merged; all checks passed.${pushNote}` });
   createAttentionItem({
     projectId,
     severity: "info",
     title: `${INTEGRATION_BRANCH} is ready to merge into ${parent.defaultBranch}`,
-    detail: `Accepted work from ${sessions} is combined in ${INTEGRATION_BRANCH}; every merge passed type check and tests.${pushNote}`,
+    detail: `Accepted work from ${sessions} is combined in ${INTEGRATION_BRANCH}; every merge passed the checks the project has (type check, tests, lint).${pushNote}`,
     recommendation:
       mergePolicy === "ask"
         ? `Your policy asks before anything goes to ${parent.defaultBranch}: review the branch and merge it when you are ready. The app does not merge it.`

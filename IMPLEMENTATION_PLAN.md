@@ -760,6 +760,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-581: "I'm blocked" (straight or curly apostrophe) and "I am blocked" count as an agent asking for a person
 - [x] it-587: remove the never-applied `maxLines` risk limit
-- [ ] it-593: finished work runs `npm run lint`
-- [ ] it-593: integration and CI run `npm run lint`
+- [x] it-593: finished work runs `npm run lint`
+- [x] it-593: integration and CI run `npm run lint`
 - [ ] it-567: closed sentence forms replace the hard-stop exception lists
