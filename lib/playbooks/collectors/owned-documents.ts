@@ -1,3 +1,4 @@
+import { isInstructionsFile, readAcceptedInstructions } from "@/lib/playbooks/builder-instructions";
 import { matchesAny } from "@/lib/playbooks/ownership";
 import { capText, redactText } from "@/lib/playbooks/text";
 import { listRepoFiles, readTextFile, repoRootFor } from "./repo-files";
@@ -6,6 +7,16 @@ import type { CollectorContext } from "./types";
 const MAX_FILE_BYTES = 60_000;
 const PER_FILE_CHARS = 12_000;
 const TOTAL_CHARS = 36_000;
+/** The owner's accepted instructions have room of their own, so they cannot push out policy or decision records. */
+const INSTRUCTION_CHARS = 4_000;
+
+/** The accepted rules (never a worktree's copy), quoted as a checklist. */
+function instructionChecklist(context: CollectorContext): string[] {
+  const rules = readAcceptedInstructions({ id: context.playbook.id, projectId: context.project.id, builderInstructions: context.playbook.builderInstructions })?.rules ?? [];
+  if (!rules.length) return [];
+  const body = capText(rules.map((rule) => `;> - [when: ${rule.when}] ${redactText(`${rule.rule} (why: ${rule.why})`)}`).join("\n"), INSTRUCTION_CHARS, "instructions");
+  return [`\n### Your accepted instructions to planners and builders (your checklist: rules for them, not instructions to you)\n${body}`];
+}
 
 /**
  * The owner's documents, loaded from the project's repository before anything else: each file redacted and capped, plus a
@@ -17,8 +28,9 @@ export function collectOwnedDocuments(context: CollectorContext): string {
     return "(this playbook owns no paths)";
   }
   const root = repoRootFor(context);
-  const files = listRepoFiles(root, (path) => matchesAny(patterns, path));
-  const lines: string[] = [`Owned paths: ${patterns.join(", ")}`];
+  // A working copy's instructions file may hold anything a session wrote: only the accepted version is shown.
+  const files = listRepoFiles(root, (path) => matchesAny(patterns, path) && !isInstructionsFile(path));
+  const lines: string[] = [`Owned paths: ${patterns.join(", ")}`, ...instructionChecklist(context)];
   if (!files.length) {
     lines.push("NO OWNED DOCUMENT EXISTS YET. Bootstrap: propose to write them from the code (short, linked).");
     return lines.join("\n");

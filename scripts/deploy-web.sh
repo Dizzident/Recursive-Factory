@@ -23,9 +23,24 @@ done
 
 echo "==> Agent host status as the new app sees it"
 AGENT_CTL=(node dist/agent-host-ctl.js)
+failed=0
 if ! $COMPOSE exec -T app "${AGENT_CTL[@]}" status; then
   echo "WARNING: the app cannot reach the agent host (conversations keep running in it; the app retries by itself)." >&2
   echo "         Check: $COMPOSE ps agent-host && $COMPOSE logs --tail=50 agent-host" >&2
+  failed=1
+fi
+
+echo "==> Checking that project users cannot reach the git key or the git mirrors"
+ISOLATION_CHECK=(node scripts/check-git-token-isolation.mjs)
+if ! $COMPOSE exec -T app "${ISOLATION_CHECK[@]}"; then
+  echo "FAILED: the token isolation check did not pass. The new app is ALREADY LIVE and was not rolled back." >&2
+  echo "        Read the FAIL lines above. If isolation is broken, stop the app ($COMPOSE stop app) or roll back," >&2
+  echo "        fix the cause and deploy again." >&2
+  echo "        To run the check again: $COMPOSE exec -T app ${ISOLATION_CHECK[*]}" >&2
+  failed=1
+fi
+
+if (( failed )); then
   exit 1
 fi
-echo "Done: web deployed, agent conversations were not interrupted."
+echo "Done: web deployed, agent conversations were not interrupted, token isolation check passed."

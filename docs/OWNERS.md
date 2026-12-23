@@ -54,6 +54,17 @@ A review that cannot run (Claude down, bad output) is never an approval: it esca
 
 Every owner decision is an entry in the autopilot audit list (`ruleId: owner_review`) and a run in the owner's history (`run.owner.verdict`).
 
+## Instructions to planners and builders
+
+Owners own the rules planners and builders follow. Each owner keeps one short file, `<first owned directory>/builder-instructions.md` (for example `docs/architecture/builder-instructions.md`), changed like any owned document. Every non-blank line is a heading or `- [when: always|area|<globs>] <imperative rule> (why: <reason>)`; a rule line is at most 500 characters, the file 6,000, and the rules and reasons of one file 2,000 together; only printable ASCII and a few punctuation marks are allowed, so a rule can hold no invisible characters and no letters of other alphabets. The app writes neither file: until an owner creates one through its document flow, no rules are delivered.
+
+- **Who is supervised.** `supervises` on the owner playbook (`plan`, `build`; both when absent) says which steps it instructs. It is set by templates and not editable in the form or by proposals.
+- **Delivery.** Matching rules go into the planner and execution prompts (each owner has an equal share of at most 6,000 characters), labelled as the owners' instructions, which permit nothing that the working rules, hard stops or a person's decision forbid.
+- **What needs a person.** The first version of a file; any removed, reworded or moved line (clarifications and deleting the file included); and any added line that `detectHardStops`, the second check, or the stricter word patterns of `ruleLineTopics` (`instruction-gate.ts`: credentials, deleting, access, pushing, default branch, git settings, the host, policy files, exceptions, look-alike letters) find anything in. An invalid line, an HTML comment or an unreadable version needs a person too and does not take effect. Other added rules take effect on the owner's review.
+- **When they take effect.** When the session is completed, from the blob the owner reviewed, only if the accepted work still holds exactly that version. A person's yes counts only on the decision that showed that version's lines. A later review that does not approve drops it; if another version was accepted in between, the newer one is not activated.
+- **Feedback.** With `request_changes` an owner may name the standing rule that would have prevented it (`instructionProposal`). Proposals are kept per owner. When two sessions hit one within 7 days (repeats of one session count once), or the owner marks it recurring, the app queues one documentation task that appends the line; the session writing it sees the proposed text.
+- **Where to look.** An owner's playbook page shows which steps it instructs, the accepted rules and the corrections behind each proposal (read-only).
+
 ## Templates
 
 Installed for **every** project: new projects when created (schedules enabled), existing projects at start-up after the v9 upgrade (schedules **disabled**, still consultable). Idempotent, never overwrites an edited playbook, never resurrects a deleted one, skips a template whose paths overlap another playbook (logged).

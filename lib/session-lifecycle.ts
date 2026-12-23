@@ -3,6 +3,7 @@ import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
 import { onSessionAccepted, onSessionFailed } from "@/lib/autonomy/dispatcher";
 import { raiseSessionHeldFiles } from "@/lib/held-files-decision";
 import { pushSessionWork, transitionSessionStatus } from "@/lib/mock-db";
+import { activateInstructionCandidates } from "@/lib/playbooks/builder-instructions";
 import { enqueueIntegration } from "@/lib/integration";
 import { cleanupSessionWorktree } from "@/lib/session-workspace";
 import type { Session } from "@/lib/types";
@@ -19,6 +20,10 @@ export function transitionSession(
   options?: { errorSummary?: string; actorUserId?: string }
 ): Session | undefined {
   const updated = transitionSessionStatus(sessionId, status, options);
+  // Instruction versions the owners accepted with this work take effect now.
+  if (updated && status === "completed") {
+    activateInstructionCandidates(sessionId);
+  }
   if (updated && status === "completed" && options?.actorUserId) {
     // Completing a session publishes its branch for review (never the default branch).
     raiseSessionHeldFiles(sessionId, pushSessionWork(sessionId, options.actorUserId));

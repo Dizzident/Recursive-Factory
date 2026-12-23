@@ -15,6 +15,7 @@ import {
   listAgents,
   listAllProjects,
   getScopedPlaybookRun,
+  pageInstructionProposals,
   pagePlaybookProposals,
   pagePlaybookRuns,
   listPlaybookVersions,
@@ -28,6 +29,7 @@ import { compareProposalOutcome } from "@/lib/playbooks/proposals";
 import { computeRunSignals, describeSignals } from "@/lib/playbooks/signals";
 import { GRADE_CRITERIA } from "@/lib/types";
 import { canAccessPlaybookProject } from "@/lib/playbooks/access";
+import { instructionsPath, readAcceptedInstructions, supervisedSteps } from "@/lib/playbooks/builder-instructions";
 import { describeTrigger, formatTimestamp, formatTokens, formatUsd, nextRunOf } from "@/lib/playbooks/view";
 import { deletePlaybookAction, gradeRunAction, markReferenceExampleAction, removeReferenceExampleAction, runPlaybookAction, updatePlaybookAction } from "../actions";
 
@@ -53,6 +55,7 @@ export default async function PlaybookDetailPage({
     run_q?: string;
     run_cursor?: string;
     prop_cursor?: string;
+    ins_cursor?: string;
   }>;
 }) {
   const user = await requireRole(["power_user", "admin"]);
@@ -83,6 +86,10 @@ export default async function PlaybookDetailPage({
   const signals = selected ? computeRunSignals(selected, playbook) : undefined;
   const selectedExample = selected ? examples.find((example) => example.runId === selected.id) : undefined;
   const finishedSelected = selected && selected.status !== "queued" && selected.status !== "running";
+  const steps = supervisedSteps(playbook);
+  const instructions = steps.length ? readAcceptedInstructions(playbook) : undefined;
+  const correctionPage = steps.length ? pageInstructionProposals(scope, playbook.id, parseListParams("plain", rawQuery, "ins_").page) : { items: [] };
+  const corrections = correctionPage.items;
 
   return (
     <section className="space-y-6">
@@ -330,6 +337,51 @@ export default async function PlaybookDetailPage({
               </li>
             ))}
           </ul>
+        </div>
+      ) : null}
+
+      {steps.length ? (
+        <div className="rf-panel p-5" id="instructions">
+          <h2 className="mb-3 text-lg font-semibold uppercase tracking-wider text-accent">Instructions to planners and builders</h2>
+          <p className="mb-3 text-xs text-muted">
+            Instructs: {steps.map((step) => (step === "plan" ? "planning" : "building")).join(" and ")}. Rules come from {instructionsPath(playbook) ?? "this owner's builder-instructions file"} as the owner reviewed it.
+          </p>
+          {instructions?.rules.length ? (
+            <ul className="space-y-2 text-sm">
+              {instructions.rules.map((rule, index) => (
+                <li key={index} className="border border-neutral-900 bg-black px-3 py-2">
+                  <span className="mr-2 font-mono text-xs text-accent">{rule.when}</span>
+                  {rule.rule}
+                  <span className="block text-xs text-muted">Why: {rule.why}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-muted">{playbook.builderInstructions?.blobId ? "The accepted version cannot be read, so no rules are delivered." : "No rules are in force yet."}</p>
+          )}
+          {corrections.length || query.ins_cursor ? (
+            <>
+              <h3 className="mb-2 mt-4 text-sm font-semibold uppercase tracking-wider text-accent">Corrections behind proposed rules</h3>
+              <ul className="space-y-2 text-sm">
+                {corrections.map((proposal) => (
+                  <li key={proposal.id} className="border border-neutral-900 bg-black px-3 py-2">
+                    <span className="mr-2 text-[10px] uppercase tracking-wider text-muted">
+                      {proposal.id} • {proposal.status}
+                    </span>
+                    {proposal.rule}
+                    <ul className="mt-1 text-xs text-muted">
+                      {proposal.occurrences.map((occurrence, index) => (
+                        <li key={index}>
+                          {formatTimestamp(occurrence.at)} • {occurrence.sessionId} • {occurrence.kind === "plan" ? "plan" : "finished work"}: {occurrence.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+              <ListPager path={`/playbooks/${playbook.id}`} params={rawQuery} page={correctionPage} prefix="ins_" hash="#instructions" />
+            </>
+          ) : null}
         </div>
       ) : null}
 

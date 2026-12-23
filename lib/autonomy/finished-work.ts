@@ -12,6 +12,7 @@ import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, r
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { describeInstructionCandidates, instructionVersionKey } from "@/lib/playbooks/builder-instructions";
 import { findDecisionByKey, getParentRepositoryByProjectId, getSessionById, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { hasPackageScript } from "@/lib/package-scripts";
 import { areasFromPaths, changedPathsFromPlanText } from "@/lib/dispatch/areas";
@@ -473,17 +474,27 @@ export async function concludeFinishedTurn(
 ): Promise<FinishedWorkResult> {
   const { projectId, title, link, log } = turnContext(sessionId, turn);
   const policy = loadPolicy(projectId);
+  // Instruction versions a person must accept: only a yes on a decision that shows one activates it.
+  const instructions = (getSessionById(sessionId)?.instructionCandidates ?? []).filter(
+    (candidate) => candidate.needsPerson && (inspection.changedFiles?.includes(candidate.path) ?? true)
+  );
+  const instructionNote = instructions.length ? `\n\n${describeInstructionCandidates(instructions)}` : "";
+  const acceptAction = {
+    type: "accept_work" as const,
+    sessionId,
+    ...(instructions.length ? { instructionVersions: instructions.map(instructionVersionKey) } : {})
+  };
   const askForDecision = (reason: string, ruleId: string, more: string): FinishedWorkResult => {
     const { item, created } = requestDecision({
       projectId,
       dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
       title: `Review finished work: ${title}`,
       question: "The agent says it has finished. Do you want to accept its work?",
-      context: `${reason}\n\n${plainChecks(inspection)}${more ? `\n\n${more}` : ""}`,
+      context: `${reason}\n\n${plainChecks(inspection)}${more ? `\n\n${more}` : ""}${instructionNote}`,
       options: acceptOptions(),
       ruleId,
       link,
-      action: { type: "accept_work", sessionId }
+      action: acceptAction
     });
     log.info("finished work needs a decision (owner review)", { decisionId: item.id, created, rule: ruleId });
     return { action: "asked", sessionId, decisionId: item.id, created, inspection };
@@ -552,6 +563,10 @@ export async function concludeFinishedTurn(
   }
   if (inspection.commitsAhead > 0 && inspection.changedFiles === undefined && review.status === "none") {
     return askForDecision("The app could not read which files this work changes, so it cannot tell whether it changes a protected file.", "hard_stop:policy_change", ownerNote);
+  }
+
+  if (instructions.length) {
+    return askForDecision("This work changes the instructions planners and builders follow in a way that needs a person.", "owner_review", ownerNote);
   }
 
   const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });

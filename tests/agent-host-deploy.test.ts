@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -106,6 +106,67 @@ describe("deploy scripts", () => {
     for (const name of ["deploy-web.sh", "deploy-agent-host.sh"]) {
       expect(read(`scripts/${name}`)).toMatch(/never by an agent/);
     }
+  });
+});
+
+describe("the web deploy checks token isolation", () => {
+  const CHECK = "exec -T app node scripts/check-git-token-isolation.mjs";
+  const STATUS = "exec -T app node dist/agent-host-ctl.js status";
+
+  /** Runs deploy-web.sh with a `docker compose` and a `curl` that do nothing but record and fail as told. */
+  function deploy(fails: { status?: boolean; isolation?: boolean }) {
+    const bin = makeTempDir("rf-deploy-");
+    const log = join(bin, "compose.log");
+    const fake = (name: string, body: string) => {
+      writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+      chmodSync(join(bin, name), 0o755);
+    };
+    fake(
+      "compose",
+      `echo "$@" >> "${log}"\ncase "$*" in\n  "${STATUS}") exit ${fails.status ? 2 : 0};;\n  "${CHECK}") exit ${fails.isolation ? 1 : 0};;\nesac`
+    );
+    fake("curl", "exit 0");
+    const result = spawnSync("bash", [resolve(root, "scripts", "deploy-web.sh")], {
+      env: { PATH: `${bin}:${process.env.PATH}`, COMPOSE: join(bin, "compose") } as unknown as NodeJS.ProcessEnv,
+      encoding: "utf8",
+      timeout: 20_000
+    });
+    return { status: result.status, out: result.stdout, err: result.stderr, calls: readFileSync(log, "utf8").trim().split("\n") };
+  }
+
+  it("passes, and says Done, only when the host status and the check both pass", () => {
+    const result = deploy({});
+    expect(result.status).toBe(0);
+    expect(result.calls.slice(-2)).toEqual([STATUS, CHECK]);
+    expect(result.out).toContain("Done:");
+  });
+
+  it("fails after a failed check, saying the new app is already live", () => {
+    const result = deploy({ isolation: true });
+    expect(result.status).toBe(1);
+    expect(result.err).toMatch(/ALREADY LIVE and was not rolled back/);
+    expect(result.err).toContain(CHECK);
+    expect(result.out).not.toContain("Done:");
+  });
+
+  it("still runs the check when the host status fails, and fails", () => {
+    const result = deploy({ status: true });
+    expect(result.status).toBe(1);
+    expect(result.calls.at(-1)).toBe(CHECK);
+    expect(result.err).toMatch(/cannot reach the agent host/);
+    expect(result.out).not.toContain("Done:");
+  });
+
+  it("runs in CI on a fresh temporary root, with a failure not ignored and read-only permissions", () => {
+    const workflow = read(".github/workflows/ci.yml");
+    const start = workflow.indexOf("- name: Check git token isolation (fresh temporary root");
+    expect(start).toBeGreaterThan(workflow.indexOf("docker build "));
+    const step = workflow.slice(start, workflow.indexOf("- name: Run unit tests in container"));
+    expect(step).toContain("set -euo pipefail");
+    expect(step).toContain("timeout-minutes:");
+    expect(step).toContain("docker run --rm recursive-factory:ci node scripts/check-git-token-isolation.mjs --fresh-root");
+    expect(step).not.toMatch(/\|\||continue-on-error|--entrypoint|--user/);
+    expect(workflow).toMatch(/^permissions:\n {2}contents: read\n\n/m);
   });
 });
 
