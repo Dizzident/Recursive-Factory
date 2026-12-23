@@ -4,7 +4,7 @@
 // (docs/decisions/0022-project-file-work-as-project-user.md).
 //
 // Imports nothing from lib/project-user-runtime.ts, which uses this module: callers pass the identity.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
 /** The project's Unix user. Without root there is no second user and the work runs as the app's own. */
@@ -38,6 +38,8 @@ const DEFAULT_MAX_BYTES = 1024 * 1024;
 const MAX_WRITE_BYTES = 16 * 1024 * 1024;
 // The call blocks the app, and the project's user can stop the helper (threat-model gap 23), so it is kept short.
 const TIMEOUT_MS = 10_000;
+// A removal that does not block the app may take longer, and is killed after this.
+const BACKGROUND_REMOVE_TIMEOUT_MS = 5 * 60_000;
 
 const EXIT_MISSING = 3;
 const EXIT_EXISTS = 6;
@@ -142,7 +144,8 @@ const ops = {
     out(JSON.stringify(targets.map((target) => {
       try {
         const stat = fs.lstatSync(target);
-        return { size: stat.size, mtimeMs: stat.mtimeMs, mode: stat.mode & 0o777 };
+        const kind = stat.isDirectory() ? "directory" : stat.isFile() ? "file" : stat.isSymbolicLink() ? "link" : "other";
+        return { size: stat.size, mtimeMs: stat.mtimeMs, mode: stat.mode & 0o777, kind };
       } catch {
         return null;
       }
@@ -163,25 +166,33 @@ interface Outcome {
   stdout: Buffer;
 }
 
-/** `subject` is the path named in an error. Throws ProjectFileError for everything but "missing" and "exists". */
-function run(owner: FileOwner, op: string, args: string[], subject: string, options: { input?: string; maxOutput?: number } = {}): Outcome {
+/** How every helper process is started: as the project's user when the app is root, with nothing of the app's environment. */
+function helperOptions(owner: FileOwner, subject: string) {
   const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
   // Root must never fall through to doing the work itself.
   if (isRoot && !(Number.isInteger(owner?.uid) && Number.isInteger(owner?.gid))) {
     throw new ProjectFileError("failed", subject, "no project user");
   }
+  return {
+    cwd: "/",
+    // Deliberately only PATH: nothing of the app's environment is needed, and none of it may reach a project process.
+    env: { PATH: process.env.PATH ?? "" } as unknown as NodeJS.ProcessEnv,
+    ...(isRoot ? { uid: owner.uid, gid: owner.gid } : {})
+  };
+}
+
+/** `subject` is the path named in an error. Throws ProjectFileError for everything but "missing" and "exists". */
+function run(owner: FileOwner, op: string, args: string[], subject: string, options: { input?: string; maxOutput?: number } = {}): Outcome {
+  const spawnOptions = helperOptions(owner, subject);
   if (options.input !== undefined && Buffer.byteLength(options.input, "utf8") > MAX_WRITE_BYTES) {
     throw new ProjectFileError("too_large", subject);
   }
   const result = spawnSync(process.execPath, ["-e", SCRIPT, "--", op, ...args], {
-    cwd: "/",
-    // Deliberately only PATH: nothing of the app's environment is needed, and none of it may reach a project process.
-    env: { PATH: process.env.PATH ?? "" } as unknown as NodeJS.ProcessEnv,
+    ...spawnOptions,
     input: options.input ?? "",
     timeout: TIMEOUT_MS,
     killSignal: "SIGKILL",
-    maxBuffer: (options.maxOutput ?? 64 * 1024) + 1024,
-    ...(isRoot ? { uid: owner.uid, gid: owner.gid } : {})
+    maxBuffer: (options.maxOutput ?? 64 * 1024) + 1024
   });
   const stdout = result.stdout ?? Buffer.alloc(0);
   if (!result.error) {
@@ -239,13 +250,36 @@ export function removeInProject(owner: FileOwner, root: string, target: string):
   run(owner, "remove", [resolve(root), absolute], absolute);
 }
 
+/**
+ * removeInProject for large folders: the same `remove` script, user, environment and containment rules (a `root` that is
+ * a link is refused; `fs.rmSync` removes a link and never follows it), in a process the app does not wait for. It is
+ * killed after `timeoutMs`, which can leave part of the folder behind.
+ */
+export function removeInProjectLater(owner: FileOwner, root: string, target: string, timeoutMs = BACKGROUND_REMOVE_TIMEOUT_MS): Promise<void> {
+  const absolute = resolve(root, target);
+  return new Promise((done, fail) => {
+    const child = spawn(process.execPath, ["-e", SCRIPT, "--", "remove", resolve(root), absolute], {
+      ...helperOptions(owner, absolute),
+      stdio: "ignore",
+      timeout: timeoutMs,
+      killSignal: "SIGKILL"
+    });
+    child.once("error", (error: NodeJS.ErrnoException) => fail(new ProjectFileError("failed", absolute, error.code ?? "")));
+    child.once("exit", (status, signal) => {
+      if (status === 0 || status === EXIT_MISSING) done();
+      else fail(new ProjectFileError((status !== null && EXIT_CODES[status]) || "failed", absolute, signal ?? ""));
+    });
+  });
+}
+
 export interface ProjectFileStat {
   size: number;
   mtimeMs: number;
   mode: number;
+  kind: "directory" | "file" | "link" | "other";
 }
 
-/** Each path's own type bits, size and time (a link is not followed); `null` where it cannot be read. */
+/** Each path's own kind, permission bits, size and time (a link is not followed); `null` where it cannot be read. */
 export function statProjectFiles(owner: FileOwner, paths: readonly string[]): Array<ProjectFileStat | null> {
   const targets = paths.map((path) => resolve(path));
   const outcome = run(owner, "stat", targets, targets[0] ?? "/");

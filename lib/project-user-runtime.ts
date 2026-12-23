@@ -249,6 +249,8 @@ export interface RunAsProjectUserInput {
   input?: string;
   /** An already-open file that receives stdout, for binary output (git bundles). */
   stdoutFd?: number;
+  /** Kills the command after this long. Without it there is no limit. */
+  timeoutMs?: number;
 }
 
 export function resolveProjectUnixIdentity(projectId: string): ProjectUnixIdentity {
@@ -342,6 +344,7 @@ export function runAsProjectUser(input: RunAsProjectUserInput): {
     uid: identity.uid,
     gid: identity.gid,
     input: input.input,
+    ...(input.timeoutMs === undefined ? {} : { timeout: input.timeoutMs, killSignal: "SIGKILL" as const }),
     ...(input.stdoutFd === undefined ? {} : { stdio: ["pipe", input.stdoutFd, "pipe"] as const })
   });
   return {

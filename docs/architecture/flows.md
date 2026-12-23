@@ -111,7 +111,8 @@ When a new conversation starts, the app (not an owner) queues one documentation 
 
 ## Playbooks and scheduler
 
-- `lib/scheduler.ts`: polls every 60 s, takes a lock in `scheduler_locks`, runs due jobs (`cron` in UTC, or `daily_midnight`). Jobs: `claude_auto_update`, `autopilot_scan` (every 5 minutes), `ci_watch` (every 10 minutes), `playbook:<id>`.
+- `lib/scheduler.ts`: polls every 60 s, takes a lock in `scheduler_locks`, runs due jobs (`cron` in UTC, or `daily_midnight`). Jobs: `claude_auto_update`, `autopilot_scan` (every 5 minutes), `ci_watch` (every 10 minutes), `disk_maintenance` (every 15 minutes), `playbook:<id>`.
+- `disk_maintenance` (`lib/maintenance/`) deletes `node_modules` from the worktrees of sessions that completed or failed at least 24 hours ago; it keeps everything else in them, and keeps `node_modules` too when anything is starting, running or paused there, git tracks a file in it, or a check fails. It raises an attention item when the data, code or log volume is 85% full or more. Detail: `../PARALLEL_SESSIONS.md`.
 - Autopilot scan (`lib/autonomy/autopilot.ts`): reconcile the host, recover, check finished work, route proposals, start waiting sessions, resume integration, sweep worktrees.
 - A playbook run (`lib/playbooks/runner.ts`) collects redacted context, runs a read-only one-shot with budget and turn limits, and turns findings into attention items or queued tasks.
 - Owner runs (`lib/playbooks/owner-run.ts`) answer consults and reviews, with owned documents loaded first (12,000 characters per file, 36,000 per owner: `lib/playbooks/collectors/owned-documents.ts`).
