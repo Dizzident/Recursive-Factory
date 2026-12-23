@@ -67,12 +67,25 @@ export function redactMeta(meta?: LogMeta): LogMeta | undefined {
   return redactValue(meta) as LogMeta;
 }
 
+/** The most characters of an error's message or stack that reach a log line. */
+export const MAX_LOGGED_ERROR_CHARS = 4000;
+
+/**
+ * Keeps the start of a long text. An error can carry a whole command output: one 1 MiB message once made a 2 MB log
+ * line, which GitHub's runner then took about half an hour to pass through (2026-12-23). Token shapes are redacted
+ * before the cut, so a cut can never leave part of a token that the pattern would no longer match.
+ */
+function capErrorText(text: string): string {
+  const redacted = redactTokenShapes(text);
+  return redacted.length <= MAX_LOGGED_ERROR_CHARS ? redacted : `${redacted.slice(0, MAX_LOGGED_ERROR_CHARS)}…[${redacted.length - MAX_LOGGED_ERROR_CHARS} more characters omitted]`;
+}
+
 export function serializeError(error: unknown): LogMeta {
   if (error instanceof Error) {
     return {
       name: error.name,
-      message: error.message,
-      stack: error.stack
+      message: capErrorText(error.message),
+      stack: error.stack === undefined ? undefined : capErrorText(error.stack)
     };
   }
 
@@ -84,7 +97,7 @@ export function serializeError(error: unknown): LogMeta {
   }
 
   return {
-    message: String(error)
+    message: capErrorText(String(error))
   };
 }
 

@@ -95,7 +95,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"21"`) in `lib/mock-db.
 | 18 | derived review commits are recorded in the database (the `git_derived_commit` type is new, so no stored record changes) |
 | 19 | the owners' chat (`owners_chat_message`, new) and optional `askBeforeStart` and `reviewKey` on improvement tasks: no stored record changes; adds the list index `idx_list_owners_chat_project` |
 | 20 | optional `reflectionRequestedByPerson` on sessions (a person's reflection retry); no stored record changes |
-| 21 | the review at integration: optional `reviewRecord` on sessions, `reviewRequests` and `heldTree` on `integrationState`, statuses `changes_requested` and `awaiting_review`, decision type `integration_review` (no stored record changes) |
+| 21 | the review at integration: optional `reviewRecord` on sessions, `reviewRequests`, `heldTree`, `personMustAccept` and `reacceptanceRequired` on `integrationState`, statuses `changes_requested` and `awaiting_review`, decision type `integration_review` (no stored record changes) |
 
 ## Id allocation
 

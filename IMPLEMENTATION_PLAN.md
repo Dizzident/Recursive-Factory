@@ -839,4 +839,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-544: the merged change is reviewed on a detached copy before any check, and `rf/integration` moves only after review and checks pass
 - [x] it-544: skipped only for a matching approved result; held work is sent back or kept out; schema 21
-- [x] it-544: flows, overview, data model, decision 0027, security policy, threat model gap 47 and change log updated
+- [x] it-544: a retry holds work a person kept out, or that never reached the agent, until a person accepts it as finished work
+- [x] it-544: flows, overview, data model, decision 0027, security policy, threat model gap 48 and change log updated
+## Scaffolding update it-772 (s-1370): what fills the code volume
+
+- [x] it-772: the Deployment Check totals the Recursive Factory project's own code folders and home by category (all-project totals not built: no person accepted them)
