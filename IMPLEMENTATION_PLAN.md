@@ -744,6 +744,9 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-516: `AGENTS.md` says never to put `rm` or other cleanup in a command chain that commits (`tests/agents-instructions.test.ts`). A written rule only; nothing enforces it
 
+## Application update it-698 (s-1329): links in project folders
+
+- [x] it-698: the git identity, token file, checkout materialisation, submodule file work, working-directory creation and plan reader run as the project user (`lib/project-files.ts`, `tests/project-file-links.test.ts`). Remaining root reads and the rollback delete are in threat-model gap 23; the user switch is only tested as root (CI), not on the live host
 ## Application update it-528 (s-1332): budget check before resumes and plans
 
 - [x] it-528: dispatched plans, plan revisions and recovery resumes check the budget and ask a person when over it; "Allow it" covers one revision or restart (`lib/autonomy/{guards,dispatcher,recovery,continuations,turns}.ts`). Not covered: a person's own plan request, "Try again" and the agent host's resume. Tried with fakes only
@@ -766,3 +769,14 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-593: finished work runs `npm run lint`
 - [x] it-593: integration and CI run `npm run lint`
 - [x] it-567: closed sentence forms replace the hard-stop exception lists
+## Application update it-730 (s-1349): derived-commit records survive a restart
+
+- [x] it-730: derived review-commit records are kept in the app database and the mirror refs are rebuilt from them before a review push is compared (`lib/git-derived-records.ts`, `tests/git-protected-push.test.ts`, `tests/git-derived-records.test.ts`)
+- [ ] it-730, for a person: after deploy, confirm the token isolation check passed (`scripts/check-git-token-isolation.mjs`) and that GitHub accepts a real filtered push; a branch whose tip is already an unrecorded derived commit may need one more "ours" merge
+## Scaffolding update it-729 (s-1348): check approval conditions before reporting done
+
+- [x] it-729: the execution prompt carries the approver's note and asks for a condition-by-condition check against code and tests; optional conditions input on plan approval (`tests/plan-conditions.test.ts`, `tests/autonomy-actions.test.tsx`)
+
+## Scaffolding update it-733 (s-1354): check citations and "all" claims by search
+
+- [x] it-733: `AGENTS.md` session rules ask to search cited files and the whole set before committing citations or "all", "only", "none" or "except" claims; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts`)

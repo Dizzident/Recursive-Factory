@@ -1,8 +1,14 @@
-import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
+
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import { makeProjectDirectory, ProjectFileError, readProjectFile, writeProjectFile } from "@/lib/project-files";
+
+const logger = getLogger("claude.oauth-token-store");
 
 const OAUTH_TOKEN_PATTERN = /sk-ant-oat01-[A-Za-z0-9_-]{20,}/g;
 const OAUTH_TOKEN_FILE = ".claude_code_oauth_token";
+const MAX_TOKEN_FILE_BYTES = 16 * 1024;
 const ANSI_ESCAPE_PATTERN = /\x1b\[[0-9;?]*[A-Za-z]/g;
 
 function normalizeTextForTokenMatching(text: string): string {
@@ -38,41 +44,35 @@ export function resolveProjectClaudeOAuthTokenPath(homeDir: string): string {
   return join(homeDir, ".claude", OAUTH_TOKEN_FILE);
 }
 
-export function readProjectClaudeOAuthToken(homeDir: string): string | undefined {
-  const path = resolveProjectClaudeOAuthTokenPath(homeDir);
-  if (!existsSync(path)) {
-    return undefined;
+/** The token file is in the project's home, so it is read and written only as the project's user. */
+export function readProjectClaudeOAuthToken(owner: { homeDir: string; uid: number; gid: number }): string | undefined {
+  const path = resolveProjectClaudeOAuthTokenPath(owner.homeDir);
+  try {
+    // Only spares a process when there is no token; nothing is opened here.
+    lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return undefined;
+    }
   }
 
-  const raw = readFileSync(path, "utf8").trim();
-  if (!raw) {
+  try {
+    const raw = readProjectFile(owner, path, { maxBytes: MAX_TOKEN_FILE_BYTES })?.trim();
+    return raw ? extractClaudeOAuthTokens(raw)[0] : undefined;
+  } catch (error) {
+    // The error names the path and a code, never what is in the file.
+    logger.warn("stored Claude login not read", {
+      file: path,
+      reason: error instanceof ProjectFileError ? error.code : "failed",
+      error: serializeError(error)
+    });
     return undefined;
   }
-
-  const tokens = extractClaudeOAuthTokens(raw);
-  return tokens[0];
 }
 
-export function writeProjectClaudeOAuthToken(input: {
-  homeDir: string;
-  token: string;
-  uid?: number;
-  gid?: number;
-}): string {
-  const claudeDir = join(input.homeDir, ".claude");
-  mkdirSync(claudeDir, { recursive: true, mode: 0o700 });
+export function writeProjectClaudeOAuthToken(input: { homeDir: string; token: string; uid: number; gid: number }): string {
   const path = resolveProjectClaudeOAuthTokenPath(input.homeDir);
-  writeFileSync(path, `${input.token.trim()}\n`, { mode: 0o600 });
-
-  if (
-    typeof process.getuid === "function" &&
-    process.getuid() === 0 &&
-    typeof input.uid === "number" &&
-    typeof input.gid === "number"
-  ) {
-    chownSync(path, input.uid, input.gid);
-    chmodSync(path, 0o600);
-  }
-
+  makeProjectDirectory(input, join(input.homeDir, ".claude"), 0o700);
+  writeProjectFile(input, path, `${input.token.trim()}\n`, 0o600);
   return path;
 }

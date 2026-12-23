@@ -31,4 +31,5 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0019-held-back-protected-files.md` | `.github` and CODEOWNERS changes are held back from review pushes for a person to apply |
 | `0020-owner-builder-instructions.md` | Owners own the instructions to planners and builders, read only from the reviewed blob |
 | `0021-ux-designer-owner.md` | A UX Designer owner; mockups always need a person; its approval never replaces one |
-| `0022-closed-protective-forms.md` | Only closed protective forms set a hard-stop mention aside |
+| `0022-project-file-work-as-project-user.md` | File work in project folders runs as the project's user |
+| `0023-closed-protective-forms.md` | Only closed protective forms set a hard-stop mention aside |

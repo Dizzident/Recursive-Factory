@@ -8,6 +8,7 @@ Owner: Architect. The rules a change must follow. "Enforced by" names what catch
 |---|---|
 | `npm run typecheck` and `npm test` pass | finished-work checks (`lib/autonomy/finished-work.ts`) and integration (`lib/integration.ts`); both also run lint (next rows) |
 | Typecheck and tests are chained to the commit with `&&` | **written only** (the execution prompt asks for it; `tests/session-plan.test.ts` checks only the wording, and nothing enforces it) |
+| Before reporting done, each condition a person set is checked against the code and its test, one by one; conditions only narrow the work | **written only** (the execution prompt asks for it and the report is the agent's own; `tests/plan-conditions.test.ts` checks only the wording, and nothing enforces it) |
 | `npm run lint` passes | finished-work checks and integration (a project without a `lint` script is skipped; warnings alone pass) and CI |
 | Tests leave nothing outside their temp dir; check with `npm run test:leftovers` (a private `TMPDIR`) | the test run fails on anything left in its per-run TMPDIR (`tests/global-setup.ts`, `tests/temp-guard.test.ts`); running the script is **written only** (`AGENTS.md`), as are writes to a hard-coded path or by a child started without TMPDIR |
 | Prefer Write/Edit; verify that bulk scripted edits and heredoc files were applied (`git status`, `ls`, `git diff`) | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
@@ -70,6 +71,7 @@ Next.js may load a module more than once (instrumentation hook, routes, pages).
 | Rule | Enforced by |
 |---|---|
 | Spawn project processes with the environment from `withProjectEnv`, never `process.env` | `tests/project-user-runtime.test.ts`; call sites reviewed by Security |
+| The app reads, writes, moves or removes files in a project's home or checkout as that project's user, through `lib/project-files.ts`, never as root | `tests/project-file-links.test.ts` for the converted paths; new call sites **written only** (what is not converted: threat-model gap 23) |
 | Maintenance commands run through `runAllowlistedCommand` (`lib/maintenance-command.ts`) get only an allowlisted environment, with no app secrets or Claude login; a new variable is added to the allowlist explicitly | `tests/scheduler-command-env.test.ts` |
 | Git commands that carry a GitHub key run only through the git-user path (`runAsGitNetworkUser`, `lib/git-network.ts`), never as a project user and never with the key in arguments | `tests/git-network.test.ts` (records every spawn); `runGit` refuses network commands, `tests/git-worktrees.test.ts` |
 | One-shots are read-only | `lib/claude/one-shot.ts` passes allow and deny tool lists |

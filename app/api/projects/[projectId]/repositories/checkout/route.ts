@@ -3,8 +3,9 @@ import { NextResponse } from "next/server";
 import { sharedCheckoutInUse } from "@/lib/session-workspace";
 import { getSessionUser } from "@/lib/auth";
 import { getLogger } from "@/lib/logging/logger";
-import { logRequestEnd, logRequestStart } from "@/lib/logging/request-log";
+import { logRequestEnd, logRequestError, logRequestStart } from "@/lib/logging/request-log";
 import { checkoutProjectRepositories, getProjectById, hasProjectAccess } from "@/lib/mock-db";
+import { ProjectFileError } from "@/lib/project-files";
 
 interface CheckoutBody {
   destinationRoot?: unknown;
@@ -39,12 +40,22 @@ export async function POST(request: Request, context: { params: Promise<{ projec
   }
 
   const destinationRoot = typeof body.destinationRoot === "string" ? body.destinationRoot.trim() : undefined;
-  const checkout = checkoutProjectRepositories({
-    projectId,
-    destinationRoot,
-    userId: user.id,
-    skipRemoteRefresh: sharedCheckoutInUse(projectId)
-  });
+  let checkout;
+  try {
+    checkout = checkoutProjectRepositories({
+      projectId,
+      destinationRoot,
+      userId: user.id,
+      skipRemoteRefresh: sharedCheckoutInUse(projectId)
+    });
+  } catch (error) {
+    if (!destinationRoot || !(error instanceof ProjectFileError)) {
+      logRequestError(logger, requestLog, error, { userId: user.id });
+      throw error;
+    }
+    logRequestEnd(logger, requestLog, 400, { userId: user.id, reason: `destination_${error.code}` });
+    return NextResponse.json({ error: "destination_not_usable", error_description: error.message }, { status: 400 });
+  }
   if (!checkout) {
     logRequestEnd(logger, requestLog, 500, { userId: user.id, reason: "checkout_failed" });
     return NextResponse.json({ error: "checkout_failed", error_description: "Unable to prepare checkout." }, { status: 500 });

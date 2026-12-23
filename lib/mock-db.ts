@@ -1,6 +1,6 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { dirname, join } from "node:path";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { ALL_PROJECTS, emitDispatchEvent } from "@/lib/dispatch/events";
 import {
   addOrSyncSubmodule,
@@ -13,11 +13,13 @@ import {
   resetParentWorkingTree
 } from "@/lib/git-runtime";
 import type { RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
+import { deleteDerivedRecordsForProject, deleteDerivedRecordsForRepository } from "@/lib/git-derived-records";
 import { removeGitMirrors, type GitHubRepository } from "@/lib/git-network";
 
 import { demoNow, seededIso } from "@/lib/demo-seed";
 import { getDb } from "@/lib/db/connection";
-import { applyProjectOwnership } from "@/lib/project-user-runtime";
+import { isSafeRelativePath, makeProjectDirectory, ProjectFileError, writeProjectFile } from "@/lib/project-files";
+import { applyProjectOwnership, ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { deploymentPathOverrides, resolveRuntimeDataRoot, resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 import { decryptSecret, encryptSecret, type EncryptedSecret } from "@/lib/security/secrets";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -125,7 +127,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "17";
+export const CURRENT_DATA_SCHEMA_VERSION = "18";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1525,6 +1527,14 @@ function applyUpgradeToV17(): void {
   }
 }
 
+/**
+ * v18: derived review commits are recorded in the database (lib/git-derived-records.ts). A new record type, so no stored
+ * record changes; the bump stops older code from running on a database that holds them.
+ */
+function applyUpgradeToV18(): void {
+  // Nothing to rewrite.
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1596,6 +1606,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 16) {
     applyUpgradeToV17();
+    return;
+  }
+  if (fromVersion === 17) {
+    applyUpgradeToV18();
     return;
   }
 
@@ -2232,6 +2246,14 @@ function deleteGithubRepository(githubOrg: string, githubRepoName: string): void
   deleteRecord(TYPE_GITHUB_REMOTE_REPO, githubRepositoryKey(githubOrg, githubRepoName));
 }
 
+const sameGithubRepositoryKey = (owner: string, name: string) => `${owner}/${name}`.toLowerCase();
+
+/** Whether a remaining repository of the project names this GitHub repository, ignoring case. */
+function projectStillNames(projectId: string, repository: GitHubRepository): boolean {
+  const wanted = sameGithubRepositoryKey(repository.owner, repository.name);
+  return listRepositoriesForProject(projectId).some((other) => sameGithubRepositoryKey(other.githubOrg, other.githubRepoName) === wanted);
+}
+
 /**
  * Best effort, once the records are gone: the mirrors are a rebuildable cache, and a refused or failed removal
  * (removeGitMirrors logs it) never fails the deletion. A repository's mirror is kept while a remaining record of the
@@ -2239,8 +2261,7 @@ function deleteGithubRepository(githubOrg: string, githubRepoName: string): void
  */
 function removeMirrorsAfterDeletion(projectId: string, repository?: GitHubRepository): void {
   try {
-    const key = (owner: string, name: string) => `${owner}/${name}`.toLowerCase();
-    if (repository && listRepositoriesForProject(projectId).some((other) => key(other.githubOrg, other.githubRepoName) === key(repository.owner, repository.name))) {
+    if (repository && projectStillNames(projectId, repository)) {
       return;
     }
     removeGitMirrors({ projectId, repository, otherProjectIds: listAllProjects().map((project) => project.id) });
@@ -2271,6 +2292,7 @@ function rollbackProjectCreation(projectId: string): void {
   // A project being created has no sessions.
   deleteAutonomyDataForProject(projectId, new Set(), { keepAudit: true });
   deletePlaybookDataForProject(projectId);
+  deleteDerivedRecordsForProject(projectId);
   for (const { templateKey } of OWNER_TEMPLATES) {
     deleteMetadata(ownerTemplateMarker(projectId, templateKey));
   }
@@ -2666,6 +2688,7 @@ export async function deleteProjectWithOptions(input: {
         deleteMetadata(ownerTemplateMarker(input.projectId, templateKey));
       }
       deleteMetadata(ciStateKey(input.projectId));
+      deleteDerivedRecordsForProject(input.projectId);
       deleteRepositoriesForProject(input.projectId);
       deleteRecord(TYPE_PROJECT, input.projectId);
     });
@@ -2888,6 +2911,10 @@ export async function deleteProjectRepositoryWithOptions(input: {
     const deleteTransaction = db().transaction(() => {
       db().prepare("DELETE FROM repositories WHERE id = ? AND project_id = ?").run(repository.id, project.id);
       deleteRecord(TYPE_SERVICE_REPOSITORY, repository.id);
+      const github = { owner: repository.githubOrg, name: repository.githubRepoName };
+      if (!projectStillNames(project.id, github)) {
+        deleteDerivedRecordsForRepository(project.id, github);
+      }
 
       for (const touchpoint of listRecords<SessionTouchpoint>(TYPE_SESSION_TOUCHPOINT)) {
         if (touchpoint.serviceRepositoryId === repository.id) {
@@ -3289,19 +3316,25 @@ export function checkoutProjectRepositories(input: {
     return undefined;
   }
 
-  const configuredStoragePath = input.destinationRoot?.trim() || getSystemSettings().sourceCodeRoot;
-  const runtimePaths = ensureProjectRuntimeLayout({
-    storagePath: configuredStoragePath,
-    projectId: input.projectId
-  });
-  if (!runtimePaths.ok) {
-    return undefined;
+  // An export destination is named by the caller: the app creates and owns nothing there, everything is done as the
+  // project's user.
+  const destinationRoot = input.destinationRoot?.trim();
+  const configuredStoragePath = destinationRoot || getSystemSettings().sourceCodeRoot;
+  let projectRootPath: string;
+  let parentRepositoryPath: string;
+  if (destinationRoot) {
+    projectRootPath = join(destinationRoot, input.projectId);
+    parentRepositoryPath = join(destinationRoot, parentRepository.githubRepoName);
+  } else {
+    const runtimePaths = ensureProjectRuntimeLayout({
+      storagePath: configuredStoragePath,
+      projectId: input.projectId
+    });
+    if (!runtimePaths.ok) {
+      return undefined;
+    }
+    ({ projectRootPath, parentRepositoryPath } = runtimePaths.value);
   }
-
-  const projectRootPath = runtimePaths.value.projectRootPath;
-  const parentRepositoryPath = input.destinationRoot?.trim()
-    ? join(configuredStoragePath, parentRepository.githubRepoName)
-    : runtimePaths.value.parentRepositoryPath;
   const timestamp = new Date().toISOString();
   const modules = listServiceRepositories(project.id);
 
@@ -3322,19 +3355,24 @@ export function checkoutProjectRepositories(input: {
     }
   }
 
-  mkdirSync(parentRepositoryPath, { recursive: true });
+  // The checkout is the project user's: it can hold links, so every folder and file is made as that user.
+  const owner = ensureProjectUnixIdentity(project.id);
+  if (destinationRoot) {
+    makeProjectDirectory(owner, projectRootPath);
+  }
+  makeProjectDirectory(owner, parentRepositoryPath);
   // A real git checkout is the source of truth: writing the stored guide files, .gitmodules and module stubs
   // over it clobbered the repository's own AGENTS.md/CLAUDE.md (and reverted changes made by sessions).
   // Materialize them only for non-git trees (simulated runtime, exports to a separate destination).
   const isGitCheckout = existsSync(join(parentRepositoryPath, ".git"));
   if (!isGitCheckout) {
-    writeFileSync(join(parentRepositoryPath, "AGENTS.md"), parentRepository.agentsMdContent, "utf8");
-    writeFileSync(join(parentRepositoryPath, "CLAUDE.md"), parentRepository.claudeMdContent, "utf8");
+    writeProjectFile(owner, join(parentRepositoryPath, "AGENTS.md"), parentRepository.agentsMdContent);
+    writeProjectFile(owner, join(parentRepositoryPath, "CLAUDE.md"), parentRepository.claudeMdContent);
 
     const gitmodulesContent = modules
       .map((repo) => [`[submodule "${repo.submodulePath}"]`, `\tpath = ${repo.submodulePath}`, `\turl = ${repo.githubUrl}`].join("\n"))
       .join("\n\n");
-    writeFileSync(join(parentRepositoryPath, ".gitmodules"), gitmodulesContent, "utf8");
+    writeProjectFile(owner, join(parentRepositoryPath, ".gitmodules"), gitmodulesContent);
   }
 
   const modulePaths = modules.map((repo) => {
@@ -3342,12 +3380,17 @@ export function checkoutProjectRepositories(input: {
     if (isGitCheckout) {
       return modulePath;
     }
-    mkdirSync(modulePath, { recursive: true });
-    writeFileSync(join(modulePath, "README.md"), `# ${repo.name}\n\n${repo.description}\n\nRemote: ${repo.githubUrl}\n`, "utf8");
-    for (const file of listRepositoryGeneratedFiles(repo.id)) {
+    const files = listRepositoryGeneratedFiles(repo.id);
+    const unsafe = [repo.submodulePath, ...files.map((file) => file.path)].find((path) => !isSafeRelativePath(path));
+    if (unsafe !== undefined) {
+      throw new ProjectFileError("outside", unsafe);
+    }
+    makeProjectDirectory(owner, modulePath);
+    writeProjectFile(owner, join(modulePath, "README.md"), `# ${repo.name}\n\n${repo.description}\n\nRemote: ${repo.githubUrl}\n`);
+    for (const file of files) {
       const filePath = join(modulePath, file.path);
-      mkdirSync(dirname(filePath), { recursive: true });
-      writeFileSync(filePath, file.content, "utf8");
+      makeProjectDirectory(owner, dirname(filePath));
+      writeProjectFile(owner, filePath, file.content);
     }
     return modulePath;
   });

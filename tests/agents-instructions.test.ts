@@ -147,6 +147,17 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("asks to search the sources behind citations and 'all', 'only', 'none' or 'except' claims", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "When a document cites a file or mockup for a rule, or says all, only, none or except, search the cited files and the whole set (for example `screens/*.tsx`) for the quoted text or class before committing.",
+      "Name the exceptions you find, or say the rule has no source behind it.",
+      "Checking that a cited file exists is not enough.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("keeps plan edits to the session's own task", () => {
     expect(sessionSection()).toContain(
       "In `IMPLEMENTATION_PLAN.md`, tick or edit only the checkbox lines of your own task. Never tick, reword, reorder or reformat another task's lines; record new work as new lines.",

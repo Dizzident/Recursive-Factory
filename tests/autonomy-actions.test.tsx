@@ -37,9 +37,10 @@ import { DecisionPanel } from "@/components/decision-panel";
 import { AutopilotActivity } from "@/components/autopilot-activity";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
-import { requestDecision } from "@/lib/autonomy/decisions";
+import { APPROVE_OPTION, REJECT_OPTION, requestDecision } from "@/lib/autonomy/decisions";
 import { parsePolicyForm } from "@/lib/autonomy/form";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
+import { buildExecutionPrompt } from "@/lib/claude/session-plan";
 import { getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit } from "@/lib/mock-db";
 import { PROJECT, executingSession } from "./autonomy-helpers";
 
@@ -82,6 +83,23 @@ function acceptDecision() {
     action: { type: "accept_work", sessionId: session.id }
   }).item;
 }
+
+function planDecision(projectId: string = PROJECT) {
+  const session = executingSession({ idle: false, projectId });
+  const { item } = requestDecision({
+    projectId,
+    dedupeKey: `plan:${session.id}`,
+    title: "Approve a plan",
+    question: "Go ahead?",
+    context: "c",
+    options: [APPROVE_OPTION, REJECT_OPTION],
+    ruleId: "plan_approval",
+    action: { type: "approve_plan", sessionId: session.id }
+  });
+  return { item, sessionId: session.id };
+}
+
+const promptFor = (sessionId: string) => buildExecutionPrompt(getSessionById(sessionId)!);
 
 beforeEach(() => {
   cookieStore.clear();
@@ -128,6 +146,32 @@ describe("answerDecisionAction", () => {
     const item = acceptDecision();
     await signInAs("admin");
     expect(await redirectOf(answerDecisionAction(form({ itemId: item.id, optionId: "accept", returnTo: "//evil.example" })))).toBe("/dashboard");
+  });
+});
+
+describe("a note with a plan approval", () => {
+  it("is stored with the answer and reaches the execution prompt", async () => {
+    const { item, sessionId } = planDecision();
+    await signInAs("dev");
+    await redirectOf(answerDecisionAction(form({ itemId: item.id, optionId: "approve", text: "One restart attempt only." })));
+    expect(getAttentionItem(item.id)).toMatchObject({ status: "answered", decision: { answer: { answeredByUserId: "u-standard", text: "One restart attempt only." } } });
+    expect(promptFor(sessionId)).toContain(";> One restart attempt only.");
+  });
+
+  it("is optional", async () => {
+    const { item, sessionId } = planDecision();
+    await signInAs("dev");
+    await redirectOf(answerDecisionAction(form({ itemId: item.id, optionId: "approve", text: "" })));
+    expect(getAttentionItem(item.id)?.status).toBe("answered");
+    expect(promptFor(sessionId)).not.toContain("## Conditions from the person who approved");
+  });
+
+  it("is refused from a user without access to the project", async () => {
+    const { item, sessionId } = planDecision("p-security-audit");
+    await signInAs("dev");
+    await redirectOf(answerDecisionAction(form({ itemId: item.id, optionId: "approve", text: "Sneaked condition." })));
+    expect(getAttentionItem(item.id)?.status).toBe("open");
+    expect(promptFor(sessionId)).not.toContain("Sneaked condition.");
   });
 });
 
@@ -217,6 +261,27 @@ describe("pages and panels", () => {
     expect(html).toContain("Asked because: Accepting finished work");
     expect(html).toContain('name="text"');
     expect(renderToStaticMarkup(<DecisionPanel items={[]} projectNames={new Map()} />)).toContain("Nothing needs you");
+  });
+
+  it("offers an optional conditions input on the Approve option of a plan approval only", () => {
+    const panel = (item: ReturnType<typeof acceptDecision>) => renderToStaticMarkup(<DecisionPanel items={[item]} projectNames={new Map([[PROJECT, "Core"]])} />);
+    const html = panel(planDecision().item);
+    const [approve, reject] = html.split("<form").slice(1);
+    expect(approve).toContain('name="text"');
+    expect(approve).toContain('aria-label="Conditions (optional)"');
+    expect(approve).not.toContain("required");
+    expect(reject).not.toContain('name="text"');
+    const other = requestDecision({
+      projectId: PROJECT,
+      dedupeKey: "other-approve",
+      title: "t",
+      question: "q",
+      context: "c",
+      options: [APPROVE_OPTION, REJECT_OPTION],
+      ruleId: "session_acceptance",
+      action: { type: "accept_work", sessionId: "s-x" }
+    }).item;
+    expect(panel(other)).not.toContain('name="text"');
   });
 
   it("lists autopilot activity with who decided and the outcome", () => {
