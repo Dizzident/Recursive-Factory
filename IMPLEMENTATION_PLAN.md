@@ -874,3 +874,4 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application updates it-525, it-704, it-765 (s-1375): permission waits, related work, approval record
 
 - [x] it-765: the execution prompt always says whether a person approved the plan (`tests/plan-conditions.test.ts`; wording only, not tried with a real model)
+- [x] it-704: planner, builder and follow-up prompts list other in-flight sessions (ids, planned file paths) and recent commit ids, no titles or subjects (`lib/related-work.ts`, `tests/related-work.test.ts`; not tried with a real model)
