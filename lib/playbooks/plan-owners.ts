@@ -11,6 +11,7 @@ import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { askOwner, listConsultableOwners } from "@/lib/playbooks/consult";
 import { ownersForPlan } from "@/lib/playbooks/owner-review";
+import { UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { guardOwnerRun, MAX_QUESTION_CHARS } from "@/lib/playbooks/owner-run";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { normalizeRepoPath } from "@/lib/playbooks/ownership";
@@ -43,6 +44,10 @@ export function securityOwners(projectId: string): Playbook[] {
 
 export function architectOwners(projectId: string): Playbook[] {
   return listConsultableOwners(projectId).filter((owner) => owner.templateKey === "architect-owner");
+}
+
+export function uxDesigners(projectId: string): Playbook[] {
+  return listConsultableOwners(projectId).filter((owner) => owner.templateKey === UX_DESIGNER_TEMPLATE_KEY);
 }
 
 /** The files a batch is known to change before it is planned: those of its documentation changes. */

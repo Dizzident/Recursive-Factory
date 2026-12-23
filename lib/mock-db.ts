@@ -29,7 +29,8 @@ import { presetRules } from "@/lib/autonomy/policy";
 import { decodeCursor, encodeCursor, likePattern, nextDay, pageSize } from "@/lib/list-query";
 import type { Cursor, ListFilters, Page, PageRequest } from "@/lib/list-query";
 import type { ListScope } from "@/lib/list-scope";
-import type { ThreadMessage, WorkflowRun } from "@/lib/workflows/types";
+import { MAX_STEPS } from "@/lib/workflows/limits";
+import type { StepDefinition, ThreadMessage, WorkflowDefinition, WorkflowRun, WorkflowVersion } from "@/lib/workflows/types";
 import { defaultSessionBranch } from "@/lib/git-worktrees";
 import {
   DEFAULT_BACKGROUND_JOB_CAP,
@@ -38,7 +39,7 @@ import {
   DEFAULT_PLAN_LANE_SIZE,
   normalizeLimit
 } from "@/lib/parallel/limits";
-import { OWNER_TEMPLATES } from "@/lib/playbooks/owner-templates";
+import { OWNER_TEMPLATES, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { detectOwnershipOverlap, matchesAny, MAX_PATTERNS, parsePatterns } from "@/lib/playbooks/ownership";
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type {
@@ -125,7 +126,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "16";
+export const CURRENT_DATA_SCHEMA_VERSION = "17";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1487,6 +1488,44 @@ function applyUpgradeToV16(): void {
   }
 }
 
+/**
+ * v17: saved change-delivery workflows get the UX review (the UX Designer owner), after the checks and before acceptance,
+ * as a new workflow version; people's edits stay. The step is written out here, not taken from the templates, so this
+ * upgrade stays what it was. A definition without a checks or acceptance step, with the id taken or with no room is left
+ * as it is (routing then sends UI changes to the other owners' review step). Safe to run twice and on an empty database.
+ */
+function applyUpgradeToV17(): void {
+  for (const definition of listRecords<WorkflowDefinition>("workflow_definition")) {
+    if (definition.templateKey !== "change-delivery") continue;
+    if (definition.steps.some((step) => step.uses === "delivery.owner_review" && step.params?.templateKey === UX_DESIGNER_TEMPLATE_KEY)) continue;
+    const context = { projectId: definition.projectId, workflowId: definition.id };
+    const checks = definition.steps.find((step) => step.uses === "delivery.checks");
+    const acceptance = definition.steps.findIndex((step) => step.uses === "delivery.acceptance");
+    const problem = !checks || acceptance < 0 ? "no checks or acceptance step" : definition.steps.some((step) => step.id === "ux_review") ? "the step id is taken" : definition.steps.length >= MAX_STEPS ? "the step limit is reached" : undefined;
+    if (problem) {
+      logger.warn("UX review not added to a saved workflow", { ...context, reason: problem });
+      continue;
+    }
+    const review: StepDefinition = { id: "ux_review", name: "UX review", role: "UX review", kind: "owner", uses: "delivery.owner_review", params: { templateKey: UX_DESIGNER_TEMPLATE_KEY }, needs: [checks!.id], guard: true };
+    const steps = definition.steps.map((step) => (step.uses === "delivery.acceptance" ? { ...step, needs: [...step.needs, review.id] } : step));
+    steps.splice(acceptance, 0, review);
+    const timestamp = new Date().toISOString();
+    const updated: WorkflowDefinition = { ...definition, steps, version: definition.version + 1, updatedAt: timestamp };
+    putWorkflowRecord("workflow_definition", updated);
+    putWorkflowRecord<WorkflowVersion>("workflow_version", {
+      id: `${updated.id}@${updated.version}`,
+      workflowId: updated.id,
+      projectId: updated.projectId,
+      number: updated.version,
+      definition: updated,
+      author: "system",
+      note: "Added the UX review.",
+      createdAt: timestamp
+    });
+    logger.info("UX review added to a saved workflow", { ...context, version: updated.version });
+  }
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1554,6 +1593,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 15) {
     applyUpgradeToV16();
+    return;
+  }
+  if (fromVersion === 16) {
+    applyUpgradeToV17();
     return;
   }
 
@@ -4596,8 +4639,9 @@ function ownerTemplateMarker(projectId: string, templateKey: string): string {
 }
 
 /**
- * Installs the owner playbooks (Architect, Security) for a project, once per template: new projects get them enabled,
- * existing projects with schedules disabled (still consultable). Never overwrites an edited playbook, resurrects a
+ * Installs the owner playbooks (Architect, Security, UX Designer) for a project, once per template: new projects get
+ * them enabled, existing projects with schedules disabled (still consultable), except that the UX Designer's schedule is
+ * on in the factory's own project. Never overwrites an edited playbook, resurrects a
  * deleted one, or creates one whose owned paths overlap another playbook's (that template is skipped and logged).
  */
 export function installOwnerTemplatesForProject(projectId: string, options: { enableSchedules: boolean }): number {
@@ -4622,10 +4666,13 @@ export function installOwnerTemplatesForProject(projectId: string, options: { en
       setMetadata(marker, new Date().toISOString());
       continue;
     }
-    const result = createPlaybook({ ...fields, enabled: options.enableSchedules, projectId, agentId }, { id, templateKey });
+    // Asked for by the project's owner; only at first install, so switching it off later stays.
+    const enabled = options.enableSchedules || (projectId === TEMPLATE_PROJECT_ID && templateKey === UX_DESIGNER_TEMPLATE_KEY);
+    const result = createPlaybook({ ...fields, enabled, projectId, agentId }, { id, templateKey });
     setMetadata(marker, new Date().toISOString());
     if (result.ok) {
       created += 1;
+      logger.info("owner template installed", { projectId, templateKey, enabled });
     } else {
       logger.warn("owner template not installed", { projectId, templateKey, errors: result.errors });
     }

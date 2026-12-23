@@ -60,6 +60,7 @@ const changeDelivery: WorkflowTemplate = {
     { id: "checks", name: "Finished-work checks", role: "checks", kind: "gate", uses: "delivery.checks", needs: ["develop"], guard: true },
     ownerReview("architect_review", "Architect review", "architect-owner", ["checks"]),
     ownerReview("security_review", "Security review", "security-owner", ["checks"]),
+    ownerReview("ux_review", "UX review", "ux-designer-owner", ["checks"]),
     ownerReview("quality_review", "Quality Manager review", "*others", ["checks"]),
     {
       id: "acceptance",
@@ -67,7 +68,7 @@ const changeDelivery: WorkflowTemplate = {
       role: "policy",
       kind: "decision",
       uses: "delivery.acceptance",
-      needs: ["architect_review", "security_review", "quality_review"],
+      needs: ["architect_review", "security_review", "ux_review", "quality_review"],
       join: true,
       guard: true,
       loop: { request_changes: { to: "develop", limit: 10 } }

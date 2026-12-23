@@ -62,7 +62,7 @@ Tables are created by `initializeSchema()` with `CREATE TABLE IF NOT EXISTS`, ex
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"16"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"17"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version after each step.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -87,6 +87,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"16"`) in `lib/mock-db.
 | 14 | list indexes (`idx_list_*`); no stored record changes |
 | 15 | installed Security owners get `lib/git-network.ts` in their review paths; where the list is full, the playbook is unchanged and an attention item is raised |
 | 16 | owners' builder instructions (no stored record changes: the `instruction_proposal` type and the fields above are new and optional); adds the list index `idx_list_instruction_owner` |
+| 17 | saved change-delivery workflows get the `ux_review` step, which acceptance waits for, as a new workflow version (the UX Designer owner) |
 
 ## Id allocation
 

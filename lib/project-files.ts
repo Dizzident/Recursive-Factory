@@ -1,7 +1,7 @@
 // File work in folders a project's user controls (its home and checkout). The app runs as root, and such a folder can
 // hold links planted by that user, so the work is done by a short-lived Node process running *as* that user: a link, at
 // the file or at any folder above it, then reaches only what the project could reach by itself
-// (docs/decisions/0021-project-file-work-as-project-user.md).
+// (docs/decisions/0022-project-file-work-as-project-user.md).
 //
 // Imports nothing from lib/project-user-runtime.ts, which uses this module: callers pass the identity.
 import { spawnSync } from "node:child_process";
