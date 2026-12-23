@@ -79,9 +79,15 @@ export type OwnerGateResult =
   | { status: "changes_requested"; decisions: OwnerDecisionSummary[]; reasons: string[]; files?: string[] }
   | { status: "escalate"; decisions: OwnerDecisionSummary[]; summary: string; recommendation: string; files?: string[] };
 
+/** A file under screens/** (a plan may write `./`, git may quote the name). */
+export function isMockupPath(file: string): boolean {
+  return /^"?(?:\.\/)?screens(?:\/|"?$)/i.test(file);
+}
+
 /**
  * Paths whose change is a hard stop for the user whatever the owner says: the intervention policy, the code that reads a
- * plan for hard stops and gates it, owner review, the host safety list, the workflow rules and any .gitattributes (it picks the merge driver integration uses).
+ * plan for hard stops and gates it, owner review, the host safety list, the workflow rules, any .gitattributes (it picks the
+ * merge driver integration uses) and the mockups a person approved (screens/**).
  */
 export function diffHardStopPaths(files: readonly string[]): string[] {
   // Workflow templates and the loosening rules are here so an agent cannot remove a review through a code change unnoticed.
@@ -91,6 +97,7 @@ export function diffHardStopPaths(files: readonly string[]): string[] {
       /^lib\/autonomy\/(policy(-store|-intent)?|hard-stops|dispatcher)\.ts$/.test(file) ||
       /^lib\/playbooks\/(owner-review|builder-instructions|instruction-gate)\.ts$/.test(file) ||
       /^lib\/workflows\/(templates|loosening)\.ts$/.test(file) ||
+      isMockupPath(file) ||
       // git quotes a path with unusual characters, hence the closing quote.
       /(^|\/)\.gitattributes"?$/i.test(file)
   );
@@ -649,10 +656,20 @@ const REASON_OWNER_AREAS: Array<{ pattern: RegExp; templateKey: string }> = [
   { pattern: /migration|new repositor|files \(the limit|lines \(the limit/i, templateKey: "architect-owner" }
 ];
 
+/** One path segment as web frameworks name them: `(group)`, `[param]`, `[...rest]`, `[[...rest]]`, `@slot` or plain. */
+const ROUTE_SEGMENT = String.raw`(?:\([\w.-]+\)|\[\[?(?:\.\.\.)?[\w-]+\]\]?|@?[\w.-]+)`;
+const ROUTE_PATH = new RegExp(`${ROUTE_SEGMENT}(?:/${ROUTE_SEGMENT})+`, "g");
+
+/** Paths with `()` or `[]` segments, which the plain mention pattern cuts apart. Only ever adds reviewers. */
+function routePaths(text: string): string[] {
+  return [...text.matchAll(ROUTE_PATH)].map((match) => match[0].replace(/\.+$/, "")).filter((path) => /[([]/.test(path));
+}
+
 /** Owners that must look at a plan: those whose paths it names, and the owners of the risk areas it touches. */
 export function ownersForPlan(projectId: string, planText: string, riskReasons: readonly string[]): Playbook[] {
   const owners = ownersOf(projectId);
   const mentioned = [...planText.matchAll(/[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]{1,5}|[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_.-]+)+\/?|\b(?:Dockerfile)\b/g)].map((m) => m[0]);
+  mentioned.push(...routePaths(planText));
   const selected = new Map<string, Playbook>();
   for (const match of findOwnersForPaths(owners, mentioned)) selected.set(match.playbook.id, match.playbook as Playbook);
   for (const { pattern, templateKey } of REASON_OWNER_AREAS) {

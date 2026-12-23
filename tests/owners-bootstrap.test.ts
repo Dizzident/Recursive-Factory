@@ -175,7 +175,8 @@ describe("the app's own bootstrap task for an owner without documents", () => {
     const project = makeFactoryProject();
     installOwnerTemplatesForProject(project.id, { enableSchedules: false });
     const root = makeTempDir("rf-bootstrap-");
-    for (const path of documents) {
+    // The UX Designer's documents exist, so these tests see Security's (or the Architect's) task alone.
+    for (const path of [...documents, "docs/design/design-system.md"]) {
       mkdirSync(dirname(join(root, path)), { recursive: true });
       writeFileSync(join(root, path), "# doc\n");
     }

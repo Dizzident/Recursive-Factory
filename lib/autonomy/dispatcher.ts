@@ -5,9 +5,9 @@ import { triageQueue } from "@/lib/autonomy/queue-triage";
 import { createIntentJudge, describeIntentFinding } from "@/lib/autonomy/policy-intent";
 import type { IntentJudge } from "@/lib/autonomy/policy-intent";
 import { checkSpend, clearFailures, estimateSessionCostUsd, failureCount, projectSpend, recordFailure } from "@/lib/autonomy/guards";
-import { describeOwnerDecisions, diffHardStopPaths, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
+import { describeOwnerDecisions, diffHardStopPaths, isMockupPath, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary, PlanObjection, PlanReviewResult } from "@/lib/playbooks/owner-review";
-import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, plannedSecurityWeakening, securityOwners } from "@/lib/playbooks/plan-owners";
+import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, plannedSecurityWeakening, securityOwners, uxDesigners } from "@/lib/playbooks/plan-owners";
 import { truncateAtSentence } from "@/lib/playbooks/text";
 import type { PlanConsult } from "@/lib/playbooks/plan-owners";
 import type { GateOutcome, HardStopCategory, PlanRisk } from "@/lib/autonomy/policy";
@@ -560,6 +560,7 @@ function planHardStops(facts: PlanFacts, paths: string[]): HardStopCategory[] {
  */
 async function addPlanStops(stops: Set<HardStopCategory>, facts: PlanFacts, paths: string[], judge: IntentJudge, notes: Set<string>): Promise<void> {
   planHardStops(facts, paths).forEach((stop) => stops.add(stop));
+  if (paths.some(isMockupPath)) notes.add("It changes the approved mockups (screens/**), which only a person may approve.");
   const finding = await judge(facts.planText, stops);
   if (finding.stops.length) notes.add(describeIntentFinding(finding));
   finding.stops.forEach((stop) => stops.add(stop));
@@ -747,11 +748,14 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     return { gate, ownerNote, facts, decisions, revisions, replan };
   }
   if (objectors.size) blockers.push(`Still asking for changes: ${[...objectors.values()].map((objection) => objection.ownerName).join(", ")}.`);
-  const documentationOnly = tasks.length > 0 && tasks.every((task) => task.type === "documentation_update" && task.ownerApproved);
+  // The UX Designer's approval never stands in for asking a person: neither alone on a plan, nor for its own documents.
+  const ux = new Set(uxDesigners(projectId).map((owner) => owner.id));
+  const approvedByOthers = last?.status === "approved" && last.decisions.some((decision) => !ux.has(decision.ownerId));
+  const documentationOnly = tasks.length > 0 && tasks.every((task) => task.type === "documentation_update" && task.ownerApproved && !ux.has(task.ownerPlaybookId ?? ""));
   if (blockers.length) {
     gate = withBlockers(gate, blockers);
   } else if (gate.outcome === "ask" && !stops.size && policy.rules.planApproval !== "ask") {
-    if (last?.status === "approved") {
+    if (approvedByOthers) {
       gate = { outcome: "auto", ruleId: "plan_approval", reason: "The owners of the affected areas approved this plan, so you were not asked." };
     } else if (documentationOnly) {
       gate = { outcome: "auto", ruleId: "plan_approval", reason: "The owner approved this documentation change." };
@@ -786,7 +790,7 @@ function clearStopsOnPlan(
   const security = new Set(securityOwners(projectId).map((owner) => owner.id));
   const architects = new Set(architectOwners(projectId).map((owner) => owner.id));
   const missing: string[] = [];
-  if (protectedFiles) missing.push("it lists a protected file (the policy engine, the host safety list, the workflow rules or a .gitattributes file)");
+  if (protectedFiles) missing.push("it lists a protected file (the policy engine, the host safety list, the workflow rules, the mockups in screens/** or a .gitattributes file)");
   if (!decisions.some((decision) => security.has(decision.ownerId))) missing.push("no Security owner reviewed it");
   if (!decisions.some((decision) => architects.has(decision.ownerId))) missing.push("no Architect reviewed it");
   const findings = decisions.flatMap((decision) =>

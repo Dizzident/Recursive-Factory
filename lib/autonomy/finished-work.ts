@@ -559,7 +559,7 @@ export async function concludeFinishedTurn(
   // changed lib/autonomy/policy.ts and was accepted without a person (2026-12-22).
   ownerHardStop ||= diffHardStopPaths(inspection.changedFiles ?? []).length > 0;
   if (ownerHardStop) {
-    return askForDecision("This work changes a protected file (the intervention policy, the host safety list, the workflow rules or a .gitattributes file), which always needs a person.", "hard_stop:policy_change", ownerNote);
+    return askForDecision("This work changes a protected file (the intervention policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.", "hard_stop:policy_change", ownerNote);
   }
   if (inspection.commitsAhead > 0 && inspection.changedFiles === undefined && review.status === "none") {
     return askForDecision("The app could not read which files this work changes, so it cannot tell whether it changes a protected file.", "hard_stop:policy_change", ownerNote);

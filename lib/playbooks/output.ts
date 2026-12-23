@@ -1,6 +1,6 @@
 import { createAttentionItem, createDocumentationTask, createImprovementTaskFromPlaybook, getFeedback, updateFeedbackStatus } from "@/lib/mock-db";
 import { describeDocChange } from "@/lib/playbooks/doc-change";
-import { OWNER_TASK_LABELS } from "@/lib/playbooks/owner-templates";
+import { OWNER_TASK_LABELS, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { applyReviewerGrades, reviewTargetsOf } from "@/lib/playbooks/grading";
 import { createProposalsFromReport } from "@/lib/playbooks/proposals";
 import { supervisionDigestLines } from "@/lib/playbooks/supervision-metrics";
@@ -13,6 +13,8 @@ function ownerLabels(playbook: Pick<Playbook, "templateKey">): string[] | undefi
   const label = playbook.templateKey ? OWNER_TASK_LABELS[playbook.templateKey] : undefined;
   return label ? [label] : undefined;
 }
+/** The UX Designer's findings carry their severity as the task's priority; other playbooks set none. */
+const UX_PRIORITY: Record<AttentionItem["severity"], number> = { critical: 80, warning: 60, info: 40 };
 const DIGEST_PREFIX = "Daily digest";
 
 export function digestTitle(date: Date): string {
@@ -95,7 +97,8 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
       title: finding.title,
       detail: finding.detail,
       recommendation: finding.recommendation,
-      ...(playbook.owner ? { ownerPlaybookId: playbook.id, labels: ownerLabels(playbook) } : {})
+      ...(playbook.owner ? { ownerPlaybookId: playbook.id, labels: ownerLabels(playbook) } : {}),
+      ...(playbook.templateKey === UX_DESIGNER_TEMPLATE_KEY ? { priority: UX_PRIORITY[finding.severity] } : {})
     });
     if (task) {
       applied.improvementTasks += 1;

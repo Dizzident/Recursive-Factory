@@ -61,6 +61,7 @@ describe("change delivery as a workflow", () => {
       checks: "pass",
       architect_review: "pass",
       security_review: "pass",
+      ux_review: "skipped",
       quality_review: "skipped",
       acceptance: "pass",
       integrate: expect.any(String),

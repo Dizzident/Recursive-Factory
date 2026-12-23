@@ -259,7 +259,7 @@ describe("project deletion", () => {
     const create = () => createProject({ name: "Owner Reborn", description: "d", githubOrg: "recursive-factory", createdByUserId: "u-admin" }).id;
     const projectId = create();
     const markers = () => OWNER_TEMPLATES.map(({ templateKey }) => readMetadataValue(`owner_template_installed:${projectId}:${templateKey}`));
-    expect(installOwnerTemplatesForProject(projectId, { enableSchedules: false })).toBe(2);
+    expect(installOwnerTemplatesForProject(projectId, { enableSchedules: false })).toBe(3);
     expect(markers().every(Boolean)).toBe(true);
 
     const result = await deleteProjectWithOptions({
@@ -272,8 +272,8 @@ describe("project deletion", () => {
     expect.soft(markers(), "markers").toEqual(OWNER_TEMPLATES.map(() => undefined));
 
     expect(create()).toBe(projectId);
-    expect(installOwnerTemplatesForProject(projectId, { enableSchedules: false })).toBe(2);
-    expect(listPlaybooks({ projectIds: [projectId] }).map((playbook) => playbook.name)).toEqual(expect.arrayContaining(["Architect", "Security"]));
+    expect(installOwnerTemplatesForProject(projectId, { enableSchedules: false })).toBe(3);
+    expect(listPlaybooks({ projectIds: [projectId] }).map((playbook) => playbook.name)).toEqual(expect.arrayContaining(["Architect", "Security", "UX Designer"]));
   });
 });
 
