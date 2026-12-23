@@ -139,7 +139,7 @@ export function ProjectDeleteDialog({ projectId, projectName, imported = false }
               <button type="button" className="rf-button-secondary flex-1" onClick={() => setStep("input")} disabled={submitting}>
                 Back
               </button>
-              <button type="button" className="rf-button-primary flex-1 bg-danger text-black hover:bg-danger/80" onClick={handleDelete} disabled={submitting}>
+              <button type="button" className="rf-button-primary flex-1 bg-danger text-black not-disabled:hover:bg-danger/80" onClick={handleDelete} disabled={submitting}>
                 {submitting ? "Deleting..." : "Delete Project"}
               </button>
             </div>
