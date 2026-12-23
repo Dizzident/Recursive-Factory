@@ -3,6 +3,8 @@
 import { useState } from "react";
 import Link from "next/link";
 
+import { Dialog } from "@/components/dialog";
+
 /** Exactly what the final button removes and keeps (lib/project-cleanup.ts, deleteProjectWithOptions). */
 export function deletionLists(deleteRepositories: boolean, imported: boolean): { removed: string[]; kept: string[] } {
   const removed = [
@@ -63,17 +65,22 @@ export function ProjectDeleteDialog({ projectId, projectName, imported = false }
   }
 
   return (
-    <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/85 p-4">
+    <Dialog
+      labelledBy="project-delete-title"
+      closeHref={`/projects/${projectId}?modal=settings`}
+      escapeDisabled={submitting}
+      className="fixed inset-0 z-20 flex items-center justify-center bg-black/85 p-4"
+    >
       <div className="rf-panel rf-clip max-h-[90vh] w-full max-w-xl overflow-y-auto p-6">
         <div className="mb-5 flex items-center justify-between">
-          <h2 className="text-lg uppercase tracking-wider text-danger">Delete Project</h2>
+          <h2 id="project-delete-title" className="text-lg uppercase tracking-wider text-danger">Delete Project</h2>
           <Link href={`/projects/${projectId}?modal=settings`} className="text-muted hover:text-accent">
             Close
           </Link>
         </div>
 
         {step === "input" ? (
-          <div className="space-y-4 text-sm">
+          <div key="input" className="space-y-4 text-sm">
             <p className="border border-danger bg-danger/10 px-3 py-2 text-danger">
               This action is permanent. To continue, type the exact project name.
             </p>
@@ -105,7 +112,7 @@ export function ProjectDeleteDialog({ projectId, projectName, imported = false }
             </div>
           </div>
         ) : (
-          <div className="space-y-4 text-sm">
+          <div key="confirm" className="space-y-4 text-sm">
             <div className="border border-warning bg-warning/10 px-3 py-2 text-warning">
               <p>This is permanent. It removes:</p>
               <ul className="list-disc pl-5">
@@ -139,6 +146,6 @@ export function ProjectDeleteDialog({ projectId, projectName, imported = false }
           </div>
         )}
       </div>
-    </div>
+    </Dialog>
   );
 }

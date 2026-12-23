@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { Dialog } from "@/components/dialog";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { requireSessionUser } from "@/lib/auth";
 import {
@@ -131,10 +132,14 @@ export default async function ProjectsPage({
       </div>
 
       {params.modal === "createProjectModal" ? (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/85 p-4">
+        <Dialog
+          labelledBy="create-project-title"
+          closeHref="/projects"
+          className="fixed inset-0 z-20 flex items-center justify-center bg-black/85 p-4"
+        >
           <form action={createProjectAction} className="rf-panel rf-clip w-full max-w-xl p-6">
             <div className="mb-5 flex items-center justify-between">
-              <h2 className="text-lg uppercase tracking-wider text-accent">Initialize New Project</h2>
+              <h2 id="create-project-title" className="text-lg uppercase tracking-wider text-accent">Initialize New Project</h2>
               <Link href="/projects" className="text-muted hover:text-accent">
                 Close
               </Link>
@@ -209,14 +214,18 @@ export default async function ProjectsPage({
               </div>
             </div>
           </form>
-        </div>
+        </Dialog>
       ) : null}
 
       {params.modal === "githubSettingsModal" ? (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/85 p-4">
+        <Dialog
+          labelledBy="github-settings-title"
+          closeHref="/projects"
+          className="fixed inset-0 z-20 flex items-center justify-center bg-black/85 p-4"
+        >
           <div className="rf-panel rf-clip max-h-[90vh] w-full max-w-xl overflow-y-auto p-6">
             <div className="mb-5 flex items-center justify-between">
-              <h2 className="text-lg uppercase tracking-wider text-accent">GitHub OAuth App Settings</h2>
+              <h2 id="github-settings-title" className="text-lg uppercase tracking-wider text-accent">GitHub OAuth App Settings</h2>
               <Link href="/projects" className="text-muted hover:text-accent">
                 Close
               </Link>
@@ -296,7 +305,7 @@ export default async function ProjectsPage({
               </ul>
             </div>
           </div>
-        </div>
+        </Dialog>
       ) : null}
     </section>
   );
