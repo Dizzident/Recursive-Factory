@@ -1,4 +1,4 @@
-// CI (started by hand) and scripts/ci-local.sh build the images and start the built agent host and web app. Their scripts run
+// CI and scripts/ci-local.sh build the images and start the built agent host and web app. Their scripts run
 // here against a stand-in for docker: no container is built or started.
 import { spawnSync } from "node:child_process";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
@@ -68,10 +68,12 @@ const WEB_ENV = ["RF_AUTOPILOT_BOOT_DELAY_MS=3600000", "RF_CLAUDE_AUTO_UPDATE_EN
 const count = (calls: string[], command: string) => calls.filter((call) => call.startsWith(`${command} `)).length;
 
 describe("CI workflow", () => {
-  it("runs only when started by hand, so pushes spend no Actions minutes", () => {
+  it("runs on pushes to main and rf/**, on pull requests and by hand, never with a fork's code and a write token", () => {
     const triggers = /^on:\n((?: {2}.*\n)+)/m.exec(workflow)![1];
-    expect(triggers).toBe("  workflow_dispatch:\n");
-    expect(workflow).not.toMatch(/^ {2}(push|pull_request|pull_request_target|schedule|workflow_run):/m);
+    const lines = triggers.split("\n").filter((line) => line.trim() && !line.trim().startsWith("#"));
+    expect(lines).toEqual(["  push:", "    branches:", "      - main", '      - "rf/**"', "  pull_request:", "  workflow_dispatch:"]);
+    // pull_request_target and workflow_run run with the base repository's token and secrets.
+    expect(workflow).not.toMatch(/^ {2}(pull_request_target|schedule|workflow_run):/m);
   });
 
   it("gives the workflow token read access only, for the whole workflow and every job", () => {
