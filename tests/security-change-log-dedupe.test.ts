@@ -209,6 +209,19 @@ describe("before a queued record task is dispatched", () => {
     expect(question(id)).toBeUndefined();
   });
 
+  // The limit threat-model gap 44 states: `runAsProjectUser` sets no `maxBuffer`, so Node's 1 MiB default applies.
+  it.each([
+    ["reads a log of exactly 1,048,576 bytes and closes the task", 0, "rejected"],
+    ["keeps the task when the log is one byte longer", 1, "queued"]
+  ])("%s", (_name, extra, status) => {
+    const id = recordTask("s-12");
+    const start = logWith(entry("s-12"));
+    commitLog(start + "x".repeat(1_048_576 - Buffer.byteLength(start) + extra));
+    closeRecordedSecurityTasks(PROJECT, "real");
+    expect(get(id).status).toBe(status);
+    expect(question(id)).toBeUndefined();
+  });
+
   it("leaves a task with another title alone", () => {
     const id = recordTask("s-12", "Record the security changes of s-12 and s-13");
     commitLog(logWith(entry("s-12")));
