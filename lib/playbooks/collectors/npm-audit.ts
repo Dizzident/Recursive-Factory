@@ -7,7 +7,7 @@
  * prints can be steered, and the config check is not atomic with the reads that follow it. The npm process, its
  * output and its cache belong to the project's user too. Without root there is no second user.
  */
-import { chmodSync, chownSync, closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -91,29 +91,17 @@ export async function runNpmAudit(projectId: string, checkout: string): Promise<
     writeFileSync(userConfig, "", { flag: "wx" });
     share(userConfig, 0o640);
 
-    const run = (command: "git" | "npm", args: string[], timeoutMs: number, stdoutFd?: number) =>
-      runAsProjectUserAsync({ projectId, command, args, cwd: copy, timeoutMs, maintenanceEnv: true, stdoutFd });
+    /** Stdout is read through a pipe: no child is given a file of the app's to write. */
+    const run = (command: "git" | "npm", args: string[], timeoutMs: number, maxStdoutBytes?: number) =>
+      runAsProjectUserAsync({ projectId, command, args, cwd: copy, timeoutMs, maintenanceEnv: true, maxStdoutBytes });
 
-    /** Stdout goes to a new file of the app's, outside the copy, and is read back through the same descriptor. */
-    const capture = async (command: "git" | "npm", args: string[], timeoutMs: number, file: string, maxBytes: number) => {
-      const fd = openSync(join(temp, file), "wx+", 0o600);
-      try {
-        const result = await run(command, args, timeoutMs, fd);
-        if (result.timedOut) throw new Error(`${command} timed out`);
-        if (result.status === null) throw new Error(`${command} did not finish: ${result.stderr}`);
-        const size = fstatSync(fd).size;
-        if (size > maxBytes) throw new Error(`${command} printed more than ${maxBytes} bytes`);
-        const output = Buffer.alloc(size);
-        let read = 0;
-        while (read < size) {
-          const count = readSync(fd, output, read, size - read, read);
-          if (count === 0) break;
-          read += count;
-        }
-        return { status: result.status, output: output.subarray(0, read), stderr: result.stderr };
-      } finally {
-        closeSync(fd);
-      }
+    /** The whole stdout of a run that finished within its limit; anything less throws. */
+    const capture = async (command: "git" | "npm", args: string[], timeoutMs: number, maxBytes: number) => {
+      const result = await run(command, args, timeoutMs, maxBytes);
+      if (result.overflowed) throw new Error(`${command} printed more than ${maxBytes} bytes`);
+      if (result.timedOut) throw new Error(`${command} timed out`);
+      if (result.status === null) throw new Error(`${command} did not finish: ${result.stderr}`);
+      return { status: result.status, stdout: result.stdout, stderr: result.stderr };
     };
 
     const git = [...HARDENING_ARGS, "-C", checkout];
@@ -140,9 +128,9 @@ export async function runNpmAudit(projectId: string, checkout: string): Promise<
     }
 
     for (const { name, maxBytes } of PACKAGE_FILES) {
-      const blob = await capture("git", [...git, "--no-replace-objects", "cat-file", "blob", `HEAD:${name}`], GIT_TIMEOUT_MS, `stdout-${name}`, maxBytes);
+      const blob = await capture("git", [...git, "--no-replace-objects", "cat-file", "blob", `HEAD:${name}`], GIT_TIMEOUT_MS, maxBytes);
       if (blob.status !== 0) throw new Error(`the committed ${name} could not be read`);
-      writeFileSync(join(copy, name), blob.output, { flag: "wx" });
+      writeFileSync(join(copy, name), blob.stdout, { flag: "wx" });
       share(join(copy, name), 0o640);
     }
 
@@ -150,10 +138,9 @@ export async function runNpmAudit(projectId: string, checkout: string): Promise<
       "npm",
       ["audit", "--json", "--package-lock-only", "--prefix", copy, "--userconfig", userConfig, "--cache", join(identity.homeDir, ".npm")],
       NPM_TIMEOUT_MS,
-      "stdout-audit.json",
       MAX_REPORT_BYTES
     );
-    return { code: audit.status, stdout: audit.output.toString("utf8"), stderr: audit.stderr };
+    return { code: audit.status, stdout: audit.stdout, stderr: audit.stderr };
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

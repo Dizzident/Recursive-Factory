@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import type * as ChildProcess from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chownSync, existsSync, fstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -37,7 +37,7 @@ interface Call {
   args: string[];
   options: { cwd?: string; env: Record<string, string>; uid?: number; gid?: number; stdio: unknown[] };
   /** What the temp folder looked like when npm ran. */
-  seen?: { files: Record<string, string>; modes: Record<string, number>; userConfig: string; stdoutInCopy: boolean };
+  seen?: { files: Record<string, string>; modes: Record<string, number>; userConfig: string; temp: string[] };
 }
 
 interface Reply {
@@ -54,27 +54,30 @@ let calls: Call[] = [];
 let replies: { npm: Reply; config: Reply; tree: Reply; blob: Record<string, Reply> };
 let realGit = false;
 
-function fakeChild(reply: Reply, stdio: unknown[]) {
-  const child = new EventEmitter() as EventEmitter & { stdout: PassThrough | null; stderr: PassThrough; pid?: number; kill: () => void };
-  const stdoutFd = typeof stdio[1] === "number" ? stdio[1] : undefined;
-  child.stdout = stdoutFd === undefined ? new PassThrough() : null;
+let killed: string[] = [];
+
+function fakeChild(reply: Reply, command: string) {
+  const child = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; pid?: number; kill: () => void };
+  child.stdout = new PassThrough();
   child.stderr = new PassThrough();
-  child.kill = () => setImmediate(() => child.emit("close", null));
+  child.kill = () => {
+    killed.push(command);
+    setImmediate(() => child.emit("close", null));
+  };
   setImmediate(() => {
     if (reply.spawnError) {
       child.emit("error", new Error(reply.spawnError));
       return;
     }
-    if (stdoutFd === undefined) child.stdout?.write(reply.stdout ?? "");
-    else writeSync(stdoutFd, reply.stdout ?? "");
-    if (reply.later) child.stdout?.write(reply.later);
-    child.stderr.write(reply.stderr ?? "");
+    child.stdout.write(reply.stdout ?? "");
+    if (reply.later && !child.stdout.destroyed) child.stdout.write(reply.later);
+    if (!child.stderr.destroyed) child.stderr.write(reply.stderr ?? "");
     if (!reply.hang) setImmediate(() => child.emit("close", reply.status === undefined ? 0 : reply.status));
   });
   return child;
 }
 
-function observe(args: string[], stdoutFd: number): Call["seen"] {
+function observe(args: string[]): Call["seen"] {
   const copy = args[args.indexOf("--prefix") + 1];
   const temp = dirname(copy);
   const userConfig = args[args.indexOf("--userconfig") + 1];
@@ -85,8 +88,7 @@ function observe(args: string[], stdoutFd: number): Call["seen"] {
       statSync(path).mode & 0o777
     ])
   );
-  const inode = fstatSync(stdoutFd).ino;
-  return { files, modes, userConfig: readFileSync(userConfig, "utf8"), stdoutInCopy: Object.keys(files).some((name) => statSync(join(copy, name)).ino === inode) };
+  return { files, modes, userConfig: readFileSync(userConfig, "utf8"), temp: readdirSync(temp).sort() };
 }
 
 async function load() {
@@ -98,13 +100,13 @@ async function load() {
       const call: Call = { command, args, options };
       calls.push(call);
       if (command === "npm") {
-        if (typeof options.stdio[1] === "number") call.seen = observe(args, options.stdio[1]);
-        return fakeChild(replies.npm, options.stdio);
+        call.seen = observe(args);
+        return fakeChild(replies.npm, command);
       }
       if (realGit) return real.spawn(command, args, options as never);
       const name = args.at(-1) ?? "";
       const reply = args.includes("config") ? replies.config : args.includes("ls-tree") ? replies.tree : (replies.blob[name.replace("HEAD:", "")] ?? { status: 128 });
-      return fakeChild(reply, options.stdio);
+      return fakeChild(reply, command);
     }
   }));
   const security = await import("@/lib/playbooks/collectors/security");
@@ -129,6 +131,7 @@ function auditTempDirs() {
 
 beforeEach(() => {
   calls = [];
+  killed = [];
   realGit = false;
   replies = {
     npm: { stdout: REPORT, status: 1 },
@@ -193,11 +196,10 @@ describe("npm audit runs as the project's user", () => {
     expect(npm.options.cwd).toBe(copy);
     expect(npm.seen!.files).toEqual({ "package.json": PACKAGE_JSON, "package-lock.json": LOCK_JSON });
     expect(npm.seen!.userConfig).toBe("");
-    expect(npm.seen!.stdoutInCopy).toBe(false);
+    // No file receives a child's output: the folder holds what the app wrote, and every stdout is a pipe.
+    expect(npm.seen!.temp).toEqual(["copy", "npmrc"]);
     expect(npm.seen!.modes).toMatchObject({ ".": 0o750, copy: 0o750, npmrc: 0o640, "copy/package.json": 0o640, "copy/package-lock.json": 0o640 });
-    const outputs = Object.entries(npm.seen!.modes).filter(([name]) => name.startsWith("stdout-"));
-    expect(outputs).toHaveLength(3);
-    for (const [, mode] of outputs) expect(mode).toBe(0o600);
+    for (const call of calls) expect(call.options.stdio).toEqual(["ignore", "pipe", "pipe"]);
     expect(basename(dirname(copy))).toMatch(/^rf-npm-audit-/);
     expect(existsSync(dirname(copy))).toBe(false);
   });
@@ -432,19 +434,44 @@ describe("the app's own npm config", () => {
 describe("runAsProjectUserAsync options", () => {
   const base = { projectId: PROJECT_ID, command: "git", args: ["config"], timeoutMs: 5000 };
 
-  it("sends only stdout to stdoutFd, leaving stdin ignored and stderr piped", async () => {
+  it("keeps stdout up to the byte limit, past the default cap", async () => {
+    const { runAsProjectUserAsync, MAX_ASYNC_OUTPUT } = await load();
+    const max = MAX_ASYNC_OUTPUT + 7;
+    replies.config = { stdout: "x".repeat(MAX_ASYNC_OUTPUT), later: "y".repeat(7) };
+    const result = await runAsProjectUserAsync({ ...base, cwd: tmpdir(), maxStdoutBytes: max });
+    expect(result).toMatchObject({ status: 0, overflowed: false });
+    expect(result.stdout).toHaveLength(max);
+    expect(killed).toEqual([]);
+  });
+
+  it("kills the process and closes the pipe at the first byte over the limit", async () => {
     const { runAsProjectUserAsync } = await load();
-    const { openSync, closeSync } = await import("node:fs");
-    const path = join(makeTempDir("rf-audit-out-"), "out");
-    const fd = openSync(path, "wx", 0o600);
-    replies.config = { stdout: "to-the-file", stderr: "to-the-pipe" };
-    try {
-      const result = await runAsProjectUserAsync({ ...base, cwd: tmpdir(), stdoutFd: fd });
-      expect(calls[0].options.stdio).toEqual(["ignore", fd, "pipe"]);
-      expect(result).toMatchObject({ status: 0, stdout: "", stderr: "to-the-pipe" });
-      expect(readFileSync(path, "utf8")).toBe("to-the-file");
-    } finally {
-      closeSync(fd);
+    replies.config = { stdout: "12345", later: "67", hang: true };
+    const result = await runAsProjectUserAsync({ ...base, cwd: tmpdir(), maxStdoutBytes: 6 });
+    expect(result).toMatchObject({ overflowed: true, timedOut: false, stdout: "12345" });
+    expect(killed).toEqual(["git"]);
+  });
+
+  for (const [what, alias] of [
+    ["the process", "!yes"],
+    ["a process that left the group", "!setsid yes &"]
+  ]) {
+    it(`stops ${what} from printing past the limit (real git)`, async () => {
+      const { runAsProjectUserAsync } = await load();
+      realGit = true;
+      const started = Date.now();
+      const result = await runAsProjectUserAsync({ ...base, args: ["-c", `alias.flood=${alias}`, "flood"], cwd: tmpdir(), maintenanceEnv: true, maxStdoutBytes: 10_000 });
+      expect(Date.now() - started).toBeLessThan(4_000);
+      expect(result.overflowed).toBe(true);
+      expect(result.stdout.length).toBeLessThanOrEqual(10_000);
+    });
+  }
+
+  it("leaves the certificate and temp folder variables as withProjectEnv already passes them", async () => {
+    const { withProjectEnv } = await load();
+    for (const name of ["SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "TMPDIR"]) {
+      vi.stubEnv(name, `/trust/${name}`);
+      expect(withProjectEnv(PROJECT_ID)[name]).toBe(`/trust/${name}`);
     }
   });
 

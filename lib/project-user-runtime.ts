@@ -457,6 +457,8 @@ export interface AsyncRunResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** Stdout passed `maxStdoutBytes`: the process was killed and `stdout` holds only what came before. */
+  overflowed?: boolean;
 }
 
 /** Output beyond this is silently dropped; a caller that must see everything treats output this long as cut. */
@@ -474,6 +476,9 @@ const EXIT_GRACE_MS = 2_000;
  *
  * It also stops waiting for pipes that stay open after exit (a process that left the group holds them, out of the
  * timeout kill's reach): they are closed after a grace period and the result reads as `timedOut`.
+ *
+ * `maxStdoutBytes` replaces the default cap on stdout with a hard limit: at the first chunk past it the process group
+ * is killed, both pipes are closed and the result reads as `overflowed`.
  */
 export function runAsProjectUserAsync(input: {
   projectId: string;
@@ -483,8 +488,7 @@ export function runAsProjectUserAsync(input: {
   timeoutMs: number;
   env?: NodeJS.ProcessEnv;
   maintenanceEnv?: boolean;
-  /** An already-open file that receives stdout instead of `stdout` in the result; the output cap does not apply. */
-  stdoutFd?: number;
+  maxStdoutBytes?: number;
 }): Promise<AsyncRunResult> {
   if (!ALLOWED_ASYNC_COMMANDS.has(input.command)) {
     throw new Error(`Command is not allowlisted for project runtime: ${input.command}`);
@@ -503,11 +507,10 @@ export function runAsProjectUserAsync(input: {
       env,
       uid: identity.uid,
       gid: identity.gid,
-      stdio: ["ignore", input.stdoutFd ?? "pipe", "pipe"],
+      stdio: ["ignore", "pipe", "pipe"],
       detached: true
     });
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const killGroup = () => {
       try {
         if (child.pid) {
           process.kill(-child.pid, "SIGKILL");
@@ -517,10 +520,32 @@ export function runAsProjectUserAsync(input: {
       } catch {
         child.kill("SIGKILL");
       }
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup();
     }, input.timeoutMs);
     const append = (current: string, chunk: Buffer) => (current.length < MAX_ASYNC_OUTPUT ? current + chunk.toString("utf8") : current);
+    const limit = input.maxStdoutBytes;
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let overflowed = false;
     child.stdout?.on("data", (chunk: Buffer) => {
-      stdout = append(stdout, chunk);
+      if (limit === undefined) {
+        stdout = append(stdout, chunk);
+        return;
+      }
+      if (overflowed) return;
+      bytes += chunk.length;
+      if (bytes <= limit) {
+        chunks.push(chunk);
+        return;
+      }
+      overflowed = true;
+      killGroup();
+      // Closing the pipes also stops a process that left the group: its next write fails.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
     });
     child.stderr?.on("data", (chunk: Buffer) => {
       stderr = append(stderr, chunk);
@@ -535,14 +560,15 @@ export function runAsProjectUserAsync(input: {
         }, EXIT_GRACE_MS);
       });
     }
+    const limited = () => (limit === undefined ? {} : { stdout: Buffer.concat(chunks).toString("utf8"), overflowed });
     child.on("error", (error) => {
       clearTimeout(timer);
-      resolvePromise({ status: null, stdout, stderr: `${stderr}${error.message}`, timedOut });
+      resolvePromise({ status: null, stdout, stderr: `${stderr}${error.message}`, timedOut, ...limited() });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
       clearTimeout(grace);
-      resolvePromise({ status: code, stdout, stderr, timedOut });
+      resolvePromise({ status: code, stdout, stderr, timedOut, ...limited() });
     });
   });
 }
