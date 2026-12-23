@@ -5,16 +5,21 @@ import { getAgentHostHealth } from "@/lib/agent-host/update";
 import { fetchGithubWorkflowRuns } from "@/lib/github";
 import { getDefaultDbPath } from "@/lib/db/connection";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
-import { getLogDirectory } from "@/lib/logging/logger";
+import { getLogDirectory, getLogger, serializeError } from "@/lib/logging/logger";
+import { measureCodeVolume } from "@/lib/maintenance/code-volume-usage";
 import {
   findGithubAuthorizationForProject,
   getParentRepositoryByProjectId,
   getSystemSettings
 } from "@/lib/mock-db";
+import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import { capText, oneLine } from "@/lib/playbooks/text";
+import type { FolderSizeCategory } from "@/lib/project-files";
 import { listScheduledJobStatuses, runAllowlistedCommand } from "@/lib/scheduler";
 import { COLLECTOR_MAX_CHARS } from "./types";
 import type { CollectorContext } from "./types";
+
+const logger = getLogger("playbooks.collectors.deployment");
 
 const mb = (bytes: number) => `${(bytes / 1_048_576).toFixed(1)} MB`;
 const gb = (bytes: number) => `${(bytes / 1_073_741_824).toFixed(1)} GB`;
@@ -43,6 +48,45 @@ function diskUsage(label: string, path: string): string {
     return `${label} (${path}): ${gb(total - free)} used of ${gb(total)} (${Math.round(((total - free) / total) * 100)}%)`;
   } catch {
     return `${label} (${path}): not readable`;
+  }
+}
+
+const CATEGORY_LABELS: Record<FolderSizeCategory, string> = {
+  worktreeNodeModules: "worktree node_modules",
+  worktreeOther: "other worktree content",
+  sharedCheckouts: "shared checkouts",
+  trash: "trash",
+  planCheckouts: "plan checkouts",
+  otherProjectContent: "other project content",
+  homes: "homes"
+};
+
+/**
+ * What the Recursive Factory project's own folders take, by category: no other project's, because nobody accepted
+ * giving this project's runs totals over all projects (docs/security/change-log.md). Totals only, no paths.
+ */
+async function codeVolumeBreakdown(): Promise<string[]> {
+  const heading = "Code volume breakdown, the Recursive Factory project's own folders only (allocated size)";
+  try {
+    const usage = await measureCodeVolume([TEMPLATE_PROJECT_ID]);
+    if (usage.projects === 0 || usage.failed + usage.notReached === usage.projects) {
+      return [`${heading}: not measured`];
+    }
+    const lines = [`${heading}:`];
+    for (const [key, total] of Object.entries(usage.totals)) {
+      const size = total.bytes >= 1_073_741_824 ? gb(total.bytes) : mb(total.bytes);
+      lines.push(`  - ${CATEGORY_LABELS[key as FolderSizeCategory]}: ${size}${total.partial ? " (partial)" : ""}`);
+    }
+    const incomplete = usage.partial + usage.failed + usage.notReached;
+    if (incomplete) {
+      lines.push(`  Partial figures are lower bounds; projects not fully measured: ${incomplete} of ${usage.projects}.`);
+    }
+    const homes = usage.homesOnCodeFilesystem;
+    lines.push(`  Homes are ${homes === undefined ? "on an unknown filesystem relative to" : homes ? "on the same filesystem as" : "on a different filesystem from"} the code root.`);
+    return lines;
+  } catch (error) {
+    logger.warn("code volume not measured", { error: serializeError(error) });
+    return [`${heading}: not measured`];
   }
 }
 
@@ -109,6 +153,7 @@ export async function collectDeployment(context: CollectorContext): Promise<stri
     diskUsage("Data volume", settings.runtimeDataRoot),
     diskUsage("Code volume", settings.sourceCodeRoot),
     diskUsage("Log volume", getLogDirectory()),
+    ...(context.project.id === TEMPLATE_PROJECT_ID ? await codeVolumeBreakdown() : []),
     ...(await describeAgentHost()),
     `Scheduler: ${settings.schedulerEnabled ? "enabled" : "DISABLED"}, display timezone ${settings.schedulerTimezone}; Claude auto-update ${settings.claudeAutoUpdateEnabled ? "on" : "off"}`
   ];

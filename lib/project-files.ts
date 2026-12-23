@@ -41,6 +41,20 @@ const TIMEOUT_MS = 10_000;
 // A removal that does not block the app may take longer, and is killed after this.
 const BACKGROUND_REMOVE_TIMEOUT_MS = 5 * 60_000;
 
+// A size walk ends itself at its deadline and is killed this long after it, if it has not exited.
+const SIZE_KILL_GRACE_MS = 5_000;
+const SIZE_MAX_OUTPUT = 4 * 1024;
+
+export const FOLDER_SIZE_CATEGORIES = [
+  "worktreeNodeModules",
+  "worktreeOther",
+  "sharedCheckouts",
+  "trash",
+  "planCheckouts",
+  "otherProjectContent",
+  "homes"
+] as const;
+
 const EXIT_MISSING = 3;
 const EXIT_EXISTS = 6;
 const EXIT_CODES: Record<number, ProjectFileErrorCode> = { 4: "refused", 5: "too_large", 7: "denied", 8: "outside" };
@@ -139,6 +153,79 @@ const ops = {
     const state = contained(root, target);
     if (state === "outside") return stop(8);
     if (state === "ok") fs.rmSync(target, { recursive: true, force: true });
+  },
+  // Only numbers and flags under fixed keys are written out, never a name. A link is counted as itself and not
+  // followed (a folder swapped for a link between the lstat and the opendir can be).
+  size(deadlineMs, maxEntries, project, home) {
+    const deadline = Date.now() + Number(deadlineMs);
+    let left = Number(maxEntries);
+    let stopped = false;
+    const spent = () => stopped || (stopped = left <= 0 || Date.now() >= deadline);
+    const totals = {};
+    for (const key of ${JSON.stringify(FOLDER_SIZE_CATEGORIES)}) totals[key] = { bytes: 0, partial: false };
+    const codeKeys = Object.keys(totals).filter((key) => key !== "homes");
+    const partial = (keys) => keys.forEach((key) => { totals[key].partial = true; });
+    const linked = new Set();
+    // One open folder per level and no listing is held. "dev" keeps the walk on one filesystem. In the worktrees walk
+    // the last key takes what is not under a node_modules.
+    function walk(top, keys, options) {
+      let first;
+      try { first = lstat(top); } catch (e) { return partial(keys); }
+      if (!first) return;
+      if (spent()) return partial(keys);
+      const dev = options.dev === undefined ? first.dev : options.dev;
+      const open = [];
+      function visit(file, stat, depth, modules) {
+        // Another filesystem (a mount or a btrfs subvolume) is left out, and the total says it is not complete.
+        if (stat.dev !== dev) return partial(keys);
+        if (!stat.isDirectory() && stat.nlink > 1) {
+          const id = stat.dev + ":" + stat.ino;
+          if (linked.has(id)) return;
+          linked.add(id);
+        }
+        totals[modules ? "worktreeNodeModules" : keys[keys.length - 1]].bytes += stat.blocks * 512;
+        if (!stat.isDirectory()) return;
+        if (open.length >= 256) return partial(keys);
+        try { open.push({ dir: fs.opendirSync(file), file, depth, modules }); } catch (e) { if (e.code !== "ENOENT") partial(keys); }
+      }
+      visit(top, first, 0, false);
+      while (open.length) {
+        if (spent()) return partial(keys);
+        const at = open[open.length - 1];
+        let entry = null;
+        try { entry = at.dir.readSync(); } catch (e) { partial(keys); }
+        if (!entry) {
+          open.pop().dir.closeSync();
+          continue;
+        }
+        if (at.depth === 0 && options.skip && options.skip.includes(entry.name)) continue;
+        left -= 1;
+        const file = path.join(at.file, entry.name);
+        let stat;
+        try { stat = lstat(file); } catch (e) { partial(keys); continue; }
+        if (!stat) {
+          // A name that is not UTF-8 cannot be looked up again, so it goes uncounted.
+          if (entry.name.includes(String.fromCharCode(65533))) partial(keys);
+          continue;
+        }
+        const depth = at.depth + 1;
+        visit(file, stat, depth, at.modules || Boolean(options.modules && depth >= 2 && entry.name === "node_modules"));
+      }
+    }
+    walk(home, ["homes"], {});
+    let root = null;
+    try { root = lstat(project); } catch (e) { partial(codeKeys); }
+    if (root && root.isDirectory()) {
+      const known = [["trash", "trash"], ["plan-checkouts", "planCheckouts"], ["repo", "sharedCheckouts"], ["integration", "sharedCheckouts"]];
+      for (const [name, key] of known) walk(path.join(project, name), [key], { dev: root.dev });
+      walk(project, ["otherProjectContent"], { skip: known.map((pair) => pair[0]).concat("worktrees") });
+      // Last, being the largest.
+      walk(path.join(project, "worktrees"), ["worktreeNodeModules", "worktreeOther"], { dev: root.dev, modules: true });
+    } else if (root) {
+      // A link or a file where the project's folder belongs: not followed, and not a full measurement.
+      partial(codeKeys);
+    }
+    out(JSON.stringify(totals));
   },
   stat(...targets) {
     out(JSON.stringify(targets.map((target) => {
@@ -293,4 +380,84 @@ export function isSafeRelativePath(path: string): boolean {
   if (!path || path.startsWith("/") || path.includes("\0")) return false;
   const segments = path.split("/").filter((segment) => segment && segment !== ".");
   return segments.length > 0 && !segments.some((segment) => segment === ".." || segment.toLowerCase() === ".git");
+}
+
+export type FolderSizeCategory = (typeof FOLDER_SIZE_CATEGORIES)[number];
+
+/** Allocated bytes per category; `partial` marks a total that is only a lower bound. */
+export type FolderSizes = Record<FolderSizeCategory, { bytes: number; partial: boolean }>;
+
+/**
+ * The size helper's output, or `undefined` unless it is exactly the fixed categories with non-negative integer byte
+ * counts. The helper runs as the project's user, whose other processes can interfere with it.
+ */
+export function parseFolderSizes(text: string): FolderSizes | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!value || typeof value !== "object" || Object.keys(value).length !== FOLDER_SIZE_CATEGORIES.length) return undefined;
+  const sizes = {} as FolderSizes;
+  for (const key of FOLDER_SIZE_CATEGORIES) {
+    const entry = (value as Record<string, { bytes?: unknown; partial?: unknown } | null>)[key];
+    const bytes = entry?.bytes;
+    if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 0 || typeof entry?.partial !== "boolean") return undefined;
+    sizes[key] = { bytes, partial: entry.partial };
+  }
+  return sizes;
+}
+
+/**
+ * Adds up what a project's folder and home take on disk, as the project's user, in a process the app does not block on.
+ * The helper stops at `deadlineMs` or after `maxEntries` entries and reports what it has as partial; it is killed
+ * shortly after the deadline, and when it writes more than a result can be.
+ */
+export function sizeProjectFolders(
+  owner: FileOwner,
+  roots: { project: string; home: string },
+  limits: { deadlineMs: number; maxEntries: number }
+): Promise<FolderSizes> {
+  const subject = resolve(roots.project);
+  return new Promise((done, fail) => {
+    const args = [String(limits.deadlineMs), String(limits.maxEntries), subject, resolve(roots.home)];
+    const child = spawn(process.execPath, ["-e", SCRIPT, "--", "size", ...args], {
+      ...helperOptions(owner, subject),
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+    const chunks: Buffer[] = [];
+    let length = 0;
+    let settled = false;
+    let grace: NodeJS.Timeout | undefined;
+    const settle = (result: FolderSizes | undefined, reason: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      // Not waited for: another process of the user can hold the pipe open.
+      child.stdout?.destroy();
+      if (result) done(result);
+      else fail(new ProjectFileError("failed", subject, reason));
+    };
+    const stop = (reason: string) => {
+      child.kill("SIGKILL");
+      settle(undefined, reason);
+    };
+    const timer = setTimeout(() => stop("ETIMEDOUT"), limits.deadlineMs + SIZE_KILL_GRACE_MS);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      length += chunk.length;
+      if (length > SIZE_MAX_OUTPUT) stop("ENOBUFS");
+      else chunks.push(chunk);
+    });
+    child.once("error", (error: NodeJS.ErrnoException) => settle(undefined, error.code ?? ""));
+    const finish = (status: number | null) => {
+      const result = status === 0 ? parseFolderSizes(Buffer.concat(chunks).toString("utf8")) : undefined;
+      settle(result, status === 0 ? "bad result" : "");
+    };
+    child.once("close", finish);
+    child.once("exit", (status) => {
+      grace = setTimeout(() => finish(status), 1_000);
+    });
+  });
 }
