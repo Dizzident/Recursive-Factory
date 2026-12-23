@@ -206,7 +206,8 @@ export const ownerReview = guarded(async (context, bag) => {
   const matches = ownerMatches(run.projectId, change.files, skip).filter((match) => selects(step.params?.templateKey, (match.playbook as { templateKey?: string }).templateKey, uxReviewed));
   if (!matches.length) return { status: "skipped", detail: `${step.role}: nothing in the change needs this review.`, silent: true };
   const decisions: OwnerDecisionSummary[] = [];
-  const notes = context.thread();
+  // The plan step says the plan's text, which its planner wrote: reviewers get what a person said from the records only.
+  const notes = context.thread(run.steps.filter((entry) => entry.uses === "delivery.plan").map((entry) => entry.id));
   const previous = previousRound(run.steps, listThread(run.id));
   for (const match of matches) {
     decisions.push(await reviewChangeAsOwner(sessionId, match, change, deps.owner, notes, previous));

@@ -5,7 +5,7 @@ import { buildInstructionSection, executionPromptAreas, planPromptAreas } from "
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { describePlanDrift } from "@/lib/plan-drift";
 import type { PlanDrift } from "@/lib/plan-drift";
-import { listPersonPlanApprovals } from "@/lib/playbooks/plan-decisions";
+import { MAX_APPROVAL_NOTE_CHARS, listPersonPlanApprovals } from "@/lib/playbooks/plan-decisions";
 import { capText, quote, redactText } from "@/lib/playbooks/text";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { readPackageScripts } from "@/lib/package-scripts";
@@ -17,7 +17,6 @@ const MAX_STEPS = 30;
 const MAX_LIST_ITEMS = 10;
 const MAX_OWNER_ADVICE_CHARS = 8000;
 /** The most `answerDecision` stores, so no condition is lost. */
-const MAX_APPROVAL_NOTE_CHARS = 4000;
 
 export interface ProposedRepository {
   name: string;
