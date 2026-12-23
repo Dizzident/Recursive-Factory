@@ -73,6 +73,8 @@ interface Pass {
   /** Job lists by run id and notes by job id, so that each is read once in a pass. */
   jobs: Map<number, JobList>;
   notes: Map<number, string[]>;
+  /** Work on runs that did not start, done after every project's own reports so that it takes nothing from them. */
+  later: Array<{ projectId: string; work: () => Promise<void> }>;
 }
 
 type JobList = Extract<Awaited<ReturnType<typeof fetchGithubRunJobs>>, { ok: true }>;
@@ -174,7 +176,7 @@ async function reportFailure(repo: Repo, pass: Pass, branch: string, run: Github
   if (!listed) return false;
   const failed = failedJobs(listed.jobs);
   // A job without steps ran nothing and has no log: asking for one must not hold the report back.
-  const logged = new Set(failed.filter((job) => job.stepCount !== 0).slice(0, MAX_LOGS_PER_RUN));
+  const logged = new Set(failed.slice(0, MAX_LOGS_PER_RUN).filter((job) => job.stepCount !== 0));
   if (pass.logs + logged.size > MAX_LOGS_PER_PASS) throw new StopProject("log_limit");
   const jobs: FailedJobInput[] = [];
   for (const job of failed) {
@@ -260,7 +262,7 @@ async function watchBranch(repo: Repo, pass: Pass, branch: string): Promise<void
     runId: shown.id,
     at: shown.createdAt,
     reported: previous?.reported ?? [],
-    notRun: red.some((run) => run.id === previous?.notRun?.runId) ? previous?.notRun : undefined
+    notRun: red.some((run) => run.id === previous?.notRun?.runId && run.attempt === previous.notRun.attempt) ? previous?.notRun : undefined
   };
   writeCiBranch(repo.projectId, branch, entry);
   if (!red.length && previous && previous.conclusion !== "success") {
@@ -269,38 +271,56 @@ async function watchBranch(repo: Repo, pass: Pass, branch: string): Promise<void
     }
   }
   const commitKey = (run: GithubWorkflowRunSummary) => `${run.workflowId}:${run.headSha}`;
+  // A run that started nothing answers for itself only: a later run or attempt of the commit that fails is still news.
+  const ownKey = (run: GithubWorkflowRunSummary) => `${commitKey(run)}:notrun:${run.id}:${run.attempt}`;
+  const isReported = (run: GithubWorkflowRunSummary) => entry.reported.includes(commitKey(run)) || entry.reported.includes(ownKey(run));
   const report = async (run: GithubWorkflowRunSummary) => {
     if (!(await reportFailure(repo, pass, branch, run)) || !getProjectById(repo.projectId)) return;
     const listed = pass.jobs.get(run.id);
-    // A run that started nothing answers for itself only: a later run of the same commit that does fail is still news.
-    entry.reported = [...entry.reported, listed && startedNothing(listed) ? `${commitKey(run)}:notrun:${run.id}` : commitKey(run)];
+    entry.reported = [...entry.reported, listed && startedNothing(listed) ? ownKey(run) : commitKey(run)];
     writeCiBranch(repo.projectId, branch, entry);
   };
   for (const run of red) {
-    if (entry.reported.includes(commitKey(run)) || entry.reported.includes(`${commitKey(run)}:notrun:${run.id}`)) continue;
-    await report(run);
+    if (!isReported(run)) await report(run);
   }
+  if (red.length) pass.later.push({ projectId: repo.projectId, work: () => lookBehind(repo, pass, branch, { runs, red, entry, isReported, report }) });
+}
 
-  // Only adds to what is above: the label for a run that did not start, and the older failure behind it.
+/**
+ * Only adds to what watchBranch did: the label for a red run that did not start, and the reports of the failures behind
+ * it, back to the newest run of the workflow that ran.
+ */
+async function lookBehind(
+  repo: Repo,
+  pass: Pass,
+  branch: string,
+  input: {
+    runs: GithubWorkflowRunSummary[];
+    red: GithubWorkflowRunSummary[];
+    entry: CiBranchState;
+    isReported: (run: GithubWorkflowRunSummary) => boolean;
+    report: (run: GithubWorkflowRunSummary) => Promise<void>;
+  }
+): Promise<void> {
+  const { runs, red, entry, isReported, report } = input;
+  if (!getProjectById(repo.projectId)) return;
   let notRun: CiNotRun | undefined;
   for (const run of red) {
     const listed = await readJobs(repo, pass, branch, run.id);
     if (!listed || !startedNothing(listed)) continue;
     if (!notRun) {
       const note = await notStartedNote(repo, pass, failedJobs(listed.jobs));
-      if (note !== undefined) notRun = { sha: run.headSha, runId: run.id, at: run.createdAt, reason: notRunReason(note) };
+      if (note !== undefined) notRun = { sha: run.headSha, runId: run.id, attempt: run.attempt, at: run.createdAt, reason: notRunReason(note) };
     }
-    let passedOver = 1;
+    let withoutSteps = 1;
     for (const older of runs.filter((other) => other.workflowId === run.workflowId).slice(1)) {
       if (older.conclusion === "success") break;
       const jobs = await readJobs(repo, pass, branch, older.id);
-      if (jobs && startedNothing(jobs)) {
-        passedOver += 1;
-        if (passedOver > MAX_NOT_STARTED) break;
-        continue;
-      }
-      if (!entry.reported.includes(commitKey(older))) await report(older);
-      break;
+      const empty = jobs && startedNothing(jobs) ? failedJobs(jobs.jobs) : undefined;
+      if (empty && ++withoutSteps > MAX_NOT_STARTED) break;
+      // Without GitHub's note a run with no steps may be a real fault: it is reported and the search goes on.
+      if (!isReported(older) && (!empty || (await notStartedNote(repo, pass, empty)) === undefined)) await report(older);
+      if (!empty) break;
     }
   }
   if (!getProjectById(repo.projectId)) return;
@@ -337,7 +357,8 @@ export async function runCiWatch(deps: CiWatchDeps = {}): Promise<CiWatchResult>
     noted: 0,
     resolveHost: deps.resolveHost,
     jobs: new Map(),
-    notes: new Map()
+    notes: new Map(),
+    later: []
   };
   const ids = listAllProjects().map((project) => project.id).sort();
   const cursor = readMetadataValue(CURSOR_KEY) ?? "";
@@ -361,6 +382,14 @@ export async function runCiWatch(deps: CiWatchDeps = {}): Promise<CiWatchResult>
       }
     }
     writeMetadataValue(CURSOR_KEY, projectId);
+  }
+  for (const { projectId, work } of pass.later) {
+    try {
+      await work();
+    } catch (error) {
+      if (error instanceof StopProject) logger.warn("ci watch stopped early for a project", { requestId: pass.requestId, projectId, reason: error.message });
+      else logger.error("ci watch failed for a project", { requestId: pass.requestId, projectId, ...serializeError(error) });
+    }
   }
   const result = { projects, queued: pass.queued, noted: pass.noted };
   logger.info("ci watch pass", { requestId: pass.requestId, ...result });

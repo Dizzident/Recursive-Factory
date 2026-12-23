@@ -16,7 +16,7 @@ export interface CiBranchState {
   /** When the run was created. */
   at: string;
   /** `<workflow id>:<sha>` pairs already dealt with, oldest first. */
-  /** `<workflow id>:<sha>` pairs already dealt with (with `:notrun:<run id>` for a run that started no step), oldest first. */
+  /** `<workflow id>:<sha>` pairs already dealt with (with `:notrun:<run id>:<attempt>` for a run that started no step), oldest first. */
   reported: string[];
   /** The newest red run that GitHub did not start, when there is one; the branch stays red. */
   notRun?: CiNotRun;
@@ -25,6 +25,7 @@ export interface CiBranchState {
 export interface CiNotRun {
   sha: string;
   runId: number;
+  attempt: number;
   at: string;
   reason: string;
 }
@@ -34,7 +35,8 @@ const MAX_REASON = 200;
 function parseNotRun(value: unknown): CiNotRun | undefined {
   const entry = value as Partial<CiNotRun> | null;
   if (!entry || !validRun(entry) || typeof entry.reason !== "string") return undefined;
-  return { sha: entry.sha!, runId: entry.runId!, at: entry.at!, reason: printableLine(entry.reason).slice(0, MAX_REASON) };
+  if (!Number.isSafeInteger(entry.attempt)) return undefined;
+  return { sha: entry.sha!, runId: entry.runId!, attempt: entry.attempt!, at: entry.at!, reason: printableLine(entry.reason).slice(0, MAX_REASON) };
 }
 
 function validRun(entry: { sha?: unknown; runId?: unknown; at?: unknown }): boolean {

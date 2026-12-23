@@ -16,6 +16,7 @@ export interface FakeRun {
   workflowId?: number;
   event?: string;
   headRepository?: string;
+  attempt?: number;
 }
 
 export interface FakeRequest {
@@ -85,6 +86,7 @@ export class FakeGithub {
       return Response.json({
         workflow_runs: (this.runs.get(`${repo}:${branch}`) ?? []).map((run) => ({
           id: run.id,
+          run_attempt: run.attempt ?? 1,
           workflow_id: run.workflowId ?? 1,
           name: "CI",
           status: "completed",

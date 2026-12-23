@@ -417,11 +417,56 @@ describe("CI watch and runs whose jobs never started", () => {
     expect(state().notRun).toMatchObject({ runId: 1 });
   });
 
+  it("reports an older run without steps that carries no note, and goes on to the failure behind it", async () => {
+    github.fail(repo, INTEGRATION, { id: 1, createdAt: at(10) }, vitestLog(["one"]));
+    github.notStarted(repo, INTEGRATION, { id: 2, sha: "c".repeat(40), createdAt: at(11) }, null);
+    github.jobs.set(2, [job(20, [])]);
+    github.jobs.get(2)![0].name = "release";
+    github.notStarted(repo, INTEGRATION, { id: 3, sha: SHA_B, createdAt: at(12) });
+    await watch();
+    const briefs = ciTasks().map((task) => `${task.proposedChange}\n${task.reflectionText}`).join("\n");
+    expect(briefs).toContain("job release, step");
+    expect(briefs).toContain("suite > one");
+    await expect(watch()).resolves.toMatchObject({ queued: 0, noted: 0 });
+  });
+
+  it("asks for no more logs in a mixed run than the first three failed jobs", async () => {
+    github.fail(repo, INTEGRATION, { id: 1 }, vitestLog(["one"]));
+    github.jobs.set(1, [job(10, []), job(11, failedStep), job(12, failedStep), job(13, failedStep)]);
+    github.logs.set(11, "boom");
+    github.logs.set(12, "boom");
+    await expect(watch()).resolves.toMatchObject({ queued: 1 });
+    expect([10, 11, 12, 13].map((id) => reads(`/jobs/${id}/logs`))).toEqual([0, 1, 1, 0]);
+  });
+
+  it("spends the log budget on every branch's newest failure before an older one", async () => {
+    github.fail(repo, INTEGRATION, { id: 1, createdAt: at(10) }, "x".repeat(19 * 1024 * 1024));
+    github.jobs.set(1, [job(10, failedStep), job(11, failedStep), job(12, failedStep)]);
+    github.logs.set(11, "x".repeat(19 * 1024 * 1024));
+    github.logs.set(12, "x".repeat(5 * 1024 * 1024));
+    github.notStarted(repo, INTEGRATION, { id: 2, sha: SHA_B, createdAt: at(11) });
+    github.fail(repo, "main", { id: 4 }, "x".repeat(3 * 1024 * 1024));
+    await watch();
+    expect(ciTasks().some((task) => task.description.includes("on main"))).toBe(true);
+  });
+
+  it("reports a re-run of a run that did not start, and does not keep its old label", async () => {
+    github.notStarted(repo, INTEGRATION, { id: 1 });
+    await watch();
+    github.runs.clear();
+    github.fail(repo, INTEGRATION, { id: 1, attempt: 2 }, vitestLog(["one"]));
+    github.override = (url) => (url.pathname.endsWith("/logs") ? new Response("{}", { status: 429 }) : undefined);
+    await watch();
+    expect(state().notRun).toBeUndefined();
+    github.override = () => undefined;
+    await expect(watch()).resolves.toMatchObject({ queued: 1 });
+  });
+
   it("ignores a stored label that is not valid", () => {
     const valid = { conclusion: "failure", sha: SHA_A, runId: 1, at: at(10), reported: [] };
-    writeMetadataValue(ciStateKey(PROJECT), JSON.stringify({ main: { ...valid, notRun: { sha: "x", runId: 1, at: at(10), reason: "r" } } }));
+    writeMetadataValue(ciStateKey(PROJECT), JSON.stringify({ main: { ...valid, notRun: { sha: "x", runId: 1, attempt: 1, at: at(10), reason: "r" } } }));
     expect(readCiState(PROJECT).main.notRun).toBeUndefined();
-    writeMetadataValue(ciStateKey(PROJECT), JSON.stringify({ main: { ...valid, notRun: { sha: SHA_A, runId: 1, at: at(10), reason: `\u0000${"y".repeat(400)}` } } }));
+    writeMetadataValue(ciStateKey(PROJECT), JSON.stringify({ main: { ...valid, notRun: { sha: SHA_A, runId: 1, attempt: 1, at: at(10), reason: `\u0000${"y".repeat(400)}` } } }));
     expect(readCiState(PROJECT).main.notRun!.reason).toBe("y".repeat(200));
   });
 });

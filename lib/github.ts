@@ -378,6 +378,8 @@ export interface GithubWorkflowRunSummary {
   event: string;
   createdAt: string;
   url: string;
+  /** 1, or higher after the run was run again under the same id. */
+  attempt: number;
 }
 
 export type GithubReadFailure = { ok: false; reason: string; rateLimited?: true };
@@ -430,6 +432,7 @@ export async function fetchGithubWorkflowRuns(input: {
         event?: string;
         created_at?: string;
         html_url?: string;
+        run_attempt?: number;
       }>;
     };
     return {
@@ -445,7 +448,8 @@ export async function fetchGithubWorkflowRuns(input: {
         headRepository: run.head_repository?.full_name ?? "",
         event: run.event ?? "",
         createdAt: run.created_at ?? "",
-        url: run.html_url ?? ""
+        url: run.html_url ?? "",
+        attempt: run.run_attempt ?? 1
       }))
     };
   } catch (error) {
