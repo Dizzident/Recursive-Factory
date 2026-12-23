@@ -65,6 +65,7 @@ describe("AGENTS.md session rules", () => {
       "A line for a change that weakens a check also says that it is a weakening (`docs/security/policy.md` §7), and who accepted it and when (for example, a person at plan approval, with the date).",
       "If no person has accepted it yet, the line says so; never record an approval that did not happen.",
       'Any count or "all X do Y" claim in the line names how it was measured (the command or function, and the commits compared) or lists the items.',
+      "A line that records a new or changed rule in a `builder-instructions.md` file also says that it is prompt text only and changes no code, access or gate, names what the rule asks for that the app does not check, and says that it takes effect for planners and builders only once the instruction gate accepts it.",
     ]) {
       expect(section).toContain(rule);
     }
