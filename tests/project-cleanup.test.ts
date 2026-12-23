@@ -1,5 +1,5 @@
 /** What deleting a project removes from the server, what it keeps, when it waits, and what it refuses. */
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -23,7 +23,7 @@ import { enqueueOwnerRun } from "@/lib/playbooks/owner-run";
 import { startPlaybookRun } from "@/lib/playbooks/runner";
 import { planProjectCleanup, runPendingProjectCleanups, runProjectCleanup, setProjectCleanupDepsForTests } from "@/lib/project-cleanup";
 import type { ProjectCleanupDeps } from "@/lib/project-cleanup";
-import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
+import { ensureProjectUnixIdentity, FolderHandOverRefused, removeProjectFolder } from "@/lib/project-user-runtime";
 import { makePlaybook } from "./playbooks-helpers";
 import { makePassableTempDir, makeTempDir } from "./temp";
 
@@ -280,6 +280,67 @@ describe("deleting a project", () => {
     ).toThrow("deleted");
     expect(listRuntimeSessionsForProject(doomed.id)).toEqual([]);
     expect(existsSync(doomed.homePath)).toBe(false);
+  });
+
+  it("leaves a folder, unchanged, that holds a hard link to another owner's file, and says so", async () => {
+    const root = makePassableTempDir("rf-clean-foreign-");
+    const folder = join(root, "p-own");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "plain.txt"), "plain\n");
+    const outside = join(makeTempDir("rf-clean-outside-"), "secret.txt");
+    writeFileSync(outside, "outside\n");
+    linkSync(outside, join(folder, "linked.txt"));
+    const before = statSync(outside);
+
+    // The file's owner is not the project's user.
+    await expect(removeProjectFolder({ uid: before.uid + 1, gid: before.gid + 1 }, root, folder)).rejects.toBeInstanceOf(FolderHandOverRefused);
+    expect([join(folder, "linked.txt"), join(folder, "plain.txt")].map((path) => existsSync(path))).toEqual([true, true]);
+    expect([statSync(outside).uid, statSync(outside).mode]).toEqual([before.uid, before.mode]);
+  });
+
+  it("reports a deletion as refused while a folder is left for that reason, and keeps the user", async () => {
+    const { setHostClientForTests, HostUnreachable } = await import("@/lib/agent-host/client");
+    const request = vi.fn().mockRejectedValue(new HostUnreachable("down"));
+    setHostClientForTests({ request } as never);
+    try {
+      const doomed = seed();
+      getDb().prepare("UPDATE claude_runtime_sessions SET host_owned = 1, host_state = 'running' WHERE project_id = ?").run(doomed.id);
+      const outside = join(makeTempDir("rf-clean-outside-"), "secret.txt");
+      writeFileSync(outside, "outside\n");
+      linkSync(outside, join(doomed.codePath, "repo", "linked.txt"));
+      expect(cleanupState(await doomed.remove(true))).toBe("pending");
+      // As on a server, where the file's owner and the project's user differ.
+      const record = getProjectCleanup(doomed.id)!;
+      saveProjectCleanup({ ...record, uid: statSync(outside).uid + 1, gid: statSync(outside).gid + 1 });
+      request.mockResolvedValue({});
+      expect(await runProjectCleanup(doomed.id)).toBe("refused");
+      expect(existsSync(join(doomed.codePath, "repo", "linked.txt"))).toBe(true);
+      expect(getProjectCleanup(doomed.id)?.done).not.toContain("code");
+      expect(host.users.has(doomed.username)).toBe(true);
+    } finally {
+      setHostClientForTests(undefined);
+    }
+  });
+
+  it("removes a folder whose hard-linked files the project's user owns", async () => {
+    const root = makePassableTempDir("rf-clean-own-");
+    const folder = join(root, "p-own");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "a"), "a\n");
+    linkSync(join(folder, "a"), join(folder, "b"));
+    const owner = statSync(join(folder, "a"));
+    await removeProjectFolder({ uid: owner.uid, gid: owner.gid }, root, folder);
+    expect(existsSync(folder)).toBe(false);
+  });
+
+  it("removes nothing when the hard-link check cannot run", async () => {
+    const root = makePassableTempDir("rf-clean-nocheck-");
+    const folder = join(root, "p-own");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "a"), "a\n");
+    vi.stubEnv("PATH", "");
+    await expect(removeProjectFolder({ uid: 1, gid: 1 }, root, folder)).rejects.toThrow("could not be checked");
+    expect(existsSync(join(folder, "a"))).toBe(true);
   });
 
   it("removes the home and user although a conversation's log folder cannot be removed", async () => {

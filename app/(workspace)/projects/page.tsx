@@ -93,6 +93,12 @@ export default async function ProjectsPage({
       {params.toast === "project_deleted" && params.cleanup === "pending" ? (
         <p className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">Some of its files on the server are not removed yet. The app keeps trying.</p>
       ) : null}
+      {params.toast === "project_deleted" && params.cleanup === "refused" ? (
+        <p role="alert" className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">
+          A folder on the server was left in place: it could hold a hard link to another owner&apos;s file, or could not be checked. The server
+          operator has to look at it.
+        </p>
+      ) : null}
       {params.error ? <p className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">{errorMessage(params.error)}</p> : null}
 
       <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">

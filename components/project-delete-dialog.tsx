@@ -49,12 +49,12 @@ export function ProjectDeleteDialog({ projectId, projectName, imported = false }
           deleteRepositories
         })
       });
-      const payload = (await response.json()) as { error_description?: string; cleanup?: "done" | "pending" };
+      const payload = (await response.json()) as { error_description?: string; cleanup?: "done" | "pending" | "refused" };
       if (!response.ok) {
         setError(payload.error_description || "Project deletion failed.");
         return;
       }
-      window.location.assign(`/projects?toast=project_deleted${payload.cleanup === "pending" ? "&cleanup=pending" : ""}`);
+      window.location.assign(`/projects?toast=project_deleted${payload.cleanup && payload.cleanup !== "done" ? `&cleanup=${payload.cleanup}` : ""}`);
     } catch {
       setError("Project deletion failed due to a network error.");
     } finally {

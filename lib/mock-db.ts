@@ -2721,7 +2721,7 @@ export async function deleteProjectWithOptions(input: {
   /** Tests run the worktree cleanup with real git. */
   gitMode?: GitRuntimeMode;
 }): Promise<
-  | { ok: true; value: { projectId: string; deletedRepositories: "none" | "all"; cleanup: "done" | "pending" } }
+  | { ok: true; value: { projectId: string; deletedRepositories: "none" | "all"; cleanup: "done" | "pending" | "refused" } }
   | {
       ok: false;
       error:

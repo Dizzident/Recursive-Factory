@@ -19,7 +19,7 @@ import { deleteRuntimeSession, listRuntimeSessionsForProject } from "@/lib/claud
 import { destroyRuntimeManager } from "@/lib/claude/session-store";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { deleteProjectCleanup, getProjectCleanup, getSystemSettings, listProjectCleanups, saveProjectCleanup } from "@/lib/mock-db";
-import { closeProjectFolder, removeProjectFolder, resolveProjectUnixIdentity } from "@/lib/project-user-runtime";
+import { closeProjectFolder, FolderHandOverRefused, removeProjectFolder, resolveProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { resolveUserHomeRoot } from "@/lib/runtime-paths";
 import type { ProjectCleanup, ProjectCleanupStep } from "@/lib/types";
 
@@ -177,10 +177,10 @@ const STEPS: Array<[ProjectCleanupStep, (cleanup: ProjectCleanup) => void | Prom
 ];
 
 /**
- * Runs what is left of one project's cleanup. "pending" means a step failed, a background job of the project is still
+ * Runs what is left of one project's cleanup. "refused" means a folder was left because of a hard link (tried again too); "pending" means a step failed, a background job of the project is still
  * queued or running, or another run of this cleanup is under way; it is tried again later.
  */
-export async function runProjectCleanup(projectId: string): Promise<"done" | "pending"> {
+export async function runProjectCleanup(projectId: string): Promise<"done" | "pending" | "refused"> {
   if (running.has(projectId)) return "pending";
   running.add(projectId);
   let step: ProjectCleanupStep = "conversations";
@@ -203,6 +203,7 @@ export async function runProjectCleanup(projectId: string): Promise<"done" | "pe
     cleanup = { ...cleanup, sealed: true };
     saveProjectCleanup(cleanup);
     let failed = false;
+    let refused = false;
     for (const [name, run] of STEPS) {
       step = name;
       if (cleanup.done.includes(name)) continue;
@@ -213,10 +214,11 @@ export async function runProjectCleanup(projectId: string): Promise<"done" | "pe
         finish(name);
       } catch (error) {
         failed = true;
+        refused ||= error instanceof FolderHandOverRefused;
         logger.error("cleanup step failed", { projectId, step, error: serializeError(error) });
       }
     }
-    if (failed) return "pending";
+    if (failed) return refused ? "refused" : "pending";
     // A kept code folder keeps its id reserved; with none there, nothing is left to remember.
     if (!cleanup.removeCode && lstatSync(cleanup.codePath, { throwIfNoEntry: false })) saveProjectCleanup({ ...cleanup, complete: true });
     else deleteProjectCleanup(projectId);
@@ -234,7 +236,7 @@ export async function runProjectCleanup(projectId: string): Promise<"done" | "pe
 export async function runPendingProjectCleanups(): Promise<{ done: number; pending: number }> {
   const result = { done: 0, pending: 0 };
   for (const cleanup of listProjectCleanups()) {
-    if (!cleanup.complete) result[await runProjectCleanup(cleanup.projectId)] += 1;
+    if (!cleanup.complete) result[(await runProjectCleanup(cleanup.projectId)) === "done" ? "done" : "pending"] += 1;
   }
   return result;
 }

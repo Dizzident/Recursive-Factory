@@ -23,6 +23,8 @@ Recursive Factory is a web app (Next.js, React, TypeScript, SQLite) in which peo
 
 Both long-lived containers run as root and switch to a project user to spawn project processes. They share the code, data, homes, run and log volumes (`docker-compose.yml`). The app talks to the host over the Unix socket `agent-host.sock` (JSON lines, `lib/agent-host/protocol.ts`).
 
+The app's port is published on the host's loopback by default; `RF_HOST_BIND` opens it to another address (`docker-compose.yml`, `../decisions/0027-published-port-on-loopback.md`).
+
 Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, installs playbook and owner templates, recovers background jobs, reconciles worktrees, starts the host reconcile loop and the dispatcher). Container start runs `scripts/container-entrypoint.sh`.
 
 ## Component map
@@ -51,7 +53,7 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 | `lib/github-disconnect.ts` | a user removing their own GitHub connection: revoke first, audited removal only after a failure |
 | `lib/project-cleanup.ts` | removing what a deleted or rolled-back project leaves on the server, step by step and retryable |
 | `lib/plan-job.ts` | manual plan proposals as background jobs in the plan lane |
-| `app/api/changes`, `components/live-refresh.tsx` | the change check open pages poll, and the refetch when it moves (`../decisions/0027-live-refresh-change-counters.md`) |
+| `app/api/changes`, `components/live-refresh.tsx` | the change check open pages poll, and the refetch when it moves (`../decisions/0029-live-refresh-change-counters.md`) |
 | `lib/logging/`, `lib/scheduler.ts`, `lib/startup.ts`, `lib/feedback/` | logging, scheduled jobs, boot, user feedback |
 | `scripts/` | container entrypoint, data upgrade check, agent host, operator deploy scripts and maintenance check (`build-agent-host.mjs` bundles the host, its control tool and the check) |
 | `tests/` | Vitest suite |

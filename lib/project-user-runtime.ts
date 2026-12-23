@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { chmodSync, chownSync, closeSync, constants, existsSync, fchmodSync, fchownSync, lstatSync, mkdirSync, openSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 
 import { readProjectClaudeOAuthToken } from "@/lib/claude/oauth-token-store";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -663,6 +663,24 @@ function directChild(root: string, target: string): { root: string; target: stri
   return { root: real, target: join(real, basename(target)) };
 }
 
+/** A project folder that was left as it is: handing it over could give the project's user another owner's file. */
+export class FolderHandOverRefused extends Error {}
+
+/**
+ * Fails closed unless everything under `folder` that is not a folder, and has more than one link, belongs to `uid`:
+ * chown would change such a file under all its names, also one outside the folder. `find` follows no link. It is not
+ * limited to one filesystem (no -xdev), because chown -R is not.
+ */
+async function assertNoForeignHardLink(folder: string, uid: number): Promise<void> {
+  const found = await new Promise<string>((done, fail) => {
+    execFile("find", [folder, "!", "-type", "d", "-links", "+1", "!", "-user", String(uid), "-print", "-quit"], { timeout: 10 * 60_000 }, (error, stdout) => {
+      if (error) fail(new FolderHandOverRefused(`Left ${folder}: it could not be checked for hard links (${error.code ?? error.signal}).`));
+      else done(stdout.trim());
+    });
+  });
+  if (found) throw new FolderHandOverRefused(`Left ${folder}: it holds a hard link to a file the project's user does not own.`);
+}
+
 /**
  * Removes a deleted project's home or code folder, `folder`, directly inside `root`. A link there is removed as a link.
  * What is in the folder is handed to the recorded user and removed by a process of that user, never by root; root
@@ -680,6 +698,8 @@ export async function removeProjectFolder(owner: { uid: number; gid: number }, r
     return;
   }
   const as = isRootRuntime() ? { uid: owner.uid, gid: owner.gid } : undefined;
+  // Before anything is handed over or removed. A process of the user that is still running can add a link after it.
+  await assertNoForeignHardLink(folder, owner.uid);
   if (as) {
     // -h and -R's physical walk: a link is handed over itself, never what it points to.
     const status = await runToEnd("chown", ["-R", "-h", `${owner.uid}:${owner.gid}`, folder]);

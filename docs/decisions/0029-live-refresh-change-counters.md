@@ -1,4 +1,4 @@
-# 0027. Open pages poll change counters and refetch when they move
+# 0029. Open pages poll change counters and refetch when they move
 
 - Status: accepted
 - Date: 2026-12-23
