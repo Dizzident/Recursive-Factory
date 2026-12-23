@@ -372,6 +372,74 @@ describe.skipIf(process.getuid?.() === 0)("the review of a merge, with real git"
     expect(openReviews()).toHaveLength(1);
   });
 
+  /** A branch whose merge an owner escalated; `again` retries it with owners who now approve. */
+  async function escalated(before?: (id: string) => void) {
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+    const id = queue("rf/session-a");
+    before?.(id);
+    const main = git(shared(), "rev-parse", "HEAD");
+    const first = await run({ runner: checks().runner, owner: { oneShot: owners(before ? CHANGES : ESCALATE).oneShot } });
+    const approving = owners();
+    const again = async () => {
+      enqueueIntegration(id, { resetAttempts: true });
+      return run({ runner: checks().runner, owner: { oneShot: approving.oneShot } });
+    };
+    return { id, main, first, again };
+  }
+  const answer = (optionId: string) => answerDecision({ itemId: openReviews()[0].id, user: { id: "u-admin", role: "admin" }, optionId });
+  const expectStillHeld = (id: string, main: string) => {
+    expect(state(id).status).toBe("awaiting_review");
+    expect(tip()).toBe(main);
+    expect(openReviews()).toHaveLength(1);
+    expect(openReviews()[0].decision!.options.map((option) => option.id)).toEqual(["send_back", "keep_out"]);
+  };
+  const unreachable = () => agentStart.mockResolvedValueOnce({ ok: false, reason: "no agent" } as never);
+
+  it("does not combine work a person kept out when the owners approve on a retry, however often", async () => {
+    const { id, main, again } = await escalated();
+    await answer("keep_out");
+    for (let round = 0; round < 2; round += 1) {
+      expect(await again()).toMatchObject([{ result: "held" }]);
+      expectStillHeld(id, main);
+      await answer("keep_out");
+    }
+  });
+
+  it.each([
+    ["the agent could not be started", () => unreachable()],
+    ["it was out of tries", (id: string) => patchSession(id, { integrationState: { ...state(id), attempts: MAX_INTEGRATION_RETRIES } })]
+  ])("does not combine work on a retry after \"Send it back\" when %s", async (_name, block) => {
+    const { id, main, again } = await escalated();
+    block(id);
+    await answer("send_back");
+    expect(state(id).status).toBe("escalated");
+    expect(await again()).toMatchObject([{ result: "held" }]);
+    expectStillHeld(id, main);
+    expect(state(id).reviewRequests).toEqual(["Security: A person should look."]);
+  });
+
+  it("does not combine work on a retry after requested changes could not reach the agent", async () => {
+    unreachable();
+    const { id, main, first, again } = await escalated(() => {});
+    expect(first).toMatchObject([{ result: "escalated" }]);
+    expect(await again()).toMatchObject([{ result: "held" }]);
+    expectStillHeld(id, main);
+  });
+
+  it("combines sent-back work once a person has accepted it as finished work, and not before", async () => {
+    const { id, again } = await escalated();
+    await answer("send_back");
+    // Completed some other way, with no acceptance of finished work.
+    transitionSessionStatus(id, "completed");
+    expect(await again()).toMatchObject([{ result: "held" }]);
+    await answer("send_back");
+    patchSession(id, { reviewRecord: recordFor("rf/session-a") });
+    const item = { projectId: PROJECT, decision: { action: { type: "accept_work", sessionId: id, reviewedCommit: git(shared(), "rev-parse", "rf/session-a") } } };
+    await runDecisionContinuation(item as never, { id: "accept", label: "Accept", description: "" }, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
+    expect(await run({ runner: checks().runner, owner: { oneShot: owners().oneShot } })).toMatchObject([{ result: "merged" }]);
+  });
+
   it("sends held work back on a person's answer, ignores a stale one and refuses an outsider", async () => {
     setupRepo();
     branchWith("rf/session-a", { [PROTECTED]: "export const t = 2;\n" });

@@ -162,6 +162,11 @@ export interface IntegrationState {
   reviewRequests?: string[];
   /** A person sent held work back: finished work is then accepted by a person, never automatically, until the merge. */
   personMustAccept?: boolean;
+  /**
+   * A person kept the work out, or it could not be sent back to the agent: it is held, whatever owners answer on a retry,
+   * until a person accepts it as finished work.
+   */
+  reacceptanceRequired?: boolean;
   /** `awaiting_review`: the merged tree the open decision is about. */
   heldTree?: string;
   /** Merge attempts that were sent back to the session (conflict or failing checks). */

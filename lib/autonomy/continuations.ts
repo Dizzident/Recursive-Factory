@@ -190,7 +190,11 @@ function markPersonAccepted(session: Session, reviewedCommit: string | undefined
   if (!record || !reviewedCommit || record.commit !== reviewedCommit) return;
   const tip = runGit({ mode, projectId: session.projectId, cwd: sharedCheckoutPath(session.projectId), args: ["--no-replace-objects", "rev-parse", "--verify", `refs/heads/${handBackBranch(session)}^{commit}`] });
   if (tip.ok && tip.value.stdout.trim() === reviewedCommit) {
-    patchSession(session.id, { reviewRecord: { ...record, personAccepted: true } });
+    const state = session.integrationState;
+    patchSession(session.id, {
+      reviewRecord: { ...record, personAccepted: true },
+      ...(state?.reacceptanceRequired ? { integrationState: { ...state, reacceptanceRequired: undefined } } : {})
+    });
   }
 }
 

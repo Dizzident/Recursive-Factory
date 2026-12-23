@@ -139,8 +139,8 @@ export function enqueueIntegration(sessionId: string, options: { resetAttempts?:
   const now = new Date().toISOString();
   const attempts = options.resetAttempts ? 0 : (session.integrationState?.attempts ?? 0);
   const retried = options.resetAttempts || session.integrationState?.retried;
-  const { reviewRequests, personMustAccept } = session.integrationState ?? {};
-  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now, ...(retried ? { retried: true } : {}), ...(reviewRequests ? { reviewRequests } : {}), ...(personMustAccept ? { personMustAccept } : {}) } });
+  const { reviewRequests, personMustAccept, reacceptanceRequired } = session.integrationState ?? {};
+  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now, ...(retried ? { retried: true } : {}), ...(reviewRequests ? { reviewRequests } : {}), ...(personMustAccept ? { personMustAccept } : {}), ...(reacceptanceRequired ? { reacceptanceRequired } : {}) } });
   refreshBranchState(session.projectId);
   logger.info("session queued for integration", { projectId: session.projectId, sessionId, attempts });
   scheduleIntegration(session.projectId);
@@ -850,7 +850,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       return { sessionId: session.id, result: "failed", detail: `${INTEGRATION_BRANCH} changed while the merge was checked` };
     }
   }
-  setState(session, { status: "merged", mergedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined });
+  setState(session, { status: "merged", mergedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined });
   const previous = getProjectIntegrationState(projectId);
   const mergedSessionIds = previous.mergedSessionIds.includes(session.id) ? previous.mergedSessionIds : [...previous.mergedSessionIds, session.id];
   saveProjectIntegrationState(projectId, {
@@ -911,6 +911,9 @@ function holdForPerson(session: Session, tree: string, review: Extract<MergeRevi
   return { sessionId: session.id, result: "held" };
 }
 
+/** A person accepts it as finished work before it is combined, and no automatic acceptance stands in for that. */
+const MUST_BE_REACCEPTED = { personMustAccept: true, reacceptanceRequired: true } as const;
+
 /** A person's answer about held work. Does nothing when the session or the merge result it was asked about has changed. */
 export async function answerIntegrationReview(sessionId: string, tree: string, optionId: string, deps: IntegrationDeps = {}): Promise<string> {
   const session = getSessionById(sessionId);
@@ -918,12 +921,14 @@ export async function answerIntegrationReview(sessionId: string, tree: string, o
   if (!session || session.status !== "completed" || state?.status !== "awaiting_review" || state.heldTree !== tree) {
     return "The work is no longer waiting for this answer; nothing to do.";
   }
+  // Either answer is remembered: a retry must not combine the work on a new owner answer alone.
   if (optionId !== "send_back") {
-    setState(session, { status: "escalated", message: `Kept out of ${INTEGRATION_BRANCH} by a person's decision.`, heldTree: undefined });
+    patchSession(session.id, { reviewRecord: undefined });
+    setState(session, { status: "escalated", message: `Kept out of ${INTEGRATION_BRANCH} by a person's decision.`, heldTree: undefined, ...MUST_BE_REACCEPTED });
     refreshBranchState(session.projectId);
     return `Kept out: nothing was combined into ${INTEGRATION_BRANCH}.`;
   }
-  setState(session, { status: "awaiting_review", personMustAccept: true });
+  setState(session, { status: "awaiting_review", ...MUST_BE_REACCEPTED });
   const concerns = state.reviewRequests ?? [];
   const detail = ["A person sent this work back after the review of the merged result:", ...concerns.map((concern) => `- ${concern}`)].join("\n");
   const path = integrationWorktreePath(getSystemSettings().sourceCodeRoot, session.projectId);
@@ -960,8 +965,10 @@ async function handBack(
   }
   const attempts = (getSessionById(session.id)?.integrationState?.attempts ?? 0) + 1;
   const link = `/projects/${projectId}/sessions/${session.id}`;
+  // Requested changes the agent never got must not be settled by asking the owners again on a retry.
+  const notReached = kind === "changes_requested" ? MUST_BE_REACCEPTED : {};
   if (attempts > MAX_INTEGRATION_RETRIES) {
-    setState(session, { status: "escalated", attempts, message: summary ?? detail, ...NO_HANDBACK_INFO });
+    setState(session, { status: "escalated", attempts, message: summary ?? detail, ...NO_HANDBACK_INFO, ...notReached });
     refreshBranchState(projectId, { status: "attention", note: `${session.id} could not be combined after ${MAX_INTEGRATION_RETRIES} tries.` });
     createAttentionItem({
       projectId,
@@ -986,7 +993,7 @@ async function handBack(
   const spend = getSessionById(session.id)?.integrationState?.retried ? checkRetrySpend(loadPolicy(projectId).rules, projectId, session.id) : undefined;
   if (spend?.outcome === "ask") {
     const reason = `The agent was not asked to update the branch. ${spend.reason}`;
-    setState(session, { status: "escalated", message: reason, ...NO_HANDBACK_INFO });
+    setState(session, { status: "escalated", message: reason, ...NO_HANDBACK_INFO, ...notReached });
     refreshBranchState(projectId, { status: "attention", note: `${session.id} was not sent back: it would go over your Claude budget.` });
     createAttentionItem({
       projectId,
@@ -1019,7 +1026,7 @@ async function handBack(
     if (!started.ok) {
       logger.warn("could not resume a session to fix an integration problem", { projectId, sessionId: session.id, reason: started.reason });
       transitionSessionStatus(session.id, "completed");
-      setState(session, { status: "escalated", attempts, message: started.reason });
+      setState(session, { status: "escalated", attempts, message: started.reason, ...notReached });
       refreshBranchState(projectId, { status: "attention", note: `${session.id} could not be resumed: ${started.reason}` });
       createAttentionItem({
         projectId,

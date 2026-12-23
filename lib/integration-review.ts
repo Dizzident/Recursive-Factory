@@ -65,7 +65,16 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   const { session } = input;
   const projectId = session.projectId;
   const context = { projectId, sessionId: session.id };
-  const record = getSessionById(session.id)?.reviewRecord;
+  const stored = getSessionById(session.id);
+  // Before anything else, and without asking the owners: nothing they answer now would let it in.
+  if (stored?.integrationState?.reacceptanceRequired) {
+    logger.info("integration holds work until a person accepts it again", context);
+    return hold(
+      "A person kept this work out, or it could not be sent back to the agent. A retry does not combine it: send it back, and accept it when it is finished.",
+      stored.integrationState.reviewRequests
+    );
+  }
+  const record = stored?.reviewRecord;
   const approved = isApprovedResult(input, record) ? record : undefined;
   // A person accepted this very result: nothing is asked again.
   if (approved?.personAccepted) {
