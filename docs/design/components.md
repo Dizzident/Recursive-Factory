@@ -48,7 +48,7 @@ A bordered bar; the active tab is filled with `accent`. Used on admin, repositor
 
 ## Dialogs
 
-A dimmed full-screen layer with a centred `rf-panel`, a title and Cancel or Close (ProjectListScreen, AdminDashboardScreen, AgentManagementScreen). Most open from a `?modal=` parameter. No shared component. Delete dialogs ([project](../../components/project-delete-dialog.tsx), [repository](../../components/repository-delete-dialog.tsx)) require typing the name (no mockup).
+A dimmed full-screen layer with a centred `rf-panel`, a title and Cancel or Close (ProjectListScreen, AdminDashboardScreen, AgentManagementScreen). Most open from a `?modal=` parameter. Use [Dialog](../../components/dialog.tsx) for every pop-up that blocks the page, with `closeHref` (the Cancel or Close target) or `onEscape`; its keyboard rules are in [accessibility.md](accessibility.md). The feedback box does not block the page and does not use it. Delete dialogs ([project](../../components/project-delete-dialog.tsx), [repository](../../components/repository-delete-dialog.tsx)) require typing the name (no mockup).
 
 ## Decision and attention panels
 

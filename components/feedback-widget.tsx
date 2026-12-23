@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useId, useState, useTransition, type KeyboardEvent } from "react";
 
 import { claimFeedbackPromptAction, submitFeedbackAction } from "@/app/(workspace)/feedback/actions";
 import { decideAndRemember } from "@/lib/feedback/client-state";
@@ -28,6 +28,15 @@ export function FeedbackWidget({
   const [comment, setComment] = useState("");
   const [status, setStatus] = useState<"idle" | "sent" | "error">("idle");
   const [pending, startTransition] = useTransition();
+  const titleId = useId();
+
+  // The box does not block the page, so only an Escape pressed inside it closes it. An unsent comment stays, as on Cancel.
+  function closeOnEscape(event: KeyboardEvent) {
+    const { repeat, isComposing, keyCode } = event.nativeEvent;
+    if (event.key !== "Escape" || event.defaultPrevented || repeat || isComposing || keyCode === 229) return;
+    event.preventDefault();
+    setMode("closed");
+  }
 
   useEffect(() => {
     if (!promptKey) {
@@ -80,10 +89,10 @@ export function FeedbackWidget({
       </div>
 
       {mode !== "closed" ? (
-        <div role="dialog" aria-label="Feedback" className="rf-panel fixed bottom-4 right-4 z-30 w-80 border border-accent p-4 text-sm shadow-lg">
+        <div role="dialog" aria-labelledby={titleId} onKeyDown={closeOnEscape} className="rf-panel fixed bottom-4 right-4 z-30 w-80 border border-accent p-4 text-sm shadow-lg">
           {mode === "prompt" ? (
             <>
-              <p className="font-semibold">How is this going?</p>
+              <p id={titleId} className="font-semibold">How is this going?</p>
               <div className="mt-3 flex items-center gap-2">
                 <button type="button" disabled={pending} className="rf-button-secondary" onClick={() => send("good", "")}>
                   Good
@@ -108,7 +117,7 @@ export function FeedbackWidget({
               className="space-y-3"
             >
               <label className="block text-xs uppercase tracking-wider text-accent">
-                What went wrong?
+                <span id={titleId}>What went wrong?</span>
                 <textarea value={comment} onChange={(event) => setComment(event.target.value)} rows={4} maxLength={2000} className="rf-input mt-2" placeholder="Describe what happened. Please leave out passwords and keys." />
               </label>
               {status === "error" ? <p className="text-xs text-danger">Could not send the feedback. Try again.</p> : null}

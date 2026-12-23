@@ -121,3 +121,49 @@ describe("report a problem form", () => {
     expect(box()!.value).toBe("A draft for later");
   });
 });
+
+describe("the feedback box as a dialog", () => {
+  const dialog = () => container.querySelector<HTMLElement>('[role="dialog"]');
+  const title = () => document.getElementById(dialog()!.getAttribute("aria-labelledby")!)?.textContent;
+
+  async function escape(from: Element, init: KeyboardEventInit = {}) {
+    await act(async () => {
+      from.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init }));
+    });
+  }
+
+  it("is named by its visible title and does not claim to block the page", async () => {
+    await render("completed");
+    expect(title()).toBe("How is this going?");
+    await click("Tell us more");
+    expect(title()).toBe("What went wrong?");
+    expect(dialog()!.hasAttribute("aria-modal")).toBe(false);
+  });
+
+  it("closes on Escape from inside, keeping the unsent comment", async () => {
+    await click("Report a problem");
+    await type("Half written");
+    await escape(box()!);
+    expect(dialog()).toBeNull();
+    expect(actions.submitFeedbackAction).not.toHaveBeenCalled();
+    await click("Report a problem");
+    expect(box()!.value).toBe("Half written");
+  });
+
+  it.each([
+    ["a held key", { repeat: true }],
+    ["text composition", { isComposing: true }],
+    ["text composition reported as key 229", { keyCode: 229 }]
+  ])("stays open on Escape from %s", async (_name, init) => {
+    await click("Report a problem");
+    await escape(box()!, init);
+    expect(dialog()).not.toBeNull();
+  });
+
+  it("ignores Escape pressed outside it", async () => {
+    await click("Report a problem");
+    await escape(document.body);
+    await escape(container.querySelector("button")!);
+    expect(dialog()).not.toBeNull();
+  });
+});
