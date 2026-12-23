@@ -33,6 +33,23 @@ function differences(docker: string, composeFile: string): string[] {
     if (!/^\s+- \.\/\.data\/logs:\/srv\/recursive-factory\/logs$/m.test(byName[name] ?? "")) found.push(`${name} has no logs bind mount`);
   }
   const settings = composeFile.replace(/^\s*#.*$/gm, "");
+  const active = services(settings);
+  const host = active["agent-host"] ?? "";
+  // Anywhere in the service, so map, list and inline forms and a secret passed under another name all count.
+  for (const secret of ["SESSION_SECRET", "APP_ENCRYPTION_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]) {
+    if (new RegExp(`\\b${secret}\\b`).test(host)) found.push(`agent-host names ${secret}`);
+  }
+  if (/^\s*env_file\s*:/m.test(host)) found.push("agent-host has an env_file");
+  // A merge, an alias or `extends` brings in settings that the service's own text does not name.
+  if (/<<\s*:|^\s*extends\s*:|(?::|^\s*-)\s+\*[\w-]+/m.test(host)) found.push("agent-host takes settings from elsewhere");
+  for (const name of ["app", "agent-host"]) {
+    for (const volume of ["code", "data", "homes"]) {
+      const line = new RegExp(`^\\s+- rf_${volume}:/srv/recursive-factory/${volume}$`, "m");
+      if (!line.test(active[name] ?? "")) found.push(`${name} does not mount rf_${volume}`);
+    }
+  }
+  // The gap counts the database among what the data volume holds.
+  if (!/^\s+RF_DB_PATH: \/srv\/recursive-factory\/data\//m.test(active.app ?? "")) found.push("app database is not on rf_data");
   const absent: [string, RegExp][] = [
     ["privileged", /^\s*privileged:/m],
     ["cap_add", /^\s*cap_add:/m],
@@ -71,5 +88,32 @@ describe("containers running as root (threat model Known gap)", () => {
     ["a removed logs mount", dockerfile, compose.replace("- ./.data/logs:", "- rf_logs:")]
   ])("notices %s", (_name, docker, composeFile) => {
     expect(differences(docker, composeFile)).not.toEqual([]);
+  });
+
+  /** A copy of the compose file with only the agent host's text altered. */
+  const inAgentHost = (from: string, to: string) => {
+    const start = compose.indexOf("\n  agent-host:\n");
+    const end = compose.indexOf("\n  test:\n");
+    return compose.slice(0, start) + compose.slice(start, end).replace(from, to) + compose.slice(end);
+  };
+  const addedVariable = (line: string) => inAgentHost("      RF_ROLE: agent-host\n", `      RF_ROLE: agent-host\n      ${line}\n`);
+  const mount = (volume: string) => `      - rf_${volume}:/srv/recursive-factory/${volume}\n`;
+
+  it.each([
+    ["a session secret", addedVariable("SESSION_SECRET: ${SESSION_SECRET}"), "agent-host names SESSION_SECRET"],
+    ["an encryption key in list form", inAgentHost("    volumes:\n", "    environment:\n      - APP_ENCRYPTION_KEY\n    volumes:\n"), "agent-host names APP_ENCRYPTION_KEY"],
+    ["a Claude token in inline form", inAgentHost("    volumes:\n", "    environment: [CLAUDE_CODE_OAUTH_TOKEN]\n    volumes:\n"), "agent-host names CLAUDE_CODE_OAUTH_TOKEN"],
+    ["a secret under another name", addedVariable("OTHER_NAME: ${SESSION_SECRET}"), "agent-host names SESSION_SECRET"],
+    ["an env_file", inAgentHost("    init: true\n", "    init: true\n    env_file: .env\n"), "agent-host has an env_file"],
+    ["a YAML merge", addedVariable("<<: *app-environment"), "agent-host takes settings from elsewhere"],
+    ["a YAML alias", inAgentHost("    volumes:\n", "    environment: *app-environment\n    volumes:\n"), "agent-host takes settings from elsewhere"],
+    ["an extends", inAgentHost("    init: true\n", "    extends: app\n"), "agent-host takes settings from elsewhere"],
+    ["no code mount on the agent host", inAgentHost(mount("code"), ""), "agent-host does not mount rf_code"],
+    ["a commented-out data mount", inAgentHost(mount("data"), `      # ${mount("data").trim()}\n`), "agent-host does not mount rf_data"],
+    ["a retargeted homes mount", inAgentHost(mount("homes"), "      - rf_homes:/srv/elsewhere\n"), "agent-host does not mount rf_homes"],
+    ["no data mount on the app", compose.replace(mount("data"), ""), "app does not mount rf_data"],
+    ["a database outside the data volume", compose.replace("RF_DB_PATH: /srv/recursive-factory/data/", "RF_DB_PATH: /srv/elsewhere/"), "app database is not on rf_data"]
+  ])("names the difference for %s", (_name, composeFile, difference) => {
+    expect(differences(dockerfile, composeFile)).toContain(difference);
   });
 });
