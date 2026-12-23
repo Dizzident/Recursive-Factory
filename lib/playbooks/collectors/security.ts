@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, lstatSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { SECRET_KEY_SOURCE, TOKEN_SHAPE_PATTERNS } from "@/lib/logging/redaction-patterns";
@@ -223,20 +223,90 @@ export function collectAuthzScan(context: CollectorContext): string {
 
 const LOOPBACK_PUBLISH = /^(?:127\.0\.0\.1|\[::1\]):/;
 
+// Files Docker Compose can read besides, or instead of, docker-compose.yml. They are not read here.
+const OTHER_COMPOSE_FILES = ["docker-compose.override.yml", "docker-compose.override.yaml", "compose.yaml", "compose.yml"];
+
+/** A `- value` entry on one line: fully quoted without backslashes, or one plain token. */
+const PORT_ENTRY = /^- +(?:"[^"\\]*"|'[^']*'|[^\s"'&*![\]{}|>#%@`,?](?:\S*[^\s:])?)(?:\s+#.*)?$/;
+
+/** The line without a trailing comment, where that can be told without parsing; otherwise the whole line. */
+function withoutComment(line: string): string {
+  if (!/["']/.test(line)) return line.replace(/\s#.*$/, "").trimEnd();
+  return line.replace(/^(- +(?:"[^"\\]*"|'[^']*'))\s+#.*$/, "$1");
+}
+
+/**
+ * Why the port entries read from `compose` may not be all that it publishes; empty when every form in it is one that
+ * is read. It accepts a short list of forms and gives a reason for the rest, so it also warns on some harmless files.
+ * Lines that are wholly a comment are skipped. The reasons are fixed phrases that quote nothing from the file.
+ */
+function unverifiedPortForms(compose: string): string[] {
+  const reasons = new Set<string>();
+  if (/\r(?!\n)|[\u0085\u2028\u2029]/.test(compose)) reasons.add("unusual line break characters");
+  let list: { indent: number; entryIndent?: number } | undefined;
+  for (const raw of compose.split("\n")) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    const indent = raw.length - raw.trimStart().length;
+    const code = withoutComment(line);
+    if (list) {
+      if (line.startsWith("-")) {
+        list.entryIndent ??= indent;
+        if (!PORT_ENTRY.test(line) || indent < list.indent || indent !== list.entryIndent) reasons.add("a port entry in a form that is not read");
+        continue;
+      }
+      if (indent > list.indent || !/^[A-Za-z0-9_.-]+:(?:\s|$)/.test(line)) reasons.add("a port list followed by an unexpected line");
+      list = undefined;
+    }
+    if (/^ports:(?:\s+#.*)?$/.test(line)) {
+      list = { indent };
+      continue;
+    }
+    if (/(?<![A-Za-z0-9_-])ports(?![A-Za-z0-9_-])/.test(code)) reasons.add("`ports` written other than as a plain block list");
+    if (code.includes("network_mode") && !/^network_mode: +(?:bridge|none|"bridge"|"none"|'bridge'|'none')$/.test(code)) reasons.add("a network mode other than bridge or none");
+    if (/(?<![A-Za-z0-9_-])(?:extends|include)(?:["']?\s*:|["']?$)/.test(code) || /<<["']?\s*(?::|$)/.test(code)) reasons.add("settings brought in by extends, include or a merge key");
+    if (/(?:^|:\s+|["']:|-\s+|[[{,?]\s*)[&*!][^\s,\]}]/.test(code)) reasons.add("an anchor, alias or tag");
+    if (/(?:^|[[{,]\s*|-\s+)\?(?:\s|$)/.test(code)) reasons.add("a complex key");
+    // A backslash in the last part of a quoted key can spell any key name.
+    if (/\\[^"\\]*"\s*:/.test(code)) reasons.add("an escaped quoted key");
+    // A flow collection that stays open can hold a line that only looks like a comment.
+    if (/(?:^|:\s+|["']:|-\s+|\?\s+)[[{]/.test(code)) {
+      const bare = code.replace(/"[^"\\]*"|'[^']*'/g, "");
+      if (/["']/.test(bare) || (bare.match(/[[{]/g)?.length ?? 0) !== (bare.match(/[\]}]/g)?.length ?? 0)) reasons.add("a flow collection not closed on its line");
+    }
+  }
+  return [...reasons];
+}
+
+/** True unless the file is known to be absent. */
+function mayExist(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
 /**
  * The "Published ports" line. Only an entry that starts with exactly `127.0.0.1:` or `[::1]:`, once each
  * `${VAR:-default}` is replaced by its default, counts as loopback. `localhost`, `::1` without brackets, other
- * 127.x addresses and every unresolved form are flagged on purpose (the stricter reading).
+ * 127.x addresses and every unresolved form are flagged on purpose (the stricter reading). With any reason in
+ * `unverified`, the line says "could not verify" and labels what was read as incomplete.
  *
- * This is a text-pattern check of the lines under `ports:`, not a compose parser, and it does not read `.env` or the
- * shell, so a variable there can open a port that reads as loopback here (docs/security/threat-model.md, Known gaps).
+ * This is a text-pattern check of docker-compose.yml, not a compose parser, and it does not read `.env` or the
+ * shell, so a variable there can open a port that reads as loopback here. The checkout can also change while it is
+ * read (docs/security/threat-model.md, Known gaps).
  */
-function describePorts(entries: string[]): string {
+function describePorts(entries: string[], unverified: string[]): string {
   const resolved = entries.map((entry) => ({ entry, value: entry.replace(/\$\{[A-Za-z_]\w*:-([^${}]*)\}/g, "$1") }));
   const open = resolved.some(({ value }) => !LOOPBACK_PUBLISH.test(value));
   const fromVariable = resolved.some(({ entry, value }) => LOOPBACK_PUBLISH.test(value) && !LOOPBACK_PUBLISH.test(entry));
+  const read = unverified.length
+    ? `could not verify (${unverified.join("; ")})${entries.length ? `; entries read, incomplete: ${entries.join(", ")}` : ""}`
+    : entries.join(", ") || "none";
   return [
-    `Published ports: ${entries.join(", ") || "none"}`,
+    `Published ports: ${read}`,
     open ? " (not bound to loopback only; put a proxy or firewall in front)" : "",
     fromVariable ? " (a variable sets the host address; this report shows the default only, and .env can open it)" : ""
   ].join("");
@@ -248,7 +318,11 @@ export function collectContainerConfig(context: CollectorContext): string {
   const lines: string[] = [];
   const compose = readTextFile(root, "docker-compose.yml", 100_000);
   const dockerfile = readTextFile(root, "Dockerfile", 100_000);
-  if (!compose && !dockerfile) return "(no docker-compose.yml or Dockerfile in the repository)";
+  const fileReasons: string[] = [];
+  if (compose === undefined && mayExist(join(root, "docker-compose.yml"))) fileReasons.push("docker-compose.yml is there but could not be read");
+  for (const name of OTHER_COMPOSE_FILES) if (mayExist(join(root, name))) fileReasons.push(`${name} may be present and is not read`);
+  if (!compose && !dockerfile && !fileReasons.length) return "(no docker-compose.yml or Dockerfile in the repository)";
+  if (!compose && fileReasons.length) lines.push(describePorts([], fileReasons));
   if (compose) {
     const required: string[] = [];
     const optional: string[] = [];
@@ -272,7 +346,7 @@ export function collectContainerConfig(context: CollectorContext): string {
     lines.push(`Compose secret variables that must be set (\`\${VAR:?}\`): ${required.join(", ") || "none"}`);
     if (optional.length) lines.push(`Compose secret variables that are optional: ${optional.join(", ")}`);
     if (literal.length) lines.push(`WARNING: secret-named variables with a literal value in docker-compose.yml: ${literal.join(", ")} (values not shown)`);
-    lines.push(describePorts(ports));
+    lines.push(describePorts(ports, [...fileReasons, ...unverifiedPortForms(compose)]));
     lines.push(`privileged mode: ${/privileged:\s*true/.test(compose) ? "YES" : "no"}; docker socket mounted: ${/docker\.sock/.test(compose) ? "YES" : "no"}; compose user: ${/^\s*user:/m.test(compose) ? "set" : "not set"}; RF_APP_USER: ${/RF_APP_USER:\s*(\S+)/.exec(compose)?.[1] ?? "not set"}`);
   }
   if (dockerfile) {
