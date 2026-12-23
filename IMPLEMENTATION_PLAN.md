@@ -814,6 +814,9 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-767: `AGENTS.md` session rules say what a change-log line for a new or changed `builder-instructions.md` rule must state; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts` checks only the wording)
 
+## Application update it-719 (s-1340): no record task for a session the change log already has
+
+- [x] it-719: no `Record security change from <session>` task is created, and a queued one is closed or put to a person before dispatch, when the change log on `rf/integration` already has that session's line (`lib/playbooks/owner-review.ts`, `lib/autonomy/dispatcher.ts`)
 ## Scaffolding update it-768 (s-1368): plans include the change-log line for Security builder instructions
 
 - [x] it-768: `AGENTS.md`, the planner prompt and the Security planning consult say a Security builder instruction needs a change-log line in the same commit (wording only; `tests/agents-instructions.test.ts`, `tests/session-plan.test.ts`, `tests/owners-planning.test.ts`)
@@ -827,3 +830,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-530: the session page shows the integration state and waiting reason, with a retry button after an escalation
 - [x] it-531: deleting a project removes its session and integration worktrees, and a squash-merged `rf/integration` is reset
 - [x] it-532: each worktree's `npm ci` duration and outcome is recorded, and failures are shown on the project page
+
+## Scaffolding update it-771 (s-1369): every failure path of a limiting condition
+
+- [x] it-771: the execution prompt asks, for each condition that limits what may happen without a person, what the code does on an unreadable input and a thrown check on every calling path, with tests (written rule only, not enforced by the app; `tests/plan-conditions.test.ts` checks only the wording)

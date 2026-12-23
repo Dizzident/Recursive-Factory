@@ -95,7 +95,9 @@ export async function runDecisionContinuation(
         : result.status === "failed"
           ? `Could not start: ${result.reason}`
           : result.status === "asked"
-            ? "Not started yet: it would go over your Claude budget, so a budget question is open."
+            ? result.code === "spend_limit"
+              ? "Not started yet: it would go over your Claude budget, so a budget question is open."
+              : "Not started yet: another question about it is open."
             : result.status === "waiting"
               ? `Not started: ${result.reason}.`
               : "The tasks are no longer queued.";

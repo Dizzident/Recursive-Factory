@@ -9,8 +9,8 @@ The data and code volumes stayed at 93% full. Finished worktrees that must be ke
 
 ## Decision
 
-- A scheduled job deletes `node_modules`, and nothing else, from the worktrees of finished sessions, as the project's user (builds on 0022), and keeps it whenever a check fails.
-- The folder is renamed into the project's `trash/` before it is deleted.
+- A scheduled job, every 15 minutes and for at most 3 folders per run, deletes `node_modules`, and nothing else, from the worktrees of finished sessions, as the project's user (builds on 0022), and keeps it whenever a check fails.
+- The folder is renamed into the project's `trash/` before it is deleted. A folder there that matches the job's name pattern and is at least 24 hours old is deleted even if the job did not move it there (a weakening in part, accepted under decision dec-f3c3011c6301).
 - The job raises an attention item from 85% used.
 - A log sweep run by the app as root was declined at plan approval; log retention stays with the logger's 14-day rotation.
 - From 20 open improvement tasks on, every other completed session is not reflected on. A person's retry always runs.
