@@ -295,9 +295,6 @@ export default async function AutonomyPage({
                   <label>
                     <input name="maxFiles" type="number" min={1} defaultValue={rules.risk.maxFiles} className="rf-input w-24" /> files
                   </label>
-                  <label>
-                    <input name="maxLines" type="number" min={1} defaultValue={rules.risk.maxLines} className="rf-input w-24" /> lines
-                  </label>
                 </div>
               </td>
             </tr>

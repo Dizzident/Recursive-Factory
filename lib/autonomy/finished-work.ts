@@ -29,6 +29,7 @@ const logger = getLogger("autonomy.finished-work");
 const GIT_TIMEOUT_MS = 60_000;
 const TYPECHECK_TIMEOUT_MS = 5 * 60_000;
 const TEST_TIMEOUT_MS = 10 * 60_000;
+const LINT_TIMEOUT_MS = 5 * 60_000;
 const OUTPUT_TAIL = 1500;
 
 /** Runs a command in the project's checkout as the project user. Injected in tests. */
@@ -44,6 +45,7 @@ export interface CheckoutInspection extends AcceptanceChecks {
   changedFiles?: string[];
   typecheckOutput?: string;
   testsOutput?: string;
+  lintOutput?: string;
 }
 
 export interface FinishedWorkDeps {
@@ -87,7 +89,7 @@ function tail(output: string): string {
 
 /**
  * Looks at the session's checkout (its own worktree) the way a reviewer would: which branch, how many commits ahead of the default branch,
- * whether anything is unsaved, and whether the type check and tests pass. Runs as the project user.
+ * whether anything is unsaved, and whether the type check, tests and lint check pass. Runs as the project user.
  */
 export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps = {}, sessionId?: string): Promise<CheckoutInspection> {
   const runner = deps.runner ?? defaultCheckoutRunner;
@@ -118,7 +120,8 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
     dirtyFiles,
     onDefaultBranch: branch === defaultBranch,
     typecheck: "unavailable",
-    tests: "unavailable"
+    tests: "unavailable",
+    lint: "skipped"
   };
   if (commitsAhead <= 0 || !clean) {
     return inspection;
@@ -136,6 +139,12 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
   };
   [inspection.typecheck, inspection.typecheckOutput] = await check("typecheck", TYPECHECK_TIMEOUT_MS);
   [inspection.tests, inspection.testsOutput] = await check("test", TEST_TIMEOUT_MS);
+  // A project without a lint script is not held to one.
+  if (hasScript(cwd, "lint")) {
+    const [status, output] = await check("lint", LINT_TIMEOUT_MS);
+    inspection.lint = status === "passed" ? "passed" : "failed";
+    inspection.lintOutput = output;
+  }
   return inspection;
 }
 
@@ -205,7 +214,8 @@ function plainChecks(inspection: CheckoutInspection): string {
     `Saved changes (commits) ahead of ${inspection.defaultBranch}: ${inspection.commitsAhead}`,
     `Unsaved changes: ${inspection.clean ? "none" : inspection.dirtyFiles.slice(0, 5).join(", ")}`,
     `Type check: ${word(inspection.typecheck)}`,
-    `Tests: ${word(inspection.tests)}`
+    `Tests: ${word(inspection.tests)}`,
+    `Lint: ${inspection.lint === "passed" ? "passed" : inspection.lint === "failed" ? "FAILED" : "not run"}`
   ].join("\n");
 }
 
@@ -410,7 +420,7 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
 
   inspection.changedFiles = await recordChangedAreas(session, inspection, deps);
 
-  if (inspection.typecheck === "failed" || inspection.tests === "failed") {
+  if (checksFailed(inspection)) {
     recordFailure("checks", sessionId);
   } else if (inspection.typecheck === "passed" && inspection.tests === "passed") {
     clearFailures("checks", sessionId);
@@ -418,8 +428,12 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
   return { proceed: true, inspection };
 }
 
+function checksFailed(checks: AcceptanceChecks): boolean {
+  return checks.typecheck === "failed" || checks.tests === "failed" || checks.lint === "failed";
+}
+
 /**
- * What is unfinished about work that was saved or partly saved: unsaved changes, a failed type check or failed tests.
+ * What is unfinished about work that was saved or partly saved: unsaved changes, a failed type check, failed tests or a failed lint check.
  * Empty when nothing was saved at all (the agent may have found the task already done, which a person decides), or
  * when a check could not be run.
  */
@@ -429,6 +443,7 @@ export function unfinishedProblems(inspection: CheckoutInspection): string[] {
   if (!inspection.clean) problems.push(`Some changes are not committed: ${inspection.dirtyFiles.slice(0, 10).join(", ")}${inspection.dirtyFiles.length > 10 ? ", …" : ""}.`);
   if (inspection.typecheck === "failed") problems.push(`The type check failed.${inspection.typecheckOutput ? `\n${redactText(inspection.typecheckOutput)}` : ""}`);
   if (inspection.tests === "failed") problems.push(`The tests failed.${inspection.testsOutput ? `\n${redactText(inspection.testsOutput)}` : ""}`);
+  if (inspection.lint === "failed") problems.push(`The lint check failed.${inspection.lintOutput ? `\n${redactText(inspection.lintOutput)}` : ""}`);
   return problems.map((problem) => redactText(problem));
 }
 
@@ -458,7 +473,7 @@ export function asksForPerson(lastText: string): boolean {
 
 /** Only work that passes its checks goes to the owners. */
 export function isReviewable(inspection: AcceptanceChecks): boolean {
-  return inspection.commitsAhead > 0 && inspection.clean && inspection.typecheck === "passed" && inspection.tests === "passed";
+  return inspection.commitsAhead > 0 && inspection.clean && inspection.typecheck === "passed" && inspection.tests === "passed" && inspection.lint !== "failed";
 }
 
 /**
@@ -579,7 +594,7 @@ export async function concludeFinishedTurn(
       ruleId: gate.ruleId,
       kind: "automatic",
       summary: `Accepted finished work: ${title}`,
-      outcome: `${inspection.commitsAhead} commit${inspection.commitsAhead === 1 ? "" : "s"} on ${inspection.branch}; type check and tests passed. Branch published for review.`,
+      outcome: `${inspection.commitsAhead} commit${inspection.commitsAhead === 1 ? "" : "s"} on ${inspection.branch}; type check${inspection.lint === "passed" ? ", lint check" : ""} and tests passed. Branch published for review.`,
       refs: { sessionId }
     });
     log.info("finished work accepted automatically", { branch: inspection.branch, commits: inspection.commitsAhead });
@@ -601,11 +616,11 @@ export async function concludeFinishedTurn(
     question: "The agent says it has finished. Do you want to accept its work?",
     context: `${reason}\n\n${plainChecks(inspection)}${inspection.typecheckOutput && inspection.typecheck === "failed" ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
       inspection.testsOutput && inspection.tests === "failed" ? `\n\nTest output:\n${inspection.testsOutput}` : ""
-    }${escalation}${ownerNote}`,
+    }${inspection.lintOutput && inspection.lint === "failed" ? `\n\nLint output:\n${inspection.lintOutput}` : ""}${escalation}${ownerNote}`,
     options: acceptOptions(),
     ruleId: gate.ruleId,
     link,
-    severity: inspection.typecheck === "failed" || inspection.tests === "failed" ? "warning" : "info",
+    severity: checksFailed(inspection) ? "warning" : "info",
     action: { type: "accept_work", sessionId }
   });
   log.info("finished work needs a decision", { decisionId: item.id, created, rule: gate.ruleId });

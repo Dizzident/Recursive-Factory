@@ -1,0 +1,2 @@
+# Security instructions for planners and builders
+- [when: docs/security/change-log.md, lib/project-user-runtime.ts, lib/git-network.ts, scripts/**] When a change loosens any folder mode, access or permission, its line in docs/security/change-log.md must name it as a weakening, even when the rest of the change is a tightening, and must say whether a person accepted it. (why: s-1329 recorded the home-root change to 0711 in its own weakening line; a loosening must be named as one even when the same session also tightens.)

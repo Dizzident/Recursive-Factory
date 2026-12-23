@@ -65,8 +65,7 @@ export function parsePolicyForm(data: FormData): PolicyForm | undefined {
   const maxFailures = number(data, "maxFailures");
   overrides.escalation = maxFailures !== undefined ? { maxFailures } : {};
   const maxFiles = number(data, "maxFiles");
-  const maxLines = number(data, "maxLines");
-  overrides.risk = { ...(maxFiles !== undefined ? { maxFiles } : {}), ...(maxLines !== undefined ? { maxLines } : {}) };
+  overrides.risk = maxFiles !== undefined ? { maxFiles } : {};
   const delivery = text(data, "delivery");
   overrides.notifications = {
     ...(delivery === "immediate" || delivery === "digest" ? { delivery } : {}),
