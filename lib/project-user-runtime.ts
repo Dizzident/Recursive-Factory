@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
-import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 
 import { readProjectClaudeOAuthToken } from "@/lib/claude/oauth-token-store";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import { createProjectFile } from "@/lib/project-files";
 import { resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
 
 const UID_MIN = Number(process.env.RF_PROJECT_UID_MIN || "20000");
@@ -37,6 +39,7 @@ export function stripAppSecrets(env: Record<string, string | undefined>): NodeJS
 }
 const MAX_COLLISION_RETRIES = 128;
 const APP_USER_FALLBACK = process.env.RF_APP_USER || "root";
+const logger = getLogger("project-user-runtime");
 
 const ALLOWED_COMMANDS = new Set(["git", "mkdir", "rm", "chown", "chmod", "tee", "touch"]);
 /** Commands the autopilot runs asynchronously as the project user to verify a checkout (see runAsProjectUserAsync). */
@@ -166,6 +169,7 @@ function ensureUser(identity: ProjectUnixIdentity): void {
 function ensureHome(identity: ProjectUnixIdentity): void {
   mkdirSync(resolveUserHomeRoot(), { recursive: true, mode: PROJECT_DIR_MODE });
   mkdirSync(identity.homeDir, { recursive: true, mode: DEFAULT_HOME_MODE });
+  // Safe as root: the home root belongs to the app, so no project can put a link where its home is.
   if (isRootRuntime()) {
     chownSync(identity.homeDir, identity.uid, identity.gid);
   }
@@ -181,14 +185,15 @@ export const AGENT_GIT_NAME = "Recursive Factory Agent";
  */
 export function writeDefaultGitIdentity(identity: Pick<ProjectUnixIdentity, "homeDir" | "username" | "uid" | "gid">): void {
   const gitconfigPath = join(identity.homeDir, ".gitconfig");
-  if (existsSync(gitconfigPath)) {
+  // Only spares a process when something is already there; the write itself never replaces or follows anything.
+  if (lstatSync(gitconfigPath, { throwIfNoEntry: false })) {
     return;
   }
-  writeFileSync(gitconfigPath, `[user]\n\tname = ${AGENT_GIT_NAME}\n\temail = ${identity.username}@recursive-factory.invalid\n`, {
-    mode: 0o644
-  });
-  if (isRootRuntime()) {
-    chownSync(gitconfigPath, identity.uid, identity.gid);
+  try {
+    createProjectFile(identity, gitconfigPath, `[user]\n\tname = ${AGENT_GIT_NAME}\n\temail = ${identity.username}@recursive-factory.invalid\n`);
+  } catch (error) {
+    // The project still starts; its commits fail until the identity can be written.
+    logger.warn("could not write the default git identity", { file: gitconfigPath, error: serializeError(error) });
   }
 }
 
@@ -303,7 +308,7 @@ export function withProjectEnv(projectId: string, baseEnv?: NodeJS.ProcessEnv): 
 
   // A project's own Claude login wins; otherwise the deployment-wide CLAUDE_CODE_OAUTH_TOKEN (from
   // `claude setup-token`) lets every project use the operator's Claude account without a per-project login.
-  const storedToken = readProjectClaudeOAuthToken(identity.homeDir);
+  const storedToken = readProjectClaudeOAuthToken(identity);
   if (storedToken) {
     merged.CLAUDE_CODE_OAUTH_TOKEN = storedToken;
   } else if (!merged.CLAUDE_CODE_OAUTH_TOKEN?.trim()) {

@@ -463,7 +463,7 @@ function makePlan(
               { ...deps.owner, repoRoot: deps.owner?.repoRoot ?? checkout.cwd, skipDocumentationTask: tasks.every((task) => task.type === "documentation_update") }
             )
           : { advice: "", unavailable: [] };
-        owners = { ...consult, weakens: plannedSecurityWeakening(tasks, checkout.cwd) };
+        owners = { ...consult, weakens: plannedSecurityWeakening(projectId, tasks, checkout.cwd) };
       }
       // Looked up for the first plan; a revision reuses what was saved on the session.
       const priorWork = revision ? revision.priorWork : lookUpPriorWork(projectId, tasks, checkout, deps.gitMode);

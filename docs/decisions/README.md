@@ -29,3 +29,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0017-paged-lists-in-sqlite.md` | Lists are filtered, counted and paged in SQLite, with the access scope as an extra filter |
 | `0018-ci-watch.md` | The app reads CI logs unattended and queues fixes; outside text never chooses a branch |
 | `0019-held-back-protected-files.md` | `.github` and CODEOWNERS changes are held back from review pushes for a person to apply |
+| `0020-project-file-work-as-project-user.md` | File work in project folders runs as the project's user |

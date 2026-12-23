@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import type { ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSystemSettings, recordClaudeUsage } from "@/lib/mock-db";
+import { makeProjectDirectory } from "@/lib/project-files";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import type { ClaudeTokenUsage, ClaudeUsageSource } from "@/lib/types";
 
@@ -96,7 +96,7 @@ async function resolveProjectRuntime(projectId: string): Promise<ClaudeOneShotRu
   const settings = getSystemSettings();
   const cwd = join(settings.sourceCodeRoot, projectId, "repo");
   const identity = ensureProjectUnixIdentity(projectId);
-  mkdirSync(cwd, { recursive: true });
+  makeProjectDirectory(identity, cwd);
   const auth = await resolveClaudeRuntimeAuth({
     env: withProjectEnv(projectId),
     uid: identity.uid,

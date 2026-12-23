@@ -1,4 +1,3 @@
-import { existsSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { NextResponse } from "next/server";
 
@@ -9,6 +8,7 @@ import { requireClaudeLoginApiAccess } from "@/lib/claude/claude-login-access";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { logRequestEnd, logRequestError, logRequestStart } from "@/lib/logging/request-log";
 import { getSystemSettings } from "@/lib/mock-db";
+import { makeProjectDirectory, statProjectFiles } from "@/lib/project-files";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
 
@@ -25,7 +25,8 @@ interface AuthFileStat {
   mode?: string;
 }
 
-function collectAuthFileStats(homeDir: string): AuthFileStat[] {
+function collectAuthFileStats(identity: { homeDir: string; uid: number; gid: number }): AuthFileStat[] {
+  const { homeDir } = identity;
   const candidates = [
     join(homeDir, ".claude.json"),
     join(homeDir, ".claude"),
@@ -33,17 +34,19 @@ function collectAuthFileStats(homeDir: string): AuthFileStat[] {
     join(homeDir, ".claude", "backups"),
     resolveProjectClaudeOAuthTokenPath(homeDir)
   ];
-  return candidates.map((path) => {
-    if (!existsSync(path)) {
+  // As the project user: the home can hold links.
+  const found = statProjectFiles(identity, candidates);
+  return candidates.map((path, index) => {
+    const stats = found[index];
+    if (!stats) {
       return { path, exists: false };
     }
-    const stats = statSync(path);
     return {
       path,
       exists: true,
       sizeBytes: stats.size,
-      modifiedAt: stats.mtime.toISOString(),
-      mode: (stats.mode & 0o777).toString(8)
+      modifiedAt: new Date(stats.mtimeMs).toISOString(),
+      mode: stats.mode.toString(8)
     };
   });
 }
@@ -77,8 +80,8 @@ export async function GET(request: Request, context: { params: Promise<{ project
 
     const settings = getSystemSettings();
     const cwd = join(settings.sourceCodeRoot, projectId, "repo");
-    mkdirSync(cwd, { recursive: true });
     const identity = ensureProjectUnixIdentity(projectId);
+    makeProjectDirectory(identity, cwd);
     const projectEnv = withProjectEnv(projectId);
     const probe = await probeClaudeCliLoginDetailed({
       env: projectEnv,
@@ -135,7 +138,7 @@ export async function GET(request: Request, context: { params: Promise<{ project
         },
         claudeVersion: cliVersion.stdout || cliVersion.stderr || null,
         claudeVersionExitCode: cliVersion.exitCode,
-        authFiles: collectAuthFileStats(identity.homeDir)
+        authFiles: collectAuthFileStats(identity)
       }
     });
   } catch (error) {

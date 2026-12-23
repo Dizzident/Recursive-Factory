@@ -1,4 +1,3 @@
-import { mkdirSync } from "node:fs";
 
 import { getSessionUser } from "@/lib/auth";
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
@@ -11,6 +10,7 @@ import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { initialExecutionPrompt } from "@/lib/claude/session-plan";
 import { queueOwnerBootstrapTasks } from "@/lib/playbooks/owner-guidance";
 import { detectPlanDrift } from "@/lib/plan-drift";
+import { makeProjectDirectory } from "@/lib/project-files";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import { ensureApplicationRuntimeStarted } from "@/lib/startup";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -142,7 +142,7 @@ export async function GET(request: Request) {
   }
   const workingDirectory = workspace.cwd;
   const projectIdentity = ensureProjectUnixIdentity(projectId);
-  mkdirSync(workingDirectory, { recursive: true });
+  makeProjectDirectory(projectIdentity, workingDirectory);
   const auth = await resolveClaudeRuntimeAuth({
     env: withProjectEnv(projectId),
     uid: projectIdentity.uid,

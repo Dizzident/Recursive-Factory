@@ -141,7 +141,7 @@ describe("the Security owner's starting documents", () => {
     securityOwner();
     const worktree = sessionWorktree();
     const task = { docChange: { files: DOCUMENTS, reason: REASON } } as unknown as ImprovementTask;
-    expect(plannedSecurityWeakening([task], worktree)).toEqual([]);
+    expect(plannedSecurityWeakening(PROJECT, [task], worktree)).toEqual([]);
 
     for (const doc of DOCUMENTS) {
       expect(existsSync(join(worktree, doc.path))).toBe(false);

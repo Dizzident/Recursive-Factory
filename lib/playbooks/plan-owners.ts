@@ -3,8 +3,8 @@
  * consulted, and whether a planned change to the security documents would weaken them. Used by the dispatcher and the
  * manual planner. Log lines carry ids only: never the brief or an answer.
  */
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join, sep } from "node:path";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 import { assessPlanRisk } from "@/lib/autonomy/policy";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
@@ -16,6 +16,8 @@ import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { normalizeRepoPath } from "@/lib/playbooks/ownership";
 import { classifyDiffPolicyChange, classifyDocPolicyChange, splitDiffLines } from "@/lib/playbooks/policy-diff";
 import { capText, redactText } from "@/lib/playbooks/text";
+import { ProjectFileError, readProjectFile } from "@/lib/project-files";
+import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import type { ImprovementTask, Playbook } from "@/lib/types";
 
 const logger = getLogger("playbooks.plan-owners");
@@ -136,13 +138,18 @@ export async function consultPlanOwners(
   return { advice: capText(answers.join("\n\n"), MAX_ADVICE_CHARS, "advice"), unavailable };
 }
 
-/** The file in the checkout, only if it is a regular file really inside it (the content is written by agents). */
-function readInside(root: string, path: string): { exists: false } | { exists: true; content?: string } {
-  const target = join(root, path);
-  if (!existsSync(target)) return { exists: false };
-  const real = realpathSync(target);
-  if (!real.startsWith(`${realpathSync(root)}${sep}`) || !statSync(real).isFile()) return { exists: true };
-  return { exists: true, content: readFileSync(real, "utf8") };
+/**
+ * The file in the checkout, only if it is a regular file really inside it. The content is written by agents, so it is
+ * read as the project's user.
+ */
+function readInside(projectId: string, root: string, path: string): { exists: false } | { exists: true; content?: string } {
+  try {
+    const content = readProjectFile(ensureProjectUnixIdentity(projectId), join(root, path), { inside: root });
+    return content === undefined ? { exists: false } : { exists: true, content };
+  } catch (error) {
+    if (error instanceof ProjectFileError && (error.code === "refused" || error.code === "too_large")) return { exists: true };
+    throw error;
+  }
 }
 
 /** Lines of `a` that `b` does not have, counting repeats. */
@@ -160,7 +167,7 @@ function missingLines(a: string, b: string): string[] {
  * Planned changes to security documents that would weaken them, or that cannot be compared, as sentences for the person.
  * `codeRoot` is the checkout the plan reads. The real diff is checked again when the work is finished.
  */
-export function plannedSecurityWeakening(tasks: readonly ImprovementTask[], codeRoot: string): string[] {
+export function plannedSecurityWeakening(projectId: string, tasks: readonly ImprovementTask[], codeRoot: string): string[] {
   const found: string[] = [];
   for (const file of tasks.flatMap((task) => task.docChange?.files ?? [])) {
     const path = normalizeRepoPath(file.path);
@@ -174,7 +181,7 @@ export function plannedSecurityWeakening(tasks: readonly ImprovementTask[], code
         found.push(unknown);
         continue;
       }
-      const current = readInside(codeRoot, path);
+      const current = readInside(projectId, codeRoot, path);
       let result;
       if (lines) {
         const claimsNew = /^new file mode |^--- \/dev\/null$/m.test(file.unifiedDiff!);

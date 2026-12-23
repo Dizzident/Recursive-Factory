@@ -743,3 +743,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-516 (s-1331): cleanup in commit chains
 
 - [x] it-516: `AGENTS.md` says never to put `rm` or other cleanup in a command chain that commits (`tests/agents-instructions.test.ts`). A written rule only; nothing enforces it
+
+## Application update it-698 (s-1329): links in project folders
+
+- [x] it-698: the git identity, token file, checkout materialisation, submodule file work, working-directory creation and plan reader run as the project user (`lib/project-files.ts`, `tests/project-file-links.test.ts`). Remaining root reads and the rollback delete are in threat-model gap 23; the user switch is only tested as root (CI), not on the live host
