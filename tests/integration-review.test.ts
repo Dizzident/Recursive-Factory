@@ -15,7 +15,7 @@ import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { enqueueIntegration, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
-import { getProjectIntegrationState } from "@/lib/integration-state";
+import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
 import { PUSH_BRANCH_MOVED } from "@/lib/git-network";
 import { pushSessionBranch } from "@/lib/git-runtime";
 import { getLogger } from "@/lib/logging/logger";
@@ -880,7 +880,11 @@ describe("rf/integration while a merge is tried (it-787)", () => {
       ["the worktree is detached", () => void git(integrationPath(), "checkout", "-q", "--detach")],
       ["the branch moved", () => void git(shared(), "update-ref", "refs/heads/rf/integration", "rf/session-a")],
       ["the branch is a symbolic ref", () => void git(shared(), "symbolic-ref", "refs/heads/rf/integration", "refs/heads/rf/session-a")],
-      ["the worktree is gone", () => rmSync(integrationPath(), { recursive: true })]
+      ["the worktree is gone", () => rmSync(integrationPath(), { recursive: true })],
+      ["the app has no record of the commit that passed", () => {
+        const { status, mergedSessionIds, queuedSessionIds } = getProjectIntegrationState(PROJECT);
+        saveProjectIntegrationState(PROJECT, { status, mergedSessionIds, queuedSessionIds });
+      }]
     ])("pushes nothing and raises an item when %s", async (_name, disturb) => {
       await mergedAndPushed();
       disturb();
