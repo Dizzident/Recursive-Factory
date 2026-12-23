@@ -877,3 +877,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-704: planner, builder and follow-up prompts list other in-flight sessions (ids, planned file paths) and recent commit ids, no titles or subjects (`lib/related-work.ts`, `tests/related-work.test.ts`; not tried with a real model)
 - [x] it-525: a tool permission with no browser attached raises an owner-only, Deny-only decision (`lib/claude/permission-requests.ts`, `tests/tool-permission-decision.test.ts`; data schema 22; fakes only)
 - [ ] it-525, person: in `manual` mode with the real CLI, confirm whether it sends `permission_request` or a `control_request` of subtype `can_use_tool`, and which reply it accepts
+## Application update it-751 (s-1371): real-git integration tests in CI
+
+- [x] it-751: `tests/integration-branch.test.ts` no longer skips any group as root (the fixtures belong to the project's user and test git runs as that user); run as the normal user only, including once with the root branch forced on
+- [ ] it-751, person: run the file as root and check that nothing is skipped and all tests pass (`bash scripts/ci-local.sh`, or `gh workflow run CI --ref <branch>`); not run as root in the session
+- [ ] it-751, follow-up: the same for `tests/integration-handback.test.ts`, `tests/git-worktrees.test.ts`, `tests/session-workspace.test.ts` and the other real-git files that skip as root (`grep -n 'skipIf(process.getuid' tests/*.ts`)
