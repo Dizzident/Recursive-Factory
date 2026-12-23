@@ -95,6 +95,77 @@ describe("security collectors never expose secret values", () => {
   });
 });
 
+describe("published port exposure report", () => {
+  /** The "Published ports" line of the report on the checkout at `root`. */
+  async function reportLine(root: string) {
+    const project = makeFactoryProject();
+    const text = await COLLECTORS.container_config({ project, playbook: { id: "x", windowHours: 1 }, now: new Date(), repoRoot: root, env: {} });
+    return text.split("\n").find((line) => line.startsWith("Published ports:"))!;
+  }
+  /** The same line for a planted compose file whose app has `body` under `ports:`. */
+  function portsLine(body: string) {
+    const root = makeTempDir("rf-ports-");
+    writeFileSync(join(root, "docker-compose.yml"), `services:\n  app:\n    ports:\n${body}\n    restart: unless-stopped\n`);
+    return reportLine(root);
+  }
+  const list = (...entries: string[]) => entries.map((entry) => `      - "${entry}"`).join("\n");
+  const OPEN = "not bound to loopback only";
+  const NOTE = "shows the default only";
+
+  it.each([
+    "3000:3000",
+    "3000",
+    "0.0.0.0:3000:3000",
+    "[::]:3000:3000",
+    "${RF_HOST_BIND:-[::]}:3000:3000",
+    "${RF_HOST_BIND:-0.0.0.0}:3000:3000",
+    "${RF_HOST_BIND}:3000:3000",
+    "${RF_HOST_BIND-127.0.0.1}:3000:3000",
+    "${RF_HOST_PORT:-3000}:3000",
+    "192.168.1.10:3000:3000",
+    "localhost:3000:3000",
+    "::1:3000:3000",
+    "127.0.0.2:3000:3000",
+    "127.0.0.10:3000:3000",
+    "${RF_HOST_BIND:-${OTHER:-127.0.0.1}}:3000:3000",
+    "$RF_HOST_BIND:3000:3000",
+    "$${RF_HOST_BIND:-127.0.0.1}:3000:3000"
+  ])("flags %s", async (entry) => {
+    expect(await portsLine(list(entry))).toContain(OPEN);
+  });
+
+  it.each([
+    ["a public entry before a loopback one", list("3000:3000", "127.0.0.1:3001:3001")],
+    ["a loopback entry before a public one", list("127.0.0.1:3001:3001", "3000:3000")],
+    ["a comment between entries", `${list("127.0.0.1:3001:3001")}\n      # debug\n${list("3000:3000")}`],
+    ["a blank line between entries", `${list("127.0.0.1:3001:3001")}\n\n${list("3000:3000")}`],
+    ["a comment before the first entry", `      # debug\n${list("3000:3000")}`]
+  ])("flags %s", async (_name, body) => {
+    const line = await portsLine(body);
+    expect(line).toContain(OPEN);
+    expect(line).toContain("3000:3000");
+  });
+
+  it.each(["127.0.0.1:3000:3000", "[::1]:3000:3000"])("does not flag %s", async (entry) => {
+    const line = await portsLine(list(entry));
+    expect(line).not.toContain(OPEN);
+    expect(line).not.toContain(NOTE);
+  });
+
+  it("does not flag a loopback default, but says a variable can open it", async () => {
+    const line = await portsLine(list("${RF_HOST_BIND:-127.0.0.1}:${RF_HOST_PORT:-3000}:3000"));
+    expect(line).not.toContain(OPEN);
+    expect(line).toContain(NOTE);
+    expect(line).toContain(".env");
+  });
+
+  it("reads the repository's own compose file as loopback by default, with the note", async () => {
+    const line = await reportLine(join(__dirname, ".."));
+    expect(line).not.toContain(OPEN);
+    expect(line).toContain(NOTE);
+  });
+});
+
 describe("owner findings and execution prompts", () => {
   it("security findings become owner-approved, security-labelled improvement tasks; a doc change becomes a documentation task", () => {
     const project = makeFactoryProject();

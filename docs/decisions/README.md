@@ -36,4 +36,5 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0024-npm-audit-as-project-user.md` | The dependency audit runs as the project's user, with the maintenance environment |
 | `0025-owners-joint-review.md` | Owners review together in a members-only chat; code limits what the ranking changes |
 | `0026-disk-maintenance.md` | Disk is freed by deleting only rebuildable folders, as the project user; an alert from 85% |
-| `0027-review-at-integration.md` | The merged change is reviewed before `rf/integration` moves; held work is only sent back or kept out |
+| `0027-published-port-on-loopback.md` | The app's port is published on loopback by default; `RF_HOST_BIND` opens it |
+| `0028-review-at-integration.md` | The merged change is reviewed before `rf/integration` moves; held work is only sent back or kept out |

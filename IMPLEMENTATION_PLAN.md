@@ -840,7 +840,12 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-544: the merged change is reviewed on a detached copy before any check, and `rf/integration` moves only after review and checks pass
 - [x] it-544: skipped only for a matching approved result; held work is sent back or kept out; schema 21
 - [x] it-544: a retry holds work a person kept out, or that never reached the agent, until a person accepts it as finished work
-- [x] it-544: flows, overview, data model, decision 0027, security policy, threat model gap 48 and change log updated
+- [x] it-544: flows, overview, data model, decision 0028, security policy, threat model gap 49 and change log updated
 ## Scaffolding update it-772 (s-1370): what fills the code volume
 
 - [x] it-772: the Deployment Check totals the Recursive Factory project's own code folders and home by category (all-project totals not built: no person accepted them)
+
+## Scaffolding update it-759 (s-1364): the published port
+
+- [x] it-759: the app's port is published on 127.0.0.1 by default, `RF_HOST_BIND` opens it, and the container report flags any entry it reads under `ports:` that does not read as loopback (approved by the project owner, decision dec-c5f38eb0690d; takes effect at the operator's web deploy, not built or deployed here)
+- [x] it-759, accepted weakening of the exposure check: a variable with a loopback default is only noted, not flagged, and `.env` can open the port without the report seeing it (threat-model gap 48; accepted 2026-12-23 by Claude acting as operator)

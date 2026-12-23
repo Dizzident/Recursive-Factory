@@ -23,6 +23,8 @@ Recursive Factory is a web app (Next.js, React, TypeScript, SQLite) in which peo
 
 Both long-lived containers run as root and switch to a project user to spawn project processes. They share the code, data, homes, run and log volumes (`docker-compose.yml`). The app talks to the host over the Unix socket `agent-host.sock` (JSON lines, `lib/agent-host/protocol.ts`).
 
+The app's port is published on the host's loopback by default; `RF_HOST_BIND` opens it to another address (`docker-compose.yml`, `../decisions/0027-published-port-on-loopback.md`).
+
 Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, installs playbook and owner templates, recovers background jobs, reconciles worktrees, starts the host reconcile loop and the dispatcher). Container start runs `scripts/container-entrypoint.sh`.
 
 ## Component map
