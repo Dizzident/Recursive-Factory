@@ -42,7 +42,9 @@ export const MAX_INTEGRATION_RETRIES = 3;
 const GIT_TIMEOUT_MS = 60_000;
 const INSTALL_TIMEOUT_MS = 10 * 60_000;
 const TYPECHECK_TIMEOUT_MS = 5 * 60_000;
-const TEST_TIMEOUT_MS = 10 * 60_000;
+// The whole suite: about 10 minutes on a quiet host, 15 or more on a busy one (other programs, and sessions running
+// their own tests). A run past this limit counts as failed; 10 minutes failed three merges on 2026-12-23 (operator).
+const TEST_TIMEOUT_MS = 30 * 60_000;
 const LINT_TIMEOUT_MS = 5 * 60_000;
 const MAX_NAMED_OVERRIDES = 10;
 const onCommandLine = (settings: string[]) => settings.flatMap((setting) => ["-c", setting]);
