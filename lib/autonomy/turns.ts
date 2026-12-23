@@ -1,4 +1,4 @@
-import { clearFailures } from "@/lib/autonomy/guards";
+import { clearFailures, clearSpendAllowance, withdrawResumeSpendQuestion } from "@/lib/autonomy/guards";
 import { getLogger } from "@/lib/logging/logger";
 import { getSessionById, recordAgentTurn } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
@@ -38,6 +38,8 @@ export function noteAgentTurnEnded(sessionId: string, result: { subtype: string;
   if (session.status === "executing" && result.subtype === "success") {
     // A completed turn means the resumed agent is working again: earlier resume attempts no longer count.
     clearFailures("resume", sessionId);
+    clearSpendAllowance(sessionId);
+    withdrawResumeSpendQuestion(session.projectId, sessionId);
     scheduleFinishedWorkCheck(sessionId);
   }
 }

@@ -1,6 +1,20 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision } from "@/lib/autonomy/decisions";
-import { checkEscalation, failureCount, recordFailure } from "@/lib/autonomy/guards";
+import {
+  allowSessionOverBudget,
+  budgetQuestionKey,
+  checkEscalation,
+  checkSpend,
+  clearSpendAllowance,
+  estimateSessionCostUsd,
+  failureCount,
+  findOpenSpendQuestion,
+  hasSpendAllowance,
+  recordAllowanceUse,
+  recordFailure,
+  resumeSpendRefusedOn,
+  withdrawResumeSpendQuestion
+} from "@/lib/autonomy/guards";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { mayAttemptHostWork } from "@/lib/agent-host/backoff";
@@ -12,6 +26,7 @@ import type { HandBackInfo } from "@/lib/integration-state";
 import { refreshHandBack } from "@/lib/integration-handback";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { sessionWorkingDirectory } from "@/lib/session-workspace";
+import type { GateOutcome } from "@/lib/autonomy/policy";
 import type { Session } from "@/lib/types";
 
 const logger = getLogger("autonomy.recovery");
@@ -32,6 +47,84 @@ export function buildRestartMessage(session: Session, info: HandBackInfo | undef
     return `${RESTART_MESSAGE}\n\nThe approved plan itself is finished; what you were doing when the app restarted is this:\n\n${buildHandBackMessage(handedBack, session.integrationState?.message ?? "", info)}`;
   }
   return RESTART_MESSAGE;
+}
+
+/** The restart message for this session, with the hand-back's instruction refreshed from the branch as it is now. */
+function restartMessageFor(session: Session, gitMode?: GitRuntimeMode): string {
+  const handedBack = session.integrationState?.status;
+  const info =
+    handedBack === "conflict" || handedBack === "checks_failed"
+      ? refreshHandBack(session, { kind: handedBack, cwd: sessionWorkingDirectory(session), mode: gitMode })
+      : undefined;
+  return buildRestartMessage(session, info);
+}
+
+/** Sessions whose restart is under way: the agent has no live runtime yet, but they are not to be restarted or asked about. */
+// Shared across module copies, so the scheduler's recovery and a decision answer see the same restarts.
+const globalRestarts = globalThis as typeof globalThis & { __rfRestartingSessions?: Set<string> };
+const restarting = (globalRestarts.__rfRestartingSessions ??= new Set<string>());
+
+export function isRestarting(sessionId: string): boolean {
+  return restarting.has(sessionId);
+}
+
+/**
+ * Restarts the agent of an interrupted session. `overBudget` uses up the session's allowance: it covers this one attempt,
+ * and is given back only when the agent host was unreachable, so nothing was attempted.
+ */
+export async function restartSession(
+  session: Session,
+  options: { overBudget: boolean; start?: typeof startAgentInBackground; gitMode?: GitRuntimeMode }
+): ReturnType<typeof startAgentInBackground> {
+  const message = restartMessageFor(session, options.gitMode);
+  if (options.overBudget) {
+    clearSpendAllowance(session.id);
+  }
+  let attempted = true;
+  restarting.add(session.id);
+  try {
+    const started = await (options.start ?? startAgentInBackground)({ sessionId: session.id, message });
+    attempted = started.ok || !started.hostUnreachable;
+    return started;
+  } finally {
+    restarting.delete(session.id);
+    if (options.overBudget) {
+      if (attempted) {
+        recordAllowanceUse(session.projectId, session.id, "restart the agent");
+      } else {
+        allowSessionOverBudget(session.id);
+      }
+    }
+  }
+}
+
+/** A resume would go over the budget: asks, unless a question is open or "Not now" was the answer today. */
+function askResumeSpend(session: Session, title: string, spend: GateOutcome, now: Date): RecoveryOutcome {
+  const { id: sessionId, projectId } = session;
+  if (findOpenSpendQuestion(projectId, (action) => action.type === "resume_session" && action.sessionId === sessionId)) {
+    return "asked";
+  }
+  const day = now.toISOString().slice(0, 10);
+  const { key, refused } = budgetQuestionKey(projectId, `spend:resume:${sessionId}:${day}`, "later");
+  if (refused || resumeSpendRefusedOn(projectId, sessionId, day)) {
+    return "skipped";
+  }
+  requestDecision({
+    projectId,
+    dedupeKey: key,
+    title: `Over budget: resume ${title}`,
+    question: "This work stopped when the app restarted, and picking it up again would go over your Claude budget. Do you want to allow it?",
+    context: `${spend.reason}\n\nAllowing it restarts the agent once; your limits stay as they are. "Not now" leaves the work paused: the app asks again on a later day, or resumes it by itself once it fits the budget.`,
+    options: [
+      { id: "retry", label: "Allow it", description: "Restart the agent this once." },
+      { id: "later", label: "Not now", description: "Leave the work paused." },
+      { id: "stop", label: "Stop this work", description: "Mark the session as failed." }
+    ],
+    ruleId: spend.ruleId,
+    link: `/projects/${projectId}/sessions/${sessionId}`,
+    action: { type: "resume_session", sessionId }
+  });
+  return "asked";
 }
 
 /** A session that went quiet this recently may be a person opening it right now; leave it alone for a moment. */
@@ -76,14 +169,19 @@ export interface RecoveryDeps {
  * instead of another retry.
  */
 export async function recoverInterruptedSessions(deps: RecoveryDeps = {}): Promise<Array<{ sessionId: string; outcome: RecoveryOutcome }>> {
-  const start = deps.start ?? startAgentInBackground;
   const results: Array<{ sessionId: string; outcome: RecoveryOutcome }> = [];
   // The agent host was unreachable a moment ago: wait out the backoff instead of trying (and counting failures) again.
   if (!mayAttemptHostWork(deps.now?.getTime())) {
     logger.info("recovery waits for the agent host (backoff)");
     return results;
   }
+  /** Resumed in this pass, per project: their cost is not in the ledger yet. */
+  const resumed = new Map<string, number>();
   for (const session of findInterruptedSessions(deps.now)) {
+    // The list was made before this pass started restarting agents; an answer may have started this one meanwhile.
+    if (isRestarting(session.id) || hasLiveRuntimeForAppSession(session.id) || hasHostOwnedRuntimeForAppSession(session.id)) {
+      continue;
+    }
     const rules = loadPolicy(session.projectId).rules;
     const context = { projectId: session.projectId, sessionId: session.id };
     const link = `/projects/${session.projectId}/sessions/${session.id}`;
@@ -114,12 +212,17 @@ export async function recoverInterruptedSessions(deps: RecoveryDeps = {}): Promi
     }
 
     try {
-      const handedBack = session.integrationState?.status;
-      const info =
-        handedBack === "conflict" || handedBack === "checks_failed"
-          ? refreshHandBack(session, { kind: handedBack, cwd: sessionWorkingDirectory(session), mode: deps.gitMode })
-          : undefined;
-      const started = await start({ sessionId: session.id, message: buildRestartMessage(session, info) });
+      const now = deps.now ?? new Date();
+      const before = resumed.get(session.projectId) ?? 0;
+      const spend = checkSpend(rules, session.projectId, estimateSessionCostUsd(session.projectId, now) * (before + 1), now);
+      const overBudget = spend.outcome === "ask";
+      if (overBudget && !hasSpendAllowance(session.id)) {
+        // The session stays executing and nothing counts as a failed resume.
+        results.push({ sessionId: session.id, outcome: askResumeSpend(session, title, spend, now) });
+        continue;
+      }
+      withdrawResumeSpendQuestion(session.projectId, session.id);
+      const started = await restartSession(session, { overBudget, start: deps.start, gitMode: deps.gitMode });
       if (!started.ok && started.hostUnreachable) {
         // Not the session's fault and nothing is lost: the attempt does not count, and the rest wait for the host too.
         logger.warn("agent host unreachable, recovery postponed", { ...context, reason: started.reason });
@@ -128,6 +231,7 @@ export async function recoverInterruptedSessions(deps: RecoveryDeps = {}): Promi
       }
       recordFailure("resume", session.id);
       if (started.ok) {
+        resumed.set(session.projectId, before + 1);
         recordAutopilotEvent({
           projectId: session.projectId,
           ruleId: "escalation",
