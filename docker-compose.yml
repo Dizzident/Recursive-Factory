@@ -1,6 +1,8 @@
 services:
   app:
     image: recursive-factory:local
+    # Reaps orphaned children (git and shells run as project users); without it they pile up as zombies.
+    init: true
     build:
       context: .
       dockerfile: Dockerfile
@@ -43,6 +45,8 @@ services:
   # Same image; no database, no app secrets, no GitHub credentials. See docs/AGENT_HOST.md.
   agent-host:
     image: recursive-factory:local
+    # Node as PID 1 never reaped orphans: 73,289 zombie git processes filled the pids limit on 2026-12-23 and no agent could fork.
+    init: true
     build:
       context: .
       dockerfile: Dockerfile

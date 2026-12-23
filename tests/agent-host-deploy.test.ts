@@ -28,6 +28,12 @@ describe("compose: the agent host service", () => {
     expect(host).toMatch(/RF_ROLE: agent-host/);
   });
 
+  it("runs both the host and the app under an init process that reaps orphaned children", () => {
+    // Node as PID 1 does not reap: on 2026-12-23 orphaned git processes filled the host's pids limit and no agent could fork.
+    expect(service("agent-host")).toMatch(/^ {4}init: true$/m);
+    expect(service("app")).toMatch(/^ {4}init: true$/m);
+  });
+
   it("shares the data, code, homes and run volumes with the app", () => {
     for (const name of ["app", "agent-host"]) {
       const block = service(name);
