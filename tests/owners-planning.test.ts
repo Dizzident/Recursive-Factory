@@ -15,7 +15,8 @@ vi.mock("@/lib/logging/logger", async (original) => {
 });
 
 import { gatePlanWithoutReview, launchBatch } from "@/lib/autonomy/dispatcher";
-import { clearFailures, failureCount } from "@/lib/autonomy/guards";
+import { clearFailures, failureCount, hasSpendAllowance } from "@/lib/autonomy/guards";
+import { recoverInterruptedSessions } from "@/lib/autonomy/recovery";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import {
   createDocumentationTask,
@@ -28,7 +29,9 @@ import {
   listImprovementTasks,
   listPlaybookRuns,
   listPlaybooks,
-  patchSession
+  patchSession,
+  recordClaudeUsage,
+  transitionSessionStatus
 } from "@/lib/mock-db";
 import { askOwner } from "@/lib/playbooks/consult";
 import { consultPlanOwners, isSensitivePath, needsPlanningConsult } from "@/lib/playbooks/plan-owners";
@@ -154,12 +157,75 @@ describe("which batches consult", () => {
   });
 });
 
+describe("revising a plan over budget", () => {
+  /** The owners ask for changes; by then the project has spent enough that another session would not fit. */
+  function sentBack() {
+    owners();
+    setPolicy("balanced", { spend: { dailyUsd: 100, monthlyUsd: 1000 } });
+    const fake = claude({ verdict: { decision: "request_changes", summary: "No.", reasons: ["Keep per-project users"] } });
+    let spent = false;
+    const oneShot = async (input: ClaudeOneShotInput) => {
+      if (!isConsult(input) && !spent) {
+        spent = true;
+        recordClaudeUsage({ projectId: PROJECT, source: "session", costUsd: 65 });
+      }
+      return fake.oneShot(input);
+    };
+    return { oneShot, ...planner(["lib/project-user-runtime.ts"]) };
+  }
+  const change = () => codeTask("Change the sandbox in lib/project-user-runtime.ts");
+
+  it("writes only the first plan and asks a person to approve it, with the reason", async () => {
+    const { oneShot, prompts, planRunner } = sentBack();
+    const result = await launchBatch(PROJECT, [change()], { planRunner, startAgent, owner: { oneShot } });
+    expect(prompts).toHaveLength(1);
+    expect(result).toMatchObject({ status: "dispatched", plan: "asked" });
+    expect(decisions()).toHaveLength(1);
+    expect(decisions()[0].decision?.action.type).toBe("approve_plan");
+    expect(decisions()[0].detail).toMatch(/not revised as the owners asked\. Claude has cost \$65\.00 today/);
+  });
+
+  const uses = () => listAutopilotAudit(PROJECT).filter((entry) => entry.summary.includes("over-budget allowance"));
+
+  async function allowedAndSentBack() {
+    const { oneShot, prompts, planRunner } = sentBack();
+    const allowed = [{ ...change(), spendApprovedAt: new Date().toISOString() }];
+    const result = await launchBatch(PROJECT, allowed, { planRunner, startAgent, owner: { oneShot } });
+    return { prompts, result: result as { sessionId: string; plan: string } };
+  }
+
+  it("revises allowed work once, then asks a person instead of revising again", async () => {
+    const { prompts, result } = await allowedAndSentBack();
+    // The first plan and one revision: the owners still object, and the second revision is not covered.
+    expect(prompts).toHaveLength(2);
+    expect(uses()).toHaveLength(1);
+    expect(hasSpendAllowance(result.sessionId)).toBe(false);
+    expect(result.plan).toBe("asked");
+    expect(decisions()[0].detail).toContain("not revised as the owners asked");
+  });
+
+  it("asks again before a restart once a revision has used the allowance", async () => {
+    const { result } = await allowedAndSentBack();
+    transitionSessionStatus(result.sessionId, "executing");
+    setPolicy("balanced", { spend: { dailyUsd: 1, monthlyUsd: 1000 } });
+    const start = vi.fn(startAgent);
+    const results = await recoverInterruptedSessions({ start, now: new Date(Date.now() + 10 * 60_000) });
+    expect(results).toEqual([{ sessionId: result.sessionId, outcome: "asked" }]);
+    expect(start).not.toHaveBeenCalled();
+    expect(decisions().filter((item) => item.decision?.ruleId === "spend")).toHaveLength(1);
+    expect(uses()).toHaveLength(1);
+  });
+});
+
 describe("an owner that cannot be consulted", () => {
   it("is logged and sends the plan to the user when the budget refuses it, under every policy", async () => {
     owners();
     setPolicy("autonomous", { spend: { dailyUsd: 0, monthlyUsd: 0 } });
     const fake = claude();
-    const result = await launchBatch(PROJECT, [codeTask("Change the sandbox rules")], { planRunner: planner().planRunner, startAgent, owner: { oneShot: fake.oneShot } });
+    // A person allowed the batch over budget, so it is planned; owner runs still have no budget.
+    const queued = codeTask("Change the sandbox rules");
+    const allowed = [{ ...queued, spendApprovedAt: new Date().toISOString() }];
+    const result = await launchBatch(PROJECT, allowed, { planRunner: planner().planRunner, startAgent, owner: { oneShot: fake.oneShot } });
     expect(fake.consults).toHaveLength(0);
     expect(result).toMatchObject({ plan: "asked" });
     expect(decisions()[0].detail).toContain("Security could not be consulted before planning (it would go over your Claude budget)");
