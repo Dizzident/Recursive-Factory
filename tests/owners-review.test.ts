@@ -906,7 +906,8 @@ describe("the change an owner reviews", () => {
     };
     const change = await readSessionChange(session.id, runner as never);
     expect(change?.files).toEqual(["lib/own.ts"]);
-    expect(bases[0]).toBe("rf/integration...HEAD");
+    // Calls without a range (resolving HEAD) are not a base.
+    expect(bases.find(Boolean)).toBe("rf/integration...HEAD");
   });
 
   it("falls back to the default branch when there is no integration branch", async () => {

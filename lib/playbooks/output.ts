@@ -3,6 +3,7 @@ import { describeDocChange } from "@/lib/playbooks/doc-change";
 import { OWNER_TASK_LABELS } from "@/lib/playbooks/owner-templates";
 import { applyReviewerGrades, reviewTargetsOf } from "@/lib/playbooks/grading";
 import { createProposalsFromReport } from "@/lib/playbooks/proposals";
+import { supervisionDigestLines } from "@/lib/playbooks/supervision-metrics";
 import { redactText } from "@/lib/playbooks/text";
 import type { AttentionItem, Playbook, PlaybookReport, PlaybookRun } from "@/lib/types";
 
@@ -46,6 +47,9 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
   const isOrchestrator = playbook.category === "orchestrator";
   const link = runLink(playbook, run);
   let digestWritten = false;
+  // Computed here, so installed orchestrators report them without a change to their prompts.
+  const measures = isOrchestrator ? supervisionDigestLines(playbook.projectId, now) : [];
+  const withMeasures = (detail: string) => (measures.length ? `${detail}\n\n${measures.join("\n")}` : detail);
 
   const attentionFindings = report.findings.filter((finding) => finding.kind === "attention");
   for (const finding of attentionFindings.slice(0, MAX_ATTENTION_ITEMS_PER_RUN)) {
@@ -57,7 +61,7 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
       projectId: playbook.projectId,
       severity: finding.severity,
       title: isDigest ? digestTitle(now) : finding.title,
-      detail: finding.detail,
+      detail: isDigest ? withMeasures(finding.detail) : finding.detail,
       recommendation: finding.recommendation,
       link,
       sourceRunId: run.id,
@@ -73,7 +77,7 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
       projectId: playbook.projectId,
       severity: HEALTH_SEVERITY[report.health],
       title: digestTitle(now),
-      detail: `${report.summary}\n\nHealth: ${report.health}. Findings: ${counts.attention ?? 0} need attention, ${counts.improvement ?? 0} improvements, ${counts.info ?? 0} informational.`,
+      detail: withMeasures(`${report.summary}\n\nHealth: ${report.health}. Findings: ${counts.attention ?? 0} need attention, ${counts.improvement ?? 0} improvements, ${counts.info ?? 0} informational.`),
       recommendation: "Open the run report for the details.",
       link,
       sourceRunId: run.id,

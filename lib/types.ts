@@ -113,6 +113,8 @@ export interface Session {
   planCommit?: string;
   /** Why an approved session has not started yet (no free slot, or an area conflict with a running session). */
   waitReason?: string;
+  /** Builder-instruction versions an owner review accepted on this session, waiting for the session to be completed. */
+  instructionCandidates?: InstructionCandidate[];
   /** Where the session's accepted branch is in the integration flow. */
   integrationState?: IntegrationState;
   context?: SessionContext;
@@ -495,10 +497,79 @@ export interface Playbook {
   ownedPaths?: string[];
   /** Glob patterns of paths this playbook must review when work changes them. */
   reviewPaths?: string[];
+  /** Owner playbooks: the workflow steps this owner gives instructions to. Absent on an owner means both. */
+  supervises?: SupervisedStep[];
+  /** The owner's accepted builder instructions (lib/playbooks/builder-instructions.ts). Set only by accepted work. */
+  builderInstructions?: AcceptedInstructions;
   /** Set by the seeder so templates can be recognised (and never re-created after deletion edits). */
   templateKey?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/** Steps a supervising playbook instructs. Open to more (a later Quality Manager). */
+export const SUPERVISED_STEPS = ["plan", "build"] as const;
+export type SupervisedStep = (typeof SUPERVISED_STEPS)[number];
+
+/** Which version of an owner's builder-instructions file is in force. */
+export interface AcceptedInstructions {
+  path: string;
+  /** The git blob the owner reviewed; the only text read for rules. Absent once an accepted change deleted the file. */
+  blobId?: string;
+  acceptedAt: string;
+  /** When the first version was accepted (the digest compares before and after this). */
+  firstAcceptedAt: string;
+  sessionId: string;
+}
+
+/** A version of an instructions file that an owner review accepted and that takes effect when its session is completed. */
+export interface InstructionCandidate {
+  ownerId: string;
+  path: string;
+  /** The commit the owner reviewed. */
+  commit: string;
+  /** Absent when the change deletes the file. */
+  blobId?: string;
+  /** What was in force when it was reviewed: it is not activated once that has changed. */
+  previousBlobId?: string;
+  needsPerson: boolean;
+  /** The added (`+`) and removed (`-`) rule lines, redacted, and why a person is needed. */
+  lines: string[];
+  reasons: string[];
+  createdAt: string;
+}
+
+export interface InstructionOccurrence {
+  sessionId: string;
+  kind: "plan" | "work";
+  /** Redacted, capped excerpt of the change the owner asked for. */
+  reason: string;
+  at: string;
+}
+
+/** A standing rule an owner proposed after asking for changes. It becomes a documentation task once it recurs. */
+export interface InstructionProposal {
+  id: string;
+  projectId: string;
+  ownerPlaybookId: string;
+  rule: string;
+  when: string;
+  why: string;
+  occurrences: InstructionOccurrence[];
+  status: "open" | "queued" | "applied";
+  markedRecurring?: boolean;
+  taskId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** What an owner may add to a `request_changes` verdict. */
+export interface InstructionProposalInput {
+  rule: string;
+  when?: string;
+  why?: string;
+  sameAs?: string;
+  recurring?: boolean;
 }
 
 export type PlaybookRunStatus = "queued" | "running" | "completed" | "failed" | "stopped_budget" | "stopped_timeout";
@@ -628,7 +699,7 @@ export interface HardStopFinding {
 
 export type OwnerVerdict = (
   | { decision: "approve"; summary: string }
-  | { decision: "request_changes"; summary: string; reasons: string[] }
+  | { decision: "request_changes"; summary: string; reasons: string[]; instructionProposal?: InstructionProposalInput }
   | { decision: "escalate"; summary: string; recommendation: string }
 ) & { hardStops?: HardStopFinding[] };
 
@@ -768,7 +839,8 @@ export interface DecisionOption {
 /** What answering a decision continues. The payload carries only ids, never secrets. */
 export type DecisionAction =
   | { type: "approve_plan"; sessionId: string }
-  | { type: "accept_work"; sessionId: string }
+  /** `instructionVersions`: the builder-instruction versions this decision shows; only its yes activates those. */
+  | { type: "accept_work"; sessionId: string; instructionVersions?: string[] }
   | { type: "agent_question"; sessionId: string }
   | { type: "resume_session"; sessionId: string }
   | { type: "dispatch_tasks"; taskIds: string[] }
