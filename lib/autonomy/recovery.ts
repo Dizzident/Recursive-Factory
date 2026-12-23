@@ -60,7 +60,9 @@ function restartMessageFor(session: Session, gitMode?: GitRuntimeMode): string {
 }
 
 /** Sessions whose restart is under way: the agent has no live runtime yet, but they are not to be restarted or asked about. */
-const restarting = new Set<string>();
+// Shared across module copies, so the scheduler's recovery and a decision answer see the same restarts.
+const globalRestarts = globalThis as typeof globalThis & { __rfRestartingSessions?: Set<string> };
+const restarting = (globalRestarts.__rfRestartingSessions ??= new Set<string>());
 
 export function isRestarting(sessionId: string): boolean {
   return restarting.has(sessionId);

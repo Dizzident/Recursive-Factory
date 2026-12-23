@@ -16,7 +16,7 @@ import { answerDecision } from "@/lib/autonomy/decisions";
 import { setPolicy } from "./autonomy-helpers";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { findLiveRuntimeTabForAppSession, hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
-import { findInterruptedSessions, recoverInterruptedSessions, RESTART_MESSAGE } from "@/lib/autonomy/recovery";
+import { findInterruptedSessions, recoverInterruptedSessions, restartSession, RESTART_MESSAGE } from "@/lib/autonomy/recovery";
 import { noteAgentTurnEnded } from "@/lib/autonomy/turns";
 import { allowSessionOverBudget, checkEscalation, failureCount, hasSpendAllowance } from "@/lib/autonomy/guards";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
@@ -266,6 +266,20 @@ describe("the budget check before resuming", () => {
     release();
     await answering;
     expect(start).not.toHaveBeenCalled();
+  });
+
+  it("shows a restart under way to a second copy of the module (Next.js loads modules more than once)", async () => {
+    const session = executingSession({ idle: false });
+    let release = () => {};
+    const start = () => new Promise<Awaited<ReturnType<typeof started>>>((resolve) => (release = () => resolve({ ok: true, runtimeSessionId: "rs", alreadyRunning: false })));
+    const running = restartSession(session, { overBudget: false, start });
+    vi.resetModules();
+    const copy = await import("@/lib/autonomy/recovery");
+    expect(copy.restartSession).not.toBe(restartSession);
+    expect(copy.isRestarting(session.id)).toBe(true);
+    release();
+    await running;
+    expect(copy.isRestarting(session.id)).toBe(false);
   });
 
   it("'Allow it' covers one restart, shows the use in the audit list and asks again for the next one", async () => {
