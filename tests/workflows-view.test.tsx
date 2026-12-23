@@ -11,9 +11,10 @@ import { diffTokens } from "@/lib/workflows/view/sequence";
 import type { StepState, ThreadMessage } from "@/lib/workflows/types";
 
 // Three reviews are enough for what these tests draw.
+const OWN_REVIEWS = ["ux_review", "quality_manager_review"];
 const steps = builtinDefinition("p-x", "change-delivery")!
-  .steps.filter((step) => step.id !== "ux_review")
-  .map((step) => ({ ...step, needs: step.needs.filter((need) => need !== "ux_review") }));
+  .steps.filter((step) => !OWN_REVIEWS.includes(step.id))
+  .map((step) => ({ ...step, needs: step.needs.filter((need) => !OWN_REVIEWS.includes(need)) }));
 const graph = layoutGraph(steps);
 
 function run(states: Record<string, Partial<StepState>>, extra: Partial<RunView> = {}): RunView {

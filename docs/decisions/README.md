@@ -39,4 +39,5 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0027-published-port-on-loopback.md` | The app's port is published on loopback by default; `RF_HOST_BIND` opens it |
 | `0028-durable-project-cleanup.md` | Deleting a project records what is left to remove and retries it; contents are removed as the project user |
 | `0029-live-refresh-change-counters.md` | Open pages poll per-project change counters and refetch when they move |
-| `0030-review-at-integration.md` | The merged change is reviewed before `rf/integration` moves; held work is only sent back or kept out |
+| `0030-quality-manager-owner.md` | A Quality Manager tries to break every finished change; its findings need evidence and its approval replaces nobody's |
+| `0031-review-at-integration.md` | The merged change is reviewed before `rf/integration` moves; held work is only sent back or kept out |

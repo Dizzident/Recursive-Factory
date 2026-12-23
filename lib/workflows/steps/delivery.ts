@@ -3,9 +3,9 @@ import { askForPlanApproval, gatePlanWithoutReview, planBatch, replanAfterOwnerR
 import type { PlanReviewPhase } from "@/lib/autonomy/dispatcher";
 import { checkFinishedTurn, concludeFinishedTurn, defaultCheckoutRunner, isReviewable } from "@/lib/autonomy/finished-work";
 import { integrationEnabled } from "@/lib/integration";
-import { getAttentionItem, getSessionById } from "@/lib/mock-db";
+import { getAttentionItem, getSessionById, listPlaybooks } from "@/lib/mock-db";
 import { isSlotReserved } from "@/lib/parallel/capacity";
-import { UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
+import { QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, reviewChangeAsOwner, withIntegrationRequests } from "@/lib/playbooks/owner-review";
 import type { ChangeSet, OwnerDecisionSummary, OwnerGateResult, PreviousRound } from "@/lib/playbooks/owner-review";
 import { updateRun } from "@/lib/workflows/store";
@@ -149,25 +149,28 @@ export const checks = guarded(async (context, bag) => {
   };
 });
 
-const isUxReview = (step: StepDefinition) => step.uses === "delivery.owner_review" && step.params?.templateKey === UX_DESIGNER_TEMPLATE_KEY;
+/** Owners with a review step of their own that "*others" covers instead where a run lacks a usable one. */
+const OWN_STEP_KEYS = [UX_DESIGNER_TEMPLATE_KEY, QUALITY_MANAGER_TEMPLATE_KEY] as const;
+
+const isReviewOf = (step: StepDefinition, templateKey: string) => step.uses === "delivery.owner_review" && step.params?.templateKey === templateKey;
 
 /**
- * Whether the run has a UX review of its own: one that runs after the checks and is a direct input (`needs`) of every
- * acceptance step. Anything else (an old saved copy, a removed or rewired step) leaves the UX Designer to "*others".
+ * Whether the run has a review of this owner's own: one that runs after the checks and is a direct input (`needs`) of
+ * every acceptance step. Anything else (an old saved copy, a removed or rewired step) leaves the owner to "*others".
  */
-function hasUxReviewStep(steps: readonly StepDefinition[]): boolean {
+function hasOwnReviewStep(steps: readonly StepDefinition[], templateKey: string): boolean {
   const acceptances = steps.filter((step) => step.uses === "delivery.acceptance");
   const checks = steps.filter((step) => step.uses === "delivery.checks").map((step) => step.id);
   return (
     acceptances.length > 0 &&
-    steps.some((review) => isUxReview(review) && acceptances.every((acceptance) => acceptance.needs.includes(review.id)) && checks.some((id) => ancestorsOf(steps, review.id).has(id)))
+    steps.some((review) => isReviewOf(review, templateKey) && acceptances.every((acceptance) => acceptance.needs.includes(review.id)) && checks.some((id) => ancestorsOf(steps, review.id).has(id)))
   );
 }
 
 /** Which owners a review step stands for: one named role, or every other owner of the changed files. */
-function selects(templateKey: string | undefined, ownerKey: string | undefined, uxReviewed = false): boolean {
+function selects(templateKey: string | undefined, ownerKey: string | undefined, reviewedByOwnStep: ReadonlySet<string> = new Set()): boolean {
   if (templateKey !== "*others") return ownerKey === templateKey;
-  return ownerKey !== "architect-owner" && ownerKey !== "security-owner" && !(uxReviewed && ownerKey === UX_DESIGNER_TEMPLATE_KEY);
+  return ownerKey !== "architect-owner" && ownerKey !== "security-owner" && !(ownerKey && reviewedByOwnStep.has(ownerKey));
 }
 
 /**
@@ -204,8 +207,8 @@ export const ownerReview = guarded(async (context, bag) => {
   const upstream = acceptanceStep ? ancestorsOf(run.steps, acceptanceStep.id) : new Set<string>();
   const securityReviews = run.steps.some((entry) => entry.uses === "delivery.owner_review" && entry.params?.templateKey === "security-owner" && upstream.has(entry.id));
   const skip = securityReviews ? { sessionId, change, log: selects(step.params?.templateKey, "architect-owner") } : undefined;
-  const uxReviewed = hasUxReviewStep(run.steps);
-  const matches = ownerMatches(run.projectId, change.files, skip).filter((match) => selects(step.params?.templateKey, (match.playbook as { templateKey?: string }).templateKey, uxReviewed));
+  const ownSteps = new Set<string>(OWN_STEP_KEYS.filter((key) => hasOwnReviewStep(run.steps, key)));
+  const matches = ownerMatches(run.projectId, change.files, skip).filter((match) => selects(step.params?.templateKey, (match.playbook as { templateKey?: string }).templateKey, ownSteps));
   if (!matches.length) return { status: "skipped", detail: `${step.role}: nothing in the change needs this review.`, silent: true };
   const decisions: OwnerDecisionSummary[] = [];
   // The plan step says the plan's text, which its planner wrote: reviewers get what a person said from the records only.
@@ -245,15 +248,19 @@ export const acceptance = guarded(async (context, bag) => {
   let unreadable = false;
   // What each owner step judged; the reviews only count as approval of one commit when all judged the same.
   const judged: Array<JudgedChange | undefined> = [];
+  // Where "*others" stands in for the Quality Manager, a blocked or cancelled one leaves it unasked too.
+  const standsIn = !hasOwnReviewStep(context.run.steps, QUALITY_MANAGER_TEMPLATE_KEY) && listPlaybooks({ projectIds: [context.run.projectId] }).some((playbook) => playbook.templateKey === QUALITY_MANAGER_TEMPLATE_KEY);
   for (const review of reviews) {
     const data = review.state.data as { decisions?: OwnerDecisionSummary[]; files?: string[]; unreadable?: boolean; judged?: JudgedChange } | undefined;
     if (data?.decisions?.length) judged.push(data.judged);
     unreadable ||= Boolean(data?.unreadable);
     decisions.push(...(data?.decisions ?? []));
     data?.files?.forEach((file) => files.add(file));
-    // A review that crashed or ran out of budget is never an approval; nor is a UX review that was blocked or cancelled.
-    const unfinishedUx = isUxReview(review.definition) && review.state.status === "skipped" && (review.state.skip === "blocked" || review.state.skip === "cancelled");
-    if (unfinishedUx || (review.state.status === "done" && review.state.outcome === "failed" && !data?.decisions)) {
+    // A review that crashed or ran out of budget is never an approval; nor is a UX or Quality review that was blocked or
+    // cancelled.
+    const required = OWN_STEP_KEYS.some((key) => isReviewOf(review.definition, key)) || (standsIn && isReviewOf(review.definition, "*others"));
+    const unfinished = required && review.state.status === "skipped" && (review.state.skip === "blocked" || review.state.skip === "cancelled");
+    if (unfinished || (review.state.status === "done" && review.state.outcome === "failed" && !data?.decisions)) {
       decisions.push({ ownerId: review.definition.id, ownerName: review.definition.role, decision: "unavailable", summary: review.state.detail ?? "The review did not run." });
     }
   }

@@ -31,6 +31,7 @@ import { decodeCursor, encodeCursor, likePattern, nextDay, pageSize } from "@/li
 import type { Cursor, ListFilters, Page, PageRequest } from "@/lib/list-query";
 import type { ListScope } from "@/lib/list-scope";
 import { MAX_STEPS } from "@/lib/workflows/limits";
+import { ancestorsOf } from "@/lib/workflows/validate";
 import type { StepDefinition, ThreadMessage, WorkflowDefinition, WorkflowRun, WorkflowVersion } from "@/lib/workflows/types";
 import { defaultSessionBranch, removeProjectWorktrees } from "@/lib/git-worktrees";
 import {
@@ -40,7 +41,7 @@ import {
   DEFAULT_PLAN_LANE_SIZE,
   normalizeLimit
 } from "@/lib/parallel/limits";
-import { OWNER_TEMPLATES, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
+import { FACTORY_ONLY_OWNER_TEMPLATE_KEYS, OWNER_TEMPLATES, QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { detectOwnershipOverlap, matchesAny, MAX_PATTERNS, parsePatterns } from "@/lib/playbooks/ownership";
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type {
@@ -130,7 +131,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "22";
+export const CURRENT_DATA_SCHEMA_VERSION = "23";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -536,6 +537,9 @@ export function listProjectCleanups(): ProjectCleanup[] {
 
 /** Metadata key of a project's latest CI results (lib/ci-watch/state.ts); deleted with the project. */
 export const ciStateKey = (projectId: string) => `ci_state:${projectId}`;
+
+/** Metadata key of a project's recorded test results (lib/playbooks/test-reruns.ts); deleted with the project. */
+export const testRerunsKey = (projectId: string) => `test_reruns:${projectId}`;
 
 /** `sourceSessionId` of tasks the CI watch raises. Their text quotes CI logs, so fewer people see it. */
 export const CI_WATCH_SOURCE = "ci-watch";
@@ -1620,12 +1624,126 @@ function applyUpgradeToV21(): void {
 }
 
 /**
- * v22: the integration review. New optional session fields (`reviewRecord`, `integrationState.reviewRequests`,
+ * v22: saved change-delivery workflows get the Quality Manager's "Quality review" (after the checks, before acceptance)
+ * and release workflows its release review (beside the Architect's and Security's; the QA journeys slot stays), and the
+ * old name of the other owners' step is changed. Each change is made as a new workflow version and only to what is still
+ * as shipped; people's edits stay. Where they leave no place for a step, the step is not added and the factory project
+ * gets an inbox item. The steps are written out here, not taken from the templates. Safe to run twice and on an empty
+ * database.
+ */
+function applyUpgradeToV22(): void {
+  const templateKey = "quality-manager-owner";
+  const oldName = "Quality Manager review";
+  const newName = "Other owners' review";
+  for (const definition of listRecords<WorkflowDefinition>("workflow_definition")) {
+    if (definition.templateKey !== "change-delivery" && definition.templateKey !== "release") continue;
+    const delivery = definition.templateKey === "change-delivery";
+    const context = { projectId: definition.projectId, workflowId: definition.id };
+    const has = (id: string) => definition.steps.some((step) => step.id === id);
+    const notes: string[] = [];
+    let steps = definition.steps;
+    if (delivery) {
+      steps = steps.map((step) => {
+        if (step.uses !== "delivery.owner_review" || step.params?.templateKey !== "*others" || (step.name !== oldName && step.role !== oldName)) return step;
+        notes.push(`Renamed the other owners' review.`);
+        return { ...step, name: step.name === oldName ? newName : step.name, role: step.role === oldName ? newName : step.role };
+      });
+    }
+    const uses = delivery ? "delivery.owner_review" : "release_review";
+    if (!definition.steps.some((step) => step.uses === uses && step.params?.templateKey === templateKey)) {
+      const id = delivery ? "quality_manager_review" : "quality_release";
+      let added: StepDefinition | undefined;
+      let problem: string | undefined;
+      // The step that waits for the reviews: every acceptance step, or the release gate.
+      let waits: (step: StepDefinition) => boolean = () => false;
+      let before = -1;
+      if (delivery) {
+        const checks = steps.find((step) => step.uses === "delivery.checks");
+        const acceptance = steps.findIndex((step) => step.uses === "delivery.acceptance");
+        if (!checks || acceptance < 0) problem = "it has no checks or acceptance step";
+        else {
+          added = { id, name: "Quality review", role: "Quality review", kind: "owner", uses, params: { templateKey }, needs: [checks.id], guard: true };
+          waits = (step) => step.uses === "delivery.acceptance";
+          const others = steps.findIndex((step) => step.uses === "delivery.owner_review" && step.params?.templateKey === "*others");
+          before = others >= 0 && others < acceptance ? others : acceptance;
+        }
+      } else {
+        const gate = steps.find((step) => step.id === "release_gate" && step.uses === "join" && step.join);
+        // An "ask" step without a topic asks for the merge.
+        const merges = steps.filter((step) => step.uses === "ask" && step.params?.topic !== "deploy");
+        if (!gate) problem = "it has no Release reviews step";
+        else if (merges.some((merge) => !ancestorsOf(steps, merge.id).has(gate.id))) problem = "the merge no longer waits for the release reviews";
+        else {
+          const peer = steps.find((step) => step.id === "architect_release") ?? steps.find((step) => step.id === "security_release");
+          added = {
+            id,
+            name: "Quality Manager release review",
+            role: "Quality Manager",
+            kind: "owner",
+            uses,
+            params: {
+              templateKey,
+              question:
+                "Release review: check each user journey you own against the combined work on rf/integration, from the code and the tests only (you run nothing and see no rendered page). May it go to the main branch?"
+            },
+            needs: has("qa_journeys") ? ["qa_journeys"] : [...(peer?.needs ?? [])],
+            guard: true
+          };
+          waits = (step) => step.id === gate.id;
+          before = steps.indexOf(gate);
+        }
+      }
+      if (added && has(id)) problem = "the step id is taken";
+      else if (added && steps.length >= MAX_STEPS) problem = "the step limit is reached";
+      if (added && !problem) {
+        steps = steps.map((step) => {
+          if (!waits(step)) return step;
+          // Listed before the other owners' step, as in the shipped copy.
+          const at = step.needs.indexOf("quality_review");
+          return { ...step, needs: at < 0 ? [...step.needs, id] : [...step.needs.slice(0, at), id, ...step.needs.slice(at)] };
+        });
+        steps.splice(before, 0, added);
+        notes.push(`Added "${added.name}".`);
+      } else {
+        logger.warn("Quality Manager step not added to a saved workflow", { ...context, reason: problem });
+        const title = `${definition.name}: no Quality Manager review was added`;
+        const open = listAttentionItems({ projectIds: [definition.projectId], status: "open" }).some((item) => item.title === title);
+        if (definition.projectId === TEMPLATE_PROJECT_ID && !open) {
+          createAttentionItem({
+            projectId: definition.projectId,
+            severity: "warning",
+            title,
+            detail: `Your changes to the "${definition.name}" workflow stay as they are, so the app could not add the Quality Manager's step: ${problem}.${delivery ? (steps.some((step) => step.params?.templateKey === "*others") ? " The other owners' review step still sends changes to the Quality Manager." : " The Quality Manager does not review these changes.") : " The Quality Manager does not check releases."}`,
+            link: `/projects/${definition.projectId}/workflows`
+          });
+        }
+      }
+    }
+    if (!notes.length) continue;
+    const timestamp = new Date().toISOString();
+    const updated: WorkflowDefinition = { ...definition, steps, version: definition.version + 1, updatedAt: timestamp };
+    putWorkflowRecord("workflow_definition", updated);
+    putWorkflowRecord<WorkflowVersion>("workflow_version", {
+      id: `${updated.id}@${updated.version}`,
+      workflowId: updated.id,
+      projectId: updated.projectId,
+      number: updated.version,
+      definition: updated,
+      author: "system",
+      note: notes.join(" "),
+      createdAt: timestamp
+    });
+    logger.info("saved workflow updated for the Quality Manager", { ...context, version: updated.version, changes: notes });
+  }
+}
+
+/**
+ * v23: the integration review. New optional session fields (`reviewRecord`, `integrationState.reviewRequests`,
  * `personMustAccept` and `heldTree`), two new integration statuses and the `integration_review` decision, so no stored
  * record changes. The bump stops older code, which knows neither, from running on the database. Safe to run twice and on
  * an empty database.
  */
-function applyUpgradeToV22(): void {
+function applyUpgradeToV23(): void {
   // Nothing to rewrite.
 }
 
@@ -1720,6 +1838,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 21) {
     applyUpgradeToV22();
+    return;
+  }
+  if (fromVersion === 22) {
+    applyUpgradeToV23();
     return;
   }
 
@@ -2493,6 +2615,7 @@ function rollbackProjectCreation(projectId: string): void {
   deleteAutonomyDataForProject(projectId, new Set(), { keepAudit: true });
   deletePlaybookDataForProject(projectId);
   deleteDerivedRecordsForProject(projectId);
+  deleteMetadata(testRerunsKey(projectId));
   for (const { templateKey } of OWNER_TEMPLATES) {
     deleteMetadata(ownerTemplateMarker(projectId, templateKey));
   }
@@ -2894,6 +3017,7 @@ export async function deleteProjectWithOptions(input: {
         deleteMetadata(ownerTemplateMarker(input.projectId, templateKey));
       }
       deleteMetadata(ciStateKey(input.projectId));
+      deleteMetadata(testRerunsKey(input.projectId));
       deleteDerivedRecordsForProject(input.projectId);
       deleteRepositoriesForProject(input.projectId);
       deleteRecord(TYPE_PROJECT, input.projectId);
@@ -4880,9 +5004,10 @@ function ownerTemplateMarker(projectId: string, templateKey: string): string {
 }
 
 /**
- * Installs the owner playbooks (Architect, Security, UX Designer) for a project, once per template: new projects get
- * them enabled, existing projects with schedules disabled (still consultable), except that the UX Designer's schedule is
- * on in the factory's own project. Never overwrites an edited playbook, resurrects a
+ * Installs the owner playbooks (Architect, Security, UX Designer and, in the factory's own project only, Quality
+ * Manager) for a project, once per template: new projects get them enabled, existing projects with schedules disabled
+ * (still consultable), except that the UX Designer's and the Quality Manager's schedules are on in the factory's own
+ * project. Never overwrites an edited playbook, resurrects a
  * deleted one, or creates one whose owned paths overlap another playbook's (that template is skipped and logged).
  */
 export function installOwnerTemplatesForProject(projectId: string, options: { enableSchedules: boolean }): number {
@@ -4897,6 +5022,9 @@ export function installOwnerTemplatesForProject(projectId: string, options: { en
   }
   let created = 0;
   for (const template of OWNER_TEMPLATES) {
+    if (projectId !== TEMPLATE_PROJECT_ID && FACTORY_ONLY_OWNER_TEMPLATE_KEYS.has(template.templateKey)) {
+      continue;
+    }
     const marker = ownerTemplateMarker(projectId, template.templateKey);
     if (getMetadata(marker)) {
       continue;
@@ -4908,7 +5036,7 @@ export function installOwnerTemplatesForProject(projectId: string, options: { en
       continue;
     }
     // Asked for by the project's owner; only at first install, so switching it off later stays.
-    const enabled = options.enableSchedules || (projectId === TEMPLATE_PROJECT_ID && templateKey === UX_DESIGNER_TEMPLATE_KEY);
+    const enabled = options.enableSchedules || (projectId === TEMPLATE_PROJECT_ID && (templateKey === UX_DESIGNER_TEMPLATE_KEY || templateKey === QUALITY_MANAGER_TEMPLATE_KEY));
     const result = createPlaybook({ ...fields, enabled, projectId, agentId }, { id, templateKey });
     setMetadata(marker, new Date().toISOString());
     if (result.ok) {

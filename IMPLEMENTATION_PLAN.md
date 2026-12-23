@@ -838,9 +838,9 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-544 (s-1343): owner review at the integration step
 
 - [x] it-544: the merged change is reviewed on a detached copy before any check, and `rf/integration` moves only after review and checks pass
-- [x] it-544: skipped only for a matching approved result; held work is sent back or kept out; schema 22
+- [x] it-544: skipped only for a matching approved result; held work is sent back or kept out; schema 23
 - [x] it-544: a retry holds work a person kept out, or that never reached the agent, until a person accepts it as finished work
-- [x] it-544: flows, overview, data model, decision 0030, security policy, threat model gap 52 and change log updated
+- [x] it-544: flows, overview, data model, decision 0031, security policy, threat model gap 53 and change log updated
 ## Scaffolding update it-772 (s-1370): what fills the code volume
 
 - [x] it-772: the Deployment Check totals the Recursive Factory project's own code folders and home by category (all-project totals not built: no person accepted them)
@@ -877,6 +877,14 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-745: the pipeline, playbook and Admin pages show fixed sentences for error codes (`lib/error-messages.ts`, `tests/error-messages.test.tsx`)
 - [ ] it-745, follow-up: the same for Workflows ("Not done:"), Dashboard `decisionError`, project page `ask_…` and the playbook pages' `toast`
 
+## Application update it-726 (s-1345): Quality Manager owner
+
+- [x] it-726 safety tests first: evidence filter, send-back rule, unreadable changes, no plan approval, no stop clearance (fakes only)
+- [x] it-726: `quality-manager-owner` template, factory-only installation and schedule, upgrade of saved workflows
+- [x] it-726: evidence-only review verdict, finished-work routing and the "Quality review" step
+- [x] it-726: release review beside the QA journeys slot, quality signals collector, rerun records, daily run tasks
+- [x] it-726: documents, decision record, security change log, unanchored review pass
+- [ ] it-726, person: make one real Quality Manager review and daily run after deploy (no real Claude call was made)
 ## Application update it-751 (s-1371): real-git integration tests in CI
 
 - [x] it-751: `tests/integration-branch.test.ts` no longer skips any group as root (the fixtures belong to the project's user and test git runs as that user); run as the normal user only, including once with the root branch forced on
