@@ -55,10 +55,10 @@ function render(message: ThreadMessage): string {
 
 /**
  * What a step reads: the messages before `beforeSeq`, newest kept first when space runs out, hand-back reasons always
- * kept. Redacted again on the way out.
+ * kept. Redacted again on the way out. `without` leaves out what those steps themselves said.
  */
-export function threadContext(runId: string, beforeSeq = Number.MAX_SAFE_INTEGER, maxChars = MAX_CONTEXT_CHARS): string {
-  const messages = listThread(runId).filter((message) => message.seq < beforeSeq);
+export function threadContext(runId: string, beforeSeq = Number.MAX_SAFE_INTEGER, maxChars = MAX_CONTEXT_CHARS, without: readonly string[] = []): string {
+  const messages = listThread(runId).filter((message) => message.seq < beforeSeq && !(message.kind === "step" && without.includes(message.stepId ?? "")));
   const kept = new Map<number, string>();
   let used = 0;
   const add = (message: ThreadMessage) => {
