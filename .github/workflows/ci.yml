@@ -64,6 +64,10 @@ jobs:
           set -euo pipefail
           docker run --rm recursive-factory:ci node scripts/check-git-token-isolation.mjs --fresh-root
 
+      - name: Lint in container
+        timeout-minutes: 5
+        run: docker run --rm recursive-factory:ci npm run lint
+
       - name: Run unit tests in container
         run: |
           set -o pipefail

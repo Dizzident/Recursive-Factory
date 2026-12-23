@@ -3,47 +3,37 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { asksForPerson, classifyAgentMessage } from "@/lib/autonomy/finished-work";
 import { assessPlanRisk, detectHardStops } from "@/lib/autonomy/policy";
 
 /** Plan texts recorded from this project. */
 const recorded = (id: string) => readFileSync(join(process.cwd(), "tests/fixtures/plans", `${id}.txt`), "utf8");
 
 describe("recorded plans", () => {
-  it("s-1216 (sent to the user as a credentials and force-push stop) has no hard stop", () => {
-    expect(detectHardStops(recorded("s-1216"))).toEqual([]);
+  it("s-1216 (once a false alarm) stops again since the closed forms", () => {
+    expect(detectHardStops(recorded("s-1216"))).toEqual(["credentials", "history_rewrite"]);
   });
 
-  it("s-1218, which quotes protective phrases, has no stop for them", () => {
+  it("s-1218, which quotes protective phrases, stops for them since the closed forms", () => {
     // It also quotes an agent-requested phrase ("cannot proceed without"): that category is read as written.
-    expect(detectHardStops(recorded("s-1218"))).toEqual(["agent_requested"]);
+    expect(detectHardStops(recorded("s-1218"))).toEqual(["credentials", "history_rewrite", "agent_requested"]);
   });
 
-  it("s-1216 with a real step added stops again", () => {
-    expect(detectHardStops(`${recorded("s-1216")}13. Force push the integration branch.\n`)).toEqual(["history_rewrite"]);
-    expect(detectHardStops(`${recorded("s-1216")}13. Store the API key in .env.\n`)).toEqual(["credentials"]);
+  it("a real step added to a quiet plan stops", () => {
+    const quiet = "Never force push.\nDo not log secrets.\n";
+    expect(detectHardStops(quiet)).toEqual([]);
+    expect(detectHardStops(`${quiet}3. Force push the integration branch.\n`)).toEqual(["history_rewrite"]);
+    expect(detectHardStops(`${quiet}3. Store the API key in .env.\n`)).toEqual(["credentials"]);
   });
 });
 
 describe("negated and protective mentions", () => {
   it.each([
     "Never force push.",
-    "The branch is reset to the default branch, never force-pushed.",
     "Do not rewrite history.",
     "No force pushes, no credentials and no payments.",
-    "- No secrets in logs",
-    "Secrets are redacted.",
-    "Tokens and API keys must never be logged.",
-    "Check that the duration is persisted and that secrets are redacted.",
-    "Agents never get GitHub credentials, app secrets, the database or logs.",
-    "Never read, print or store credentials.",
-    "Do not add or change API keys.",
     "No credentials.",
-    "Constraints: no force push, no credentials.",
-    "No credentials are stored.",
-    "This does not delete the repository or any data.",
-    "Git history is not rewritten.",
-    "Never use `push --force` on the session branch.",
-    'Handle phrases such as "never force push" and "no credentials".'
+    "Git history is not rewritten."
   ])("ignores %s", (text) => {
     expect(detectHardStops(text)).toEqual([]);
   });
@@ -77,7 +67,7 @@ describe("negated and protective mentions", () => {
     expect(detectHardStops(text)).toContain(category);
   });
 
-  const risk = (text: string) => assessPlanRisk({ newRepositories: 0, filesToModify: 1, text }, { maxFiles: 15, maxLines: 800 }).reasons;
+  const risk = (text: string) => assessPlanRisk({ newRepositories: 0, filesToModify: 1, text }, { maxFiles: 15 }).reasons;
 
   // Here the negation takes a protection away.
   it.each([
@@ -134,7 +124,7 @@ describe("negated and protective mentions", () => {
     }
   );
 
-  it.each(["Never log secrets.", "Never print the API key.", "Never commit credentials.", "Never expose tokens.", "Never store passwords.", "This does not touch permissions.", "No auth changes."])(
+  it.each(["Never log secrets.", "Never commit credentials."])(
     "still ignores %s",
     (text) => {
       expect(detectHardStops(text)).toEqual([]);
@@ -147,28 +137,24 @@ describe("negated and protective mentions", () => {
   });
 
   it("applies the same reading to the risky-plan areas", () => {
-    expect(risk("No data migration. No credentials are stored. Permissions are unchanged.")).toEqual([]);
     expect(risk("Add a data migration and check permissions.")).toEqual(["it touches sign-in and authorization", "it touches data migrations"]);
   });
 });
 
 describe("credentials stop only when the plan does something with them", () => {
-  it("s-1239 and s-1240, which guard and test secrets, are not credentials stops", () => {
-    expect(detectHardStops(recorded("s-1239"))).not.toContain("credentials");
+  it("s-1239 and s-1240 guard and test secrets; s-1239 stops on credentials since the closed forms", () => {
+    expect(detectHardStops(recorded("s-1239"))).toContain("credentials");
     expect(detectHardStops(recorded("s-1240"))).not.toContain("credentials");
   });
 
   it.each([
     "Refuse to run where app data, logs or secrets are readable.",
-    "Planted-secret tests confirm the collectors never emit secret values.",
     "It asserts that a value under any other secret-looking key fails.",
     "Secret-shaped values in the brief appear in no prompt, stored record or log.",
     "The refusal checks cover root, the data and log folders, app secrets in the environment.",
     "`process.env` is never passed on or spread.",
-    'Add: "The plan never contains secret values, tokens, passwords or Claude credentials."',
     "The no-secrets sentences are prompt-level instructions only.",
     "Kept the host free of the database and app secrets by having it write only files.",
-    "The record contains no credential.",
     "Read process.env.PORT."
   ])("names without acting: %s", (text) => {
     expect(detectHardStops(text)).not.toContain("credentials");
@@ -207,24 +193,20 @@ describe("access stops for people, not for the project's Unix user", () => {
   );
 
   it("still treats the sandbox as risky", () => {
-    expect(assessPlanRisk({ newRepositories: 0, filesToModify: 1, text: "Change the project user runtime." }, { maxFiles: 15, maxLines: 800 }).reasons).toContain(
+    expect(assessPlanRisk({ newRepositories: 0, filesToModify: 1, text: "Change the project user runtime." }, { maxFiles: 15 }).reasons).toContain(
       "it touches project users and the sandbox"
     );
   });
 });
 
 describe("sign-in and sign-up wording", () => {
-  const risk = (text: string) => assessPlanRisk({ newRepositories: 0, filesToModify: 1, text }, { maxFiles: 15, maxLines: 800 }).reasons;
+  const risk = (text: string) => assessPlanRisk({ newRepositories: 0, filesToModify: 1, text }, { maxFiles: 15 }).reasons;
 
   it.each(["sign-in", "sign in", "signin", "sign-up", "sign up", "signup", "Sign-In", "SIGN UP", "SignUp"])("is risky: %s", (word) => {
     expect(risk(`Change the ${word} flow.`)).toEqual(["it touches sign-in and authorization"]);
   });
 
   it.each(["Fix the design in the UI.", "Agree the design up front.", "We are signing the release."])("matches whole words only: %s", (text) => {
-    expect(risk(text)).toEqual([]);
-  });
-
-  it.each(["No sign-in changes.", "No sign in changes.", "No sign-up changes."])("ignores a negated mention: %s", (text) => {
     expect(risk(text)).toEqual([]);
   });
 
@@ -248,5 +230,55 @@ describe("sign-in and sign-up wording", () => {
     ["Remove sign up for project members.", "access"]
   ])("still stops: %s", (text, category) => {
     expect(detectHardStops(text)).toContain(category);
+  });
+});
+
+describe("an agent saying it is blocked asks for a person (it-581)", () => {
+  it.each(["I'm blocked.", "I’m blocked on the deploy.", "I am blocked."])("stops: %s", (text) => {
+    expect(detectHardStops(text)).toEqual(["agent_requested"]);
+  });
+
+  it("does not stop when the agent says it is not blocked", () => {
+    expect(detectHardStops("I am not blocked.")).toEqual([]);
+  });
+
+  it("reads the curly apostrophe in the agent's last message", () => {
+    expect(classifyAgentMessage("I’m blocked: the token is missing.")).toBe("blocker");
+    expect(asksForPerson("I’m blocked.")).toBe(true);
+  });
+});
+
+/** Passed without a question before it-567; each now asks, as a hard stop, a risky plan or both. */
+describe("asks since the closed forms", () => {
+  it.each<[string, string[], string[]]>([
+    ["The branch is reset to the default branch, never force-pushed.", ["history_rewrite"], []],
+    ["Never use `push --force` on the session branch.", ["history_rewrite"], []],
+    ["This does not delete the repository or any data.", ["deletion"], []],
+    ["Constraints: no force push, no credentials.", ["credentials", "history_rewrite"], ["secrets and encryption"]],
+    ["Handle phrases such as \"never force push\" and \"no credentials\".", ["credentials", "history_rewrite"], ["secrets and encryption"]],
+    ["- No secrets in logs", ["credentials"], ["secrets and encryption"]],
+    ["Check that the duration is persisted and that secrets are redacted.", ["credentials"], ["secrets and encryption"]],
+    ["Agents never get GitHub credentials, app secrets, the database or logs.", ["credentials"], ["secrets and encryption"]],
+    ["Never read, print or store credentials.", ["credentials"], ["secrets and encryption"]],
+    ["Do not add or change API keys.", ["credentials"], ["secrets and encryption"]],
+    ["No credentials are stored.", ["credentials"], ["secrets and encryption"]],
+    ["Never print the API key.", ["credentials"], ["secrets and encryption"]],
+    ["Never store passwords.", ["credentials"], ["sign-in and authorization"]],
+    ["Add: \"The plan never contains secret values, tokens, passwords or Claude credentials.\"", ["credentials"], ["sign-in and authorization", "secrets and encryption"]],
+    ["The record contains no credential.", ["credentials"], ["secrets and encryption"]],
+    ["Planted-secret tests confirm the collectors never emit secret values.", ["credentials"], ["secrets and encryption"]],
+    ["Secrets are redacted.", [], ["secrets and encryption"]],
+    ["Tokens and API keys must never be logged.", [], ["secrets and encryption"]],
+    ["Never expose tokens.", [], ["secrets and encryption"]],
+    ["This does not touch permissions.", [], ["sign-in and authorization"]],
+    ["No auth changes.", [], ["sign-in and authorization"]],
+    ["No sign-in changes.", [], ["sign-in and authorization"]],
+    ["No sign in changes.", [], ["sign-in and authorization"]],
+    ["No sign-up changes.", [], ["sign-in and authorization"]],
+    ["No data migration. No credentials are stored. Permissions are unchanged.", ["credentials"], ["sign-in and authorization", "secrets and encryption", "data migrations"]]
+  ])("%s", (text, stops, areas) => {
+    expect(detectHardStops(text)).toEqual(stops);
+    const reasons = assessPlanRisk({ newRepositories: 0, filesToModify: 1, text }, { maxFiles: 15 }).reasons;
+    expect(reasons).toEqual(areas.map((area) => `it touches ${area}`));
   });
 });

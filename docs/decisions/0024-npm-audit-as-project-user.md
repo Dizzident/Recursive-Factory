@@ -1,4 +1,4 @@
-# 0023 The dependency audit runs as the project's user
+# 0024 The dependency audit runs as the project's user
 
 - **Status:** accepted
 - **Date:** 2026-12-23

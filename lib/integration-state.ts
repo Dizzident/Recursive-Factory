@@ -82,7 +82,7 @@ export function buildHandBackMessage(kind: "conflict" | "checks_failed", detail:
     ...named,
     "",
     `Before merging, note the output of \`git rev-parse ${INTEGRATION_BRANCH}\`: it is the commit you are about to merge.`,
-    `Update your branch onto the latest ${INTEGRATION_BRANCH}: run \`git merge ${INTEGRATION_BRANCH}\` in your worktree (the branch is in this repository; there is no network), resolve every conflict keeping both sides' intent, then run \`npm run typecheck\` and \`npm test\` until they pass, and commit.`,
+    `Update your branch onto the latest ${INTEGRATION_BRANCH}: run \`git merge ${INTEGRATION_BRANCH}\` in your worktree (the branch is in this repository; there is no network), resolve every conflict keeping both sides' intent, then run \`npm run lint\`, \`npm run typecheck\` and \`npm test\` (those the project has) until they pass, and commit.`,
     `After committing, run \`git merge-base --is-ancestor ${INTEGRATION_BRANCH} HEAD && echo contained\` and report the ${INTEGRATION_BRANCH} SHA you merged. If it does not print \`contained\`, merge ${INTEGRATION_BRANCH} again.`,
     ...(sha ? [`Also run \`git merge-base --is-ancestor ${sha} HEAD && echo contained\`: your branch must contain that commit too.`] : []),
     "Do not push and do not switch branches. When you are done, say so; do not ask for a decision unless you truly cannot decide."

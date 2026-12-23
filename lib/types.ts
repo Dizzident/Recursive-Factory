@@ -936,7 +936,7 @@ export interface TaskDispatchRule {
 /** The rules every gate reads. Presets define all of them; a project overrides single values. */
 export interface PolicyRules {
   planApproval: "auto" | "ask" | "ask_when_risky";
-  /** "auto" accepts finished work only when the branch has commits, the tree is clean and typecheck + tests pass. */
+  /** "auto" accepts finished work only when the branch has commits, the tree is clean and typecheck + tests (and lint, where the project has a lint script) pass. */
   sessionAcceptance: "auto" | "ask";
   taskDispatch: Record<TaskDispatchType, TaskDispatchRule>;
   playbookProposalApply: { mode: "auto" | "ask"; minGrade: number };
@@ -944,7 +944,7 @@ export interface PolicyRules {
   deploy: "auto" | "ask";
   spend: { dailyUsd: number; monthlyUsd: number };
   escalation: { maxFailures: number };
-  risk: { maxFiles: number; maxLines: number };
+  risk: { maxFiles: number };
   notifications: { delivery: "immediate" | "digest"; feedbackCheckins: boolean };
 }
 
