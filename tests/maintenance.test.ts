@@ -18,6 +18,7 @@ import { dismissAttentionAction } from "@/app/(workspace)/playbooks/actions";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { upsertRuntimeSessionByComposite, updateRuntimeSession } from "@/lib/claude/runtime-session-repo";
+import * as runtimeSessions from "@/lib/claude/runtime-session-service";
 import { sessionWorktreePath } from "@/lib/git-worktrees";
 import { checkDiskUsage, DISK_ALERT_TITLE } from "@/lib/maintenance/disk-alert";
 import { runDiskMaintenance } from "@/lib/maintenance/disk-maintenance";
@@ -129,6 +130,21 @@ describe("node_modules sweep", () => {
     const done = finished();
     runtime(done.id, state);
     expect(await sweep()).toEqual([]);
+    expect(existsSync(done.modules)).toBe(true);
+  });
+
+  it("keeps it while a runtime is live, also one that appears after the checks began", async () => {
+    const done = finished();
+    const live = vi.spyOn(runtimeSessions, "hasLiveRuntimeForAppSession").mockReturnValue(true);
+    try {
+      expect(await sweep()).toEqual([]);
+      // Not live at the look before git runs, live at the one just before the rename.
+      live.mockReset().mockReturnValueOnce(false).mockReturnValue(true);
+      expect(await sweep()).toEqual([]);
+      expect(live).toHaveBeenCalledTimes(2);
+    } finally {
+      live.mockRestore();
+    }
     expect(existsSync(done.modules)).toBe(true);
   });
 
