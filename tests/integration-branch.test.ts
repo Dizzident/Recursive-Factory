@@ -145,6 +145,14 @@ describe("when integration applies", () => {
       expect(message).toContain("If it does not print `contained`, merge rf/integration again");
     }
   });
+
+  it("requires a completion report, even when instruction files changed or the work cannot be finished", () => {
+    for (const kind of ["conflict", "checks_failed"] as const) {
+      const message = buildHandBackMessage(kind, "Detail.");
+      expect(message).toContain("End this turn with a completion report, even if the merge changed instruction files such as `AGENTS.md` or `CLAUDE.md`.");
+      expect(message).toContain("Give the merged SHA, the conflicts you resolved and the check results, or say plainly what could not be finished and why.");
+    }
+  });
 });
 
 describe.skipIf(process.getuid?.() === 0)("merging with real git", () => {
@@ -1138,7 +1146,8 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
   });
 });
 
-describe("lint after a merge (it-593)", () => {
+// Real git in a root-owned checkout, like the groups above: as root the merge runs as the project's user, who cannot read it.
+describe.skipIf(process.getuid?.() === 0)("lint after a merge (it-593)", () => {
   const SECRET = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
   const onlyLint = (_cwd: string, name: string) => name === "lint";
 

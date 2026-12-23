@@ -262,6 +262,36 @@ describe("buildPlanPrompt verification steps", () => {
   });
 });
 
+describe("checking facts against the code", () => {
+  it("asks the planner to check the request's facts and list mismatches without blocking or writing version numbers", () => {
+    const instructions = buildPlanPrompt(baseInput).split("## Instructions")[1];
+    expect(instructions).toContain(
+      "Before writing the plan, search the code to check each concrete fact from the request that the plan depends on, such as file names, symbols, test helpers and version numbers."
+    );
+    expect(instructions).toContain(
+      'List each mismatch briefly in "assumptions", saying what the request says and what the code has, and plan against the code. A mismatch informs and does not block.'
+    );
+    expect(instructions).toContain('For a version number, write no number: say that it does not match and to "verify on the base branch".');
+  });
+
+  it("asks the builder to check the facts before changing code, with or without a plan", () => {
+    for (const plan of ["Steps:\n1. Do it", ""]) {
+      const prompt = buildExecutionPrompt({ initialPrompt: "Do it", plan });
+      expect(prompt.slice(prompt.indexOf("## Working rules"))).toContain(
+        "- Before changing code, check with a search the facts the task or plan depends on, such as file names, symbols, test helpers and version numbers. Report each mismatch in your final report and carry on, unless a mismatch needs a human decision; then stop and ask."
+      );
+    }
+  });
+
+  it("asks only a worktree session to end a later merge request with a completion report", () => {
+    const rule = "A later request to merge rf/integration is a task of its own: it must end with a completion report, even if the merge changed the agent instruction files.";
+    for (const plan of ["Steps:\n1. Do it", ""]) {
+      expect(buildExecutionPrompt({ initialPrompt: "Do it", plan, worktreePath: "/w" })).toContain(rule);
+      expect(buildExecutionPrompt({ initialPrompt: "Do it", plan })).not.toContain(rule);
+    }
+  });
+});
+
 describe("initialExecutionPrompt", () => {
   const session = { id: "s-1", initialPrompt: "Build it", plan: "Steps:\n1. Build" };
 
