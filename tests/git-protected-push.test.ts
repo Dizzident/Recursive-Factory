@@ -3,7 +3,7 @@
  * Real git against local repositories (no network). As root the project user could not read the temp dir.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -11,7 +11,8 @@ import { getDb } from "@/lib/db/connection";
 import { PUSH_BRANCH_MOVED, pushReviewBranchToGitHub, setGitRemoteUrlForTests } from "@/lib/git-network";
 import type { GitHubRepository } from "@/lib/git-network";
 import { cloneOrUpdateParentRepository, commitAndPushParent, pushSessionBranch } from "@/lib/git-runtime";
-import { makeTempDir, removeTempDirs } from "./temp";
+import { ensureProjectUnixIdentity, resolveGitNetworkIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
+import { makeTempDir, PASSABLE_MODE, removeTempDirs } from "./temp";
 
 interface Spawn {
   args: string[];
@@ -21,13 +22,15 @@ interface Spawn {
 // The setup file already loaded the modules under test: drop them, so they are loaded again with the recorder in place.
 const recorded = vi.hoisted(() => {
   vi.resetModules();
-  return { spawns: [] as Spawn[] };
+  // `onSpawn` lets a test act between two git commands of one call.
+  return { spawns: [] as Spawn[], onSpawn: undefined as ((args: string[]) => void) | undefined };
 });
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const spawnSync = ((command: string, args: string[], options: { env?: Spawn["env"] }) => {
     recorded.spawns.push({ args: [command, ...args], env: { ...options?.env } });
+    recorded.onSpawn?.(args);
     return actual.spawnSync(command, args, options as never);
   }) as typeof actual.spawnSync;
   return { ...actual, spawnSync, default: { ...actual, spawnSync } };
@@ -140,6 +143,7 @@ beforeEach(() => {
   vi.stubEnv("RF_STRICT_PROJECT_USERS", "0");
   setGitRemoteUrlForTests(() => remotePath());
   recorded.spawns.length = 0;
+  recorded.onSpawn = undefined;
 });
 
 afterEach(() => {
@@ -155,6 +159,65 @@ afterEach(() => {
   setGitRemoteUrlForTests(undefined);
   vi.unstubAllEnvs();
   removeTempDirs();
+});
+
+// Runs as root too: the checkout belongs to the project's user and the remote to the git user, as in the app.
+describe("a push of a named commit", () => {
+  const asRoot = process.getuid?.() === 0;
+
+  it("is refused at the mirror when the branch moves after the first check, and sends nothing", () => {
+    chmodSync(root, PASSABLE_MODE);
+    vi.stubEnv("RF_SOURCE_CODE_ROOT", root);
+    const identity = ensureProjectUnixIdentity(PROJECT);
+    const as = asRoot ? { uid: identity.uid, gid: identity.gid, env: { ...process.env, HOME: identity.homeDir } } : {};
+    const run = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { cwd, encoding: "utf8", stdio: "pipe", ...as }).trim();
+    const own = (path: string, uid: number, gid: number) => {
+      if (asRoot) execFileSync("chown", ["-R", "-h", `${uid}:${gid}`, path]);
+    };
+    for (const path of [parentPath, remotePath()]) mkdirSync(path, { recursive: true });
+    if (asRoot) {
+      for (const path of [storagePath, join(storagePath, PROJECT)]) chmodSync(path, 0o711);
+    }
+    own(parentPath, identity.uid, identity.gid);
+    own(remotePath(), identity.uid, identity.gid);
+    writeDefaultGitIdentity(identity);
+    run(remotePath(), "init", "--bare", "-q", "-b", "main");
+    run(parentPath, "init", "-q", "-b", "main");
+    run(parentPath, "commit", "-q", "--allow-empty", "-m", "base");
+    run(parentPath, "push", "-q", remotePath(), "main");
+    run(parentPath, "update-ref", "refs/remotes/origin/main", "HEAD");
+    run(parentPath, "checkout", "-q", "-b", INTEGRATION);
+    run(parentPath, "commit", "-q", "--allow-empty", "-m", "checked");
+    const checked = run(parentPath, "rev-parse", "HEAD");
+    const unchecked = run(parentPath, "commit-tree", "-p", checked, "-m", "unchecked", `${checked}^{tree}`);
+    const network = resolveGitNetworkIdentity();
+    own(remotePath(), network.uid, network.gid);
+
+    let moved = false;
+    recorded.onSpawn = (args) => {
+      // The mirror's fetch of the default branch: after the first check, before the branch is read to be sent.
+      if (!moved && args.includes("+refs/heads/main:refs/heads/main")) {
+        moved = true;
+        run(parentPath, "update-ref", `refs/heads/${INTEGRATION}`, unchecked);
+      }
+    };
+    const result = pushSessionBranch({
+      ...connection,
+      projectId: PROJECT,
+      parentRepositoryPath: parentPath,
+      defaultBranch: "main",
+      fallbackBranch: INTEGRATION,
+      branch: INTEGRATION,
+      expectedCommit: checked
+    });
+
+    expect(moved).toBe(true);
+    expect(result).toMatchObject({ ok: false, errorDescription: PUSH_BRANCH_MOVED });
+    // Read as files: as root, git will not open another user's repository.
+    expect(existsSync(join(remotePath(), "refs", "heads", "main"))).toBe(true);
+    expect(existsSync(join(remotePath(), "refs", "heads", "rf", "integration"))).toBe(false);
+  });
 });
 
 describe.skipIf(process.getuid?.() === 0)("filtered review push", () => {
