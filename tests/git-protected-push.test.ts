@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getDb } from "@/lib/db/connection";
 import { pushReviewBranchToGitHub, setGitRemoteUrlForTests } from "@/lib/git-network";
 import type { GitHubRepository } from "@/lib/git-network";
 import { cloneOrUpdateParentRepository, commitAndPushParent, pushSessionBranch } from "@/lib/git-runtime";
@@ -518,5 +519,175 @@ describe.skipIf(process.getuid?.() === 0)("after a person merged a filtered bran
     held(push(target));
     expectFiltered(target);
     expect(show(target, "app.txt")).toBe(change("second").trim());
+  });
+});
+
+describe.skipIf(process.getuid?.() === 0)("after a restart emptied the mirror", () => {
+  const change = (word: string) => APP.replace("a5", word);
+  /** A deploy: the mirrors are a cache in the container, the database is not. */
+  const restart = () => rmSync(join(root, "mirrors-root"), { recursive: true, force: true });
+
+  /** A pushed filtered copy of `target`, then a restart. */
+  function pushedAndRestarted(target: string = BRANCH) {
+    setup();
+    commit(parentPath, { "app.txt": change("first"), ".github/workflows/x.yml": "x\n" });
+    if (target === INTEGRATION) {
+      git(parentPath, "checkout", "-q", "-b", INTEGRATION, "main");
+      git(parentPath, "merge", "-q", "--no-ff", "--no-edit", BRANCH);
+    }
+    held(push(target));
+    const derived = remoteHead(target);
+    restart();
+    return derived;
+  }
+
+  function newWork(target: string = BRANCH) {
+    git(parentPath, "checkout", "-q", target);
+    commit(parentPath, { "more.txt": "more\n" });
+  }
+
+  /** Commits on GitHub's review branch that the app did not push. */
+  function someoneElsePushes(message = "theirs", parent?: string) {
+    git(seed, "fetch", "-q", remotePath(), BRANCH);
+    git(seed, "checkout", "-q", "--detach", "FETCH_HEAD");
+    if (parent) git(seed, "reset", "-q", "--hard", parent);
+    write(seed, "theirs.txt", "theirs\n");
+    git(seed, "add", "-A");
+    execFileSync(
+      "git",
+      ["-c", "user.name=Recursive Factory Bot", "-c", "user.email=recursive-factory-bot@local", "commit", "-q", "-m", message],
+      { cwd: seed, stdio: "pipe" }
+    );
+    git(seed, "push", "-q", "-f", remotePath(), `HEAD:${BRANCH}`);
+    return remoteHead();
+  }
+
+  it.each([BRANCH, INTEGRATION])("pushes %s again, fast-forward, as a derived copy", (target) => {
+    const derived = pushedAndRestarted(target);
+    newWork(target);
+    expect(held(push(target))).toEqual([".github/workflows/x.yml"]);
+    expectFiltered(target);
+    expect(git(remotePath(), "rev-parse", `${target}^2`)).toBe(derived);
+    expect(show(target, "more.txt")).toBe("more");
+  });
+
+  it("pushes a session branch after main merged its derived commit", () => {
+    pushedAndRestarted();
+    mergeIntoMain();
+    onMain({ ".github/workflows/x.yml": "x\n" });
+    restart();
+    git(parentPath, "checkout", "-q", BRANCH);
+    commit(parentPath, { "app.txt": change("second") });
+    expect(held(push())).toEqual([]);
+    expectFiltered();
+    expect(show(BRANCH, "app.txt")).toBe(change("second").trim());
+  });
+
+  it("takes the filtered path for a rewritten branch with no protected change", () => {
+    const derived = pushedAndRestarted();
+    git(parentPath, "reset", "-q", "--hard", "main");
+    commit(parentPath, { "other.txt": "clean\n" });
+    expect(held(push())).toEqual([]);
+    expect(git(remotePath(), "merge-base", derived, remoteHead())).toBe(derived);
+    expect(show(BRANCH, "other.txt")).toBe("clean");
+  });
+
+  it("fetches only the one review branch before comparing, with the key only for the git user", () => {
+    pushedAndRestarted();
+    newWork();
+    recorded.spawns.length = 0;
+    held(push());
+    const fetched = recorded.spawns
+      .filter((spawn) => spawn.env.GIT_CONFIG_VALUE_0 && spawn.args.includes("fetch"))
+      .map((spawn) => spawn.args.at(-1));
+    expect(fetched).toEqual(["+refs/heads/main:refs/heads/main", `refs/heads/${BRANCH}`]);
+
+    // The mirror now holds GitHub's tip, so only the default branch is fetched.
+    newWork();
+    commit(parentPath, { "again.txt": "again\n" });
+    recorded.spawns.length = 0;
+    held(push());
+    expect(recorded.spawns.filter((spawn) => spawn.args.includes("fetch") && spawn.args.includes(`refs/heads/${BRANCH}`))).toEqual([]);
+  });
+
+  it("skips an unusable record beside a good one", () => {
+    pushedAndRestarted();
+    const insert = getDb().prepare("INSERT INTO records (type, id, json, created_at, updated_at) VALUES ('git_derived_commit', ?, ?, '', '')");
+    insert.run("bad-1", "not json");
+    insert.run("bad-2", JSON.stringify({ projectId: PROJECT, repository: "o/r" }));
+    insert.run("bad-3", JSON.stringify({ projectId: PROJECT, repository: "o/r", derived: "1".repeat(40), source: "2".repeat(40) }));
+    newWork();
+    expect(held(push())).toEqual([".github/workflows/x.yml"]);
+  });
+
+  it.each([
+    ["a filtered", true],
+    ["an unfiltered", false]
+  ])("refuses a foreign tip on %s push", (_label, filtered) => {
+    pushedAndRestarted();
+    const theirs = someoneElsePushes();
+    if (!filtered) {
+      git(parentPath, "reset", "-q", "--hard", "main");
+      // Nothing recorded for this project, so the push is not filtered.
+      getDb().prepare("DELETE FROM records WHERE type = 'git_derived_commit'").run();
+    }
+    newWork();
+    expect(push()).toMatchObject({
+      ok: false,
+      errorDescription: expect.stringContaining(filtered ? "commits the app did not push" : "holds commits this branch does not contain")
+    });
+    expect(remoteHead()).toBe(theirs);
+  });
+
+  it("refuses a foreign commit that looks like a derived one", () => {
+    const derived = pushedAndRestarted();
+    const message = git(remotePath(), "log", "-1", "--format=%B", derived);
+    const theirs = someoneElsePushes(message, git(remotePath(), "rev-parse", `${derived}^`));
+    newWork();
+    expect(push()).toMatchObject({ ok: false, errorDescription: expect.stringContaining("commits the app did not push") });
+    expect(remoteHead()).toBe(theirs);
+  });
+
+  it.each([
+    ["another project", { projectId: "p-other", repository: "o/r" }],
+    ["another repository", { projectId: PROJECT, repository: "o/other" }]
+  ])("does not count a record of %s", (_label, moved) => {
+    const derived = pushedAndRestarted();
+    getDb()
+      .prepare("UPDATE records SET json = json_set(json, '$.projectId', ?, '$.repository', ?) WHERE type = 'git_derived_commit'")
+      .run(moved.projectId, moved.repository);
+    newWork();
+    expect(push()).toMatchObject({ ok: false, errorDescription: expect.stringContaining("commits the app did not push") });
+    expect(remoteHead()).toBe(derived);
+  });
+
+  it.each([
+    ["a malformed derived id", "$.derived", "refs/heads/main"],
+    ["a derived id the mirror cannot find", "$.derived", "1".repeat(40)],
+    ["a malformed source id", "$.source", "--all"],
+    ["a source id the mirror cannot find", "$.source", "2".repeat(40)]
+  ])("skips %s without breaking the push", (_label, field, value) => {
+    pushedAndRestarted();
+    getDb().prepare("UPDATE records SET json = json_set(json, ?, ?) WHERE type = 'git_derived_commit'").run(field, value);
+    newWork();
+    const result = push();
+    if (field === "$.derived" || value === "--all") {
+      // The whole record is unusable, so GitHub's tip is not known to be the app's.
+      expect(result).toMatchObject({ ok: false, errorDescription: expect.stringContaining("commits the app did not push") });
+    } else {
+      expect(result).toMatchObject({ ok: true });
+    }
+  });
+
+  it("does not take a held file as taken because a record names a source the branch does not contain", () => {
+    pushedAndRestarted();
+    mergeIntoMain();
+    git(parentPath, "checkout", "-q", "-b", "elsewhere", "main");
+    const unrelated = commit(parentPath, { "elsewhere.txt": "e\n" });
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.source', ?) WHERE type = 'git_derived_commit'").run(unrelated);
+    git(parentPath, "checkout", "-q", BRANCH);
+    commit(parentPath, { "more.txt": "more\n" });
+    expect(held(push())).toEqual([".github/workflows/x.yml"]);
+    expectFiltered();
   });
 });

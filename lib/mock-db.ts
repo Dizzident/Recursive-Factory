@@ -13,6 +13,7 @@ import {
   resetParentWorkingTree
 } from "@/lib/git-runtime";
 import type { RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
+import { deleteDerivedRecordsForProject, deleteDerivedRecordsForRepository } from "@/lib/git-derived-records";
 import { removeGitMirrors, type GitHubRepository } from "@/lib/git-network";
 
 import { demoNow, seededIso } from "@/lib/demo-seed";
@@ -125,7 +126,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "17";
+export const CURRENT_DATA_SCHEMA_VERSION = "18";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1525,6 +1526,14 @@ function applyUpgradeToV17(): void {
   }
 }
 
+/**
+ * v18: derived review commits are recorded in the database (lib/git-derived-records.ts). A new record type, so no stored
+ * record changes; the bump stops older code from running on a database that holds them.
+ */
+function applyUpgradeToV18(): void {
+  // Nothing to rewrite.
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1596,6 +1605,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 16) {
     applyUpgradeToV17();
+    return;
+  }
+  if (fromVersion === 17) {
+    applyUpgradeToV18();
     return;
   }
 
@@ -2232,6 +2245,14 @@ function deleteGithubRepository(githubOrg: string, githubRepoName: string): void
   deleteRecord(TYPE_GITHUB_REMOTE_REPO, githubRepositoryKey(githubOrg, githubRepoName));
 }
 
+const sameGithubRepositoryKey = (owner: string, name: string) => `${owner}/${name}`.toLowerCase();
+
+/** Whether a remaining repository of the project names this GitHub repository, ignoring case. */
+function projectStillNames(projectId: string, repository: GitHubRepository): boolean {
+  const wanted = sameGithubRepositoryKey(repository.owner, repository.name);
+  return listRepositoriesForProject(projectId).some((other) => sameGithubRepositoryKey(other.githubOrg, other.githubRepoName) === wanted);
+}
+
 /**
  * Best effort, once the records are gone: the mirrors are a rebuildable cache, and a refused or failed removal
  * (removeGitMirrors logs it) never fails the deletion. A repository's mirror is kept while a remaining record of the
@@ -2239,8 +2260,7 @@ function deleteGithubRepository(githubOrg: string, githubRepoName: string): void
  */
 function removeMirrorsAfterDeletion(projectId: string, repository?: GitHubRepository): void {
   try {
-    const key = (owner: string, name: string) => `${owner}/${name}`.toLowerCase();
-    if (repository && listRepositoriesForProject(projectId).some((other) => key(other.githubOrg, other.githubRepoName) === key(repository.owner, repository.name))) {
+    if (repository && projectStillNames(projectId, repository)) {
       return;
     }
     removeGitMirrors({ projectId, repository, otherProjectIds: listAllProjects().map((project) => project.id) });
@@ -2271,6 +2291,7 @@ function rollbackProjectCreation(projectId: string): void {
   // A project being created has no sessions.
   deleteAutonomyDataForProject(projectId, new Set(), { keepAudit: true });
   deletePlaybookDataForProject(projectId);
+  deleteDerivedRecordsForProject(projectId);
   for (const { templateKey } of OWNER_TEMPLATES) {
     deleteMetadata(ownerTemplateMarker(projectId, templateKey));
   }
@@ -2666,6 +2687,7 @@ export async function deleteProjectWithOptions(input: {
         deleteMetadata(ownerTemplateMarker(input.projectId, templateKey));
       }
       deleteMetadata(ciStateKey(input.projectId));
+      deleteDerivedRecordsForProject(input.projectId);
       deleteRepositoriesForProject(input.projectId);
       deleteRecord(TYPE_PROJECT, input.projectId);
     });
@@ -2888,6 +2910,10 @@ export async function deleteProjectRepositoryWithOptions(input: {
     const deleteTransaction = db().transaction(() => {
       db().prepare("DELETE FROM repositories WHERE id = ? AND project_id = ?").run(repository.id, project.id);
       deleteRecord(TYPE_SERVICE_REPOSITORY, repository.id);
+      const github = { owner: repository.githubOrg, name: repository.githubRepoName };
+      if (!projectStillNames(project.id, github)) {
+        deleteDerivedRecordsForRepository(project.id, github);
+      }
 
       for (const touchpoint of listRecords<SessionTouchpoint>(TYPE_SESSION_TOUCHPOINT)) {
         if (touchpoint.serviceRepositoryId === repository.id) {
