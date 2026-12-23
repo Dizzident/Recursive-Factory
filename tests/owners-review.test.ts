@@ -17,6 +17,7 @@ import {
   installOwnerTemplatesForProject,
   listAttentionItems,
   listAutopilotAudit,
+  createAttentionItem,
   listPlaybookRuns,
   listPlaybooks,
   patchImprovementTask,
@@ -342,13 +343,17 @@ describe("the change-log follow-up", () => {
     expect(combineOwnerDecisions([other]).status).toBe(status);
   });
 
-  it.each([
-    ["is not in the change", ["Dockerfile"]],
-    ["is listed without a diff", ["Dockerfile", LOG]]
-  ])("creates the task as before when the change log %s", async (_name, files) => {
+  it("asks a person when the change log is listed without a diff: it cannot be checked", async () => {
+    owners();
+    const session = executingSession();
+    expect((await finish(session.id, change(["Dockerfile", LOG], { Dockerfile: "+RUN echo hi" }))).action).toBe("asked");
+    expect(docTasks(session.id)).toHaveLength(0);
+  });
+
+  it("creates the task as before when the change log is not in the change", async () => {
     const { security } = owners();
     const session = executingSession();
-    expect((await finish(session.id, change(files, { Dockerfile: "+RUN echo hi" }))).action).toBe("accepted");
+    expect((await finish(session.id, change(["Dockerfile"], { Dockerfile: "+RUN echo hi" }))).action).toBe("accepted");
     const tasks = docTasks(session.id);
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({ description: `Record security change from ${session.id} in the security change log`, labels: ["security"], ownerPlaybookId: security.id, ownerApproved: true });
@@ -671,6 +676,22 @@ describe("the plan gate with owners", () => {
     expect(note?.detail).toContain("credentials, secrets or tokens");
   });
 
+  it("marks what it cuts from the cleared-stop entry and from the older entries of the day's note", async () => {
+    owners();
+    const title = `Safety stops the owners cleared on ${new Date().toISOString().slice(0, 10)}`;
+    createAttentionItem({ projectId: PROJECT, severity: "info", title, detail: `OLDEST ${"old entry. ".repeat(1200)}`, recommendation: "r", link: "/x" });
+    const finding = { category: "credentials", finding: "mentions_only", reason: "Only a name in a test fixture. ".repeat(18) };
+    await launchBatch(PROJECT, [codeTask("Change lib/git-runtime.ts")], {
+      planRunner: plans([], planJson("Rotate the API key in lib/git-runtime.ts")),
+      startAgent,
+      owner: { oneShot: reviewers({ Security: [{ ...APPROVE, hardStops: [finding, finding, finding] }], Architect: [APPROVE] }) }
+    });
+    const detail = listAttentionItems({ status: "open" }).find((item) => item.title === title)!.detail;
+    expect(detail).toMatch(/^…\[earlier entries omitted\]\n/);
+    expect(detail).toMatch(/…\[truncated: \d+ more characters omitted\]$/);
+    expect(detail).not.toContain("OLDEST");
+  });
+
   it.each([
     ["an owner finds the plan does it", { Security: [securityFinds("credentials", "mentions_only")], Architect: [{ ...APPROVE, hardStops: [{ category: "credentials", finding: "acts", reason: "It stores a new key." }] }] }, "an owner found that the plan does it"],
     ["only the Architect finds it mentions it", { Security: [APPROVE], Architect: [securityFinds("credentials", "mentions_only")] }, "the Security owner did not confirm"],
@@ -880,7 +901,7 @@ describe("the change an owner reviews", () => {
     const runner = async (input: { args: string[] }) => {
       const range = input.args.find((arg) => arg.endsWith("...HEAD")) ?? "";
       bases.push(range);
-      if (input.args[1] === "--name-only") return { status: 0, stdout: range.startsWith("rf/integration") ? "lib/own.ts\n" : "lib/own.ts\nlib/autonomy/policy.ts\n", stderr: "" };
+      if (input.args.includes("--name-only")) return { status: 0, stdout: range.startsWith("rf/integration") ? "lib/own.ts\n" : "lib/own.ts\nlib/autonomy/policy.ts\n", stderr: "" };
       return { status: 0, stdout: "diff", stderr: "" };
     };
     const change = await readSessionChange(session.id, runner as never);
@@ -894,7 +915,7 @@ describe("the change an owner reviews", () => {
     const runner = async (input: { args: string[] }) => {
       const range = input.args.find((arg) => arg.endsWith("...HEAD")) ?? "";
       if (range.startsWith("rf/integration")) return { status: 128, stdout: "", stderr: "unknown revision" };
-      if (input.args[1] === "--name-only") return { status: 0, stdout: "lib/own.ts\n", stderr: "" };
+      if (input.args.includes("--name-only")) return { status: 0, stdout: "lib/own.ts\n", stderr: "" };
       return { status: 0, stdout: "diff", stderr: "" };
     };
     expect((await readSessionChange(session.id, runner as never))?.files).toEqual(["lib/own.ts"]);
