@@ -4,7 +4,7 @@ The look is a dark terminal: black, thin accent borders, monospace, square corne
 
 ## Mockups and code differ in colour
 
-The mockups use pink (`#EC4899`) as the accent ([DashboardScreen](../../screens/DashboardScreen.tsx) and others), and [SessionRunnerScreen](../../screens/SessionRunnerScreen.tsx) adds a blue (`#4A6FA5`). The code uses cyan (`accent`) and a light blue (`accentAlt`). No record of the decision was found. New work follows the tokens; the mockups stay the source for layout and hierarchy. Changing either side needs a person.
+The mockups use pink (`#EC4899`) as the accent ([DashboardScreen](../../screens/DashboardScreen.tsx) and others), and [SessionRunnerScreen](../../screens/SessionRunnerScreen.tsx) adds a blue (`#4A6FA5`). The code uses cyan (`accent`) and a light blue (`accentAlt`). The cyan accent is the project owner's decision: commit 966472e (2026-02-21, "style: switch interface accent from pink to neon blue"), which also changed `accentAlt` from `#4A6FA5` to light blue. The code tokens are the source for colour; the mockups stay the source for layout and hierarchy. Changing either side needs a person.
 
 ## Colour
 
@@ -19,6 +19,7 @@ The mockups use pink (`#EC4899`) as the accent ([DashboardScreen](../../screens/
 | `border` | light dividers above danger zones | no mockup |
 
 - State colour always comes with a word or symbol (no mockup as a rule; the mockups do it).
+- A running (`executing`) session is green (`success`) where its status is coloured, as in [DashboardScreen](../../screens/DashboardScreen.tsx). [ProjectSessionsListScreen](../../screens/ProjectSessionsListScreen.tsx) shows amber; keep green. This is for sessions only: other running things are not all green (running investigations on the Dashboard are amber). A stalled session on the Dashboard stays amber.
 - Inner cards and table rows are separated by `border-neutral-900` (mockups use `#111111` borders).
 
 ## Type
