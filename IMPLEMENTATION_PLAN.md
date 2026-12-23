@@ -901,3 +901,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-583: `scripts/ci-local.sh` lints and tests in the test image and checks that the shipped image loads its native modules and serves `/login` (`tests/ci-workflow.test.ts`)
 - [ ] it-583, person: apply the held `.github/workflows/ci.yml` change by hand, with the merge
 - [ ] it-583, person: run `bash scripts/ci-local.sh` and `docker compose run --rm --build test`, then deploy with `scripts/deploy-web.sh` and `scripts/deploy-agent-host.sh`
+
+## Application update it-584 (s-1396): hook dependencies in useClaude
+
+- [x] it-584: the three lint reports were about a type key named `error`, not the state; the payload type is module-level and `react-hooks/exhaustive-deps` is an error (`tests/use-claude-callbacks.test.tsx`, `tests/lint-config.test.ts`)
