@@ -862,3 +862,17 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-737 (s-1372): menu on narrow screens
 
 - [x] it-737: below `md` a header "Menu" button opens the role-filtered links, Account and Sign Out (`components/mobile-menu.tsx`, `tests/mobile-menu.test.tsx`; appearance, layering and screen reader behaviour not checked in a browser).
+## Application updates it-738, it-742, it-743, it-745 (s-1373): screen states and error messages
+
+- [x] it-738: the route error and loading screens and the auto-verified note use theme colours and square corners (`tests/workspace-screen-states.test.tsx`; not checked in a browser)
+- [x] it-742: the sessions list shows an empty message, with different text when a filter matches nothing
+- [x] it-743: the autonomy rule table scrolls sideways (markup only)
+- [ ] it-743, person: check on a phone-sized screen that the autonomy rule table scrolls and the page does not
+- [x] it-745: the pipeline, playbook and Admin pages show fixed sentences for error codes (`lib/error-messages.ts`, `tests/error-messages.test.tsx`)
+- [ ] it-745, follow-up: the same for Workflows ("Not done:"), Dashboard `decisionError`, project page `ask_…` and the playbook pages' `toast`
+
+## Application update it-751 (s-1371): real-git integration tests in CI
+
+- [x] it-751: `tests/integration-branch.test.ts` no longer skips any group as root (the fixtures belong to the project's user and test git runs as that user); run as the normal user only, including once with the root branch forced on
+- [ ] it-751, person: run the file as root and check that nothing is skipped and all tests pass (`bash scripts/ci-local.sh`, or `gh workflow run CI --ref <branch>`); not run as root in the session
+- [ ] it-751, follow-up: the same for `tests/integration-handback.test.ts`, `tests/git-worktrees.test.ts`, `tests/session-workspace.test.ts` and the other real-git files that skip as root (`grep -n 'skipIf(process.getuid' tests/*.ts`)

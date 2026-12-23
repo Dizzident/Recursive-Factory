@@ -219,7 +219,8 @@ npm run docker:test
 
 CI:
 
-- GitHub Actions (`.github/workflows/ci.yml`) builds the Docker image once and runs unit tests inside that image on pull requests and pushes to `main`.
+- GitHub Actions (`.github/workflows/ci.yml`) builds the Docker image once and runs unit tests inside that image. It runs only when started by hand (`gh workflow run CI --ref <branch>`), because Actions minutes are limited for this private repository.
+- `bash scripts/ci-local.sh` runs the same steps on the server, without Actions minutes; the operator runs it before moving `main`.
 
 Reset behavior:
 

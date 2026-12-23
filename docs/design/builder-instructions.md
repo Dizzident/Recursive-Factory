@@ -1,0 +1,2 @@
+# UX Designer instructions for planners and builders
+- [when: app/**,components/**] When adding a form or action to a page, follow docs/design/components.md: PendingSubmitButton for server submits, the danger style for buttons that remove something, and a bordered success, warning or danger message that matches the outcome. (why: New sections tend to copy nearby plain buttons and one-colour messages instead of the documented patterns.)

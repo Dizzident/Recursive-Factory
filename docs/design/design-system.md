@@ -55,6 +55,5 @@ The mockups use pink (`#EC4899`) as the accent ([DashboardScreen](../../screens/
 ## Departures found in code
 
 - Glow: in [app/globals.css](../../app/globals.css) only `rf-button-critical` glows. `rf-button-primary`, `rf-input` and the dialogs have none, and there is no selected agent card glow. The other glows are written inline on the project tab and the sign-in panel; the [feedback widget](../../components/feedback-widget.tsx) has a plain shadow (no mockup).
-- [error.tsx](<../../app/(workspace)/error.tsx>), [loading.tsx](<../../app/(workspace)/loading.tsx>) and the auto-verified note on the [improvement pipeline](<../../app/(workspace)/improvement-pipeline/page.tsx>) use light-theme colours and rounded corners.
 - The sub-nav glow ([project-sub-nav.tsx](../../components/project-sub-nav.tsx)), the login shadow ([login page](<../../app/(auth)/login/page.tsx>), pink) and the [terminal theme](../../app/components/claude-auth-terminal.tsx) hard-code colours.
 - The mockups use `lucide` icons; the app has none.

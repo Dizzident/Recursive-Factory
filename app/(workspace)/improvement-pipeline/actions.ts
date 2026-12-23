@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { runLoggedAction } from "@/lib/actions/run-action";
 import { requireProjectAccess } from "@/lib/access-control";
 import { requireRole } from "@/lib/auth";
+import { errorCodes } from "@/lib/error-messages";
 import { getLogger } from "@/lib/logging/logger";
 import { getImprovementTask, improvementTaskProjectId, getPlaybook, getPlaybookProposal, updateImprovementTaskStatus } from "@/lib/mock-db";
 import { canAccessPlaybookProject } from "@/lib/playbooks/access";
@@ -66,7 +67,7 @@ export async function approvePlaybookProposalAction(formData: FormData) {
     setMeta({ proposalId: proposal.id, playbookId: playbook.id, projectId: playbook.projectId });
     const result = approveProposalAndSchedule(proposal.id, actor.id);
     const task = encodeURIComponent(proposal.taskId);
-    redirect(result.ok ? `/improvement-pipeline?taskId=${task}&filter=all&toast=task_updated` : `/improvement-pipeline?taskId=${task}&error=${encodeURIComponent(result.error)}`);
+    redirect(result.ok ? `/improvement-pipeline?taskId=${task}&filter=all&toast=task_updated` : `/improvement-pipeline?taskId=${task}&error=${encodeURIComponent(errorCodes(result.errors ?? [result.error]))}`);
   });
 }
 
@@ -78,6 +79,6 @@ export async function rejectPlaybookProposalAction(formData: FormData) {
     setMeta({ proposalId: proposal.id, playbookId: playbook.id, projectId: playbook.projectId });
     const result = rejectProposal(proposal.id, actor.id, String(formData.get("reason") || ""));
     const task = encodeURIComponent(proposal.taskId);
-    redirect(result.ok ? `/improvement-pipeline?taskId=${task}&filter=all&toast=task_updated` : `/improvement-pipeline?taskId=${task}&error=${encodeURIComponent(result.error)}`);
+    redirect(result.ok ? `/improvement-pipeline?taskId=${task}&filter=all&toast=task_updated` : `/improvement-pipeline?taskId=${task}&error=${encodeURIComponent(errorCodes(result.errors ?? [result.error]))}`);
   });
 }
