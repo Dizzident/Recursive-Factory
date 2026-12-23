@@ -869,6 +869,26 @@ describe("the plan gate with owners", () => {
     expect(note?.detail).toContain("credentials, secrets or tokens");
   });
 
+  it("keeps two cleared stops of one day in the app's note and never reads a playbook finding with its title", async () => {
+    owners();
+    const title = `Safety stops the owners cleared on ${new Date().toISOString().slice(0, 10)}`;
+    const finding = createAttentionItem({ projectId: PROJECT, severity: "info", title, detail: "A playbook's words.", sourcePlaybookId: "pb-x" }).item;
+    for (const path of ["lib/git-runtime.ts", "lib/github.ts"]) {
+      await launchBatch(PROJECT, [codeTask(`Change ${path}`)], {
+        planRunner: plans([], planJson(`Rotate the API key in ${path}`)),
+        startAgent,
+        owner: { oneShot: reviewers({ Security: [securityFinds("credentials", "mentions_only")], Architect: [APPROVE] }) }
+      });
+    }
+    const items = listAttentionItems({ status: "open" }).filter((item) => item.title === title);
+    expect(items).toHaveLength(2);
+    expect(items.find((item) => item.sourcePlaybookId)).toEqual(finding);
+    const note = items.find((item) => !item.sourcePlaybookId)!;
+    expect(note.detail.match(/^- s-/gm)).toHaveLength(2);
+    expect(note.detail).not.toContain("A playbook's words.");
+    expect(note.history).toBeUndefined();
+  });
+
   it("marks what it cuts from the cleared-stop entry and from the older entries of the day's note", async () => {
     owners();
     const title = `Safety stops the owners cleared on ${new Date().toISOString().slice(0, 10)}`;
