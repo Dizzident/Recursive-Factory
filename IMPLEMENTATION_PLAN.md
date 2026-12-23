@@ -928,3 +928,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-792 (s-1404): user journeys for the release check
 
 - [x] it-792: `docs/quality/user-journeys.md` written from the journeys of `SPEC.md` and the code, with covering tests or "not covered"; no code changed
+
+## Application update it-805 (s-1420): CI watch and a job log that answers 404
+
+- [ ] it-805, person: not built. Stopping the retry is a weakening that no person has accepted; CI watch still retries. To build it, a person records an acceptance, then it is planned again.
