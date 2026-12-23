@@ -750,3 +750,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-667 (s-1335): automated token isolation check
 
 - [x] it-667: the two-user token isolation check runs after every `scripts/deploy-web.sh` run and in CI on a fresh temporary root (`scripts/check-git-token-isolation.mjs`, `scripts/git-token-isolation-layout.mjs`, `tests/git-token-isolation.test.ts`, threat-model gap 1). Not verified: the real CI run, the real deploy run (operator), the Docker build and the root-only tests
+
+## Application update it-713 (s-1323): UX Designer owner
+
+- [x] it-713: UX Designer owner (`docs/design/**`, weekly check, UX review step, data schema v17, mockup hard stop, route-path plan routing; `tests/ux-designer-owner.test.ts`, `tests/ux-designer-workflow.test.ts`, `docs/decisions/0021-ux-designer-owner.md`). Tested with fakes only
+- [ ] it-713, later: the owner's first real run proposes `docs/design/**` (needs a real Claude call); visual checks of rendered pages and the joint owners' review are separate tasks

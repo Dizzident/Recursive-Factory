@@ -49,7 +49,7 @@ Only **Change delivery** and **Daily cycle** are on by default. The others are o
 
 | Workflow | Owner | Steps | Limits of this version |
 |---|---|---|---|
-| Change delivery | Team Manager (Architect for now) | plan → design/plan review → approval → developer → checks → Architect ‖ Security ‖ other owners → acceptance → integrate → report | |
+| Change delivery | Team Manager (Architect for now) | plan → design/plan review → approval → developer → checks → Architect ‖ Security ‖ UX ‖ other owners → acceptance → integrate → report | |
 | Daily cycle (06:00 UTC) | Daily Orchestrator | Log Monitor ‖ Cost Monitor ‖ Deployment Check ‖ Security audit ‖ Feedback Triage ‖ Team Manager → Playbook Reviewer → digest | Team Manager is a slot |
 | Release | Quality Manager, else Architect | QA journeys → Architect ‖ Security review → ask to merge → ask to deploy → Deployment Check → report or roll back | No preview or journey suite (slot). A person merges; the operator deploys and rolls back |
 | Incident | Team Manager, else Architect | triage → Security → urgent fix task → wait for delivery → policy proposal → write-up | Policy proposal is a slot |
@@ -62,6 +62,8 @@ Only **Change delivery** and **Daily cycle** are on by default. The others are o
 One run per dispatched batch; a session a person started gets a run when its work is first evaluated. `launchBatch` and `evaluateFinishedSession` keep their signatures and drive the run. Gates and decisions are the ones described in `docs/AUTONOMY.md`. Two things differ from before: owner reviews run **in parallel**, and one `request_changes` carries all their reasons.
 
 If the project's copy is switched off or lacks a required step, the built-in definition runs, so work is never accepted with fewer checks by accident. Sessions that were in flight at the upgrade are attached at their current step (data schema v12).
+
+**UX review.** The "UX review" step runs only when the change touches the UX Designer's paths. The last owner step ("Quality Manager review", every other owner) leaves the UX Designer out only when the run has a UX review that comes after the checks and is a direct input (`needs`) of acceptance; otherwise (an older run, a removed or rewired step) it sends the change to the UX Designer itself. A UX review that failed, was blocked or was cancelled is not an approval. Saved change-delivery workflows got the step at data schema v17, as a new version that keeps their edits; one without a checks or acceptance step, with the id `ux_review` taken or with 30 steps was left alone (logged).
 
 ### Daily cycle
 
