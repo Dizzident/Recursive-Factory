@@ -53,6 +53,9 @@ export interface UseClaudeReturn {
 /** Events the page asks for at first; "Load earlier messages" adds as many again. */
 export const HISTORY_WINDOW_EVENTS = 1000;
 
+/** The body of a refused /api/claude/message request. */
+type MessageErrorPayload = { error?: string; error_description?: string };
+
 const logger = createClientLogger("claude.stream.client");
 
 function createClientTabId(): string {
@@ -291,7 +294,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
       });
 
       if (!response.ok) {
-        const payload = (await response.json().catch(() => ({}))) as { error?: string; error_description?: string };
+        const payload = (await response.json().catch(() => ({}))) as MessageErrorPayload;
         if (payload.error === "session_inactive" || payload.error === "session_detached_reconnect_required") {
           setError("Claude runtime is inactive. Restart the runtime session.");
           return;
@@ -307,7 +310,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
         setError(payload.error_description || "Failed to send message.");
       }
     },
-    [nextMessageId, runtimeSessionId]
+    [runtimeSessionId]
   );
 
   const approvePermission = useCallback(
@@ -323,7 +326,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
       });
 
       if (!response.ok) {
-        const payload = (await response.json().catch(() => ({}))) as { error?: string; error_description?: string };
+        const payload = (await response.json().catch(() => ({}))) as MessageErrorPayload;
         if (payload.error === "session_inactive" || payload.error === "session_detached_reconnect_required") {
           setError("Claude runtime is inactive. Restart the runtime session.");
           return;
@@ -359,7 +362,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
       });
 
       if (!response.ok) {
-        const payload = (await response.json().catch(() => ({}))) as { error?: string; error_description?: string };
+        const payload = (await response.json().catch(() => ({}))) as MessageErrorPayload;
         if (payload.error === "session_inactive" || payload.error === "session_detached_reconnect_required") {
           setError("Claude runtime is inactive. Restart the runtime session.");
           return;

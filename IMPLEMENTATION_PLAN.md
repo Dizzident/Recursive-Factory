@@ -895,6 +895,20 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-741: every `rf-button-*` style has a disabled look (faded, not-allowed pointer, no hover change)
 - [ ] it-740/it-741, person: in a browser, tab through a form and a delete dialog, and hover the disabled buttons
 
+## Application update it-583 (s-1396): no development dependencies in the shipped image
+
+- [x] it-583: the Dockerfile prunes development dependencies from the image the app and agent host run; a `test` stage keeps them, and `npm run docker:test` rebuilds it (`tests/dockerfile-stages.test.ts`)
+- [x] it-583: `scripts/ci-local.sh` lints and tests in the test image and checks that the shipped image loads its native modules and serves `/login` (`tests/ci-workflow.test.ts`)
+- [ ] it-583, person: apply the held `.github/workflows/ci.yml` change by hand, with the merge (until then a GitHub CI run fails, because the image it builds is the shipped one, with no lint or test tools; use `bash scripts/ci-local.sh`)
+- [ ] it-583, person: run `bash scripts/ci-local.sh` and `docker compose run --rm --build test`, then deploy with `scripts/deploy-web.sh` and `scripts/deploy-agent-host.sh`
+
+## Application update it-584 (s-1396): hook dependencies in useClaude
+
+- [x] it-584: the three lint reports were about a type key named `error`, not the state; the payload type is module-level and `react-hooks/exhaustive-deps` is an error (`tests/use-claude-callbacks.test.tsx`, `tests/lint-config.test.ts`)
 ## Application update it-781 (s-1398): accent colour decision recorded
 
 - [x] it-781: `docs/design/design-system.md` cites commit 966472e as the owner's decision for the cyan accent and says a running session stays green; no colour, code or mockup changed
+
+## Application update it-792 (s-1404): user journeys for the release check
+
+- [x] it-792: `docs/quality/user-journeys.md` written from the journeys of `SPEC.md` and the code, with covering tests or "not covered"; no code changed
