@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { redactTokenShapes, TOKEN_SHAPE_PATTERNS } from "@/lib/logging/redaction-patterns";
+import { GLUED_TOKEN_SHAPE_PATTERNS, redactTokenShapes, TOKEN_SHAPE_PATTERNS } from "@/lib/logging/redaction-patterns";
 import { redactText } from "@/lib/playbooks/text";
 import { BENIGN_CASES, SECRET_CASES } from "./fixtures/redaction-corpus";
-import { referenceRedactText, referenceRedactTokenShapes, referenceTokenShapePatterns } from "./fixtures/redaction-reference";
+import { referenceGluedJwtPattern, referenceRedactText, referenceRedactTokenShapes, referenceTokenShapePatterns } from "./fixtures/redaction-reference";
 
 const MB = 1024 * 1024;
 // The speed limit is 5 seconds per input, generous on purpose so a loaded machine does not fail it. It is not a 1 second
@@ -172,12 +172,13 @@ describe("redaction matches the rules as they were before it-716", () => {
   }
 });
 
-// lib/ci-watch/excerpts.ts drops the leading `\b` from each shared pattern, to catch a token glued to other text.
+// lib/ci-watch/excerpts.ts runs these, to catch a token glued to other text.
 describe("token shapes without their leading word boundary", () => {
-  const glued = (patterns: Array<[RegExp, string]>) => (text: string) =>
-    patterns.reduce((result, [pattern, replacement]) => result.replace(new RegExp(pattern.source.replace(/^\\b/, ""), pattern.flags), replacement), text);
-  const now = glued(TOKEN_SHAPE_PATTERNS);
-  const before = glued(referenceTokenShapePatterns);
+  const apply = (patterns: Array<[RegExp, string]>) => (text: string) => patterns.reduce((result, [pattern, replacement]) => result.replace(pattern, replacement), text);
+  const unbounded = (patterns: Array<[RegExp, string]>): Array<[RegExp, string]> =>
+    patterns.map(([pattern, replacement]) => [new RegExp(pattern.source.replace(/^\\b/, ""), pattern.flags), replacement]);
+  const now = apply(GLUED_TOKEN_SHAPE_PATTERNS);
+  const before = apply(unbounded(referenceTokenShapePatterns));
 
   it("redact a glued JWT and URL credentials", () => {
     expect(now("xeyJabcdefgh.ijklmnop12.qrstuvwx34")).toBe("x[REDACTED]");
@@ -199,4 +200,101 @@ describe("token shapes without their leading word boundary", () => {
     expect(different.slice(0, 10)).toEqual([]);
     expect(redacted).toBeGreaterThan(200);
   });
+});
+
+const isJwtPattern = ([pattern]: [RegExp, string]) => pattern.source.includes("eyJ");
+
+// it-724 gave the glued JWT rule a linear form. The oracle is the rule as it ran just before (commit 07fa5b8).
+describe("the glued JWT rule matches the one before it-724", () => {
+  const apply = (patterns: Array<[RegExp, string]>) => (text: string) => patterns.reduce((result, [pattern, replacement]) => result.replace(pattern, replacement), text);
+  const jwtNow = apply(GLUED_TOKEN_SHAPE_PATTERNS.filter(isJwtPattern));
+  const jwtBefore = apply([referenceGluedJwtPattern]);
+  const chainNow = apply(GLUED_TOKEN_SHAPE_PATTERNS);
+  const chainBefore = apply(TOKEN_SHAPE_PATTERNS.map((entry) =>
+    isJwtPattern(entry) ? referenceGluedJwtPattern : [new RegExp(entry[0].source.replace(/^\\b/, ""), entry[0].flags), entry[1]]
+  ));
+
+  it("has one JWT entry, in the same place as the shared one", () => {
+    expect(GLUED_TOKEN_SHAPE_PATTERNS.map(isJwtPattern)).toEqual(TOKEN_SHAPE_PATTERNS.map(isJwtPattern));
+    expect(GLUED_TOKEN_SHAPE_PATTERNS.filter(isJwtPattern)).toHaveLength(1);
+  });
+
+  const A = "abcdefgh";
+  const JWT = `eyJ${A}.${A}.${A}`;
+  const starts = "eyJ".repeat(50);
+  const cases: Array<[string, string, string]> = [
+    ["a JWT alone", JWT, "[REDACTED]"],
+    ["a JWT glued to other text", `key_x${JWT}`, "key_x[REDACTED]"],
+    ["a JWT after a word boundary", `got %3D.${JWT}`, "got %3D.[REDACTED]"],
+    ["a JWT after a hyphen", `x-${JWT}`, "x-[REDACTED]"],
+    ["a JWT after a long run of eyJ", `x${starts}${A}.${A}.${A}`, "x[REDACTED]"],
+    ["a long run as the first segment", `eyJ${"a".repeat(5_000)}.${A}.${A}`, "[REDACTED]"],
+    ["two JWTs back to back", `${JWT}${JWT}`, `[REDACTED].${A}.${A}`],
+    ["two JWTs with a dot between", `${JWT}.${JWT}`, "[REDACTED].[REDACTED]"],
+    ["a JWT in the segment after a run without eyJ", `abc.${JWT}`, "abc.[REDACTED]"],
+    ["a JWT starting in the second segment of a failed one", `eyJ.${JWT}`, "eyJ.[REDACTED]"],
+    ["seven characters after the first eyJ", `eyJabcdefg.${A}.${A}`, `eyJabcdefg.${A}.${A}`],
+    ["too few characters after a later eyJ only", `eyJ${A}eyJab.${A}.${A}`, "[REDACTED]"],
+    ["a short second segment", `eyJ${A}.abcdefg.${A}`, `eyJ${A}.abcdefg.${A}`],
+    ["a short third segment", `eyJ${A}.${A}.abcdefg`, `eyJ${A}.${A}.abcdefg`],
+    ["only two segments", `eyJ${A}.${A}`, `eyJ${A}.${A}`]
+  ];
+
+  for (const [name, input, expected] of cases) {
+    it(`handles ${name}`, () => {
+      expect(jwtBefore(input)).toBe(expected);
+      expect(jwtNow(input)).toBe(expected);
+    });
+  }
+
+  const SEGMENTS = ["abcdefg", "abcdefgh", "abcdefghi"];
+  const pools: Record<string, string[]> = {
+    starts: ["eyJ", "eyJ", "xeyJ", "-eyJ", "_eyJ", "x", "-", ".", ".", ...SEGMENTS],
+    segments: ["eyJ", ".", ".", ".", ...SEGMENTS, ...SEGMENTS],
+    separators: ["eyJ", "eyJabcdefgh.", "abcdefgh.", ...SEGMENTS, ".", " ", "%", "=", "/", "é", "\n"],
+    partial: ["e", "y", "J", "ey", "yJ", "eyj", "eyJ", "EYJ", ".", ".", "abcde", "abc", "_", "-", "eyJabcdefgh.abcdefgh.", "abcdefgh.abcdefgh"],
+    shapes: ["eyJ", "eyJ", "eyJabcdefgh.", "eyJabcdefgh.abcdefgh.", "abcdefgh.abcdefgh", ".", "abcdefgh", ...POOLS.shapes, ...POOLS.urls]
+  };
+
+  for (const [index, [name, pool]] of Object.entries(pools).entries()) {
+    it(`gives identical output on generated text: ${name}`, () => {
+      const random = seeded(724 + index);
+      const different: string[] = [];
+      let redacted = 0;
+      for (let i = 0; i < 100_000; i++) {
+        const input = sample(random, pool) + sample(random, pool);
+        const expected = jwtBefore(input);
+        if (expected !== input) redacted++;
+        if (jwtNow(input) !== expected || chainNow(input) !== chainBefore(input)) different.push(input);
+      }
+      expect(different.slice(0, 10)).toEqual([]);
+      expect(redacted).toBeGreaterThan(1_000);
+    }, 60_000);
+  }
+});
+
+describe("time of the glued token shapes on long input", () => {
+  const glued = (text: string) => GLUED_TOKEN_SHAPE_PATTERNS.reduce((result, [pattern, replacement]) => result.replace(pattern, replacement), text);
+  const inputs: Array<[string, string]> = [
+    ["repeated eyJ", fill("eyJ", MB)],
+    ["repeated eyJ after x", `x${fill("eyJ", MB)}`],
+    ["repeated -eyJ", fill("-eyJ", MB)],
+    ["many eyJ. segments", fill("eyJ.", MB)],
+    ["long eyJ segments", fill("eyJabcdefgh.", MB)],
+    ["eyJ run then a short second segment", `${fill("eyJ", MB)}.abcdefg.abcdefgh`],
+    ["eyJ run then a short third segment", `${fill("eyJ", MB)}.abcdefgh.abcdefg`],
+    ["dots", fill(".", MB)],
+    ["repeated sk-", fill("sk-", MB)],
+    ["repeated ghp_", fill("ghp_", MB)],
+    ["repeated postgres://", fill("postgres://", MB)],
+    ["repeated -----BEGIN ", fill("-----BEGIN ", MB)]
+  ];
+
+  for (const [name, input] of inputs) {
+    it(`stays fast: ${name}`, () => {
+      const started = performance.now();
+      glued(input);
+      expect(performance.now() - started).toBeLessThan(LIMIT_MS);
+    });
+  }
 });

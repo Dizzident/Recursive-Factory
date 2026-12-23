@@ -747,3 +747,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-698 (s-1329): links in project folders
 
 - [x] it-698: the git identity, token file, checkout materialisation, submodule file work, working-directory creation and plan reader run as the project user (`lib/project-files.ts`, `tests/project-file-links.test.ts`). Remaining root reads and the rollback delete are in threat-model gap 23; the user switch is only tested as root (CI), not on the live host
+## Application update it-724 (s-1336): linear glued JWT rule for CI excerpts
+
+- [x] it-724: CI excerpts redact glued JWTs with a linear rule (`GLUED_TOKEN_SHAPE_PATTERNS`), compared with the earlier rule by a seeded differential test and timed on 1 MB inputs
