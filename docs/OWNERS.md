@@ -58,6 +58,14 @@ A review that cannot run (Claude down, bad output) is never an approval: it esca
 
 Every owner decision is an entry in the autopilot audit list (`ruleId: owner_review`) and a run in the owner's history (`run.owner.verdict`).
 
+## Joint review and the owners' chat
+
+The **Owners' review** workflow (`WORKFLOWS.md`) has every installed owner review the application, discuss and agree one ranked list. It ships switched off.
+
+Each project has one **owners' chat** (`lib/owners-chat.ts`, panel on the project page) that persists across runs. It holds the review's findings, replies and ranking, the tasks created and priorities changed, and cross-area concerns an owner adds to any review or plan review (`ownersChat` in the verdict; it never changes the verdict). Text is redacted and capped at about 3,000 characters.
+
+**Only project members** read and post, administrators included only when they are members. A person's message is read by the next joint review, marked as a person's input. It is never an approval: it answers no decision, lifts no limit and clears no hard stop. A run that read one marks its posts and outcome, every task it creates asks before starting, and later runs are not given that text.
+
 ## Instructions to planners and builders
 
 Owners own the rules planners and builders follow. Each owner keeps one short file, `<first owned directory>/builder-instructions.md` (for example `docs/architecture/builder-instructions.md`), changed like any owned document. Every non-blank line is a heading or `- [when: always|area|<globs>] <imperative rule> (why: <reason>)`; a rule line is at most 500 characters, the file 6,000, and the rules and reasons of one file 2,000 together; only printable ASCII and a few punctuation marks are allowed, so a rule can hold no invisible characters and no letters of other alphabets. The app writes neither file: until an owner creates one through its document flow, no rules are delivered.
