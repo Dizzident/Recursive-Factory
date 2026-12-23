@@ -19,7 +19,7 @@ import {
   recordFailure,
   withdrawBatchSpendQuestions
 } from "@/lib/autonomy/guards";
-import { describeOwnerDecisions, diffHardStopPaths, isMockupPath, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
+import { closeRecordedSecurityTasks, describeOwnerDecisions, diffHardStopPaths, isMockupPath, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary, PlanObjection, PlanReviewResult } from "@/lib/playbooks/owner-review";
 import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, plannedSecurityWeakening, securityOwners, uxDesigners } from "@/lib/playbooks/plan-owners";
 import { truncateAtSentence } from "@/lib/playbooks/text";
@@ -1058,6 +1058,11 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
   } catch (error) {
     logger.error("queue triage failed", { projectId, error: serializeError(error) });
   }
+  try {
+    closeRecordedSecurityTasks(projectId, deps.gitMode);
+  } catch (error) {
+    logger.error("checking record tasks against the change log failed", { projectId, error: serializeError(error) });
+  }
   const policy = loadPolicy(projectId);
   const queued = queuedTasksFor(projectId);
   if (!queued.length) {
@@ -1368,9 +1373,22 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
     return { status: "idle", reason: "the tasks are no longer queued" };
   }
   return withProjectLock(projectId, async () => {
+    // A record task whose line is already in the change log is not run without asking.
+    let recorded: ReturnType<typeof closeRecordedSecurityTasks> = { held: [], decisionIds: [] };
+    try {
+      recorded = closeRecordedSecurityTasks(projectId, deps.gitMode, taskIds);
+    } catch (error) {
+      logger.error("checking record tasks against the change log failed", { projectId, error: serializeError(error) });
+    }
     // Read again under the lock: a pass that was running may have taken them.
-    const tasks = taskIds.map((id) => getImprovementTask(id)).filter((task): task is ImprovementTask => task?.status === "queued" && !task.dispatchSessionId && !task.suspectedFixedByTaskId);
+    const tasks = taskIds
+      .filter((id) => !recorded.held.includes(id))
+      .map((id) => getImprovementTask(id))
+      .filter((task): task is ImprovementTask => task?.status === "queued" && !task.dispatchSessionId && !task.suspectedFixedByTaskId);
     if (!tasks.length) {
+      if (recorded.decisionIds.length) {
+        return { status: "asked", decisionIds: recorded.decisionIds, code: "decision_pending" } satisfies DispatchResult;
+      }
       return { status: "idle", reason: "the tasks are no longer queued" } satisfies DispatchResult;
     }
     for (const task of tasks) {

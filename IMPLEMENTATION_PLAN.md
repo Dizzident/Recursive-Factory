@@ -806,3 +806,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Scaffolding update it-767 (s-1367): what a change-log line for a builder instruction must state
 
 - [x] it-767: `AGENTS.md` session rules say what a change-log line for a new or changed `builder-instructions.md` rule must state; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts` checks only the wording)
+
+## Application update it-719 (s-1340): no record task for a session the change log already has
+
+- [x] it-719: no `Record security change from <session>` task is created, and a queued one is closed or put to a person before dispatch, when the change log on `rf/integration` already has that session's line (`lib/playbooks/owner-review.ts`, `lib/autonomy/dispatcher.ts`; decision dec-eed4352fa68e)

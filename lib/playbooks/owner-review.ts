@@ -1,12 +1,28 @@
 import { randomBytes } from "node:crypto";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { requestDecision } from "@/lib/autonomy/decisions";
+import { runGit } from "@/lib/git-runtime";
+import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { MAX_FILE_CHARS, instructionsPath, isInstructionsFile, setInstructionCandidate } from "@/lib/playbooks/builder-instructions";
 import { checkInstructionChange, readInstructionVersions } from "@/lib/playbooks/instruction-gate";
 import type { InstructionVersion } from "@/lib/playbooks/instruction-gate";
-import { createDocumentationTask, getParentRepositoryByProjectId, getPlaybook, getSessionById, listPlaybooks } from "@/lib/mock-db";
+import {
+  createDocumentationTask,
+  findDecisionByKey,
+  getParentRepositoryByProjectId,
+  getPlaybook,
+  getSessionById,
+  improvementTaskProjectId,
+  listAttentionItems,
+  listImprovementTasks,
+  listPlaybooks,
+  listSessionsForProject,
+  patchImprovementTask,
+  updateImprovementTaskStatus
+} from "@/lib/mock-db";
 import { MAX_MATERIAL_CHARS, MAX_REASON_CHARS, createOwnerRun, executeOwnerRun, guardOwnerRun, ownerCodeRoot } from "@/lib/playbooks/owner-run";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { findOwnersForPaths, isOwnerPlaybook, matchesAny } from "@/lib/playbooks/ownership";
@@ -17,8 +33,8 @@ import { capText, oneLine, quote, redactText, truncateAtSentence } from "@/lib/p
 import { changedLines, isVersionOnlyPackageChange } from "@/lib/playbooks/version-only";
 import { MAX_ASYNC_OUTPUT } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
-import { sessionWorkingDirectory } from "@/lib/session-workspace";
-import type { HardStopFinding, OwnerVerdict, Playbook, Session } from "@/lib/types";
+import { sessionWorkingDirectory, sharedCheckoutPath } from "@/lib/session-workspace";
+import type { HardStopFinding, ImprovementTask, OwnerVerdict, Playbook, Session } from "@/lib/types";
 
 const logger = getLogger("playbooks.owner-review");
 const GIT_TIMEOUT_MS = 60_000;
@@ -190,10 +206,43 @@ const SECURITY_CODE_FILES = ["lib/mock-db.ts"];
 /** Read over the whole diff, hunk headers included. Deliberately broad: a match only adds a follow-up task. */
 const SENSITIVE_CODE = /password|passwd|hash|crypt|cipher|redact|mask|sanitiz|salt|secret|pbkdf|hmac|timingsafe/i;
 
+/** A change-log entry of this session: `- <date>, <id>:` at the very start of a line, with text after the colon. */
+function changeLogEntry(sessionId: string): RegExp {
+  const id = sessionId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^- \\d{4}-\\d{2}-\\d{2}, ${id}:\\s*\\S`);
+}
+
+/** The session's entry in the change log, if it has one. A mention inside another entry or an indented line is not one. */
+export function changeLogLineFor(content: string, sessionId: string): string | undefined {
+  const entry = changeLogEntry(sessionId);
+  return content.split("\n").find((line) => entry.test(line));
+}
+
+/**
+ * The change log as committed on the integration branch of the project's shared checkout, read by git as the project
+ * user as a committed blob, never from a worktree file. `undefined`: it could not be read (no checkout, branch or file, or
+ * more output than git may return), so nothing is known to be logged. Sessions of the project can write that branch and
+ * repository (threat-model gap 40).
+ */
+function readIntegrationChangeLog(projectId: string, mode?: GitRuntimeMode): string | undefined {
+  try {
+    const result = runGit({
+      projectId,
+      cwd: sharedCheckoutPath(projectId),
+      args: ["--no-replace-objects", "cat-file", "blob", `refs/heads/${INTEGRATION_BRANCH}:${CHANGE_LOG}`],
+      mode
+    });
+    if (result.ok) return result.value.stdout;
+    logger.warn("could not read the change log on the integration branch", { projectId, error: serializeError(new Error(result.errorDescription)) });
+  } catch (error) {
+    logger.warn("could not read the change log on the integration branch", { projectId, error: serializeError(error) });
+  }
+  return undefined;
+}
+
 /** Whether the diff adds a change-log line for this session. Context, removed and indented lines do not count. */
 export function addsOwnChangeLogLine(diff: string, sessionId: string): boolean {
-  const id = sessionId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const entry = new RegExp(`^- \\d{4}-\\d{2}-\\d{2}, ${id}:\\s*\\S`);
+  const entry = changeLogEntry(sessionId);
   // Not splitDiffLines: it trims, which would let an indented line match.
   return diff.split("\n").some((line) => line.startsWith("+") && !line.startsWith("+++") && entry.test(line.slice(1)));
 }
@@ -788,9 +837,10 @@ export function describeOwnerDecisions(decisions: readonly OwnerDecisionSummary[
 
 /**
  * After work was accepted: the Security owner records the accepted security changes in its change log, as an owner-approved
- * documentation task (the log is its own document; the task runs as a session and comes back to it for review).
+ * documentation task (the log is its own document; the task runs as a session and comes back to it for review). None is
+ * created when the log on the integration branch already has the session's line.
  */
-export function recordSecurityChanges(sessionId: string, decisions: readonly OwnerDecisionSummary[]): string[] {
+export function recordSecurityChanges(sessionId: string, decisions: readonly OwnerDecisionSummary[], options: { gitMode?: GitRuntimeMode } = {}): string[] {
   const session = getSessionById(sessionId);
   if (!session) return [];
   const created: string[] = [];
@@ -802,11 +852,24 @@ export function recordSecurityChanges(sessionId: string, decisions: readonly Own
     if (!files.length) continue;
     // Seen only because of the code rule, and nothing in it touches hashing, encryption or redaction: nothing to log.
     if (!decision.sensitiveCode && files.every((file) => decision.codeRuleFiles?.includes(file))) continue;
+    const line = changeLogLineFor(readIntegrationChangeLog(session.projectId, options.gitMode) ?? "", sessionId);
+    if (line) {
+      logger.info("no record task: the change log already has the session's line", { projectId: session.projectId, sessionId });
+      recordAutopilotEvent({
+        projectId: session.projectId,
+        ruleId: "owner_review",
+        kind: "automatic",
+        summary: `No task to record the security change of ${sessionId}`,
+        outcome: `${CHANGE_LOG} on ${INTEGRATION_BRANCH} already has its line: ${redactText(line)}`,
+        refs: { sessionId, playbookId: owner.id }
+      });
+      continue;
+    }
     const task = createDocumentationTask({
       projectId: session.projectId,
       ownerPlaybookId: owner.id,
       runId: decision.runId ?? sessionId,
-      title: `Record security change from ${sessionId} in the security change log`,
+      title: recordTaskTitle(sessionId),
       proposedChange: [
         "Documentation change approved by the Security owner.",
         "Add ONE line at the top of the list in docs/security/change-log.md (create the file with a short heading if it does not exist): date, session id, what changed in plain words, why it is acceptable.",
@@ -814,10 +877,95 @@ export function recordSecurityChanges(sessionId: string, decisions: readonly Own
         `Security's review: ${decision.summary}`,
         "Change only that file. Commit when done."
       ].join("\n"),
-      docChange: { files: [{ path: "docs/security/change-log.md", unifiedDiff: "(append one entry at the top of the list)" }], reason: `Accepted security change from ${sessionId}` },
+      docChange: { files: [{ path: CHANGE_LOG, unifiedDiff: "(append one entry at the top of the list)" }], reason: `Accepted security change from ${sessionId}` },
       labels: ["security"]
     });
     if (task) created.push(task.id);
   }
   return created;
+}
+
+const recordTaskTitle = (sessionId: string) => `Record security change from ${sessionId} in the security change log`;
+const RECORD_TASK_TITLE = /^Record security change from (\S+) in the security change log$/;
+
+/** The session a task records, when it is a record task of the form `recordSecurityChanges` creates. */
+function recordedSessionOf(task: ImprovementTask): string | undefined {
+  if (task.type !== "documentation_update" || !task.ownerApproved || !task.ownerPlaybookId) return undefined;
+  if (getPlaybook(task.ownerPlaybookId)?.templateKey !== "security-owner") return undefined;
+  const files = task.docChange?.files ?? [];
+  if (!files.length || files.some((file) => file.path !== CHANGE_LOG)) return undefined;
+  return RECORD_TASK_TITLE.exec(task.description)?.[1];
+}
+
+/**
+ * Whether a person may have approved or requeued the task: it was kept or requeued, allowed over budget, named in a
+ * question a person answered, or ever carried by a session (whose plan a person can approve, start or reject).
+ */
+function mayBeTouchedByPerson(projectId: string, task: ImprovementTask): boolean {
+  if (task.triageKept || task.spendApprovedAt) return true;
+  if (listSessionsForProject(projectId).some((session) => session.dispatchedTaskIds?.includes(task.id))) return true;
+  return listAttentionItems({ projectIds: [projectId] }).some(
+    ({ decision }) => Boolean(decision?.answer?.answeredByUserId) && decision?.action.type === "dispatch_tasks" && decision.action.taskIds.includes(task.id)
+  );
+}
+
+/**
+ * Before queued record tasks are dispatched: one whose session already has its line in the change log on the integration
+ * branch is rejected, with an autopilot event as the note. A task a person touched is never rejected here, and neither is
+ * any task of an approved dispatch (`approvedTaskIds`): a person is asked instead, once, and the task waits for the answer.
+ * Returns the tasks that wait and the questions about them.
+ */
+export function closeRecordedSecurityTasks(projectId: string, gitMode?: GitRuntimeMode, approvedTaskIds?: readonly string[]): { held: string[]; decisionIds: string[] } {
+  const held: string[] = [];
+  const decisionIds: string[] = [];
+  const candidates = listImprovementTasks("queued").flatMap((task) => {
+    if (improvementTaskProjectId(task) !== projectId || task.dispatchSessionId || task.suspectedFixedByTaskId) return [];
+    // Blocked and declined tasks are not dispatched by a pass; an approval can dispatch them.
+    if (approvedTaskIds ? !approvedTaskIds.includes(task.id) : task.dispatchState) return [];
+    const sessionId = recordedSessionOf(task);
+    return sessionId ? [{ task, sessionId }] : [];
+  });
+  if (!candidates.length) return { held, decisionIds };
+  const log = readIntegrationChangeLog(projectId, gitMode);
+  if (log === undefined) return { held, decisionIds };
+
+  for (const { task, sessionId } of candidates) {
+    const line = changeLogLineFor(log, sessionId);
+    if (!line) continue;
+    const found = `${CHANGE_LOG} on ${INTEGRATION_BRANCH} already has the line: ${redactText(line)}`;
+    if (!approvedTaskIds && !mayBeTouchedByPerson(projectId, task)) {
+      updateImprovementTaskStatus(task.id, "rejected");
+      logger.info("record task closed: the change log already has the session's line", { projectId, sessionId, taskId: task.id });
+      recordAutopilotEvent({
+        projectId,
+        ruleId: "owner_review",
+        kind: "automatic",
+        summary: `Closed ${task.id}: the security change of ${sessionId} is already recorded`,
+        outcome: found,
+        refs: { sessionId, taskIds: task.id }
+      });
+      continue;
+    }
+    const dedupeKey = `recorded_change:${task.id}`;
+    if (findDecisionByKey(projectId, dedupeKey)?.decision?.answer?.optionId === "approve") continue;
+    logger.info("asking a person about a record task whose line exists", { projectId, sessionId, taskId: task.id });
+    const { item } = requestDecision({
+      projectId,
+      dedupeKey,
+      title: `Already recorded? ${task.description}`.slice(0, 120),
+      question: "The security change log already has a line for this session. Should the task to record it still run?",
+      context: redactText(`${task.id}: ${task.description}`) + `\n${found}\n\nApproving runs the task. Rejecting leaves it in the queue and the app does not run it.`,
+      options: [
+        { id: "approve", label: "Run it", description: "Plan the task and start a session." },
+        { id: "reject", label: "Do not run it", description: "The line is enough." }
+      ],
+      ruleId: "task_dispatch",
+      link: `/improvement-pipeline?taskId=${encodeURIComponent(task.id)}&filter=all`,
+      action: { type: "dispatch_tasks", taskIds: [task.id] }
+    });
+    patchImprovementTask(task.id, { dispatchState: item.status === "open" ? "blocked" : "declined" });
+    held.push(task.id);
+    if (item.status === "open") decisionIds.push(item.id);
+  }
+  return { held, decisionIds };
 }
