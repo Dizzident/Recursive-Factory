@@ -12,6 +12,43 @@ const SEVERITY_STYLES: Record<AttentionItem["severity"], string> = {
   critical: "border border-danger bg-danger/20 text-danger"
 };
 
+const when = (date: string) => date.slice(0, 16).replace("T", " ");
+
+/** How often an item was raised, when its text last changed, and the wordings it had before. */
+function Repeats({ item }: { item: AttentionItem }) {
+  const seen = item.seenCount ?? 1;
+  const history = item.history ?? [];
+  const facts = [
+    item.textUpdatedAt ? `Updated ${when(item.textUpdatedAt)} (${item.versionCount ?? history.length + 1} versions)` : "",
+    seen > 1 ? `Seen ${seen} times, last seen ${when(item.lastSeenAt ?? item.updatedAt)}` : ""
+  ].filter(Boolean);
+  if (!facts.length) return null;
+  return (
+    <div className="mt-2 text-xs text-muted">
+      <p>{facts.join(" • ")}</p>
+      {history.length ? (
+        <details className="mt-1">
+          <summary className="cursor-pointer uppercase tracking-wider hover:text-accent">
+            Earlier versions ({history.length}
+            {(item.versionCount ?? 1) - 1 > history.length ? ", older ones not kept" : ""})
+          </summary>
+          <ul className="mt-2 space-y-2 border-l border-neutral-900 pl-3">
+            {[...history].reverse().map((version, index) => (
+              <li key={`${version.date}-${index}`}>
+                <p className="text-text">
+                  {when(version.date)} • {version.severity} • {version.title}
+                </p>
+                <p className="whitespace-pre-line">{version.detail}</p>
+                {version.recommendation ? <p>Next: {version.recommendation}</p> : null}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
 /** "Needs your attention" inbox: items raised by playbook runs, with acknowledge and dismiss. */
 export function AttentionPanel({
   items,
@@ -53,6 +90,7 @@ export function AttentionPanel({
               </div>
               <p className="mt-2 whitespace-pre-line text-muted">{item.detail}</p>
               {item.recommendation ? <p className="mt-1 text-xs text-text">Next: {item.recommendation}</p> : null}
+              <Repeats item={item} />
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <form action={acknowledgeAttentionAction}>
                   <input type="hidden" name="itemId" value={item.id} />

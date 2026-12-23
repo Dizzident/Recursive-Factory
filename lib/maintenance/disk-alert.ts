@@ -48,7 +48,7 @@ export function checkDiskUsage(deps: { usage?: DiskUsage; now?: number } = {}): 
   const severity = full.some((volume) => volume.percent >= CRITICAL_PERCENT) ? "critical" : "warning";
   const detail = full.map((volume) => `${volume.label}: ${Math.floor(volume.percent)}% used`).join(", ");
   const now = deps.now ?? Date.now();
-  const items = listAttentionItems({ projectIds: [TEMPLATE_PROJECT_ID] }).filter((item) => item.title === DISK_ALERT_TITLE);
+  const items = listAttentionItems({ projectIds: [TEMPLATE_PROJECT_ID] }).filter((item) => !item.sourcePlaybookId && item.title === DISK_ALERT_TITLE);
   const open = items.find((item) => item.status === "open");
   if (open && open.detail === detail && (open.severity === severity || open.severity === "critical")) {
     return "quiet";
