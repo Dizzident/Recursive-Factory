@@ -6,6 +6,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: runtime
     environment:
       RF_DB_PATH: /srv/recursive-factory/data/recursive-factory.sqlite
       RF_RUNTIME_DATA_ROOT: /srv/recursive-factory/data
@@ -53,6 +54,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: runtime
     command: ["node", "dist/agent-host.js"]
     environment:
       RF_ROLE: agent-host
@@ -85,10 +87,12 @@ services:
     stop_grace_period: 30s
     restart: unless-stopped
   test:
-    image: recursive-factory:local
+    # Its own tag, so building it never overwrites the image the app and agent host run.
+    image: recursive-factory:test
     build:
       context: .
       dockerfile: Dockerfile
+      target: test
     command: npm test
     # Tests use their own /tmp paths and data volume: never the app's code or home volumes.
     environment:

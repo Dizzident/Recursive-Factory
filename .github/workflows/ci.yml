@@ -20,8 +20,13 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      # The image that is deployed (the last stage of the Dockerfile).
       - name: Build image
         run: docker build --pull --tag recursive-factory:ci .
+
+      # The same build with development dependencies, for lint and tests only.
+      - name: Build test image
+        run: docker build --target test --tag recursive-factory:ci-test .
 
       # Bundling and module resolution errors only show when the built host starts. Same command and socket as the
       # agent-host service in docker-compose.yml.
@@ -62,9 +67,49 @@ jobs:
           set -euo pipefail
           docker run --rm recursive-factory:ci node scripts/check-git-token-isolation.mjs --fresh-root
 
+      # The shipped image has no development dependencies: both native modules must still load. better-sqlite3 loads its
+      # binary only when a database is opened.
+      - name: Load the native modules in the shipped image
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          docker run --rm recursive-factory:ci node -e "new (require('better-sqlite3'))(':memory:').close(); require('node-pty')"
+
+      # The default command of the shipped image, on an empty root, with no credentials of any kind. Nothing is
+      # published or mounted; the login page is asked for from inside the container.
+      - name: Start the web app
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          name=rf-web-smoke
+          cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then docker logs "$name"; fi
+            docker rm --force "$name" >/dev/null
+          }
+          trap cleanup EXIT
+          docker run --detach --name "$name" \
+            -e RF_SCHEDULER_ENABLED=0 \
+            -e RF_CLAUDE_AUTO_UPDATE_ENABLED=0 \
+            -e RF_AUTOPILOT_BOOT_DELAY_MS=3600000 \
+            recursive-factory:ci
+          for attempt in $(seq 1 90); do
+            if [ "$(docker inspect --format '{{.State.Running}}' "$name")" != "true" ]; then
+              echo "The web app container exited before the login page answered."
+              exit 1
+            fi
+            if docker exec "$name" node -e "fetch('http://127.0.0.1:3000/login',{redirect:'manual',signal:AbortSignal.timeout(5000)}).then(r=>process.exit(r.status===200?0:1),()=>process.exit(1))"; then
+              echo "The login page answers."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "The login page did not answer in time."
+          exit 1
+
       - name: Lint in container
         timeout-minutes: 5
-        run: docker run --rm recursive-factory:ci npm run lint
+        run: docker run --rm recursive-factory:ci-test npm run lint
 
       - name: Run unit tests in container
         run: |
@@ -77,7 +122,7 @@ jobs:
             -e RF_RUNTIME_DATA_ROOT=/srv/recursive-factory/data \
             -e RF_SOURCE_CODE_ROOT=/srv/recursive-factory/code \
             -e RF_USER_HOME_ROOT=/srv/recursive-factory/homes \
-            recursive-factory:ci npm test | tee ci-test-output.log
+            recursive-factory:ci-test npm test | tee ci-test-output.log
 
       - name: Upload test output on failure
         if: failure()
