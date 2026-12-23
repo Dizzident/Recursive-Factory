@@ -73,6 +73,7 @@ function acceptedSession(branch: string) {
 interface RunnerState {
   failTests?: (cwd: string) => boolean;
   failTypecheck?: boolean;
+  lint?: { status: number | null; output?: string; timedOut?: boolean };
 }
 
 function fakeRunner(state: RunnerState = {}) {
@@ -85,6 +86,9 @@ function fakeRunner(state: RunnerState = {}) {
     }
     if (line === "npm test" && state.failTests?.(cwd)) {
       return { status: 1, stdout: " FAIL  tests/a.test.ts > breaks\nTests  1 failed", stderr: "", timedOut: false };
+    }
+    if (line === "npm run lint" && state.lint) {
+      return { status: state.lint.status, stdout: state.lint.output ?? "", stderr: "", timedOut: state.lint.timedOut ?? false };
     }
     return { status: 0, stdout: "", stderr: "", timedOut: false };
   };
@@ -167,7 +171,7 @@ describe.skipIf(process.getuid?.() === 0)("merging with real git", () => {
       { sessionId: b, result: "merged" }
     ]);
     // Type check then tests after each merge, before the next one starts (npm ci runs first only to install).
-    expect(calls.filter((line) => !line.startsWith("npm ci"))).toEqual(["npm run typecheck", "npm test", "npm run typecheck", "npm test"]);
+    expect(calls.filter((line) => !line.startsWith("npm ci"))).toEqual(["npm run typecheck", "npm test", "npm run lint", "npm run typecheck", "npm test", "npm run lint"]);
 
     const integration = integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
     expect(git(integration, "rev-parse", "--abbrev-ref", "HEAD")).toBe("rf/integration");
@@ -1131,5 +1135,58 @@ describe.skipIf(process.getuid?.() === 0)("git settings that replace how files c
     });
     git(repo, "config", "merge.directoryRenames", "true");
     expect(await run()).toEqual([expect.objectContaining({ sessionId: b, result: "conflict" })]);
+  });
+});
+
+describe("lint after a merge (it-593)", () => {
+  const SECRET = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+  const onlyLint = (_cwd: string, name: string) => name === "lint";
+
+  function queued() {
+    const repo = setupRepo();
+    branchWith(repo, "rf/session-a", "a.txt", "from a\n");
+    const id = acceptedSession("rf/session-a");
+    enqueueIntegration(id);
+    return id;
+  }
+  const worktree = () => integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
+
+  it("merges when lint passes, and says so", async () => {
+    const id = queued();
+    const fake = fakeRunner();
+    expect(await runIntegration(PROJECT, deps({ runner: fake.runner }))).toMatchObject([{ sessionId: id, result: "merged" }]);
+    expect(fake.calls).toContain("npm run lint");
+    expect(listAutopilotAudit(PROJECT).some((entry) => entry.outcome?.includes("type check, lint check and tests passed"))).toBe(true);
+  });
+
+  it("merges a project without a lint script and does not claim lint ran", async () => {
+    const id = queued();
+    const fake = fakeRunner({ lint: { status: 1 } });
+    expect(await runIntegration(PROJECT, deps({ runner: fake.runner, hasScript: (_cwd: string, name: string) => name !== "lint" }))).toMatchObject([{ sessionId: id, result: "merged" }]);
+    expect(fake.calls).not.toContain("npm run lint");
+    expect(listAutopilotAudit(PROJECT).some((entry) => entry.outcome?.includes("lint check"))).toBe(false);
+  });
+
+  it.each([
+    ["fails", { status: 1, output: `a.ts 1:1 error ${SECRET}` }, "a.ts 1:1 error"],
+    ["times out", { status: null, timedOut: true }, "Timed out after 5 minutes."]
+  ])("undoes the merge and hands it back when lint %s, redacted", async (_name, lint, shown) => {
+    const id = queued();
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner({ lint }).runner, hasScript: onlyLint }))).toMatchObject([{ sessionId: id, result: "checks_failed" }]);
+    expect(git(worktree(), "ls-files", "a.txt")).toBe("");
+    const sent = JSON.stringify(startAgent.mock.calls);
+    expect(sent).toContain("The lint check failed");
+    expect(sent).toContain(shown);
+    expect(sent).not.toContain(SECRET);
+    expect(JSON.stringify([getSessionById(id)?.integrationState, listAttentionItems({}), listAutopilotAudit(PROJECT)])).not.toContain(SECRET);
+  });
+
+  it("keeps a secret out of the attention item when the retries are used up", async () => {
+    const id = queued();
+    patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, attempts: MAX_INTEGRATION_RETRIES } });
+    await runIntegration(PROJECT, deps({ runner: fakeRunner({ lint: { status: 1, output: `a.ts 1:1 error ${SECRET}` } }).runner, hasScript: onlyLint }));
+    const items = listAttentionItems({ status: "open" }).filter((item) => item.title.includes(id));
+    expect(items[0].detail).toContain("The lint check failed");
+    expect(JSON.stringify([items, getSessionById(id)?.integrationState])).not.toContain(SECRET);
   });
 });

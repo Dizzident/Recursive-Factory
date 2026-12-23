@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { classifyAgentMessage, evaluateFinishedSession, inspectCheckout, MAX_UNFINISHED_HANDBACKS, scanFinishedSessions , summarizeCheckOutput } from "@/lib/autonomy/finished-work";
+import { classifyAgentMessage, evaluateFinishedSession, inspectCheckout, isReviewable, MAX_UNFINISHED_HANDBACKS, scanFinishedSessions , summarizeCheckOutput } from "@/lib/autonomy/finished-work";
 import { listAutopilotAudit, getSessionById, listAttentionItems, noteAgentWorkingFor } from "./autonomy-db";
+import { describeAcceptanceProblems } from "@/lib/autonomy/policy";
 import { patchSession, recordAgentTurn } from "@/lib/mock-db";
+import { deliveryRunsFor } from "@/lib/workflows/delivery";
 import { PROJECT, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 
 const hasScript = () => true;
@@ -329,5 +331,70 @@ describe("finished work that changes the policy engine", () => {
     expect(decisionFor(unreadable.id)?.detail).toContain("could not read which files");
     const ordinary = executingSession();
     expect(await evaluateFinishedSession(ordinary.id, { runner: fakeRunner({ ahead: 2, changedFiles: "lib/aaa/x.ts\n" }).runner, hasScript })).toMatchObject({ action: "accepted" });
+  });
+});
+
+describe("lint on finished work (it-593)", () => {
+  const SECRET = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+  const restarted = () => vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
+  const decisions = () => listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision");
+
+  it("runs the lint script, with its own timeout, and accepts work that passes", async () => {
+    const { runner, calls } = fakeRunner();
+    const seen: number[] = [];
+    const inspection = await inspectCheckout(PROJECT, { runner: (input) => (input.args.join(" ") === "run lint" && seen.push(input.timeoutMs), runner(input)), hasScript });
+    expect(inspection.lint).toBe("passed");
+    expect(calls).toContain("npm run lint");
+    expect(seen).toEqual([5 * 60_000]);
+  });
+
+  it("skips a project without a lint script and accepts its work", async () => {
+    const without = (_cwd: string, name: string) => name !== "lint";
+    const { runner, calls } = fakeRunner({ lint: 1 });
+    expect((await inspectCheckout(PROJECT, { runner, hasScript: without })).lint).toBe("skipped");
+    expect(calls).not.toContain("npm run lint");
+    const session = executingSession();
+    expect((await evaluateFinishedSession(session.id, { runner, hasScript: without })).action).toBe("accepted");
+  });
+
+  it.each([
+    ["fails", { lint: 1 }, "a.ts 1:1 error no-undef"],
+    ["times out", { lintTimesOut: true }, "Timed out after 5 minutes."]
+  ])("sends work back when lint %s", async (_name, state, output) => {
+    const session = executingSession();
+    const startAgent = restarted();
+    const result = await evaluateFinishedSession(session.id, { runner: fakeRunner(state).runner, hasScript, startAgent: startAgent as never });
+    expect(result).toMatchObject({ action: "unfinished_handed_back", reasons: ["The lint check failed."] });
+    expect(JSON.stringify(startAgent.mock.calls)).toContain(output);
+  });
+
+  it("never puts a secret from lint output into the hand-back or the records", async () => {
+    const session = executingSession();
+    const startAgent = restarted();
+    await evaluateFinishedSession(session.id, { runner: fakeRunner({ lint: 1, lintOutput: `a.ts 1:1 error ${SECRET}` }).runner, hasScript, startAgent: startAgent as never });
+    expect(JSON.stringify(startAgent.mock.calls)).toContain("The lint check failed.");
+    expect(JSON.stringify(startAgent.mock.calls)).not.toContain(SECRET);
+    expect(JSON.stringify([listAutopilotAudit(PROJECT), listAttentionItems({}), deliveryRunsFor(session.id)])).not.toContain(SECRET);
+  });
+
+  it("asks a person with the lint result, redacted, when the policy asks", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const result = await evaluateFinishedSession(session.id, { runner: fakeRunner({ lint: 1, lintOutput: `a.ts 1:1 error ${SECRET}` }).runner, hasScript });
+    expect(result.action).toBe("asked");
+    expect(decisions()[0]).toMatchObject({ severity: "warning" });
+    expect(decisions()[0].detail).toContain("Lint: FAILED");
+    expect(decisions()[0].detail).toContain("Lint output:");
+    expect(JSON.stringify([listAttentionItems({}), listAutopilotAudit(PROJECT), deliveryRunsFor(session.id)])).not.toContain(SECRET);
+  });
+
+  it("counts a lint failure as a repeated check failure and keeps the work from the owners", () => {
+    const failed = { commitsAhead: 1, clean: true, typecheck: "passed", tests: "passed", lint: "failed" } as const;
+    expect(describeAcceptanceProblems(failed)).toEqual(["the lint check failed"]);
+    expect(isReviewable(failed)).toBe(false);
+    // Stored before lint was run.
+    const old = { commitsAhead: 1, clean: true, typecheck: "passed", tests: "passed" } as const;
+    expect(describeAcceptanceProblems(old)).toEqual([]);
+    expect(isReviewable(old)).toBe(true);
   });
 });

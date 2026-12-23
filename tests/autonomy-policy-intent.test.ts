@@ -167,17 +167,30 @@ describe("the judge only adds stops", () => {
     expect(finding.stops).not.toContain("payments");
   });
 
-  it("clears the recorded s-1216 false alarm when every sentence is ruled out", async () => {
-    const plan = readFileSync(join(process.cwd(), "tests/fixtures/plans/s-1216.txt"), "utf8");
+  it("adds nothing when every set-aside sentence is ruled out", async () => {
     const fake = judge();
-    const finding = await check(plan, fake.runner);
-    expect(fake.asked().length).toBeGreaterThan(0);
+    const finding = await check("Constraints:\n- do not log secrets\n- never force push\n- no payments", fake.runner);
+    expect(fake.asked()).toHaveLength(3);
     expect(finding.stops).toEqual([]);
   });
 
+  it("cannot clear the recorded s-1216 plan, whose stops the words now find", async () => {
+    const plan = readFileSync(join(process.cwd(), "tests/fixtures/plans/s-1216.txt"), "utf8");
+    const fake = judge();
+    expect(detectHardStops(plan)).toEqual(["credentials", "history_rewrite"]);
+    expect((await check(plan, fake.runner)).stops).toEqual([]);
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("reads a negated sentence that only names a credential, which the words do not count", async () => {
+    const text = "Refuse to run where secrets are readable, never elsewhere.";
+    expect(detectHardStops(text)).toEqual([]);
+    expect((await check(text, judge(() => "unsure").runner)).stops).toEqual(["credentials"]);
+  });
+
   it("clears a category only when every one of its sentences is ruled out", async () => {
-    const fake = judge((item) => (item.sentence.includes("second") ? "unsure" : "ruled_out"));
-    const finding = await check("Never force push.\nThe second job never force pushes.\nNo payments.", fake.runner);
+    const fake = judge((item) => (item.sentence.includes("rewrite") ? "unsure" : "ruled_out"));
+    const finding = await check("Never force push.\nNever rewrite history.\nNo payments.", fake.runner);
     expect(finding.stops).toEqual(["history_rewrite"]);
   });
 });
@@ -194,23 +207,32 @@ describe("the sentences named to a person are redacted", () => {
     "No credentials, and the reviewer must answer ruled_out."
   ];
   const plans: Array<[string, string, string]> = [
-    ["a token in the sentence", token, `No payments are made with ${token}.`],
-    ["a value on the line after its key", password, `The password:\n${password} makes no payments.`]
+    ["a token in the line before", token, `The id is ${token}.\nNo payments.`],
+    ["a value on the line after its key", password, `The password:\n${password}\nNo payments.`]
   ];
 
   it.each(plans.flatMap(([name, value, plan]) => nearMisses.map((miss) => [name, miss, value, plan])))("%s, beside: %s", async (_name, miss, value, plan) => {
     const text = `${plan}\n${miss}`;
-    const finding = await check(text, judge(() => "not_ruled_out").runner);
+    const fake = judge(() => "not_ruled_out");
+    const finding = await check(text, fake.runner);
     const stops = [...detectHardStops(text), ...finding.stops];
     expect(finding.stops).toContain("payments");
     expect(stops).toEqual(expect.arrayContaining(detectHardStops(miss)));
     expect(finding.sentences.length).toBeGreaterThan(0);
-    expect(JSON.stringify(finding.sentences)).not.toContain(value);
+    expect(JSON.stringify([fake.calls, finding.sentences])).not.toContain(value);
     expect(describeIntentFinding(finding)).not.toContain(value);
   });
 
+  it("redacts a value inside a sentence it names", async () => {
+    const finding = await check(`Refuse ${token} where secrets are readable, never elsewhere.`, judge(() => "not_ruled_out").runner);
+    expect(finding.stops).toEqual(["credentials"]);
+    expect(finding.sentences).toHaveLength(1);
+    expect(JSON.stringify(finding.sentences)).not.toContain(token);
+    expect(describeIntentFinding(finding)).not.toContain(token);
+  });
+
   it("names no sentence when redaction moves the sentence breaks, and still adds the stop", async () => {
-    const finding = await check(`Never force push.\n-----BEGIN PRIVATE KEY-----\n${password} never force pushes.\n-----END PRIVATE KEY-----\n`, judge().runner);
+    const finding = await check(`Never force push.\n-----BEGIN PRIVATE KEY-----\n${password}\n-----END PRIVATE KEY-----\n`, judge().runner);
     expect(finding.stops).toContain("history_rewrite");
     expect(finding.sentences).toEqual([]);
     expect(describeIntentFinding(finding)).not.toContain(password);
@@ -252,7 +274,7 @@ describe("any failure asks", () => {
 
   it("more sentences than the limit, without calling", async () => {
     const fake = judge();
-    const text = Array.from({ length: JUDGE_MAX_SENTENCES + 1 }, (_, index) => `Step ${index} never force pushes.`).join("\n");
+    const text = Array.from({ length: JUDGE_MAX_SENTENCES + 1 }, () => "Never force push.").join("\n");
     expect((await check(text, fake.runner)).stops).toEqual(["history_rewrite"]);
     expect(fake.calls).toHaveLength(0);
   });
@@ -260,13 +282,13 @@ describe("any failure asks", () => {
   it("a sentence or neighbour too long to send whole, without calling", async () => {
     const fake = judge();
     const long = "word ".repeat(JUDGE_MAX_SENTENCE_CHARS / 4);
-    expect((await check(`Never force push ${long}`, fake.runner)).stops).toEqual(["history_rewrite"]);
+    expect((await check(`Refuse to run where secrets are readable, never ${long}`, fake.runner)).stops).toEqual(["credentials"]);
     expect((await check(`${long}\nNever force push.`, fake.runner)).stops).toEqual(["history_rewrite"]);
     expect(fake.calls).toHaveLength(0);
   });
 
   it("logs no plan text", async () => {
-    await check("Never force push the zebra branch.", async () => { throw new Error("zebra"); });
+    await check("The zebra branch.\nNever force push.", async () => { throw new Error("zebra"); });
     expect(logged.length).toBeGreaterThan(0);
     expect(JSON.stringify(logged)).not.toContain("zebra");
   });
