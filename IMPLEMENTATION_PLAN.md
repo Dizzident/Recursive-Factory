@@ -873,11 +873,11 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 ## Application update it-726 (s-1345): Quality Manager owner
 
-- [ ] it-726 safety tests first: evidence filter, send-back rule, unreadable changes, no plan approval, no stop clearance (fakes only)
-- [ ] it-726: `quality-manager-owner` template, factory-only installation and schedule, upgrade of saved workflows
-- [ ] it-726: evidence-only review verdict, finished-work routing and the "Quality review" step
-- [ ] it-726: release review beside the QA journeys slot, quality signals collector, rerun records, daily run tasks
-- [ ] it-726: documents, decision record, security change log, unanchored review pass
+- [x] it-726 safety tests first: evidence filter, send-back rule, unreadable changes, no plan approval, no stop clearance (fakes only)
+- [x] it-726: `quality-manager-owner` template, factory-only installation and schedule, upgrade of saved workflows
+- [x] it-726: evidence-only review verdict, finished-work routing and the "Quality review" step
+- [x] it-726: release review beside the QA journeys slot, quality signals collector, rerun records, daily run tasks
+- [x] it-726: documents, decision record, security change log, unanchored review pass
 - [ ] it-726, person: make one real Quality Manager review and daily run after deploy (no real Claude call was made)
 ## Application update it-751 (s-1371): real-git integration tests in CI
 
