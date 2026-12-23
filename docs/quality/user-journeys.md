@@ -22,8 +22,8 @@ How to read it:
 ### 1.2 User management
 
 - 1.2.1 `/admin?tab=userManagement`: a table of email, role, Active/Inactive, creation time and actions. Tests: not covered for the table's content.
-- 1.2.2 **partial**: "Invite User" → email, role, "Send Invite", toast on `/admin`. No email is sent. A new account gets a built-in default password that the admin has to pass on; admins see a warning banner while it is unchanged. Tests: `account-security.test.ts` (invited account is detected as using a default), `server-action-auth.test.ts` (non-admins refused). A successful invite through the form: not covered.
-- 1.2.3 Role is chosen at invite, or changed with "Edit Role" → "Save". Tests: `server-action-auth.test.ts` (role change; unknown role rejected).
+- 1.2.2 **partial**: "Invite User" → email, role, "Send Invite", toast on `/admin`. No email is sent. A new account gets a built-in default password that the admin has to pass on; admins see a warning banner while it is unchanged. Tests: `account-security.test.ts` (invited account is detected as using a default), `server-action-auth.test.ts` (non-admins refused), `dialog-popups.test.tsx` (the "Invite User" pop-up opens and closes on Escape). A successful invite through the form: not covered.
+- 1.2.3 Role is chosen at invite, or changed with "Edit Role" → "Save". Tests: `server-action-auth.test.ts` (role change; unknown role rejected), `dialog-popups.test.tsx` (the "Edit User Role" pop-up opens and closes on Escape).
 - 1.2.4 "Deactivate": the row reads Inactive; that user cannot sign in and an existing sign-in stops working. There is no reactivate button; inviting the same email again reactivates. Tests: `server-action-auth.test.ts` (non-admins refused), `plan-job.test.ts` (a deactivated user's queued plan is not saved). Refused sign-in after deactivation: not covered.
 - 1.2.5 `/admin?tab=systemSettings`: default AI model, storage roots (read-only when set by the deployment), scheduler, permission mode, feedback and parallel limits, GitHub App settings; "Save Settings" shows "Settings Saved". Tests: `parallel-settings.test.tsx`, `playbooks-loop-ui.test.tsx` (validation), `server-action-auth.test.ts` (non-admins refused), `project-import.test.ts` (pinned paths, permission mode).
 
@@ -40,10 +40,10 @@ Gap across journeys: only a project's creator (and seeded members) belong to it.
 ### 2.1 Creating a new project
 
 - 2.1.1 Open "Projects". `/projects`: cards for the user's projects with status, last activity and "Parent Repo". Any signed-in user may create; there is no separate creation right. Tests: `list-access.test.tsx` (membership scope).
-- 2.1.2 "New Project" → `/projects?modal=createProjectModal`, the "Initialize New Project" form. Tests: not covered for opening the form.
+- 2.1.2 "New Project" → `/projects?modal=createProjectModal`, the "Initialize New Project" form. Tests: `dialog-popups.test.tsx` (the form opens with its title and closes on Escape). The "New Project" click: not covered.
 - 2.1.3 Enter name and description. A missing field keeps the form open with an error. Tests: not covered.
 - 2.1.4 Pick "GitHub Account" (personal account or organization). An existing repository can be named instead of creating one. Tests: `project-import.test.ts` (accounts, import).
-- 2.1.5 "Connect GitHub" → `/api/github/connect/start` → GitHub → `/api/github/callback`, back to the form with "Authorization saved.". Tick the write-access box. The app's GitHub OAuth settings are entered first by an admin or power user ("GitHub Settings"). Tests: `github-integration.test.ts` (stored authorization), `github-disconnect.test.tsx` (connections). The start and callback routes: not covered.
+- 2.1.5 "Connect GitHub" → `/api/github/connect/start` → GitHub → `/api/github/callback`, back to the form with "Authorization saved.". Tick the write-access box. The app's GitHub OAuth settings are entered first by an admin or power user ("GitHub Settings"). Tests: `github-integration.test.ts` (stored authorization), `github-disconnect.test.tsx` (connections), `dialog-popups.test.tsx` (the "GitHub Settings" pop-up opens and closes on Escape). The start and callback routes: not covered.
 - 2.1.6 "Initialize" creates the project and opens `/projects/[projectId]`. Failures reopen the form with a reason. Tests: `server-action-auth.test.ts` (created as the signed-in user), `github-integration.test.ts` and `project-creation-rollback.test.ts` (rollback).
 
 ### 2.2 Repository structure setup
@@ -134,7 +134,7 @@ Known broken on this page: "View Full Log" (admin, power user) links to a server
 - 6.1.2 A list with name, version and Draft/Active; the selected agent's prompt and version history. Tests: not covered.
 - 6.1.3 Click an agent. Tests: not covered.
 - 6.1.4 **partial**: name, description, system prompt and tools can be edited; there is no constraints field, and the tools list is not passed to Claude. Tests: not covered.
-- 6.1.5 "Save Changes" shows "Draft saved."; "Save Version Note" raises the version. "Create New Agent" adds one. Tests: `dialog-popups.test.tsx` (create dialog), `server-action-auth.test.ts` (create refused for standard users). Saving: not covered.
+- 6.1.5 "Save Changes" shows "Draft saved."; "Save Version Note" raises the version. "Create New Agent" adds one. Tests: `dialog-popups.test.tsx` (the create and version note pop-ups open and close on Escape), `server-action-auth.test.ts` (create refused for standard users). Saving: not covered.
 - 6.1.6 **partial**: saving runs no validation and a draft prompt is used at once. "Run Test Suite" is a separate button that checks the stored prompt (not unsaved edits) for one injection phrase, and blocks nothing. Tests: `server-action-auth.test.ts` (refused for standard users). The check itself: not covered.
 
 ## Screens outside the six journeys
