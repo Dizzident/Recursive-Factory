@@ -929,7 +929,7 @@ function clearStopsOnPlan(
 /** One open item per project and day lists the cleared stops, so a person can check them without being asked first. */
 function noteClearedStop(projectId: string, sessionId: string, labels: string, said: readonly string[]): void {
   const title = `Safety stops the owners cleared on ${new Date().toISOString().slice(0, 10)}`;
-  const open = listAttentionItems({ projectIds: [projectId], status: "open" }).find((item) => item.title === title);
+  const open = listAttentionItems({ projectIds: [projectId], status: "open" }).find((item) => !item.sourcePlaybookId && item.title === title);
   const intro = "Plans that ran without asking you because the Security owner found they only mention a safety topic or only make it stricter. Check any you doubt; the session page has the plan.";
   // The owners' reasons were redacted when their verdict was read.
   const entry = truncateAtSentence(`- ${sessionId} (${labels}): ${said.join("; ")}`, 1500);

@@ -65,7 +65,7 @@ Agents still never get GitHub credentials, app secrets, the database or logs; pu
 
 ## CI watch
 
-The scheduler job `ci_watch` queues a priority-95 task when GitHub CI fails on `rf/integration` or the default branch (`docs/architecture/flows.md`, "CI watch"). It makes no Claude call. The task is not owner-approved and passes the same gates as any queued task, so where the policy allows it starts without a person. Switching the scheduler off stops the watch. Since 2026-12-23 CI in this repository runs only when started by hand, and the watch reads push runs only, so here it sees no new runs; the operator's `scripts/ci-local.sh` before each move of `main` takes its place.
+The scheduler job `ci_watch` queues a priority-95 task when GitHub CI fails on `rf/integration` or the default branch (`docs/architecture/flows.md`, "CI watch"). It makes no Claude call. The task is not owner-approved and passes the same gates as any queued task, so where the policy allows it starts without a person. Switching the scheduler off stops the watch. CI in this repository runs on every push to `main` and `rf/**`; the watch reads push runs only. The operator also runs `scripts/ci-local.sh` on the exact commit before each move of `main`.
 
 ## When the dispatcher looks
 
