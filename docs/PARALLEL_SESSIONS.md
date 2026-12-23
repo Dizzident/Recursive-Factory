@@ -82,7 +82,7 @@ Schema v8 (`lib/mock-db.ts` and `scripts/run-data-upgrades.mjs`, kept equal by a
 
 ## Security
 
-Agents still never get GitHub credentials, app secrets, the database or logs. Pushes are branch-only (never the default branch, never forced, explicit URL, no hooks). Every git command of a worktree goes through the hardened runner; `extensions.worktreeConfig` in a checkout's config now blocks authenticated commands (per-worktree config is not covered by the config check).
+Agents still never get GitHub credentials, app secrets, the database or logs. Pushes are branch-only (never the default branch, never forced, explicit URL, no hooks) and write only `rf/integration`, `rf/session-<id>` or the session's recorded branch. Changes under `.github` and to CODEOWNERS are held back for a person to apply, and the session's worktree is kept until the default branch has them (`architecture/flows.md`, GitHub traffic). Every git command of a worktree goes through the hardened runner; `extensions.worktreeConfig` in a checkout's config now blocks authenticated commands (per-worktree config is not covered by the config check).
 
 ## What holds a slot
 

@@ -6,12 +6,13 @@ import {
   cloneFromGitHub,
   fetchBranchFromGitHub,
   githubRemoteUrl,
+  mirrorDefaultHasHeld,
   pushParentDefaultBranchToGitHub,
   pushReviewBranchToGitHub
 } from "@/lib/git-network";
 import type { GitNetworkContext } from "@/lib/git-network";
 import { applyProjectOwnership, enforceProjectPath, runAsProjectUser } from "@/lib/project-user-runtime";
-import type { ServiceRepository } from "@/lib/types";
+import type { HeldFiles, ServiceRepository } from "@/lib/types";
 
 export type GitRuntimeMode = "real" | "mock";
 
@@ -506,8 +507,28 @@ function preserveLocalWork(input: {
 }
 
 export type SessionBranchPush =
-  | { pushed: true; branch: string; commits: number }
-  | { pushed: false; branch?: string; reason: "nothing_to_push" | "detached_head" };
+  | { pushed: true; branch: string; commits: number; held?: HeldFiles }
+  | { pushed: false; branch?: string; reason: "nothing_to_push" | "detached_head" | "held_only"; held?: HeldFiles; commits?: number };
+
+/**
+ * Whether the project's default branch, as the app last fetched it, has the files a filtered push held back. It uses
+ * no key and no network; false when it cannot be read.
+ */
+export function defaultBranchHasHeldFiles(input: {
+  projectId: string;
+  githubOrg: string;
+  githubRepoName: string;
+  defaultBranch: string;
+  held: HeldFiles;
+}): boolean {
+  return (
+    mirrorDefaultHasHeld(networkContext(input.projectId, ""), {
+      repository: { owner: input.githubOrg, name: input.githubRepoName },
+      defaultBranch: input.defaultBranch,
+      held: input.held
+    }) === true
+  );
+}
 
 /**
  * Pushes the branch a session left checked out, for review. Never the default branch (work committed there
@@ -523,6 +544,8 @@ export function pushSessionBranch(input: {
   fallbackBranch: string;
   /** Push this branch instead of whatever HEAD is (a session whose worktree is gone, run from the shared checkout). */
   branch?: string;
+  /** The only branches this push may write. By default just `fallbackBranch`. */
+  reviewBranches?: readonly string[];
   accessToken: string;
   mode?: GitRuntimeMode;
 }): RuntimeResult<SessionBranchPush> | RuntimeFailure {
@@ -574,12 +597,17 @@ export function pushSessionBranch(input: {
     repository: { owner: input.githubOrg, name: input.githubRepoName },
     checkoutPath: input.parentRepositoryPath,
     branch,
-    defaultBranch: input.defaultBranch
+    defaultBranch: input.defaultBranch,
+    reviewBranches: [input.fallbackBranch, ...(input.reviewBranches ?? [])]
   });
   if (!push.ok) {
     return push;
   }
-  return { ok: true, value: { pushed: true, branch, commits } };
+  const { pushed, held } = push.value;
+  if (!pushed) {
+    return { ok: true, value: { pushed: false, branch, reason: held ? "held_only" : "nothing_to_push", held, commits } };
+  }
+  return { ok: true, value: { pushed: true, branch, commits, ...(held ? { held } : {}) } };
 }
 
 export function addOrSyncSubmodule(input: {

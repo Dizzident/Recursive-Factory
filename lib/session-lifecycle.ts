@@ -1,6 +1,7 @@
 import { releaseHostConversations } from "@/lib/agent-host/release";
 import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
 import { onSessionAccepted, onSessionFailed } from "@/lib/autonomy/dispatcher";
+import { raiseSessionHeldFiles } from "@/lib/held-files-decision";
 import { pushSessionWork, transitionSessionStatus } from "@/lib/mock-db";
 import { activateInstructionCandidates } from "@/lib/playbooks/builder-instructions";
 import { enqueueIntegration } from "@/lib/integration";
@@ -25,7 +26,7 @@ export function transitionSession(
   }
   if (updated && status === "completed" && options?.actorUserId) {
     // Completing a session publishes its branch for review (never the default branch).
-    pushSessionWork(sessionId, options.actorUserId);
+    raiseSessionHeldFiles(sessionId, pushSessionWork(sessionId, options.actorUserId));
   }
   if (updated && (status === "completed" || status === "failed")) {
     scheduleSessionReflection(sessionId);

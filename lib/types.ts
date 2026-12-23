@@ -408,12 +408,31 @@ export interface RepositoryGeneratedFile {
   generatedAt: string;
 }
 
+/** Files under `.github` and CODEOWNERS that a filtered review push left out (lib/git-protected-paths.ts). */
+export interface HeldFiles {
+  /** Cleaned, redacted and capped names, for display. */
+  names: string[];
+  omitted: number;
+  /** For comparing with the default branch later: a hash of each path, and its `mode id` or `absent`. */
+  entries: { path: string; value: string }[];
+  /** The commit the branch and the default branch shared when this was computed. */
+  since: string;
+  /** More files than `entries` can hold: they are never taken as applied. */
+  incomplete?: boolean;
+  /** The branch that holds the only full copy. */
+  branch?: string;
+  /** What pushes of the session's other branches held back and have not replaced. */
+  earlier?: HeldFiles[];
+}
+
 export interface SessionBranchPushRecord {
   status: "pushed" | "skipped" | "failed";
   /** Why nothing was pushed (status "skipped"): lets the app tell "nothing to publish" from "try again later". */
-  reason?: "no_github_connection" | "nothing_to_push" | "detached_head";
+  reason?: "no_github_connection" | "nothing_to_push" | "detached_head" | "held_only";
   branch?: string;
   commits?: number;
+  /** Files a person still has to apply to the default branch; the session's own checkout is kept for them. */
+  held?: HeldFiles;
   /** Plain-language outcome shown on the session page. */
   message: string;
   at: string;
