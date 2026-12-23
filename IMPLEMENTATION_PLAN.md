@@ -755,3 +755,11 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-713: UX Designer owner (`docs/design/**`, weekly check, UX review step, data schema v17, mockup hard stop, route-path plan routing; `tests/ux-designer-owner.test.ts`, `tests/ux-designer-workflow.test.ts`, `docs/decisions/0021-ux-designer-owner.md`). Tested with fakes only
 - [ ] it-713, later: the owner's first real run proposes `docs/design/**` (needs a real Claude call); visual checks of rendered pages and the joint owners' review are separate tasks
+
+## Application updates it-567, it-581, it-587, it-593 (s-1341)
+
+- [ ] it-581: "I'm blocked" (straight or curly apostrophe) and "I am blocked" count as an agent asking for a person
+- [ ] it-587: remove the never-applied `maxLines` risk limit
+- [ ] it-593: finished work runs `npm run lint`
+- [ ] it-593: integration and CI run `npm run lint`
+- [ ] it-567: closed sentence forms replace the hard-stop exception lists
