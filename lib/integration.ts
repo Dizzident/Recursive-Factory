@@ -51,8 +51,6 @@ const TYPECHECK_TIMEOUT_MS = 5 * 60_000;
 const TEST_TIMEOUT_MS = 10 * 60_000;
 const LINT_TIMEOUT_MS = 5 * 60_000;
 const MAX_NAMED_OVERRIDES = 10;
-/** Files a cleanup never removes, ignored or not: local environment files. */
-const KEPT_UNTRACKED = [".env*", "*.env"].flatMap((pattern) => ["-e", pattern]);
 /** Room for the file names in one audit entry, whose text is cut at 500 characters. */
 const AUDIT_NAMES_CHARS = 400;
 const onCommandLine = (settings: string[]) => settings.flatMap((setting) => ["-c", setting]);
@@ -298,7 +296,7 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
   if (removed.size) {
     recordRemoved(projectId, [...removed]);
   }
-  git(path, ["clean", "-fdq", ...KEPT_UNTRACKED]);
+  git(path, ["clean", "-fdq"]);
 
   const ahead = git(path, ["rev-list", "--count", `${base}..HEAD`]);
   const sameTree = git(path, ["diff", "--quiet", "--ignore-submodules=none", base, "HEAD"]).ok;
@@ -327,11 +325,11 @@ async function prepareIntegrationWorktree(projectId: string, defaultBranch: stri
   return { ok: true, path };
 }
 
-/** What `git clean -fd` with `KEPT_UNTRACKED` would remove: every file, and the directories it names. */
+/** What `git clean -fd` would remove: every file, and the directories it names. */
 function untrackedPaths(git: Git): Set<string> {
-  const files = git(["ls-files", "--others", "--exclude-standard", "-z", ...[".env*", "*.env"].map((pattern) => `--exclude=${pattern}`)]);
+  const files = git(["ls-files", "--others", "--exclude-standard", "-z"]);
   const found = new Set(files.ok ? files.value.stdout.split("\0").filter(Boolean) : []);
-  const planned = git(["clean", "-nd", ...KEPT_UNTRACKED]);
+  const planned = git(["clean", "-nd"]);
   for (const line of planned.ok ? planned.value.stdout.split("\n") : []) {
     // A directory holding no files is not in the list above.
     const directory = line.match(/^Would remove (.*\/"?)$/)?.[1];

@@ -323,7 +323,7 @@ describe.skipIf(process.getuid?.() === 0)("the review of a merge, with real git"
     expect(state(id).status).toBe("queued");
   });
 
-  it("starts again after a run that stopped mid-review, keeping environment files and listing what it removes", async () => {
+  it("starts again after a run that stopped mid-review, keeping ignored files and listing what it removes", async () => {
     setupRepo();
     branchWith("rf/session-a", { "a.txt": "a\n" });
     queue("rf/session-a");
@@ -335,11 +335,12 @@ describe.skipIf(process.getuid?.() === 0)("the review of a merge, with real git"
     write(path, "stray.txt", "x\n");
     git(path, "add", "stray.txt");
     git(path, "commit", "-qm", "unapproved");
-    write(shared(), ".git/info/exclude", "ignored.log\n.env.ignored\n");
+    write(shared(), ".git/info/exclude", "ignored.log\n.env\n.env.*\n");
     write(path, "ignored.log", "keep\n");
     write(path, ".env", "keep\n");
     write(path, "nested/.env.local", "keep\n");
     write(path, "nested/leftover.txt", "go\n");
+    write(path, "foo.env", "go\n");
     mkdirSync(join(path, "hollow"));
     for (let index = 0; index < 60; index += 1) write(path, `junk/file-number-${index}.txt`, "go\n");
 
@@ -355,7 +356,10 @@ describe.skipIf(process.getuid?.() === 0)("the review of a merge, with real git"
     expect(listed).toContain("nested/leftover.txt");
     expect(listed).toContain("hollow/");
     for (let index = 0; index < 60; index += 1) expect(listed).toContain(`junk/file-number-${index}.txt`);
-    expect(listed).not.toContain(".env");
+    // An environment name alone keeps nothing: not ignored, so removed and listed.
+    expect(existsSync(join(path, "foo.env"))).toBe(false);
+    expect(listed.split(", ")).toContain("foo.env");
+    for (const kept of [".env", "nested/.env.local"]) expect(listed.split(", ")).not.toContain(kept);
   });
 
   it("asks about the same result again after it was kept out and retried", async () => {
