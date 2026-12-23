@@ -22,7 +22,7 @@ One file: `RF_DB_PATH` (default `<data root>/recursive-factory.sqlite`); tests u
 |---|---|
 | People and projects | `user`, `project`, `project_member`, `project_settings`, `system_settings` |
 | Work | `agent`, `agent_version_note`, `session`, `session_touchpoint`, `improvement_task`, `investigation`, `documentation_node`, `feedback`, `feedback_prompt_state` |
-| Repositories | `service_repository`, `parent_repository`, `repository_generated_file`, `github_authorization`, `github_org`, `github_remote_repo` |
+| Repositories | `service_repository`, `parent_repository`, `repository_generated_file`, `git_derived_commit`, `github_authorization`, `github_org`, `github_remote_repo` |
 | Playbooks | `playbook`, `playbook_run`, `playbook_version`, `playbook_proposal`, `reference_example`, `instruction_proposal`, `attention_item`, `claude_usage` |
 | Autopilot | `intervention_policy`, `autopilot_audit`, `autopilot_counter` |
 | Workflows | `workflow_definition`, `workflow_version`, `workflow_run`, `workflow_message` |
@@ -30,6 +30,8 @@ One file: `RF_DB_PATH` (default `<data root>/recursive-factory.sqlite`); tests u
 A decision request is an `attention_item` of kind `decision`.
 
 Builder instructions (`../decisions/0020-owner-builder-instructions.md`): a playbook may hold `supervises` (`plan`, `build`; absent on an owner means both) and `builderInstructions` (path, accepted git blob id, when, session); a session holds `instructionCandidates` until it is completed; an `accept_work` action may name `instructionVersions`. `instruction_proposal` records (`ip-<n>`, one owner each) are deleted with their playbook, and so with the project.
+
+`git_derived_commit` records (`../decisions/0019-held-back-protected-files.md`) are read and written by `lib/git-derived-records.ts` itself, not `lib/mock-db.ts`, which imports the git code. The id is `<projectId>:<owner/name in lower case>:<derived commit id>`, so saving again is safe; the JSON holds `projectId`, `repository`, `derived`, `source` and `branch`. They are deleted with the project, and with a repository when no other entry of the project names the same GitHub repository.
 
 ### Paged lists
 
@@ -62,7 +64,7 @@ Tables are created by `initializeSchema()` with `CREATE TABLE IF NOT EXISTS`, ex
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"17"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"18"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version after each step.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -88,6 +90,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"17"`) in `lib/mock-db.
 | 15 | installed Security owners get `lib/git-network.ts` in their review paths; where the list is full, the playbook is unchanged and an attention item is raised |
 | 16 | owners' builder instructions (no stored record changes: the `instruction_proposal` type and the fields above are new and optional); adds the list index `idx_list_instruction_owner` |
 | 17 | saved change-delivery workflows get the `ux_review` step, which acceptance waits for, as a new workflow version (the UX Designer owner) |
+| 18 | derived review commits are recorded in the database (the `git_derived_commit` type is new, so no stored record changes) |
 
 ## Id allocation
 

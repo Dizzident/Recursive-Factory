@@ -8,6 +8,7 @@
 import { chmodSync, chownSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { listDerivedRecords, saveDerivedRecord } from "@/lib/git-derived-records";
 import {
   defaultBranchHasHeld,
   derivedCommits,
@@ -15,7 +16,8 @@ import {
   findProtectedChanges,
   holdsMissingDerivedCommit,
   ProtectedPathsError,
-  recordDerivedCommit
+  recordDerivedCommit,
+  restoreDerivedRefs
 } from "@/lib/git-protected-paths";
 import type { MirrorGit } from "@/lib/git-protected-paths";
 import type { RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
@@ -33,6 +35,8 @@ const SAFE_SUBMODULE_PATH = /^(?![-/])(?!.*(^|\/)\.{1,2}(\/|$))(?!.*(^|\/)\.git(
 const OBJECT_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const MAX_HAVES = 200;
 const MAX_SUBMODULE_DEPTH = 10;
+/** git's own refusal of a push that is not a fast-forward; a server's refusal says "[remote rejected]". */
+const NOT_FAST_FORWARD = /! \[rejected\][^\n]*\((?:fetch first|non-fast-forward)\)/;
 
 export interface GitHubRepository {
   owner: string;
@@ -267,7 +271,7 @@ function session(context: GitNetworkContext) {
       .split("\n")
       .map((line) => line.split("\t"))
       .find(([, name]) => name === ref)?.[0];
-    if (id) {
+    if (id && mirrorRun(mirrorPath, ["cat-file", "-e", `${id}^{commit}`]).status !== 0) {
       mirror(mirrorPath, ["fetch", "--no-tags", remoteUrl(repository), ref], { remote: true });
     }
     return id;
@@ -354,13 +358,26 @@ function session(context: GitNetworkContext) {
       if (filtered) {
         throw new GitStepError("Refusing to push the default branch: it would change files under .github or CODEOWNERS, which a person must apply.");
       }
-    } else if (filtered || derivedCommits(git).length) {
-      remoteTip = remoteTipOf(repository, mirrorPath, branch);
+    } else {
+      // Loaded here, not passed in, so no caller can leave them out.
+      const records = listDerivedRecords(context.projectId, repository);
+      if (filtered || records.length || derivedCommits(git).length) {
+        remoteTip = remoteTipOf(repository, mirrorPath, branch);
+      }
+      // After the fetch: a mirror made since the last push may only now hold the recorded commit.
+      restoreDerivedRefs(git, records);
       // A rewritten branch that dropped a filtered push's commit would otherwise be rejected as not fast-forward.
       filtered = filtered || (remoteTip !== undefined && holdsMissingDerivedCommit(git, remoteTip, sent));
     }
     if (!filtered) {
-      send(staged);
+      try {
+        send(staged);
+      } catch (error) {
+        if (reviewBranches && error instanceof GitStepError && NOT_FAST_FORWARD.test(error.message)) {
+          throw new GitStepError("Nothing was pushed: GitHub's review branch holds commits this branch does not contain.");
+        }
+        throw error;
+      }
       checkout(checkoutPath, ["update-ref", `refs/remotes/origin/${branch}`, sent]);
       return { pushed: true };
     }
@@ -384,6 +401,7 @@ function session(context: GitNetworkContext) {
     const ref = `refs/rf-filtered/${branch}`;
     mirror(mirrorPath, ["update-ref", ref, derived.commit]);
     send(ref);
+    saveDerivedRecord(context.projectId, repository, { derived: derived.commit, source: sent, branch });
     recordDerivedCommit(git, derived.commit, sent);
     // The checkout does not have the derived commit, so its origin/<branch> is left as it was.
     return { pushed: true, held };

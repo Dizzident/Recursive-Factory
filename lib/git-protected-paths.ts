@@ -192,7 +192,10 @@ export function findProtectedChanges(git: MirrorGit, tip: string, defaultTip: st
   return [...changed].sort();
 }
 
-/** Commits the app derived and pushed, as recorded in the mirror, which agents cannot write. */
+/**
+ * Commits the app derived and pushed, as the mirror has them. The durable record is in the app database
+ * (lib/git-derived-records.ts); these refs are a working copy, rebuilt by restoreDerivedRefs. Agents can write neither.
+ */
 export function derivedCommits(git: MirrorGit): string[] {
   const read = reader(git);
   return read.ids(read.run(["for-each-ref", "--format=%(objectname)", "refs/rf-derived/"]));
@@ -204,10 +207,38 @@ export function recordDerivedCommit(git: MirrorGit, derived: string, source: str
   read.run(["update-ref", `refs/rf-derived-source/${derived}`, source]);
 }
 
+/**
+ * Makes the refs of recorded derived commits again, for those the mirror holds as commits. A mirror made after a
+ * restart may lack some (a branch it has not fetched, a source the branch dropped): that is not an error.
+ */
+export function restoreDerivedRefs(git: MirrorGit, records: ReadonlyArray<{ derived: string; source: string }>): void {
+  if (!records.length) {
+    return;
+  }
+  const read = reader(git);
+  const wanted = [...new Set(records.flatMap((record) => [record.derived, record.source]))];
+  const commits = new Set(
+    read
+      .run(["cat-file", "--batch-check=%(objectname) %(objecttype)"], `${wanted.join("\n")}\n`)
+      .split("\n")
+      .filter((line) => line.endsWith(" commit"))
+      .map((line) => line.split(" ")[0])
+  );
+  const updates = records
+    .filter((record) => commits.has(record.derived))
+    .flatMap(({ derived, source }) => [
+      `update refs/rf-derived/${derived} ${derived}\n`,
+      ...(commits.has(source) ? [`update refs/rf-derived-source/${derived} ${source}\n`] : [])
+    ]);
+  if (updates.length) {
+    read.run(["update-ref", "--stdin"], updates.join(""));
+  }
+}
+
 /** Whether GitHub's review branch holds a derived commit that the branch being pushed does not contain. */
 export function holdsMissingDerivedCommit(git: MirrorGit, remoteTip: string, tip: string): boolean {
-  const read = reader(git);
-  return derivedCommits(git).some((derived) => read.isAncestor(derived, remoteTip) && !read.isAncestor(derived, tip));
+  // One process however many commits are recorded: the records stay for as long as the project does.
+  return reader(git).run(["for-each-ref", "--count=1", `--merged=${remoteTip}`, `--no-merged=${tip}`, "--format=%(objectname)", "refs/rf-derived/"]).trim() !== "";
 }
 
 /**
