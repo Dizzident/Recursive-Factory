@@ -5,11 +5,9 @@ import { getLogger } from "@/lib/logging/logger";
 import { logRequestEnd, logRequestStart } from "@/lib/logging/request-log";
 import { HostRequestError, HostUnreachable, ProtocolMismatch } from "@/lib/agent-host/client";
 import { ensureLinkForRow } from "@/lib/agent-host/links";
+import { deliverPermissionAnswer } from "@/lib/claude/permission-requests";
 import { getRuntimeSessionById } from "@/lib/claude/runtime-session-repo";
-import {
-  clearPermissionRequestForRuntime,
-  touchRuntimeSessionActivity
-} from "@/lib/claude/runtime-session-service";
+import { touchRuntimeSessionActivity } from "@/lib/claude/runtime-session-service";
 import { hasProjectAccess } from "@/lib/mock-db";
 import { transitionSession } from "@/lib/session-lifecycle";
 
@@ -151,11 +149,16 @@ export async function POST(request: Request) {
   }
 
   try {
-    await link.respondToPermission(toolUseId, granted, message);
+    if ((await deliverPermissionAnswer(runtimeSession, toolUseId, granted, message)) === "taken") {
+      logRequestEnd(logger, requestLog, 409, { userId: user.id, runtimeSessionId, reason: "permission_already_answered" });
+      return NextResponse.json(
+        { error: "permission_already_answered", error_description: "This permission request was already answered." },
+        { status: 409 }
+      );
+    }
   } catch (error) {
     return failure(error);
   }
-  clearPermissionRequestForRuntime(runtimeSessionId, toolUseId);
   touchRuntimeSessionActivity(runtimeSessionId);
   logRequestEnd(logger, requestLog, 200, { userId: user.id, runtimeSessionId, action, toolUseId, granted });
   return NextResponse.json({ ok: true });

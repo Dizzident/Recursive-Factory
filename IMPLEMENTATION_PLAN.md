@@ -871,6 +871,12 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-745: the pipeline, playbook and Admin pages show fixed sentences for error codes (`lib/error-messages.ts`, `tests/error-messages.test.tsx`)
 - [ ] it-745, follow-up: the same for Workflows ("Not done:"), Dashboard `decisionError`, project page `ask_…` and the playbook pages' `toast`
 
+## Application updates it-525, it-704, it-765 (s-1375): permission waits, related work, approval record
+
+- [x] it-765: the execution prompt always says whether a person approved the plan (`tests/plan-conditions.test.ts`; wording only, not tried with a real model)
+- [x] it-704: planner, builder and follow-up prompts list other in-flight sessions (ids, planned file paths) and recent commit ids, no titles or subjects (`lib/related-work.ts`, `tests/related-work.test.ts`; not tried with a real model)
+- [x] it-525: a tool permission with no browser attached raises an owner-only, Deny-only decision (`lib/claude/permission-requests.ts`, `tests/tool-permission-decision.test.ts`; data schema 23; fakes only)
+- [ ] it-525, person: in `manual` mode with the real CLI, confirm whether it sends `permission_request` or a `control_request` of subtype `can_use_tool`, and which reply it accepts
 ## Application update it-726 (s-1345): Quality Manager owner
 
 - [x] it-726 safety tests first: evidence filter, send-back rule, unreadable changes, no plan approval, no stop clearance (fakes only)

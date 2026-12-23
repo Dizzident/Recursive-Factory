@@ -53,6 +53,8 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 | `lib/github-disconnect.ts` | a user removing their own GitHub connection: revoke first, audited removal only after a failure |
 | `lib/project-cleanup.ts` | removing what a deleted or rolled-back project leaves on the server, step by step and retryable |
 | `lib/plan-job.ts` | manual plan proposals as background jobs in the plan lane |
+| `lib/claude/permission-requests.ts` | tool permissions with no browser attached: the owner's decision, one-time delivery, cleanup |
+| `lib/related-work.ts` | the related-work section of planner and builder prompts: other sessions' ids and planned paths, recent commit ids, no titles or subjects |
 | `app/api/changes`, `components/live-refresh.tsx` | the change check open pages poll, and the refetch when it moves (`../decisions/0029-live-refresh-change-counters.md`) |
 | `lib/logging/`, `lib/scheduler.ts`, `lib/startup.ts`, `lib/feedback/` | logging, scheduled jobs, boot, user feedback |
 | `scripts/` | container entrypoint, data upgrade check, agent host, operator deploy scripts and maintenance check (`build-agent-host.mjs` bundles the host, its control tool and the check) |

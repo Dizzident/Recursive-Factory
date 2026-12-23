@@ -1,4 +1,5 @@
 import { releaseHostConversations } from "@/lib/agent-host/release";
+import { dropPermissionRequestsForAppSession } from "@/lib/claude/permission-requests";
 import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
 import { onSessionAccepted, onSessionFailed } from "@/lib/autonomy/dispatcher";
 import { raiseSessionHeldFiles } from "@/lib/held-files-decision";
@@ -30,6 +31,7 @@ export function transitionSession(
   }
   if (updated && (status === "completed" || status === "failed")) {
     scheduleSessionReflection(sessionId);
+    dropPermissionRequestsForAppSession(sessionId);
     releaseHostConversations(sessionId);
     // The branch is kept; the session's own checkout goes once its work is published (or the session failed).
     cleanupSessionWorktree(sessionId);

@@ -81,7 +81,8 @@ describe("web restart survival", () => {
     // The same conversation continues: same process, same Claude conversation, no second start.
     const again = await startAgentInBackground({ sessionId: session.id, message: "and one more thing" }, deps(host));
     expect(again).toMatchObject({ ok: true, alreadyRunning: true });
-    await waitUntil(() => lines().some((entry) => entry.stdin === "and one more thing"), 5000, "the follow-up at the process");
+    // The message comes first; the related-work section follows it (git is mocked here, so it says what was not read).
+    await waitUntil(() => lines().some((entry) => entry.stdin?.startsWith("and one more thing\n\n## Related work\n")), 5000, "the follow-up at the process");
     expect(starts()).toHaveLength(1);
     expect(getRuntimeSessionById(runtimeSessionId)?.claudeSessionId).toBe(firstClaudeSessionId);
 

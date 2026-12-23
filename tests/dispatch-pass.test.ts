@@ -307,3 +307,61 @@ describe("planning outside the dispatch lock (it-797)", () => {
     expect(getSessionById(sessionId)?.status).not.toBe("failed");
   });
 });
+
+describe("pausing new work for a project", () => {
+  it("plans nothing and starts no approved session while paused, and both happen once the pause ends", async () => {
+    const { pauseDispatch, resumeDispatch } = await import("@/lib/dispatch/pause");
+    const id = approved();
+    patchSession(id, { autoStart: true, areas: ["lib/z"] });
+    const queued = task("Tidy lib/a.ts");
+    pauseDispatch(PROJECT, "repository cleanup", "u-admin");
+    expect(await pass()).toMatchObject({ code: "paused", startedSessionIds: [] });
+    await waitForPlanningForTests();
+    expect(plan).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(getImprovementTask(queued.id)?.dispatchState).toBeUndefined();
+
+    resumeDispatch(PROJECT);
+    expect(await pass()).toMatchObject({ code: "dispatched", startedSessionIds: [id] });
+    await waitForPlanningForTests();
+    expect(plan).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an approved session waiting instead of starting it, and says why", async () => {
+    const { pauseDispatch, PAUSED_WAIT_REASON } = await import("@/lib/dispatch/pause");
+    const id = approved();
+    pauseDispatch(PROJECT, "repository cleanup");
+    expect(await startOrQueueSession(id, { startAgent })).toBe("waiting");
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(getSessionById(id)).toMatchObject({ status: "approved", autoStart: true, waitReason: PAUSED_WAIT_REASON });
+  });
+
+  it("leaves the tasks of an approved dispatch decision queued", async () => {
+    const { pauseDispatch } = await import("@/lib/dispatch/pause");
+    const { dispatchApprovedTasks } = await import("@/lib/autonomy/dispatcher");
+    const queued = task("Tidy lib/a.ts");
+    pauseDispatch(PROJECT, "repository cleanup");
+    expect(await dispatchApprovedTasks([queued.id], { planRunner: plan, startAgent })).toMatchObject({ status: "waiting", code: "paused" });
+    expect(plan).not.toHaveBeenCalled();
+    expect(getImprovementTask(queued.id)).toMatchObject({ status: "queued" });
+    expect(getImprovementTask(queued.id)?.dispatchSessionId).toBeUndefined();
+  });
+
+  it("pauses only the project it is set for", async () => {
+    const { pauseDispatch } = await import("@/lib/dispatch/pause");
+    task("Tidy lib/a.ts");
+    pauseDispatch("p-elsewhere", "another project's cleanup");
+    expect(await pass()).toMatchObject({ code: "dispatched" });
+    await waitForPlanningForTests();
+    expect(plan).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats a stored pause it cannot read as paused (fails closed)", async () => {
+    const { isDispatchPaused } = await import("@/lib/dispatch/pause");
+    const { writeMetadataValue } = await import("@/lib/mock-db");
+    writeMetadataValue(`dispatch_paused:${PROJECT}`, "{not json");
+    expect(isDispatchPaused(PROJECT)).toBe(true);
+    writeMetadataValue(`dispatch_paused:${PROJECT}`, "");
+    expect(isDispatchPaused(PROJECT)).toBe(false);
+  });
+});
