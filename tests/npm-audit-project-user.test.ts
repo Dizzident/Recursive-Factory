@@ -459,6 +459,16 @@ describe("runAsProjectUserAsync options", () => {
     expect(result.stdout).toHaveLength(MAX_ASYNC_OUTPUT);
   });
 
+  // What the change log and threat-model gap 38 say about who already receives the app's proxy values.
+  it("withProjectEnv keeps the app's proxy values, logins included, and the app sends none of them to the agent host", async () => {
+    const { withProjectEnv } = await load();
+    const { credentialEnvOnly } = await import("@/lib/agent-host/session-link");
+    for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) vi.stubEnv(name, `http://u:p@${name}.invalid`);
+    const env = withProjectEnv(PROJECT_ID);
+    for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) expect(env[name]).toBe(`http://u:p@${name}.invalid`);
+    expect(Object.keys(credentialEnvOnly(env)).filter((name) => /_proxy$/i.test(name))).toEqual([]);
+  });
+
   it("is given the maintenance environment only by the npm audit", () => {
     const users: string[] = [];
     const walk = (dir: string) => {
