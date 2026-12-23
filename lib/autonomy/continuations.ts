@@ -62,6 +62,8 @@ export async function runDecisionContinuation(
         return "Work accepted; the session is completed and its branch was published for review.";
       }
       if (option.id === "keep_going") {
+        // Sent back: what was approved no longer stands.
+        patchSession(action.sessionId, { reviewRecord: undefined });
         const started = await startAgentInBackground({ sessionId: action.sessionId, message: text });
         return started.ok ? "Your note was sent to the agent." : `Could not reach the agent: ${started.reason}`;
       }

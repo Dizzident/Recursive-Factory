@@ -334,7 +334,7 @@ function untrackedPaths(git: Git): Set<string> {
   const planned = git(["clean", "-nd", ...KEPT_UNTRACKED]);
   for (const line of planned.ok ? planned.value.stdout.split("\n") : []) {
     // A directory holding no files is not in the list above.
-    const directory = line.match(/^Would remove (.*\/)$/)?.[1];
+    const directory = line.match(/^Would remove (.*\/"?)$/)?.[1];
     if (directory) {
       found.add(directory);
     }

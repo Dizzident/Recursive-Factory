@@ -340,6 +340,7 @@ describe.skipIf(process.getuid?.() === 0)("the review of a merge, with real git"
     write(path, ".env", "keep\n");
     write(path, "nested/.env.local", "keep\n");
     write(path, "nested/leftover.txt", "go\n");
+    mkdirSync(join(path, "hollow"));
     for (let index = 0; index < 60; index += 1) write(path, `junk/file-number-${index}.txt`, "go\n");
 
     branchWith("rf/session-b", { "b.txt": "b\n" });
@@ -352,6 +353,7 @@ describe.skipIf(process.getuid?.() === 0)("the review of a merge, with real git"
     expect(existsSync(join(path, "junk"))).toBe(false);
     const listed = listAutopilotAudit(PROJECT, 500).filter((entry) => entry.summary.startsWith("Removed untracked files")).map((entry) => entry.outcome).join(", ");
     expect(listed).toContain("nested/leftover.txt");
+    expect(listed).toContain("hollow/");
     for (let index = 0; index < 60; index += 1) expect(listed).toContain(`junk/file-number-${index}.txt`);
     expect(listed).not.toContain(".env");
   });
@@ -401,6 +403,16 @@ describe.skipIf(process.getuid?.() === 0)("the review of a merge, with real git"
     expect(await accept(shown)).toBe(true);
     git(shared(), "update-ref", "refs/heads/rf/session-a", "HEAD");
     expect(await accept(shown)).toBe(false);
+  });
+
+  it("drops the approval record when a person sends the work back", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { "a.txt": "a\n" });
+    const session = executingSession();
+    patchSession(session.id, { reviewRecord: recordFor("rf/session-a", { ownersApproved: true }) });
+    const item = { projectId: PROJECT, decision: { action: { type: "accept_work", sessionId: session.id } } };
+    await runDecisionContinuation(item as never, { id: "keep_going", label: "Go on", description: "" }, "more", { id: "u-admin", role: "admin" });
+    expect(getSessionById(session.id)!.reviewRecord).toBeUndefined();
   });
 
   it("keeps a token an owner wrote out of the log, the decision, the audit list and the message", async () => {
