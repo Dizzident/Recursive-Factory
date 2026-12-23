@@ -908,3 +908,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-781 (s-1398): accent colour decision recorded
 
 - [x] it-781: `docs/design/design-system.md` cites commit 966472e as the owner's decision for the cyan accent and says a running session stays green; no colour, code or mockup changed
+
+## Application update it-792 (s-1404): user journeys for the release check
+
+- [x] it-792: `docs/quality/user-journeys.md` written from the journeys of `SPEC.md` and the code, with covering tests or "not covered"; no code changed
