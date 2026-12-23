@@ -103,6 +103,12 @@ Optional runtime environment variables:
 - `RF_DB_PATH` override default app DB path (`<runtimeDataRoot>/recursive-factory.sqlite`)
 - `RF_TEST_DB_PATH` override default test DB path (`<runtimeDataRoot>/recursive-factory.test.sqlite`)
 - `RF_HOST_PORT` host port docker compose publishes the app on (default `3000`; e.g. `RF_HOST_PORT=3100 docker compose up -d app`)
+- `RF_HOST_BIND` host address docker compose publishes the app on (default `127.0.0.1`: only the server itself reaches it).
+  - To reach the app over the network, first set up a TLS proxy on the server that forwards to `127.0.0.1:<port>`. A firewall alone does not give network access.
+  - `RF_HOST_BIND=0.0.0.0` in `.env` opens the port to the network over IPv4 without a proxy. It does not cover IPv6; an IPv6 address needs brackets (for example `[::]`).
+  - A proxy in a container outside this compose network cannot use the host's loopback.
+  - Docker Engine before 28.0.0 can let other hosts on the same network segment reach ports published on loopback; check the server's version.
+  - Change the default passwords either way. Agents inside the containers can still reach the app.
 - `RF_RUN_DIR` / `RF_AGENT_HOST_SOCKET` / `RF_AGENT_HOST_STATE` where the agent host's control socket and state live (defaults `/srv/recursive-factory/run`, `<run>/agent-host.sock`, `<data>/agent-host/state.json`)
 - `RF_SOURCE_CODE_ROOT` project source checkout root (when set, overrides the Admin setting)
 - `RF_RUNTIME_DATA_ROOT` app/runtime data root (when set, overrides the Admin setting)
