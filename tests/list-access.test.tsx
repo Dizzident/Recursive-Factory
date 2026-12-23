@@ -404,6 +404,7 @@ describe("gate: a non-member with no projects gets zero counts", () => {
     }
     const layout = await renderPage(AppLayout({ children: null }));
     expect(layout).toContain('data-attention="0"');
+    expect(layout).toMatch(/<button[^>]*aria-expanded="false"[^>]*>Menu<\/button>/);
   });
 });
 

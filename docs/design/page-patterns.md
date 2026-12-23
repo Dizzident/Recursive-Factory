@@ -10,7 +10,8 @@ The [login page](<../../app/(auth)/login/page.tsx>) has no shell: one centred pa
 
 ## Navigation
 
-- Main: [main-nav.tsx](../../components/main-nav.tsx), filtered by role, restricted items tagged `[ADMIN]` (DashboardScreen, AdminDashboardScreen). The open-attention count on Dashboard has no mockup. The current page is not marked; the mockups mark it.
+- Main: [main-nav.tsx](../../components/main-nav.tsx), filtered by role, restricted items tagged `[ADMIN]` (DashboardScreen, AdminDashboardScreen). The open-attention count on Dashboard has no mockup. The wide menu does not mark the current page; the mockups mark it.
+- Below `md`: a "Menu" button in the header ([mobile-menu.tsx](../../components/mobile-menu.tsx), no mockup) opens a panel under the header, over the page content and below dialogs and the feedback box. It has the same role-filtered links with their `[ADMIN]` tags and Dashboard count (both menus use [nav-items.tsx](../../components/nav-items.tsx)), then "Account" with the email, and "Sign Out". The open-attention count also shows on the button. The current page or section has a left bar and underline. The panel closes on the button, Escape, choosing a link or a change of path.
 - Project: breadcrumb, then [ProjectSubNav](../../components/project-sub-nav.tsx) with the active tab underlined (ProjectSessionsListScreen shows four tabs; Autonomy and Workflows have no mockup). The repository detail page has a breadcrumb and no sub-nav (ServiceRepositoryDetailScreen).
 
 ## List pages
@@ -35,6 +36,6 @@ One column in a panel; related fields in a `md:grid-cols-*` grid (SessionCreator
 
 - Grids start at one column and widen at `md`, `lg` or `xl` (all mockups with grids).
 - Wide tables and graphs scroll sideways (no mockup).
-- Below `md` the main navigation, email and Sign Out are hidden and **nothing replaces them**. The mockups also hide the navigation and show no menu. This is a gap.
-- Below `sm` the "System Online" chip is hidden (DashboardScreen).
+- Below `md` the main navigation, email and header Sign Out are hidden and the Menu button replaces them (see Navigation). The mockups also hide the navigation but show no menu.
+- Below `sm` the "System Online" chip is hidden (DashboardScreen). The avatar is hidden too, and the product name is smaller and may be cut off with an ellipsis (no mockup).
 - The header row does not wrap. Whether it fits on small screens was not checked.
