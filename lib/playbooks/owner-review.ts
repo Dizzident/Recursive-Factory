@@ -28,6 +28,7 @@ import {
 import { MAX_MATERIAL_CHARS, MAX_REASON_CHARS, createOwnerRun, executeOwnerRun, guardOwnerRun, ownerCodeRoot } from "@/lib/playbooks/owner-run";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { findOwnersForPaths, isOwnerPlaybook, matchesAny } from "@/lib/playbooks/ownership";
+import { QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { MAX_APPROVAL_NOTE_CHARS, listPersonPlanApprovals } from "@/lib/playbooks/plan-decisions";
 import { classifyDiffPolicyChange } from "@/lib/playbooks/policy-diff";
 import { REDACTED } from "@/lib/logging/redaction-patterns";
@@ -88,6 +89,11 @@ export interface OwnerDecisionSummary {
   codeRuleFiles?: string[];
   /** Set when a code-rule file's diff touches password hashing, encryption or redaction, or cannot be told. */
   sensitiveCode?: boolean;
+  /**
+   * Set on the Quality Manager's review, which takes every change whatever its files: it does not show that an owner of
+   * the changed files looked (see the unreadable-files question in lib/autonomy/finished-work.ts).
+   */
+  reviewsEverything?: boolean;
   /** Plan reviews: the owner's finding on each hard stop the question listed. */
   hardStops?: HardStopFinding[];
 }
@@ -351,8 +357,9 @@ export async function reviewFinishedWork(sessionId: string, runner: GitRunner, d
 export type OwnerMatch = ReturnType<typeof findOwnersForPaths>[number] & { codeRuleFiles?: string[] };
 
 /**
- * The owners that review finished work changing these files, in their fixed review order: those whose paths match, and
- * Security for `SECURITY_CODE_FILES`. With `skip` (a caller that knows Security reviews this work), the Architect is left
+ * The owners that review finished work changing these files, in their fixed review order: those whose paths match,
+ * Security for `SECURITY_CODE_FILES`, and the Quality Manager for any file at all (it takes every non-empty change;
+ * only here, so it never reviews a plan). With `skip` (a caller that knows Security reviews this work), the Architect is left
  * out when all it would look at is a version-only package.json change that Security also sees. Never used for plans.
  */
 export function ownerMatches(projectId: string, files: string[], skip?: { sessionId: string; change: ChangeSet; log?: boolean }): OwnerMatch[] {
@@ -364,6 +371,10 @@ export function ownerMatches(projectId: string, files: string[], skip?: { sessio
     if (owner.templateKey === "security-owner") {
       const added = SECURITY_CODE_FILES.filter((file) => files.includes(file) && !match?.owned.includes(file) && !match?.watched.includes(file));
       if (added.length) match = { playbook: owner, owned: match?.owned ?? [], watched: [...(match?.watched ?? []), ...added], codeRuleFiles: added };
+    }
+    if (owner.templateKey === QUALITY_MANAGER_TEMPLATE_KEY && files.length) {
+      const owned = match?.owned ?? [];
+      match = { playbook: owner, owned, watched: files.filter((file) => !owned.includes(file)) };
     }
     if (match) matches.push(match);
   }
@@ -623,6 +634,7 @@ export async function reviewChangeAsOwner(sessionId: string, match: OwnerMatch, 
     deps
   );
   decision.files = files;
+  if ((match.playbook as Playbook).templateKey === QUALITY_MANAGER_TEMPLATE_KEY) decision.reviewsEverything = true;
   if (match.codeRuleFiles?.length) {
     decision.codeRuleFiles = match.codeRuleFiles;
     // A diff that is missing or cut short cannot be ruled out.
@@ -776,7 +788,8 @@ export async function reviewPlanWithOwners(
   const objections = new Map((input.objectors ?? []).map((objection) => [objection.ownerId, objection]));
   const carried = [...objections.keys(), ...(input.requiredOwnerIds ?? [])];
   const wanted = new Set([...ownersForPlan(input.projectId, `${input.planText}\n${input.brief}`, input.riskReasons).map((owner) => owner.id), ...carried]);
-  const available = ownersOf(input.projectId);
+  // The Quality Manager never reviews a plan, so its approval can never replace asking a person.
+  const available = ownersOf(input.projectId).filter((owner) => owner.templateKey !== QUALITY_MANAGER_TEMPLATE_KEY);
   const owners = available.filter((owner) => wanted.has(owner.id));
   const gone = [...new Set(carried)].filter((id) => !available.some((owner) => owner.id === id));
   if (!owners.length && !gone.length) return { status: "none" };

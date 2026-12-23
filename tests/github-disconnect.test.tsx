@@ -9,6 +9,7 @@ vi.mock("@/components/live-refresh", () => ({ LiveRefresh: () => null }));
 
 const redirects = vi.hoisted(() => [] as string[]);
 vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: () => {} }),
   redirect: (url: string) => {
     redirects.push(url);
     throw new Error("NEXT_REDIRECT");

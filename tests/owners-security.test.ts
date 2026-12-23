@@ -395,7 +395,7 @@ describe("execution prompts list only owner documents that exist in the worktree
     const project = templateProject();
     const current = section(promptFor(project.id));
     expect(current).toContain("Architect owns docs/architecture/**, docs/decisions/**.");
-    const full = worktree("docs/architecture/a.md", "docs/decisions/nested/deep/0001.md", "docs/security/policy.md", "docs/design/components.md");
+    const full = worktree("docs/architecture/a.md", "docs/decisions/nested/deep/0001.md", "docs/security/policy.md", "docs/design/components.md", "docs/quality/test-strategy.md");
     expect(section(promptFor(project.id, full))).toBe(current);
     expect(section(promptFor(project.id, join(full, "missing")))).toBe(current);
     expect(section(promptFor(project.id, join(full, "docs/security/policy.md")))).toBe(current);

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { deletionLists, ProjectDeleteDialog } from "@/components/project-delete-dialog";
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => {} }) }));
 vi.mock("next/link", () => ({ default: (props: { href: string; children?: unknown }) => createElement("a", { href: props.href }, props.children as never) }));
 
 const ALWAYS = [/records in Recursive Factory/, /conversation logs/, /agent home folder, with its stored Claude login/, /Linux user and group/];

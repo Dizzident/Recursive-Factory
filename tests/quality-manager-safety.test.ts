@@ -1,0 +1,190 @@
+/**
+ * What the Quality Manager's review must never do: send work back on a finding without evidence, turn a change request
+ * into an approval, or stand in for a person or another owner. Claude is faked.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+
+import { launchBatch } from "@/lib/autonomy/dispatcher";
+import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
+import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
+import { createImprovementTaskFromPlaybook, deletePlaybook, getSessionById, installOwnerTemplatesForProject, listAttentionItems, listPlaybooks } from "@/lib/mock-db";
+import { parseQualityVerdict } from "@/lib/playbooks/owner-run";
+import type { ChangeSet } from "@/lib/playbooks/owner-review";
+import { clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { makeFactoryProject } from "./playbooks-helpers";
+import { approve, changes, ownerVerdicts } from "./workflows-helpers";
+import type { Verdict } from "./workflows-helpers";
+
+const FACTORY = "p-recursive-factory";
+const EVIDENCE = { file: "lib/format.ts", line: 12, input: "an empty string", problem: "It throws.", fix: "Return early." };
+
+const verdict = (decision: string, findings?: unknown, extra: Record<string, unknown> = {}) =>
+  parseQualityVerdict(JSON.stringify({ decision, summary: "Reviewed.", findings, ...extra }));
+
+describe("evidence", () => {
+  it.each([
+    ["no findings field", undefined],
+    ["an empty list", []],
+    ["not a list", "lib/format.ts:12"],
+    ["a sentence instead of a finding", ["lib/format.ts:12 throws"]],
+    ["a null entry", [null]],
+    ...(
+      [
+        ["no file", { file: undefined }],
+        ["a blank file", { file: "   " }],
+        ["an absolute path", { file: "/etc/passwd" }],
+        ["a drive letter", { file: "C:/x.ts" }],
+        ["an address", { file: "https://example.com/x" }],
+        ["a sentence for a file", { file: "not a repository file" }],
+        ["a home path", { file: "~/.ssh/id" }],
+        ["a path that climbs out", { file: "lib/../../x.ts" }],
+        ["a path with a newline", { file: "lib/a.ts\nlib/b.ts" }],
+        ["an invisible file name", { file: "\u200b\u200b" }],
+        ["no line", { line: undefined }],
+        ["line 0", { line: 0 }],
+        ["a negative line", { line: -3 }],
+        ["a fraction", { line: 1.5 }],
+        ["a line as text", { line: "12" }],
+        ["no input", { input: undefined }],
+        ["a blank input", { input: " \n\t " }],
+        ["a zero-width input", { input: "\u200b\u2060\ufeff" }],
+        ["an input that is not text", { input: 5 }],
+        ["no problem", { problem: "" }],
+        ["an invisible problem", { problem: "\u00ad\u180e" }],
+        ["no fix", { fix: undefined }]
+      ] as const
+    ).map(([name, patch]) => [name, [{ ...EVIDENCE, ...patch }]] as [string, unknown])
+  ])("request_changes with %s asks a person and never approves", (_name, findings) => {
+    // The model's own reason lines are not evidence either.
+    const result = verdict("request_changes", findings, { reasons: ["Rewrite everything"] });
+    expect(result?.verdict.decision).toBe("escalate");
+    expect(JSON.stringify(result)).not.toContain("Rewrite everything");
+  });
+
+  it("sends back only the findings with evidence and counts the rest", () => {
+    const result = verdict("request_changes", [{ ...EVIDENCE, line: 0, problem: "UNPROVEN claim." }, EVIDENCE], { reasons: ["UNPROVEN claim."] });
+    expect(result).toMatchObject({ dropped: 1, verdict: { decision: "request_changes" } });
+    const reasons = result!.verdict.decision === "request_changes" ? result!.verdict.reasons : [];
+    expect(reasons).toEqual(["lib/format.ts:12 (input: an empty string) It throws. Fix: Return early."]);
+    expect(JSON.stringify(result)).not.toContain("UNPROVEN");
+  });
+
+  it("never reads a finding on a hard stop from the Quality Manager", () => {
+    const result = verdict("approve", [], { hardStops: [{ category: "credentials", finding: "mentions_only", reason: "Only named." }] });
+    expect(result?.verdict).not.toHaveProperty("hardStops");
+  });
+
+  it("refuses an answer that is not a verdict", () => {
+    expect(parseQualityVerdict("approve")).toBeUndefined();
+    expect(verdict("merge", [EVIDENCE])).toBeUndefined();
+  });
+});
+
+const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
+
+const deps = (oneShot: (input: ClaudeOneShotInput) => Promise<unknown>, files: string[], unreadable = false) => ({
+  runner: fakeRunner(unreadable ? { throwOn: "git diff --name-only" } : {}).runner,
+  hasScript: () => true,
+  startAgent: startAgent as never,
+  owner: { change: async (): Promise<ChangeSet> => ({ files, diffs: {} }), oneShot: oneShot as never, repoRoot: "/nonexistent" }
+});
+
+const owners = () => listPlaybooks({ projectIds: [FACTORY] });
+const keepOnly = (...templateKeys: string[]) => {
+  for (const playbook of owners()) if (!templateKeys.includes(playbook.templateKey ?? "")) deletePlaybook(playbook.id);
+};
+const good: Verdict = approve();
+const all = { architect: approve, security: approve, ux: approve, quality: approve };
+
+async function finish(files: string[], verdicts: Parameters<typeof ownerVerdicts>[0] = all, unreadable = false) {
+  const session = executingSession({ projectId: FACTORY });
+  const seen: ClaudeOneShotInput[] = [];
+  const result = await evaluateFinishedSession(session.id, deps(ownerVerdicts(verdicts, seen), files, unreadable));
+  return { session, result, seen };
+}
+
+const asked = () => listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision");
+
+describe("finished work", () => {
+  beforeEach(() => {
+    makeFactoryProject();
+    installOwnerTemplatesForProject(FACTORY, { enableSchedules: false });
+    clearBusyProject(FACTORY);
+    clearQueuedTasks();
+    startAgent.mockClear();
+  });
+
+  it("asks a person, and neither accepts nor sends back, when every finding lacks evidence", async () => {
+    keepOnly("quality-manager-owner");
+    const { session, result } = await finish(["lib/format.ts"], { quality: () => changes("It looks fragile") });
+    expect(result).toMatchObject({ action: "asked" });
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(getSessionById(session.id)?.status).not.toBe("completed");
+  });
+
+  it.each([
+    ["no owner at all", []],
+    ["only the Quality Manager", ["quality-manager-owner"]]
+  ])("asks when the changed files cannot be read and there is %s", async (_name, kept) => {
+    keepOnly(...kept);
+    const { session, result } = await finish(["lib/format.ts"], { quality: () => good }, true);
+    expect(result).toMatchObject({ action: "asked" });
+    expect(getSessionById(session.id)?.status).not.toBe("completed");
+    expect(asked()[0].detail).toContain("could not read which files");
+  });
+
+  it("asks no more often than before when another owner also reviewed unreadable files", async () => {
+    keepOnly("quality-manager-owner", "architect-owner");
+    const { result } = await finish(["lib/mock-db.ts"], all, true);
+    expect(result).toMatchObject({ action: "accepted" });
+  });
+
+  it("asks about a protected file whatever the Quality Manager says", async () => {
+    keepOnly("quality-manager-owner");
+    const { session, result } = await finish(["screens/Dashboard.tsx"]);
+    expect(result).toMatchObject({ action: "asked" });
+    expect(getSessionById(session.id)?.status).not.toBe("completed");
+  });
+
+  it("never counts its approval as Security's", async () => {
+    const { session, result } = await finish(["lib/auth.ts"], { ...all, security: undefined });
+    expect(result).toMatchObject({ action: "asked" });
+    expect(getSessionById(session.id)?.status).not.toBe("completed");
+  });
+
+  it("does not count a Quality review that could not run as an approval", async () => {
+    keepOnly("quality-manager-owner");
+    const { session, result } = await finish(["lib/format.ts"], {});
+    expect(result).toMatchObject({ action: "asked" });
+    expect(getSessionById(session.id)?.status).not.toBe("completed");
+  });
+});
+
+describe("plans", () => {
+  const plan = (step: string, changedPaths: string[]) => async () =>
+    ({ ok: true, text: JSON.stringify({ summary: "Do it", steps: [step], newRepositories: [], filesToModify: 2, changedPaths, testSuites: 1, assumptions: [] }) }) as never;
+
+  beforeEach(() => {
+    makeFactoryProject();
+    installOwnerTemplatesForProject(FACTORY, { enableSchedules: false });
+    keepOnly("quality-manager-owner");
+    clearBusyProject(FACTORY);
+    clearQueuedTasks();
+    setPolicy("balanced", {}, FACTORY);
+    startAgent.mockClear();
+  });
+
+  it.each([
+    ["a risky plan for its own documents", "Change how the sign in form is tested", ["docs/quality/user-journeys.md", "lib/auth.ts"]],
+    ["a plan with a hard stop", "Delete the project data listed in docs/quality/user-journeys.md", ["docs/quality/user-journeys.md"]]
+  ])("asks about %s: the Quality Manager never approves or clears it", async (_name, step, paths) => {
+    const seen: ClaudeOneShotInput[] = [];
+    const task = createImprovementTaskFromPlaybook({ projectId: FACTORY, runId: "r-1", title: "Tidy", detail: "d", recommendation: "Tidy" })!;
+    const result = await launchBatch(FACTORY, [task], { planRunner: plan(step, paths), startAgent: startAgent as never, owner: { oneShot: ownerVerdicts(all, seen) as never, repoRoot: "/nonexistent" } });
+    expect(result).toMatchObject({ plan: "asked" });
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(seen.filter((input) => input.prompt.includes("Plan to review"))).toEqual([]);
+  });
+});

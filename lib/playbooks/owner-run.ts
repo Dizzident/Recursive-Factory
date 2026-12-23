@@ -23,14 +23,15 @@ import { join } from "node:path";
 import { runCollectors } from "@/lib/playbooks/collectors";
 import type { CollectorFn } from "@/lib/playbooks/collectors/types";
 import { DOC_CHANGE_SCHEMA, describeDocChange, parseDocChange } from "@/lib/playbooks/doc-change";
-import { OWNER_TASK_LABELS } from "@/lib/playbooks/owner-templates";
+import { OWNER_TASK_LABELS, QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
+import { normalizeRepoPath } from "@/lib/playbooks/ownership";
 import { describeOpenProposals, recordInstructionCorrection } from "@/lib/playbooks/instruction-proposals";
 import { isJointKind, JOINT_BUDGET_USD, JOINT_ROLES, jointSchema, jointSummary, parseJoint } from "@/lib/playbooks/joint-review";
 import type { JointOutput } from "@/lib/playbooks/joint-review";
 import { postOwnersChat } from "@/lib/owners-chat";
 import { capText, redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import { hasVisibleText, HARD_STOPS } from "@/lib/autonomy/policy";
-import { VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
+import { QUALITY_VERDICT_SCHEMA, VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
 import type { ConsultAnswer, HardStopFinding, InstructionProposalInput, OwnerRunRecord, OwnerVerdict, Playbook, PlaybookCollectorId, PlaybookRun } from "@/lib/types";
 
 const logger = getLogger("playbooks.owner-run");
@@ -225,6 +226,60 @@ export function parseVerdict(raw: string): OwnerVerdict | undefined {
   return undefined;
 }
 
+const MAX_FINDINGS_READ = 100;
+const MAX_LINE = 10_000_000;
+
+/** One finding as a sentence a developer acts on, or undefined when any part of its evidence is missing. */
+function evidencedFinding(entry: unknown): string | undefined {
+  const item = (entry ?? {}) as Record<string, unknown>;
+  // A path with a control or invisible character is not one a developer can open.
+  // Nor is a sentence, an address or a home path a file of the repository.
+  const file = typeof item.file === "string" && !/[\p{Cc}\p{Cf}\u2028\u2029]|\s|:|^~/u.test(item.file.trim()) ? normalizeRepoPath(item.file) : undefined;
+  const line = item.line;
+  if (!file || !hasVisibleText(file) || typeof line !== "number" || !Number.isInteger(line) || line < 1 || line > MAX_LINE) return undefined;
+  // Judged before redaction and the cut, so neither marker can stand in for missing text.
+  const present = (value: unknown) => typeof value === "string" && hasVisibleText(value);
+  if (!present(item.input) || !present(item.problem) || !present(item.fix)) return undefined;
+  const flat = (value: unknown, max: number) => prose(value, max).replace(/\s+/g, " ");
+  return `${redactText(file).slice(0, 300)}:${line} (input: ${flat(item.input, 300)}) ${flat(item.problem, 800)} Fix: ${flat(item.fix, 600)}`;
+}
+
+/**
+ * The Quality Manager's verdict. What goes back to the developer is built only from findings with evidence: the model's
+ * own `reasons` are never read, and a change request left with no finding asks a person. It is never turned into an
+ * approval. `dropped` counts the findings thrown away.
+ */
+export function parseQualityVerdict(raw: string): { verdict: OwnerVerdict & { ownersChat?: string }; dropped: number } | undefined {
+  const obj = parseJson(raw);
+  if (!obj) return undefined;
+  const summary = prose(obj.summary, 2000);
+  if (!summary) return undefined;
+  const ownersChat = prose(obj.ownersChat, 1000);
+  const chat = ownersChat ? { ownersChat } : {};
+  if (obj.decision === "approve") return { verdict: { decision: "approve", summary, ...chat }, dropped: 0 };
+  if (obj.decision === "escalate") {
+    return { verdict: { decision: "escalate", summary, recommendation: prose(obj.recommendation, 1000) || "Review the change and decide.", ...chat }, dropped: 0 };
+  }
+  if (obj.decision !== "request_changes") return undefined;
+  const entries: unknown[] = Array.isArray(obj.findings) ? obj.findings : [];
+  const kept = entries.slice(0, MAX_FINDINGS_READ).flatMap((entry) => evidencedFinding(entry) ?? []);
+  const dropped = entries.length - kept.length;
+  if (!kept.length) {
+    return {
+      verdict: {
+        decision: "escalate",
+        summary: `It asked for changes but gave no finding with evidence (file, line, input, problem and fix), so nothing was sent back. ${summary}`,
+        recommendation: "Look at the work yourself and decide.",
+        ...chat
+      },
+      dropped
+    };
+  }
+  const reasons = kept.length > MAX_REASONS ? [...kept.slice(0, MAX_REASONS), `…[${kept.length - MAX_REASONS} more findings omitted]`] : kept;
+  const instructionProposal = parseInstructionProposal(obj.instructionProposal);
+  return { verdict: { decision: "request_changes", summary, reasons, ...(instructionProposal ? { instructionProposal } : {}), ...chat }, dropped };
+}
+
 export function ownerLabelsFor(playbook: Pick<Playbook, "templateKey">): string[] | undefined {
   const label = playbook.templateKey ? OWNER_TASK_LABELS[playbook.templateKey] : undefined;
   return label ? [label] : undefined;
@@ -328,6 +383,7 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
     // The owner's documents are always loaded first and on their own: nothing else runs before them.
     const codeRoot = deps.repoRoot ?? ownerCodeRoot(playbook.projectId, record.sessionId);
     const collected = await runCollectors(["owned_documents"], { project, playbook, now: clock(), repoRoot: codeRoot }, deps.collectors);
+    const needsEvidence = playbook.templateKey === QUALITY_MANAGER_TEMPLATE_KEY && (record.kind === "review" || record.kind === "plan_review");
     const prompt = buildOwnerPrompt({
       kind: record.kind,
       documents: collected.owned_documents ?? "(documents unavailable)",
@@ -342,7 +398,7 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
       cwd: codeRoot,
       prompt,
       systemPrompt: buildOwnerSystemPrompt(agent.systemPrompt, playbook, record.kind),
-      jsonSchema: isJointKind(record.kind) ? jointSchema(record.kind) : record.kind === "consult" ? CONSULT_SCHEMA : VERDICT_SCHEMA,
+      jsonSchema: isJointKind(record.kind) ? jointSchema(record.kind) : record.kind === "consult" ? CONSULT_SCHEMA : needsEvidence ? QUALITY_VERDICT_SCHEMA : VERDICT_SCHEMA,
       maxTurns: playbook.budget.maxTurns,
       maxBudgetUsd: isJointKind(record.kind) ? JOINT_BUDGET_USD[record.kind] : playbook.budget.maxBudgetUsd,
       timeoutMs: playbook.budget.timeoutMinutes * 60_000,
@@ -368,7 +424,9 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
           title: `Update ${playbook.name} documents: ${parsed.answer.proposedDocChange.reason.split("\n")[0].slice(0, 120)}`,
           proposedChange: describeDocChange(parsed.answer.proposedDocChange),
           docChange: parsed.answer.proposedDocChange,
-          labels: ownerLabelsFor(playbook)
+          labels: ownerLabelsFor(playbook),
+          // The Quality Manager's documents follow the project's approval policy, like its backlog.
+          ...(playbook.templateKey === QUALITY_MANAGER_TEMPLATE_KEY ? { ownerApproved: false } : {})
         })?.id;
       }
       const finished = updatePlaybookRun(runId, {
@@ -398,7 +456,9 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
       logger.info("owner run end", context);
       return { ok: true, run: done ?? run, joint };
     }
-    const parsedVerdict = parseVerdict(result.text);
+    const quality = needsEvidence ? parseQualityVerdict(result.text) : undefined;
+    if (quality?.dropped) logger.warn("review findings without evidence dropped", { ...context, sessionId: record.sessionId, dropped: quality.dropped });
+    const parsedVerdict: (OwnerVerdict & { ownersChat?: string }) | undefined = needsEvidence ? quality?.verdict : parseVerdict(result.text);
     if (!parsedVerdict) return finishFailed("Claude finished, but the answer was not a valid review verdict.", "invalid_output", usage);
     // The concern goes to the members-only chat, not into the run record.
     const { ownersChat, ...verdict } = parsedVerdict;

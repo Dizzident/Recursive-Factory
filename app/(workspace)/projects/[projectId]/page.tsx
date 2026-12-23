@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 
 import { AutopilotActivity } from "@/components/autopilot-activity";
 import { CheckQueueButton } from "@/components/check-queue-button";
+import { Dialog } from "@/components/dialog";
 import { DispatcherStatusPanel } from "@/components/dispatcher-status-panel";
 import { OwnersChatPanel } from "@/components/owners-chat";
 import { OwnersPanel } from "@/components/owners-panel";
@@ -216,10 +217,14 @@ export default async function ProjectOverviewPage({
       </div>
 
       {query.modal === "settings" && settings ? (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/85 p-4">
+        <Dialog
+          labelledBy="project-settings-title"
+          closeHref={`/projects/${projectId}`}
+          className="fixed inset-0 z-20 flex items-center justify-center bg-black/85 p-4"
+        >
           <form action={updateProjectSettingsAction} className="rf-panel rf-clip w-full max-w-xl p-6">
             <div className="mb-5 flex items-center justify-between">
-              <h2 className="text-lg uppercase tracking-wider text-accent">Project Settings</h2>
+              <h2 id="project-settings-title" className="text-lg uppercase tracking-wider text-accent">Project Settings</h2>
               <Link href={`/projects/${projectId}`} className="text-muted hover:text-accent">
                 Close
               </Link>
@@ -260,7 +265,7 @@ export default async function ProjectOverviewPage({
               </div>
             </div>
           </form>
-        </div>
+        </Dialog>
       ) : null}
 
       {query.modal === "deleteProjectModal" ? <ProjectDeleteDialog projectId={projectId} projectName={project.name} imported={project.repositorySource === "imported"} /> : null}

@@ -62,14 +62,15 @@ const changeDelivery: WorkflowTemplate = {
     ownerReview("architect_review", "Architect review", "architect-owner", ["checks"]),
     ownerReview("security_review", "Security review", "security-owner", ["checks"]),
     ownerReview("ux_review", "UX review", "ux-designer-owner", ["checks"]),
-    ownerReview("quality_review", "Quality Manager review", "*others", ["checks"]),
+    ownerReview("quality_manager_review", "Quality review", "quality-manager-owner", ["checks"]),
+    ownerReview("quality_review", "Other owners' review", "*others", ["checks"]),
     {
       id: "acceptance",
       name: "Acceptance",
       role: "policy",
       kind: "decision",
       uses: "delivery.acceptance",
-      needs: ["architect_review", "security_review", "ux_review", "quality_review"],
+      needs: ["architect_review", "security_review", "ux_review", "quality_manager_review", "quality_review"],
       join: true,
       guard: true,
       loop: { request_changes: { to: "develop", limit: 10 } }
@@ -117,7 +118,21 @@ const release: WorkflowTemplate = {
     slot("qa_journeys", "QA journey suite", "Quality Manager", [], "No preview environment or journey suite exists yet."),
     { id: "architect_release", name: "Architect release review", role: "Architect", kind: "owner", uses: "release_review", params: { templateKey: "architect-owner" }, needs: ["qa_journeys"], guard: true },
     { id: "security_release", name: "Security release review", role: "Security", kind: "owner", uses: "release_review", params: { templateKey: "security-owner" }, needs: ["qa_journeys"], guard: true },
-    { id: "release_gate", name: "Release reviews", role: "Quality Manager", kind: "gate", uses: "join", needs: ["architect_release", "security_release"], join: true, guard: true },
+    {
+      id: "quality_release",
+      name: "Quality Manager release review",
+      role: "Quality Manager",
+      kind: "owner",
+      uses: "release_review",
+      params: {
+        templateKey: "quality-manager-owner",
+        question:
+          "Release review: check each user journey you own against the combined work on rf/integration, from the code and the tests only (you run nothing and see no rendered page). May it go to the main branch?"
+      },
+      needs: ["qa_journeys"],
+      guard: true
+    },
+    { id: "release_gate", name: "Release reviews", role: "Quality Manager", kind: "gate", uses: "join", needs: ["architect_release", "security_release", "quality_release"], join: true, guard: true },
     { id: "merge", name: "Merge to the main branch", role: "merge", kind: "decision", uses: "ask", params: { topic: "merge" }, needs: ["release_gate"], guard: true },
     { id: "deploy", name: "Deploy by the operator", role: "release", kind: "decision", uses: "ask", params: { topic: "deploy" }, needs: ["merge"], guard: true },
     playbookStep("post_deploy", "deployment-check", "Post-deploy check", { needs: ["deploy"], guard: true, params: { templateKey: "deployment-check", failOnFailing: "true" } }),
