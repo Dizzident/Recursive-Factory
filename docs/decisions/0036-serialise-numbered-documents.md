@@ -1,4 +1,4 @@
-# 0035. Sessions that change a numbered register or an instruction file run one at a time
+# 0036. Sessions that change a numbered register or an instruction file run one at a time
 
 - **Status:** accepted
 - **Date:** 2026-12-24

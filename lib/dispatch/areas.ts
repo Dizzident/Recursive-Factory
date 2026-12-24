@@ -16,7 +16,7 @@
  * records with their index (numbered entries) and each owner's `builder-instructions.md` (the instruction gate accepts
  * one change at a time). A plan that lists one as a file to change gets a `serial:` area beside the ordinary one, so
  * such sessions run one at a time: more waiting and less parallel work. Only listed files count, never a mention in the
- * text (docs/decisions/0035).
+ * text (docs/decisions/0036).
  *
  * A plan that lists the whole `tests/` folder says only that it adds or changes some tests; as one area it collided with
  * every session that names any test file. Named test files still collide.
