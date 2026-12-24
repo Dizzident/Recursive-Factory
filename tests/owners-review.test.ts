@@ -146,6 +146,36 @@ describe("owner review gate on finished work", () => {
     expect(listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision")).toHaveLength(0);
   });
 
+  it("hands back only the reasons and the fixed instruction, not a person's approval note", async () => {
+    owners();
+    const session = executingSession();
+    const { item } = requestDecision({
+      projectId: PROJECT,
+      dedupeKey: `handback-note-${session.id}`,
+      title: "Approve a plan",
+      question: "Go ahead?",
+      context: "c",
+      options: [{ id: "approve", label: "Approve", description: "d" }],
+      ruleId: "plan_approval",
+      action: { type: "approve_plan", sessionId: session.id }
+    });
+    answerDecisionItem(item.id, { optionId: "approve", text: "APPROVER-NOTE: keep it narrow.", answeredByUserId: "u-admin", answeredAt: "2026-12-22T18:48:00.000Z" });
+    expect(personPlanDecisions(session).join("\n")).toContain("APPROVER-NOTE");
+    const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
+    await evaluateFinishedSession(session.id, {
+      runner: fakeRunner().runner,
+      hasScript,
+      startAgent: startAgent as never,
+      owner: { change: change(["lib/mock-db.ts"]), oneShot: verdictsBy({ Architect: { decision: "request_changes", summary: "No.", reasons: ["ONLY-REASON"] }, Security: APPROVE }) }
+    });
+    const message = (startAgent.mock.calls[0] as unknown as [{ message: string }])[0].message;
+    expect(message).not.toContain("APPROVER-NOTE");
+    const lines = message.split("\n");
+    expect(lines).toHaveLength(4);
+    expect(lines.slice(1, 3)).toEqual(["- Architect: ONLY-REASON", ""]);
+    expect(lines[3]).toMatch(/^Fix each point in your worktree/);
+  });
+
   it("reviews a finished turn once: while its decision is open, later scans do not run the owners again", async () => {
     owners();
     const session = executingSession();
