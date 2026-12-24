@@ -975,3 +975,7 @@ The word check refuses some rules the request lists ("logs through getLogger", "
 ## Application update it-636 (s-1425): owner reviewers and redaction markers
 
 - [x] it-636: finished-work reviews say that a "[REDACTED]" marker is the redactor's output, and escalate instead of sending work back for one (fail-closed form; the looser wording is not accepted by a person and not built)
+
+## Application update it-825 (s-1431): what a security change-log line and policy text must contain
+
+- [x] it-825: one rule in `docs/security/builder-instructions.md`, with the six older reasons shortened to fit its size limit; it is written text only, no check of it in the app is known, and it takes effect only when a person accepts the new version
