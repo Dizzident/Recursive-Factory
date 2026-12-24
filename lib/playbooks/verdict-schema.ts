@@ -21,6 +21,28 @@ export const VERDICT_SCHEMA = {
       required: ["rule"]
     },
     ownersChat: { type: "string", description: "Optional: one cross-area concern for the other owners, posted to the owners' chat. It does not change your verdict." },
+    weakeningVerdicts: {
+      type: "array",
+      description: "Security reviews of changes to security documents: one entry per file the material lists, saying whether the change to it weakens a security rule or control.",
+      items: {
+        type: "object",
+        properties: {
+          file: { type: "string", description: "The file's path as listed." },
+          verdict: { type: "string", enum: ["weakens", "does_not_weaken", "cannot_judge"] },
+          reason: { type: "string", description: "Why, quoting the lines." }
+        },
+        required: ["file", "verdict", "reason"]
+      }
+    },
+    sinceAcceptance: {
+      type: "object",
+      description: "Only when the material says a person accepted an earlier commit: whether what changed since adds a weakening.",
+      properties: {
+        verdict: { type: "string", enum: ["no_new_weakening", "new_weakening", "cannot_judge"] },
+        reason: { type: "string" }
+      },
+      required: ["verdict", "reason"]
+    },
     hardStops: {
       type: "array",
       description: "Plan reviews only: one entry per hard stop the question lists, with your finding.",

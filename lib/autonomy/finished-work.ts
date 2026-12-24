@@ -1,9 +1,12 @@
+import { compareWithAcceptance, latestAcceptance, refusalToCarry, stillAt, verifiedIntegrationTip } from "@/lib/autonomy/acceptance-carry";
+import type { Comparison } from "@/lib/autonomy/acceptance-carry";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { APPROVE_OPTION, requestDecision } from "@/lib/autonomy/decisions";
 import { checkRetrySpend, clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
 import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy";
 import type { AcceptanceChecks, GateOutcome } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
+import { recordCarriedAcceptance } from "@/lib/autonomy/skipped-questions";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { buildProfileHandBackMessage, canEnforce, describeProfileItem, judgeChangedFiles, parseProfileContent, unmetEnforced } from "@/lib/developer-profile";
 import type { ProfileItem } from "@/lib/developer-profile";
@@ -19,7 +22,7 @@ import { describeInstructionCandidates, instructionVersionKey } from "@/lib/play
 import { findDecisionByKey, getDeveloperProfile, getParentRepositoryByProjectId, getSessionById, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { hasPackageScript } from "@/lib/package-scripts";
 import { areasFromPaths, changedPathsFromPlanText } from "@/lib/dispatch/areas";
-import { redactText } from "@/lib/playbooks/text";
+import { quote, redactText } from "@/lib/playbooks/text";
 import { runAsProjectUserAsync } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import { sessionWorkingDirectory, sharedCheckoutPath } from "@/lib/session-workspace";
@@ -620,19 +623,31 @@ export async function concludeFinishedTurn(
   };
   let profile = NO_PROFILE;
   /** Stores what was judged, for the integration review; only where this turn's work is not handed back. */
-  const record = async (): Promise<{ reviewedCommit?: string }> => {
+  const record = async (): Promise<{ reviewedCommit?: string; base?: string; weakenings?: string[] }> => {
     const stored = await reviewRecordOf(sessionId, inspection, review, deps);
     patchSession(sessionId, { reviewRecord: stored });
-    return stored ? { reviewedCommit: stored.commit } : {};
+    if (!stored) return {};
+    let base: string | undefined;
+    try {
+      base = await verifiedIntegrationTip(getSessionById(sessionId)!, deps.runner ?? defaultCheckoutRunner);
+    } catch (error) {
+      log.warn("could not read the integration tip for the decision", { error: serializeError(error) });
+    }
+    const weakenings = [...new Set((review.status === "none" ? [] : review.decisions).flatMap((decision) => decision.security?.weakened ?? []))];
+    return { reviewedCommit: stored.commit, ...(base ? { base } : {}), ...(weakenings.length ? { weakenings } : {}) };
   };
+  /** Set when a person accepted an earlier commit and this turn would ask again: whether that acceptance carries over. */
+  let carry: { accepted?: string; why?: string; comparison: Comparison } | undefined;
   const askForDecision = async (reason: string, ruleId: string, more: string): Promise<FinishedWorkResult> => {
     const reviewed = await record();
+    // Why an earlier acceptance does not count, with only what changed since it; without a comparison, the usual text too.
+    const shown = carry?.why ? [describeRefusal(carry), ...(carry.comparison.ok ? [] : [more])].filter(Boolean).join("\n\n") : more;
     const { item, created } = requestDecision({
       projectId,
       dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
       title: `Review finished work: ${title}`,
       question: "The agent says it has finished. Do you want to accept its work?",
-      context: `${reason}\n\n${plainChecks(inspection)}${more ? `\n\n${more}` : ""}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`,
+      context: `${reason}\n\n${plainChecks(inspection)}${shown ? `\n\n${shown}` : ""}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`,
       options: acceptOptions(),
       ruleId,
       link,
@@ -672,6 +687,13 @@ export async function concludeFinishedTurn(
   let ownerNote = "";
   let ownerHardStop = false;
   let ownerDecisions: OwnerDecisionSummary[] = [];
+  // Work that touches a protected file, or whose files cannot be told, is never carried: the merge into rf/integration
+  // would hold it, with only "Send it back" or "Keep it out", unless a person accepted this very commit.
+  const mayTouchProtected = inspection.changedFiles === undefined || diffHardStopPaths([...(review.status === "none" ? [] : (review.files ?? [])), ...inspection.changedFiles]).length > 0;
+  if (isReviewable(inspection) && review.status === "escalate" && !mayTouchProtected) {
+    carry = await weighAcceptance(getSessionById(sessionId)!, inspection, review, instructions.length > 0, turn.lastText ?? "", deps);
+  }
+  const carried = Boolean(carry && !carry.why);
   if (isReviewable(inspection)) {
     if (review.status !== "none") {
       ownerNote = describeOwnerDecisions(review.decisions);
@@ -713,7 +735,7 @@ export async function concludeFinishedTurn(
         `${review.reasons.join("\n")}${ownerNote}`
       );
     }
-    if (review.status === "escalate") {
+    if (review.status === "escalate" && !carried) {
       return await askForDecision(review.summary, "owner_review", `${review.recommendation}${ownerNote}`);
     }
     clearFailures("owner_review", sessionId);
@@ -769,7 +791,17 @@ export async function concludeFinishedTurn(
   }
 
   if (gate.outcome === "auto" && actor) {
+    // The branch is what gets published: it must still be where it was compared.
+    if (carried && carry!.comparison.ok && !(await stillAt(getSessionById(sessionId)!, carry!.comparison.head, deps.runner ?? defaultCheckoutRunner))) {
+      carry = { ...carry!, why: "the branch moved after it was compared" };
+      return await askForDecision("The work changed while the app was checking it.", "owner_review", ownerNote);
+    }
     await record();
+    // Listed before the session completes, so nothing is carried without being listed.
+    if (carried && carry!.comparison.ok) {
+      const { accepted, head, base, expectedTree, headTree, tests, renumbered } = carry!.comparison;
+      recordCarriedAcceptance({ projectId, sessionId, accepted, head, base, expectedTree, headTree, tests, renumbered });
+    }
     transitionSession(sessionId, "completed", { actorUserId: actor });
     recordAutopilotEvent({
       projectId,
@@ -781,7 +813,9 @@ export async function concludeFinishedTurn(
     });
     log.info("finished work accepted automatically", { branch: inspection.branch, commits: inspection.commitsAhead });
     recordMergeDeployDecisions(sessionId);
-    recordSecurityChanges(sessionId, ownerDecisions, { gitMode: deps.gitMode });
+    // A carried acceptance covers what the app turned into a question on Security's own approval.
+    const logged = carried ? ownerDecisions.map((decision) => (decision.security?.ownAnswer === "approve" ? { ...decision, decision: "approve" as const } : decision)) : ownerDecisions;
+    recordSecurityChanges(sessionId, logged, { gitMode: deps.gitMode });
     return { action: "accepted", sessionId, gate, inspection };
   }
 
@@ -810,6 +844,30 @@ export async function concludeFinishedTurn(
   return { action: "asked", sessionId, decisionId: item.id, created, gate, inspection };
 }
 
+/** Whether an earlier acceptance of this session counts for this turn's commit; undefined when there is none. */
+async function weighAcceptance(session: Session, inspection: CheckoutInspection, review: OwnerGateResult, instructionsWaiting: boolean, lastText: string, deps: FinishedWorkDeps) {
+  const acceptance = latestAcceptance(session);
+  if (!acceptance) return undefined;
+  const comparison = await compareWithAcceptance({ session, accepted: acceptance.commit, head: inspection.commit, runner: deps.runner ?? defaultCheckoutRunner, mode: deps.gitMode });
+  const why = refusalToCarry({
+    acceptance,
+    comparison,
+    checksPassed: isReviewable(inspection),
+    heldByPerson: Boolean(session.integrationState?.personMustAccept || session.integrationState?.reacceptanceRequired),
+    reviews: (review.status === "none" ? [] : review.decisions).map(({ ownerName, decision, hardStops, security }) => ({ ownerName, decision, hardStops, security })),
+    agentAskedForPerson: asksForPerson(lastText),
+    instructionsWaiting
+  });
+  return { accepted: acceptance.commit, why, comparison };
+}
+
+function describeRefusal({ accepted, why, comparison }: { accepted?: string; why?: string; comparison: Comparison }): string {
+  const heading = `Not carried over from your acceptance${accepted ? ` of ${accepted.slice(0, 12)}` : ""}: ${why}.`;
+  if (!comparison.ok) return heading;
+  const changed = comparison.delta ? `${quote(comparison.delta)}${comparison.deltaCut ? "\n…[cut: read the rest on the session's branch]" : ""}` : "(nothing differs)";
+  return `${heading}\nWhat changed since, compared with that commit merged with ${INTEGRATION_BRANCH}:\n${changed}`;
+}
+
 /**
  * The approval record of finished work (`SessionReviewRecord`). Nothing is recorded for unsaved or absent work, or when
  * the owners' reviews did not all judge one commit.
@@ -832,7 +890,7 @@ async function reviewRecordOf(sessionId: string, inspection: CheckoutInspection,
   return { ...judged, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], personAccepted: false };
 }
 
-const PROTECTED_FILE = "This work changes a protected file (the intervention policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.";
+const PROTECTED_FILE = "This work changes a protected file (the intervention policy, the code that decides when a person is asked, the security policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.";
 const UNREADABLE_FILES = "The app could not read which files this work changes, so it cannot tell whether it changes a protected file.";
 const CHANGED_INSTRUCTIONS = "This work changes the instructions planners and builders follow in a way that needs a person.";
 
