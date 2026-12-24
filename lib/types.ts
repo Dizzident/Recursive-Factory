@@ -767,6 +767,8 @@ export interface PlaybookReport {
   triage?: ReportedTriageItem[];
   /** Owner playbooks: a change to their own documents (applied as an owner-approved documentation task). */
   proposedDocChange?: ProposedDocChange;
+  /** Team Manager only: the policy proposals on record and whether each is decided. A record; nothing acts on it. */
+  policy?: Array<{ kind: string; title: string; taskId: string; state: string }>;
 }
 
 export interface ClaudeTokenUsage {
@@ -859,6 +861,8 @@ export interface PlaybookRun {
   grade?: RunGrade;
   createdAt: string;
   updatedAt: string;
+  /** The run made no Claude call (Team Manager): it costs nothing and counts for no review. */
+  noModelCall?: boolean;
 }
 
 /** The editable configuration of a playbook, as captured by each version. */

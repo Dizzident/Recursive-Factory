@@ -17,6 +17,8 @@ import { applyPlaybookReport, raiseRunFailure } from "@/lib/playbooks/output";
 import { referenceExampleText } from "@/lib/playbooks/examples";
 import { ownerCodeRoot } from "@/lib/playbooks/owner-run";
 import { QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
+import type { TeamManagerDeps } from "@/lib/team-manager/run";
+import { TEAM_MANAGER_KEYS } from "@/lib/team-manager/digest";
 import { onPlaybookRunFinished } from "@/lib/playbooks/review-trigger";
 import type { ReviewTriggerDeps } from "@/lib/playbooks/review-trigger";
 import { parsePlaybookReport, reportSchemaFor } from "@/lib/playbooks/schema";
@@ -33,6 +35,8 @@ export interface PlaybookRunnerDeps {
   now?: () => Date;
   /** How a failure-triggered review is started; defaults to a real run (lib/playbooks/review-trigger.ts). */
   startReview?: ReviewTriggerDeps["start"];
+  /** Team Manager runs (lib/team-manager/run.ts). */
+  teamManager?: TeamManagerDeps;
 }
 
 /** Replaces {{name}} placeholders in one pass (values are never re-expanded); unknown names are flagged, not silently dropped. */
@@ -128,6 +132,16 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
     const agent = getAgentById(playbook.agentId);
     if (!project || !agent) {
       fail("failed", !project ? "The project no longer exists." : "The playbook's agent no longer exists.");
+      return;
+    }
+
+    // The Team Manager reads the app's own records and applies no report: no attention item, task or finding signal.
+    if (TEAM_MANAGER_KEYS.has(playbook.templateKey ?? "")) {
+      const { executeTeamManagerRun } = await import("@/lib/team-manager/run");
+      const outcome = await executeTeamManagerRun({ project, playbook, run, now: startedAt, oneShot: deps.oneShot, deps: deps.teamManager });
+      updatePlaybookRun(runId, { status: "completed", ...outcome, finishedAt: clock().toISOString(), error: undefined });
+      emitWorkflowSignal({ kind: "playbook_run_finished", projectId: playbook.projectId, runId });
+      logger.info("playbook run end", { ...context, health: outcome.report.health, findings: outcome.report.findings.length, costUsd: outcome.costUsd });
       return;
     }
 

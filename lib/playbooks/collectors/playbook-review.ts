@@ -156,7 +156,7 @@ function reviewPlaybook(playbook: Playbook): ReviewSection {
     }
   }
 
-  const runs = listPlaybookRuns(playbook.id).filter((run) => run.status !== "queued" && run.status !== "running");
+  const runs = listPlaybookRuns(playbook.id).filter((run) => run.status !== "queued" && run.status !== "running" && !run.noModelCall);
   const recent = runs.slice(0, REVIEW_RUNS_PER_PLAYBOOK);
   if (!recent.length) {
     essential.push("No finished runs yet.");

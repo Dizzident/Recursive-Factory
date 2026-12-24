@@ -1,0 +1,48 @@
+/** The "Team Manager" section of the Daily Orchestrator's digest: what was stuck, what was done, what needs a person. */
+import { getImprovementTask, listPlaybooks } from "@/lib/mock-db";
+import { capText, oneLine, redactText } from "@/lib/playbooks/text";
+import { readState } from "@/lib/team-manager/store";
+import type { PolicyProposalRecord } from "@/lib/team-manager/store";
+
+export const TEAM_MANAGER_KEYS: ReadonlySet<string> = new Set(["team-manager", "team-manager-owner"]);
+const MAX_LINES_PER_PART = 8;
+const MAX_DIGEST_CHARS = 4000;
+
+export type ProposalState = "open" | "accepted" | "rejected" | "removed";
+
+/** A proposal is tracked until its task is decided. */
+export function proposalState(proposal: Pick<PolicyProposalRecord, "taskId">): ProposalState {
+  const task = getImprovementTask(proposal.taskId);
+  if (!task) return "removed";
+  return task.status === "deployed" ? "accepted" : task.status === "rejected" ? "rejected" : "open";
+}
+
+const part = (heading: string, lines: string[]) => {
+  if (!lines.length) return [];
+  const more = lines.length - MAX_LINES_PER_PART;
+  return [heading, ...lines.slice(0, MAX_LINES_PER_PART), ...(more > 0 ? [`- …and ${more} more`] : [])];
+};
+
+/** None for a project without an enabled Team Manager, or before its first run. */
+export function teamManagerDigestLines(projectId: string, now: Date = new Date()): string[] {
+  if (!listPlaybooks({ projectIds: [projectId] }).some((playbook) => playbook.enabled && TEAM_MANAGER_KEYS.has(playbook.templateKey ?? ""))) return [];
+  const state = readState(projectId);
+  if (!state.updatedAt) return [];
+  const since = new Date(now.getTime() - 24 * 60 * 60_000).toISOString();
+  const done = state.actions.filter((action) => action.at >= since);
+  const acted = new Set(done.map((action) => action.targetId));
+  const open = state.policy.filter((proposal) => proposalState(proposal) === "open");
+  const lines = [
+    `Team Manager (as of ${state.updatedAt.slice(0, 16).replace("T", " ")} UTC):`,
+    ...(state.findings.length
+      ? part(`Stuck (${state.findings.length}):`, state.findings.map((finding) => `- ${finding.title}. ${state.advice?.causes.find((entry) => entry.findingId === finding.id)?.cause ?? finding.cause}`))
+      : ["Nothing is stuck."]),
+    ...part("Done in the last 24 hours:", done.map((action) => `- ${action.summary}`)),
+    ...part("Needs a person:", [
+      ...state.findings.filter((finding) => !acted.has(finding.targetId)).map((finding) => `- ${finding.title}. Recommendation: ${finding.recommendation}`),
+      ...open.map((proposal) => `- ${proposal.title} (${proposal.taskId}). Recommendation: the ${proposal.area} owner decides it.`),
+      ...state.duplicates.map((note) => `- ${note.taskIds.join(", ")} look like the same work. Recommendation: close all but one (${note.reason || "same text"}).`)
+    ])
+  ];
+  return capText(redactText(lines.map((line) => oneLine(line, 400)).join("\n")), MAX_DIGEST_CHARS, "Team Manager section").split("\n");
+}

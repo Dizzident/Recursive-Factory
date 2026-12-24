@@ -3,6 +3,7 @@
  * in delivery or release is a policy loosening (lib/workflows/loosening.ts). Changing this file needs a person
  * (diffHardStopPaths in lib/playbooks/owner-review.ts).
  */
+import { TEAM_MANAGER_TEMPLATE_KEY } from "@/lib/team-manager/gates";
 import type { StepDefinition, TriggerDefinition, WorkflowDefinition } from "@/lib/workflows/types";
 
 export type WorkflowTemplate = Pick<WorkflowDefinition, "templateKey" | "name" | "description" | "ownerRoles" | "steps" | "triggers" | "budgetUsd" | "enabled">;
@@ -33,7 +34,7 @@ const dailyCycle: WorkflowTemplate = {
     playbookStep("deployment_check", "deployment-check", "Deployment Check"),
     playbookStep("security_audit", "security-owner", "Security audit"),
     playbookStep("feedback_triage", "feedback-triage", "Feedback Triage"),
-    { id: "team_manager", name: "Team Manager pass", role: "Team Manager", kind: "owner", uses: "slot", needs: [], slot: "The Team Manager is added by its own work." },
+    playbookStep("team_manager", TEAM_MANAGER_TEMPLATE_KEY, "Team Manager pass", { role: "Team Manager" }),
     playbookStep("reviewer", "playbook-reviewer", "Playbook Reviewer", { needs: dailyInputs, join: true }),
     playbookStep("digest", "daily-orchestrator", "Daily Orchestrator digest", { needs: [...dailyInputs, "reviewer"], join: true })
   ]
