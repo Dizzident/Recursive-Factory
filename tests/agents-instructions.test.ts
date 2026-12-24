@@ -140,6 +140,20 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("asks for bypass tests on any change to authorization, approval or review gating", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "authorization, approval or review gating",
+      "who can approve",
+      "self-approval",
+      "edits to the graph or to flags",
+      "stale approvals",
+      "Before finishing, add a test for each that fails while the bypass is open",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("asks to check security claims against the code, assuming agent-writable paths can change", () => {
     const section = sessionSection();
     for (const rule of [
