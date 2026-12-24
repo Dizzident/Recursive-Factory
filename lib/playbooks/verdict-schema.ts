@@ -34,6 +34,15 @@ export const VERDICT_SCHEMA = {
         required: ["file", "verdict", "reason"]
       }
     },
+    sinceAcceptance: {
+      type: "object",
+      description: "Only when the material says a person accepted an earlier commit: whether what changed since adds a weakening.",
+      properties: {
+        verdict: { type: "string", enum: ["no_new_weakening", "new_weakening", "cannot_judge"] },
+        reason: { type: "string" }
+      },
+      required: ["verdict", "reason"]
+    },
     hardStops: {
       type: "array",
       description: "Plan reviews only: one entry per hard stop the question lists, with your finding.",

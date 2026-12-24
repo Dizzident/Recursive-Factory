@@ -168,6 +168,15 @@ function parseWeakeningVerdicts(value: unknown): WeakeningVerdict[] | undefined 
   return [...found.values()];
 }
 
+/** Security's answer on what changed since a person's acceptance; anything unclear is `cannot_judge`. */
+function parseSinceAcceptance(value: unknown): { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string } | undefined {
+  if (value === undefined || value === null) return undefined;
+  const item = (typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const hasReason = hasVisibleText(str(item.reason, 600));
+  const known = item.verdict === "new_weakening" || (item.verdict === "no_new_weakening" && hasReason);
+  return { verdict: known ? (item.verdict as "new_weakening" | "no_new_weakening") : "cannot_judge", reason: hasReason ? prose(item.reason, 600) : "No usable reason was given." };
+}
+
 /** A missing or malformed proposal is dropped; it never changes the verdict. */
 function parseInstructionProposal(value: unknown): InstructionProposalInput | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -238,7 +247,8 @@ export function parseVerdict(raw: string): OwnerVerdict | undefined {
   const hardStops = parseStopFindings(obj.hardStops);
   const ownersChat = prose(obj.ownersChat, 1000);
   const weakeningVerdicts = parseWeakeningVerdicts(obj.weakeningVerdicts);
-  const withStops = <T extends object>(verdict: T) => ({ ...verdict, ...(hardStops ? { hardStops } : {}), ...(weakeningVerdicts ? { weakeningVerdicts } : {}), ...(ownersChat ? { ownersChat } : {}) });
+  const sinceAcceptance = parseSinceAcceptance(obj.sinceAcceptance);
+  const withStops = <T extends object>(verdict: T) => ({ ...verdict, ...(hardStops ? { hardStops } : {}), ...(weakeningVerdicts ? { weakeningVerdicts } : {}), ...(sinceAcceptance ? { sinceAcceptance } : {}), ...(ownersChat ? { ownersChat } : {}) });
   if (obj.decision === "approve") return withStops({ decision: "approve" as const, summary });
   if (obj.decision === "request_changes") {
     const all = (Array.isArray(obj.reasons) ? obj.reasons : []).map((reason) => prose(reason, MAX_REASON_CHARS)).filter(Boolean);

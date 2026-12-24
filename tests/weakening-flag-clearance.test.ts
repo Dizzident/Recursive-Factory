@@ -136,6 +136,7 @@ describe("the clearance decision", () => {
     ["no verdicts", {}],
     ["a file left out", { verdicts: fine(TM) }],
     ["cannot_judge", { verdicts: [{ file: LOG, verdict: "cannot_judge", reason: "Unsure." }] }],
+    ["does_not_weaken with a blank reason", { verdicts: [{ file: LOG, verdict: "does_not_weaken", reason: " " }] }],
     ["weakens", { verdicts: [{ file: LOG, verdict: "weakens", reason: "It grants." }] }],
     ["a second, contradictory entry", { verdicts: [...fine(LOG), { file: LOG, verdict: "weakens", reason: "It grants." }] }],
     ["no Security owner", { verdicts: fine(LOG), securityOwner: false }],

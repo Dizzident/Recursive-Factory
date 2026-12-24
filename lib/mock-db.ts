@@ -549,6 +549,12 @@ export const ciStateKey = (projectId: string) => `ci_state:${projectId}`;
 /** Metadata key of a project's recorded test results (lib/playbooks/test-reruns.ts); deleted with the project. */
 export const testRerunsKey = (projectId: string) => `test_reruns:${projectId}`;
 
+/** Metadata key of the commit the app's last integration merge left rf/integration at (lib/autonomy/acceptance-carry.ts). */
+export const integrationHeadKey = (projectId: string) => `integration_head:${projectId}`;
+
+/** Metadata key of the carried acceptances a daily digest has listed (lib/autonomy/skipped-questions.ts). */
+export const carriedDigestKey = (projectId: string) => `carried_acceptance_digest:${projectId}`;
+
 /** `sourceSessionId` of tasks the CI watch raises. Their text quotes CI logs, so fewer people see it. */
 export const CI_WATCH_SOURCE = "ci-watch";
 
@@ -4911,6 +4917,8 @@ function deletePlaybookDataForProject(projectId: string): void {
   }
   deleteRecord(TYPE_DEVELOPER_PROFILE, projectId);
   deleteMetadata(developerProfileDigestKey(projectId));
+  deleteMetadata(carriedDigestKey(projectId));
+  deleteMetadata(integrationHeadKey(projectId));
   for (const playbook of listPlaybooks({ projectIds: [projectId] })) {
     deletePlaybook(playbook.id);
   }

@@ -979,4 +979,5 @@ The word check refuses some rules the request lists ("logs through getLogger", "
 ## Application updates it-723 and it-786 (s-1401): Security's weakening verdict, and carrying an acceptance forward
 
 - [x] it-723: the word match on security documents is a hint; Security's verdict per file sends a weakening to a person, hard cases always ask, and every file that decides to skip asking is protected (`lib/playbooks/weakening-clearance.ts`, decision 0036)
+- [x] it-786: a person's acceptance carries forward to a later commit of the same session only under the accepted conditions (docs/decisions/0037).
 - [ ] it-723, person: run `npm run smoke:reviewer-schemas` (paid) to check the new `weakeningVerdicts` field against the real model, and read the first cleared flags in the attention item
