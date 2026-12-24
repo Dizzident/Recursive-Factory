@@ -1,6 +1,7 @@
 import { AUTOPILOT_ACTOR, recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { namesWeakening } from "@/lib/autonomy/hard-stops";
+import type { AdviceBasis } from "@/lib/autonomy/recommendation";
 import { findPriorWork } from "@/lib/autonomy/prior-work";
 import { triageQueue } from "@/lib/autonomy/queue-triage";
 import { createIntentJudge, describeIntentFinding } from "@/lib/autonomy/policy-intent";
@@ -481,6 +482,8 @@ export interface PlanFacts {
   changedPaths?: string[];
   /** What the owners contributed before the first plan was written. */
   owners?: PlanningOwners;
+  /** Set by the owner review: what the advice on the plan question rests on. */
+  advice?: AdviceBasis;
 }
 
 export interface PlanningOwners extends PlanConsult {
@@ -920,7 +923,15 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   } else if (gate.outcome === "ask" && stops.size && policy.rules.planApproval !== "ask" && last?.status === "approved") {
     gate = clearStopsOnPlan(projectId, sessionId, gate, [...stops], last.decisions, protectedFiles, gateCode);
   }
-  return { gate, ownerNote, facts, decisions, revisions };
+  const advice: AdviceBasis = {
+    owners: [
+      ...lastReview.map((decision) => ({ ownerName: decision.ownerName, decision: decision.decision, summary: decision.summary })),
+      ...(facts.owners?.unavailable ?? []).map((owner) => ({ ownerName: owner.ownerName, decision: "unavailable" as const, summary: "It was not consulted before planning." }))
+    ],
+    nothingBlocks: Boolean(approvedByOthers) && !blockers.length && !stops.size,
+    risk: gate.reason
+  };
+  return { gate, ownerNote, facts: { ...facts, advice }, decisions, revisions };
 }
 
 /** Owners who must review a plan: Security for security documents; Security and the Architect for a stop they may clear. */
@@ -1036,7 +1047,8 @@ export function askForPlanApproval(sessionId: string, review: Pick<PlanReviewPha
     ],
     ruleId: review.gate.ruleId,
     link: `/projects/${projectId}/sessions/${sessionId}`,
-    action: { type: "approve_plan", sessionId }
+    action: { type: "approve_plan", sessionId },
+    basis: review.facts.advice ?? { risk: review.gate.reason }
   });
   recordAutopilotEvent({
     projectId,

@@ -2,9 +2,11 @@ import { randomBytes } from "node:crypto";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { canChangePolicy, loadPolicy } from "@/lib/autonomy/policy-store";
+import { buildRecommendation } from "@/lib/autonomy/recommendation";
+import type { AdviceBasis } from "@/lib/autonomy/recommendation";
 import { getRuntimeSessionById } from "@/lib/claude/runtime-session-repo";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
-import { getLogger } from "@/lib/logging/logger";
+import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   answerDecisionItem,
   createDecisionItem,
@@ -40,6 +42,8 @@ export interface DecisionDraft {
   action: DecisionAction;
   /** Shown to, and answered by, project members only, administrators included. */
   membersOnly?: boolean;
+  /** What the advice shown with the question rests on; without it, no answer is suggested. */
+  basis?: AdviceBasis;
 }
 
 export const APPROVE_OPTION: DecisionOption = { id: "approve", label: "Approve", description: "Go ahead." };
@@ -48,6 +52,16 @@ export const REJECT_OPTION: DecisionOption = { id: "reject", label: "Reject", de
 /** Decisions of a project share a batch per day when the policy delivers a digest, otherwise each stands alone. */
 export function batchIdFor(projectId: string, delivery: "immediate" | "digest", now: Date = new Date()): string {
   return delivery === "digest" ? `${projectId}:${now.toISOString().slice(0, 10)}` : `${projectId}:${now.getTime().toString(36)}-${randomBytes(3).toString("hex")}`;
+}
+
+/** Advice never keeps a question from being asked. */
+function adviceFor(draft: DecisionDraft): string | undefined {
+  try {
+    return buildRecommendation(draft, draft.basis);
+  } catch (error) {
+    logger.warn("could not build the advice for a decision", { projectId: draft.projectId, ruleId: draft.ruleId, error: serializeError(error) });
+    return undefined;
+  }
 }
 
 export function requestDecision(draft: DecisionDraft): { item: AttentionItem; created: boolean } {
@@ -60,7 +74,7 @@ export function requestDecision(draft: DecisionDraft): { item: AttentionItem; cr
     projectId: draft.projectId,
     title: draft.title,
     detail: `${draft.question}\n\n${draft.context}`.trim(),
-    recommendation: undefined,
+    recommendation: adviceFor(draft),
     severity: draft.severity ?? "warning",
     link: draft.link,
     membersOnly: draft.membersOnly,
