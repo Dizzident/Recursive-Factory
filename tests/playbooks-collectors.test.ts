@@ -427,6 +427,33 @@ describe("sessions collector: plans closed without work", () => {
     expect(output).toContain(windowLine(2, 1, 0, 1, 1));
   });
 
+  it("still counts a closed plan as closed after its page connected a conversation", () => {
+    const { dispatched, collect } = projectWithCompletedSession();
+    const connected = dispatched();
+    releaseRejectedSession(connected, "u-admin");
+    // What the stream route records when the owner opens the page.
+    updateSessionClaudeRuntime({ sessionId: connected, runtimeSessionId: "rt-1" });
+    const started = dispatched();
+    releaseRejectedSession(started, "u-admin");
+    // With a working login the page also starts an agent, which reports its own id.
+    updateSessionClaudeRuntime({ sessionId: started, runtimeSessionId: "rt-2", claudeSessionId: "c-2" });
+
+    const output = collect();
+    expect(output).toContain("Sessions by status (all time): completed=1, closed_without_work=2");
+    expect(output).toContain(windowLine(3, 1, 0, 1, 2));
+  });
+
+  it("does not report a closed plan that was moved back to refining as closed", () => {
+    const { dispatched, collect } = projectWithCompletedSession();
+    const id = dispatched();
+    releaseRejectedSession(id, "u-admin");
+    transitionSessionStatus(id, "refining");
+
+    const output = collect();
+    expect(output).toContain("Sessions by status (all time): completed=1, refining=1");
+    expect(output).toContain(windowLine(2, 1, 0, 1, 0));
+  });
+
   it("counts failed work: failed while executing, closed then reopened and run, and failed with no close record", () => {
     const { add, dispatched, collect } = projectWithCompletedSession();
     const whileExecuting = add().id;
@@ -435,8 +462,7 @@ describe("sessions collector: plans closed without work", () => {
     const reopened = dispatched();
     releaseRejectedSession(reopened, "u-admin");
     transitionSessionStatus(reopened, "executing");
-    updateSessionClaudeRuntime({ sessionId: reopened, runtimeSessionId: "rt-1" });
-    transitionSessionStatus(reopened, "failed", { skipReflection: true });
+    transitionSessionStatus(reopened, "failed");
     transitionSessionStatus(dispatched(), "failed", { errorSummary: "Its plan was rejected.", skipReflection: true });
 
     const output = collect();
@@ -455,7 +481,9 @@ describe("sessions collector: plans closed without work", () => {
     fail(quoted, `${reason}\nFailure: something broke`);
     const ran = dispatched();
     fail(ran, reason);
-    updateSessionClaudeRuntime({ sessionId: ran, claudeSessionId: "c-1" });
+    // Put back to work and failed again: that transition queues a reflection, a close does not.
+    transitionSessionStatus(ran, "executing");
+    transitionSessionStatus(ran, "failed");
 
     const output = collect();
     expect(output).toContain("Sessions by status (all time): completed=1, closed_without_work=1, failed=2");

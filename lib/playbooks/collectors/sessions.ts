@@ -23,11 +23,12 @@ function closeRecords(projectId: string): Set<string> {
 }
 
 /**
- * A plan closed before any work, not a failure. A closed session that has an agent conversation (reopened and run, or
- * only opened on its page, which also connects one) counts as failed, as does anything else that cannot be told apart.
+ * A plan closed before any work, not a failure. The close skips reflection, and a later move to completed or failed
+ * queues one, so a reflection status means the session was put back to work. An agent conversation means nothing here:
+ * opening a failed session's page connects one. Anything that cannot be told apart counts as failed.
  */
 function closedWithoutWork(session: Session, recorded: Set<string>): boolean {
-  if (session.status !== "failed" || session.claudeRuntimeSessionId || session.claudeSessionId) return false;
+  if (session.status !== "failed" || session.reflectionStatus) return false;
   return recorded.has(session.id) || (Boolean(session.dispatchedTaskIds?.length) && session.plan.split("\n").at(-1) === V11_CLOSE_LINE);
 }
 
