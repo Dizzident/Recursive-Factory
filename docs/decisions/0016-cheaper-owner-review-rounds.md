@@ -10,3 +10,6 @@
 The deciding person accepted as weakenings, on 2026-12-22 (decision `dec-b588b7c6ea22`): (1) (its item (d)), the missing change-log task in (2) (item (a)) and (3) (item (c): "no Architect review for version-only package.json edits: accepted as a weakening"). The declined proposal is its item (b).
 
 **Consequences.** Rules and limits are in `../OWNERS.md`. A dependency version bump no longer gets a design review.
+
+**Amendment, 2026-12-24 (s-1441).** Reviewers shown a previous round are asked to begin a request that reverses one shown there with "Reverses an earlier request:" and to say why. Every reviewer of finished work or of a merge is asked to quote in the request the requirement or approval-note wording it relies on. Both are prompt text: no code reads the mark or enforces either request. Two wider forms were planned as weakenings and are not built; no person accepted them: (a) a block with the requests of send-backs before the last one, without replies, in finished-work review prompts; (b) approval notes appended to the owner hand-back.
+

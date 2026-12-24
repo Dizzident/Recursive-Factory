@@ -1036,3 +1036,11 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] Higher `cpu_shares` for the `app` service
 - [x] Integration checks log start, end, duration and exit status; timeout messages say the check did not pass
 - [ ] Operator: deploy with `scripts/deploy-web.sh` and verify the CPU share and nice values on running containers
+## Application update (s-1441): four queued improvements
+
+- [x] it-590: checked, no change. The flows document here is `docs/architecture/flows.md` (title "Key flows"), there is no `key-flows.md`, and `lib/playbooks/owner-templates.ts` already names `flows.md`, so installed playbooks need no upgrade
+- [x] it-605 (narrowed): a reviewer shown a previous round is asked to mark a request that reverses one in it (prompt text only, `tests/owner-review-material.test.ts`)
+- [ ] it-605, not built: requests of earlier rounds (without replies) in finished-work review prompts; a weakening no person has accepted
+- [x] it-775 (narrowed): reviewers are asked to quote the requirement or approval-note wording a request relies on (prompt text only). Where the missing text of the s-1380 run came from was not established: that run's reviewer input is app data a session cannot read
+- [ ] it-775, not built: approval notes appended to the owner hand-back; a weakening no person has accepted
+- [ ] it-624, for a person (not an agent session; paid calls): run `npm run smoke:reviewer-schemas -- --record`, read every file it writes to `tests/fixtures/claude-cli`, confirm none holds anything sensitive, commit them, and queue a `lib/playbooks/schema.ts` fix if the CLI rejects a schema or drops entries. Not done: the check was not run
