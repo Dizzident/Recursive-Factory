@@ -41,6 +41,8 @@ services:
       # The agent host's control socket (root-only, 0600 in a 0700 folder). Both containers run as root.
       - rf_run:/srv/recursive-factory/run
       - ./.data/logs:/srv/recursive-factory/logs
+      # Written by the host updater on the server, read-only here (docs/HOST_UPDATER.md).
+      - ./.data/updater-status:/srv/recursive-factory/updater-status:ro
     # Loopback by default: only this host reaches the app. Put a TLS proxy in front, or set RF_HOST_BIND in .env to open it.
     ports:
       - "${RF_HOST_BIND:-127.0.0.1}:${RF_HOST_PORT:-3000}:3000"

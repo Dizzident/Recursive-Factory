@@ -57,6 +57,7 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 | `lib/claude/permission-requests.ts` | tool permissions with no browser attached: the owner's decision, one-time delivery, cleanup |
 | `lib/related-work.ts` | the related-work section of planner and builder prompts: other sessions' ids and planned paths, recent commit ids, no titles or subjects |
 | `app/api/changes`, `components/live-refresh.tsx` | the change check open pages poll, and the refetch when it moves (`../decisions/0029-live-refresh-change-counters.md`) |
+| `scripts/host-updater.sh`, `scripts/host-updater-state.mjs`, `lib/host-updater/` | the report-only host updater: a root script on the server, the read-only helper it runs in the app container, and the reader of its report |
 | `lib/logging/`, `lib/scheduler.ts`, `lib/startup.ts`, `lib/feedback/` | logging, scheduled jobs, boot, user feedback |
 | `scripts/` | container entrypoint, data upgrade check, agent host, operator deploy scripts and maintenance check (`build-agent-host.mjs` bundles the host, its control tool and the check) |
 | `tests/` | Vitest suite |
@@ -71,6 +72,6 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 5. **Check**: clean tree, commits, `npm run typecheck`, `npm test`, `npm run lint` (if the project has it), then owner review (`lib/autonomy/finished-work.ts`).
 6. **Accept**: the session is completed, its branch pushed, its reflection queued (`lib/session-lifecycle.ts`).
 7. **Integrate**: with a parallel limit above 1, the branch is merged, the merged change reviewed and checked, and only then is `rf/integration` moved to it (`lib/integration.ts`, `lib/integration-review.ts`).
-8. **Merge and deploy**: a person merges into the default branch; the operator deploys (`scripts/deploy-web.sh`, `scripts/deploy-agent-host.sh`).
+8. **Merge and deploy**: a person merges into the default branch; the operator deploys (`scripts/deploy-web.sh`, `scripts/deploy-agent-host.sh`). A timer on the server may run the host updater, which only reports whether a newer version waits (`../HOST_UPDATER.md`, `../decisions/0035-host-updater-report-only.md`).
 
 Details: `flows.md`.
