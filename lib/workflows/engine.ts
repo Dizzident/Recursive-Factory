@@ -34,7 +34,15 @@ export type StepResult =
       /** Posts nothing to the thread. */
       silent?: boolean;
     }
-  | { status: "skipped"; detail: string; skip?: StepState["skip"]; data?: Record<string, unknown>; silent?: boolean };
+  | {
+      status: "skipped";
+      detail: string;
+      skip?: StepState["skip"];
+      data?: Record<string, unknown>;
+      silent?: boolean;
+      /** Ends the whole run as cancelled: this and every unfinished step is skipped with `detail`. Open decisions stay. */
+      endRun?: boolean;
+    };
 
 export interface StepContext {
   run: WorkflowRun;
@@ -249,6 +257,17 @@ async function applyResult(runId: string, step: StepDefinition, result: StepResu
       const current = fresh.states[step.id];
       fresh.states[step.id] = { ...current, ref: { ...current.ref, ...result.ref }, detail: result.detail, awaitingPerson: result.awaitingPerson, data: result.data ? { ...current.data, ...result.data } : current.data };
     });
+    return [];
+  }
+  if (result.status === "skipped" && result.endRun) {
+    const detail = result.detail;
+    updateRun(runId, (fresh) => {
+      for (const { id } of fresh.steps) {
+        const current = fresh.states[id];
+        if (!finished(current)) fresh.states[id] = { ...current, status: "skipped", skip: "cancelled", detail, awaitingPerson: false, finishedAt: timestamp };
+      }
+    });
+    finish(runId, "cancelled");
     return [];
   }
   if (result.status === "skipped") {

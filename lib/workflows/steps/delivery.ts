@@ -9,7 +9,8 @@ import { isSlotReserved } from "@/lib/parallel/capacity";
 import { QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, reviewChangeAsOwner, withIntegrationRequests } from "@/lib/playbooks/owner-review";
 import type { ChangeSet, OwnerDecisionSummary, OwnerGateResult, PreviousRound } from "@/lib/playbooks/owner-review";
-import { updateRun } from "@/lib/workflows/store";
+import { claimPlanning, releasePlanningClaims } from "@/lib/workflows/planning-claims";
+import { getRun, updateRun } from "@/lib/workflows/store";
 import { listThread } from "@/lib/workflows/thread";
 import { ancestorsOf } from "@/lib/workflows/validate";
 import type { DeliveryBag } from "@/lib/workflows/delivery";
@@ -41,11 +42,32 @@ const endedSummary = (session: Session | undefined, otherwise: string) => (sessi
 
 const sessionEvidence = (projectId: string, sessionId: string) => [{ label: `Session ${sessionId}`, href: `/projects/${projectId}/sessions/${sessionId}` }];
 
+/**
+ * Whether the run's session was closed: its tasks are back in the queue, so the run is no longer planning them, even
+ * while its owners' review is still going.
+ */
+function planWasClosed(runId: string): boolean {
+  const sessionId = getRun(runId)?.subject.sessionId;
+  return Boolean(sessionId) && getSessionById(sessionId!)?.status === "failed";
+}
+
 export const plan = guarded(async ({ run, deps }, bag) => {
   if (run.subject.sessionId) return { status: "done", outcome: "pass", summary: "The plan exists already." };
   // Only the dispatcher may plan: it holds the gates and the capacity reservation, and chose and marked the tasks under
   // the project lock (the planning itself may run after the lock is let go).
   if (!bag.launch) return { status: "done", outcome: "failed", summary: "Planning was interrupted; the tasks are still queued." };
+  // Another live run is planning some of these tasks: that is overlap, not a failed plan, so nothing is counted.
+  const taskIds = bag.launch.tasks.map((task) => task.id);
+  let holder = claimPlanning(run.projectId, taskIds, run.id);
+  while (holder && planWasClosed(holder)) {
+    releasePlanningClaims(holder);
+    holder = claimPlanning(run.projectId, taskIds, run.id);
+  }
+  if (holder) {
+    const reason = `These tasks are already being planned by workflow run ${holder}.`;
+    bag.launchResult = { status: "waiting", reason, code: "held" };
+    return { status: "skipped", detail: reason, endRun: true };
+  }
   const planned = await planBatch(run.projectId, bag.launch.tasks, deps.dispatch, bag.launch.hooks);
   if (!planned.ok) {
     bag.launchResult = planned.result;
