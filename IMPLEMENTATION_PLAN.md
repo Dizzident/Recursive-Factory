@@ -1029,3 +1029,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 > L7 (would be kept as it is): - [when: always] When a plan offers a weakening only "if accepted", build only its fail-closed form and record the weakening as not accepted, unless the plan cites a person's acceptance that is recorded in the repository or the decision log. (why: an unaccepted offer must not read as an approval.)
 >
 > L8 (would be reworded): - [when: docs/security/change-log.md, docs/security/policy.md] A change-log line for a new stored-credential call cites the repository file and line showing no widening, or says weakening in part; for a new word match, says words check and names its threat-model gap. It and policy.md cite only the repository. (why: owners can verify these documents only against repository sources, so an outside one cannot be checked.)
+
+## it-782: integration checks and session runs on a busy host (s-1442, 2026-12-24)
+
+- [x] Finished-work `npm` checks start through `/usr/bin/nice` (may have no effect where a host tool changes nice values)
+- [x] Higher `cpu_shares` for the `app` service
+- [x] Integration checks log start, end, duration and exit status; timeout messages say the check did not pass
+- [ ] Operator: deploy with `scripts/deploy-web.sh` and verify the CPU share and nice values on running containers

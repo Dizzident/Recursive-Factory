@@ -535,10 +535,18 @@ export function runAsProjectUserAsync(input: {
   env?: NodeJS.ProcessEnv;
   maintenanceEnv?: boolean;
   maxStdoutBytes?: number;
+  /** Starts the command through `/usr/bin/nice` at this much lower priority: a whole number from 0 to 19. */
+  niceness?: number;
 }): Promise<AsyncRunResult> {
   if (!ALLOWED_ASYNC_COMMANDS.has(input.command)) {
     throw new Error(`Command is not allowlisted for project runtime: ${input.command}`);
   }
+  const { niceness } = input;
+  // No negative value: the app runs as root, so `nice` would raise the priority.
+  if (niceness !== undefined && !(Number.isInteger(niceness) && niceness >= 0 && niceness <= 19)) {
+    throw new Error(`A niceness must be a whole number from 0 to 19, not ${niceness}`);
+  }
+  const [command, args] = niceness === undefined ? [input.command, input.args] : ["/usr/bin/nice", ["-n", String(niceness), input.command, ...input.args]];
   const identity = ensureProjectUnixIdentity(input.projectId);
   const env: NodeJS.ProcessEnv = input.maintenanceEnv
     ? { ...withoutProxies(buildMaintenanceEnv({ ...process.env, ...input.env })), HOME: identity.homeDir, USER: identity.username, LOGNAME: identity.username }
@@ -548,7 +556,7 @@ export function runAsProjectUserAsync(input: {
     let stderr = "";
     let timedOut = false;
     // Own process group, so a timeout also stops what npm started (test workers, tsc).
-    const child = spawn(input.command, input.args, {
+    const child = spawn(command, args, {
       cwd: input.cwd,
       env,
       uid: identity.uid,

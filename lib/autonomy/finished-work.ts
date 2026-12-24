@@ -40,6 +40,8 @@ const TYPECHECK_TIMEOUT_MS = 5 * 60_000;
 // merges on 2026-12-23 (operator).
 const TEST_TIMEOUT_MS = 30 * 60_000;
 const LINT_TIMEOUT_MS = 5 * 60_000;
+/** How much lower than the app a session's own checks run, so that they give way to the serial integration checks. */
+export const CHECK_NICENESS = 5;
 const OUTPUT_TAIL = 1500;
 /** More than any real list of changed files; a longer one counts as unreadable, never as cut short. */
 const MAX_FILE_LIST_BYTES = 4 * 1024 * 1024;
@@ -53,9 +55,19 @@ export type CheckoutRunner = (input: {
   timeoutMs: number;
   env?: NodeJS.ProcessEnv;
   maxStdoutBytes?: number;
+  niceness?: number;
 }) => Promise<AsyncRunResult & { overflowed?: boolean }>;
 
 export const defaultCheckoutRunner: CheckoutRunner = (input) => runAsProjectUserAsync(input);
+
+/** What is said about a check stopped at its time limit; `report` holds what was measured, when anything was. */
+export function checkTimeoutMessage(timeoutMs: number, report?: string): string {
+  return [
+    `Timed out after ${Math.round(timeoutMs / 60_000)} minutes.`,
+    ...(report ? [report] : []),
+    "This check did not pass and gave no result. The host may have been busy, and a hang in the code can also cause this. Run the check again before searching for a bug."
+  ].join(" ");
+}
 
 export interface CheckoutInspection extends AcceptanceChecks {
   branch: string;
@@ -165,14 +177,14 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
       return ["unavailable", `The project has no "${script}" script.`];
     }
     const started = now();
-    const result = await runner({ projectId, cwd, command: "npm", args: script === "test" ? ["test"] : ["run", script], timeoutMs });
+    const result = await runner({ projectId, cwd, command: "npm", args: script === "test" ? ["test"] : ["run", script], timeoutMs, niceness: CHECK_NICENESS });
     if (result.timedOut) {
       const elapsed = ((now() - started) / 60_000).toFixed(1);
       // Written at once, so a restart during a later check keeps it: this turn is not accepted on a later run.
       if (sessionId && turnEndedAt) writeMetadataValue(checkTimeoutKey(sessionId), turnEndedAt);
       (inspection.timedOut ??= []).push(name);
       const { load, cpus } = hostLoad();
-      return ["failed", `Timed out after ${Math.round(timeoutMs / 60_000)} minutes. It ran ${elapsed} minutes; host load ${load.map((value) => value.toFixed(2)).join(", ")} (1, 5 and 15 minute averages) on ${cpus} CPUs.`];
+      return ["failed", checkTimeoutMessage(timeoutMs, `It ran ${elapsed} minutes; host load ${load.map((value) => value.toFixed(2)).join(", ")} (1, 5 and 15 minute averages) on ${cpus} CPUs.`)];
     }
     return [result.status === 0 ? "passed" : "failed", tail(`${result.stdout}\n${result.stderr}`)];
   };

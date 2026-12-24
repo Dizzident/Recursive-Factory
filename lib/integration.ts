@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { checkRetrySpend } from "@/lib/autonomy/guards";
-import { defaultCheckoutRunner, summarizeCheckOutput } from "@/lib/autonomy/finished-work";
+import { checkTimeoutMessage, defaultCheckoutRunner, summarizeCheckOutput } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
@@ -938,11 +938,18 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       continue;
     }
     linted ||= check.script === "lint";
+    const started = Date.now();
+    const timing = { ...context, check: check.label, startedAt: new Date(started).toISOString() };
+    logger.info("integration checks started", timing);
     const result = await runner({ projectId, cwd: path, command: "npm", args: check.args, timeoutMs: check.timeoutMs });
+    const ended = Date.now();
+    // No output: only how long it took and how it ended.
+    const finished = { ...timing, endedAt: new Date(ended).toISOString(), durationMs: ended - started, exitStatus: result.status, timedOut: result.timedOut };
+    logger.info("integration checks finished", finished);
     if (result.timedOut || result.status !== 0) {
       restore();
-      const output = result.timedOut ? `Timed out after ${Math.round(check.timeoutMs / 60_000)} minutes.` : summarizeCheckOutput(`${result.stdout}\n${result.stderr}`.trim());
-      logger.warn("integration checks failed", { ...context, check: check.label });
+      const output = result.timedOut ? checkTimeoutMessage(check.timeoutMs) : summarizeCheckOutput(`${result.stdout}\n${result.stderr}`.trim());
+      logger.warn("integration checks failed", finished);
       return handBack(session, "checks_failed", `The ${check.label} failed after merging with the other accepted work.\n${output}`, deps, path);
     }
   }
