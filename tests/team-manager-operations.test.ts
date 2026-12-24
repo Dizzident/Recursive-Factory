@@ -6,7 +6,8 @@ import { requestDecision } from "@/lib/autonomy/decisions";
 import { failureCount, recordFailure } from "@/lib/autonomy/guards";
 import { pauseDispatch } from "@/lib/dispatch/pause";
 import { noteUsageLimit } from "@/lib/dispatch/usage-limit";
-import { createImprovementTaskFromPlaybook, deactivateUser, getAttentionItem, getImprovementTask, getSessionById, listAttentionItems, listAutopilotAudit, listImprovementTasks, patchImprovementTask, patchSession, recordClaudeUsage, teamManagerStateKey, transitionSessionStatus, writeMetadataValue, readMetadataValue } from "@/lib/mock-db";
+import { isSlotReserved, resetReservedSlotsForTests } from "@/lib/parallel/capacity";
+import { createImprovementTaskFromPlaybook, deactivateUser, getAttentionItem, getImprovementTask, getSessionById, listAttentionItems, listAutopilotAudit, listImprovementTasks, patchImprovementTask, patchSession, recordClaudeUsage, teamManagerStateKey, transitionSessionStatus, writeMetadataValue, readMetadataValue, createSession, getSystemSettings, setProjectMaxParallelSessions, updateSystemSettings } from "@/lib/mock-db";
 import { NOTHING_ACCEPTED, TEAM_MANAGER_GATES } from "@/lib/team-manager/gates";
 import type { GateLetter } from "@/lib/team-manager/gates";
 import { NUDGE_MESSAGE, OPERATION_GATES, runOperation, TEAM_OPERATIONS } from "@/lib/team-manager/operations";
@@ -42,6 +43,7 @@ beforeEach(() => {
   started.length = 0;
   start.mockClear();
   resetHostBackoffForTests();
+  resetReservedSlotsForTests();
 });
 
 const ctx = (options: Parameters<typeof context>[0] = {}) => context({ start: { start }, ...options });
@@ -401,5 +403,79 @@ describe("the operation list", () => {
     expect(start).not.toHaveBeenCalled();
     expect(planned).toEqual([]);
     expect(readMetadataValue(teamManagerStateKey(FACTORY))).toBe(stored);
+  });
+
+  it("puts a task whose session failed back through the dispatcher's own failure path", async () => {
+    const t = task();
+    const failed = session({ dispatched: [t.id] });
+    patchImprovementTask(t.id, { status: "testing", dispatchSessionId: failed.id });
+    transitionSessionStatus(failed.id, "failed");
+    expect((await runOperation({ operation: "requeue", targetId: t.id }, ctx())).ok).toBe(true);
+    expect(getImprovementTask(t.id)).toMatchObject({ status: "queued", holdReason: "failure", dispatchAttempts: 1 });
+    expect(getImprovementTask(t.id)?.holdUntil).toBeDefined();
+    expect(getImprovementTask(t.id)?.dispatchSessionId).toBeUndefined();
+    expect(failureCount("task", t.id)).toBe(1);
+    expect(listAutopilotAudit(FACTORY, 20).some((entry) => entry.summary === `Session ${failed.id} failed; its tasks went back to the queue`)).toBe(true);
+  });
+
+  describe("a nudge and the session limit", () => {
+    const idle = () => {
+      const s = session({ turn: "idle", dispatched: ["it-1"] });
+      live.ids.add(s.id);
+      return s;
+    };
+    const globalCap = (globalMaxParallelSessions: number) => {
+      const current = getSystemSettings();
+      updateSystemSettings({ defaultAiModel: current.defaultAiModel, storagePath: current.sourceCodeRoot, githubAppSettings: current.githubAppSettings, globalMaxParallelSessions });
+    };
+    const full = { ok: false, reason: "No session slot is free." };
+
+    it("is refused, and not counted, while the project's limit is full", async () => {
+      const waiting = idle();
+      setProjectMaxParallelSessions(FACTORY, 1);
+      const busy = session({ turn: "working" });
+      const c = ctx();
+      expect(await runOperation({ operation: "nudge", targetId: waiting.id }, c)).toEqual(full);
+      expect(start).not.toHaveBeenCalled();
+      expect(c.state.attempts).toEqual({});
+      expect(c.done).toEqual({});
+      transitionSessionStatus(busy.id, "completed");
+      expect((await runOperation({ operation: "nudge", targetId: waiting.id }, c)).ok).toBe(true);
+    });
+
+    it("is refused while the cap over all projects is full", async () => {
+      const waiting = idle();
+      setProjectMaxParallelSessions(FACTORY, 4);
+      globalCap(1);
+      const elsewhere = createSession({ projectId: "p-recursive-core", userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Other work" });
+      transitionSessionStatus(elsewhere.id, "executing");
+      expect(await runOperation({ operation: "nudge", targetId: waiting.id }, ctx())).toEqual(full);
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it("cannot give the last free slot to two sessions, even while the first is still starting", async () => {
+      const first = idle();
+      const second = idle();
+      setProjectMaxParallelSessions(FACTORY, 1);
+      let finish!: () => void;
+      const slow = vi.fn(() => new Promise<{ ok: true; runtimeSessionId: string; alreadyRunning: boolean }>((resolve) => (finish = () => resolve({ ok: true, runtimeSessionId: "rt", alreadyRunning: false }))));
+      const c = ctx({ start: { start: slow } });
+      const pending = runOperation({ operation: "nudge", targetId: first.id }, c);
+      expect(await runOperation({ operation: "nudge", targetId: second.id }, c)).toEqual(full);
+      finish();
+      expect((await pending).ok).toBe(true);
+      expect(slow).toHaveBeenCalledTimes(1);
+      // The fake marks no turn, so the slot is free again: the hold lasts only as long as the start.
+      expect(isSlotReserved(first.id)).toBe(false);
+    });
+
+    it("releases the slot when the start fails", async () => {
+      const waiting = idle();
+      const broken = async () => {
+        throw new Error("boom");
+      };
+      expect(await runOperation({ operation: "nudge", targetId: waiting.id }, ctx({ start: { start: broken } }))).toEqual({ ok: false, reason: "The operation failed." });
+      expect(isSlotReserved(waiting.id)).toBe(false);
+    });
   });
 });

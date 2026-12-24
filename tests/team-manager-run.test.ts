@@ -360,6 +360,27 @@ describe("the digest section", () => {
     expect(teamManagerDigestLines(FACTORY)).toEqual([]);
   });
 
+  const needsAPerson = () => teamManagerDigestLines(FACTORY, later(5)).join("\n").split("Needs a person:")[1] ?? "";
+
+  it("still asks a person about an item whose priority it changed", async () => {
+    const held = createImprovementTaskFromPlaybook({ projectId: FACTORY, title: "Held", detail: "d", recommendation: "r" })!;
+    patchImprovementTask(held.id, { priority: 70, dispatchAttempts: 3 });
+    const { oneShot } = fake(() => advice({ priorities: [{ taskId: held.id, priority: 75, reason: "older" }] }));
+    await run({ oneShot });
+    expect(readState(FACTORY).actions.map((action) => [action.operation, action.targetId])).toEqual([["set_priority", held.id]]);
+    expect(needsAPerson()).toContain(`Held or re-planned repeatedly: ${held.id}`);
+  });
+
+  it("asks a person again when a later run still finds what an earlier one acted on", async () => {
+    const lost = createImprovementTaskFromPlaybook({ projectId: FACTORY, title: "Lost", detail: "d", recommendation: "r" })!;
+    patchImprovementTask(lost.id, { status: "testing", dispatchSessionId: "s-gone" });
+    await run();
+    expect(needsAPerson()).not.toContain(lost.id);
+    patchImprovementTask(lost.id, { status: "testing", dispatchSessionId: "s-gone-again" });
+    await run({ hours: 4 });
+    expect(needsAPerson()).toContain(`Task lost its session: ${lost.id}`);
+  });
+
   it("is appended to the Daily Orchestrator's digest", async () => {
     stuck();
     await run();

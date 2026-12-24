@@ -28,6 +28,7 @@ import {
   listUsers,
   patchImprovementTask
 } from "@/lib/mock-db";
+import { releaseSlot, reserveSlot, sessionCapacity } from "@/lib/parallel/capacity";
 import { queuePlanJob } from "@/lib/plan-job";
 import { askForRisk } from "@/lib/playbooks/output";
 import { oneLine, redactText, truncateAtSentence } from "@/lib/playbooks/text";
@@ -167,8 +168,17 @@ async function nudge(request: OperationRequest, ctx: OperationContext): Promise<
   if (!mayAttemptHostWork(ctx.now.getTime())) return refuse("The agent host is unreachable.");
   const blocked = mayStartWork(ctx);
   if (blocked) return refuse(blocked);
+  // An idle agent holds no slot, so putting it back to work needs a free one.
+  if (sessionCapacity(ctx.projectId, session.id).available === 0) return refuse("No session slot is free.");
   claim(request, ctx);
-  const started = await (ctx.deps?.start ?? startAgentInBackground)({ sessionId: session.id, message: NUDGE_MESSAGE, requestId: ctx.requestId });
+  // Held while the start is in progress, with nothing awaited since the check, so no second start takes the same slot.
+  reserveSlot(session.id);
+  let started;
+  try {
+    started = await (ctx.deps?.start ?? startAgentInBackground)({ sessionId: session.id, message: NUDGE_MESSAGE, requestId: ctx.requestId });
+  } finally {
+    releaseSlot(session.id);
+  }
   return started.ok ? { ok: true, summary: `Nudged idle session ${session.id}` } : refuse(`The nudge did not reach it: ${started.reason}`);
 }
 

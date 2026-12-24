@@ -2,6 +2,7 @@
 import { getImprovementTask, listPlaybooks } from "@/lib/mock-db";
 import { TEAM_MANAGER_KEYS } from "@/lib/team-manager/gates";
 import { capText, oneLine, redactText } from "@/lib/playbooks/text";
+import type { Finding } from "@/lib/team-manager/detect";
 import { readState } from "@/lib/team-manager/store";
 import type { PolicyProposalRecord } from "@/lib/team-manager/store";
 
@@ -30,7 +31,8 @@ export function teamManagerDigestLines(projectId: string, now: Date = new Date()
   if (!state.updatedAt) return [];
   const since = new Date(now.getTime() - 24 * 60 * 60_000).toISOString();
   const done = state.actions.filter((action) => action.at >= since);
-  const acted = new Set(done.map((action) => action.targetId));
+  // Left to the app only when this run did what the finding itself asks for: any other or earlier action may not have helped.
+  const handled = (finding: Finding) => state.actions.some((action) => action.at === state.updatedAt && action.operation === finding.operation && action.targetId === finding.targetId);
   const open = state.policy.filter((proposal) => proposalState(proposal) === "open");
   const lines = [
     `Team Manager (as of ${state.updatedAt.slice(0, 16).replace("T", " ")} UTC):`,
@@ -39,7 +41,7 @@ export function teamManagerDigestLines(projectId: string, now: Date = new Date()
       : ["Nothing is stuck."]),
     ...part("Done in the last 24 hours:", done.map((action) => `- ${action.summary}`)),
     ...part("Needs a person:", [
-      ...state.findings.filter((finding) => !acted.has(finding.targetId)).map((finding) => `- ${finding.title}. Recommendation: ${finding.recommendation}`),
+      ...state.findings.filter((finding) => !handled(finding)).map((finding) => `- ${finding.title}. Recommendation: ${finding.recommendation}`),
       ...open.map((proposal) => `- ${proposal.title} (${proposal.taskId}). Recommendation: the ${proposal.area} owner decides it.`),
       ...state.duplicates.map((note) => `- ${note.taskIds.join(", ")} look like the same work. Recommendation: close all but one (${note.reason || "same text"}).`)
     ])
