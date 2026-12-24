@@ -6,8 +6,8 @@ import { runAsProjectUserAsync } from "@/lib/project-user-runtime";
 import { PROJECT } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
 
-// `git` runs `nice`, which prints the value it was started at. Not an npm script: in a session container a `node`
-// process's nice value was changed after it started (cause unconfirmed), so the value is read at once.
+// `git` runs `nice`, which prints the value it was started at. Not an npm script: a host may change the nice value of a
+// `node` process after it starts (an `ananicy-cpp` rule did, confirmed 2026-12-24), so the value is read at once.
 const input = (cwd: string) => ({ projectId: PROJECT, cwd, command: "git", args: ["-c", "alias.priority=!nice", "priority"], timeoutMs: 60_000 });
 
 // As root (CI) each child also switches to the project's user, so this is not skipped there.
