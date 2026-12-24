@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** The "Report a problem" box: emptied after a successful send, kept when the report did not arrive. */
+/** The "Report a problem" box and the "How is this going?" prompt, in a jsdom browser with its real localStorage. */
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
@@ -16,10 +16,11 @@ import { FeedbackWidget } from "@/components/feedback-widget";
 let container: HTMLDivElement;
 let root: Root;
 
-async function render(promptKey?: string) {
+async function render(promptKey?: string, options: { sampleRate?: number; cooldownMinutes?: number; subjectId?: string } = {}) {
+  const { sampleRate = 1, cooldownMinutes = 0, subjectId = "dashboard" } = options;
   await act(async () => {
     root.render(
-      <FeedbackWidget subjectType="page" subjectId="dashboard" pagePath="/dashboard" promptKey={promptKey} sampleRate={1} cooldownMinutes={0} />
+      <FeedbackWidget key={subjectId} subjectType="page" subjectId={subjectId} pagePath="/dashboard" promptKey={promptKey} sampleRate={sampleRate} cooldownMinutes={cooldownMinutes} />
     );
   });
 }
@@ -165,5 +166,107 @@ describe("the feedback box as a dialog", () => {
     await escape(document.body);
     await escape(container.querySelector("button")!);
     expect(dialog()).not.toBeNull();
+  });
+});
+
+describe("the check-in prompt", () => {
+  const dialog = () => container.querySelector<HTMLElement>('[role="dialog"]');
+  const asked = () => dialog()?.textContent?.includes("How is this going?") ?? false;
+  const stored = () => JSON.parse(window.localStorage.getItem("rf.feedback.prompt") ?? "null") as { lastShownAt?: string; shownItems: string[] } | null;
+
+  /** Leaves the page and comes back, as a reload does: the widget starts from what the browser kept. */
+  async function reopen(promptKey: string, options: Parameters<typeof render>[1] = {}) {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render(promptKey, options);
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("appears for a finished item and claims it on the server", async () => {
+    await render("completed");
+    expect(asked()).toBe(true);
+    expect(actions.claimFeedbackPromptAction).toHaveBeenCalledWith("page", "dashboard", "page:dashboard:completed");
+  });
+
+  it("does not appear without a finished item, and stores nothing", () => {
+    expect(dialog()).toBeNull();
+    expect(actions.claimFeedbackPromptAction).not.toHaveBeenCalled();
+    expect(stored()).toBeNull();
+  });
+
+  it("does not appear at a sample rate of 0, and the item is not rolled again", async () => {
+    await render("completed", { sampleRate: 0 });
+    expect(dialog()).toBeNull();
+    await reopen("completed");
+    expect(dialog()).toBeNull();
+    expect(actions.claimFeedbackPromptAction).not.toHaveBeenCalled();
+  });
+
+  it("is dismissed by ✕ without sending anything", async () => {
+    await render("completed");
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!.click());
+    expect(dialog()).toBeNull();
+    expect(actions.submitFeedbackAction).not.toHaveBeenCalled();
+  });
+
+  it.each(["Bad", "Tell us more"])("opens the What went wrong? box from %s", async (label) => {
+    await render("completed");
+    await click(label);
+    expect(dialog()!.textContent).toContain("What went wrong?");
+    expect(box()).not.toBeNull();
+    expect(actions.submitFeedbackAction).not.toHaveBeenCalled();
+  });
+
+  it("remembers in localStorage that it asked, when it asks", async () => {
+    await render("completed");
+    expect(stored()).toEqual({ lastShownAt: expect.any(String), shownItems: ["page:dashboard:completed"] });
+  });
+
+  it("never asks about the same item twice, even after a reload", async () => {
+    await render("completed");
+    expect(asked()).toBe(true);
+    await reopen("completed");
+    expect(dialog()).toBeNull();
+    expect(actions.claimFeedbackPromptAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds back another item inside the cooldown and asks after it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-03-01T10:00:00.000Z"));
+    await render("completed", { cooldownMinutes: 60 });
+    expect(asked()).toBe(true);
+
+    vi.setSystemTime(new Date("2026-03-01T10:59:00.000Z"));
+    await reopen("completed", { cooldownMinutes: 60, subjectId: "projects" });
+    expect(dialog()).toBeNull();
+
+    vi.setSystemTime(new Date("2026-03-01T11:00:00.000Z"));
+    await reopen("completed", { cooldownMinutes: 60, subjectId: "projects" });
+    expect(asked()).toBe(true);
+    expect(actions.claimFeedbackPromptAction).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows nothing when the server says not to ask", async () => {
+    actions.claimFeedbackPromptAction.mockResolvedValue({ show: false });
+    await render("completed");
+    expect(actions.claimFeedbackPromptAction).toHaveBeenCalled();
+    expect(dialog()).toBeNull();
+  });
+
+  it.each([
+    ["every call", ["getItem", "setItem"]],
+    ["writing", ["setItem"]]
+  ] as const)("shows nothing when the browser storage throws on %s", async (_name, methods) => {
+    for (const method of methods) {
+      vi.spyOn(Storage.prototype, method).mockImplementation(() => {
+        throw new Error("private mode");
+      });
+    }
+    await render("completed");
+    expect(dialog()).toBeNull();
+    expect(actions.claimFeedbackPromptAction).not.toHaveBeenCalled();
   });
 });

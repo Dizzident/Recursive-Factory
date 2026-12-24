@@ -104,6 +104,10 @@ Owner playbooks (`docs/OWNERS.md`) take decisions off the user's plate inside th
 - **Instructions** to planners and builders (`docs/OWNERS.md`): a first version, a removed or reworded rule, or an added line a check finds anything in makes accepting the work ask a person, whatever the preset.
 - **Digest measures**: the orchestrator's Daily digest ends with sessions, plan revisions, finished-work send-backs and answered person decisions, per session: before and since the first accepted instruction, or the last 7 days against the 7 before while there is none. It is a plain comparison and shows no cause.
 
+## Team Manager
+
+Every 30 minutes the Team Manager (`PLAYBOOKS.md`) looks for stuck work and, within the caps of `lib/team-manager/operations.ts`, resumes, retries, re-queues or nudges it with nobody asking. A paused project, the usage limit and the budget stop those four. It never answers a decision or changes a gate, preset or hard stop.
+
 ## Workflows
 
 Change delivery now runs as a workflow run (`docs/WORKFLOWS.md`): the gates above are its steps, and each batch or session has a thread with its whole history. Gates, hard stops, spend and escalation limits are unchanged. Removing or bypassing a review or check in delivery or release is a change of policy and always a person's decision.

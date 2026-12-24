@@ -70,8 +70,8 @@ describe("owner playbook validation", () => {
 });
 
 describe("owner templates", () => {
-  it("ship an Architect, a Security owner, a UX Designer and a Quality Manager with disjoint owned paths", () => {
-    expect(OWNER_TEMPLATES.map((t) => t.name)).toEqual(["Architect", "Security", "UX Designer", "Quality Manager"]);
+  it("ship an Architect, a Security owner, a UX Designer and a Quality Manager with disjoint owned paths, and the Team Manager owning none", () => {
+    expect(OWNER_TEMPLATES.map((t) => t.name)).toEqual(["Architect", "Security", "UX Designer", "Quality Manager", "Team Manager"]);
     const [architect, security] = OWNER_TEMPLATES;
     expect(architect.ownedPaths).toEqual(["docs/architecture/**", "docs/decisions/**"]);
     expect(security.ownedPaths).toEqual(["docs/security/**"]);
@@ -87,19 +87,20 @@ describe("owner templates", () => {
 
   it("are installed for a project once, schedules as asked, without clobbering edits or deletions", () => {
     const project = makeFactoryProject();
-    expect(installOwnerTemplatesForProject(project.id, { enableSchedules: false })).toBe(4);
+    expect(installOwnerTemplatesForProject(project.id, { enableSchedules: false })).toBe(5);
     const owners = listPlaybooks({ projectIds: [project.id] });
-    expect(owners.map((p) => p.name).sort()).toEqual(["Architect", "Quality Manager", "Security", "UX Designer"]);
-    expect(owners.every((p) => p.owner)).toBe(true);
+    expect(owners.map((p) => p.name).sort()).toEqual(["Architect", "Quality Manager", "Security", "Team Manager", "UX Designer"]);
+    // The Team Manager is installed with the owners but is not one.
+    expect(owners.filter((p) => !p.owner).map((p) => p.name)).toEqual(["Team Manager"]);
     // The first project of this name is the factory's own, where the UX Designer's and Quality Manager's schedules start on.
     expect(project.id).toBe("p-recursive-factory");
-    expect(owners.filter((p) => p.enabled).map((p) => p.name).sort()).toEqual(["Quality Manager", "UX Designer"]);
+    expect(owners.filter((p) => p.enabled).map((p) => p.name).sort()).toEqual(["Quality Manager", "Team Manager", "UX Designer"]);
     const architect = owners.find((p) => p.name === "Architect")!;
     expect(installOwnerTemplatesForProject(project.id, { enableSchedules: false })).toBe(0);
     deletePlaybook(architect.id);
     installOwnerTemplatesForAllProjects();
     expect(getPlaybook(architect.id)).toBeUndefined();
-    expect(listPlaybooks({ projectIds: [project.id] }).map((p) => p.name).sort()).toEqual(["Quality Manager", "Security", "UX Designer"]);
+    expect(listPlaybooks({ projectIds: [project.id] }).map((p) => p.name).sort()).toEqual(["Quality Manager", "Security", "Team Manager", "UX Designer"]);
     const enabled = makeFactoryProject();
     installOwnerTemplatesForProject(enabled.id, { enableSchedules: true });
     expect(listPlaybooks({ projectIds: [enabled.id] }).every((p) => p.enabled)).toBe(true);
@@ -109,7 +110,8 @@ describe("owner templates", () => {
     const project = makeFactoryProject();
     makePlaybook({ projectId: project.id, name: "Mine", owner: true, ownedPaths: ["docs/**"] });
     installOwnerTemplatesForProject(project.id, { enableSchedules: false });
-    expect(listPlaybooks({ projectIds: [project.id] }).map((p) => p.name)).toEqual(["Mine"]);
+    // The Team Manager owns no path, so nothing overlaps it.
+    expect(listPlaybooks({ projectIds: [project.id] }).map((p) => p.name).sort()).toEqual(["Mine", "Team Manager"]);
   });
 
   it("reach existing projects at start-up (upgrade to schema v9), disabled", () => {

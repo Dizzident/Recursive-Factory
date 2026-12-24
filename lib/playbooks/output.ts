@@ -18,6 +18,7 @@ import { createProposalsFromReport } from "@/lib/playbooks/proposals";
 import { markProfileLooseningsListed, profileLooseningDigestLines } from "@/lib/playbooks/profile-digest";
 import { supervisionDigestLines } from "@/lib/playbooks/supervision-metrics";
 import { redactText } from "@/lib/playbooks/text";
+import { teamManagerDigestLines } from "@/lib/team-manager/digest";
 import { MAX_NEW_TASKS } from "@/lib/workflows/owners-review/data";
 import type { AttentionItem, ImprovementTask, Playbook, PlaybookReport, PlaybookRun } from "@/lib/types";
 
@@ -43,7 +44,7 @@ export function citesFileLine(text: string): boolean {
 }
 
 /** The app asks for these tasks itself, so none is owner-approved; one that names a risk also asks before it starts. */
-function askForRisk(text: string): ImprovementTask["askBeforeStart"] {
+export function askForRisk(text: string): ImprovementTask["askBeforeStart"] {
   const categories = detectHardStops(text);
   const words = askWords(text);
   const reasons = [
@@ -87,7 +88,7 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
   let digestWritten = false;
   // Computed here, so installed orchestrators report them without a change to their prompts.
   const loosened = isOrchestrator ? profileLooseningDigestLines(playbook.projectId, now) : [];
-  const measures = isOrchestrator ? [...supervisionDigestLines(playbook.projectId, now), ...loosened] : [];
+  const measures = isOrchestrator ? [...supervisionDigestLines(playbook.projectId, now), ...loosened, ...teamManagerDigestLines(playbook.projectId, now)] : [];
   const withMeasures = (detail: string) => (measures.length ? `${detail}\n\n${measures.join("\n")}` : detail);
 
   const attentionFindings = report.findings.filter((finding) => finding.kind === "attention");
