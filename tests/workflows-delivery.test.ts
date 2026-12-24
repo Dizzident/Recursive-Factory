@@ -350,6 +350,10 @@ describe("a delivery start that overlaps a live one", () => {
     }
     expect(accounting(work.id)).toEqual(untouched);
 
+    // The second run's cleanup releases only its own claims: the first run's still refuses a third start.
+    expect(await start([work], held.runner)).toEqual({ status: "waiting", code: "held", reason: `These tasks are already being planned by workflow run ${firstRun.id}.` });
+    expect(held.runner).toHaveBeenCalledTimes(1);
+
     held.release();
     expect(await first).toMatchObject({ status: "dispatched" });
     expect(newSessions(before)).toHaveLength(1);
