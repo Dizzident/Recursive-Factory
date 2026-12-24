@@ -17,4 +17,4 @@
 - A session that edits these files without listing them in its plan is not held at start.
 - A plan that lists only a parent directory, such as `docs/security/`, is not held.
 - Sessions whose areas were stored before this change are not held.
-- The number check is skipped, with a warning, when git cannot read a ref or a file.
+- The number check is skipped, with a warning, when git cannot read a ref or a file, and the merge goes ahead (`../security/threat-model.md`, gap 62).

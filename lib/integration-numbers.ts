@@ -7,7 +7,6 @@ import type { runGit } from "@/lib/git-runtime";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { getLogger } from "@/lib/logging/logger";
 import { cleanRepositoryText } from "@/lib/plan-drift";
-import { riskEntryKey } from "@/lib/playbooks/policy-diff";
 
 const logger = getLogger("integration.numbers");
 
@@ -18,7 +17,7 @@ const DECISIONS = "docs/decisions";
 const MAX_NAMED_ENTRIES = 10;
 const MAX_TITLE_CHARS = 120;
 
-/** Number -> what each entry under it is: a gap's bold title (else its line), a record's file name. */
+/** Number -> what each entry under it is: a gap's whole trimmed line, a record's file name. */
 type Entries = Map<number, string[]>;
 
 interface Register {
@@ -55,7 +54,8 @@ function gapsAt(git: Git, ref: string): Entries | undefined {
       continue;
     }
     const number = inGaps ? /^(\d+)\. /.exec(line)?.[1] : undefined;
-    if (number) add(entries, Number(number), riskEntryKey(line) ?? line.trim());
+    // The whole line: two different gaps can have titles that start with the same words.
+    if (number) add(entries, Number(number), line.trim());
   }
   return entries;
 }
@@ -80,7 +80,7 @@ const REGISTERS: Register[] = [
 /**
  * Numbers the branch itself doubled: it has more entries under the number than the merge base did, the merge would hold
  * more than one, and one of the added entries is not already on integration. So a duplicate that is already there, a
- * reworded entry, a renamed record and the same entry added on both sides are left alone.
+ * reworded entry (it does not raise the count), a renamed record and the same entry added on both sides are left alone.
  */
 function duplicatedBy(base: Entries, integration: Entries, branch: Entries): NumberCollision["duplicates"] {
   let take = Math.max(0, ...integration.keys(), ...branch.keys());
@@ -130,7 +130,7 @@ export function numberCollisionDetail(collisions: readonly NumberCollision[]): s
     return `${file} would have two ${noun} numbered ${duplicates.map((entry) => shown(entry.number)).join(", ")} (take ${duplicates.map((entry) => shown(entry.take)).join(", ")})`;
   });
   const names = collisions.flatMap(({ pad, duplicates }) =>
-    duplicates.flatMap(({ number, entries }) => entries.map((entry) => `- ${String(number).padStart(pad, "0")}: ${cleanRepositoryText(entry, MAX_TITLE_CHARS)}`))
+    duplicates.flatMap(({ number, entries }) => entries.map((entry) => `- ${String(number).padStart(pad, "0")}: ${cleanRepositoryText(entry.replace(/^\d+\. /, ""), MAX_TITLE_CHARS)}`))
   );
   const omitted = names.length - MAX_NAMED_ENTRIES;
   return [
