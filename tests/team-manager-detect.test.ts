@@ -60,6 +60,22 @@ describe("stuck work", () => {
     expect(found("integration_conflict", later(0)).map((finding) => finding.targetId)).toEqual([twice.id]);
   });
 
+  it.each([
+    ["merging", "It is being combined now."],
+    ["conflict", "It conflicts with other work."],
+    ["checks_failed", "The checks failed."],
+    ["changes_requested", "The review asked for changes."],
+    ["awaiting_review", "It is waiting for a review."],
+    ["escalated", "It is waiting for a person."]
+  ] as const)("says where an integration that keeps failing stands (%s) in words", (status, sentence) => {
+    const stuck = session();
+    const at = new Date().toISOString();
+    patchSession(stuck.id, { integrationState: { status, attempts: 2, queuedAt: at, updatedAt: at } });
+    const [finding] = found("integration_conflict", later(0));
+    expect(finding!.cause).toBe(`Combining its branch failed or was sent back 2 times. ${sentence}`);
+    expect(finding!.cause).not.toContain("now:");
+  });
+
   it("finds a failed plan proposal and offers one retry", () => {
     const planning = session({ status: "refining" });
     patchSession(planning.id, { planJob: { id: "job-1", state: "failed", error: "Planner timed out", requesterId: "u-admin", refinement: "", queuedAt: "x", updatedAt: "x" } });

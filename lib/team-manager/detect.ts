@@ -24,7 +24,7 @@ import { HELD_BACK, isHeldBackSession, isHeldBackTask } from "@/lib/team-manager
 import { getRun, listRuns } from "@/lib/workflows/store";
 import type { WorkflowRun } from "@/lib/workflows/types";
 import type { TeamManagerState } from "@/lib/team-manager/store";
-import type { AttentionItem, ImprovementTask, Session } from "@/lib/types";
+import type { AttentionItem, ImprovementTask, Session, IntegrationState } from "@/lib/types";
 
 export const WAITING_APPROVED_MS = 2 * 60 * 60_000;
 export const IDLE_MS = 60 * 60_000;
@@ -106,6 +106,16 @@ export function sentBackCount(sessionId: string): number {
   return Math.max(0, ...(["checks", "owner_review", "integration_update", "unfinished"] as const).map((kind) => failureCount(kind, sessionId)));
 }
 
+/** Where a branch that keeps failing to combine stands now. */
+const INTEGRATION_SENTENCES: Readonly<Record<Exclude<IntegrationState["status"], "merged" | "queued">, string>> = {
+  merging: "It is being combined now.",
+  conflict: "It conflicts with other work.",
+  checks_failed: "The checks failed.",
+  changes_requested: "The review asked for changes.",
+  awaiting_review: "It is waiting for a review.",
+  escalated: "It is waiting for a person."
+};
+
 function sessionFindings(projectId: string, sessions: Session[], now: Date): Finding[] {
   const found: Finding[] = [];
   const interrupted = new Set(findInterruptedSessions(now).map((session) => session.id));
@@ -174,7 +184,7 @@ function sessionFindings(projectId: string, sessions: Session[], now: Date): Fin
           kind: "integration_conflict",
           state: `attempts:${integration.attempts}`,
           title: `Integration keeps failing: ${name}`,
-          cause: `Combining its branch failed or was sent back ${integration.attempts} times (now: ${integration.status}).`,
+          cause: `Combining its branch failed or was sent back ${integration.attempts} times. ${INTEGRATION_SENTENCES[integration.status]}`,
           recommendation: "Look at the files that conflict or the failing check; parallel work may need to be ordered."
         })
       );
