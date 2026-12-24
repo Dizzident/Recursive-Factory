@@ -19,7 +19,7 @@ Verb first, naming the thing: "Start Session" (SessionCreatorScreen); "Delete Re
 
 ## Statuses
 
-One label per status, defined once: [session-status.ts](../../lib/session-status.ts) and [playbooks/view.ts](../../lib/playbooks/view.ts). Do not print raw values such as `pending_input`. Some lists still show raw values (investigation, workflow run and pipeline statuses). No mockup.
+One label per status, defined once: [session-status.ts](../../lib/session-status.ts) and [playbooks/view.ts](../../lib/playbooks/view.ts). Do not print raw values such as `stopped_budget`. Some lists still show raw values (investigation, workflow run and pipeline statuses). No mockup.
 
 ## Empty states
 

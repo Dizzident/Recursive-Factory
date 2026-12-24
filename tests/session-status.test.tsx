@@ -43,13 +43,12 @@ import NewSessionPage from "@/app/(workspace)/projects/[projectId]/sessions/new/
 import ProjectSessionsPage from "@/app/(workspace)/projects/[projectId]/sessions/page";
 import { SessionStatusBadge } from "@/components/status-badge";
 import { loginWithInternalOAuth } from "@/lib/auth";
-import { createSession, listRecentRunningSessionViews, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
+import { createSession, getSessionById, listRecentRunningSessionViews, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
 import { SESSION_STATUS_LABELS, sessionStatusLabel } from "@/lib/session-status";
 import type { Session } from "@/lib/types";
 
 // A new Session status fails typecheck here until it is listed, and then needs a label.
 const EVERY_STATUS: Record<Session["status"], true> = {
-  pending_input: true,
   refining: true,
   approved: true,
   executing: true,
@@ -115,16 +114,16 @@ describe("displays use the shared labels", () => {
     expect(html).not.toContain(">executing</span>");
   });
 
-  it("dashboard shows a pending-input session with its shared label, not Stalled", async () => {
-    live.value = false;
-    // Only the seed data has a pending-input session: nothing moves a session into that status.
+  it("the seeded s-1202 is refining and is not listed as running", async () => {
     const sessionId = "s-1202";
-    expect(listRecentRunningSessionViews("u-admin").find((view) => view.sessionId === sessionId)?.status).toBe("pending_input");
+    expect(getSessionById(sessionId)?.status).toBe("refining");
+    expect(listRecentRunningSessionViews("u-admin").map((view) => view.sessionId)).not.toContain(sessionId);
 
     const html = text(renderToStaticMarkup(await DashboardPage({ searchParams: noQuery })));
-    const row = html.split("<li").find((item) => item.includes(`${sessionId}</p>`))!;
-    expect(row).toContain(`>${SESSION_STATUS_LABELS.pending_input}</span>`);
-    expect(row).not.toContain(">Stalled</span>");
+    const list = html.split("Active Sessions</h2>")[1].split("</ul>")[0];
+    // The seeded executing session shows that the list was read.
+    expect(list).toContain("s-1201");
+    expect(list).not.toContain(sessionId);
   });
 
   it("dashboard keeps the separate Stalled state", async () => {

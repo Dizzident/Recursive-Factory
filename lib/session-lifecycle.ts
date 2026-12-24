@@ -17,7 +17,7 @@ import { emitWorkflowSignal } from "@/lib/workflows/signals";
  */
 export function transitionSession(
   sessionId: string,
-  status: Exclude<Session["status"], "pending_input">,
+  status: Session["status"],
   options?: { errorSummary?: string; actorUserId?: string }
 ): Session | undefined {
   const updated = transitionSessionStatus(sessionId, status, options);

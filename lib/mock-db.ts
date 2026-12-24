@@ -140,7 +140,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "29";
+export const CURRENT_DATA_SCHEMA_VERSION = "30";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1187,7 +1187,7 @@ function seedIfNeeded(): void {
       userId: "u-admin",
       agentId: "a-security",
       type: "security",
-      status: "pending_input",
+      status: "refining",
       initialPrompt: "Audit token handling patterns",
       plan: "",
       logFilePath: "/var/log/recursive/s-1202.log",
@@ -1930,6 +1930,17 @@ function applyUpgradeToV29(): void {
   // Nothing to rewrite.
 }
 
+/**
+ * v30: the session status `pending_input` is removed. Nothing but the seed data set it, so existing rows become
+ * `refining`, keeping `updatedAt`. Safe to run twice and on an empty database.
+ */
+function applyUpgradeToV30(): void {
+  for (const session of listRecords<Session>(TYPE_SESSION)) {
+    if ((session.status as string) !== "pending_input") continue;
+    upsertRecord(TYPE_SESSION, session.id, { ...session, status: "refining" });
+  }
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -2049,6 +2060,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 28) {
     applyUpgradeToV29();
+    return;
+  }
+  if (fromVersion === 29) {
+    applyUpgradeToV30();
     return;
   }
 
@@ -2334,21 +2349,19 @@ export function getSessionById(sessionId: string): Session | undefined {
   return getRecord<Session>(TYPE_SESSION, sessionId);
 }
 
-type RunningSessionStatus = Extract<Session["status"], "executing" | "pending_input">;
-
 export function listRecentRunningSessionViews(userId: string): Array<{
   sessionId: string;
   projectId: string;
   projectName: string;
   agentName: string;
-  status: RunningSessionStatus;
+  status: "executing";
 }> {
   const agentMap = new Map(listAgents().map((agent) => [agent.id, agent.name]));
   const projectMap = new Map(listAllProjects().map((project) => [project.id, project.name]));
 
   const member = listProjectsForUser(userId).map((project) => project.id);
-  const running = pageSessions({ projectIds: member, memberProjectIds: member }, { statuses: ["executing", "pending_input"] }, {}).items;
-  return (running as Array<Session & { status: RunningSessionStatus }>)
+  const running = pageSessions({ projectIds: member, memberProjectIds: member }, { status: "executing" }, {}).items;
+  return (running as Array<Session & { status: "executing" }>)
     .map((session) => ({
       sessionId: session.id,
       projectId: session.projectId,

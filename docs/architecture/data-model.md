@@ -88,7 +88,7 @@ A `github_authorization` record is one user's connection to one account or organ
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"29"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"30"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version with each step. Each step runs in an immediate transaction, which holds the write lock, and re-reads the version under it, so processes opening the same database at once (the build's page-data workers, the app and the agent host) apply each step once.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -126,6 +126,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"29"`) in `lib/mock-db.
 | 27 | the Team Manager: a daily cycle whose "Team Manager pass" slot is as shipped gets a playbook step, as a new version; optional `outcomeCheck` on playbook proposals, `noModelCall` on playbook runs, `policy` on reports (no stored record changes for these) |
 | 28 | `check_timeout:<session>` metadata records; no stored record changes. Bumped so older code, which would not read them, does not run on the database |
 | 29 | plans the app closes before they start: optional `closedReason` and `waitingSince` on sessions; `askPlanApproval`, `planAlone`, `gaveWayAt`, `requeuedAfter` and the hold reason `gave_way` on improvement tasks; the `release_plan` decision action (no stored record changes). Bumped so older code, which would restart or miscount a closed session and drop a carried question, does not run on the database |
+| 30 | the session status `pending_input` is removed (only the seed data set it): existing rows become `refining`, keeping `updatedAt`. Older code would read them as an ordinary `refining` session; bumped because the step rewrites stored records |
 
 ## Id allocation
 
