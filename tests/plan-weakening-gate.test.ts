@@ -24,7 +24,13 @@ const NAMED: Array<[string, string]> = [
   ["a negation before it", "1. This is not really a Weakening to accept: nothing changes."],
   ["quoted in backticks", "1. No step starts `Weakening to accept:` here."],
   ["bold", "1. **Weakening to accept:** the check is skipped."],
-  ["rewording after it", "1. Weakening to accept: none; in fact this is stricter."]
+  ["rewording after it", "1. Weakening to accept: none; in fact this is stricter."],
+  ["bold that closes before the colon", "1. **Weakening to accept**: owners read one more file."],
+  ["backticks that close before the colon", "1. `Weakening to accept`: owners read one more file."],
+  ["marks between the words", "1. *Weakening* _to_ **accept**: the check is skipped."],
+  ["a letter label", "1. Weakening to accept (A): a delegate may answer."],
+  ["a longer label", "1. Weakening to accept (option B): a delegate may answer."],
+  ["a square label in bold", "1. **Weakening to accept [2]**: a delegate may answer."]
 ];
 
 const PLAIN = ["Summary: Tidy the list.\n\nSteps:\n1. Do the work.", "1. A weakening to accept or refuse is out of scope.", "1. Weakening: none. To accept: the new rule."];

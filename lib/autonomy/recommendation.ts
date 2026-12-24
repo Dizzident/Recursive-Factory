@@ -20,7 +20,16 @@ export interface AdviceBasis {
   owners?: OwnerAdvice[];
   /** Nothing but the person's own policy keeps this from going ahead. Anything but `true` suggests no answer. */
   nothingBlocks?: boolean;
+  /** The sentence saying why the person is asked; without it the rule's name stands in. */
+  reason?: string;
+  /** Only a risk the app assessed (`assessedRisk`), never the reason for asking. */
   risk?: string;
+}
+
+/** The plan risk assessment as a sentence; undefined when it found nothing. */
+export function assessedRisk(found: readonly string[]): string | undefined {
+  const text = found.join("; ");
+  return text ? `${text[0].toUpperCase()}${text.slice(1)}.` : undefined;
 }
 
 export const NO_ADVICE = "There is no advice for this question.";
@@ -49,7 +58,7 @@ export function buildRecommendation(draft: { action: DecisionAction; options: De
   return [
     why ? `No suggested answer: ${why}` : `Suggested answer: "${approve!.label}". Every owner who was asked approved.`,
     ...(approve ? [`What approving does: ${line(approve.description)}`] : []),
-    `Why you are asked: ${line(describeRule(draft.ruleId))}.`,
+    `Why you are asked: ${basis.reason?.trim() ? line(basis.reason, 600) : `${line(describeRule(draft.ruleId))}.`}`,
     ...(owners.length ? ["What the owners said:", ...owners.slice(0, MAX_OWNERS).map((owner) => `- ${line(owner.ownerName, 60)} ${SAID[owner.decision]}: ${line(owner.summary)}`)] : []),
     ...(owners.length > MAX_OWNERS ? [`- ${owners.length - MAX_OWNERS} more owners are not listed here.`] : []),
     `Risk: ${basis.risk ? line(basis.risk, 400) : "The app has not assessed it."}`

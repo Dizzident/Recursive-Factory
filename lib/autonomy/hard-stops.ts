@@ -115,11 +115,12 @@ export function actsOnMention(sentence: string, start: number, mention: string):
 }
 
 /** The fixed form planners write a weakening choice in (lib/claude/session-plan.ts). */
-const NAMED_WEAKENING = /weakening\s+to\s+accept\s*:/i;
+const NAMED_WEAKENING = /weakening[\s*_`]+to[\s*_`]+accept[\s*_`]*(?:[([][^()[\]\n]{1,20}[)\]][\s*_`]*)?:/i;
 
 /**
  * Whether a plan names a weakening in the fixed form, wherever it stands and whatever is said around it, so it can only
- * send more plans to a person. A weakening described in other words is not found (docs/security/threat-model.md).
+ * send more plans to a person. Markdown marks (`*`, `_`, backtick) and one short bracketed label such as "(A)" may stand
+ * in it. A weakening described in other words is not found (docs/security/threat-model.md).
  */
 export function namesWeakening(planText: string): boolean {
   return NAMED_WEAKENING.test(planText);

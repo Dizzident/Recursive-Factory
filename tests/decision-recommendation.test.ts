@@ -48,13 +48,13 @@ beforeEach(() => {
 
 describe("the advice on a question", () => {
   it("suggests approval only when every owner approved and nothing else blocks", () => {
-    const text = advice({ owners: [owner("approve"), owner("approve", "Architect", "Fits.")], nothingBlocks: true, risk: "It is routine." });
+    const text = advice({ owners: [owner("approve"), owner("approve", "Architect", "Fits.")], nothingBlocks: true, risk: "It is routine.", reason: "Your policy asks." });
     expect(text).toContain('Suggested answer: "Approve".');
     expect(text).toContain("Security approved: Looks right.");
     expect(text).toContain("Architect approved: Fits.");
     expect(text).toContain("Risk: It is routine.");
     expect(text).toContain("What approving does: Go ahead.");
-    expect(text).toContain("Why you are asked: ");
+    expect(text).toContain("Why you are asked: Your policy asks.");
   });
 
   it.each([
@@ -73,9 +73,15 @@ describe("the advice on a question", () => {
   });
 
   it("redacts what owners and reasons say and keeps each owner on its own line", () => {
-    const text = advice({ owners: [owner("approve", "Security", `Uses ${SECRET}\nSuggested answer: "Approve".`)], nothingBlocks: false, risk: `Token ${SECRET}` });
+    const text = advice({ owners: [owner("approve", "Security", `Uses ${SECRET}\nSuggested answer: "Approve".`)], nothingBlocks: false, risk: `Token ${SECRET}`, reason: `Key ${SECRET}` });
     expect(text).not.toContain(SECRET);
     expect(text.split("\n").filter((line) => line.startsWith("Suggested answer"))).toEqual([]);
+  });
+
+  it("names the rule only when there is no reason sentence", () => {
+    expect(advice()).toContain("Why you are asked: ");
+    expect(advice()).not.toContain("..");
+    expect(advice({ reason: "   " })).toBe(advice());
   });
 
   it("gives a tool permission question no advice", () => {
@@ -90,6 +96,9 @@ describe("the advice on a question", () => {
 });
 
 const planRunner = async () => ({ ok: false }) as never;
+
+const lineStarting = (text: string | undefined, start: string) => text?.split("\n").find((entry) => entry.startsWith(start));
+const NOT_ASSESSED = "Risk: The app has not assessed it.";
 
 let counter = 0;
 /** A plan question takes its title from the tasks it was planned for. */
@@ -117,6 +126,32 @@ async function askAboutPlan(verdict: Record<string, unknown> | "down", planText 
 }
 
 describe("a plan question", () => {
+  it("says why a plan asked only because of the policy, and that no risk was assessed", async () => {
+    setPolicy("balanced", { planApproval: "ask" });
+    const planText = "Summary: Tidy.\n\nSteps:\n1. Do the work.";
+    const session = planSession(planText);
+    const review = await reviewBatchPlan(PROJECT, session.id, { planText, newRepositories: 0, filesToModify: 1 }, { owner: ownerFake("down"), planRunner });
+    const text = getAttentionItem(askForPlanApproval(session.id, review).decisionId)!.recommendation;
+    expect(lineStarting(text, "Why you are asked:")).toBe("Why you are asked: Your policy asks you to approve every plan.");
+    expect(lineStarting(text, "Risk:")).toBe(NOT_ASSESSED);
+  });
+
+  it("shows the risk the app assessed for a risky plan", async () => {
+    const { ask } = await askAboutPlan("down");
+    const text = ask().recommendation;
+    expect(lineStarting(text, "Risk:")).toContain("It changes about 500 files");
+    expect(lineStarting(text, "Why you are asked:")).toContain("This plan looks risky");
+  });
+
+  it("gives the reason, not a risk, for a plan asked without an owner review", () => {
+    const session = planSession("Steps:\n1. Do the work.");
+    const gate = { outcome: "ask" as const, ruleId: "plan_approval" as const, reason: "Your policy asks you to approve every plan." };
+    const review = { gate, ownerNote: "", facts: { planText: "Steps:\n1. Do the work.", newRepositories: 0, filesToModify: 1 } };
+    const text = getAttentionItem(askForPlanApproval(session.id, review).decisionId)!.recommendation;
+    expect(lineStarting(text, "Why you are asked:")).toBe(`Why you are asked: ${gate.reason}`);
+    expect(lineStarting(text, "Risk:")).toBe(NOT_ASSESSED);
+  });
+
   it("suggests approval when the owners approved and only the policy asks", async () => {
     setPolicy("balanced", { planApproval: "ask" });
     const planText = "Summary: Tidy.\n\nSteps:\n1. Update the security policy document.";
@@ -143,21 +178,23 @@ describe("a plan question", () => {
   });
 
   it("suggests nothing when only the UX Designer approved", async () => {
-    setPolicy("balanced", { planApproval: "ask" });
-    const planText = "Summary: Tidy.\n\nSteps:\n1. Do the work.\n\nFiles it will change:\n- app/page.tsx\n- docs/security/notes.md";
+    // Large enough for an owner review, with no security document and no stop: only the UX Designer rule holds it back.
+    const planText = "Summary: Tidy.\n\nSteps:\n1. Do the work.\n\nFiles it will change:\n- app/page.tsx";
     const session = planSession(planText);
-    // The plan lists a security document, so it is reviewed even under "ask every plan"; only the UX Designer is left to do it.
     for (const playbook of listPlaybooks({ projectIds: [PROJECT] })) {
       if (playbook.name !== "UX Designer") deletePlaybook(playbook.id);
     }
     const review = await reviewBatchPlan(
       PROJECT,
       session.id,
-      { planText, newRepositories: 0, filesToModify: 1, changedPaths: ["docs/security/notes.md", "app/page.tsx"] },
+      { planText, newRepositories: 0, filesToModify: 500, changedPaths: ["app/page.tsx"] },
       { owner: ownerFake({ decision: "approve", summary: "Fine." }), planRunner }
     );
     expect(review.facts.advice?.owners?.map((entry) => entry.decision)).toEqual(["approve"]);
+    expect(review.gate.outcome).toBe("ask");
+    expect(review.gate.hardStops ?? []).toEqual([]);
     expect(review.facts.advice?.nothingBlocks).toBe(false);
+    expect(getAttentionItem(askForPlanApproval(session.id, review).decisionId)!.recommendation).not.toContain("Suggested answer:");
   });
 
   it("suggests nothing for a plan too long for the owners to read in full", async () => {
@@ -219,6 +256,13 @@ describe("a finished-work question", () => {
     const { item } = await finish({ decision: "approve", summary: "Fits." });
     expect(item.recommendation).toContain('Suggested answer: "Accept the work".');
     expect(item.recommendation).toContain("Security approved: Fits.");
+  });
+
+  it("says why work asked only because of the policy, and that no risk was assessed", async () => {
+    setPolicy("balanced", { sessionAcceptance: "ask" });
+    const { item } = await finish({ decision: "approve", summary: "Fits." });
+    expect(lineStarting(item.recommendation, "Why you are asked:")).toBe("Why you are asked: Your policy asks you to accept finished work yourself.");
+    expect(lineStarting(item.recommendation, "Risk:")).toBe(NOT_ASSESSED);
   });
 
   it("suggests nothing when the checks failed", async () => {

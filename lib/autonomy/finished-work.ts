@@ -471,7 +471,8 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
         options: acceptOptions(),
         ruleId: "session_acceptance",
         link,
-        action: { type: "accept_work", sessionId }
+        action: { type: "accept_work", sessionId },
+        basis: { reason: `The work still does not include other accepted work it conflicted with, after the agent was asked to merge it.` }
       });
       return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
     }
@@ -492,7 +493,8 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
       options: acceptOptions(),
       ruleId: "session_acceptance",
       link,
-      action: { type: "accept_work", sessionId }
+      action: { type: "accept_work", sessionId },
+      basis: { reason: "The app could not inspect the project's files, so it cannot vouch for the work." }
     });
     return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
   }
@@ -706,7 +708,7 @@ export async function concludeFinishedTurn(
       link,
       action: { ...acceptAction, ...reviewed },
       // Every caller asks because something other than the policy holds the work: no answer is suggested.
-      basis: { owners: ownerAdvice, risk: reason }
+      basis: { owners: ownerAdvice, reason }
     });
     log.info("finished work needs a decision (owner review)", { decisionId: item.id, created, rule: ruleId });
     return { action: "asked", sessionId, decisionId: item.id, created, inspection };
@@ -923,7 +925,7 @@ export async function concludeFinishedTurn(
         Boolean(reviewed.reviewedCommit) &&
         review.status === "approved" &&
         review.decisions.every((decision) => !decision.unseen?.length),
-      risk: reason
+      reason
     }
   });
   log.info("finished work needs a decision", { decisionId: item.id, created, rule: gate.ruleId });

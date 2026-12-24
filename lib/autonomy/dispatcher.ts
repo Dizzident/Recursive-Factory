@@ -1,6 +1,7 @@
 import { AUTOPILOT_ACTOR, recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { namesWeakening } from "@/lib/autonomy/hard-stops";
+import { assessedRisk } from "@/lib/autonomy/recommendation";
 import type { AdviceBasis } from "@/lib/autonomy/recommendation";
 import { findPriorWork } from "@/lib/autonomy/prior-work";
 import { triageQueue } from "@/lib/autonomy/queue-triage";
@@ -468,7 +469,8 @@ function askBatchSpend(projectId: string, tasks: ImprovementTask[], spend: GateO
       { id: "reject", label: "Not now", description: "Leave the tasks in the queue." }
     ],
     ruleId: spend.ruleId,
-    action: { type: "dispatch_tasks", taskIds: ids }
+    action: { type: "dispatch_tasks", taskIds: ids },
+    basis: { reason: spend.reason }
   });
   return { status: "asked", decisionIds: [item.id], code: "spend_limit" };
 }
@@ -968,7 +970,8 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
       ...(facts.owners?.unavailable ?? []).map((owner) => ({ ownerName: owner.ownerName, decision: "unavailable" as const, summary: "It was not consulted before planning." }))
     ],
     nothingBlocks: Boolean(approvedByOthers) && !blockers.length && !stops.size && planShownInFull,
-    risk: gate.reason
+    reason: gate.reason,
+    risk: assessedRisk(risk!.reasons)
   };
   return { gate, ownerNote, facts: { ...facts, advice }, decisions, revisions, concerns };
 }
@@ -1320,7 +1323,7 @@ export function askForPlanApproval(sessionId: string, review: Pick<PlanReviewPha
     ruleId: review.gate.ruleId,
     link: `/projects/${projectId}/sessions/${sessionId}`,
     action: { type: "approve_plan", sessionId },
-    basis: review.facts.advice ?? { risk: review.gate.reason }
+    basis: review.facts.advice ?? { reason: review.gate.reason }
   });
   recordAutopilotEvent({
     projectId,
@@ -1619,7 +1622,8 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
           { id: "reject", label: "Drop the task", description: "Do not work on this task." }
         ],
         ruleId: "escalation",
-        action: { type: "dispatch_tasks", taskIds: [task.id] }
+        action: { type: "dispatch_tasks", taskIds: [task.id] },
+        basis: { reason: "Work on this improvement failed too often for the app to try again on its own." }
       });
       decisionIds.push(item.id);
       continue;
@@ -1782,7 +1786,8 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
         { id: "reject", label: "Not these", description: "Never ask about these tasks again." }
       ],
       ruleId: gate.ruleId,
-      action: { type: "dispatch_tasks", taskIds: ids }
+      action: { type: "dispatch_tasks", taskIds: ids },
+      basis: { reason: gate.reason }
     });
     decisionIds.push(item.id);
   }
