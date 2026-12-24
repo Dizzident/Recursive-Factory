@@ -1,7 +1,7 @@
 #!/bin/bash -p
 # Host updater, REPORT ONLY: tells the app whether a newer version waits on the server. It never builds, fetches, backs
 # up, deploys or moves a branch, and it holds no code for any of that. Those steps need a person's acceptance, which has
-# not been given (docs/decisions/0034-host-updater-report-only.md).
+# not been given (docs/decisions/0035-host-updater-report-only.md).
 #
 # Run by root on the server from a root-owned COPY outside the checkout, never by an agent. Setup: docs/HOST_UPDATER.md.
 #

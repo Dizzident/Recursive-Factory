@@ -40,7 +40,16 @@ if ! $COMPOSE exec -T app "${ISOLATION_CHECK[@]}"; then
   failed=1
 fi
 
+echo "==> Checking that the agent host cannot connect to the app's port"
+NETWORK_CHECK=(bash scripts/check-agent-host-network.sh)
+if ! COMPOSE="$COMPOSE" "${NETWORK_CHECK[@]}"; then
+  echo "FAILED: the agent host network check did not pass. The new app is ALREADY LIVE and was not rolled back." >&2
+  echo "        If the agent host has not been recreated since the network change, run scripts/deploy-agent-host.sh." >&2
+  echo "        To run the check again: ${NETWORK_CHECK[*]}" >&2
+  failed=1
+fi
+
 if (( failed )); then
   exit 1
 fi
-echo "Done: web deployed, agent conversations were not interrupted, token isolation check passed."
+echo "Done: web deployed, agent conversations were not interrupted, token isolation check passed, agent host network check passed (path to the app reduced, not closed)."

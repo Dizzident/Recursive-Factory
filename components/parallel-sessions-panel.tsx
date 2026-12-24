@@ -150,6 +150,7 @@ export function ParallelSessionsPanel({ projectId, summary }: { projectId: strin
       {summary.ci.length ? (
         <div>
           <h3 className="text-xs font-bold uppercase tracking-wider text-muted">GitHub CI</h3>
+          <p className="mt-1 text-xs text-muted">Only runs started by a push are read. CI that is started by hand (workflow_dispatch) shows no new result here.</p>
           <ul className="mt-1 space-y-1 text-sm">
             {summary.ci.map((result) => (
               <li key={result.branch}>
@@ -161,6 +162,15 @@ export function ParallelSessionsPanel({ projectId, summary }: { projectId: strin
                 <a href={result.url} target="_blank" rel="noreferrer" className="text-accent">
                   Run
                 </a>
+                {result.notRun ? (
+                  <p className="text-xs">
+                    <span className="text-warning">CI did not run</span>
+                    <span className="text-muted"> — {result.notRun.reason} </span>
+                    <a href={result.notRun.url} target="_blank" rel="noreferrer" className="text-accent">
+                      Run that did not start
+                    </a>
+                  </p>
+                ) : null}
               </li>
             ))}
           </ul>

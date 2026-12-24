@@ -2,7 +2,7 @@
 
 A script on the server that looks, every 15 minutes, whether a newer version waits to be deployed, and tells the app. The project page of the factory's own project shows what it found under **Server Updates**.
 
-It **only reports**. It never builds, fetches, backs up, deploys or moves a branch: you deploy by hand, as before. Deploying or moving `main` without a person has not been accepted (`decisions/0034-host-updater-report-only.md`).
+It **only reports**. It never builds, fetches, backs up, deploys or moves a branch: you deploy by hand, as before. Deploying or moving `main` without a person has not been accepted (`decisions/0035-host-updater-report-only.md`).
 
 Run it as root on the server. The **operator** installs it; no session or agent does.
 

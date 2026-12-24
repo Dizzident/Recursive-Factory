@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { buildCiExcerpt, failureKey, MAX_EXCERPT_CHARS, parseFailedTests } from "@/lib/ci-watch/excerpts";
-import { downloadGithubJobLog, fetchGithubRunJobs, fetchGithubWorkflowRuns, isInternalAddress } from "@/lib/github";
+import { downloadGithubJobLog, fetchGithubJobNotes, fetchGithubRunJobs, fetchGithubWorkflowRuns, isInternalAddress } from "@/lib/github";
 import { UNTRUSTED_HEADING, UNTRUSTED_MARKER } from "@/lib/untrusted-text";
 import { FakeGithub, LOG_HOST, publicHost, SIGNATURE, vitestLog } from "./ci-watch-fake";
 
@@ -89,6 +89,45 @@ describe("job log download", () => {
     for (const result of [await download(), await fetchGithubRunJobs({ ...repo, runId: 1 }), await fetchGithubWorkflowRuns({ ...repo, branch: "main" })]) {
       expect(result).toMatchObject({ ok: false, rateLimited: true });
     }
+  });
+});
+
+describe("job list and notes", () => {
+  it("counts each job's steps, only when GitHub sends them", async () => {
+    const github = fake();
+    github.jobs.set(1, [
+      { id: 1, name: "a", conclusion: "failure", steps: [] },
+      { id: 2, name: "b", conclusion: "failure" }
+    ]);
+    const result = await fetchGithubRunJobs({ ...repo, runId: 1 });
+    expect(result).toMatchObject({ ok: true, complete: true });
+    expect(result.ok && result.jobs.map((job) => job.stepCount)).toEqual([0, undefined]);
+  });
+
+  it.each([
+    [{ total_count: 2 }, 1, false],
+    [{ total_count: 1 }, 1, true],
+    [{}, 50, false],
+    [{}, 49, true]
+  ])("says whether the list is complete (%j, %i jobs)", async (extra, count, complete) => {
+    const github = fake();
+    github.override = () => Response.json({ ...extra, jobs: Array.from({ length: count }, (_, id) => ({ id })) });
+    await expect(fetchGithubRunJobs({ ...repo, runId: 1 })).resolves.toMatchObject({ ok: true, complete });
+  });
+
+  it("reads a job's notes with GET, from an address built from the number, and never throws or reports a rate limit", async () => {
+    const github = fake();
+    github.annotations.set(5, ["note"]);
+    await expect(fetchGithubJobNotes({ ...repo, jobId: 5 })).resolves.toEqual(["note"]);
+    expect(github.requests[0]).toMatchObject({ method: "GET", redirect: "error", url: "https://api.github.com/repos/acme/app/check-runs/5/annotations" });
+    for (const answer of [() => new Response("{}", { status: 403 }), () => new Response("not json"), () => Response.json({ message: "no" })]) {
+      github.override = answer;
+      await expect(fetchGithubJobNotes({ ...repo, jobId: 5 })).resolves.toEqual([]);
+    }
+    github.override = () => {
+      throw new Error("offline");
+    };
+    await expect(fetchGithubJobNotes({ ...repo, jobId: 5 })).resolves.toEqual([]);
   });
 });
 

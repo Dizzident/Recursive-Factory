@@ -418,6 +418,7 @@ export const GATE_CODE_FILES: readonly string[] = [
   "lib/autonomy/policy-intent.ts",
   "lib/autonomy/dispatcher.ts",
   "lib/autonomy/finished-work.ts",
+  "lib/developer-profile.ts",
   "lib/autonomy/decisions.ts",
   "lib/playbooks/owner-review.ts",
   "lib/playbooks/owner-run.ts",

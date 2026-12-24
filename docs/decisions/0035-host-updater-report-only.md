@@ -1,4 +1,4 @@
-# 0034. The host updater only reports
+# 0035. The host updater only reports
 
 - Status: accepted
 - Date: 2026-12-23
@@ -18,5 +18,5 @@ The operator deploys by hand. Task it-785 asked for a script on the server that,
 ## Consequences
 
 - A person still deploys, and records the deployed commit with `host-updater.sh --record-deployed` (`../HOST_UPDATER.md`).
-- Root on the server now runs a new script on a timer, which reads the app's answer and runs git in the deploy checkout (`../security/threat-model.md`, gaps 57 and 58).
+- Root on the server now runs a new script on a timer, which reads the app's answer and runs git in the deploy checkout (`../security/threat-model.md`, gaps 60 and 61).
 - To accept (A) or (B) later, a person records that in this folder; the code for it is then new work with its own review.

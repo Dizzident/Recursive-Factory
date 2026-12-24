@@ -46,6 +46,8 @@ services:
     # Loopback by default: only this host reaches the app. Put a TLS proxy in front, or set RF_HOST_BIND in .env to open it.
     ports:
       - "${RF_HOST_BIND:-127.0.0.1}:${RF_HOST_PORT:-3000}:3000"
+    networks:
+      - default
     restart: unless-stopped
   # Owns the Claude CLI processes of the agents' conversations, so they survive restarts and redeploys of `app`.
   # Same image; no database, no app secrets, no GitHub credentials. See docs/AGENT_HOST.md.
@@ -58,6 +60,10 @@ services:
       dockerfile: Dockerfile
       target: runtime
     command: ["node", "dist/agent-host.js"]
+    # Not the app's network, so this container gets no direct route to the app's port; the two talk over the socket in
+    # rf_run. Only scripts/check-agent-host-network.sh, on the running containers, can show that it holds.
+    networks:
+      - agents
     environment:
       RF_ROLE: agent-host
       RF_RUNTIME_DATA_ROOT: /srv/recursive-factory/data
@@ -125,3 +131,7 @@ volumes:
   rf_test_data:
   rf_homes:
   rf_run:
+
+# A normal bridge, not `internal:`: the agent host needs Claude, npm and git.
+networks:
+  agents:
