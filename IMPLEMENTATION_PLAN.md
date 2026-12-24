@@ -994,3 +994,6 @@ The word check refuses some rules the request lists ("logs through getLogger", "
 ## Application update it-835 (s-1432): rejecting a plan and cancelling a run say what they end
 
 - [x] it-835: "Reject" on a session it closes ("Reject and Close Session") and "Cancel Run" on a workflow run are danger buttons with a waiting label and a sentence saying what stops
+## Application update it-825 (s-1431): what a security change-log line and policy text must contain
+
+- [x] it-825: one rule in `docs/security/builder-instructions.md`, with the six older reasons shortened to fit its size limit; it is written text only, no check of it in the app is known, and it takes effect only when a person accepts the new version
