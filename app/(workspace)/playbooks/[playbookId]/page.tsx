@@ -242,7 +242,11 @@ export default async function PlaybookDetailPage({
                 <p className="text-xs">{selected.grade.justification}</p>
               </div>
             ) : (
-              <p className="mt-3 text-xs text-muted">Not graded yet. The Playbook Reviewer grades finished runs daily; you can set or override the grade here.</p>
+              <p className="mt-3 text-xs text-muted">
+                {selected.noModelCall
+                  ? "Not graded. The Playbook Reviewer skips runs that did not use the model. You can set a grade here."
+                  : "Not graded yet. The Playbook Reviewer grades finished runs daily; you can set or override the grade here."}
+              </p>
             )}
             {finishedSelected ? (
               <form action={gradeRunAction} className="mt-4 space-y-2 border-t border-neutral-900 pt-3">
