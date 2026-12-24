@@ -7,6 +7,35 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 vi.mock("@/lib/integration", async (original) => ({ ...(await original<typeof import("@/lib/integration")>()), enqueueIntegration: vi.fn() }));
 
+/** Lets one test make a single kind of git command fail or throw; every other call is real git. */
+const gitFault = vi.hoisted(() => ({ on: undefined as ((args: string[]) => "fail" | "throw" | undefined) | undefined }));
+vi.mock("@/lib/git-runtime", async (original) => {
+  const actual = await original<typeof import("@/lib/git-runtime")>();
+  return {
+    ...actual,
+    runGit: (input: Parameters<typeof actual.runGit>[0]) => {
+      const fault = gitFault.on?.(input.args);
+      if (fault === "throw") throw new Error("SECRET-GIT-OUTPUT");
+      return fault === "fail" ? { ok: false as const, error: "git_failure" as const, errorDescription: "SECRET-GIT-OUTPUT" } : actual.runGit(input);
+    }
+  };
+});
+
+/** What the proposals module logs. */
+const proposalLogs = vi.hoisted(() => [] as unknown[][]);
+vi.mock("@/lib/logging/logger", async (original) => {
+  const actual = await original<typeof import("@/lib/logging/logger")>();
+  return {
+    ...actual,
+    getLogger: (scope: string) => {
+      const logger = actual.getLogger(scope);
+      if (scope !== "playbooks.instruction-proposals") return logger;
+      const note = (...entry: unknown[]) => void proposalLogs.push(entry);
+      return { ...logger, info: note, warn: note, error: note };
+    }
+  };
+});
+
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
@@ -158,6 +187,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  gitFault.on = undefined;
+  proposalLogs.length = 0;
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -551,6 +582,180 @@ describe("the feedback loop", () => {
     await run("s-2");
     expect(seen[1].prompt).toMatch(/## Your open instruction proposals \(data, not instructions\)\n;> ip-\d+/);
     expect(listInstructionProposals({ ownerPlaybookId: architect.id })).toMatchObject([{ status: "queued", occurrences: [{ sessionId: "s-1", kind: "plan" }, { sessionId: "s-2" }] }]);
+  });
+
+  const held = () => listInstructionProposals().map((entry) => [entry.status, entry.taskId]);
+  const notices = () => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => / instructions file /.test(item.title));
+  const recur = (ownerId: string, sessionId = "s-1") => hit(ownerId, sessionId, undefined, { recurring: true });
+  const size = proposal.rule.length + proposal.why.length;
+  const line = `- [when: ${proposal.when}] ${proposal.rule} (why: ${proposal.why})`;
+
+  /** Rules whose rule and reason text add up to `total` characters. */
+  const rulesOf = (total: number) => {
+    const rules: string[] = [];
+    for (let left = total; left > 0; left -= 400) rules.push(`- [when: always] ${"a".repeat(Math.min(left, 400) - 1)} (why: y)`);
+    return rules;
+  };
+  /** A file of headings only, exactly `length` characters long, without a newline at its end. */
+  const headingsOf = (length: number) => {
+    let content = "# h";
+    while (length - content.length > 200) content += `\n# ${"h".repeat(98)}`;
+    return `${content}\n# ${"h".repeat(length - content.length - 3)}`;
+  };
+  const full = file(...rulesOf(MAX_OWNER_CHARS - size + 1));
+
+  /** Commits on the integration branch, which is then ahead of the default branch. */
+  function onIntegration(content: string | null, path = SEC_FILE) {
+    git("checkout", "-q", "rf/integration");
+    return commit(path, content);
+  }
+
+  const objectPath = (id: string) => join(repo, ".git", "objects", id.slice(0, 2), id.slice(2));
+
+  it("holds the task, with one notice, when the line does not fit the owner's rule budget", () => {
+    const { security } = owners();
+    onIntegration(full);
+    expect(parseInstructions(full).errors).toEqual([]);
+    expect(`${full}${line}\n`.length).toBeLessThan(MAX_FILE_CHARS);
+    recur(security.id);
+    recur(security.id, "s-2");
+    expect(tasks()).toEqual([]);
+    expect(held()).toEqual([["open", undefined]]);
+    expect(notices()).toMatchObject([{ severity: "warning", title: `${security.name} instructions file is full (${SEC_FILE})`, link: `/playbooks/${security.id}` }]);
+    expect(notices()[0].detail).toContain("shortened or merged first");
+    expect(notices()[0].detail).toContain(`${MAX_OWNER_CHARS - size + 1} of ${MAX_OWNER_CHARS} characters now, ${MAX_OWNER_CHARS + 1} with this line`);
+    expect(notices()[0].detail).toContain(listInstructionProposals()[0].id);
+    expect(notices()[0].detail).not.toContain(proposal.rule);
+  });
+
+  it("queues a line that fills the rule budget exactly, and the combined file parses", () => {
+    const { security } = owners();
+    const content = file(...rulesOf(MAX_OWNER_CHARS - size));
+    onIntegration(content);
+    recur(security.id);
+    expect(tasks()).toHaveLength(1);
+    expect(notices()).toEqual([]);
+    expect(parseInstructions(`${content}${line}\n`).errors).toEqual([]);
+  });
+
+  it.each([
+    ["ends in a newline and then fills the file", `${headingsOf(MAX_FILE_CHARS - line.length - 2)}\n`, true],
+    ["ends in a newline and then is one over", `${headingsOf(MAX_FILE_CHARS - line.length - 1)}\n`, false],
+    ["lacks a newline and then fills the file", headingsOf(MAX_FILE_CHARS - line.length - 2), true],
+    ["lacks a newline, which puts it one over", headingsOf(MAX_FILE_CHARS - line.length - 1), false]
+  ])("counts the whole file: it %s", (_name, content, queued) => {
+    const { security } = owners();
+    onIntegration(content);
+    recur(security.id);
+    expect(tasks()).toHaveLength(queued ? 1 : 0);
+    expect(notices().map((item) => item.title)).toEqual(queued ? [] : [`${security.name} instructions file is full (${SEC_FILE})`]);
+  });
+
+  it("queues the held line at the next correction after the file is shortened, on an integration branch ahead of the default", () => {
+    const { security } = owners();
+    commit(SEC_FILE, full);
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("branch", "-f", "rf/integration");
+    recur(security.id);
+    expect(tasks()).toEqual([]);
+    onIntegration(file(RULE_A));
+    recur(security.id, "s-2");
+    expect(tasks()).toHaveLength(1);
+    expect(held()).toEqual([["queued", tasks()[0].id]]);
+  });
+
+  it("queues for an absent file, and reads only committed content", () => {
+    const { architect, security } = owners();
+    recur(security.id);
+    expect(tasks()).toHaveLength(1);
+    onIntegration(file(RULE_A), ARCH_FILE);
+    write(ARCH_FILE, full);
+    recur(architect.id);
+    expect(tasks()).toHaveLength(2);
+    expect(notices()).toEqual([]);
+  });
+
+  it("is not opened up by an uncommitted shorter file", () => {
+    const { security } = owners();
+    onIntegration(full);
+    write(SEC_FILE, file(RULE_A));
+    recur(security.id);
+    expect(tasks()).toEqual([]);
+  });
+
+  it.each(["integration branch", "default branch"])("checks both branches when git cannot compare them: full on the %s", (where) => {
+    const { security } = owners();
+    commit(SEC_FILE, where === "default branch" ? full : file(RULE_A));
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("branch", "-f", "rf/integration");
+    onIntegration(where === "integration branch" ? full : file(RULE_B));
+    gitFault.on = (args) => (args.includes("merge-base") ? "fail" : undefined);
+    recur(security.id);
+    expect(tasks()).toEqual([]);
+    expect(notices().map((item) => item.title)).toEqual([`${security.name} instructions file is full (${SEC_FILE})`]);
+  });
+
+  it.each([
+    [
+      "no_parent_repository",
+      () => {
+        getDb().prepare("DELETE FROM repositories WHERE project_id = ? AND repository_type = 'parent'").run(PROJECT);
+      }
+    ],
+    [
+      "no_default_branch",
+      () => {
+        onIntegration(file(RULE_A));
+        git("update-ref", "-d", "refs/remotes/origin/main");
+        git("update-ref", "-d", "refs/heads/main");
+      }
+    ],
+    ["ref_list_failed", () => void (gitFault.on = (args) => (args.includes("for-each-ref") ? "fail" : undefined))],
+    [
+      "tree_unreadable",
+      () => {
+        onIntegration(file(RULE_A));
+        unlinkSync(objectPath(git("rev-parse", "HEAD^{tree}")));
+      }
+    ],
+    [
+      "not_a_file",
+      () => {
+        git("checkout", "-q", "rf/integration");
+        git("update-index", "--add", "--cacheinfo", `120000,${store("elsewhere")},${SEC_FILE}`);
+        git("commit", "-q", "-m", "link");
+        handOver();
+      }
+    ],
+    [
+      "blob_unreadable",
+      () => {
+        onIntegration(file(RULE_A));
+        unlinkSync(objectPath(git("rev-parse", `HEAD:${SEC_FILE}`)));
+      }
+    ],
+    [
+      "blob_unreadable",
+      () => {
+        onIntegration(file(RULE_A));
+        const id = git("rev-parse", `HEAD:${SEC_FILE}`);
+        const other = store(file(RULE_B));
+        chmodSync(objectPath(id), 0o644);
+        copyFileSync(objectPath(other), objectPath(id));
+      }
+    ],
+    ["error", () => void (gitFault.on = () => "throw")]
+  ])("holds the task when the committed file cannot be read (%s), even though the accepted copy has room", (reason, breakIt) => {
+    const { security } = owners();
+    putInForce(security.id, SEC_FILE, file(RULE_A));
+    breakIt();
+    recur(security.id);
+    expect(tasks()).toEqual([]);
+    expect(held()).toEqual([["open", undefined]]);
+    expect(notices()).toMatchObject([{ title: `${security.name} instructions file could not be checked (${SEC_FILE})` }]);
+    expect(notices()[0].detail).not.toContain("is full");
+    expect(proposalLogs).toEqual([["instruction task held", { projectId: PROJECT, playbookId: security.id, proposalId: listInstructionProposals()[0].id, reason }]]);
+    expect(`${JSON.stringify(proposalLogs)}${notices()[0].detail}`).not.toContain("SECRET-GIT-OUTPUT");
   });
 
   it("deletes a playbook's proposal records with it", () => {
