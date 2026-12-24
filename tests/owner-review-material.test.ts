@@ -325,9 +325,24 @@ describe("what the review material asks of a reviewer's requests", () => {
     const { prompt } = await review(change);
     const line = prompt.split("\n").find((entry) => entry.includes(QUOTING))!;
     expect(line).not.toMatch(/^;> /);
-    expect(line).toContain("2000 characters");
+    // Room is left under the 2,000 limit for the owner's name, which the merge review adds before it cuts.
+    expect(line).toContain("1900 characters");
     expect(line).toContain("hidden or secret values");
     expect(prompt).not.toContain(MARK);
+  });
+
+  it("takes approval wording from the decision records only, and asks for each quote's source", async () => {
+    const { prompt } = await review(change);
+    const line = prompt.split("\n").find((entry) => entry.includes(QUOTING))!;
+    expect(line).toContain("Quote an approval only from the app's decision records shown above");
+    expect(line).toContain("say where each quoted wording comes from");
+  });
+
+  it("states the number of reasons that are really kept", async () => {
+    const reasons = Array.from({ length: 30 }, (_, index) => `Point ${index}`);
+    const { prompt, decision } = await review(change, { decision: "request_changes", summary: "No.", reasons });
+    const kept = decision.reasons!.filter((reason) => reason.startsWith("Point ")).length;
+    expect(prompt.split("\n").find((entry) => entry.includes(QUOTING))).toContain(`only the first ${kept} reasons are sent back`);
   });
 
   it("asks for a reversal to be marked when a previous round is shown", async () => {
