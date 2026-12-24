@@ -9,8 +9,9 @@
 **Decision** (approved plan of it-725; a person approved it on 2026-12-23 19:22 UTC with no conditions, which by the plan's own wording accepts its choices A to G, including the weakenings listed in `docs/security/change-log.md`):
 
 - Detection is code over the app's own records. A model call only words likely causes and suggests backlog changes. It has no tools.
-- It acts only through the operations in `lib/team-manager/operations.ts`. Each re-reads the record, is capped per run and per target, and is recorded in the audit list. None answers a decision, approves a plan, accepts work, clears a hard stop, deletes or pushes.
-- Which operations exist at all is a constant per choice in `lib/team-manager/gates.ts`. No setting or playbook edit changes it.
+- Its own run (scheduled, manual or the daily-cycle step) acts only through the operations in `lib/team-manager/operations.ts`. Each re-reads the record, is capped per run and per target, and is recorded in the audit list. None answers a decision, approves a plan, accepts work, clears a hard stop, deletes or pushes.
+- Choice E: it replaces the Architect as workflow owner of change delivery and incident, including the choice at a retry limit, which can spend again (`lib/workflows/owner.ts`). It also chairs the owners' review. That workflow ships switched off; when on, a run can add up to 8 tasks and make 15 priority changes (`lib/workflows/templates.ts`, `docs/WORKFLOWS.md`). The Architect is the fallback. These two roles work through the workflow engine, outside the operation list and its per-run and per-target limits.
+- Which operations exist at all, and whether it holds those roles, is a constant per choice in `lib/team-manager/gates.ts`. No setting or playbook edit changes it.
 - It never changes a policy or a rule: a recurring problem becomes a task for Security or Architect that asks a person before anyone works on it.
 - A stored record it cannot read makes it do nothing, so the caps cannot be reset by accident.
 

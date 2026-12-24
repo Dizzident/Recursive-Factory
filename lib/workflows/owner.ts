@@ -2,6 +2,8 @@
 import { listPlaybooks } from "@/lib/mock-db";
 import { usageLimitedUntil } from "@/lib/dispatch/usage-limit";
 import { createOwnerRun, executeOwnerRun, guardOwnerRun } from "@/lib/playbooks/owner-run";
+import { TEAM_MANAGER_GATES } from "@/lib/team-manager/gates";
+import type { TeamManagerGates } from "@/lib/team-manager/gates";
 import { getDefinition } from "@/lib/workflows/store";
 import type { Playbook } from "@/lib/types";
 import type { WorkflowDeps } from "@/lib/workflows/deps";
@@ -19,10 +21,14 @@ export interface OwnerChoice {
   summary: string;
 }
 
-/** The first of the workflow's owner roles the project has as a playbook. */
-export function workflowOwner(projectId: string, templateKey: string): Playbook | undefined {
+/**
+ * The first of the workflow's owner roles the project has as a playbook. Installed playbooks and saved workflows keep
+ * the Team Manager's owner key, so withdrawing choice E is checked here.
+ */
+export function workflowOwner(projectId: string, templateKey: string, gates: TeamManagerGates = TEAM_MANAGER_GATES): Playbook | undefined {
   const playbooks = listPlaybooks({ projectIds: [projectId] });
   for (const role of getDefinition(projectId, templateKey)?.ownerRoles ?? []) {
+    if (role === "team-manager-owner" && !gates.E) continue;
     const found = playbooks.find((playbook) => playbook.templateKey === role);
     if (found) return found;
   }

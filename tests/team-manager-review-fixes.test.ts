@@ -8,9 +8,10 @@ import { CI_WATCH_SOURCE, createImprovementTaskFromPlaybook, getImprovementTask,
 import { getDb } from "@/lib/db/connection";
 import { gatherEvidence } from "@/lib/team-manager/advise";
 import { detectStuck } from "@/lib/team-manager/detect";
+import { TEAM_MANAGER_GATES } from "@/lib/team-manager/gates";
 import { runOperation } from "@/lib/team-manager/operations";
 import { readState, writeState } from "@/lib/team-manager/store";
-import { decideWithOwner } from "@/lib/workflows/owner";
+import { decideWithOwner, workflowOwner } from "@/lib/workflows/owner";
 import { ensureDeliveryRun } from "@/lib/workflows/delivery";
 import { installWorkflowTemplates } from "@/lib/workflows/resume";
 import { getRun, updateRun } from "@/lib/workflows/store";
@@ -135,6 +136,13 @@ describe("the other two refusals of those fixes", () => {
     const evidence = await gatherEvidence(FACTORY, detectStuck(FACTORY, {}, later(3)).findings, later(3), makeTempDir("tm-audit-"));
     expect(evidence).toContain("OWN-AUDIT-WORDS");
     expect(evidence).not.toContain("CI-AUDIT-WORDS");
+  });
+});
+
+describe("withdrawing choice E", () => {
+  it.each(["change-delivery", "incident", "owners-review"])("takes %s back to the Architect though the playbook and the workflow are already installed", (templateKey) => {
+    expect(workflowOwner(FACTORY, templateKey)?.templateKey).toBe("team-manager-owner");
+    expect(workflowOwner(FACTORY, templateKey, { ...TEAM_MANAGER_GATES, E: false })?.templateKey).toBe("architect-owner");
   });
 });
 
