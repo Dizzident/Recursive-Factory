@@ -416,6 +416,17 @@ describe("checking facts against the code", () => {
     expect(instructions).toContain('For a version number, write no number: say that it does not match and to "verify on the base branch".');
   });
 
+  it("asks the planner to verify a record's starting status and literal paths, and to state what it found", () => {
+    const instructions = buildPlanPrompt(baseInput).split("## Instructions")[1];
+    for (const part of [
+      "Before a step depends on the status a record starts in, search for where that status is set, in creation code as well as seed data.",
+      'Before a step depends on redirecting where files are written (for example a private TMPDIR or a root variable), search the tests and the code they run for literal paths such as `"/tmp`.',
+      "In that step, state briefly what was found, or that nothing was found."
+    ]) {
+      expect(instructions).toContain(part);
+    }
+  });
+
   it("asks the builder to check the facts before changing code, with or without a plan", () => {
     for (const plan of ["Steps:\n1. Do it", ""]) {
       const prompt = buildExecutionPrompt({ initialPrompt: "Do it", plan });
