@@ -5,6 +5,7 @@ import { RunGraph } from "@/app/components/workflows/live-workflows";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { ListFilters, type RawParams } from "@/components/list-filters";
 import { ListPager } from "@/components/list-pager";
+import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
 import { LIST_SPECS, parseListParams } from "@/lib/list-query";
@@ -60,12 +61,19 @@ export default async function WorkflowRunPage({
           {run.subject.taskIds?.length ? ` · tasks ${run.subject.taskIds.join(", ")}` : ""}
         </p>
         {active && canManagePlaybooks(user) ? (
-          <form action={cancelRunAction}>
+          <form action={cancelRunAction} className="flex flex-wrap items-center gap-3">
             <input type="hidden" name="projectId" value={projectId} />
             <input type="hidden" name="runId" value={run.id} />
-            <button type="submit" className="rf-button-secondary">
-              Cancel run
-            </button>
+            <PendingSubmitButton
+              pendingLabel="Cancelling…"
+              aria-describedby="cancel-run-warning"
+              className="rf-button-secondary border-danger text-danger not-disabled:hover:bg-danger"
+            >
+              Cancel Run
+            </PendingSubmitButton>
+            <p id="cancel-run-warning" className="text-xs text-muted">
+              Cancelling stops this run from starting more steps. Sessions and playbook runs it already started keep going.
+            </p>
           </form>
         ) : null}
       </div>

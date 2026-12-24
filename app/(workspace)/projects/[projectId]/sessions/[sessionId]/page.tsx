@@ -11,6 +11,7 @@ import { WorkflowHistoryLink } from "@/components/workflow-history-link";
 import { SessionStatusBadge } from "@/components/status-badge";
 import { requireProjectAccess } from "@/lib/access-control";
 import { listPausedConversations } from "@/lib/agent-host/paused";
+import { REJECTION_HOLD_MS } from "@/lib/autonomy/dispatcher";
 import { canRetryIntegration } from "@/lib/integration";
 import { isPlanJobActive } from "@/lib/plan-job";
 import { getAgentById, getParentRepositoryByProjectId, getProjectById, getSessionById } from "@/lib/mock-db";
@@ -43,6 +44,8 @@ export default async function SessionRunnerPage({
   const reflectionInProgress = session.reflectionStatus === "pending" || session.reflectionStatus === "running";
   // Feedback check-in: a just-finished session, or a plan that was just proposed.
   const finishedNow = (session.status === "completed" || session.status === "failed") && isRecent(session.updatedAt);
+  // In an approved session, the case where releaseRejectedSession (lib/autonomy/dispatcher.ts) closes it on "Reject".
+  const rejectCloses = Boolean(session.dispatchedTaskIds?.length);
   const planProposedNow = session.status === "refining" && Boolean(session.plan) && isRecent(session.updatedAt);
   const feedbackSubject = planProposedNow && !finishedNow ? ("plan" as const) : ("session" as const);
   const feedbackPromptKey = finishedNow ? session.status : planProposedNow ? "proposed" : undefined;
@@ -234,7 +237,7 @@ export default async function SessionRunnerPage({
               </div>
             </div>
             <pre className="overflow-x-auto border border-accentAlt bg-black p-4 text-sm text-text">{session.plan}</pre>
-            <div className="flex gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <form action={setStatusAction}>
                 <input type="hidden" name="projectId" value={projectId} />
                 <input type="hidden" name="sessionId" value={sessionId} />
@@ -243,13 +246,29 @@ export default async function SessionRunnerPage({
                   Approve
                 </button>
               </form>
-              <form action={setStatusAction}>
+              <form action={setStatusAction} className="flex flex-wrap items-center gap-3">
                 <input type="hidden" name="projectId" value={projectId} />
                 <input type="hidden" name="sessionId" value={sessionId} />
                 <input type="hidden" name="status" value="refining" />
-                <button type="submit" className="rf-button-secondary border-accentAlt text-accentAlt hover:bg-accentAlt">
-                  Reject
-                </button>
+                {rejectCloses ? (
+                  <>
+                    <PendingSubmitButton
+                      pendingLabel="Rejecting…"
+                      aria-describedby="reject-warning"
+                      className="rf-button-secondary border-danger text-danger not-disabled:hover:bg-danger"
+                    >
+                      Reject and Close Session
+                    </PendingSubmitButton>
+                    <p id="reject-warning" className="text-xs text-muted">
+                      Rejecting closes this session, and it will show as failed. Its tasks go back to the queue and are not planned again for{" "}
+                      {REJECTION_HOLD_MS / 3_600_000} hours.
+                    </p>
+                  </>
+                ) : (
+                  <button type="submit" className="rf-button-secondary border-accentAlt text-accentAlt hover:bg-accentAlt">
+                    Reject
+                  </button>
+                )}
               </form>
             </div>
           </div>

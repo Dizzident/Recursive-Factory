@@ -141,7 +141,8 @@ describe("page hover colours on buttons that can be disabled", () => {
   it.each([
     ["components/project-delete-dialog.tsx", "not-disabled:hover:bg-danger/80", 1],
     ["components/repository-delete-dialog.tsx", "not-disabled:hover:bg-danger/80", 1],
-    ["app/(workspace)/projects/[projectId]/sessions/[sessionId]/page.tsx", "not-disabled:hover:bg-danger", 2]
+    ["app/(workspace)/projects/[projectId]/sessions/[sessionId]/page.tsx", "not-disabled:hover:bg-danger", 3],
+    ["app/(workspace)/projects/[projectId]/workflows/[runId]/page.tsx", "not-disabled:hover:bg-danger", 1]
   ] as const)("%s only changes colour while enabled", (path, utility, count) => {
     const classNames = [...source(path).matchAll(/className="([^"]*)"/g)].map((match) => match[1].split(" "));
 

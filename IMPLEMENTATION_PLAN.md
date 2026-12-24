@@ -993,3 +993,6 @@ The word check refuses some rules the request lists ("logs through getLogger", "
 - [x] it-723: the word match on security documents is a hint; Security's verdict per file sends a weakening to a person, hard cases always ask, and every file that decides to skip asking is protected (`lib/playbooks/weakening-clearance.ts`, decision 0037)
 - [x] it-786: a person's acceptance carries forward to a later commit of the same session only under the accepted conditions (docs/decisions/0038).
 - [ ] it-723, person: run `npm run smoke:reviewer-schemas` (paid) to check the new `weakeningVerdicts` field against the real model, and read the first cleared flags in the attention item
+## Application update it-835 (s-1432): rejecting a plan and cancelling a run say what they end
+
+- [x] it-835: "Reject" on a session it closes ("Reject and Close Session") and "Cancel Run" on a workflow run are danger buttons with a waiting label and a sentence saying what stops
