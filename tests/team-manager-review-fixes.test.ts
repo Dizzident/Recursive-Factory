@@ -1,7 +1,9 @@
 /** Ways past the Team Manager's limits that a review of it-725 found. No Claude call. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision } from "@/lib/autonomy/decisions";
+import { noteUsageLimit } from "@/lib/dispatch/usage-limit";
 import { CI_WATCH_SOURCE, createImprovementTaskFromPlaybook, getImprovementTask, patchImprovementTask, recordClaudeUsage, setPlaybookEnabled } from "@/lib/mock-db";
 import { getDb } from "@/lib/db/connection";
 import { gatherEvidence } from "@/lib/team-manager/advise";
@@ -109,6 +111,30 @@ describe("limits", () => {
     const choice = await decideWithOwner({ run, step: run.steps[0]!, reasons: ["x"], thread: "" }, { owner: { oneShot } } as never);
     expect(choice.decision).toBe("ask");
     expect(oneShot).not.toHaveBeenCalled();
+  });
+});
+
+describe("the other two refusals of those fixes", () => {
+  it("asks a person instead of calling for a retry choice while the usage limit is reached", async () => {
+    const run = ensureDeliveryRun(session({ turn: "working" }));
+    noteUsageLimit("Claude usage limit reached");
+    const oneShot = vi.fn();
+    const choice = await decideWithOwner({ run, step: run.steps[0]!, reasons: ["x"], thread: "" }, { owner: { oneShot } } as never);
+    expect(choice.decision).toBe("ask");
+    expect(oneShot).not.toHaveBeenCalled();
+  });
+
+  it("leaves an audit entry that also names CI watch work out of another record's evidence", async () => {
+    const made = task();
+    const stored = { ...getImprovementTask(made.id)!, sourceSessionId: CI_WATCH_SOURCE };
+    getDb().prepare("UPDATE records SET json = ? WHERE type = 'improvement_task' AND id = ?").run(JSON.stringify(stored), made.id);
+    const approved = session({ status: "approved" });
+    const entry = { projectId: FACTORY, ruleId: "x", kind: "automatic" as const, outcome: "o" };
+    recordAutopilotEvent({ ...entry, summary: "CI-AUDIT-WORDS", refs: { sessionId: approved.id, taskId: made.id } });
+    recordAutopilotEvent({ ...entry, summary: "OWN-AUDIT-WORDS", refs: { sessionId: approved.id } });
+    const evidence = await gatherEvidence(FACTORY, detectStuck(FACTORY, {}, later(3)).findings, later(3), makeTempDir("tm-audit-"));
+    expect(evidence).toContain("OWN-AUDIT-WORDS");
+    expect(evidence).not.toContain("CI-AUDIT-WORDS");
   });
 });
 
