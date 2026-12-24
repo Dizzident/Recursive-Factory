@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chownSync, copyFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { chownSync, copyFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -42,6 +42,7 @@ import {
   ruleApplies,
   supervisedSteps
 } from "@/lib/playbooks/builder-instructions";
+import { redactText } from "@/lib/playbooks/text";
 import { ruleLineTopics } from "@/lib/playbooks/instruction-gate";
 import { recordInstructionCorrection } from "@/lib/playbooks/instruction-proposals";
 import { diffHardStopPaths, readSessionChange, reviewFinishedWork } from "@/lib/playbooks/owner-review";
@@ -598,5 +599,14 @@ describe("storage, settings and measures", () => {
     const item = listAttentionItems({ projectIds: [PROJECT] }).find((entry) => entry.title.startsWith("Daily digest"))!;
     expect(item.detail).toContain("before and after the owners' first accepted instructions (2026-12-01)");
     expect(item.detail).toContain("1 plan revisions");
+  });
+});
+
+describe("the security owner's instruction file in this repository", () => {
+  it("parses within the size limits and holds nothing the redactor would change", () => {
+    const content = readFileSync(join(process.cwd(), "docs/security/builder-instructions.md"), "utf8");
+
+    expect(parseInstructions(content).errors).toEqual([]);
+    expect(redactText(content)).toBe(content);
   });
 });

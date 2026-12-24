@@ -1,6 +1,7 @@
 import { ciRunUrl, readCiState } from "@/lib/ci-watch/state";
 import { getWaitingBatches } from "@/lib/autonomy/dispatcher";
 import type { WaitingBatch } from "@/lib/autonomy/dispatcher";
+import { SERIAL_AREA_PREFIX } from "@/lib/dispatch/areas";
 import { readUpdaterStatus } from "@/lib/host-updater/status";
 import type { UpdaterStatus } from "@/lib/host-updater/status";
 import { getProjectIntegrationState } from "@/lib/integration-state";
@@ -67,7 +68,7 @@ export function buildParallelSummary(projectId: string): ParallelSummary {
     limit: effectiveSessionLimit(projectId),
     projectLimit: capacity.projectLimit,
     globalCap: capacity.globalCap,
-    running: runningSessions(projectId).map((session) => ({ id: session.id, initialPrompt: session.initialPrompt, branchName: session.branchName, areas: session.areas })),
+    running: runningSessions(projectId).map((session) => ({ id: session.id, initialPrompt: session.initialPrompt, branchName: session.branchName, areas: session.areas?.filter((area) => !area.startsWith(SERIAL_AREA_PREFIX)) })),
     waitingSessions: sessions
       .filter((session) => session.status === "approved" && session.autoStart)
       .map((session) => ({ id: session.id, title: titleOf(session), reason: session.waitReason ?? "Waiting for a free session slot." })),
