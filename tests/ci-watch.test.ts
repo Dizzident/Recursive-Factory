@@ -3,7 +3,7 @@ import winston from "winston";
 
 import { buildSessionBrief } from "@/lib/autonomy/dispatcher";
 import { triageQueue } from "@/lib/autonomy/queue-triage";
-import { readCiState } from "@/lib/ci-watch/state";
+import { readCiState, writeCiBranch } from "@/lib/ci-watch/state";
 import { CI_TASK_PRIORITY, runCiWatch } from "@/lib/ci-watch/watch";
 import { getDb } from "@/lib/db/connection";
 import { parseBriefBranches } from "@/lib/git-worktrees";
@@ -21,7 +21,7 @@ import {
   writeMetadataValue
 } from "@/lib/mock-db";
 import { UNTRUSTED_MARKER } from "@/lib/untrusted-text";
-import { FakeGithub, publicHost, SHA_A, SHA_B, SIGNATURE, vitestLog } from "./ci-watch-fake";
+import { FakeGithub, publicHost, SHA_A, SHA_B, NOT_STARTED, SIGNATURE, vitestLog } from "./ci-watch-fake";
 
 const PROJECT = "p-recursive-core";
 const TOKEN = `ghp_${"Z9".repeat(18)}`;
@@ -235,5 +235,238 @@ describe("CI watch", () => {
     await expect(deleteProjectWithOptions({ projectId: PROJECT, actorUserId: "u-admin", projectNameConfirmation: project.name, deleteRepositories: false })).resolves.toMatchObject({ ok: true });
     expect(readMetadataValue(ciStateKey(PROJECT))).toBeUndefined();
     expect(readMetadataValue(ciStateKey("p-security-audit"))).toBe("{}");
+  });
+});
+
+describe("CI watch and runs whose jobs never started", () => {
+  const state = () => readCiState(PROJECT)[INTEGRATION];
+  const reads = (part: string) => github.requests.filter((request) => request.url.includes(part)).length;
+  const at = (hour: number) => `2026-12-23T${hour}:00:00Z`;
+
+  it("stays red, queues its task as before, and records that CI did not run, with the reason", async () => {
+    github.notStarted(repo, INTEGRATION, { id: 1 });
+    await expect(watch()).resolves.toMatchObject({ queued: 1 });
+    expect(state()).toMatchObject({ conclusion: "failure", runId: 1, notRun: { runId: 1, sha: SHA_A, reason: NOT_STARTED } });
+    expect(reads("/logs")).toBe(0);
+    expect(logged.join("\n")).not.toContain("spending limit");
+    expect(github.requests.every((request) => request.method === "GET")).toBe(true);
+    expect(github.requests.find((request) => request.url.includes("/annotations"))).toMatchObject({
+      url: `https://api.github.com/repos/${repo}/check-runs/10/annotations`,
+      redirect: "error"
+    });
+  });
+
+  it("reads the job list and each note once in a pass", async () => {
+    github.notStarted(repo, INTEGRATION, { id: 1 });
+    await watch();
+    expect(reads("/runs/1/jobs")).toBe(1);
+    expect(reads("/annotations")).toBe(1);
+  });
+
+  it("does not keep an earlier green result during a not-run run, and adds no passed-again note", async () => {
+    green(1, at(10));
+    await watch();
+    github.notStarted(repo, INTEGRATION, { id: 2, createdAt: at(11) });
+    await watch();
+    expect(state()).toMatchObject({ conclusion: "failure", runId: 2, notRun: { runId: 2 } });
+    expect(ciTasks()[0].reflectionText).not.toContain("CI passed again");
+  });
+
+  it("drops the label once a later run has run", async () => {
+    github.notStarted(repo, INTEGRATION, { id: 1, createdAt: at(10) });
+    await watch();
+    green(2, at(11));
+    await watch();
+    expect(state()).toMatchObject({ conclusion: "success", runId: 2 });
+    expect(state().notRun).toBeUndefined();
+  });
+
+  it("labels a run already reported before the label existed, without another task or note", async () => {
+    writeCiBranch(PROJECT, INTEGRATION, { conclusion: "failure", sha: SHA_A, runId: 1, at: at(10), reported: [`1:${SHA_A}`] });
+    github.notStarted(repo, INTEGRATION, { id: 1, createdAt: at(10) });
+    await expect(watch()).resolves.toMatchObject({ queued: 0, noted: 0 });
+    expect(state()).toMatchObject({ conclusion: "failure", notRun: { runId: 1 } });
+    expect(ciTasks()).toEqual([]);
+  });
+
+  it("still queues the older real failure when a newer run did not start", async () => {
+    github.fail(repo, INTEGRATION, { id: 1, createdAt: at(10) }, vitestLog(["one"]));
+    github.notStarted(repo, INTEGRATION, { id: 2, sha: SHA_B, createdAt: at(11) });
+    await expect(watch()).resolves.toMatchObject({ queued: 2 });
+    expect(ciTasks().some((task) => task.proposedChange.includes("actions/runs/1\n") && task.proposedChange.includes("suite > one"))).toBe(true);
+    await expect(watch()).resolves.toMatchObject({ queued: 0, noted: 0 });
+  });
+
+  it("queues the older real failure even on the same commit and after the newer run was recorded", async () => {
+    github.notStarted(repo, INTEGRATION, { id: 2, createdAt: at(11) });
+    await watch();
+    github.fail(repo, INTEGRATION, { id: 1, createdAt: at(10) }, vitestLog(["one"]));
+    await expect(watch()).resolves.toMatchObject({ queued: 1 });
+  });
+
+  it("reports a later real failure on the commit of a run that did not start", async () => {
+    github.notStarted(repo, INTEGRATION, { id: 1, createdAt: at(10) });
+    await watch();
+    github.fail(repo, INTEGRATION, { id: 2, createdAt: at(11) }, vitestLog(["one"]));
+    await expect(watch()).resolves.toMatchObject({ queued: 1 });
+    expect(state().notRun).toBeUndefined();
+  });
+
+  it.each([
+    ["is missing", () => github.annotations.delete(20)],
+    ["says something else", () => github.annotations.set(20, ["Process completed with exit code 1."])],
+    ["is refused", () => void (github.override = (url) => (url.pathname.endsWith("/annotations") ? new Response("{}", { status: 403 }) : undefined))]
+  ])("claims nothing when the note %s, and still reads the older failure and the other branch", async (_name, breakIt) => {
+    github.fail(repo, INTEGRATION, { id: 1, createdAt: at(10) }, vitestLog(["one"]));
+    github.notStarted(repo, INTEGRATION, { id: 2, sha: SHA_B, createdAt: at(11) });
+    github.add(repo, "main", { id: 3 });
+    breakIt();
+    await expect(watch()).resolves.toMatchObject({ queued: 2 });
+    expect(state()).toMatchObject({ conclusion: "failure", runId: 2 });
+    expect(state().notRun).toBeUndefined();
+    expect(readCiState(PROJECT).main).toMatchObject({ conclusion: "success" });
+  });
+
+  const failedStep = [{ name: "Run tests", conclusion: "failure" }];
+  const job = (id: number, steps?: Array<{ name: string; conclusion: string }>) => ({ id, name: `job-${id}`, conclusion: "failure", ...(steps ? { steps } : {}) });
+
+  it.each([
+    ["a job has steps, whatever its note says", [job(10, []), job(11, failedStep)]],
+    ["GitHub sends no steps field", [job(10)]],
+    ["there are no jobs", []],
+    ["more than 10 jobs failed", Array.from({ length: 11 }, (_, index) => job(10 + index, []))],
+    ["the job list is cut off", Array.from({ length: 50 }, (_, index) => ({ ...job(10 + index, []), conclusion: index ? "success" : "failure" }))]
+  ])("does not say CI did not run when %s", async (_name, jobs) => {
+    github.add(repo, INTEGRATION, { id: 1, conclusion: "failure" });
+    github.jobs.set(1, jobs);
+    for (const entry of jobs) {
+      github.annotations.set(entry.id, [NOT_STARTED]);
+      github.logs.set(entry.id, "boom");
+    }
+    await watch();
+    expect(state()).toMatchObject({ conclusion: "failure" });
+    expect(state().notRun).toBeUndefined();
+    expect(ciTasks()).toHaveLength(1);
+  });
+
+  it("downloads no log for a job without steps in a mixed run", async () => {
+    github.fail(repo, INTEGRATION, { id: 1 }, vitestLog(["one"]));
+    github.jobs.set(1, [job(10, failedStep), job(11, [])]);
+    await expect(watch()).resolves.toMatchObject({ queued: 1 });
+    expect(reads("/jobs/10/logs")).toBe(1);
+    expect(reads("/jobs/11/logs")).toBe(0);
+  });
+
+  it("needs the note on every failed job", async () => {
+    github.notStarted(repo, INTEGRATION, { id: 1 });
+    github.jobs.set(1, [job(10, []), job(11, [])]);
+    await watch();
+    expect(state().notRun).toBeUndefined();
+    github.annotations.set(11, [NOT_STARTED]);
+    await watch();
+    expect(state().notRun).toMatchObject({ runId: 1 });
+  });
+
+  it("redacts and caps the reason, and uses a fixed one when a secret is named", async () => {
+    github.notStarted(repo, INTEGRATION, { id: 1, createdAt: at(10) }, `${NOT_STARTED} \u001b[31m${TOKEN}\u0000 ${"x".repeat(500)}`);
+    await watch();
+    expect(state().notRun!.reason).toContain("[REDACTED]");
+    expect(state().notRun!.reason).not.toContain(TOKEN);
+    expect(state().notRun!.reason).not.toMatch(/\p{Cc}/u);
+    expect(state().notRun!.reason.length).toBeLessThanOrEqual(200);
+
+    github.notStarted(repo, INTEGRATION, { id: 2, createdAt: at(11) }, `${NOT_STARTED}: password: hunter2-hunter2`);
+    await watch();
+    expect(state().notRun).toMatchObject({ runId: 2, reason: "GitHub started no steps in the failed jobs." });
+    expect(JSON.stringify(readCiState(PROJECT))).not.toContain("hunter2");
+  });
+
+  it("does not let one workflow that did not run hide another's real failure", async () => {
+    github.fail(repo, INTEGRATION, { id: 1, workflowId: 1, createdAt: at(10) }, vitestLog(["one"]));
+    github.notStarted(repo, INTEGRATION, { id: 2, workflowId: 2, sha: SHA_B, createdAt: at(11) });
+    github.add(repo, INTEGRATION, { id: 3, workflowId: 3, createdAt: at(12) });
+    await expect(watch()).resolves.toMatchObject({ queued: 2 });
+    expect(state()).toMatchObject({ conclusion: "failure", notRun: { runId: 2 } });
+  });
+
+  it.each([
+    [5, 2],
+    [6, 1]
+  ])("looks back past at most 5 runs that did not start (%i of them)", async (count, queued) => {
+    github.fail(repo, INTEGRATION, { id: 1, createdAt: at(10) }, vitestLog(["one"]));
+    for (let index = 0; index < count; index += 1) github.notStarted(repo, INTEGRATION, { id: 2 + index, sha: SHA_B, createdAt: at(11 + index) });
+    await expect(watch()).resolves.toMatchObject({ queued });
+  });
+
+  it("stops looking back at a run that passed", async () => {
+    github.fail(repo, INTEGRATION, { id: 1, createdAt: at(10) }, vitestLog(["one"]));
+    green(2, at(11));
+    github.notStarted(repo, INTEGRATION, { id: 3, createdAt: at(12) });
+    await expect(watch()).resolves.toMatchObject({ queued: 1 });
+    expect(reads("/runs/1/jobs")).toBe(0);
+  });
+
+  it("stays red and tries again when the jobs cannot be read", async () => {
+    github.notStarted(repo, INTEGRATION, { id: 1 });
+    github.override = (url) => (url.pathname.endsWith("/jobs") ? new Response("{}", { status: 500 }) : undefined);
+    await watch();
+    expect(state()).toMatchObject({ conclusion: "failure", reported: [] });
+    expect(state().notRun).toBeUndefined();
+    github.override = () => undefined;
+    await expect(watch()).resolves.toMatchObject({ queued: 1 });
+    expect(state().notRun).toMatchObject({ runId: 1 });
+  });
+
+  it("reports an older run without steps that carries no note, and goes on to the failure behind it", async () => {
+    github.fail(repo, INTEGRATION, { id: 1, createdAt: at(10) }, vitestLog(["one"]));
+    github.notStarted(repo, INTEGRATION, { id: 2, sha: "c".repeat(40), createdAt: at(11) }, null);
+    github.jobs.set(2, [job(20, [])]);
+    github.jobs.get(2)![0].name = "release";
+    github.notStarted(repo, INTEGRATION, { id: 3, sha: SHA_B, createdAt: at(12) });
+    await watch();
+    const briefs = ciTasks().map((task) => `${task.proposedChange}\n${task.reflectionText}`).join("\n");
+    expect(briefs).toContain("job release, step");
+    expect(briefs).toContain("suite > one");
+    await expect(watch()).resolves.toMatchObject({ queued: 0, noted: 0 });
+  });
+
+  it("asks for no more logs in a mixed run than the first three failed jobs", async () => {
+    github.fail(repo, INTEGRATION, { id: 1 }, vitestLog(["one"]));
+    github.jobs.set(1, [job(10, []), job(11, failedStep), job(12, failedStep), job(13, failedStep)]);
+    github.logs.set(11, "boom");
+    github.logs.set(12, "boom");
+    await expect(watch()).resolves.toMatchObject({ queued: 1 });
+    expect([10, 11, 12, 13].map((id) => reads(`/jobs/${id}/logs`))).toEqual([0, 1, 1, 0]);
+  });
+
+  it("spends the log budget on every branch's newest failure before an older one", async () => {
+    github.fail(repo, INTEGRATION, { id: 1, createdAt: at(10) }, "x".repeat(19 * 1024 * 1024));
+    github.jobs.set(1, [job(10, failedStep), job(11, failedStep), job(12, failedStep)]);
+    github.logs.set(11, "x".repeat(19 * 1024 * 1024));
+    github.logs.set(12, "x".repeat(5 * 1024 * 1024));
+    github.notStarted(repo, INTEGRATION, { id: 2, sha: SHA_B, createdAt: at(11) });
+    github.fail(repo, "main", { id: 4 }, "x".repeat(3 * 1024 * 1024));
+    await watch();
+    expect(ciTasks().some((task) => task.description.includes("on main"))).toBe(true);
+  });
+
+  it("reports a re-run of a run that did not start, and does not keep its old label", async () => {
+    github.notStarted(repo, INTEGRATION, { id: 1 });
+    await watch();
+    github.runs.clear();
+    github.fail(repo, INTEGRATION, { id: 1, attempt: 2 }, vitestLog(["one"]));
+    github.override = (url) => (url.pathname.endsWith("/logs") ? new Response("{}", { status: 429 }) : undefined);
+    await watch();
+    expect(state().notRun).toBeUndefined();
+    github.override = () => undefined;
+    await expect(watch()).resolves.toMatchObject({ queued: 1 });
+  });
+
+  it("ignores a stored label that is not valid", () => {
+    const valid = { conclusion: "failure", sha: SHA_A, runId: 1, at: at(10), reported: [] };
+    writeMetadataValue(ciStateKey(PROJECT), JSON.stringify({ main: { ...valid, notRun: { sha: "x", runId: 1, attempt: 1, at: at(10), reason: "r" } } }));
+    expect(readCiState(PROJECT).main.notRun).toBeUndefined();
+    writeMetadataValue(ciStateKey(PROJECT), JSON.stringify({ main: { ...valid, notRun: { sha: SHA_A, runId: 1, attempt: 1, at: at(10), reason: `\u0000${"y".repeat(400)}` } } }));
+    expect(readCiState(PROJECT).main.notRun!.reason).toBe("y".repeat(200));
   });
 });

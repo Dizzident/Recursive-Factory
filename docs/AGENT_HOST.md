@@ -153,6 +153,21 @@ modes or a wrong owner, refusal to start with wrong permissions, stale socket re
 that a project user's connect fails with `EACCES` needs root (`it.skipIf(!root)`): it runs only when the suite runs as
 root (for example `npm run docker:test`); elsewhere the mode and owner checks stand in for it.
 
+## Network
+
+`app` is on the compose `default` network and `agent-host` on its own, `agents` (`docker-compose.yml`): a normal bridge,
+because the host needs Claude, npm and git. The two talk over the socket, so the host needs no network path to the app.
+This reduces the agents' path to the app's login and does not close it (threat model Known gap 58).
+
+`scripts/check-agent-host-network.sh` (operator; both deploy scripts run it) checks the running containers. A throwaway
+container on the app's network must reach the app (the control, without which a blocked probe proves nothing). From
+inside `agent-host`, the app's addresses, the host's Docker gateways on the published port and a non-loopback published
+address must be blocked, and `registry.npmjs.org:443` must connect. Anything it cannot read or run is a failure.
+
+Rollout: run `deploy-agent-host.sh` **first**, then `deploy-web.sh`. The other way round the web deploy's network check
+fails, because the old agent host is still on the app's network. This needs a running app with
+`dist/agent-host-ctl.js` (see "Deploys without an outage").
+
 ## Pause, resume, drain
 
 **pause(conversation)**: if a turn is running, wait for its `result` (up to `pauseTimeoutMs`, default 10 minutes, or the

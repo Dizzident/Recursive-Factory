@@ -34,9 +34,14 @@ export default async function PlaybooksPage({ searchParams }: { searchParams: Pr
             Reusable, scheduled or on-demand agent runbooks that watch and improve your applications. Findings land in the attention inbox.
           </p>
         </div>
-        <Link href="/playbooks/new" className="rf-button-primary">
-          New Playbook
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/playbooks/developer-profile" className="rf-button-secondary">
+            Developer Profile
+          </Link>
+          <Link href="/playbooks/new" className="rf-button-primary">
+            New Playbook
+          </Link>
+        </div>
       </div>
 
       {params.toast ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Playbook {params.toast}.</p> : null}

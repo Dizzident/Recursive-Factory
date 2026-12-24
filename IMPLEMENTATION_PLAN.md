@@ -940,7 +940,31 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 ## Application update it-725: Team Manager (s-1410)
 
-- [x] Team Manager playbook for p-recursive-factory, every 30 minutes and in the daily cycle (data schema v26)
+- [x] Team Manager playbook for p-recursive-factory, every 30 minutes and in the daily cycle (data schema v27)
 - [x] Stuck-work detection, the closed and capped operation list, gates per accepted choice
 - [x] Improvement and policy backlog, digest section, workflow owner of change delivery and incident
 - [ ] A person watches the first scheduled runs with a real Claude call (not done in the session)
+## Application update it-778 (s-1384): CI runs GitHub did not start
+
+- [x] it-778: a red run whose failed jobs have no steps and GitHub's "not started" note is labelled "CI did not run" next to the red state, and the older failure behind it is still reported; red state and task queueing unchanged (`lib/ci-watch/`, `tests/ci-watch*.test.*`)
+- [ ] it-778, for a person: after deploy, check against real GitHub the step list of a never-started job, the annotation endpoint for its job id, and the token permission it needs
+
+## Application update it-806 (s-1417): the agent host on its own network
+
+- [x] it-806: `agent-host` is on its own Docker network and both deploy scripts run `scripts/check-agent-host-network.sh` (`tests/agent-host-network.test.ts`); the path to the app is reduced and still open (threat model Known gap 58)
+- [ ] it-806, person: run `bash scripts/deploy-agent-host.sh`, then `bash scripts/deploy-web.sh`, confirm every network check line passes, and record the result in threat-model Known gap 58 and the security change log
+## Application update it-776 (s-1389): developer profile, Part A
+
+- [x] it-776 Part A: a versioned developer profile per project (`lib/developer-profile.ts`, data schema 26), its screen `/playbooks/developer-profile`, its section in the plan and execution prompts, and the finished-work check (`tests/developer-profile*.test.ts`)
+- [ ] it-776 Part B, own task: the developer review (daily), its proposals and the screen that shows and answers them, promotion from report to enforce, and who judges a false positive. Its proposals must not reach a prompt until they pass the owners' instruction gate and a person accepts them (condition of dec-7f74eaba5dec); it must not call `saveDeveloperProfile` on its own
+- [ ] it-776 Part C, own task: seed the profile of p-recursive-factory, every rule in report mode, unmatched files enforce. It must list every tracked file type (notes below) so it cannot block its own work
+
+Notes for Part C. Measured with `git ls-files` at 00e5dc7 on 2026-12-23, counted by extension, or by name where there is none:
+TypeScript `*.ts` 437, `*.tsx` 103, `*.mts` 1; JavaScript `*.mjs` 16 (list `*.js` and `*.cjs` too; none tracked); Markdown `*.md` 67; JSON `*.json` 6; YAML `*.yml` 2 (list `*.yaml` too); shell `*.sh` 4; CSS `*.css` 1; `Dockerfile`; text `*.txt` 4; images `*.jpg` 4; `.env.example`, `.gitignore`, `.gitattributes`, `.dockerignore`, `LICENSE`, `claude` (the fixture `tests/fixtures/bin/claude`). No SQL or HTML file is tracked. Count again before seeding.
+The word check refuses some rules the request lists ("logs through getLogger", "Database access only through better-sqlite3"): reword them or leave them to the owners' instruction files.
+
+
+## Application update it-668 (s-1415): temp files that sessions cannot delete
+
+- [x] it-668, prompt rule: the execution prompt says to put scratch files and test logs in a `mktemp -d` folder and report what is left (`buildExecutionPrompt`)
+- [ ] it-668, person: cleanup not built. A private `TMPDIR` per conversation under `/run/rft` that the app removes after the session ends is two weakenings that no person has accepted. To build it, a person records an acceptance, then it is planned again.

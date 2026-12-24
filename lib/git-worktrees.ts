@@ -34,6 +34,14 @@ export function integrationWorktreePath(sourceCodeRoot: string, projectId: strin
   return join(sourceCodeRoot, projectId, "integration");
 }
 
+/**
+ * A second worktree that has rf/integration checked out while the integration worktree is detached for a trial merge, so
+ * that git still refuses to check the branch out, or force it elsewhere, from another worktree. It holds no files.
+ */
+export function integrationHoldPath(sourceCodeRoot: string, projectId: string): string {
+  return join(sourceCodeRoot, projectId, "integration-hold");
+}
+
 export function defaultSessionBranch(sessionId: string): string {
   return `rf/session-${sessionId}`;
 }
@@ -437,8 +445,9 @@ export function removeProjectWorktrees(input: { projectId: string; sourceCodeRoo
   const projectRoot = join(sourceCodeRoot, projectId);
   const { sharedRepoPath, worktreesRoot } = projectCheckoutPaths(sourceCodeRoot, projectId);
   const integration = integrationWorktreePath(sourceCodeRoot, projectId);
+  const hold = integrationHoldPath(sourceCodeRoot, projectId);
   const present = (path: string) => Boolean(lstatSync(path, { throwIfNoEntry: false }));
-  if (mode === "mock" || (!present(worktreesRoot) && !present(integration))) {
+  if (mode === "mock" || ![worktreesRoot, integration, hold].some(present)) {
     return;
   }
   const keep = (path: string, reason: string) => {
@@ -521,10 +530,12 @@ export function removeProjectWorktrees(input: { projectId: string; sourceCodeRoo
   if (sessions.failed.length) {
     logger.warn("some session worktrees of a deleted project could not be removed", { projectId, sessionIds: sessions.failed });
   }
-  if (present(integration) && mayRemove([], false)(integration)) {
-    const removed = git(sharedRepoPath, ["worktree", "remove", "--force", integration]);
-    if (!removed.ok) {
-      keep(integration, removed.errorDescription);
+  for (const path of [integration, hold]) {
+    if (present(path) && mayRemove([], false)(path)) {
+      const removed = git(sharedRepoPath, ["worktree", "remove", "--force", path]);
+      if (!removed.ok) {
+        keep(path, removed.errorDescription);
+      }
     }
   }
   logger.info("worktrees of a deleted project cleaned up", { projectId, removed: sessions.removed, kept: sessions.kept });

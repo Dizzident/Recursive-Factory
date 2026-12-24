@@ -298,7 +298,8 @@ describe("merging with real git", () => {
     expect(push).toHaveBeenCalledTimes(1);
     const input = (push.mock.calls[0] as unknown as [Record<string, unknown>])[0];
     expect(input).toMatchObject({ parentRepositoryPath: integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT), defaultBranch: defaultBranch(), accessToken: "token-admin" });
-    expect(input.branch).toBeUndefined(); // HEAD of the integration worktree: rf/integration
+    // By name and by the commit that passed, not whatever the integration worktree has checked out.
+    expect(input).toMatchObject({ branch: "rf/integration", expectedCommit: git(shared(), "rev-parse", "rf/integration") });
     expect(getProjectIntegrationState(PROJECT).note).toContain("Pushed to rf/integration");
   });
 

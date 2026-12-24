@@ -8,6 +8,7 @@ import {
   githubRemoteUrl,
   mirrorDefaultHasHeld,
   pushParentDefaultBranchToGitHub,
+  PUSH_BRANCH_MOVED,
   pushReviewBranchToGitHub
 } from "@/lib/git-network";
 import type { GitNetworkContext } from "@/lib/git-network";
@@ -570,6 +571,8 @@ export function pushSessionBranch(input: {
   branch?: string;
   /** The only branches this push may write. By default just `fallbackBranch`. */
   reviewBranches?: readonly string[];
+  /** With `branch`: send it only while it is at this commit, else fail with `PUSH_BRANCH_MOVED`. */
+  expectedCommit?: string;
   accessToken: string;
   mode?: GitRuntimeMode;
 }): RuntimeResult<SessionBranchPush> | RuntimeFailure {
@@ -612,7 +615,14 @@ export function pushSessionBranch(input: {
   if (isRescueBranch(branch) || !SAFE_BRANCH_NAME.test(branch) || branch === input.defaultBranch) {
     return { ok: false, error: "git_failure", errorDescription: `Refusing to push branch "${branch}".` };
   }
-  const commits = aheadOf(`refs/heads/${branch}`);
+  // Before counting: a branch reset to the default one, or deleted, must not pass for one with nothing to push.
+  if (input.expectedCommit !== undefined) {
+    const tip = git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
+    if (!tip.ok || tip.value.stdout.trim() !== input.expectedCommit) {
+      return { ok: false, error: "git_failure", errorDescription: PUSH_BRANCH_MOVED };
+    }
+  }
+  const commits = aheadOf(input.expectedCommit ?? `refs/heads/${branch}`);
   if (commits === 0) {
     return { ok: true, value: { pushed: false, branch, reason: "nothing_to_push" } };
   }
@@ -622,7 +632,8 @@ export function pushSessionBranch(input: {
     checkoutPath: input.parentRepositoryPath,
     branch,
     defaultBranch: input.defaultBranch,
-    reviewBranches: [input.fallbackBranch, ...(input.reviewBranches ?? [])]
+    reviewBranches: [input.fallbackBranch, ...(input.reviewBranches ?? [])],
+    expectedCommit: input.expectedCommit
   });
   if (!push.ok) {
     return push;

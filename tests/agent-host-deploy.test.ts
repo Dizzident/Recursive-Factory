@@ -80,7 +80,7 @@ describe("entrypoint", () => {
 });
 
 describe("deploy scripts", () => {
-  for (const name of ["deploy-web.sh", "deploy-agent-host.sh", "container-entrypoint.sh"]) {
+  for (const name of ["deploy-web.sh", "deploy-agent-host.sh", "container-entrypoint.sh", "check-agent-host-network.sh"]) {
     it(`${name} is executable and valid bash`, () => {
       accessSync(resolve(root, "scripts", name), constants.X_OK);
       expect(spawnSync("bash", ["-n", resolve(root, "scripts", name)]).status).toBe(0);
@@ -121,8 +121,13 @@ describe("the web deploy checks token isolation", () => {
   const CHECK = "exec -T app node scripts/check-git-token-isolation.mjs";
   const STATUS = "exec -T app node dist/agent-host-ctl.js status";
 
-  /** Runs deploy-web.sh with a `docker compose` and a `curl` that do nothing but record and fail as told. */
-  function deploy(fails: { status?: boolean; isolation?: boolean }) {
+  const NETWORK = ["ps -q app", "ps -q agent-host", "port app 3000"];
+
+  /**
+   * Runs deploy-web.sh with a `docker compose`, a `docker` and a `curl` that only record and fail as told. `network`
+   * makes the agent host's probes connect to the app (tests/agent-host-network.test.ts covers the check itself).
+   */
+  function deploy(fails: { status?: boolean; isolation?: boolean; network?: boolean }) {
     const bin = makeTempDir("rf-deploy-");
     const log = join(bin, "compose.log");
     const fake = (name: string, body: string) => {
@@ -131,22 +136,57 @@ describe("the web deploy checks token isolation", () => {
     };
     fake(
       "compose",
-      `echo "$@" >> "${log}"\ncase "$*" in\n  "${STATUS}") exit ${fails.status ? 2 : 0};;\n  "${CHECK}") exit ${fails.isolation ? 1 : 0};;\nesac`
+      [
+        `echo "$@" >> "${log}"`,
+        'case "$*" in',
+        `  "${STATUS}") exit ${fails.status ? 2 : 0};;`,
+        `  "${CHECK}") exit ${fails.isolation ? 1 : 0};;`,
+        '  "ps -q app") echo appid;;',
+        '  "ps -q agent-host") echo hostid;;',
+        '  "port app 3000") echo 127.0.0.1:3000;;',
+        "esac"
+      ].join("\n")
+    );
+    fake(
+      "docker",
+      [
+        'case "$*" in',
+        '  *"{{.Image}}"*) echo sha256:abc;;',
+        '  *IPAddress*) echo "rf_default 172.18.0.2";;',
+        "  *Gateway*) echo 172.19.0.1;;",
+        '  run*|*"registry.npmjs.org 443") echo CONNECTED;;',
+        `  exec*) echo ${fails.network ? "CONNECTED" : '"BLOCKED ECONNREFUSED"'};;`,
+        "esac"
+      ].join("\n")
     );
     fake("curl", "exit 0");
     const result = spawnSync("bash", [resolve(root, "scripts", "deploy-web.sh")], {
-      env: { PATH: `${bin}:${process.env.PATH}`, COMPOSE: join(bin, "compose") } as unknown as NodeJS.ProcessEnv,
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        COMPOSE: join(bin, "compose"),
+        DOCKER: join(bin, "docker")
+      } as unknown as NodeJS.ProcessEnv,
       encoding: "utf8",
       timeout: 20_000
     });
     return { status: result.status, out: result.stdout, err: result.stderr, calls: readFileSync(log, "utf8").trim().split("\n") };
   }
 
-  it("passes, and says Done, only when the host status and the check both pass", () => {
+  it("passes, and says Done, only when the host status and both checks pass", () => {
     const result = deploy({});
     expect(result.status).toBe(0);
-    expect(result.calls.slice(-2)).toEqual([STATUS, CHECK]);
+    expect(result.calls.slice(-5)).toEqual([STATUS, CHECK, ...NETWORK]);
     expect(result.out).toContain("Done:");
+    expect(result.out).toContain("reduced, not closed");
+  });
+
+  it("fails after a failed network check, saying the new app is already live and what to run", () => {
+    const result = deploy({ network: true });
+    expect(result.status).toBe(1);
+    expect(result.err).toMatch(/network check did not pass\. The new app is ALREADY LIVE and was not rolled back/);
+    expect(result.err).toContain("scripts/deploy-agent-host.sh");
+    expect(result.err).toContain("bash scripts/check-agent-host-network.sh");
+    expect(result.out).not.toContain("Done:");
   });
 
   it("fails after a failed check, saying the new app is already live", () => {
@@ -154,13 +194,14 @@ describe("the web deploy checks token isolation", () => {
     expect(result.status).toBe(1);
     expect(result.err).toMatch(/ALREADY LIVE and was not rolled back/);
     expect(result.err).toContain(CHECK);
+    expect(result.calls.slice(-4)).toEqual([CHECK, ...NETWORK]);
     expect(result.out).not.toContain("Done:");
   });
 
   it("still runs the check when the host status fails, and fails", () => {
     const result = deploy({ status: true });
     expect(result.status).toBe(1);
-    expect(result.calls.at(-1)).toBe(CHECK);
+    expect(result.calls.slice(-4)).toEqual([CHECK, ...NETWORK]);
     expect(result.err).toMatch(/cannot reach the agent host/);
     expect(result.out).not.toContain("Done:");
   });
