@@ -95,7 +95,7 @@ export const PLAYBOOK_TEMPLATES: PlaybookTemplate[] = [
     trigger: { kind: "cron", cron: "0 */6 * * *" },
     instructions: [
       COMMON_INSTRUCTIONS,
-      "Flag anything that would make the next deploy fail or that is drifting: disk or database growth, a scheduler job that keeps failing or never runs, failing CI on the default branch, Claude CLI version drift, missing configuration, and the agent host: an unreachable host or a protocol mismatch between the app and the host, a host that stays draining, or conversations that stay paused (they should be resumed within minutes of a host update). Inspect the repository (Dockerfile, compose file, scripts) when it helps to judge a finding."
+      "Flag anything that would make the next deploy fail or that is drifting: disk or database growth, a scheduler job that keeps failing or never runs, failing CI on the default branch, Claude CLI version drift, missing configuration, and the agent host: an unreachable host or a protocol mismatch between the app and the host, a host that stays draining, or conversations that stay paused (they should be resumed within minutes of a host update). Judge session failures as the number failed while working out of the working-session count; plans closed without work are not failures. Inspect the repository (Dockerfile, compose file, scripts) when it helps to judge a finding."
     ].join("\n\n"),
     promptTemplate: [
       "Check the deployment of project {{project_name}}. Current time: {{now}} (UTC).",

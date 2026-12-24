@@ -127,7 +127,7 @@ characters with a visible truncation marker. The output is available as `{{colle
 | Collector | Content |
 | --- | --- |
 | `app_logs` | warn/error entries of the last N hours from `RF_LOG_DIR` files, de-duplicated by message with counts, first/last seen, most frequent first |
-| `sessions` | counts by status, stalled sessions (`hasLiveRuntimeForAppSession`), success rate, branch push outcomes |
+| `sessions` | counts by status, stalled sessions (`hasLiveRuntimeForAppSession`), success rate, branch push outcomes. Plans closed without work (rejected, sent back for replanning, released after interrupted planning, or closed by the v11 upgrade, and with no agent conversation) are counted as `closed_without_work`, not `failed`, and left out of the success rate. Opening such a session's page connects a conversation, so it then counts as failed |
 | `costs` | Claude spend in the window from the cost ledger, per day, source and playbook |
 | `improvement_queue` | open improvement tasks (queued, testing, approved), oldest first, with age |
 | `playbook_runs` | latest run of every other playbook of the project and unacknowledged attention items |
