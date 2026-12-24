@@ -200,7 +200,7 @@ export const ownerReview = guarded(async (context, bag) => {
   if (!bag.inspection || !isReviewable(bag.inspection)) return { status: "skipped", detail: "The work did not pass its checks, so there is nothing to review yet.", silent: true };
   if (!hasOwners(run.projectId)) return { status: "skipped", skip: "unavailable", detail: "This project has no owner playbooks.", silent: true };
   const runner = deps.finishedWork?.runner ?? defaultCheckoutRunner;
-  bag.change ??= (deps.finishedWork?.owner?.change ?? ((id: string) => readSessionChange(id, runner)))(sessionId).catch(() => undefined);
+  bag.change ??= (deps.finishedWork?.owner?.change ?? ((id: string) => readSessionChange(id, runner, deps.finishedWork?.gitMode)))(sessionId).catch(() => undefined);
   const change: ChangeSet | undefined = await bag.change;
   if (!change) return { status: "done", outcome: "escalate", summary: "The app could not read what this work changed.", data: { unreadable: true } };
   // The Architect may only be left out when this run's acceptance waits for a Security review.

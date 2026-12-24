@@ -38,7 +38,9 @@ import {
   listAllProjects,
   listSessionsForProject,
   patchSession,
-  transitionSessionStatus
+  transitionSessionStatus,
+  integrationHeadKey,
+  writeMetadataValue
 } from "@/lib/mock-db";
 import type { IntegrationState, Session } from "@/lib/types";
 import { emitWorkflowSignal } from "@/lib/workflows/signals";
@@ -77,7 +79,7 @@ const TRUE_HISTORY_CONFIG = onCommandLine([
  * The merge's settings that decide how files combine, given on the command line so that config an agent can write does
  * not. What a command-line value cannot replace (drivers, merge options) is refused first (`findMergeOverrides`).
  */
-const PINNED_MERGE_CONFIG = onCommandLine([
+export const PINNED_MERGE_CONFIG = onCommandLine([
   "rerere.enabled=false", // a recorded resolution would settle a conflict with text from neither side
   "merge.default=text",
   "merge.renormalize=false",
@@ -959,6 +961,8 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       );
     }
   }
+  // What a later carried acceptance may compare against: rf/integration only where this merge left it.
+  if (mode !== "mock") writeMetadataValue(integrationHeadKey(projectId), mergedCommit!);
   setState(session, { status: "merged", mergedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined });
   const previous = getProjectIntegrationState(projectId);
   const mergedSessionIds = previous.mergedSessionIds.includes(session.id) ? previous.mergedSessionIds : [...previous.mergedSessionIds, session.id];

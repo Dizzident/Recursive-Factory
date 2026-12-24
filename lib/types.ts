@@ -816,7 +816,7 @@ export type OwnerVerdict = (
   | { decision: "approve"; summary: string }
   | { decision: "request_changes"; summary: string; reasons: string[]; instructionProposal?: InstructionProposalInput }
   | { decision: "escalate"; summary: string; recommendation: string }
-) & { hardStops?: HardStopFinding[]; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string };
+) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string }>; /** Security's answer on what changed since a person accepted an earlier commit. */ sinceAcceptance?: { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string }; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string };
 
 export interface OwnerRunRecord {
   kind: "consult" | "review" | "plan_review" | "joint_review" | "joint_reply" | "joint_chair";
@@ -1007,7 +1007,12 @@ export interface DecisionOption {
 export type DecisionAction =
   | { type: "approve_plan"; sessionId: string }
   /** `instructionVersions`: the builder-instruction versions this decision shows; only its yes activates those. */
-  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string }
+  /**
+   * `reviewedCommit`: the commit both checked and reviewed by the owners. `base`: the rf/integration tip then, when it was
+   * where the app's last merge left it. `weakenings`: the files the question showed as weakening a security policy, or
+   * possibly. An acceptance of it may carry forward (lib/autonomy/acceptance-carry.ts).
+   */
+  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[] }
   /** The review of a merged change into rf/integration needs a person (lib/integration-review.ts). */
   | { type: "integration_review"; sessionId: string; tree: string }
   | { type: "agent_question"; sessionId: string }

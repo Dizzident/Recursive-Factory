@@ -32,6 +32,7 @@ import { postOwnersChat } from "@/lib/owners-chat";
 import { capText, redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import { hasVisibleText, HARD_STOPS } from "@/lib/autonomy/policy";
 import { QUALITY_VERDICT_SCHEMA, VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
+import type { WeakeningVerdict } from "@/lib/playbooks/weakening-clearance";
 import type { ConsultAnswer, HardStopFinding, InstructionProposalInput, OwnerRunRecord, OwnerVerdict, Playbook, PlaybookCollectorId, PlaybookRun } from "@/lib/types";
 
 const logger = getLogger("playbooks.owner-run");
@@ -145,6 +146,37 @@ function parseStopFindings(value: unknown): HardStopFinding[] | undefined {
   return findings.length ? findings : undefined;
 }
 
+/**
+ * Security's verdicts on whether a change weakens a security document. Anything unclear is `cannot_judge`: an unknown
+ * value, a reason with no visible text, a malformed entry and entries that disagree about one file. Every entry is read.
+ * A file with no entry counts as `cannot_judge` where it is used (weakening-clearance.ts).
+ */
+function parseWeakeningVerdicts(value: unknown): WeakeningVerdict[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  const found = new Map<string, WeakeningVerdict>();
+  for (const entry of Array.isArray(value) ? value : []) {
+    const item = (entry ?? {}) as Record<string, unknown>;
+    const file = (typeof item.file === "string" && normalizeRepoPath(item.file)) || "(unnamed file)";
+    const hasReason = hasVisibleText(str(item.reason, 600));
+    const known = item.verdict === "weakens" || item.verdict === "does_not_weaken" || item.verdict === "cannot_judge";
+    const verdict: WeakeningVerdict["verdict"] = known && (hasReason || item.verdict === "weakens") ? (item.verdict as WeakeningVerdict["verdict"]) : "cannot_judge";
+    const reason = hasReason ? prose(item.reason, 600) : "No usable reason was given.";
+    const earlier = found.get(file);
+    if (!earlier) found.set(file, { file: redactText(file).slice(0, 300), verdict, reason });
+    else if (earlier.verdict !== verdict) found.set(file, { ...earlier, verdict: "cannot_judge", reason: "Its entries about this file disagree." });
+  }
+  return [...found.values()];
+}
+
+/** Security's answer on what changed since a person's acceptance; anything unclear is `cannot_judge`. */
+function parseSinceAcceptance(value: unknown): { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string } | undefined {
+  if (value === undefined || value === null) return undefined;
+  const item = (typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const hasReason = hasVisibleText(str(item.reason, 600));
+  const known = item.verdict === "new_weakening" || (item.verdict === "no_new_weakening" && hasReason);
+  return { verdict: known ? (item.verdict as "new_weakening" | "no_new_weakening") : "cannot_judge", reason: hasReason ? prose(item.reason, 600) : "No usable reason was given." };
+}
+
 /** A missing or malformed proposal is dropped; it never changes the verdict. */
 function parseInstructionProposal(value: unknown): InstructionProposalInput | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -214,7 +246,9 @@ export function parseVerdict(raw: string): OwnerVerdict | undefined {
   if (!summary) return undefined;
   const hardStops = parseStopFindings(obj.hardStops);
   const ownersChat = prose(obj.ownersChat, 1000);
-  const withStops = <T extends object>(verdict: T) => ({ ...verdict, ...(hardStops ? { hardStops } : {}), ...(ownersChat ? { ownersChat } : {}) });
+  const weakeningVerdicts = parseWeakeningVerdicts(obj.weakeningVerdicts);
+  const sinceAcceptance = parseSinceAcceptance(obj.sinceAcceptance);
+  const withStops = <T extends object>(verdict: T) => ({ ...verdict, ...(hardStops ? { hardStops } : {}), ...(weakeningVerdicts ? { weakeningVerdicts } : {}), ...(sinceAcceptance ? { sinceAcceptance } : {}), ...(ownersChat ? { ownersChat } : {}) });
   if (obj.decision === "approve") return withStops({ decision: "approve" as const, summary });
   if (obj.decision === "request_changes") {
     const all = (Array.isArray(obj.reasons) ? obj.reasons : []).map((reason) => prose(reason, MAX_REASON_CHARS)).filter(Boolean);

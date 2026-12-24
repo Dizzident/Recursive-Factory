@@ -62,6 +62,9 @@ function verdictsBy(map: { Architect?: Verdict; Security?: Verdict }, seen: Clau
 
 const change = (files: string[], diffs: Record<string, string> = {}) => async (): Promise<ChangeSet> => ({ files, diffs });
 const APPROVE = { decision: "approve", summary: "Fits the design." };
+/** An approval that also gives Security's verdict that the change to each file weakens nothing. */
+const approveClearing = (...files: string[]) => ({ ...APPROVE, weakeningVerdicts: files.map((file) => ({ file, verdict: "does_not_weaken", reason: "It only records." })) });
+const APPROVE_LOG = approveClearing("docs/security/change-log.md");
 
 beforeEach(() => {
   clearBusyProject();
@@ -206,7 +209,7 @@ describe("owner review gate on finished work", () => {
     const result = await evaluateFinishedSession(session.id, {
       runner: fakeRunner().runner,
       hasScript,
-      owner: { change: change(["docs/security/host-safety-list.md"], { "docs/security/host-safety-list.md": "+- `mkfs`" }), oneShot: verdictsBy({ Security: { decision: "approve", summary: "Adds an entry; stricter." } }) }
+      owner: { change: change(["docs/security/host-safety-list.md"], { "docs/security/host-safety-list.md": "+- `mkfs`" }), oneShot: verdictsBy({ Security: { ...approveClearing("docs/security/host-safety-list.md"), summary: "Adds an entry; stricter." } }) }
     });
     expect(result.action).toBe("asked");
     const [decision] = listAttentionItems({ status: "open" });
@@ -227,12 +230,22 @@ describe("owner review gate on finished work", () => {
     expect(listAttentionItems({ status: "open" })[0].detail).toContain("weakens a security policy");
 
     const tighten = executingSession();
+    const other = "docs/security/logging.md";
     const ok = await evaluateFinishedSession(tighten.id, {
       runner: fakeRunner().runner,
       hasScript,
-      owner: { change: change([file], { [file]: "+Agents must never print environment variables." }), oneShot: verdictsBy({ Security: APPROVE }) }
+      owner: { change: change([other], { [other]: "+Agents must never print environment variables." }), oneShot: verdictsBy({ Security: approveClearing(other) }) }
     });
     expect(ok.action).toBe("accepted");
+
+    // The security policy itself is a protected file: even a tightening asks.
+    const policy = executingSession();
+    const asked = await evaluateFinishedSession(policy.id, {
+      runner: fakeRunner().runner,
+      hasScript,
+      owner: { change: change([file], { [file]: "+Agents must never print environment variables." }), oneShot: verdictsBy({ Security: approveClearing(file) }) }
+    });
+    expect(asked.action).toBe("asked");
   });
 });
 
@@ -252,7 +265,7 @@ describe("the change-log follow-up", () => {
     ["a truncated diff", `${logDiff()}\n+- 2026-12-`]
   ];
   const docTasks = (sessionId: string) => listImprovementTasks().filter((task) => task.type === "documentation_update" && task.description.includes(`from ${sessionId} in`));
-  const finish = (sessionId: string, changed: () => Promise<ChangeSet>, verdict: Verdict = APPROVE) =>
+  const finish = (sessionId: string, changed: () => Promise<ChangeSet>, verdict: Verdict = APPROVE_LOG) =>
     evaluateFinishedSession(sessionId, { runner: fakeRunner().runner, hasScript, owner: { change: changed, oneShot: verdictsBy({ Security: verdict }), repoRoot: "/nonexistent" } });
 
   it("counts only an added line that starts with this session's entry", () => {
@@ -323,7 +336,7 @@ describe("the change-log follow-up", () => {
       });
       if (over.optionId !== "") answerDecisionItem(item.id, { optionId: over.optionId ?? "approve", text, answeredByUserId: over.userId ?? "u-admin", answeredAt: "2026-12-22T18:48:00.000Z" });
     };
-    const review = async (sessionId: string, verdict: { decision: string; summary: string; reasons?: string[] } = APPROVE) => {
+    const review = async (sessionId: string, verdict: { decision: string; summary: string; reasons?: string[] } = APPROVE_LOG) => {
       const seen: ClaudeOneShotInput[] = [];
       const files = ["Dockerfile", LOG];
       const [match] = ownerMatches(PROJECT, files);
@@ -479,16 +492,16 @@ describe("the change-log follow-up", () => {
     const [match] = ownerMatches(PROJECT, files);
     for (const [name, diff] of notOwn(session.id)) {
       clearQueuedTasks();
-      const decision = await reviewChangeAsOwner(session.id, match, { files, diffs: { [LOG]: diff } }, { oneShot: verdictsBy({ Security: APPROVE }), repoRoot: "/nonexistent" });
+      const decision = await reviewChangeAsOwner(session.id, match, { files, diffs: { [LOG]: diff } }, { oneShot: verdictsBy({ Security: APPROVE_LOG }), repoRoot: "/nonexistent" });
       expect(decision.alreadyLogged, name).toBeUndefined();
       expect(recordSecurityChanges(session.id, [decision]), name).toHaveLength(1);
     }
   });
 
   it.each([
-    ["accepted", APPROVE, {}, "approved"],
+    ["accepted", APPROVE_LOG, {}, "approved"],
     ["escalated by the owner", { decision: "escalate", summary: "A person must choose.", recommendation: "Choose." }, {}, "escalate"],
-    ["escalated for weakening a policy", APPROVE, { "docs/security/policy.md": "-Agents must never read the database.\n+Agents may read the database." }, "escalate"]
+    ["escalated for weakening a policy", APPROVE_LOG, { "docs/security/policy.md": "-Agents must never read the database.\n+Agents may read the database." }, "escalate"]
   ] as const)("leaves the decision as it is when the line is there: %s", async (_name, verdict, extra, status) => {
     owners();
     const session = executingSession();
@@ -1276,7 +1289,7 @@ describe("Security coverage of lib/mock-db.ts", () => {
   describe("and the change-log follow-up", () => {
     const run = async (files: string[], diffs: Record<string, string>) => {
       const session = executingSession();
-      expect((await accept(session.id, files, diffs, { Architect: APPROVE, Security: APPROVE })).action).toBe("accepted");
+      expect((await accept(session.id, files, diffs, { Architect: APPROVE, Security: APPROVE_LOG })).action).toBe("accepted");
       return docTasksFor(session.id);
     };
     const LOG = "docs/security/change-log.md";

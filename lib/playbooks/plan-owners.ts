@@ -18,6 +18,8 @@ import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { normalizeRepoPath } from "@/lib/playbooks/ownership";
 import { classifyDiffPolicyChange, classifyDocPolicyChange, splitDiffLines } from "@/lib/playbooks/policy-diff";
 import { capText, redactText } from "@/lib/playbooks/text";
+import { REDACTED } from "@/lib/logging/redaction-patterns";
+import type { DocumentFinding } from "@/lib/playbooks/weakening-clearance";
 import { ProjectFileError, readProjectFile } from "@/lib/project-files";
 import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import type { ImprovementTask, Playbook } from "@/lib/types";
@@ -192,48 +194,88 @@ function missingLines(a: string, b: string): string[] {
   });
 }
 
+/** A planned change to a security document, as far as it could be compared: what Security is shown and judges. */
+export interface PlannedDocument extends DocumentFinding {
+  planned: { removed: string[]; added: string[] };
+}
+
+export interface PlannedSecurityChanges {
+  /** Findings as sentences for the person: what a word check or a hard reason found, and what cannot be compared. */
+  weakens: string[];
+  /** The part of `weakens` that could not be compared: nothing clears it. */
+  unknown: string[];
+  documents: PlannedDocument[];
+}
+
 /**
- * Planned changes to security documents that would weaken them, or that cannot be compared, as sentences for the person.
- * `codeRoot` is the checkout the plan reads. The real diff is checked again when the work is finished.
+ * What a plan's documentation changes would do to the security documents. `codeRoot` is the checkout the plan reads.
+ * The real diff is checked again when the work is finished.
  */
-export function plannedSecurityWeakening(projectId: string, tasks: readonly ImprovementTask[], codeRoot: string): string[] {
+export function plannedSecurityChanges(projectId: string, tasks: readonly ImprovementTask[], codeRoot: string): PlannedSecurityChanges {
   const found: string[] = [];
+  const unknownFound: string[] = [];
+  const documents: PlannedDocument[] = [];
   for (const file of tasks.flatMap((task) => task.docChange?.files ?? [])) {
     const path = normalizeRepoPath(file.path);
     if (!path || !SECURITY_DOCUMENT.test(path)) continue;
     const unknown = `${path}: the app cannot compare the planned change with the current document`;
+    const cannot = () => {
+      found.push(unknown);
+      unknownFound.push(unknown);
+    };
     try {
       const lines = file.unifiedDiff !== undefined ? splitDiffLines(file.unifiedDiff) : undefined;
       // The change log task only describes the line to add ("append one entry"): nothing is replaced.
       if (path.toLowerCase() === "docs/security/change-log.md" && file.content === undefined && !lines?.removed.length && !lines?.added.length) continue;
       if (!existsSync(codeRoot)) {
-        found.push(unknown);
+        cannot();
         continue;
       }
       const current = readInside(projectId, codeRoot, path);
       let result;
+      let planned: PlannedDocument["planned"];
       if (lines) {
         const claimsNew = /^new file mode |^--- \/dev\/null$/m.test(file.unifiedDiff!);
         if (current.exists ? claimsNew || (!lines.removed.length && !lines.added.length) : !claimsNew) {
-          found.push(unknown);
+          cannot();
           continue;
         }
         result = classifyDiffPolicyChange(path, file.unifiedDiff!);
+        planned = lines;
       } else if (!current.exists) {
-        continue; // A new document: there is no earlier rule to relax, and its owner reviews it.
+        // A new document: there is no earlier rule to relax, and its owner reviews it.
+        const added = (file.content ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
+        result = classifyDiffPolicyChange(path, `new file mode 100644\n@@ -0,0 +1 @@\n${added.map((line) => `+${line}`).join("\n")}`);
+        planned = { removed: [], added };
       } else if (current.content === undefined || file.content === undefined) {
-        found.push(unknown);
+        cannot();
         continue;
       } else {
         // Proposed content is redacted, so compare it with the redacted document.
         const before = redactText(current.content);
-        result = classifyDocPolicyChange(path, missingLines(before, file.content), missingLines(file.content, before));
+        planned = { removed: missingLines(before, file.content), added: missingLines(file.content, before) };
+        result = classifyDocPolicyChange(path, planned.removed, planned.added);
       }
-      if (result.direction === "weakens") found.push(`${path} ${redactText(result.reasons.join("; "))}`);
+      const reasons = result.direction === "weakens" ? result.reasons.map((reason) => redactText(reason)) : [];
+      if (reasons.length) found.push(`${path} ${reasons.join("; ")}`);
+      const shown = [...planned.removed, ...planned.added].join("\n");
+      documents.push({
+        file: path,
+        hard: result.hard.map((reason) => redactText(reason)),
+        flagged: result.flagged.map((line) => redactText(line)),
+        reasons,
+        planned: { removed: planned.removed.map((line) => redactText(line)), added: planned.added.map((line) => redactText(line)) },
+        ...(redactText(shown) !== shown || shown.includes(REDACTED) ? { problem: "was not shown in full to the reviewer" } : {})
+      });
     } catch (error) {
       logger.warn("could not check a planned security change", { path, error: serializeError(error) });
-      found.push(unknown);
+      cannot();
     }
   }
-  return found;
+  return { weakens: found, unknown: unknownFound, documents };
+}
+
+/** Planned changes to security documents that would weaken them, or that cannot be compared, as sentences for the person. */
+export function plannedSecurityWeakening(projectId: string, tasks: readonly ImprovementTask[], codeRoot: string): string[] {
+  return plannedSecurityChanges(projectId, tasks, codeRoot).weakens;
 }

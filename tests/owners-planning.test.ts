@@ -323,9 +323,18 @@ describe("documentation batches that touch the security documents", () => {
 
   it("lets a tightening the owner approves run", async () => {
     const { security } = owners();
-    writeShared("docs/security/policy.md", POLICY);
-    const task = docTask({ path: "docs/security/policy.md", content: `${POLICY}- Agents must never print secrets.\n` }, security.id);
-    const result = await launchBatch(PROJECT, [task], { planRunner: planner().planRunner, startAgent, owner: { oneShot: claude().oneShot } });
+    const file = "docs/security/logging.md";
+    writeShared(file, POLICY);
+    const task = docTask({ path: file, content: `${POLICY}- Agents must never print environment variables.\n` }, security.id);
+    const fake = claude();
+    // The review answers with Security's verdict that the planned change weakens nothing.
+    const oneShot: typeof fake.oneShot = async (input) => {
+      const answer = await fake.oneShot(input);
+      if (!answer.ok) return answer;
+      const said = JSON.parse(answer.text) as Record<string, unknown>;
+      return said.decision ? { ...answer, text: JSON.stringify({ ...said, weakeningVerdicts: [{ file, verdict: "does_not_weaken", reason: "It adds a rule." }] }) } : answer;
+    };
+    const result = await launchBatch(PROJECT, [task], { planRunner: planner().planRunner, startAgent, owner: { oneShot } });
     expect(result, JSON.stringify(decisions().map((item) => item.detail))).toMatchObject({ plan: "approved" });
   });
 

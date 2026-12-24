@@ -162,7 +162,7 @@ describe("the Security owner's starting documents", () => {
     const runner: GitRunner = async ({ args }) => ({ status: 0, stdout: git(worktree, ...args), stderr: "" }) as Awaited<ReturnType<GitRunner>>;
     const gate = await reviewFinishedWork(executingSession().id, runner, {
       repoRoot: worktree,
-      oneShot: async () => ({ ok: true, text: JSON.stringify({ decision: "approve", summary: "These are my documents." }) })
+      oneShot: async () => ({ ok: true, text: JSON.stringify({ decision: "approve", summary: "These are my documents.", weakeningVerdicts: PATHS.map((file) => ({ file, verdict: "does_not_weaken", reason: "A first version; it describes what the code does." })) }) })
     });
     expect(gate.status).toBe("approved");
     if (gate.status !== "approved") return;

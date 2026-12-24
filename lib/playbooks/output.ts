@@ -1,4 +1,5 @@
 import { detectHardStops, HARD_STOPS } from "@/lib/autonomy/policy";
+import { carriedAcceptanceDigestLines, markCarriedAcceptancesListed } from "@/lib/autonomy/skipped-questions";
 import { getLogger } from "@/lib/logging/logger";
 import {
   APP_DIGEST_RECOMMENDATION,
@@ -88,7 +89,8 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
   let digestWritten = false;
   // Computed here, so installed orchestrators report them without a change to their prompts.
   const loosened = isOrchestrator ? profileLooseningDigestLines(playbook.projectId, now) : [];
-  const measures = isOrchestrator ? [...supervisionDigestLines(playbook.projectId, now), ...loosened, ...teamManagerDigestLines(playbook.projectId, now)] : [];
+  const carried = isOrchestrator ? carriedAcceptanceDigestLines(playbook.projectId, now) : [];
+  const measures = isOrchestrator ? [...supervisionDigestLines(playbook.projectId, now), ...loosened, ...teamManagerDigestLines(playbook.projectId, now), ...carried] : [];
   const withMeasures = (detail: string) => (measures.length ? `${detail}\n\n${measures.join("\n")}` : detail);
 
   const attentionFindings = report.findings.filter((finding) => finding.kind === "attention");
@@ -130,6 +132,7 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
 
   // Only once a digest that lists them has been written.
   if (loosened.length) markProfileLooseningsListed(playbook.projectId, now);
+  if (isOrchestrator) markCarriedAcceptancesListed(playbook.projectId, now);
 
   // The orchestrator advises on the queue ("approve X next"); its suggestions belong in the digest, not as new
   // tasks about tasks. Other playbooks' improvement findings become queued tasks.

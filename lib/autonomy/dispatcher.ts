@@ -21,11 +21,15 @@ import {
 } from "@/lib/autonomy/guards";
 import { closeRecordedSecurityTasks, describeOwnerDecisions, diffHardStopPaths, holdUncheckedRecordTasks, isMockupPath, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary, PlanObjection, PlanReviewResult } from "@/lib/playbooks/owner-review";
-import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, plannedSecurityWeakening, securityOwners, uxDesigners } from "@/lib/playbooks/plan-owners";
+import type { PlannedDocument } from "@/lib/playbooks/plan-owners";
+import { decideWeakening, weakeningQuestion } from "@/lib/playbooks/weakening-clearance";
+import type { WeakeningDecision } from "@/lib/playbooks/weakening-clearance";
+import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, plannedSecurityChanges, securityOwners, uxDesigners } from "@/lib/playbooks/plan-owners";
 import { truncateAtSentence } from "@/lib/playbooks/text";
 import type { PlanConsult } from "@/lib/playbooks/plan-owners";
 import type { GateOutcome, HardStopCategory, PlanRisk } from "@/lib/autonomy/policy";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
+import { noteSkippedQuestion, recordClearedWeakening } from "@/lib/autonomy/skipped-questions";
 import { HARD_STOPS, OWNER_CLEARABLE_STOPS, assessPlanRisk, changesGateCode, clearStopsByOwners, decidePlanApproval, decideTaskDispatch, detectHardStops } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, listAutopilotProjectIds, loadPolicy } from "@/lib/autonomy/policy-store";
 import { mayAttemptHostWork } from "@/lib/agent-host/backoff";
@@ -481,6 +485,10 @@ export interface PlanFacts {
 export interface PlanningOwners extends PlanConsult {
   /** Planned security document changes that weaken them or cannot be compared. */
   weakens: string[];
+  /** The part of `weakens` that could not be compared. */
+  unknown?: string[];
+  /** The planned changes Security judges. Absent on runs saved before it: `weakens` then always asks. */
+  documents?: PlannedDocument[];
 }
 
 function planFacts(plan: SessionPlanOk, owners?: PlanningOwners): PlanFacts {
@@ -544,7 +552,7 @@ function makePlan(
               { ...deps.owner, repoRoot: deps.owner?.repoRoot ?? checkout.cwd, skipDocumentationTask: tasks.every((task) => task.type === "documentation_update") }
             )
           : { advice: "", unavailable: [] };
-        owners = { ...consult, weakens: plannedSecurityWeakening(projectId, tasks, checkout.cwd) };
+        owners = { ...consult, ...plannedSecurityChanges(projectId, tasks, checkout.cwd) };
       }
       // Looked up for the first plan; a revision reuses what was saved on the session.
       const priorWork = revision ? revision.priorWork : lookUpPriorWork(projectId, tasks, checkout, deps.gitMode);
@@ -662,11 +670,32 @@ function withNotes(gate: GateOutcome, notes: ReadonlySet<string>): GateOutcome {
   return notes.size ? { ...gate, reason: `${gate.reason} ${[...notes].join(" ")}` } : gate;
 }
 
+/**
+ * What is left of the planned weakening findings after the Security owner's review of this plan version: Security's
+ * verdict per file decides (weakening-clearance.ts). Without such a review, every finding stays.
+ */
+function judgePlannedWeakening(projectId: string, facts: PlanFacts, decisions: readonly OwnerDecisionSummary[], materialCut: boolean): { weakens: string[]; cleared: WeakeningDecision["cleared"] } {
+  const found = facts.owners?.weakens ?? [];
+  const documents = facts.owners?.documents;
+  const security = new Set(securityOwners(projectId).map((owner) => owner.id));
+  const reviews = decisions.filter((decision) => security.has(decision.ownerId));
+  if (!documents || !reviews.length) return { weakens: found, cleared: [] };
+  const judged = reviews.map((review) =>
+    decideWeakening({ documents, securityOwner: true, ownAnswer: review.decision, verdicts: review.weakeningVerdicts, materialCut })
+  );
+  const approved = reviews.every((review) => review.decision === "approve");
+  // A plan Security did not approve asks or is revised anyway: only the findings and Security's own doubts are repeated.
+  const remaining = judged.flatMap((entry) => entry.remaining).filter((entry) => approved || entry.verdict);
+  const weakens = [...(approved ? (facts.owners?.unknown ?? []) : found), ...remaining.map((entry) => `${entry.file} ${entry.why}`)];
+  const cleared = approved && !weakens.length ? judged[0].cleared : [];
+  return { weakens: [...new Set(weakens)], cleared };
+}
+
 /** What keeps a plan from starting on its own, whatever the policy says and whoever approved it. */
-function planBlockers(projectId: string, facts: PlanFacts, sensitive: boolean): string[] {
+function planBlockers(projectId: string, facts: PlanFacts, sensitive: boolean, weakens: readonly string[] = facts.owners?.weakens ?? []): string[] {
   const blockers: string[] = [];
   if (facts.owners?.unavailable.length) blockers.push(describeUnavailableOwners(facts.owners.unavailable));
-  if (facts.owners?.weakens.length) blockers.push(`It would weaken a security policy, or may: ${facts.owners.weakens.join(" | ")}.`);
+  if (weakens.length) blockers.push(`It would weaken a security policy, or may: ${weakens.join(" | ")}.`);
   if (sensitive && !securityOwners(projectId).length) blockers.push("It changes security documents or the policy engine and there is no Security owner to review it.");
   return blockers;
 }
@@ -750,9 +779,16 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   const decisions: OwnerDecisionSummary[] = [];
   let overBudget: string | undefined;
   const flagged = () => gate.outcome === "ask" && policy.rules.planApproval !== "ask" && (risk.risky || stops.size > 0);
+  // The plan version the last review judged, and whether Security was shown all it was asked about.
+  let reviewed: PlanFacts | undefined;
+  let questionCut = false;
   while (sensitive || objectors.size || flagged()) {
+    const question = facts.owners?.documents?.length ? weakeningQuestion(facts.owners.documents) : undefined;
+    reviewed = facts;
+    questionCut = Boolean(question?.cut);
     const review = await reviewPlanWithOwners(
       {
+        securityMaterial: question?.text,
         projectId,
         sessionId,
         planText: facts.planText,
@@ -827,7 +863,9 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     gate = await assess();
   }
 
-  const blockers = planBlockers(projectId, facts, sensitive);
+  const lastReview = last && last.status !== "none" && reviewed === facts ? last.decisions : [];
+  const weakening = judgePlannedWeakening(projectId, facts, lastReview, questionCut);
+  const blockers = planBlockers(projectId, facts, sensitive, weakening.weakens);
   if (last?.status === "needs_user" && !last.reasons) blockers.push("An owner escalated the plan or could not review it.");
   const lastDecisions = last && last.status !== "none" ? last.decisions : [];
   const ownerMissing =
@@ -847,11 +885,12 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
       ...lastDecisions
         .filter((decision) => decision.decision === "escalate")
         .map((decision) => `${decision.ownerName} (asked for a person): ${decision.summary}${decision.recommendation ? ` Recommendation: ${decision.recommendation}` : ""}`),
-      ...(facts.owners?.weakens.length ? [`It would weaken a security policy, or may: ${facts.owners.weakens.join(" | ")}.`] : []),
+      ...(weakening.weakens.length ? [`It would weaken a security policy, or may: ${weakening.weakens.join(" | ")}.`] : []),
       ...[...objectors.values()].flatMap((objection) => objection.reasons.map((reason) => `${objection.ownerName}: ${reason}`))
     ];
     return { gate, ownerNote, facts, decisions, revisions, replan };
   }
+  recordClearedWeakening({ projectId, sessionId, where: "Plan", cleared: weakening.cleared });
   if (overBudget) blockers.push(`The plan was not revised as the owners asked. ${overBudget}`);
   if (objectors.size) blockers.push(`Still asking for changes: ${[...objectors.values()].map((objection) => objection.ownerName).join(", ")}.`);
   // The UX Designer's approval never stands in for asking a person: neither alone on a plan, nor for its own documents.
@@ -896,7 +935,7 @@ function clearStopsOnPlan(
   const security = new Set(securityOwners(projectId).map((owner) => owner.id));
   const architects = new Set(architectOwners(projectId).map((owner) => owner.id));
   const missing: string[] = [];
-  if (protectedFiles) missing.push("it lists a protected file (the policy engine, the host safety list, the workflow rules, the mockups in screens/** or a .gitattributes file)");
+  if (protectedFiles) missing.push("it lists a protected file (the policy engine and the code that decides when you are asked, the security policy, the host safety list, the workflow rules, the mockups in screens/** or a .gitattributes file)");
   if (!decisions.some((decision) => security.has(decision.ownerId))) missing.push("no Security owner reviewed it");
   if (!decisions.some((decision) => architects.has(decision.ownerId))) missing.push("no Architect reviewed it");
   const findings = decisions.flatMap((decision) =>
@@ -928,20 +967,13 @@ function clearStopsOnPlan(
 
 /** One open item per project and day lists the cleared stops, so a person can check them without being asked first. */
 function noteClearedStop(projectId: string, sessionId: string, labels: string, said: readonly string[]): void {
-  const title = `Safety stops the owners cleared on ${new Date().toISOString().slice(0, 10)}`;
-  const open = listAttentionItems({ projectIds: [projectId], status: "open" }).find((item) => !item.sourcePlaybookId && item.title === title);
-  const intro = "Plans that ran without asking you because the Security owner found they only mention a safety topic or only make it stricter. Check any you doubt; the session page has the plan.";
   // The owners' reasons were redacted when their verdict was read.
-  const entry = truncateAtSentence(`- ${sessionId} (${labels}): ${said.join("; ")}`, 1500);
-  const detail = `${open?.detail ?? intro}\n${entry}`;
-  createAttentionItem({
+  noteSkippedQuestion({
     projectId,
-    severity: "info",
-    title,
-    // The newest entries are kept.
-    detail: detail.length > 12000 ? `…[earlier entries omitted]\n${detail.slice(-12000)}` : detail,
-    recommendation: "Read the owners' reasons. If one is wrong, stop that session and tell the operator, so the checklist in docs/security/policy.md can be fixed.",
-    link: `/projects/${projectId}/autonomy`
+    name: "Safety stops the owners cleared",
+    intro: "Plans that ran without asking you because the Security owner found they only mention a safety topic or only make it stricter. Check any you doubt; the session page has the plan.",
+    entry: `- ${sessionId} (${labels}): ${said.join("; ")}`,
+    recommendation: "Read the owners' reasons. If one is wrong, stop that session and tell the operator, so the checklist in docs/security/policy.md can be fixed."
   });
 }
 
