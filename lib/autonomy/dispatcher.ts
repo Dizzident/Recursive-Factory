@@ -1,5 +1,6 @@
 import { AUTOPILOT_ACTOR, recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
+import { namesWeakening } from "@/lib/autonomy/hard-stops";
 import { findPriorWork } from "@/lib/autonomy/prior-work";
 import { triageQueue } from "@/lib/autonomy/queue-triage";
 import { createIntentJudge, describeIntentFinding } from "@/lib/autonomy/policy-intent";
@@ -693,8 +694,15 @@ function judgePlannedWeakening(projectId: string, facts: PlanFacts, decisions: r
 }
 
 /** What keeps a plan from starting on its own, whatever the policy says and whoever approved it. */
-function planBlockers(projectId: string, facts: PlanFacts, sensitive: boolean, weakens: readonly string[] = facts.owners?.weakens ?? []): string[] {
+function planBlockers(
+  projectId: string,
+  facts: PlanFacts,
+  sensitive: boolean,
+  weakens: readonly string[] = facts.owners?.weakens ?? [],
+  named: boolean = namesWeakening(facts.planText)
+): string[] {
   const blockers: string[] = [];
+  if (named) blockers.push("It says it weakens a check, or offers to, and only a person can accept that.");
   if (facts.owners?.unavailable.length) blockers.push(describeUnavailableOwners(facts.owners.unavailable));
   if (weakens.length) blockers.push(`It would weaken a security policy, or may: ${weakens.join(" | ")}.`);
   if (sensitive && !securityOwners(projectId).length) blockers.push("It changes security documents or the policy engine and there is no Security owner to review it.");
@@ -760,6 +768,8 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   let sensitive = false;
   let protectedFiles = false;
   let gateCode = false;
+  // Like a hard stop: a revision that drops the words does not clear it.
+  let named = false;
   const judge = intentJudge(sessionId, deps);
   const notes = new Set<string>();
   const assess = async () => {
@@ -770,6 +780,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     // A plan that lists a protected file (policy engine, host safety list, workflow rules) changes it: owners never clear that.
     protectedFiles ||= diffHardStopPaths(paths).length > 0;
     gateCode ||= changesGateCode(paths);
+    named ||= namesWeakening(facts.planText);
     return withNotes(decidePlanApproval(policy.rules, risk, { hardStops: [...stops] }), notes);
   };
   let gate = await assess();
@@ -866,7 +877,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
 
   const lastReview = last && last.status !== "none" && reviewed === facts ? last.decisions : [];
   const weakening = judgePlannedWeakening(projectId, facts, lastReview, questionCut);
-  const blockers = planBlockers(projectId, facts, sensitive, weakening.weakens);
+  const blockers = planBlockers(projectId, facts, sensitive, weakening.weakens, named);
   if (last?.status === "needs_user" && !last.reasons) blockers.push("An owner escalated the plan or could not review it.");
   const lastDecisions = last && last.status !== "none" ? last.decisions : [];
   const ownerMissing =

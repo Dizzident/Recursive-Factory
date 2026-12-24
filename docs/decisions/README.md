@@ -49,3 +49,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0037-serialise-numbered-documents.md` | Sessions whose plans change the threat model, the decision records or an instruction file run one at a time, and integration hands back a gap or record number the branch doubled |
 | `0038-security-verdict-on-weakenings.md` | The word match on security documents is a hint; Security's verdict per file sends a weakening to a person |
 | `0039-acceptance-carries-forward.md` | A person's acceptance counts for a later commit of the session only when it is the accepted work merged with rf/integration, apart from tests and renumbering, and Security finds nothing newly weakened |
+| `0040-named-weakening-asks-a-person.md` | A plan that writes `Weakening to accept:` goes to a person even when every owner approves; only that wording is matched |

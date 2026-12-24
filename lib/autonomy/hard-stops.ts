@@ -114,6 +114,17 @@ export function actsOnMention(sentence: string, start: number, mention: string):
   return removesSafeguard || near.some((word) => ACTS_ON.has(word)) || (!compound && lead.slice(-NEGATION_WINDOW).some((word) => NEGATORS.has(word)));
 }
 
+/** The fixed form planners write a weakening choice in (lib/claude/session-plan.ts). */
+const NAMED_WEAKENING = /weakening\s+to\s+accept\s*:/i;
+
+/**
+ * Whether a plan names a weakening in the fixed form, wherever it stands and whatever is said around it, so it can only
+ * send more plans to a person. A weakening described in other words is not found (docs/security/threat-model.md).
+ */
+export function namesWeakening(planText: string): boolean {
+  return NAMED_WEAKENING.test(planText);
+}
+
 /** The sentences the reading works on: lines, ";" parts and sentence ends. */
 export function splitSentences(text: string): string[] {
   return text.split(/\n|;|(?<=[.!?])\s+/);
