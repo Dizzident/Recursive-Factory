@@ -980,3 +980,10 @@ The word check refuses some rules the request lists ("logs through getLogger", "
 - [x] it-814: a project's user and group are looked up in the local account files, not by starting `getent` on every command (`lib/project-user-runtime.ts`), and the real-git groups of `tests/integration-branch.test.ts` have 60 s as root; run as an ordinary user only
 - [ ] it-814, person: run as root (`bash scripts/ci-local.sh`, or CI on the branch), check that nothing in `tests/integration-branch.test.ts` is skipped or fails, and compare its time with 365 s on the server and 1,117 s on GitHub
 - [ ] it-814, person: after the deploy (web app and agent host), rerun the token-isolation check of threat-model gap 1 on the live server
+
+## Application update it-819 (s-1426): CI-watch fix tasks carry counts and durations
+
+- [x] it-819: a CI-watch fix task carries error group sizes over every failure read, durations of listed tests and their files, and completeness notes, as numbers only (`lib/ci-watch/excerpts.ts`); checked against Vitest 5.1.2 output from a local run, not against a real root CI run
+## Application update it-636 (s-1425): owner reviewers and redaction markers
+
+- [x] it-636: finished-work reviews say that a "[REDACTED]" marker is the redactor's output, and escalate instead of sending work back for one (fail-closed form; the looser wording is not accepted by a person and not built)

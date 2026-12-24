@@ -199,7 +199,7 @@ async function reportFailure(repo: Repo, pass: Pass, branch: string, run: Github
       return false;
     }
     pass.logBytes += log.bytes;
-    jobs.push({ name: job.name, failedSteps: job.failedSteps, log: log.text });
+    jobs.push({ name: job.name, failedSteps: job.failedSteps, log: log.text, truncated: log.bytes > LOG_TAIL_BYTES });
   }
 
   // The project may have been deleted while GitHub was answering.

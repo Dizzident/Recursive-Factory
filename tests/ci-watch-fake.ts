@@ -112,16 +112,43 @@ export class FakeGithub {
 
 export const publicHost = async () => ["20.60.1.2"];
 
-/** A Vitest failure report as a job log carries it: timestamps and colour codes included. */
+export interface FakeTest {
+  name: string;
+  ms?: number;
+  /** A passing test is in the tree only. */
+  passed?: boolean;
+  error?: string[];
+}
+
+const stamp = (rows: string[]) => rows.map((row) => `2026-12-22T18:26:00.1234567Z ${row}`).join("\n");
+
+/**
+ * A report as Vitest 5.1 writes it without a terminal: per file a line with its total, the tree of its tests with their
+ * durations, the failures, and the totals. Failures with the same `error` array share one block.
+ */
+export function vitestReport(files: Array<{ file: string; ms?: number; tests: FakeTest[] }>): string {
+  const rows: string[] = [];
+  const blocks = new Map<string[], string[]>();
+  let failed = 0;
+  for (const { file, ms, tests } of files) {
+    const own = tests.filter((test) => !test.passed).length;
+    failed += own;
+    rows.push(` \u001b[31m❯\u001b[39m ${file} (${tests.length} tests${own ? ` | ${own} failed` : ""})${ms === undefined ? "" : ` ${ms}\u001b[2mms\u001b[22m`}`);
+    rows.push(`   ❯ suite (${tests.length})`);
+    for (const test of tests) {
+      rows.push(`     ${test.passed ? "✓" : "×"} ${test.name}${test.ms === undefined ? "" : `\u001b[32m ${test.ms}\u001b[2mms\u001b[22m\u001b[39m`}`);
+      if (test.passed) continue;
+      const error = test.error ?? ["AssertionError: expected 1 to be 2"];
+      blocks.set(error, [...(blocks.get(error) ?? []), `\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m ${file} > suite > ${test.name}`]);
+    }
+  }
+  rows.push("", `⎯⎯⎯⎯⎯⎯⎯ Failed Tests ${failed} ⎯⎯⎯⎯⎯⎯⎯`, "");
+  for (const [error, names] of blocks) rows.push(...names, ...error, " ❯ tests/sample.test.ts:12:3", "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯", "");
+  rows.push(` Test Files  ${files.length} failed (${files.length})`, `      Tests  ${failed} failed (${failed})`);
+  return stamp(rows);
+}
+
+/** One failing file whose tests share one error. */
 export function vitestLog(tests: string[], errorLines: string[] = ["AssertionError: expected 1 to be 2"]): string {
-  const rows = [
-    "⎯⎯⎯⎯⎯⎯⎯ Failed Tests ⎯⎯⎯⎯⎯⎯⎯",
-    "",
-    ...tests.map((name) => `\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m tests/sample.test.ts > suite > ${name}`),
-    ...errorLines,
-    " ❯ tests/sample.test.ts:12:3",
-    "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯",
-    " Test Files  1 failed (1)"
-  ];
-  return rows.map((row) => `2026-12-22T18:26:00.1234567Z ${row}`).join("\n");
+  return vitestReport([{ file: "tests/sample.test.ts", tests: tests.map((name) => ({ name, error: errorLines })) }]);
 }
