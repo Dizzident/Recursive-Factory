@@ -177,10 +177,11 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
   const tested = await git(["rev-parse", "HEAD"]).catch(() => undefined);
   [inspection.typecheck, inspection.typecheckOutput] = await check("typecheck", "typecheck", TYPECHECK_TIMEOUT_MS);
   [inspection.tests, inspection.testsOutput] = await check("tests", "test", TEST_TIMEOUT_MS);
-  if (tested?.status === 0 && inspection.tests !== "unavailable" && !inspection.timedOut?.includes("tests")) {
+  if (tested?.status === 0 && inspection.tests !== "unavailable") {
     // A record for the Quality Manager's flaky-test list only: failing to keep it never changes the check.
     try {
-      recordTestRun(projectId, { commit: tested.stdout.trim(), result: inspection.tests, at: new Date().toISOString() });
+      const timedOut = inspection.timedOut?.includes("tests") ? { timedOut: true as const } : {};
+      recordTestRun(projectId, { commit: tested.stdout.trim(), result: inspection.tests, at: new Date().toISOString(), ...timedOut });
     } catch (error) {
       logger.warn("could not record a test result", { projectId, sessionId, error: serializeError(error) });
     }
@@ -483,10 +484,9 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
 
   inspection.changedFiles = await recordChangedAreas(session, inspection, deps);
 
-  // A timeout says nothing about the check: it neither adds to the count of failures nor clears it.
-  if (checkReallyFailed(inspection)) {
+  if (checksFailed(inspection)) {
     recordFailure("checks", sessionId);
-  } else if (!checksFailed(inspection) && inspection.typecheck === "passed" && inspection.tests === "passed") {
+  } else if (inspection.typecheck === "passed" && inspection.tests === "passed") {
     clearFailures("checks", sessionId);
   }
   return { proceed: true, inspection };

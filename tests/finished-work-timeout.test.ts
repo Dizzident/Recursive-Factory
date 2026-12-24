@@ -107,11 +107,18 @@ describe("a finished-work check that times out", () => {
     expect(summaries.join("\n")).toContain("type check passed; tests timed out; lint passed.");
   });
 
-  it("is not recorded as a test result, unlike a real failure", async () => {
+  it("is recorded as a failed test run marked as a timeout, unlike a real failure", async () => {
     await inspectCheckout(PROJECT, deps({ head: COMMIT, testsTimeOut: true }).all);
-    expect(readTestRuns(PROJECT)).toEqual([]);
     await inspectCheckout(PROJECT, deps({ head: COMMIT, tests: 1 }).all);
-    expect(readTestRuns(PROJECT)).toMatchObject([{ commit: COMMIT, result: "failed" }]);
+    const runs = readTestRuns(PROJECT);
+    expect(runs).toMatchObject([{ commit: COMMIT, result: "failed", timedOut: true }, { commit: COMMIT, result: "failed" }]);
+    expect(runs[1]).not.toHaveProperty("timedOut");
+  });
+
+  it("is not marked on the test record when another check timed out", async () => {
+    await inspectCheckout(PROJECT, deps({ head: COMMIT, lintTimesOut: true }).all);
+    expect(readTestRuns(PROJECT)).toMatchObject([{ result: "passed" }]);
+    expect(readTestRuns(PROJECT)[0]).not.toHaveProperty("timedOut");
   });
 });
 
@@ -188,13 +195,15 @@ describe("a timed-out check whose agent cannot be restarted", () => {
 describe("the count of repeated check failures", () => {
   const check = (id: string, state: CheckoutState) => checkFinishedTurn(id, { endedAt: new Date().toISOString(), lastText: "Done." }, deps(state).all);
 
-  it("counts real failures only: a timeout neither adds to it nor clears it", async () => {
+  it.each([
+    ["type check", { typecheckTimesOut: true }],
+    ["tests", { testsTimeOut: true }],
+    ["lint check", { lintTimesOut: true }]
+  ])("includes a timeout of the %s, which does not clear it", async (_name, state) => {
     const session = executingSession();
-    await check(session.id, { testsTimeOut: true });
-    expect(failureCount("checks", session.id)).toBe(0);
     await check(session.id, { tests: 1 });
-    await check(session.id, { lintTimesOut: true });
-    expect(failureCount("checks", session.id)).toBe(1);
+    await check(session.id, state);
+    expect(failureCount("checks", session.id)).toBe(2);
     await check(session.id, {});
     expect(failureCount("checks", session.id)).toBe(0);
   });

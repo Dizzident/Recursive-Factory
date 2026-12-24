@@ -4,7 +4,7 @@ Owner: Quality Manager. Written from the repository on 2026-12-23. The app's sto
 
 ## How suspected flakiness is derived
 
-- The finished-work check records the commit and the result of `npm test` (`inspectCheckout`, `lib/autonomy/finished-work.ts`; `recordTestRun`, `lib/playbooks/test-reruns.ts`). A timeout counts as failed.
+- The finished-work check records the commit and the result of `npm test` (`inspectCheckout`, `lib/autonomy/finished-work.ts`; `recordTestRun`, `lib/playbooks/test-reruns.ts`). A timeout counts as failed, and its record is marked as one (`timedOut`).
 - A commit with both a passed and a failed run is suspected flaky (`suspectedFlaky`). The daily quality pass receives these commits (`lib/playbooks/collectors/quality-signals.ts`).
 
 ## What history is missing
