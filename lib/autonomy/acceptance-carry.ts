@@ -3,7 +3,7 @@
  * 2026-12-23, decision dec-98305919cc23). Only when the app can show that the later commit is what the accepted commit
  * merged with rf/integration gives, apart from tests/** and the session's own renumbering, Security finds no new
  * weakening and no new stop applies. Anything that cannot be read or compared asks. Git runs as the project user in the
- * session's worktree, which agents can write during the check (docs/security/threat-model.md, gap 64). A change to this
+ * session's worktree, which agents can write during the check (docs/security/threat-model.md, gap 65). A change to this
  * file needs a person (`diffHardStopPaths`).
  */
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";

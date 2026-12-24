@@ -21,6 +21,7 @@ import { buildHandBackMessage, conflictFileLines, getProjectIntegrationState, is
 import type { HandBackKind } from "@/lib/integration-state";
 export { buildHandBackMessage, integrationWorktreePath } from "@/lib/integration-state";
 import { additionsOnlyFile, isMergeableText, resolveAdditionsOnly } from "@/lib/integration-additions";
+import { numberCollisionDetail, numberCollisions } from "@/lib/integration-numbers";
 import { cleanFileList, handBackBranch, NO_HANDBACK_INFO, refreshHandBack } from "@/lib/integration-handback";
 import { cleanRepositoryText } from "@/lib/plan-drift";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -768,11 +769,20 @@ async function integrateOne(projectId: string, session: Session, path: string, d
     return refuseMerge(session, overrides, previousNote);
   }
 
-  // Two branches that bump to the same number merge without a conflict, so git cannot be relied on to stop them.
+  // Two branches that take the same number (schema version, known gap, decision record) can merge without a conflict,
+  // so git cannot be relied on to stop them. Both checks share one hand-back, so they cost one retry.
   const collision = mode === "mock" ? undefined : schemaCollision(git, before, `refs/heads/${branch}`);
   if (collision) {
     logger.warn("integration schema version collision", { ...context, ...collision });
-    return handBack(session, "conflict", schemaCollisionDetail(collision), deps, path);
+  }
+  const numbers = mode === "mock" ? [] : numberCollisions(git, before, `refs/heads/${branch}`, { projectId, sessionId: session.id });
+  if (numbers.length) {
+    logger.warn("integration duplicate numbers", { ...context, files: numbers.map((entry) => entry.file), numbers: numbers.flatMap((entry) => entry.duplicates.map((duplicate) => duplicate.number)) });
+  }
+  const details = [...(collision ? [schemaCollisionDetail(collision)] : []), ...(numbers.length ? [numberCollisionDetail(numbers)] : [])];
+  if (details.length) {
+    // The stored line carries both, so a repeated request still names each.
+    return handBack(session, "conflict", details.join("\n"), deps, path, details.map((detail) => detail.split("\n")[0]).join(" "));
   }
 
   // The merge is made on a detached copy: rf/integration, which new sessions start from and sent-back ones merge, only
