@@ -932,3 +932,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-805 (s-1420): CI watch and a job log that answers 404
 
 - [ ] it-805, person: not built. Stopping the retry is a weakening that no person has accepted; CI watch still retries. To build it, a person records an acceptance, then it is planned again.
+## Application update it-778 (s-1384): CI runs GitHub did not start
+
+- [x] it-778: a red run whose failed jobs have no steps and GitHub's "not started" note is labelled "CI did not run" next to the red state, and the older failure behind it is still reported; red state and task queueing unchanged (`lib/ci-watch/`, `tests/ci-watch*.test.*`)
+- [ ] it-778, for a person: after deploy, check against real GitHub the step list of a never-started job, the annotation endpoint for its job id, and the token permission it needs
+

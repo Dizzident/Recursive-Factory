@@ -378,6 +378,8 @@ export interface GithubWorkflowRunSummary {
   event: string;
   createdAt: string;
   url: string;
+  /** 1, or higher after the run was run again under the same id. */
+  attempt: number;
 }
 
 export type GithubReadFailure = { ok: false; reason: string; rateLimited?: true };
@@ -430,6 +432,7 @@ export async function fetchGithubWorkflowRuns(input: {
         event?: string;
         created_at?: string;
         html_url?: string;
+        run_attempt?: number;
       }>;
     };
     return {
@@ -445,7 +448,8 @@ export async function fetchGithubWorkflowRuns(input: {
         headRepository: run.head_repository?.full_name ?? "",
         event: run.event ?? "",
         createdAt: run.created_at ?? "",
-        url: run.html_url ?? ""
+        url: run.html_url ?? "",
+        attempt: run.run_attempt ?? 1
       }))
     };
   } catch (error) {
@@ -458,6 +462,8 @@ export interface GithubWorkflowJob {
   name: string;
   conclusion: string | null;
   failedSteps: string[];
+  /** How many steps GitHub lists for the job; undefined when it sends no step list. */
+  stepCount?: number;
 }
 
 /** The jobs of a run's latest attempt (read-only, at most 50). Never throws. */
@@ -466,7 +472,7 @@ export async function fetchGithubRunJobs(input: {
   owner: string;
   name: string;
   runId: number;
-}): Promise<{ ok: true; jobs: GithubWorkflowJob[] } | GithubReadFailure> {
+}): Promise<{ ok: true; jobs: GithubWorkflowJob[]; complete: boolean } | GithubReadFailure> {
   try {
     const response = await fetch(actionsUrl(input.owner, input.name, `runs/${Math.trunc(input.runId)}/jobs?filter=latest&per_page=50`), {
       headers: githubApiHeaders(input.accessToken),
@@ -476,6 +482,7 @@ export async function fetchGithubRunJobs(input: {
       return statusFailure(response.status);
     }
     const payload = (await response.json()) as {
+      total_count?: number;
       jobs?: Array<{ id?: number; name?: string; conclusion?: string | null; steps?: Array<{ name?: string; conclusion?: string | null }> }>;
     };
     if (!Array.isArray(payload.jobs)) {
@@ -483,10 +490,13 @@ export async function fetchGithubRunJobs(input: {
     }
     return {
       ok: true,
+      // False when the run may have more jobs than the list holds.
+      complete: payload.jobs.length <= 50 && (typeof payload.total_count === "number" ? payload.total_count <= payload.jobs.length : payload.jobs.length < 50),
       jobs: payload.jobs.slice(0, 50).map((job) => ({
         id: job.id ?? 0,
         name: job.name ?? "job",
         conclusion: job.conclusion ?? null,
+        stepCount: Array.isArray(job.steps) ? job.steps.length : undefined,
         failedSteps: (job.steps ?? [])
           .filter((step) => step.conclusion === "failure" || step.conclusion === "timed_out")
           .map((step) => step.name ?? "step")
@@ -494,6 +504,24 @@ export async function fetchGithubRunJobs(input: {
     };
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : "GitHub request failed." };
+  }
+}
+
+/**
+ * The messages GitHub attached to one job (read-only; a job's id is its check run's id). The text is from outside the
+ * app. Never throws, and an unreadable answer is no messages: a refusal here must not stop the CI watch as a rate limit.
+ */
+export async function fetchGithubJobNotes(input: { accessToken: string; owner: string; name: string; jobId: number }): Promise<string[]> {
+  try {
+    const url = `https://api.github.com/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.name)}/check-runs/${Math.trunc(input.jobId)}/annotations`;
+    const response = await fetch(url, { headers: githubApiHeaders(input.accessToken), redirect: "error", signal: AbortSignal.timeout(ACTIONS_TIMEOUT_MS) });
+    if (!response.ok) {
+      return [];
+    }
+    const payload = (await response.json()) as Array<{ message?: unknown } | null>;
+    return Array.isArray(payload) ? payload.flatMap((note) => (typeof note?.message === "string" ? [note.message] : [])) : [];
+  } catch {
+    return [];
   }
 }
 

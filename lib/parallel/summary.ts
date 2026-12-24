@@ -16,7 +16,7 @@ export interface ParallelSummary {
   waitingBatches: WaitingBatch[];
   integration: IntegrationBranchState;
   /** Latest GitHub CI result of each watched branch (lib/ci-watch). */
-  ci: Array<{ branch: string; passed: boolean; commit: string; at: string; url: string }>;
+  ci: Array<{ branch: string; passed: boolean; commit: string; at: string; url: string; notRun?: { reason: string; url: string } }>;
   /** Unfinished sessions whose last `npm ci` failed: the newest few and how many there are in all. */
   failedInstalls: { total: number; newest: Array<{ id: string; title: string; durationMs: number }> };
   /** Accepted sessions and where their branch is in the integration flow. */
@@ -49,7 +49,8 @@ function ciResults(projectId: string): ParallelSummary["ci"] {
       passed: state.conclusion === "success",
       commit: state.sha.slice(0, 7),
       at: state.at,
-      url: ciRunUrl(parent.githubOrg, parent.githubRepoName, state.runId)
+      url: ciRunUrl(parent.githubOrg, parent.githubRepoName, state.runId),
+      notRun: state.notRun && { reason: state.notRun.reason, url: ciRunUrl(parent.githubOrg, parent.githubRepoName, state.notRun.runId) }
     }));
 }
 
