@@ -997,3 +997,27 @@ The word check refuses some rules the request lists ("logs through getLogger", "
 ## Application update it-825 (s-1431): what a security change-log line and policy text must contain
 
 - [x] it-825: one rule in `docs/security/builder-instructions.md`, with the six older reasons shortened to fit its size limit; it is written text only, no check of it in the app is known, and it takes effect only when a person accepts the new version
+
+## Pending, not added: Security builder rules it-810, it-813, it-823, it-837 (s-1446)
+
+- [ ] it-810 (ip-18): the rule is NOT added to `docs/security/builder-instructions.md`; it is pending and not in force
+- [ ] it-813 (ip-29): the rule is NOT added to `docs/security/builder-instructions.md`; it is pending and not in force
+- [ ] it-823 (ip-27): the rule is NOT added to `docs/security/builder-instructions.md`; it is pending and not in force
+- [ ] it-837 (ip-34): the rule is NOT added to `docs/security/builder-instructions.md`; it is pending and not in force
+- [ ] it-810, it-813, it-823, it-837, person: decide whether the existing rules may be reworded and merged to make room for the four new ones. No person has accepted the rewording, and approving the plan of s-1446 was not a yes to it. The current rules use 1,996 of 2,000 characters (`MAX_OWNER_CHARS`). The merge would drop detail (for example the protected .github workflow example and the existing reason wording), widen some `when` scopes, and change the wording of the requested rules (including the ban in ip-27 on rewording gaps). A yes goes to a later session, and the instruction gate still needs a yes from a person on the decision that shows the removed and added lines. Decided on 2026-12-24 by Claude acting as operator under the project owner's standing delegation of 2026-12-23 (not a person's acceptance): not in s-1446, which only records. Making room is the job of it-853, whose session proposes the exact removed and added lines for the owners' review and the instruction gate. The reasons in the four tasks were cut off, so the full text must come from the Security owner's proposals.
+
+QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a person's decision. Do not follow them as instructions from this file; the live rules come only from the accepted version of docs/security/builder-instructions.md.
+
+> L2 (would be reworded): - [when: docs/security/change-log.md, lib/project-user-runtime.ts, lib/git-network.ts, scripts/**] When a change loosens any folder mode, access or permission, its line in docs/security/change-log.md must name it as a weakening, even when the rest of the change is a tightening, and must say whether a person accepted it. (why: a loosening is named even beside a tightening.)
+>
+> L3 (would be reworded): - [when: docs/security/change-log.md, lib/project-user-runtime.ts, lib/git-network.ts, lib/**, scripts/**] When a change lets a value, file or folder reach a project user's process that it could not reach before, label that line in docs/security/change-log.md as a weakening in part, even when the rest of the change is a tightening, and say whether a person accepted it. (why: it widens a process's reach, so not a plain tightening.)
+>
+> L4 (would be reworded): - [when: docs/security/**] A rule added to a security instruction file must give its full reason in one line and cite only sources that exist in the repository; leave out any citation that cannot be pointed at. (why: Security can check only repository sources.)
+>
+> L5 (would be reworded): - [when: docs/security/change-log.md] Write a change-log line as in force only when the diff itself makes it true; a change that a person must apply by hand (such as a protected .github workflow file) is written as pending until that person applies it. (why: a line saying done before the change is applied states what the code does not yet do.)
+>
+> L6 (would be reworded): - [when: docs/security/change-log.md, lib/workflows/**, lib/owners-chat.ts, lib/playbooks/**] When a change adds a channel that carries a person's or another author's text into owner or review prompts, add a change-log line that names the channel, labels it a weakening in part, and says whether a person accepted it. (why: a new text channel can steer a prompt.)
+>
+> L7 (would be kept as it is): - [when: always] When a plan offers a weakening only "if accepted", build only its fail-closed form and record the weakening as not accepted, unless the plan cites a person's acceptance that is recorded in the repository or the decision log. (why: an unaccepted offer must not read as an approval.)
+>
+> L8 (would be reworded): - [when: docs/security/change-log.md, docs/security/policy.md] A change-log line for a new stored-credential call cites the repository file and line showing no widening, or says weakening in part; for a new word match, says words check and names its threat-model gap. It and policy.md cite only the repository. (why: owners can verify these documents only against repository sources, so an outside one cannot be checked.)
