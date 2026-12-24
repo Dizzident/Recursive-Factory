@@ -208,7 +208,10 @@ export function matchesPattern(path: string, pattern: string): boolean {
 }
 
 export type CheckStatus = "passed" | "failed" | "unavailable" | "skipped";
-export type CheckStatuses = Partial<Record<"typecheck" | "tests" | "lint", CheckStatus>>;
+export type CheckStatuses = Partial<Record<"typecheck" | "tests" | "lint", CheckStatus>> & {
+  /** Checks stopped at their time limit: their status is "failed", but they gave no result. */
+  timedOut?: ReadonlyArray<"typecheck" | "tests" | "lint">;
+};
 
 export interface ProfileItem {
   mode: UnmatchedFileMode;
@@ -217,9 +220,11 @@ export interface ProfileItem {
   text: string;
   /** With the language's name and the rule's text. Only for the message to the builder. */
   forBuilder: string;
+  /** The rule's check was stopped at its time limit: said after the result, which stays what a failed check gives. */
+  timedOut?: true;
 }
 
-const CHECK_FIELD: Record<DeveloperRuleCheck, keyof CheckStatuses> = { typecheck: "typecheck", test: "tests", lint: "lint" };
+const CHECK_FIELD: Record<DeveloperRuleCheck, Exclude<keyof CheckStatuses, "timedOut">> = { typecheck: "typecheck", test: "tests", lint: "lint" };
 const MAX_NAMED_FILES = 10;
 /** A file name an agent chose, shown on one line with nothing invisible in it. */
 const fileName = (file: string) => oneLine(file.replace(ALL_HIDDEN_CHARS, "?"), 200);
@@ -237,11 +242,13 @@ export function judgeChangedFiles(content: DeveloperProfileContent, files: reado
   for (const [at, language] of content.languages.entries()) {
     if (!files.some((file) => language.patterns.some((pattern) => matchesPattern(file, pattern)))) continue;
     for (const [ruleAt, rule] of language.rules.entries()) {
+      const timedOut = rule.check ? (checks.timedOut?.includes(CHECK_FIELD[rule.check]) ?? false) : false;
       const status = rule.check ? checks[CHECK_FIELD[rule.check]] : undefined;
       // An enforced rule whose check could not run is not met; a reported one is only not checked.
       const result: ProfileResult = !rule.check ? "not_checked" : status === "passed" ? "met" : status === "failed" || rule.mode === "enforce" ? "not_met" : "not_checked";
       const check = rule.check ? ` (check: ${CHECK_LABELS[rule.check]})` : "";
       items.push({
+        ...(timedOut ? { timedOut: true as const } : {}),
         mode: rule.mode,
         result,
         text: `Language ${at + 1}, rule ${ruleAt + 1}${check}`,
@@ -257,7 +264,7 @@ export function unmetEnforced(items: readonly ProfileItem[]): ProfileItem[] {
   return items.filter((item) => item.mode === "enforce" && item.result !== "met");
 }
 
-const described = (item: ProfileItem, what: string) => `[${MODE_LABELS[item.mode]}] ${RESULT_LABELS[item.result]}: ${what}`;
+const described = (item: ProfileItem, what: string) => `[${MODE_LABELS[item.mode]}] ${RESULT_LABELS[item.result]}${item.timedOut ? " (the check timed out)" : ""}: ${what}`;
 
 /** An item as anyone but the builder is told it. */
 export function describeProfileItem(item: ProfileItem): string {
