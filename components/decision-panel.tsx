@@ -84,7 +84,18 @@ export function DecisionPanel({
                           {item.decision?.action.type === "approve_plan" && option.id === "approve" ? (
                             <input name="text" maxLength={4000} placeholder="Conditions (optional)" aria-label="Conditions (optional)" className="rf-input min-w-[16rem] flex-1" />
                           ) : null}
-                          <button type="submit" className={option.id === "approve" || option.id === "accept" ? "rf-button-primary" : "rf-button-secondary"} title={option.description}>
+                          <button
+                            type="submit"
+                            className={
+                              option.id === "approve" || option.id === "accept"
+                                ? "rf-button-primary"
+                                : // Closes a plan: the danger style, never primary.
+                                  option.id === "release"
+                                  ? "rf-button-secondary border-danger text-danger hover:bg-danger"
+                                  : "rf-button-secondary"
+                            }
+                            title={option.description}
+                          >
                             {option.label}
                           </button>
                           {!option.needsText ? <span className="text-xs text-muted">{option.description}</span> : null}

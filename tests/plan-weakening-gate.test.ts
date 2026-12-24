@@ -2,11 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { gatePlanWithoutReview, reviewBatchPlan } from "@/lib/autonomy/dispatcher";
+import { gatePlanWithoutReview, reviewBatchPlan, splitOversizedPlan } from "@/lib/autonomy/dispatcher";
 import { clearFailures } from "@/lib/autonomy/guards";
 import { namesWeakening } from "@/lib/autonomy/hard-stops";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
-import { createSession, installOwnerTemplatesForProject, listPlaybooks, patchSession, setSessionPlan } from "@/lib/mock-db";
+import { createImprovementTaskFromPlaybook, createSession, getImprovementTask, installOwnerTemplatesForProject, listPlaybooks, patchImprovementTask, patchSession, setSessionPlan } from "@/lib/mock-db";
 import { PROJECT, clearBusyProject, clearQueuedTasks, setPolicy } from "./autonomy-helpers";
 
 const REASON = "It says it weakens a check";
@@ -108,6 +108,24 @@ describe("a plan that names a weakening reaches a person", () => {
     expect(result.revisions).toBe(1);
     expect(result.gate.outcome).toBe("ask");
     expect(result.gate.reason).toContain(REASON);
+  });
+});
+
+describe("a split of a plan that names a weakening", () => {
+  it("leaves every part asking, though its own plan does not name it", async () => {
+    const parent = session();
+    const tasks = ["one", "two"].map((name) => createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: `split-${name}`, title: `Split ${name}`, detail: "d", recommendation: "Tidy" })!);
+    for (const task of tasks) patchImprovementTask(task.id, { status: "testing", dispatchSessionId: parent.id });
+    patchSession(parent.id, { dispatchedTaskIds: tasks.map((task) => task.id) });
+    const wide = { ...facts(NAMED[0][1]), changedPaths: Array.from({ length: 30 }, (_, index) => `lib/area${index}/file.ts`) };
+    const gate = await gatePlanWithoutReview(parent.id, wide);
+    expect(splitOversizedPlan(parent.id, { gate, facts: wide })).toBe(true);
+
+    const part = session();
+    patchSession(part.id, { dispatchedTaskIds: [getImprovementTask(tasks[0].id)!.id] });
+    const next = await gatePlanWithoutReview(part.id, facts(PLAIN[0]));
+    expect(next.outcome).toBe("ask");
+    expect(next.reason).toContain("had to ask");
   });
 });
 

@@ -8,7 +8,7 @@ import { ensureLinkForRow } from "@/lib/agent-host/links";
 import { deliverPermissionAnswer } from "@/lib/claude/permission-requests";
 import { getRuntimeSessionById } from "@/lib/claude/runtime-session-repo";
 import { touchRuntimeSessionActivity } from "@/lib/claude/runtime-session-service";
-import { hasProjectAccess } from "@/lib/mock-db";
+import { getSessionById, hasProjectAccess } from "@/lib/mock-db";
 import { transitionSession } from "@/lib/session-lifecycle";
 
 interface MessageBody {
@@ -77,6 +77,11 @@ export async function POST(request: Request) {
   if (!hasProjectAccess(user.id, runtimeSession.projectId)) {
     logRequestEnd(logger, requestLog, 403, { userId: user.id, runtimeSessionId, reason: "project_access_denied" });
     return NextResponse.json({ error: "forbidden", error_description: "Project access denied." }, { status: 403 });
+  }
+
+  if (getSessionById(runtimeSession.appSessionId)?.closedReason) {
+    logRequestEnd(logger, requestLog, 409, { userId: user.id, runtimeSessionId, reason: "closed_plan" });
+    return NextResponse.json({ error: "session_closed", error_description: "The app closed this plan before it started; nothing can be sent to it." }, { status: 409 });
   }
 
   if (!runtimeSession.hostOwned) {

@@ -1036,6 +1036,12 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] Higher `cpu_shares` for the `app` service
 - [x] Integration checks log start, end, duration and exit status; timeout messages say the check did not pass
 - [ ] Operator: deploy with `scripts/deploy-web.sh` and verify the CPU share and nice values on running containers
+## Waiting plans give way, batch cap and split (s-1458, it-840)
+
+- [x] Batches share a type and an area and hold at most 10 code areas; an oversized plan of several tasks is split before approval and keeps any pending question
+- [x] A plan waiting more than 2 hours that holds back more urgent work raises "Let it give way?"; it is closed only on a yes
+- [x] Closed plans read "Closed", cannot be restarted and are not counted as failures; the waiting list names the blocking session
+- [ ] Release a waiting plan without asking (requested, not built: needs a person's decision, `docs/decisions/0040`)
 ## Planning timeouts (it-859, s-1463)
 
 - [x] it-859: the planner passes its own limits at today's values (180 s, 15 turns) and logs a successful plan's duration
@@ -1053,7 +1059,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 ## Weakenings, instruction room and decision advice (s-1454)
 
-- [x] it-752: a dispatched plan that writes `Weakening to accept:` goes to a person even when every owner approves (decision 0040, `tests/plan-weakening-gate.test.ts`)
+- [x] it-752: a dispatched plan that writes `Weakening to accept:` goes to a person even when every owner approves (decision 0041, `tests/plan-weakening-gate.test.ts`)
 - [x] it-853: a proposed instruction that does not fit its owner's file files a consolidation task instead of an append task (`tests/builder-instructions.test.ts`); `MAX_OWNER_CHARS` stays 2000
 - [x] it-850 item 1: every question except a tool permission is stored with advice, shown on the dashboard, with one plain sentence when there is none or it is out of date (`lib/autonomy/recommendation.ts`, `tests/decision-recommendation.test.ts`)
 - [ ] it-850 items 6 and 7: the decision-rules page and the delegation recorded as revocable rules are NOT built; it-818 part 1 (stored decision rules) is not in this checkout
