@@ -1029,3 +1029,12 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 > L7 (would be kept as it is): - [when: always] When a plan offers a weakening only "if accepted", build only its fail-closed form and record the weakening as not accepted, unless the plan cites a person's acceptance that is recorded in the repository or the decision log. (why: an unaccepted offer must not read as an approval.)
 >
 > L8 (would be reworded): - [when: docs/security/change-log.md, docs/security/policy.md] A change-log line for a new stored-credential call cites the repository file and line showing no widening, or says weakening in part; for a new word match, says words check and names its threat-model gap. It and policy.md cite only the repository. (why: owners can verify these documents only against repository sources, so an outside one cannot be checked.)
+
+## Application update (s-1441): four queued improvements
+
+- [x] it-590: checked, no change. The flows document here is `docs/architecture/flows.md` (title "Key flows"), there is no `key-flows.md`, and `lib/playbooks/owner-templates.ts` already names `flows.md`, so installed playbooks need no upgrade
+- [x] it-605 (narrowed): a reviewer shown a previous round is asked to mark a request that reverses one in it (prompt text only, `tests/owner-review-material.test.ts`)
+- [ ] it-605, not built: requests of earlier rounds (without replies) in finished-work review prompts; a weakening no person has accepted
+- [x] it-775 (narrowed): reviewers are asked to quote the requirement or approval-note wording a request relies on (prompt text only). Where the missing text of the s-1380 run came from was not established: that run's reviewer input is app data a session cannot read
+- [ ] it-775, not built: approval notes appended to the owner hand-back; a weakening no person has accepted
+- [ ] it-624, for a person (not an agent session; paid calls): run `npm run smoke:reviewer-schemas -- --record`, read every file it writes to `tests/fixtures/claude-cli`, confirm none holds anything sensitive, commit them, and queue a `lib/playbooks/schema.ts` fix if the CLI rejects a schema or drops entries. Not done: the check was not run

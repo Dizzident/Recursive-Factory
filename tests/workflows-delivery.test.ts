@@ -146,6 +146,15 @@ describe("change delivery as a workflow", () => {
     expect(prompt.slice(0, prompt.indexOf("Changed files on the session"))).not.toContain("ROUND-ONE ");
   });
 
+  it("leaves an earlier round's request out of the previous-round block", () => {
+    installOwners();
+    const steps = deliveryDefinition(PROJECT).steps;
+    const back = (reasons: string[]) => ({ stepId: "acceptance", kind: "handback", summary: "Sent back", reasons, role: "acceptance" }) as never;
+    const previous = previousRound(steps, [back(["EARLIER-REQUEST"]), back(["LAST-REQUEST"])])!;
+    expect(previous.requests).toBe("LAST-REQUEST");
+    expect(JSON.stringify(previous)).not.toContain("EARLIER-REQUEST");
+  });
+
   it("takes the previous round from the reviews, not from the checks step's merge hand-back", () => {
     installOwners();
     const steps = deliveryDefinition(PROJECT).steps;
