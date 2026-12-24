@@ -8,13 +8,13 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 vi.mock("@/lib/integration", async (original) => ({ ...(await original<typeof import("@/lib/integration")>()), enqueueIntegration: vi.fn() }));
 
 /** Lets one test make a single kind of git command fail or throw; every other call is real git. */
-const gitFault = vi.hoisted(() => ({ on: undefined as ((args: string[]) => "fail" | "throw" | undefined) | undefined }));
+const gitFault = vi.hoisted(() => ({ on: undefined as ((args: string[], timeoutMs?: number) => "fail" | "throw" | undefined) | undefined }));
 vi.mock("@/lib/git-runtime", async (original) => {
   const actual = await original<typeof import("@/lib/git-runtime")>();
   return {
     ...actual,
     runGit: (input: Parameters<typeof actual.runGit>[0]) => {
-      const fault = gitFault.on?.(input.args);
+      const fault = gitFault.on?.(input.args, input.timeoutMs);
       if (fault === "throw") throw new Error("SECRET-GIT-OUTPUT");
       return fault === "fail" ? { ok: false as const, error: "git_failure" as const, errorDescription: "SECRET-GIT-OUTPUT" } : actual.runGit(input);
     }
@@ -681,6 +681,42 @@ describe("the feedback loop", () => {
     write(SEC_FILE, file(RULE_A));
     recur(security.id);
     expect(tasks()).toEqual([]);
+  });
+
+  it("reads the default branch when there is no integration branch", () => {
+    const { security } = owners();
+    commit(SEC_FILE, full);
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("update-ref", "-d", "refs/heads/rf/integration");
+    handOver();
+    recur(security.id);
+    expect(tasks()).toEqual([]);
+    expect(notices().map((item) => item.title)).toEqual([`${security.name} instructions file is full (${SEC_FILE})`]);
+  });
+
+  it.each([
+    ["queues a file shortened", full, file(RULE_A), 1],
+    ["holds a file filled up", file(RULE_A), full, 0]
+  ])("%s on a default branch that is ahead of the integration branch", (_name, onBoth, later, queued) => {
+    const { security } = owners();
+    commit(SEC_FILE, onBoth);
+    git("branch", "-f", "rf/integration");
+    commit(SEC_FILE, later);
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    handOver();
+    recur(security.id);
+    expect(tasks()).toHaveLength(queued);
+    expect(notices()).toHaveLength(1 - queued);
+  });
+
+  it("gives every git call of the check a time limit", () => {
+    const { security } = owners();
+    onIntegration(file(RULE_A));
+    const calls: Array<[string, number | undefined]> = [];
+    gitFault.on = (args, timeoutMs) => void calls.push([args.join(" "), timeoutMs]);
+    recur(security.id);
+    for (const command of ["for-each-ref", "merge-base", "ls-tree", "cat-file"]) expect(calls.some(([args]) => args.includes(command)), command).toBe(true);
+    expect(calls.filter(([, timeoutMs]) => !timeoutMs)).toEqual([]);
   });
 
   it.each(["integration branch", "default branch"])("checks both branches when git cannot compare them: full on the %s", (where) => {

@@ -29,6 +29,8 @@ const MAX_WHY = 140;
 const MAX_REASON = 300;
 const MAX_OCCURRENCES = 20;
 const MAX_SHOWN = 20;
+/** Sessions can write what these git calls read, so none may run without a limit. */
+const GIT_TIMEOUT_MS = 30_000;
 
 /** One redacted line: no line breaks, invisible characters or comment markers, capped. */
 function clean(text: string, max: number): string {
@@ -66,7 +68,7 @@ type CommittedFiles = { ok: true; contents: string[] } | { ok: false; problem: s
  */
 function readCommittedFiles(owner: Playbook, path: string): CommittedFiles {
   const git = (args: string[]) =>
-    runGit({ projectId: owner.projectId, cwd: sharedCheckoutPath(owner.projectId), args: ["--no-replace-objects", ...args], mode: "real" });
+    runGit({ projectId: owner.projectId, cwd: sharedCheckoutPath(owner.projectId), args: ["--no-replace-objects", ...args], timeoutMs: GIT_TIMEOUT_MS, mode: "real" });
   const defaultBranch = getParentRepositoryByProjectId(owner.projectId)?.defaultBranch;
   if (!defaultBranch) return { ok: false, problem: "no_parent_repository" };
 
