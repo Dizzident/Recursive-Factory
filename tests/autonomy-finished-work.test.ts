@@ -253,7 +253,7 @@ describe("summarizing check output for a decision", () => {
 });
 
 describe("work sent back to update onto the integration branch", () => {
-  const handedBack = (status: "conflict" | "checks_failed" = "conflict") => {
+  const handedBack = (status: "conflict" | "checks_failed" | "changes_requested" = "conflict") => {
     setPolicy("balanced");
     const session = executingSession();
     patchSession(session.id, { integrationState: { status, attempts: 1, message: "Conflicting files: app/page.tsx.", queuedAt: new Date().toISOString(), updatedAt: new Date().toISOString() } });
@@ -271,6 +271,15 @@ describe("work sent back to update onto the integration branch", () => {
     expect(message).toContain("Conflicting files: app/page.tsx.");
     expect(calls.some((line) => line.startsWith("npm"))).toBe(false);
     expect(getSessionById(session.id)?.status).toBe("executing");
+  });
+
+  it("asks for every case of the broken rule when it repeats a review's requested changes", async () => {
+    const session = handedBack("changes_requested");
+    const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
+    const result = await evaluateFinishedSession(session.id, { runner: fakeRunner({ containsIntegration: 1 }).runner, hasScript, startAgent: startAgent as never });
+    expect(result).toMatchObject({ action: "integration_update_requested" });
+    const message = (startAgent.mock.calls[0] as unknown as [{ message: string }])[0].message;
+    expect(message).toMatch(/other cases of that rule/);
   });
 
   it("asks a person instead of restarting a retried session that is over the spend budget", async () => {
