@@ -968,3 +968,9 @@ The word check refuses some rules the request lists ("logs through getLogger", "
 
 - [x] it-668, prompt rule: the execution prompt says to put scratch files and test logs in a `mktemp -d` folder and report what is left (`buildExecutionPrompt`)
 - [ ] it-668, person: cleanup not built. A private `TMPDIR` per conversation under `/run/rft` that the app removes after the session ends is two weakenings that no person has accepted. To build it, a person records an acceptance, then it is planned again.
+
+## Application update it-814 (s-1422): real-git tests time out as root in CI
+
+- [x] it-814: a project's user and group are looked up in the local account files, not by starting `getent` on every command (`lib/project-user-runtime.ts`), and the real-git groups of `tests/integration-branch.test.ts` have 60 s as root; run as an ordinary user only
+- [ ] it-814, person: run as root (`bash scripts/ci-local.sh`, or CI on the branch), check that nothing in `tests/integration-branch.test.ts` is skipped or fails, and compare its time with 365 s on the server and 1,117 s on GitHub
+- [ ] it-814, person: after the deploy (web app and agent host), rerun the token-isolation check of threat-model gap 1 on the live server
