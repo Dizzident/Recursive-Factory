@@ -12,12 +12,27 @@
  * each also updated `docs/architecture/flows.md` or `docs/security/threat-model.md` (2026-12-22). Concurrent edits are
  * resolved at integration, and the document's owner reviews the result.
  *
+ * The exception reverses that for a few files whose concurrent edits kept being redone: the threat model, the decision
+ * records with their index (numbered entries) and each owner's `builder-instructions.md` (the instruction gate accepts
+ * one change at a time). A plan that lists one as a file to change gets a `serial:` area beside the ordinary one, so
+ * such sessions run one at a time: more waiting and less parallel work. Only listed files count, never a mention in the
+ * text (docs/decisions/0037).
+ *
  * A plan that lists the whole `tests/` folder says only that it adds or changes some tests; as one area it collided with
  * every session that names any test file. Named test files still collide.
  */
 
 export const UNKNOWN_AREA = "unknown";
 export const SHARED_AREA_PREFIX = "shared:";
+export const SERIAL_AREA_PREFIX = "serial:";
+
+/** The `serial:` area of a file a plan changes, if it is one whose sessions run one at a time. */
+function serialAreaOf(path: string): string | undefined {
+  if (path === "docs/security/threat-model.md") return `${SERIAL_AREA_PREFIX}${path}`;
+  if (path === "docs/decisions" || path.startsWith("docs/decisions/")) return `${SERIAL_AREA_PREFIX}docs/decisions`;
+  if (path === "builder-instructions.md" || path.endsWith("/builder-instructions.md")) return `${SERIAL_AREA_PREFIX}${path}`;
+  return undefined;
+}
 
 const SHARED_DOCUMENTS = new Set(["AGENTS.md", "CLAUDE.md", "IMPLEMENTATION_PLAN.md", "SPEC.md"]);
 
@@ -108,6 +123,8 @@ export function areasFromPaths(paths: readonly string[]): string[] {
   for (const raw of paths) {
     const path = raw.replace(/^\.?\//, "").replace(/\/+$/, "");
     if (!path) continue;
+    const serial = serialAreaOf(path);
+    if (serial) found.add(serial);
     if (!path.includes("/")) {
       found.add(SHARED_DOCUMENTS.has(path) ? `${SHARED_AREA_PREFIX}${path}` : path);
       continue;
@@ -169,7 +186,9 @@ export function firstOverlap(a: readonly string[], b: readonly string[], options
     // Only the same shareable file on both sides is shared; a directory around it (`lib`) still collides.
     const right = rightAreas.find((candidate) => related(area, candidate) && !(options.sharing && area === candidate && SHAREABLE_AREAS.has(area)));
     if (right) {
-      return area === right ? area : `${area} / ${right}`;
+      // Named to a person by the path itself.
+      const [mine, theirs] = [area, right].map((name) => name.replace(SERIAL_AREA_PREFIX, ""));
+      return mine === theirs ? mine : `${mine} / ${theirs}`;
     }
   }
   return undefined;

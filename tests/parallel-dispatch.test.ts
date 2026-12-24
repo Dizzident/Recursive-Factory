@@ -21,6 +21,7 @@ import {
   getSystemSettings
 } from "@/lib/mock-db";
 import { inFlightSessions, planningSlots, plansWaitingForArea, sessionCapacity, sessionsHoldingAreas } from "@/lib/parallel/capacity";
+import { buildParallelSummary } from "@/lib/parallel/summary";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession } from "./autonomy-helpers";
 
@@ -327,6 +328,57 @@ describe("documentation areas", () => {
     expect(firstOverlap(["tests", "lib/aaa"], ["tests/project-folders", "lib/bbb"])).toBeUndefined();
     expect(firstOverlap(["tests/project-folders"], ["tests/project-folders"])).toBe("tests/project-folders");
     expect(firstOverlap(["tests", "lib/aaa"], ["lib/aaa/one"])).toBe("lib/aaa / lib/aaa/one");
+  });
+});
+
+describe("documents whose sessions run one at a time", () => {
+  const planned = (files: string[], text = "1. Do it", initialPrompt = "Planned") => {
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt });
+    setSessionPlan(session.id, `Steps:\n${text}\n\nFiles it will change:\n${files.map((file) => `- ${file}`).join("\n")}`);
+    return getSessionById(session.id)!;
+  };
+  const running = (files: string[]) => {
+    const session = executingSession({ idle: false });
+    patchSession(session.id, { areas: areasFromPaths(files) });
+    return session;
+  };
+
+  beforeEach(() => {
+    setProjectMaxParallelSessions(PROJECT, 4);
+  });
+
+  it.each([
+    ["docs/security/threat-model.md", "docs/security/threat-model.md", "docs/security/threat-model.md"],
+    ["docs/decisions/0040-a.md", "docs/decisions/0041-b.md", "docs/decisions"],
+    ["docs/decisions/0040-a.md", "docs/decisions/README.md", "docs/decisions"],
+    ["docs/decisions/", "docs/decisions/0041-b.md", "docs/decisions"],
+    ["docs/security/builder-instructions.md", "docs/security/builder-instructions.md", "docs/security/builder-instructions.md"]
+  ])("a plan changing %s waits for a session changing %s", (mine, theirs, named) => {
+    const other = running([theirs, "lib/aaa.ts"]);
+    expect(startBlocker(planned([mine, "lib/bbb.ts"]))).toBe(`Waiting for ${other.id}: both change ${named}.`);
+  });
+
+  it.each([
+    ["docs/security/builder-instructions.md", "docs/quality/builder-instructions.md"],
+    ["docs/architecture/flows.md", "docs/architecture/flows.md"],
+    ["docs/security/change-log.md", "docs/security/change-log.md"]
+  ])("a plan changing %s runs beside a session changing %s", (mine, theirs) => {
+    running([theirs, "lib/aaa.ts"]);
+    expect(startBlocker(planned([mine, "lib/bbb.ts"]))).toBeUndefined();
+  });
+
+  it("does not queue on a mention in the brief or the plan text", () => {
+    const text = "Read docs/security/threat-model.md, docs/decisions/README.md and docs/security/builder-instructions.md";
+    expect(predictAreas(text).filter((area) => area.startsWith("serial:"))).toEqual([]);
+    running(["docs/security/threat-model.md", "docs/decisions/README.md", "docs/security/builder-instructions.md"]);
+    expect(startBlocker(planned(["lib/bbb.ts"], `1. ${text}`, text))).toBeUndefined();
+  });
+
+  it("shows no serial entry for running sessions", () => {
+    const session = running(["docs/security/threat-model.md", "lib/aaa.ts"]);
+    expect(getSessionById(session.id)!.areas).toContain("serial:docs/security/threat-model.md");
+    const shown = buildParallelSummary(PROJECT).running.find((entry) => entry.id === session.id);
+    expect(shown?.areas).toEqual(["docs/security/threat-model", "lib/aaa"]);
   });
 });
 
