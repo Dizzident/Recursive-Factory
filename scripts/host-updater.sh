@@ -12,8 +12,10 @@
 # branch with the recorded commit and writes one small JSON file to <checkout>/.data/updater-status/status.json.
 # An app or server that cannot be checked ends the pass with the outcome check_failed. When the config, state folder,
 # checkout or status folder is unsafe, or another run holds the lock, no report is written.
-# git here reads the deploy checkout with its own configuration (hooks and fsmonitor off), so only root and the operator
-# may be able to write that checkout.
+# git here reads the deploy checkout with its own configuration (hooks and fsmonitor off), so it runs as the checkout's
+# owner, who must not be root: no supplementary groups, no new privileges and no controlling terminal. A root-owned
+# checkout is refused and the owner is read once. Only the owner and root should be able to write the checkout; the
+# write-bit check does not cover the files inside or access control lists.
 set -euo pipefail
 umask 077
 FIXED_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -105,16 +107,25 @@ fi
 
 # git and docker start from an empty environment, so nothing of the caller's shell (COMPOSE, DOCKER_HOST, proxy, git or
 # SSH settings) reaches them. git may not fetch: in a partial clone, asking for a missing commit would otherwise fetch it.
+clean() { # <NAME=VALUE...> <command...>
+  env -i PATH="$FIXED_PATH" LANG=C \
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none \
+    "$@" </dev/null 9>&-
+}
 run() { # <seconds> <command...>
   local seconds="$1"
   shift
-  env -i PATH="$FIXED_PATH" HOME="$STATE_DIR/home" DOCKER_CONFIG="$STATE_DIR/docker" LANG=C \
-    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none \
-    timeout --kill-after=10 "$seconds" "$@" </dev/null 9>&- 2>/dev/null
+  clean HOME="$STATE_DIR/home" DOCKER_CONFIG="$STATE_DIR/docker" timeout --kill-after=10 "$seconds" "$@" 2>/dev/null
 }
+# git runs as the checkout's owner (read below), who cannot enter the state folder. setsid takes away root's terminal,
+# ahead of timeout so that a timeout still ends git's whole process group.
 git_checkout() {
-  run 60 git -c safe.directory="$DEPLOY_CHECKOUT" -c core.hooksPath=/dev/null -c core.fsmonitor=false \
-    --no-replace-objects --no-optional-locks -C "$DEPLOY_CHECKOUT" "$@"
+  local command=(clean HOME=/dev/null setsid --wait timeout --kill-after=10 60
+    setpriv --reuid="$owner_uid" --regid="$owner_gid" --clear-groups --no-new-privs
+    git -c core.hooksPath=/dev/null -c core.fsmonitor=false
+    --no-replace-objects --no-optional-locks -C "$DEPLOY_CHECKOUT" "$@")
+  # status only warns about what it cannot read and still succeeds, so its warnings are part of its answer.
+  if [[ "$1" == status ]]; then "${command[@]}" 2>&1; else "${command[@]}" 2>/dev/null; fi
 }
 compose() { # <seconds> <args...>
   local seconds="$1"
@@ -163,6 +174,14 @@ read_deployed() {
 }
 
 checkout_is_private || die "the deploy checkout and its .git folder must be folders that others cannot write"
+
+# Who git runs as, read once: the checkout's owner and that account's primary group, never root's.
+owner_uid="$(stat -c %u -- "$DEPLOY_CHECKOUT")" && [[ "$owner_uid" =~ ^[0-9]+$ ]] || die "the deploy checkout's owner could not be read"
+[[ "$owner_uid" != 0 ]] || die "the deploy checkout is owned by root: git is not run as root"
+owner_entry="$(getent passwd "$owner_uid")" || owner_entry=""
+IFS=: read -r _ _ _ owner_gid _ <<<"$owner_entry"
+[[ "$owner_gid" =~ ^[0-9]+$ ]] || die "the deploy checkout's owner has no account"
+[[ "$owner_gid" != 0 ]] || die "the deploy checkout's owner has group 0 as its primary group"
 
 if ((recording)); then
   [[ "$record_sha" =~ ^[0-9a-f]{7,40}$ ]] || die "give the commit as 7 to 40 hex digits"
@@ -222,7 +241,7 @@ if [[ -z "$deployed" ]]; then
 fi
 
 step status git_checkout status --porcelain --untracked-files=normal || die "git status failed"
-[[ -z "$OUT" ]] || die "the deploy checkout is not clean"
+[[ -z "$OUT" ]] || die "the deploy checkout is not clean, or git could not read all of it"
 
 # A wrong project name would make compose look at (or create) other, empty volumes.
 step app-container compose 60 ps -q app || die "docker compose ps failed"
