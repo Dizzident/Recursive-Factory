@@ -27,6 +27,7 @@ It is not recorded as a person's acceptance of the new commit, so the review of 
 
 ## Consequences
 
+- Known limit: the review of the merge asks the owners again, and where Security's escalation comes from the same change it escalates there too. The carried work is then held with only "Send it back" or "Keep it out", although asking at finished work would have offered "Accept the work". Seen with a change-log line saying weakening. Keeping protected files out of the carry does not cover this.
 - A merge conflict, or `rf/integration` moved by anything but the app, asks, as does a second session taking the same number where the merge conflicts.
 - Acceptances given only in chat, and decisions stored before this one (no commit recorded), are never carried.
 - Without a Security owner's review of the work, nothing is carried.
