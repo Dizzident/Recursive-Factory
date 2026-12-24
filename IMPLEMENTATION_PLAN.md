@@ -951,3 +951,8 @@ Notes for Part C. Measured with `git ls-files` at 00e5dc7 on 2026-12-23, counted
 TypeScript `*.ts` 437, `*.tsx` 103, `*.mts` 1; JavaScript `*.mjs` 16 (list `*.js` and `*.cjs` too; none tracked); Markdown `*.md` 67; JSON `*.json` 6; YAML `*.yml` 2 (list `*.yaml` too); shell `*.sh` 4; CSS `*.css` 1; `Dockerfile`; text `*.txt` 4; images `*.jpg` 4; `.env.example`, `.gitignore`, `.gitattributes`, `.dockerignore`, `LICENSE`, `claude` (the fixture `tests/fixtures/bin/claude`). No SQL or HTML file is tracked. Count again before seeding.
 The word check refuses some rules the request lists ("logs through getLogger", "Database access only through better-sqlite3"): reword them or leave them to the owners' instruction files.
 
+
+## Application update it-668 (s-1415): temp files that sessions cannot delete
+
+- [x] it-668, prompt rule: the execution prompt says to put scratch files and test logs in a `mktemp -d` folder and report what is left (`buildExecutionPrompt`)
+- [ ] it-668, person: cleanup not built. A private `TMPDIR` per conversation under `/run/rft` that the app removes after the session ends is two weakenings that no person has accepted. To build it, a person records an acceptance, then it is planned again.

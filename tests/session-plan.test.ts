@@ -247,6 +247,14 @@ describe("buildExecutionPrompt working rules", () => {
     }
   });
 
+  it("sends scratch files and test logs to a mktemp -d folder and asks for the full path of what is left", () => {
+    for (const plan of ["Steps:\n1. Do it", ""]) {
+      expect(rulesFor(plan)).toContain(
+        "- Put scratch files and test logs in a new folder made with `mktemp -d`, never at a fixed or guessed path, and report the full path of anything left in it."
+      );
+    }
+  });
+
   it("asks for the typecheck and tests to be chained to the commit, with or without a plan", () => {
     for (const plan of ["Steps:\n1. Do it", ""]) {
       const rule = rulesFor(plan)
