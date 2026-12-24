@@ -45,3 +45,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0033-attention-repeats.md` | Repeats in the attention inbox fold on an identical title and keep the earlier text |
 | `0034-developer-profile.md` | A per-project developer profile limits languages and adds rules; it only adds strictness, and only administrators loosen it |
 | `0035-host-updater-report-only.md` | The script on the server only reports whether a newer version waits; a person still merges and deploys |
+| `0036-team-manager.md` | A Team Manager finds stuck work; its own runs act only through a capped, closed list; it also owns the change delivery and incident workflows |

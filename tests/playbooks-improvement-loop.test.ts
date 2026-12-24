@@ -25,6 +25,7 @@ import { applyPlaybookReport } from "@/lib/playbooks/output";
 import { applyReviewerGrades, setHumanGrade, validateGradeInput } from "@/lib/playbooks/grading";
 import {
   approveProposal,
+  checkProposalOutcome,
   compareProposalOutcome,
   createProposalsFromReport,
   gradeProposal,
@@ -315,6 +316,36 @@ describe("proposals", () => {
     expect(worse.before.avgOverall).toBeCloseTo(4.33, 1);
     expect(worse.after.avgOverall).toBe(2);
     expect(worse.reasons.join(" ")).toMatch(/grade/);
+  });
+
+  it("stores the outcome once, rewrites it only on change and keeps a final verdict", () => {
+    const { target, run, allowed, proposal } = setup();
+    const grade = (runId: string, overall: number) => setHumanGrade(runId, "u-admin", { scores: GOOD_SCORES, overall, justification: "g" });
+    for (const overall of [4, 4]) grade(finishedRun(target.id).id, overall);
+    const created = createProposalsFromReport(run, [proposal()], allowed).created[0];
+    expect(checkProposalOutcome(created, () => ({}))).toBeUndefined();
+    approveProposal(created.id, "u-admin");
+    const signalsOf = (r: PlaybookRun) => computeRunSignals(r, getPlaybook(target.id)!, []);
+    const check = (at: string) => checkProposalOutcome(getPlaybookProposalOrThrow(created.id), signalsOf, new Date(at));
+    const stored = () => getPlaybookProposalOrThrow(created.id).outcomeCheck;
+
+    expect(check("2026-01-01T00:00:00.000Z")?.verdict).toBe("pending");
+    expect(stored()).toMatchObject({ verdict: "pending", checkedAt: "2026-01-01T00:00:00.000Z" });
+    const updatedAt = getPlaybookProposalOrThrow(created.id).updatedAt;
+    check("2026-01-02T00:00:00.000Z");
+    expect(stored()?.checkedAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(getPlaybookProposalOrThrow(created.id).updatedAt).toBe(updatedAt);
+
+    const after = [finishedRun(target.id), finishedRun(target.id)];
+    for (const entry of after) grade(entry.id, 2);
+    expect(check("2026-01-03T00:00:00.000Z")?.verdict).toBe("worse");
+    expect(stored()).toMatchObject({ verdict: "worse", checkedAt: "2026-01-03T00:00:00.000Z", recommendRestoreVersion: 1 });
+
+    // Too few runs to judge again: the stored final verdict stands.
+    for (const entry of after) updatePlaybookRun(entry.id, { status: "running" });
+    expect(compareProposalOutcome(getPlaybookProposalOrThrow(created.id), signalsOf)?.verdict).toBe("pending");
+    expect(check("2026-01-04T00:00:00.000Z")?.verdict).toBe("worse");
+    expect(stored()).toMatchObject({ verdict: "worse", checkedAt: "2026-01-03T00:00:00.000Z" });
   });
 
   it("reports helped and no change", () => {

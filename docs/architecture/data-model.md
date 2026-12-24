@@ -51,7 +51,7 @@ Screens, counts and list APIs of record types that grow (tasks, sessions, audit,
 
 | Table | Holds |
 |---|---|
-| `metadata` | key/value: schema version, id counters, dispatch status, waiting batches, integration state, pending and kept-folder records of deleted projects (`project_cleanup:<project>`, below), change counters (`changes:<project>`, `changes_members:<project>`, deleted with the project and on a creation rollback), latest CI result per branch (`ci_state:<project>`, deleted with the project), test results finished-work checks saw per commit (`test_reruns:<project>`, the newest 200, deleted with the project and on a creation rollback) and the CI watch's place in the project list (`ci_watch_cursor`) |
+| `metadata` | key/value: schema version, id counters, dispatch status, waiting batches, integration state, pending and kept-folder records of deleted projects (`project_cleanup:<project>`, below), change counters (`changes:<project>`, `changes_members:<project>`, deleted with the project and on a creation rollback), latest CI result per branch (`ci_state:<project>`, deleted with the project), test results finished-work checks saw per commit (`test_reruns:<project>`, the newest 200, deleted with the project and on a creation rollback) and the CI watch's place in the project list (`ci_watch_cursor`), the Team Manager's record (`team_manager_state:<project>`: findings, attempts per target, actions, two weeks of history and policy proposals; deleted with the project and on a creation rollback) |
 | `secure_settings` | encrypted settings (GitHub app client id, client secret, callback URL) |
 | `repositories` | project repositories (one `parent` per project, any number of `module`) |
 | `claude_runtime_sessions` | one row per user, project, app session and browser tab; host state and `host_last_offset` |
@@ -78,7 +78,7 @@ A `github_authorization` record is one user's connection to one account or organ
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"26"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"27"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version with each step. Each step runs in an immediate transaction, which holds the write lock, and re-reads the version under it, so processes opening the same database at once (the build's page-data workers, the app and the agent host) apply each step once.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -113,6 +113,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"26"`) in `lib/mock-db.
 | 24 | the review at integration: optional `reviewRecord` on sessions, `reviewRequests`, `heldTree`, `personMustAccept` and `reacceptanceRequired` on `integrationState`, statuses `changes_requested` and `awaiting_review`, decision type `integration_review` (no stored record changes) |
 | 25 | repeats in the attention inbox: optional `appNotice`, `seenCount`, `lastSeenAt`, `seenRunIds`, `textUpdatedAt`, `versionCount` and `history` on attention items (no stored record changes); the two attention list indexes are replaced by ones ordered by the last text change |
 | 26 | record types `developer_profile` and `developer_profile_version` and the index of the paged version history; no stored record changes |
+| 27 | the Team Manager: a daily cycle whose "Team Manager pass" slot is as shipped gets a playbook step, as a new version; optional `outcomeCheck` on playbook proposals, `noModelCall` on playbook runs, `policy` on reports (no stored record changes for these) |
 
 ## Id allocation
 

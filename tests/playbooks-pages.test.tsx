@@ -156,6 +156,18 @@ describe("playbook pages", () => {
     expect(html).toContain("Delete playbook and its run history");
   });
 
+  it.each([
+    [false, "Not graded yet. The Playbook Reviewer grades finished runs daily; you can set or override the grade here."],
+    [true, "Not graded. The Playbook Reviewer skips runs that did not use the model. You can set a grade here."]
+  ])("says whether the reviewer will grade a run (noModelCall: %s)", async (noModelCall, sentence) => {
+    await signInAs("power");
+    const { playbook, run } = seed();
+    updatePlaybookRun(run.id, { noModelCall });
+    const html = renderToStaticMarkup(await PlaybookDetailPage({ params: Promise.resolve({ playbookId: playbook.id }), searchParams: Promise.resolve({ run: run.id }) }));
+    expect(html).toContain(sentence);
+    expect(html.match(/Not graded/g)).toHaveLength(1);
+  });
+
   it("disables Run now while a run is in progress", async () => {
     await signInAs("admin");
     const playbook = makePlaybook({ name: "Busy one" });

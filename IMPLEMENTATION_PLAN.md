@@ -348,8 +348,8 @@ Not part of `SPEC.md`; see `docs/PLAYBOOKS.md` ("The self-improvement loop"). Br
 - [ ] Not done: no production build, Docker build or deploy from this session (the operator deploys after review); the Playbook Reviewer is seeded enabled, so the first real run happens at 06:30 UTC after deploy and its cost/quality is unverified against the real CLI
 - [ ] Not done: the `--json-schema` shapes for `grades` / `proposals` / `triage` have still not been accepted or rejected by the real CLI. it-520 added `npm run smoke:reviewer-schemas` (see `docs/PLAYBOOKS.md`), tested with a fake CLI; the session had no Claude login, so no case ran and no fixture is recorded. Exercised with Claude Code 2.1.354: the flags in `--help`, and that `--tools ""` with `--strict-mcp-config` leaves only the structured-output tool (init event). Next: a person (not an agent session) runs it with `-- --record` and commits the two fixtures. A full-size reviewer prompt (a long `value` string may need a higher turn/budget limit) is not covered by it
 - [ ] Not done: the feedback prompt's browser behaviour (localStorage, dismiss, text box) is covered by logic tests and server-rendered markup only; no browser test was run
-- [ ] Next: the outcome check is computed by the app and shown to the reviewer; the reviewer's findings about it are not persisted separately
-- [ ] Next: "Report a problem" is on session, investigation and playbook run pages only (the form accepts `page` subjects for other pages)
+- [x] Next: the outcome check is computed by the app and shown to the reviewer; the reviewer's findings about it are not persisted separately
+- [x] Next: "Report a problem" is on session, investigation and playbook run pages only (the form accepts `page` subjects for other pages)
 - [ ] Next: auto-applying low-risk proposals (needs the host-safety list from section 23 and a track record of outcome checks)
 
 ### 27) Intervention policies and autopilot (2026-12-21)
@@ -938,6 +938,18 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-805 (s-1420): CI watch and a job log that answers 404
 
 - [ ] it-805, person: not built. Stopping the retry is a weakening that no person has accepted; CI watch still retries. To build it, a person records an acceptance, then it is planned again.
+
+## Application updates it-522 and it-523 (s-1410): feedback tests, stored outcome checks, report links
+
+- [x] it-522: the check-in prompt is tested in jsdom: shown, dismissed, "What went wrong?", cooldown and never twice (`tests/feedback-widget.test.tsx`)
+- [x] it-523: a proposal keeps its last outcome check (`outcomeCheck`); "Report a problem" is also on the dashboard, projects, improvement pipeline, playbooks, agents and admin pages
+
+## Application update it-725: Team Manager (s-1410)
+
+- [x] Team Manager playbook for p-recursive-factory, every 30 minutes and in the daily cycle (data schema v27)
+- [x] Stuck-work detection, the closed and capped operation list, gates per accepted choice
+- [x] Improvement and policy backlog, digest section, workflow owner of change delivery and incident
+- [ ] A person watches the first scheduled runs with a real Claude call (not done in the session)
 ## Application update it-778 (s-1384): CI runs GitHub did not start
 
 - [x] it-778: a red run whose failed jobs have no steps and GitHub's "not started" note is labelled "CI did not run" next to the red state, and the older failure behind it is still reported; red state and task queueing unchanged (`lib/ci-watch/`, `tests/ci-watch*.test.*`)
@@ -975,3 +987,7 @@ The word check refuses some rules the request lists ("logs through getLogger", "
 ## Application update it-636 (s-1425): owner reviewers and redaction markers
 
 - [x] it-636: finished-work reviews say that a "[REDACTED]" marker is the redactor's output, and escalate instead of sending work back for one (fail-closed form; the looser wording is not accepted by a person and not built)
+
+## Application update it-835 (s-1432): rejecting a plan and cancelling a run say what they end
+
+- [x] it-835: "Reject" on a session it closes ("Reject and Close Session") and "Cancel Run" on a workflow run are danger buttons with a waiting label and a sentence saying what stops

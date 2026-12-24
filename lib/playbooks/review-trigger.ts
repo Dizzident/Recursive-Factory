@@ -68,7 +68,7 @@ export function queueReviewFor(playbookId: string, reason: ReviewTriggerReason, 
 /** Call when a run has ended: two failed/stopped runs in a row queue a review. */
 export function onPlaybookRunFinished(playbookId: string, deps: ReviewTriggerDeps = {}): ReviewTriggerResult | undefined {
   try {
-    const finished = listPlaybookRuns(playbookId).filter((run) => run.status !== "queued" && run.status !== "running");
+    const finished = listPlaybookRuns(playbookId).filter((run) => run.status !== "queued" && run.status !== "running" && !run.noModelCall);
     const [latest, previous] = finished;
     if (latest && previous && FAILED_STATUSES.includes(latest.status) && FAILED_STATUSES.includes(previous.status)) {
       return queueReviewFor(playbookId, "consecutive_failures", deps);
