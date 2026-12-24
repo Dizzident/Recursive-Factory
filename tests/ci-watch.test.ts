@@ -21,7 +21,7 @@ import {
   writeMetadataValue
 } from "@/lib/mock-db";
 import { UNTRUSTED_MARKER } from "@/lib/untrusted-text";
-import { FakeGithub, publicHost, SHA_A, SHA_B, NOT_STARTED, SIGNATURE, vitestLog } from "./ci-watch-fake";
+import { FakeGithub, publicHost, SHA_A, SHA_B, NOT_STARTED, SIGNATURE, vitestLog, vitestReport } from "./ci-watch-fake";
 
 const PROJECT = "p-recursive-core";
 const TOKEN = `ghp_${"Z9".repeat(18)}`;
@@ -66,7 +66,7 @@ describe("CI watch", () => {
     expect(task.proposedChange).toContain(`https://github.com/${repo}/actions/runs/1`);
     expect(task.proposedChange).toContain(SHA_A);
     expect(task.proposedChange).toContain("runs the tests as root");
-    expect(task.proposedChange).toContain(`${UNTRUSTED_MARKER} - tests/sample.test.ts > suite > create branch`);
+    expect(task.proposedChange).toContain(`${UNTRUSTED_MARKER} - [1] tests/sample.test.ts > suite > create branch`);
     expect(JSON.stringify(task)).not.toContain(TOKEN);
     expect(JSON.stringify(task)).not.toContain("abc123abc123");
     expect(parseBriefBranches(buildSessionBrief([task]))).toEqual({});
@@ -132,6 +132,28 @@ describe("CI watch", () => {
     expect(ciTasks()[0].reflectionText.match(/CI passed again/g)).toHaveLength(1);
   });
 
+  it("carries the summaries in the task, and only notes it when a later run differs in timings and messages", async () => {
+    const run = (ms: number, message: string) => vitestReport([{ file: "tests/sample.test.ts", ms: ms * 2, tests: [{ name: "one", ms, error: [message] }] }]);
+    github.fail(repo, INTEGRATION, { id: 1 }, run(4100, "Error: first message"));
+    await watch();
+    const brief = ciTasks()[0].proposedChange;
+    for (const line of ["Log 1: 1 failing test counted, runner's failed total 1, which matches.", "- 1 failure: see test [1]", "Slowest listed tests: [1] 4100 ms", "File of test [1], total: 8200 ms"]) {
+      expect(brief).toContain(`${UNTRUSTED_MARKER} ${line}`);
+    }
+    expect(brief).not.toContain("Only the end of");
+
+    github.fail(repo, INTEGRATION, { id: 2, sha: SHA_B, createdAt: "2026-12-22T19:00:00Z" }, run(5200, "Error: another message"));
+    await expect(watch()).resolves.toMatchObject({ queued: 0, noted: 1 });
+    expect(ciTasks()).toHaveLength(1);
+    expect(ciTasks()[0].proposedChange).toBe(brief);
+  });
+
+  it("says in the task that only the end of a long log was read", async () => {
+    github.fail(repo, INTEGRATION, { id: 1 }, `${"filler line\n".repeat(50_000)}${vitestLog(["one"])}`);
+    await watch();
+    expect(ciTasks()[0].proposedChange).toContain("Only the end of 1 log was read");
+  });
+
   it("is red while any workflow is red", async () => {
     github.fail(repo, INTEGRATION, { id: 1, workflowId: 1, createdAt: "2026-12-22T18:00:00Z" }, vitestLog(["one"]));
     github.add(repo, INTEGRATION, { id: 2, workflowId: 2, createdAt: "2026-12-22T19:00:00Z" });
@@ -144,7 +166,7 @@ describe("CI watch", () => {
     github.jobs.set(4, [{ id: 40, name: "docker-build-and-test", conclusion: "failure", steps: [{ name: "Build image", conclusion: "failure" }] }]);
     await watch();
     expect(ciTasks()[0].description).toContain("on main");
-    expect(ciTasks()[0].proposedChange).toContain(`${UNTRUSTED_MARKER} - job docker-build-and-test, step Build image`);
+    expect(ciTasks()[0].proposedChange).toContain(`${UNTRUSTED_MARKER} - [1] job docker-build-and-test, step Build image`);
   });
 
   it("ignores cancelled, skipped, fork, pull request and scheduled runs", async () => {

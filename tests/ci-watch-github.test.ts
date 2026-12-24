@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { buildCiExcerpt, failureKey, MAX_EXCERPT_CHARS, parseFailedTests } from "@/lib/ci-watch/excerpts";
+import { buildCiExcerpt, ERROR_SUMMARY_CHARS, failureKey, MAX_EXCERPT_CHARS, parseFailedTests, TIMING_SUMMARY_CHARS } from "@/lib/ci-watch/excerpts";
 import { downloadGithubJobLog, fetchGithubJobNotes, fetchGithubRunJobs, fetchGithubWorkflowRuns, isInternalAddress } from "@/lib/github";
 import { UNTRUSTED_HEADING, UNTRUSTED_MARKER } from "@/lib/untrusted-text";
-import { FakeGithub, LOG_HOST, publicHost, SIGNATURE, vitestLog } from "./ci-watch-fake";
+import { FakeGithub, LOG_HOST, publicHost, SIGNATURE, vitestLog, vitestReport } from "./ci-watch-fake";
 
 const TOKEN = `ghp_${"Z9".repeat(18)}`;
 const repo = { accessToken: "stored-access-value", owner: "acme", name: "app" };
@@ -207,5 +207,137 @@ describe("CI excerpts", () => {
     expect(failureKey("main", ["a", "b"])).toBe(failureKey("main", ["b", "a"]));
     expect(failureKey("main", ["a"])).not.toBe(failureKey("rf/integration", ["a"]));
     expect(failureKey("main", ["a"])).not.toBe(failureKey("main", ["b"]));
+  });
+});
+
+describe("CI excerpt summaries (numbers only)", () => {
+  const excerpt = (log: string | undefined, extra: { truncated?: boolean } = {}) =>
+    buildCiExcerpt({ workflow: "CI", conclusion: "failure", jobs: [{ name: "test", failedSteps: ["Run tests"], log, ...extra }] }).marked;
+  /** The summaries, without the list of failing tests that follows them. */
+  const summaryOf = (marked: string) => marked.slice(0, marked.indexOf(`${UNTRUSTED_MARKER} Failing (`));
+  const named = (prefix: string, total: number, error: string[], ms?: number) => Array.from({ length: total }, (_, index) => ({ name: `${prefix} ${index}`, ms, error }));
+
+  it("counts every failing test by error, also past the listed ones, without writing a message", () => {
+    const marked = excerpt(
+      vitestReport([
+        { file: "tests/a.test.ts", tests: [...named("first", 16, ["Error: alpha-message"]), ...named("later", 10, ["Error: beta-message"])] },
+        { file: "tests/b.test.ts", tests: [...named("last", 5, ["Error: gamma-message"]), ...named("quiet", 2, [])] }
+      ])
+    );
+    const summary = summaryOf(marked);
+    expect(summary).toContain("Failing tests counted in the log parts read: 33.");
+    expect(summary).toContain("runner's failed total 33, which matches.");
+    expect(summary).toContain("4 over 33 failures");
+    expect(summary).toContain("- 16 failures: see test [1]");
+    expect(summary).toContain("- 10 failures: no listed one");
+    expect(summary).toContain("- 5 failures: no listed one");
+    expect(summary).toContain("- 2 failures: no error read");
+    expect(marked).not.toContain("beta-message");
+    expect(marked).not.toContain("gamma-message");
+    expect(marked).not.toContain("later 0");
+    expect(summary).not.toContain("alpha-message");
+  });
+
+  it("gives durations for listed tests and their files only, slowest first, with no other name", () => {
+    const tests = [{ name: "quick fail", ms: 5 }, { name: "slow fail", ms: 61_000 }, { name: "slow pass name", ms: 99_999, passed: true }];
+    const marked = excerpt(vitestReport([{ file: "tests/a.test.ts", ms: 160_000, tests }]));
+    expect(marked).toContain("Slowest listed tests: [2] 61000 ms, [1] 5 ms");
+    expect(marked).toContain("File of test [1], total: 160000 ms");
+    expect(marked).not.toContain("slow pass name");
+    expect(marked).not.toContain("99999");
+  });
+
+  it("limits the timed tests and files and counts the other files", () => {
+    const files = Array.from({ length: 5 }, (_, file) => ({ file: `tests/f${file}.test.ts`, ms: 10 + file, tests: named(`case ${file}`, 3, ["Error: x"], 7) }));
+    const marked = excerpt(vitestReport(files));
+    expect(marked.match(/\[\d+\] 7 ms/g)).toHaveLength(10);
+    expect(marked.match(/File of test \[\d+\], total/g)).toHaveLength(3);
+    expect(marked).toContain("2 other failing files not timed here.");
+  });
+
+  it("times no file for a listed entry that is a failed step, not a test", () => {
+    const marked = buildCiExcerpt({
+      workflow: "CI",
+      conclusion: "failure",
+      jobs: [
+        { name: "build", failedSteps: ["Build image"] },
+        { name: "test", failedSteps: [], log: vitestReport([{ file: "tests/a.test.ts", ms: 30, tests: [{ name: "one", ms: 3 }] }]) }
+      ]
+    }).marked;
+    expect(marked).toContain("File of test [2], total: 30 ms");
+    expect(marked).not.toContain("File of test [1]");
+    expect(marked).not.toContain("other failing file");
+  });
+
+  it("never writes a secret from an error or a name past the listed tests", () => {
+    const secret = `ghp_${"Q4".repeat(18)}`;
+    const password = "Zq81xPlm04-hunter";
+    const marked = excerpt(
+      vitestReport([
+        {
+          file: "tests/a.test.ts",
+          tests: [...named("first", 15, ["Error: plain"]), { name: `late ${secret}`, ms: 900, error: [`Error: got ${secret}`, "password:", `  ${password}`] }, { name: "named", error: [`password is ${password}`] }, { name: `slow ${secret}`, ms: 9000, passed: true }]
+        }
+      ])
+    );
+    expect(marked).not.toContain("Q4Q4");
+    expect(marked).not.toContain(password);
+    expect(marked).toContain("- 1 failure: withheld (names a secret)");
+  });
+
+  it("caps the groups, keeps the summaries small and keeps the list", () => {
+    const tests = Array.from({ length: 200 }, (_, index) => ({ name: `case ${index} ${"n".repeat(400)}`, ms: 123_456_789, error: [`Error: message ${index} ${"m".repeat(400)}`] }));
+    const marked = excerpt(vitestReport([{ file: "tests/a.test.ts", ms: 123_456_789, tests }]));
+    const summary = summaryOf(marked);
+    expect(summary).toContain("192 more groups covering 192 failures.");
+    expect(summary.length).toBeLessThan(ERROR_SUMMARY_CHARS + TIMING_SUMMARY_CHARS);
+    expect(marked).toContain(`${UNTRUSTED_MARKER} - [5] tests/a.test.ts > suite > case 4 `);
+    expect(marked.length).toBeLessThan(MAX_EXCERPT_CHARS * 1.6);
+  });
+
+  it("points only at tests that the cap leaves whole", () => {
+    const tests = Array.from({ length: 15 }, (_, index) => ({ name: `case ${index} ${"n".repeat(400)}`, ms: 100 + index, error: [`Error: ${index} ${"m".repeat(190)}`, ..."abcde".split("").map((c) => c.repeat(200))] }));
+    const marked = excerpt(vitestReport([{ file: "tests/a.test.ts", tests }]));
+    const numbers = [...summaryOf(marked).matchAll(/\[(\d+)\]/g)].map((match) => Number(match[1]));
+    expect(numbers.length).toBeGreaterThan(0);
+    expect(marked).toContain("CI excerpt truncated");
+    for (const number of numbers) {
+      // The next test's row is there too, so this one's block was not cut.
+      expect(marked).toContain(`- [${number + 1}] tests/a.test.ts`);
+    }
+  });
+
+  it("says what is missing: timings, a total, a whole log, a job's log", () => {
+    const bare = excerpt(" FAIL  tests/a.test.ts > one\nError: x", { truncated: true });
+    expect(bare).toContain("Listed test durations: not found in the part of the log read.");
+    expect(bare).toContain("File of test [1], total: not found in the part of the log read");
+    expect(bare).toContain("runner's failed total not found.");
+    expect(bare).toContain("Only the end of 1 log was read");
+    expect(excerpt(" FAIL  tests/a.test.ts > one\n      Tests  7 failed (7)")).toContain("runner's failed total 7, which DIFFERS.");
+    expect(excerpt(undefined)).toContain("No log was read for 1 failed job.");
+    expect(excerpt(undefined)).toContain("Error groups: no failing test was read.");
+  });
+
+  it("counts a failure outside a test apart from the runner's total", () => {
+    const marked = excerpt(" FAIL  tests/c.test.ts [ tests/c.test.ts ]\nError: hook broke");
+    expect(marked).toContain("Failing tests counted in the log parts read: 0. Failures of a file or suite outside a test: 1.");
+  });
+
+  it("leaves failing names alone and marks every line", () => {
+    const run = (ms: number, error: string) => buildCiExcerpt({ workflow: "CI", conclusion: "failure", jobs: [{ name: "t", failedSteps: [], log: vitestReport([{ file: "tests/a.test.ts", ms, tests: [{ name: "one", ms, error: [error] }] }]) }] });
+    expect(run(1, "Error: a").failing).toEqual(run(999, "Error: b").failing);
+    const [, ...rows] = run(1, "Error: a").marked.split("\n");
+    expect(rows.every((row) => row.startsWith(`${UNTRUSTED_MARKER} `))).toBe(true);
+  });
+
+  it.each([
+    ["spaces", ` ${"  ".repeat(200_000)}x`],
+    ["repeated suffixes", `     × a${" (retry x1)".repeat(50_000)}z`],
+    ["a long file name", ` ❯ ${"a.test.ts".repeat(50_000)} (1 test`],
+    ["many tree lines", Array.from({ length: 20_000 }, () => `     × a${" (retry x1)".repeat(20)} 1msz`).join("\n")]
+  ])("stays fast on hostile timing lines: %s", (_name, hostile) => {
+    const started = performance.now();
+    excerpt(` ❯ tests/a.test.ts (1 test) 5ms\n${hostile}\n${vitestLog(["one"])}`);
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 });
