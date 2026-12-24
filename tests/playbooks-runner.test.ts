@@ -167,9 +167,9 @@ describe("running a playbook", () => {
     const started = startPlaybookRun(playbook.id, { trigger: "schedule" }, {
       oneShot: async () => result,
       collectors: {
-        app_logs: () => "collected-output-marker password=hunter2hunter2",
+        app_logs: () => "password=hunter2hunter2 collected-output-marker",
         costs: () => {
-          throw new Error("collector-error-marker token=abc123secret");
+          throw new Error("token=abc123secret collector-error-marker");
         }
       }
     });
