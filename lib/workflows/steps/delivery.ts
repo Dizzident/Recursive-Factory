@@ -1,9 +1,10 @@
 /** Change delivery steps: adapters over the dispatcher, finished-work, owner-review and integration services. */
-import { askForPlanApproval, gatePlanWithoutReview, planBatch, replanAfterOwnerReview, reviewBatchPlan, startApprovedBatch, startOrQueueSession } from "@/lib/autonomy/dispatcher";
+import { askForPlanApproval, gatePlanWithoutReview, planBatch, planIsOversized, planSentBackTasksAlone, splitOversizedPlan, replanAfterOwnerReview, reviewBatchPlan, startApprovedBatch, startOrQueueSession } from "@/lib/autonomy/dispatcher";
 import type { PlanReviewPhase } from "@/lib/autonomy/dispatcher";
 import { checkFinishedTurn, concludeFinishedTurn, defaultCheckoutRunner, isReviewable } from "@/lib/autonomy/finished-work";
 import { integrationEnabled } from "@/lib/integration";
 import { getAttentionItem, getSessionById, listPlaybooks } from "@/lib/mock-db";
+import { CLOSED_SENTENCES } from "@/lib/session-status";
 import { isSlotReserved } from "@/lib/parallel/capacity";
 import { QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, reviewChangeAsOwner, withIntegrationRequests } from "@/lib/playbooks/owner-review";
@@ -14,7 +15,7 @@ import { ancestorsOf } from "@/lib/workflows/validate";
 import type { DeliveryBag } from "@/lib/workflows/delivery";
 import type { StepContext, StepHandler, StepResult } from "@/lib/workflows/engine";
 import type { StepDefinition, ThreadMessage } from "@/lib/workflows/types";
-import type { JudgedChange } from "@/lib/types";
+import type { JudgedChange, Session } from "@/lib/types";
 
 /** An unexpected error fails the step and is rethrown to whoever called into the pipeline. */
 function guarded(handler: (context: StepContext, bag: DeliveryBag) => StepResult | Promise<StepResult>): StepHandler {
@@ -34,6 +35,9 @@ const waiting = (context: StepContext): StepResult => ({
   awaitingPerson: context.state.ref?.decisionId ? getAttentionItem(context.state.ref.decisionId)?.status === "open" : false,
   detail: context.state.detail
 });
+
+/** What a step says about a session that ended: a closed plan says why, in the sentence the session page shows. */
+const endedSummary = (session: Session | undefined, otherwise: string) => (session?.closedReason ? CLOSED_SENTENCES[session.closedReason] : otherwise);
 
 const sessionEvidence = (projectId: string, sessionId: string) => [{ label: `Session ${sessionId}`, href: `/projects/${projectId}/sessions/${sessionId}` }];
 
@@ -63,7 +67,7 @@ export const planReview = guarded(async (context, bag) => {
   const facts = run.states.plan.data?.facts as PlanReviewPhase["facts"] | undefined;
   if (!run.subject.sessionId || !facts) return { status: "skipped", detail: "There is no plan from the autopilot to review.", silent: true };
   const review = await reviewBatchPlan(run.projectId, run.subject.sessionId, facts, { ...deps.dispatch, owner: deps.owner });
-  const data = { review: { gate: review.gate, ownerNote: review.ownerNote, facts: review.facts, replan: review.replan }, runIds: review.decisions.flatMap((decision) => (decision.runId ? [decision.runId] : [])) };
+  const data = { review: { gate: review.gate, ownerNote: review.ownerNote, facts: review.facts, replan: review.replan, concerns: review.concerns }, runIds: review.decisions.flatMap((decision) => (decision.runId ? [decision.runId] : [])) };
   if (!review.decisions.length) return { status: "skipped", detail: "No owner review was needed for this plan.", data };
   return {
     status: "done",
@@ -78,7 +82,7 @@ export const approval = guarded(async (context, bag) => {
   const { run, state, deps } = context;
   const sessionId = run.subject.sessionId;
   const session = sessionId ? getSessionById(sessionId) : undefined;
-  if (!sessionId || !session || session.status === "failed") return { status: "done", outcome: "failed", summary: "The plan was not approved; the session is closed." };
+  if (!sessionId || !session || session.status === "failed") return { status: "done", outcome: "failed", summary: endedSummary(session, "The plan was not approved; the session is closed.") };
   if (state.ref?.decisionId) {
     const decision = getAttentionItem(state.ref.decisionId);
     if (decision?.decision?.answer?.optionId === "approve" || session.status !== "approved") {
@@ -86,16 +90,22 @@ export const approval = guarded(async (context, bag) => {
     }
     return waiting(context);
   }
-  let review = run.states.plan_review?.data?.review as Pick<PlanReviewPhase, "gate" | "ownerNote" | "facts" | "replan"> | undefined;
+  let review = run.states.plan_review?.data?.review as Pick<PlanReviewPhase, "gate" | "ownerNote" | "facts" | "replan" | "concerns"> | undefined;
   if (!review) {
     // The review step was removed from this workflow (a person's decision): the gate alone applies.
     const facts = run.states.plan.data?.facts as PlanReviewPhase["facts"];
     review = { gate: await gatePlanWithoutReview(sessionId, facts, deps.dispatch), ownerNote: "", facts };
   }
   if (review.replan?.length) {
+    if (planIsOversized(review.facts)) planSentBackTasksAlone(sessionId, review);
     replanAfterOwnerReview(sessionId, review.replan);
     bag.launchResult = { status: "waiting", reason: "The owners sent the plan back; the tasks are planned again later with their notes.", code: "held" };
     return { status: "done", outcome: "failed", summary: "The owners still asked for changes after the revisions; the tasks are planned again later with their notes.", reasons: review.replan };
+  }
+  if (splitOversizedPlan(sessionId, review)) {
+    // The run ends here; the tasks are queued again and each gets a run of its own.
+    bag.launchResult = { status: "waiting", reason: "The plan was too large, so its tasks are queued again to be planned separately.", code: "held" };
+    return { status: "done", outcome: "failed", summary: CLOSED_SENTENCES.split };
   }
   if (review.gate.outcome === "ask") {
     const asked = askForPlanApproval(sessionId, review);
@@ -108,7 +118,7 @@ export const approval = guarded(async (context, bag) => {
 export const develop = guarded(async ({ run, deps }, bag) => {
   const sessionId = run.subject.sessionId;
   const session = sessionId ? getSessionById(sessionId) : undefined;
-  if (!sessionId || !session || session.status === "failed") return { status: "done", outcome: "failed", summary: "The developer session failed." };
+  if (!sessionId || !session || session.status === "failed") return { status: "done", outcome: "failed", summary: endedSummary(session, "The developer session failed.") };
   if (session.status === "completed") return { status: "done", outcome: "pass", summary: "The session is completed." };
   if (session.status === "approved") {
     if (bag.launch) {
@@ -125,7 +135,7 @@ export const checks = guarded(async (context, bag) => {
   const { run, deps } = context;
   const sessionId = run.subject.sessionId!;
   const session = getSessionById(sessionId);
-  if (!session || session.status === "failed") return { status: "done", outcome: "failed", summary: "The work was stopped." };
+  if (!session || session.status === "failed") return { status: "done", outcome: "failed", summary: endedSummary(session, "The work was stopped.") };
   if (!bag.turn) {
     return session.status === "completed" ? { status: "skipped", detail: "The work was already accepted." } : waiting(context);
   }
@@ -238,7 +248,7 @@ export const acceptance = guarded(async (context, bag) => {
   const { run, step, deps } = context;
   const sessionId = run.subject.sessionId!;
   const session = getSessionById(sessionId);
-  if (!session || session.status === "failed") return { status: "done", outcome: "failed", summary: "The work was stopped." };
+  if (!session || session.status === "failed") return { status: "done", outcome: "failed", summary: endedSummary(session, "The work was stopped.") };
   if (!bag.turn) return session.status === "completed" ? { status: "done", outcome: "pass", summary: "The work was accepted." } : waiting(context);
   if (!bag.inspection) return waiting(context);
 

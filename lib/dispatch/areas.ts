@@ -174,6 +174,26 @@ export const SHAREABLE_AREAS: ReadonlyMap<string, number> = new Map([
   ["lib/types", 2]
 ]);
 
+/** How many code areas one batch or one plan may cover (docs/ and tests/ do not count). */
+export const MAX_BATCH_AREAS = 10;
+
+/** The areas the batch cap counts: code only, without docs, tests, shared documents, `serial:` marks or "unknown". */
+export function cappedAreas(areas: readonly string[]): string[] {
+  return codeAreas(areas).filter((area) => area !== UNKNOWN_AREA && !area.startsWith(SERIAL_AREA_PREFIX) && !area.startsWith("tests/"));
+}
+
+/**
+ * Whether two pieces of work are about the same part of the code, so one batch makes sense. Code areas decide; only
+ * when neither side names any (documentation or test work) do their docs/ and tests/ areas.
+ */
+export function sharesArea(a: readonly string[], b: readonly string[]): boolean {
+  let [left, right] = [cappedAreas(a), cappedAreas(b)];
+  if (!left.length && !right.length) {
+    [left, right] = [a, b].map((areas) => areas.filter((area) => area !== UNKNOWN_AREA && !isShared(area) && !area.startsWith(SERIAL_AREA_PREFIX)));
+  }
+  return left.some((area) => right.some((other) => related(area, other)));
+}
+
 /** The first pair of areas that would collide, or undefined when the two sets are independent. */
 export function firstOverlap(a: readonly string[], b: readonly string[], options: { sharing?: boolean } = {}): string | undefined {
   // Two batches whose areas are both unknown might touch the same code; one unknown batch beside a known one runs.

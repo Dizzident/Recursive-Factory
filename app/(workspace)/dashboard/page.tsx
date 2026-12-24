@@ -88,7 +88,11 @@ export default async function DashboardPage({
         </p>
       ) : null}
 
-      {params.decision ? (
+      {params.decision === "unchanged" ? (
+        <p role="status" className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">
+          Nothing was changed, because the situation is different now. The plan is still as it was.
+        </p>
+      ) : params.decision ? (
         <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">
           {params.decision === "already_answered" ? "That question was already answered." : "Thanks. Your answer was recorded and the work continues."}
         </p>

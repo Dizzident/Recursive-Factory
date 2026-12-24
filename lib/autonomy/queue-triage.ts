@@ -63,13 +63,16 @@ export function sameProblem(a: ImprovementTask, b: ImprovementTask): boolean {
 }
 
 /**
- * Approval and security labels change who may run a task, and priority how soon, so tasks that differ in them are never
- * merged.
+ * Approval and security labels change who may run a task, priority how soon, and a carried plan question or
+ * `planAlone` how it is planned, so tasks that differ in them are never merged.
  */
 function sameGate(a: ImprovementTask, b: ImprovementTask): boolean {
   const securityLabels = (task: ImprovementTask) =>
     (task.labels ?? []).map((label) => label.toLowerCase()).filter((label) => label.includes("security")).sort().join();
   if (Boolean(a.askBeforeStart) !== Boolean(b.askBeforeStart)) return false;
+  // A split part keeps its carried question and stays on its own: a merge would lose both.
+  if (JSON.stringify(a.askPlanApproval ?? null) !== JSON.stringify(b.askPlanApproval ?? null)) return false;
+  if (Boolean(a.planAlone) !== Boolean(b.planAlone)) return false;
   return Boolean(a.ownerApproved) === Boolean(b.ownerApproved) && securityLabels(a) === securityLabels(b) && a.priority === b.priority;
 }
 

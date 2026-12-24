@@ -22,5 +22,8 @@ export function describeRule(ruleId: string): string {
   if (ruleId === "carried_acceptance") {
     return "Your earlier acceptance was carried forward";
   }
+  if (ruleId === "give_way") {
+    return "A plan that has not started is holding back more urgent work";
+  }
   return GATE_LABELS[ruleId as GateId] ?? ruleId.replace(/_/g, " ");
 }

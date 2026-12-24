@@ -6,7 +6,7 @@ import { requireProjectAccess } from "@/lib/access-control";
 import { requireSessionUser } from "@/lib/auth";
 import { memberScope } from "@/lib/list-scope";
 import { getProjectById, isProjectInitializationRequired, listAgents, listServiceRepositories, pageSessions } from "@/lib/mock-db";
-import { sessionStatusLabel } from "@/lib/session-status";
+import { sessionLabel } from "@/lib/session-status";
 import { startSessionAction } from "./actions";
 
 export default async function SessionCreatorPage({
@@ -112,7 +112,7 @@ export default async function SessionCreatorPage({
                         <label key={session.id} className="flex items-center gap-2">
                           <input type="checkbox" name="linkedSessionIds" value={session.id} />
                           <span>{session.id}</span>
-                          <span className="text-xs text-muted">({sessionStatusLabel(session.status)})</span>
+                          <span className="text-xs text-muted">({sessionLabel(session)})</span>
                         </label>
                       ))
                     ) : (
