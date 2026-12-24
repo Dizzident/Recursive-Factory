@@ -436,6 +436,8 @@ export interface ImprovementTask {
   /** The dispatcher leaves the task alone until this time (rejected plan, budget "not now", backoff after a failure). */
   holdUntil?: string;
   holdReason?: "rejected_plan" | "spend" | "failure";
+  /** Equals `holdUntil` while the current hold follows a planning timeout; any later hold has another time. */
+  planTimeoutHoldUntil?: string;
   /** A person allowed going over the budget once for this task; cleared when a session is created for it. */
   spendApprovedAt?: string;
   /** What the owners still asked for when a plan for this task ran out of revisions; the next plan's brief carries it. */

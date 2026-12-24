@@ -1036,6 +1036,12 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] Higher `cpu_shares` for the `app` service
 - [x] Integration checks log start, end, duration and exit status; timeout messages say the check did not pass
 - [ ] Operator: deploy with `scripts/deploy-web.sh` and verify the CPU share and nice values on running containers
+## Planning timeouts (it-859, s-1463)
+
+- [x] it-859: the planner passes its own limits at today's values (180 s, 15 turns) and logs a successful plan's duration
+- [x] it-859: a batch held after a planning timeout says so (dispatcher reason and project page)
+- [ ] it-859: longer planning limits and a new immediate retry inside the planning run are NOT built and not accepted by any person (task it-861); a held batch is still planned again by a later pass, as before
+- [ ] it-859, person: review the reporting-only edit of `lib/autonomy/dispatcher.ts`
 ## Application update (s-1441): four queued improvements
 
 - [x] it-590: checked, no change. The flows document here is `docs/architecture/flows.md` (title "Key flows"), there is no `key-flows.md`, and `lib/playbooks/owner-templates.ts` already names `flows.md`, so installed playbooks need no upgrade
