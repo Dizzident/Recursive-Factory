@@ -1003,6 +1003,9 @@ The word check refuses some rules the request lists ("logs through getLogger", "
 
 - [x] it-825: one rule in `docs/security/builder-instructions.md`, with the six older reasons shortened to fit its size limit; it is written text only, no check of it in the app is known, and it takes effect only when a person accepts the new version
 
+## Application update it-718 (s-1440): a timed-out finished-work check is reported as a timeout
+
+- [x] it-718, fail-closed form: a finished-work check stopped at its time limit is reported as a timeout with elapsed time and host load, and that turn is never accepted automatically (data schema 28). The re-run is not built: its loosening is not accepted
 ## Pending, not added: Security builder rules it-810, it-813, it-823, it-837 (s-1446)
 
 - [ ] it-810 (ip-18): the rule is NOT added to `docs/security/builder-instructions.md`; it is pending and not in force

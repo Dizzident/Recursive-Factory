@@ -11,6 +11,8 @@ export interface TestRun {
   commit: string;
   result: "passed" | "failed";
   at: string;
+  /** The run was stopped at its time limit. It counts as failed. */
+  timedOut?: true;
 }
 
 export function readTestRuns(projectId: string): TestRun[] {
