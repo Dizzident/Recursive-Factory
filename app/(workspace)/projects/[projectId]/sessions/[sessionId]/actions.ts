@@ -89,6 +89,12 @@ export async function setStatusAction(formData: FormData) {
         notFound();
       }
 
+      // A plan the app closed is never retried, completed or failed again from this page.
+      if (session.closedReason) {
+        setMeta({ rejected: "closed_plan", closedReason: session.closedReason });
+        redirect(basePath);
+      }
+
       const allowed = ALLOWED_TRANSITIONS[session.status];
       if (!allowed.includes(status as SettableStatus)) {
         setMeta({ rejected: "invalid_transition", sessionStatus: session.status });
@@ -123,7 +129,7 @@ export async function retryReflectionAction(formData: FormData) {
       if (!session || session.projectId !== projectId) {
         notFound();
       }
-      const ended = session.status === "completed" || session.status === "failed";
+      const ended = !session.closedReason && (session.status === "completed" || session.status === "failed");
       if (!ended || session.reflectionStatus !== "failed") {
         setMeta({ rejected: "not_retryable", sessionStatus: session.status, reflectionStatus: session.reflectionStatus });
         redirect(basePath);
