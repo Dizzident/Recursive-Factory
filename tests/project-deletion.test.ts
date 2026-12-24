@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getDb } from "@/lib/db/connection";
-import { createSessionWorktree, findRescueBranch, integrationWorktreePath, projectCheckoutPaths } from "@/lib/git-worktrees";
+import { createSessionWorktree, findRescueBranch, integrationHoldPath, integrationWorktreePath, projectCheckoutPaths } from "@/lib/git-worktrees";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import { clearFailures, failureCount, recordFailure, type FailureKind } from "@/lib/autonomy/guards";
 import {
@@ -403,6 +403,12 @@ describe.skipIf(process.getuid?.() === 0)("worktrees on project deletion", () =>
   it("removes this project's session and integration worktrees, rescuing uncommitted work but no ignored file", async () => {
     const own = await seed("Worktrees Gone");
     const other = await seed("Worktrees Kept");
+    // As a run stopped during a trial merge leaves it.
+    const [ownHold, otherHold] = [own, other].map((project) => {
+      const hold = integrationHoldPath(root, project.projectId);
+      git(project.sharedRepoPath, "worktree", "add", "-q", "--force", "--no-checkout", hold, "rf/integration");
+      return hold;
+    });
     mkdirSync(join(own.worktree, "node_modules", "dep"), { recursive: true });
     writeFileSync(join(own.worktree, "node_modules", "dep", "index.js"), "x\n");
     writeFileSync(join(own.worktree, ".env"), "IGNORED=1\n");
@@ -413,13 +419,13 @@ describe.skipIf(process.getuid?.() === 0)("worktrees on project deletion", () =>
 
     expect((await own.remove()).ok).toBe(true);
 
-    expect([own.worktree, own.integration].map((path) => existsSync(path))).toEqual([false, false]);
+    expect([own.worktree, own.integration, ownHold].map((path) => existsSync(path))).toEqual([false, false, false]);
     expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("mine\n");
     const rescue = findRescueBranch(own.projectId, own.sharedRepoPath, own.sessionId, "real")!;
     expect(git(own.sharedRepoPath, "show", `${rescue}:unsaved.txt`)).toBe("keep me");
     expect(git(own.sharedRepoPath, "ls-tree", "-r", "--name-only", rescue).split("\n").sort()).toEqual([".gitignore", "unsaved.txt"]);
     expect(git(own.sharedRepoPath, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
-    expect([other.worktree, other.integration].map((path) => existsSync(path))).toEqual([true, true]);
+    expect([other.worktree, other.integration, otherHold].map((path) => existsSync(path))).toEqual([true, true, true]);
   });
 
   it("leaves a linked folder and its target alone", async () => {

@@ -939,8 +939,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 ## Application update it-806 (s-1417): the agent host on its own network
 
-- [x] it-806: `agent-host` is on its own Docker network and both deploy scripts run `scripts/check-agent-host-network.sh` (`tests/agent-host-network.test.ts`); the path to the app is reduced and still open (threat model Known gap 57)
-- [ ] it-806, person: run `bash scripts/deploy-agent-host.sh`, then `bash scripts/deploy-web.sh`, confirm every network check line passes, and record the result in threat-model Known gap 57 and the security change log
+- [x] it-806: `agent-host` is on its own Docker network and both deploy scripts run `scripts/check-agent-host-network.sh` (`tests/agent-host-network.test.ts`); the path to the app is reduced and still open (threat model Known gap 58)
+- [ ] it-806, person: run `bash scripts/deploy-agent-host.sh`, then `bash scripts/deploy-web.sh`, confirm every network check line passes, and record the result in threat-model Known gap 58 and the security change log
 ## Application update it-776 (s-1389): developer profile, Part A
 
 - [x] it-776 Part A: a versioned developer profile per project (`lib/developer-profile.ts`, data schema 26), its screen `/playbooks/developer-profile`, its section in the plan and execution prompts, and the finished-work check (`tests/developer-profile*.test.ts`)

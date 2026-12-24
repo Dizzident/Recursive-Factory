@@ -14,3 +14,5 @@
 - The skip rules (`lib/integration-review.ts`) are a protected file.
 
 **Consequences.** More owner runs, and slower integration, whenever parallel work changes the merged tree. Work measured from any other commit is reviewed again. A large change (more diff in an owner's area than the review material holds, or a binary file there) that needs this review always waits for a person. The check reads a repository agents can write (`../security/threat-model.md`).
+
+**Added 2026-12-23** (it-787, decided by Claude acting as operator under the project owner's standing delegation; not a person's approval). The detached trial let other worktrees take `rf/integration`, so a holder worktree now keeps it checked out meanwhile. The push names the branch and the commit that passed, a refused move raises an attention item, and reflection reads a checkout of the `rf/integration` commit instead of the integration folder. Limits: `../security/threat-model.md`, gap 24.

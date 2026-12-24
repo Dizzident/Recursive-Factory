@@ -1,4 +1,6 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -28,7 +30,8 @@ import {
   updateSessionReflectionStatus
 } from "@/lib/mock-db";
 import { integrationWorktreePath } from "@/lib/integration-state";
-import { makeTempDir } from "./temp";
+import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
+import { makePassableTempDir, makeTempDir } from "./temp";
 
 const reflectionJson = {
   wentWell: ["Plan matched the code layout"],
@@ -78,7 +81,7 @@ describe("buildReflectionPrompt", () => {
     expect(prompt).toContain('say "could not be checked against rf/integration" in its proposedChange');
 
     const without = buildReflectionPrompt(session, true);
-    expect(without).toContain("There is no rf/integration checkout to read");
+    expect(without).toContain("You are not given a rf/integration checkout");
     expect(without).toContain('say "could not be checked against rf/integration" in its proposedChange');
     expect(without).not.toContain("with Read, Grep and Glob");
   });
@@ -137,27 +140,67 @@ describe("runSessionReflection", () => {
     );
   });
 
-  it("names the project's integration checkout only when it exists", async () => {
+  it("gives a checkout of the rf/integration commit, never the folder where merges are tried", async () => {
     const sessionId = endedSession();
-    // Its own code root: other test files create integration checkouts under the shared one at the same time. The
-    // environment pins the root over the stored setting, so it is the variable that has to change.
-    const codeRoot = makeTempDir("rf-code-");
+    // Its own code root: other test files create checkouts under the shared one at the same time.
+    const codeRoot = makePassableTempDir("rf-code-");
     vi.stubEnv("RF_SOURCE_CODE_ROOT", codeRoot);
-    expect(getSystemSettings().sourceCodeRoot).toBe(codeRoot);
-    const checkout = integrationWorktreePath(getSystemSettings().sourceCodeRoot, "p-recursive-core");
-    const runner = runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) });
-
-    await runSessionReflection(sessionId, runner);
-    expect(runner.mock.calls[0]![0].prompt).not.toContain(checkout);
-
-    mkdirSync(checkout, { recursive: true });
-    updateSessionReflectionStatus(sessionId, "pending");
     try {
-      await runSessionReflection(sessionId, runner);
-      expect(runner.mock.calls[1]![0].prompt).toContain(`\`${checkout}\``);
-      expect(runner.mock.calls[1]![0].cwd).toBeUndefined();
+      expect(getSystemSettings().sourceCodeRoot).toBe(codeRoot);
+      const project = join(codeRoot, "p-recursive-core");
+      const repo = join(project, "repo");
+      const trial = integrationWorktreePath(codeRoot, "p-recursive-core");
+      mkdirSync(repo, { recursive: true });
+      const identity = ensureProjectUnixIdentity("p-recursive-core");
+      const asRoot = process.getuid?.() === 0;
+      // As root the app runs git as the project's user, so the fixtures belong to that user.
+      const git = (...args: string[]) => {
+        if (asRoot) execFileSync("chown", ["-R", "-h", `${identity.uid}:${identity.gid}`, project]);
+        const as = asRoot ? { uid: identity.uid, gid: identity.gid, env: { ...process.env, HOME: identity.homeDir } } : {};
+        return execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd: repo, encoding: "utf8", stdio: "pipe", ...as }).trim();
+      };
+      writeDefaultGitIdentity(identity);
+      git("init", "-q", "-b", "main");
+      writeFileSync(join(repo, "fix.txt"), "checked\n");
+      git("add", "-A");
+      git("commit", "-q", "-m", "base");
+      mkdirSync(trial, { recursive: true });
+      writeFileSync(join(trial, "fix.txt"), "unchecked\n");
+
+      const seen: Array<{ prompt: string; content?: string }> = [];
+      const runner = vi.fn(async (input: ClaudeOneShotInput) => {
+        const path = /code in `([^`]+)`/.exec(input.prompt)?.[1];
+        seen.push({ prompt: input.prompt, content: path ? readFileSync(join(path, "fix.txt"), "utf8") : undefined });
+        return { ok: true as const, text: JSON.stringify(reflectionJson), costUsd: 0.01 };
+      });
+      const reflect = async () => {
+        updateSessionReflectionStatus(sessionId, "pending");
+        git("status");
+        await runSessionReflection(sessionId, runner, { gitMode: "real" });
+      };
+
+      // No rf/integration yet: no checkout at all.
+      await reflect();
+      expect(seen[0]!.prompt).toContain("You are not given a rf/integration checkout");
+      expect(seen[0]!.prompt).not.toContain(trial);
+
+      git("branch", "rf/integration");
+      await reflect();
+      const commit = git("rev-parse", "rf/integration");
+      const checkout = join(project, "plan-checkouts", commit.slice(0, 12));
+      expect(seen[1]!.prompt).toContain(`\`${checkout}\``);
+      expect(seen[1]!.prompt).not.toContain(`\`${trial}\``);
+      expect(seen[1]!.content).toBe("checked\n");
+
+      // The checkout cannot be made: the reflection runs without one, and is not sent to the trial folder.
+      git("worktree", "remove", "--force", checkout);
+      rmSync(join(project, "plan-checkouts"), { recursive: true, force: true });
+      writeFileSync(join(project, "plan-checkouts"), "in the way\n");
+      await reflect();
+      expect(seen[2]!.prompt).toContain("You are not given a rf/integration checkout");
+      expect(seen[2]!.prompt).not.toContain(trial);
+      expect(getSessionById(sessionId)!.reflectionStatus).toBe("completed");
     } finally {
-      rmSync(checkout, { recursive: true, force: true });
       vi.unstubAllEnvs();
     }
   });

@@ -157,7 +157,7 @@ root (for example `npm run docker:test`); elsewhere the mode and owner checks st
 
 `app` is on the compose `default` network and `agent-host` on its own, `agents` (`docker-compose.yml`): a normal bridge,
 because the host needs Claude, npm and git. The two talk over the socket, so the host needs no network path to the app.
-This reduces the agents' path to the app's login and does not close it (threat model Known gap 57).
+This reduces the agents' path to the app's login and does not close it (threat model Known gap 58).
 
 `scripts/check-agent-host-network.sh` (operator; both deploy scripts run it) checks the running containers. A throwaway
 container on the app's network must reach the app (the control, without which a blocked probe proves nothing). From
