@@ -16,8 +16,10 @@ vi.mock("@/lib/mock-db", async (importOriginal) => {
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { evaluateFinishedSession, inspectCheckout } from "@/lib/autonomy/finished-work";
+import { checkFinishedTurn, evaluateFinishedSession, inspectCheckout } from "@/lib/autonomy/finished-work";
 import type { FinishedWorkDeps } from "@/lib/autonomy/finished-work";
+import { failureCount } from "@/lib/autonomy/guards";
+import { judgeChangedFiles } from "@/lib/developer-profile";
 import { checkTimeoutKey, deleteProjectWithOptions, getProjectById, getSessionById, readMetadataValue, recordAgentTurn, writeMetadataValue } from "@/lib/mock-db";
 import { readTestRuns } from "@/lib/playbooks/test-reruns";
 import { deliveryRunsFor } from "@/lib/workflows/delivery";
@@ -180,5 +182,38 @@ describe("a timed-out check whose agent cannot be restarted", () => {
     expect(result.action).toBe("asked");
     expect(decisions()[0].detail).toContain("Tests: TIMED OUT");
     expect(decisions()[0].detail).toContain(REPORT);
+  });
+});
+
+describe("the count of repeated check failures", () => {
+  const check = (id: string, state: CheckoutState) => checkFinishedTurn(id, { endedAt: new Date().toISOString(), lastText: "Done." }, deps(state).all);
+
+  it("counts real failures only: a timeout neither adds to it nor clears it", async () => {
+    const session = executingSession();
+    await check(session.id, { testsTimeOut: true });
+    expect(failureCount("checks", session.id)).toBe(0);
+    await check(session.id, { tests: 1 });
+    await check(session.id, { lintTimesOut: true });
+    expect(failureCount("checks", session.id)).toBe(1);
+    await check(session.id, {});
+    expect(failureCount("checks", session.id)).toBe(0);
+  });
+
+  it("is still told where a check really failed beside one that timed out", async () => {
+    setPolicy("balanced", { escalation: { maxFailures: 1 } });
+    const session = executingSession({ lastText: "Done. There are leftovers in tmp/." });
+    await evaluateFinishedSession(session.id, deps({ testsTimeOut: true, lint: 1 }).all);
+    expect(decisions()[0].detail).toContain("failed 1 times in a row");
+  });
+});
+
+describe("the developer profile and a timed-out check", () => {
+  const rule = (mode: "enforce" | "report") => ({ mode, check: "test" as const, text: "Tests pass" });
+  const content = { unmatched: "note" as const, languages: [{ name: "TypeScript", patterns: ["*.ts"], rules: [rule("report"), rule("enforce")] }] };
+
+  it("does not call the reported rule unmet, and says the check timed out", () => {
+    const items = judgeChangedFiles(content, ["a.ts"], { tests: "failed", timedOut: ["tests"] });
+    expect(items.map((item) => item.result)).toEqual(["not_checked", "not_met"]);
+    expect(items.every((item) => item.text.endsWith("(check: Tests, timed out)"))).toBe(true);
   });
 });

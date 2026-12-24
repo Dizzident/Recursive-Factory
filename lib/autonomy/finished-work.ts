@@ -483,9 +483,10 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
 
   inspection.changedFiles = await recordChangedAreas(session, inspection, deps);
 
-  if (checksFailed(inspection)) {
+  // A timeout says nothing about the check: it neither adds to the count of failures nor clears it.
+  if (checkReallyFailed(inspection)) {
     recordFailure("checks", sessionId);
-  } else if (inspection.typecheck === "passed" && inspection.tests === "passed") {
+  } else if (!checksFailed(inspection) && inspection.typecheck === "passed" && inspection.tests === "passed") {
     clearFailures("checks", sessionId);
   }
   return { proceed: true, inspection };
@@ -493,6 +494,11 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
 
 function checksFailed(checks: AcceptanceChecks): boolean {
   return checks.typecheck === "failed" || checks.tests === "failed" || checks.lint === "failed";
+}
+
+/** Whether a check failed by itself, not only by being stopped at its time limit. */
+function checkReallyFailed(inspection: CheckoutInspection): boolean {
+  return (["typecheck", "tests", "lint"] as const).some((name) => inspection[name] === "failed" && !inspection.timedOut?.includes(name));
 }
 
 /**
@@ -824,9 +830,9 @@ export async function concludeFinishedTurn(
   }
 
   const repeated = failureCount("checks", sessionId);
-  // A run stopped at its time limit does not show that the checks fail, so no such claim is made about it.
+  // A run stopped at its time limit does not show that the checks fail, so no such claim is made about it alone.
   const escalation =
-    !inspection.timedOut && repeated >= policy.rules.escalation.maxFailures
+    (!inspection.timedOut || checkReallyFailed(inspection)) && repeated >= policy.rules.escalation.maxFailures
       ? `\n\nThe checks have failed ${repeated} times in a row for this work, so the app is not trying again by itself.`
       : "";
   const reviewed = await record();
