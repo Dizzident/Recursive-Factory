@@ -49,4 +49,13 @@ ctl resume-all || fail "some conversations could not be resumed"
 
 echo "==> Final status"
 ctl status
-echo "Done: agent host updated, conversations resumed."
+
+echo "==> Checking that the agent host cannot connect to the app's port"
+NETWORK_CHECK=(bash scripts/check-agent-host-network.sh)
+if ! COMPOSE="$COMPOSE" "${NETWORK_CHECK[@]}"; then
+  echo "FAILED: the agent host network check did not pass. The host is ALREADY replaced, conversations were resumed" >&2
+  echo "        and nothing was rolled back. Read the FAIL lines above." >&2
+  echo "        To run the check again: ${NETWORK_CHECK[*]}" >&2
+  exit 1
+fi
+echo "Done: agent host updated, conversations resumed, agent host network check passed (path to the app reduced, not closed)."

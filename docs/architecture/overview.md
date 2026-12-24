@@ -21,7 +21,7 @@ Recursive Factory is a web app (Next.js, React, TypeScript, SQLite) in which peo
 | `agent-host` | `node dist/agent-host.js`, bundled from `scripts/agent-host.mjs` at image build (same image) | owns the Claude CLI processes of execution sessions; control socket only, no TCP port | no database, no app secrets |
 | `test` | `npm run docker:test` | rebuilds the `test` image (with dev dependencies, which the image of the other two leaves out) and runs the test suite on its own data volume | test data only |
 
-Both long-lived containers run as root and switch to a project user to spawn project processes. They share the code, data, homes, run and log volumes (`docker-compose.yml`). The app talks to the host over the Unix socket `agent-host.sock` (JSON lines, `lib/agent-host/protocol.ts`).
+Both long-lived containers run as root and switch to a project user to spawn project processes. They share the code, data, homes, run and log volumes (`docker-compose.yml`). The app talks to the host over the Unix socket `agent-host.sock` (JSON lines, `lib/agent-host/protocol.ts`). The two are on separate Docker networks (`app` on `default`, `agent-host` on `agents`), which reduces and does not close the path from agents to the app (`../security/threat-model.md`, Known gap 58).
 
 The app's port is published on the host's loopback by default; `RF_HOST_BIND` opens it to another address (`docker-compose.yml`, `../decisions/0027-published-port-on-loopback.md`).
 
@@ -45,6 +45,7 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 | `lib/claude/` | Claude runtime: auth, one-shots, plans, background jobs, recorder, runtime sessions |
 | `lib/agent-host/` | host process, protocol, client, reconcile, drain |
 | `lib/playbooks/` | playbooks, owners, collectors, proposals, grading |
+| `lib/developer-profile.ts` | the developer profile's rules: validation, loosening, file matching, judging and prompt text; pure (`../decisions/0034-developer-profile.md`) |
 | `lib/git-runtime.ts`, `git-network.ts`, `git-worktrees.ts`, `git-base.ts`, `git-protected-paths.ts`, `git-derived-records.ts`, `held-files-decision.ts`, `plan-checkout.ts`, `plan-drift.ts`, `session-workspace.ts`, `integration.ts`, `integration-additions.ts`, `integration-handback.ts` | git |
 | `lib/auth.ts`, `access-*.ts`, `oauth.ts`, `security/`, `project-user-runtime.ts` | sign-in, access, encryption, sandbox |
 | `lib/project-files.ts` | file work in project homes and checkouts, run as the project's user (`../decisions/0022-project-file-work-as-project-user.md`) |

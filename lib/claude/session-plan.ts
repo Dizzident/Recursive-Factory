@@ -1,4 +1,7 @@
 import { resolveDisallowedTools } from "@/lib/claude/claude-session";
+import { developerProfileSection, parseProfileContent } from "@/lib/developer-profile";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import { getDeveloperProfile } from "@/lib/mock-db";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
 import { buildInstructionSection, executionPromptAreas, planPromptAreas } from "@/lib/playbooks/builder-instructions";
@@ -15,6 +18,8 @@ import { readPackageScripts } from "@/lib/package-scripts";
 import type { PackageScripts } from "@/lib/package-scripts";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
 import type { Agent, PlanSummary, PriorWorkReference, Session, SessionContext } from "@/lib/types";
+
+const logger = getLogger("claude.session-plan");
 
 const MAX_STEPS = 30;
 const MAX_LIST_ITEMS = 10;
@@ -112,6 +117,24 @@ function priorWorkSection(priorWork: readonly PriorWorkReference[] | undefined, 
   ];
 }
 
+/**
+ * The project's developer profile, as a person saved it on its screen (nothing else writes it). Left out when there is
+ * none or it cannot be read or is not valid: the finished-work check then asks a person.
+ */
+function profilePromptSection(projectId: string | undefined): string[] {
+  if (!projectId) return [];
+  try {
+    const profile = getDeveloperProfile(projectId);
+    if (!profile) return [];
+    const parsed = parseProfileContent(profile);
+    if (parsed.ok) return developerProfileSection(parsed.content);
+    logger.warn("developer profile left out of a prompt: it is not valid", { projectId });
+  } catch (error) {
+    logger.warn("developer profile left out of a prompt: it could not be read", { projectId, error: serializeError(error) });
+  }
+  return [];
+}
+
 export function buildPlanPrompt(input: SessionPlanInput, packageScripts?: PackageScripts, relatedWork?: RelatedWork): string {
   const sections: string[] = [
     `You are planning an autonomous development session for the project "${input.projectName}".`,
@@ -158,6 +181,7 @@ export function buildPlanPrompt(input: SessionPlanInput, packageScripts?: Packag
   }
 
   sections.push(...buildInstructionSection(input.projectId, "plan", planPromptAreas(input.prompt, input.rejectedPlan)));
+  sections.push(...profilePromptSection(input.projectId));
   sections.push(...priorWorkSection(input.priorWork, false));
   if (relatedWork) sections.push(...describeRelatedWork(relatedWork, "plan"));
 
@@ -492,7 +516,8 @@ export function buildExecutionPrompt(
     "- Before reporting the work done, check those conditions against the code, one by one: list each condition with the code path that enforces its limit and the test that shows it (say so where a condition has neither). For \"only\", \"once\" or \"one\", check every place that uses the permission and add a test that a second use is refused. Report each condition that is not met exactly, as a blocker. This list is your own report: it clears no hard stop and replaces no person's yes.",
     "- Before reporting as met any of those conditions that limits what may happen without a person (such as \"everything else asks\"), list what the code does when the input cannot be read and when the check throws, on every calling path, with a test for each. Any path that goes ahead unasked is fixed or reported as a blocker, even if the approved plan chose it.",
     ...buildOwnerGuidance(session.projectId, session.worktreePath),
-    ...buildInstructionSection(session.projectId, "build", executionPromptAreas(session))
+    ...buildInstructionSection(session.projectId, "build", executionPromptAreas(session)),
+    ...profilePromptSection(session.projectId)
   ];
 
   const relatedWork = session.projectId

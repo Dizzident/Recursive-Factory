@@ -126,6 +126,18 @@ describe("CI results on the project page", () => {
     expect(html).not.toContain(SHA);
   });
 
+  it("shows that CI did not run next to the red state, with the reason and that run", () => {
+    writeCiBranch("p-recursive-core", "main", {
+      conclusion: "failure", sha: SHA, runId: 77, at: "2026-12-22T18:25:00Z", reported: [],
+      notRun: { sha: SHA, runId: 79, attempt: 1, at: "2026-12-23T14:32:00Z", reason: "The job was not started <b>" }
+    });
+    const html = panel();
+    for (const shown of ["Failing", "text-danger", "CI did not run", "text-warning", "The job was not started &lt;b&gt;", "/actions/runs/79", "/actions/runs/77"]) {
+      expect(html).toContain(shown);
+    }
+    expect(html).toContain("started by hand");
+  });
+
   it("refuses the page to someone outside the project", async () => {
     writeCiBranch(secret, "main", { conclusion: "failure", sha: SHA, runId: 77, at: "2026-12-22T18:25:00Z", reported: [] });
     await signIn("admin");
