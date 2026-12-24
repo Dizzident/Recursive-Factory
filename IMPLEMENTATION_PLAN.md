@@ -1063,3 +1063,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] it-816, not built: removal of that folder after the session ends, for the same reason
 - [ ] it-632, it-816, person (project owner): to have them built, have them planned again and approve that plan yourself in the app, with a note accepting both weakenings. Carry over the conditions of the 2026-12-24 note: no second removal of a folder while one is running, and at least 10 minutes before a failed removal is tried again
 - [x] it-862 (s-1465): the sessions collector counts plans closed without work apart from sessions that failed while working, and leaves them out of its success rate (`tests/playbooks-collectors.test.ts`; the project page's success rate tile is unchanged)
+
+## it-824: a test that reaches each new refusal (s-1476, 2026-12-24)
+
+- [x] it-824: `AGENTS.md` asks, before work is reported done, for a named test that reaches each new refusal or check and fails in a throwaway copy with only that check removed, or for the check to be listed as untested (prompt text only; `tests/agents-instructions.test.ts` checks the wording is there)

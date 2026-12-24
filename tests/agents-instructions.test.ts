@@ -140,6 +140,23 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("asks for a test that reaches each new refusal, failing with only that check removed", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "Before reporting work done, for every refusal or check your change adds",
+      "including each layer of a defence in depth",
+      "name the test that gets past all earlier checks and is stopped by this one.",
+      "fails in a throwaway copy with only that check removed",
+      "never remove or disable a check in the working tree.",
+      "list the check as untested in your report and do not claim a test covers it.",
+      "a directory from `mktemp -d`, not a git worktree",
+      "no secret or env files",
+      "report the copy's full path",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("asks to check security claims against the code, assuming agent-writable paths can change", () => {
     const section = sessionSection();
     for (const rule of [
