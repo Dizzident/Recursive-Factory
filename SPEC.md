@@ -120,7 +120,7 @@ The project owner removed agents on 2026-12-23. What replaced each part:
 
 * Personas and prompts (6.1.1 to 6.1.4): two fixed sentences in `lib/developer-profile.ts` (the security one for the Security owner and for records that stored the Security Audit agent), with playbook and owner instructions appended.
 * Jobs: playbooks and workflows. Rules: the owner playbooks and their builder-instruction files. Developer limits: the developer profile.
-* Saving drafts and the validation suite (6.1.5, 6.1.6): nothing replaces them. New work can be paused on a project's Autonomy page ("Pause new work" / "Resume").
+* Saving drafts and the validation suite (6.1.5, 6.1.6): nothing replaces them. An administrator can pause new work on a project's Autonomy page ("Pause new work" / "Resume").
 
 ## Data Model
 

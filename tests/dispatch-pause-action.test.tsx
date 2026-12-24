@@ -53,8 +53,8 @@ const page = async (query: Record<string, string> = {}) => renderToStaticMarkup(
 const base = `/projects/${PROJECT}/autonomy`;
 
 describe("pause new work", () => {
-  it.each(["admin", "power"] as const)("lets a member %s pause and resume, and shows the stored state", async (account) => {
-    await signIn(account);
+  it("lets a member administrator pause and resume, and shows the stored state", async () => {
+    await signIn("admin");
     expect(await page()).toContain("Pause new work");
     expect(await post("pause")).toBe(`${base}?pauseSaved=pause`);
     expect(getDispatchPause(PROJECT)).toMatchObject({ reason: "Paused from the Autonomy page." });
@@ -67,8 +67,8 @@ describe("pause new work", () => {
     expect(await page({ pauseSaved: "pause" })).not.toContain("New work is paused.");
   });
 
-  it("refuses a member who may not change the policy, in both directions", async () => {
-    await signIn("dev");
+  it.each(["dev", "power"] as const)("refuses a member %s, in both directions, and offers no button", async (account) => {
+    await signIn(account);
     expect(await post("pause")).toBe(`${base}?error=pause_forbidden`);
     expect(isDispatchPaused(PROJECT)).toBe(false);
     pauseDispatch(PROJECT, "held");
@@ -76,11 +76,13 @@ describe("pause new work", () => {
     expect(isDispatchPaused(PROJECT)).toBe(true);
     const html = await page();
     expect(html).not.toContain(">Resume<");
+    expect(html).toContain("Only an administrator of this project can change this.");
+    expect(await page({ error: "pause_forbidden" })).toContain("Only an administrator of this project can pause or resume new work.");
     expect(html).toContain("New work is paused");
   });
 
-  it("refuses a power user of another project", async () => {
-    await signIn("power");
+  it("refuses an administrator who is not a member of the project", async () => {
+    await signIn("admin");
     expect(await post("pause", "p-elsewhere")).toContain("/projects");
     expect(isDispatchPaused("p-elsewhere")).toBe(false);
   });

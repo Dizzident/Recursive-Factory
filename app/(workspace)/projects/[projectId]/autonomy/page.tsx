@@ -83,7 +83,7 @@ export default async function AutonomyPage({
       {query.pauseSaved === "resume" && !pause ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">New work has resumed.</p> : null}
       {query.error === "pause_forbidden" || query.error === "invalid_pause" ? (
         <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
-          {query.error === "pause_forbidden" ? "Only an administrator or power user of this project can pause or resume new work." : "The pause was not changed. Reload the page and try again."}
+          {query.error === "pause_forbidden" ? "Only an administrator of this project can pause or resume new work." : "The pause was not changed. Reload the page and try again."}
         </p>
       ) : query.error === "parallel_forbidden" ? (
         <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Only an administrator or power user of this project can change parallel sessions.</p>
@@ -117,12 +117,12 @@ export default async function AutonomyPage({
         <p className="max-w-3xl text-sm text-muted">
           While paused, the app plans no queued tasks and starts no approved session on its own. Work already under way carries on, and playbooks still run.
         </p>
-        {mayChange ? (
+        {user.role === "admin" ? (
           <PendingSubmitButton pendingLabel="Saving..." className={pause ? "rf-button-primary" : "rf-button-secondary"}>
             {pause ? "Resume" : "Pause new work"}
           </PendingSubmitButton>
         ) : (
-          <p className="text-xs text-warning">Only an administrator or power user of this project can change this.</p>
+          <p className="text-xs text-warning">Only an administrator of this project can change this.</p>
         )}
       </form>
 

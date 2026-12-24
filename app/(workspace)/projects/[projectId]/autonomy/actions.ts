@@ -80,14 +80,14 @@ export async function saveParallelSessionsAction(formData: FormData) {
   });
 }
 
-/** Pause new work, or resume it (lib/dispatch/pause.ts). Administrators and power users of the project only. */
+/** Pause new work, or resume it (lib/dispatch/pause.ts). Administrators of the project only, so nobody else lifts their pause. */
 export async function setDispatchPauseAction(formData: FormData) {
   const projectId = String(formData.get("projectId") || "");
   const basePath = `/projects/${encodeURIComponent(projectId)}/autonomy`;
   await runLoggedAction(logger, { route: "/projects/[projectId]/autonomy#setDispatchPause", projectId }, async (_log, setMeta) => {
     const actor = await requireProjectAccess(projectId);
     setMeta({ userId: actor.id });
-    if (!canChangePolicy(actor, projectId)) {
+    if (actor.role !== "admin") {
       setMeta({ rejected: "forbidden" });
       redirect(`${basePath}?error=pause_forbidden`);
     }

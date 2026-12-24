@@ -193,6 +193,11 @@ describe("kept refusals: no usable setup record", () => {
     expect(seedPlaybookTemplates()).toBe(0);
     expect(installOwnerTemplatesForProject(FACTORY, { enableSchedules: false })).toBe(0);
     expect(listPlaybooks({ projectIds: [FACTORY] })).toEqual([]);
+    // Nothing was marked as installed, so a restored record lets the next start install them.
+    getDb()
+      .prepare("INSERT INTO records (type, id, json, created_at, updated_at) VALUES ('agent', 'a-fullstack', ?, '', '')")
+      .run(JSON.stringify({ id: "a-fullstack", isActive: true, draft: false }));
+    expect(installOwnerTemplatesForProject(FACTORY, { enableSchedules: false })).toBeGreaterThan(0);
   });
 
   it.each(["gone", "off"])("installs standard playbooks only with an active a-fullstack, not when it is %s", (state) => {
