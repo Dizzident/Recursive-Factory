@@ -981,6 +981,9 @@ The word check refuses some rules the request lists ("logs through getLogger", "
 - [ ] it-814, person: run as root (`bash scripts/ci-local.sh`, or CI on the branch), check that nothing in `tests/integration-branch.test.ts` is skipped or fails, and compare its time with 365 s on the server and 1,117 s on GitHub
 - [ ] it-814, person: after the deploy (web app and agent host), rerun the token-isolation check of threat-model gap 1 on the live server
 
+## Application update it-720 (s-1395): integration conflicts on the threat model
+
+- [x] it-720: integration hands back a duplicate threat-model gap or decision-record number the branch brought in, and planned sessions that change the threat model, the decision records or the same instruction file run one at a time
 ## Application update it-819 (s-1426): CI-watch fix tasks carry counts and durations
 
 - [x] it-819: a CI-watch fix task carries error group sizes over every failure read, durations of listed tests and their files, and completeness notes, as numbers only (`lib/ci-watch/excerpts.ts`); checked against Vitest 5.1.2 output from a local run, not against a real root CI run
@@ -991,3 +994,6 @@ The word check refuses some rules the request lists ("logs through getLogger", "
 ## Application update it-835 (s-1432): rejecting a plan and cancelling a run say what they end
 
 - [x] it-835: "Reject" on a session it closes ("Reject and Close Session") and "Cancel Run" on a workflow run are danger buttons with a waiting label and a sentence saying what stops
+## Application update it-825 (s-1431): what a security change-log line and policy text must contain
+
+- [x] it-825: one rule in `docs/security/builder-instructions.md`, with the six older reasons shortened to fit its size limit; it is written text only, no check of it in the app is known, and it takes effect only when a person accepts the new version
