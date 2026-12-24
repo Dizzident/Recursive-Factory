@@ -1050,3 +1050,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-775 (narrowed): reviewers are asked to quote the requirement or approval-note wording a request relies on (prompt text only). Where the missing text of the s-1380 run came from was not established: that run's reviewer input is app data a session cannot read
 - [ ] it-775, not built: approval notes appended to the owner hand-back; a weakening no person has accepted
 - [ ] it-624, for a person (not an agent session; paid calls): run `npm run smoke:reviewer-schemas -- --record`, read every file it writes to `tests/fixtures/claude-cli`, confirm none holds anything sensitive, commit them, and queue a `lib/playbooks/schema.ts` fix if the CLI rejects a schema or drops entries. Not done: the check was not run
+
+## it-632 and it-816: private TMPDIR per session (s-1428, 2026-12-24)
+
+- [ ] it-632, not built: a private `TMPDIR` per conversation. The approval note on the s-1428 plan says Claude entered it for the project owner; the plan counts only the owner's own approval in the app
+- [ ] it-816, not built: removal of that folder after the session ends, for the same reason
+- [ ] it-632, it-816, person (project owner): to have them built, have them planned again and approve that plan yourself in the app, with a note accepting both weakenings. Carry over the conditions of the 2026-12-24 note: no second removal of a folder while one is running, and at least 10 minutes before a failed removal is tried again
