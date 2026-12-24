@@ -358,6 +358,22 @@ describe("the plan gate", () => {
     expect(clearedEvents()).toEqual([]);
   });
 
+  it.each([
+    [
+      "lists more flagged lines than the review shows",
+      Array.from({ length: 120 }, (_, at) => `Admins are allowed to retry number ${at} ${"and more ".repeat(8)}`),
+      "Security was not shown all it had to judge"
+    ],
+    ["has a flagged line redacted as a possible secret", ["Admins are allowed to retry.", "password=hunter2hunter2 is allowed to let anyone in."], "was not shown in full to the reviewer"]
+  ])("asks about a planned change that %s, though Security clears every file", async (_name, lines, why) => {
+    const diff = `new file mode 100644\n--- /dev/null\n+++ b/${OTHER}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((line) => `+${line}`).join("\n")}\n`;
+    const seen: ClaudeOneShotInput[] = [];
+    const { asked } = await planned(OTHER, diff, approveWith(fine(OTHER)), seen);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(asked?.detail).toContain(why);
+    expect(clearedEvents()).toEqual([]);
+  });
+
   it("asks about a planned change that cannot be compared, whatever Security says", async () => {
     const { asked } = await planned(OTHER, "+Admins are allowed to retry.", approveWith(fine(OTHER)));
     expect(asked?.detail).toContain("cannot compare");

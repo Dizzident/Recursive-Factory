@@ -39,6 +39,12 @@ const SCHEMA_VERSION = /CURRENT_DATA_SCHEMA_VERSION[^"\n]*(?:\|\| )?"(\d+)"/;
 const RISK_LINE = /^(\d+)\. (\*\*.*)$/;
 const riskTitle = (text: string) => /^\*\*[^*]+\*\*/.exec(text)?.[0] ?? text;
 
+/**
+ * Switched off until held work can be combined (it-812): a carried acceptance can be held at the merge again and again
+ * (docs/decisions/0039). Turning it on is a change to this protected file. Tests switch it on.
+ */
+export const acceptanceCarry = { enabled: false };
+
 /** What a person last accepted of this session's finished work. */
 export interface PriorAcceptance {
   decisionId: string;
@@ -51,8 +57,10 @@ export interface PriorAcceptance {
 /**
  * The latest answer a person gave to a finished-work decision of this session, when it was "accept". From the app's
  * decision records only. A later "keep going" or "stop", or a latest answer with no answering user, is no acceptance.
+ * Undefined while carrying is switched off, so nothing is compared, shown to Security or carried.
  */
 export function latestAcceptance(session: Pick<Session, "id" | "projectId">): PriorAcceptance | undefined {
+  if (!acceptanceCarry.enabled) return undefined;
   const answered = listAttentionItems({ projectIds: [session.projectId] })
     .flatMap((item) => (item.decision?.answer && item.decision.action.type === "accept_work" && item.decision.action.sessionId === session.id ? [item] : []))
     .sort((a, b) => a.decision!.answer!.answeredAt.localeCompare(b.decision!.answer!.answeredAt));

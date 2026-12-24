@@ -8,7 +8,7 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 const agentStart = vi.hoisted(() => vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false })));
 vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: agentStart }));
 
-import { MAX_DELTA_CHARS, compareWithAcceptance, latestAcceptance, refusalToCarry, stillAt, verifiedIntegrationTip } from "@/lib/autonomy/acceptance-carry";
+import { MAX_DELTA_CHARS, acceptanceCarry, compareWithAcceptance, latestAcceptance, refusalToCarry, stillAt, verifiedIntegrationTip } from "@/lib/autonomy/acceptance-carry";
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
@@ -47,6 +47,9 @@ import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/projec
 import type { Playbook, PlaybookReport, PlaybookRun, Session } from "@/lib/types";
 import { PROJECT, clearBusyProject, clearQueuedTasks, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
+
+/** As shipped; the tests below switch carrying on. */
+const SHIPPED = acceptanceCarry.enabled;
 
 const repo = () => join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
 
@@ -226,9 +229,11 @@ beforeEach(() => {
   installOwnerTemplatesForProject(PROJECT, { enableSchedules: false });
   for (const owner of listPlaybooks({ projectIds: [PROJECT] })) clearFailures("playbook", owner.id);
   setupRepo();
+  acceptanceCarry.enabled = true;
 });
 
 afterEach(() => {
+  acceptanceCarry.enabled = SHIPPED;
   vi.useRealTimers();
   vi.unstubAllEnvs();
 });
@@ -242,6 +247,19 @@ describe("what a person accepted is recorded", () => {
     expect(latestAcceptance(session)).toBeUndefined();
     await answer(session);
     expect(latestAcceptance(session)).toMatchObject({ commit: commitId, weakenings: [LOG] });
+  });
+});
+
+describe("carrying as shipped", () => {
+  it("is switched off: the person is asked again, and Security is shown no comparison", async () => {
+    expect(SHIPPED).toBe(false);
+    const { session, commitId } = await accepted();
+    commit({ "tests/a.test.ts": "it();\n" });
+    acceptanceCarry.enabled = SHIPPED;
+    const seen: ClaudeOneShotInput[] = [];
+    const detail = await expectAsked(session, "The agent says it has finished", { seen });
+    expect(detail).not.toContain("Not carried over");
+    expect(seen.map((input) => input.prompt).join("\n")).not.toContain(commitId);
   });
 });
 

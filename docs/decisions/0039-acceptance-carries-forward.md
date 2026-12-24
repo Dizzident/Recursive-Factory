@@ -9,6 +9,8 @@ After a person accepted finished work, the session could be sent back (for examp
 
 ## Decision
 
+**It is switched off** (`acceptanceCarry.enabled` in `lib/autonomy/acceptance-carry.ts`) and stays off until it-812 (session s-1450, combining held work) is on `rf/integration`, because a reused acceptance can be held at the combining step again and again. While it is off nothing is compared, shown to Security or carried, and every acceptance is asked as before. Turning it on is a change to a protected file. The rest of this section says what happens when it is on. (Switched off by Claude acting as operator under the project owner's standing delegation of 2026-12-23; not a person's acceptance.)
+
 The latest person-answered finished-work decision of the same session, when it was "accept", may stand for a later commit only when all of these hold (`lib/autonomy/acceptance-carry.ts`):
 
 - The later commit's tree is the accepted commit merged with the verified `rf/integration` (no conflict), except for files under `tests/**` (not protected files, not links) and the session's own threat-model gap numbers, data schema version and decision record numbers, rewritten exactly. Every other difference, in any file, asks.
