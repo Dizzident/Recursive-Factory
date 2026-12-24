@@ -25,6 +25,7 @@ import type { DuplicateNote } from "@/lib/team-manager/store";
 import type { Playbook, PlaybookReport, PlaybookRun, Project } from "@/lib/types";
 
 const logger = getLogger("team-manager");
+const MAX_FAILED_CALLS = 2;
 
 export interface TeamManagerDeps extends OperationDeps {
   /** Tests only: the shipped values are TEAM_MANAGER_GATES. */
@@ -97,6 +98,8 @@ export async function executeTeamManagerRun(input: TeamManagerRunInput): Promise
     logger.error("team manager stored record unreadable", context);
   } else if (!gates.G) {
     skipped = "Model advice is switched off.";
+  } else if (fingerprint === state.failed?.fingerprint && state.failed.count >= MAX_FAILED_CALLS) {
+    skipped = "Model advice was skipped: the call failed twice for what is stuck now.";
   } else if ((findings.length || reviewerRunId) && fingerprint !== state.fingerprint) {
     const parts = await buildPromptParts({ project, playbook, findings, now, logDir: input.deps?.logDir });
     const agent = getAgentById(playbook.agentId);
@@ -128,7 +131,10 @@ export async function executeTeamManagerRun(input: TeamManagerRunInput): Promise
         state.fingerprint = fingerprint;
         state.advice = fresh;
       } else {
-        if (!call.ok) noteUsageLimit(call.reason, now);
+        // A usage limit is waited out, not counted against the question.
+        if (call.ok || !noteUsageLimit(call.reason, now)) {
+          state.failed = { fingerprint, count: (state.failed?.fingerprint === fingerprint ? state.failed.count : 0) + 1 };
+        }
         skipped = "Model advice was skipped: the call failed.";
         logger.warn("team manager advice failed", { ...context, failure: call.ok ? "invalid_output" : call.code });
       }

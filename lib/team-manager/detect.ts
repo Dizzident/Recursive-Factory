@@ -10,6 +10,7 @@ import { readDispatcherStatus } from "@/lib/dispatch/status";
 import { usageLimitedUntil } from "@/lib/dispatch/usage-limit";
 import { isHeld, queuedTasksFor } from "@/lib/autonomy/dispatcher";
 import {
+  getImprovementTask,
   getProjectMaxParallelSessions,
   getSessionById,
   improvementTaskProjectId,
@@ -20,7 +21,8 @@ import {
 } from "@/lib/mock-db";
 import { oneLine, redactText } from "@/lib/playbooks/text";
 import { HELD_BACK, isHeldBackSession, isHeldBackTask } from "@/lib/team-manager/held-back";
-import { listRuns } from "@/lib/workflows/store";
+import { getRun, listRuns } from "@/lib/workflows/store";
+import type { WorkflowRun } from "@/lib/workflows/types";
 import type { TeamManagerState } from "@/lib/team-manager/store";
 import type { AttentionItem, ImprovementTask, Session } from "@/lib/types";
 
@@ -78,13 +80,24 @@ export function openDecisions(projectId: string): AttentionItem[] {
   return listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.kind === "decision" && item.decision);
 }
 
-/** A decision a person still has to answer about this session or one of its tasks. */
+/**
+ * A decision a person still has to answer about this session or one of its tasks. A workflow decision names a run, so
+ * the run's subject counts; where the run is gone, or for an owners' review dispute (which may cover any task), the
+ * answer is yes.
+ */
 export function decisionAbout(projectId: string, target: { sessionId?: string; taskId?: string }): boolean {
   return openDecisions(projectId).some((item) => {
-    const action = item.decision!.action as { sessionId?: string; taskId?: string; taskIds?: string[] };
+    const action = item.decision!.action as { type: string; runId?: string; sessionId?: string; taskId?: string; taskIds?: string[] };
+    if (action.type === "owners_review_dispute") return target.taskId !== undefined;
+    let about: { sessionId?: string; taskId?: string; taskIds?: string[] } = action;
+    if (action.type === "workflow_step") {
+      const run = getRun(action.runId!);
+      if (!run) return true;
+      about = run.subject;
+    }
     return (
-      (target.sessionId !== undefined && action.sessionId === target.sessionId) ||
-      (target.taskId !== undefined && (action.taskId === target.taskId || Boolean(action.taskIds?.includes(target.taskId))))
+      (target.sessionId !== undefined && about.sessionId === target.sessionId) ||
+      (target.taskId !== undefined && (about.taskId === target.taskId || Boolean(about.taskIds?.includes(target.taskId))))
     );
   });
 }
@@ -245,29 +258,38 @@ function taskFindings(projectId: string, tasks: ImprovementTask[]): Finding[] {
   return found;
 }
 
+/** The run works on held-back text: its title, step details and thread may quote it. */
+export function isHeldBackRun(run: Pick<WorkflowRun, "subject">): boolean {
+  return Boolean((run.subject.sessionId && isHeldBackSession(run.subject.sessionId)) || run.subject.taskIds?.some((id) => isHeldBackTask(getImprovementTask(id))));
+}
+
+/** A finding about held-back work keeps only the app's own words. */
+function withoutHeldText(found: Finding): Finding {
+  const held =
+    (found.targetType === "session" && isHeldBackSession(found.targetId)) || (found.targetType === "task" && isHeldBackTask(getImprovementTask(found.targetId)));
+  return held ? { ...found, cause: `${found.kind.replaceAll("_", " ")}. ${HELD_BACK}; open it in the app.` } : found;
+}
+
 function workflowFindings(projectId: string, now: Date): Finding[] {
   return listRuns(projectId)
     .filter((run) => run.status === "failed" && now.getTime() - Date.parse(run.finishedAt ?? run.updatedAt) < WORKFLOW_FAILED_WINDOW_MS)
-    .map((run) =>
-      finding({
+    .map((run) => {
+      // The owners' review quotes its chat, which a person writes in.
+      const quiet = run.templateKey === "owners-review" ? "Owners' review" : isHeldBackRun(run) ? HELD_BACK : undefined;
+      const detail = Object.values(run.states)
+        .filter((state) => state.outcome === "failed")
+        .map((state) => state.detail ?? state.reasons?.join("; ") ?? "")
+        .filter(Boolean)[0];
+      return finding({
         kind: "workflow_failed",
         targetType: "workflow_run",
         targetId: run.id,
         state: "failed",
-        // The owners' review quotes its chat, which a person writes in.
-        title: run.templateKey === "owners-review" ? "Workflow run failed: Owners' review" : `Workflow run failed: ${oneLine(redactText(run.title), 80)}`,
-        cause: run.templateKey === "owners-review" ? "A step failed." : oneLine(
-          redactText(
-            Object.values(run.states)
-              .filter((state) => state.outcome === "failed")
-              .map((state) => state.detail ?? state.reasons?.join("; ") ?? "")
-              .filter(Boolean)[0] ?? "A step failed."
-          ),
-          200
-        ),
+        title: `Workflow run failed: ${quiet ?? oneLine(redactText(run.title), 80)}`,
+        cause: quiet ? "A step failed." : oneLine(redactText(detail ?? "A step failed."), 200),
         recommendation: "Open the run's thread and decide whether to run it again."
-      })
-    );
+      });
+    });
 }
 
 /**
@@ -311,8 +333,8 @@ function decisionFindings(projectId: string, now: Date): Finding[] {
         targetType: "decision",
         targetId: item.id,
         state: "open",
-        // The digest is also seen by administrators who are not members.
-        title: item.membersOnly ? "A members-only decision is still open" : `Decision open for over a day: ${titleOf(item.title)}`,
+        // No title: it can quote members-only or held-back text, and administrators who are not members read the digest.
+        title: `A decision has been open for over a day (${item.id})`,
         cause: "Only a person can answer it, and nobody has.",
         recommendation: "Answer it in the decision list."
       })
@@ -330,8 +352,8 @@ export function detectStuck(projectId: string, previous: Pick<TeamManagerState, 
   const dispatch = dispatchFinding(projectId, sessions, previous.dispatch, now);
   return {
     findings: [
-      ...sessionFindings(projectId, sessions, now),
-      ...taskFindings(projectId, tasks),
+      ...sessionFindings(projectId, sessions, now).map(withoutHeldText),
+      ...taskFindings(projectId, tasks).map(withoutHeldText),
       ...workflowFindings(projectId, now),
       ...(dispatch.finding ? [dispatch.finding] : []),
       ...decisionFindings(projectId, now)

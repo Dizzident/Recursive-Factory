@@ -31,6 +31,8 @@ export interface TeamManagerState {
   /** Fingerprint of the findings the stored advice was given for; only a successful call sets it. */
   fingerprint?: string;
   advice?: Advice;
+  /** Failed advice calls for one fingerprint, so an unanswerable question is not paid for on every run. */
+  failed?: { fingerprint: string; count: number };
   /** Times each operation was tried on each target (`<operation>:<target>`), so caps survive restarts. */
   attempts: Record<string, number>;
   actions: ActionRecord[];
@@ -44,7 +46,6 @@ export interface TeamManagerState {
 }
 
 export const MAX_ACTIONS = 100;
-const MAX_ATTEMPT_KEYS = 500;
 const MAX_HISTORY_PER_KIND = 50;
 const HISTORY_MS = 14 * 24 * 60 * 60_000;
 const MAX_POLICY = 50;
@@ -65,12 +66,14 @@ export function readState(projectId: string): TeamManagerState {
 
 export function writeState(projectId: string, state: TeamManagerState): void {
   if (state.unreadable) return;
-  const attempts = Object.entries(state.attempts);
+  // Only the dated priority keys are dropped, from earlier days: a once-only attempt is never forgotten.
+  const today = state.updatedAt?.slice(0, 10) ?? "";
+  const attempts = Object.entries(state.attempts).filter(([key]) => !key.startsWith("set_priority:") || key.endsWith(today));
   writeMetadataValue(
     teamManagerStateKey(projectId),
     JSON.stringify({
       ...state,
-      attempts: Object.fromEntries(attempts.slice(-MAX_ATTEMPT_KEYS)),
+      attempts: Object.fromEntries(attempts),
       actions: state.actions.slice(-MAX_ACTIONS),
       policy: state.policy.slice(-MAX_POLICY)
     })

@@ -274,7 +274,7 @@ describe("the operation list", () => {
     const t = task();
     patchImprovementTask(t.id, { priority: 10 });
     setPolicy("balanced", { taskDispatch: { application_update: { mode: "auto", minPriority: 50 } } }, FACTORY);
-    expect(await runOperation({ operation: "set_priority", targetId: t.id, priority: 60, reason: "" }, ctx())).toEqual({ ok: false, reason: "That would make it start without a person." });
+    expect(await runOperation({ operation: "set_priority", targetId: t.id, priority: 60, reason: "" }, ctx())).toEqual({ ok: false, reason: "That would change whether it starts without a person." });
     expect(await runOperation({ operation: "set_priority", targetId: t.id, priority: 81, reason: "" }, ctx())).toMatchObject({ ok: false });
     expect(await runOperation({ operation: "set_priority", targetId: t.id, priority: 1.5, reason: "" }, ctx())).toMatchObject({ ok: false });
     const urgent = task("Urgent");
@@ -372,7 +372,7 @@ describe("the operation list", () => {
     await expectRefused(request, "The problem has not recurred often enough.", recur(ctx(), "task_held", 2));
     expect((await runOperation(request, recur(ctx(), "task_held", 3))).ok).toBe(true);
     const again = recur(ctx(), "task_held", 3);
-    again.state.attempts = {}; // as after the bounded list of attempts dropped this one
+    again.state.attempts = {}; // as if the attempt had not been stored
     await expectRefused(request, "A proposal for this kind of problem is already on record.", again);
   });
 

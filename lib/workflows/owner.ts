@@ -1,6 +1,7 @@
 /** The one place a workflow owner spends a Claude call: a real choice once the retry limit is reached. */
 import { listPlaybooks } from "@/lib/mock-db";
-import { createOwnerRun, executeOwnerRun } from "@/lib/playbooks/owner-run";
+import { usageLimitedUntil } from "@/lib/dispatch/usage-limit";
+import { createOwnerRun, executeOwnerRun, guardOwnerRun } from "@/lib/playbooks/owner-run";
 import { getDefinition } from "@/lib/workflows/store";
 import type { Playbook } from "@/lib/types";
 import type { WorkflowDeps } from "@/lib/workflows/deps";
@@ -31,6 +32,7 @@ export function workflowOwner(projectId: string, templateKey: string): Playbook 
 export async function decideWithOwner(question: OwnerQuestion, deps: WorkflowDeps): Promise<OwnerChoice> {
   const { run, step, reasons } = question;
   const owner = workflowOwner(run.projectId, run.templateKey);
+  if (owner && (guardOwnerRun(owner) || usageLimitedUntil())) return { decision: "ask", summary: "The budget, failure or usage limit does not allow a call." };
   const record = owner
     ? createOwnerRun({
         playbookId: owner.id,

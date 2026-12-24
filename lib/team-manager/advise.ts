@@ -22,6 +22,7 @@ import {
 import { logFilesForWindow } from "@/lib/playbooks/collectors/app-logs";
 import { collectImprovementQueue } from "@/lib/playbooks/collectors/improvement-queue";
 import { capText, oneLine, redactText, truncateAtSentence } from "@/lib/playbooks/text";
+import { isHeldBackRun } from "@/lib/team-manager/detect";
 import { isHeldBackSession, isHeldBackTask } from "@/lib/team-manager/held-back";
 import { listRuns } from "@/lib/workflows/store";
 import { listThread } from "@/lib/workflows/thread";
@@ -120,13 +121,19 @@ export async function gatherEvidence(projectId: string, findings: readonly Findi
     .map((finding) => {
       const id = finding.targetId;
       // A decision may be members-only, and held-back work stays held back: the app's own words only.
-      const heldBack = finding.targetType === "decision" || (finding.targetType === "session" && isHeldBackSession(id)) || (finding.targetType === "task" && isHeldBackTask(getImprovementTask(id)));
+      const heldBack =
+        finding.targetType === "decision" ||
+        (finding.targetType === "session" && isHeldBackSession(id)) ||
+        (finding.targetType === "task" && isHeldBackTask(getImprovementTask(id))) ||
+        runs.some((candidate) => candidate.id === id && isHeldBackRun(candidate));
       if (heldBack) return `### ${finding.id}\n${finding.title}\n${finding.cause}`;
       const entries = audit
         .filter((entry) => Object.values(entry.refs ?? {}).some((value) => value.split(",").includes(id)) || entry.summary.includes(id))
+        // An entry that also names held-back work may quote it.
+        .filter((entry) => !Object.values(entry.refs ?? {}).some((value) => value.split(",").some((ref) => isHeldBackSession(ref) || isHeldBackTask(getImprovementTask(ref)))))
         .slice(0, 5)
         .map((entry) => `audit: ${oneLine(redactText(`${entry.summary}: ${entry.outcome}`), 200)}`);
-      const run = runs.find((candidate) => (candidate.id === id || candidate.subject.sessionId === id) && candidate.templateKey !== "owners-review");
+      const run = runs.find((candidate) => (candidate.id === id || candidate.subject.sessionId === id) && candidate.templateKey !== "owners-review" && !isHeldBackRun(candidate));
       const thread = run
         ? listThread(run.id)
             .slice(-4)

@@ -24,6 +24,7 @@ import {
   hasProjectAccess,
   improvementTaskProjectId,
   listPlaybookRunsForProject,
+  listSessionsForProject,
   listUsers,
   patchImprovementTask
 } from "@/lib/mock-db";
@@ -116,11 +117,15 @@ function mayStartWork(ctx: OperationContext): string | undefined {
   if (isDispatchPaused(ctx.projectId)) return "New work is paused for this project.";
   if (usageLimitedUntil(ctx.now)) return "The Claude usage limit is reached.";
   const started = (["resume", "retry_plan", "requeue", "nudge"] as const).reduce((sum, operation) => sum + (ctx.done[operation] ?? 0), 0);
-  const spend = checkSpend(loadPolicy(ctx.projectId).rules, ctx.projectId, estimateSessionCostUsd(ctx.projectId, ctx.now) * (started + 1), ctx.now);
+  // Work under way has not booked its cost yet.
+  const running = listSessionsForProject(ctx.projectId).filter((session) => session.status === "executing" && session.agentTurn?.state === "working" && hasRuntime(session.id)).length;
+  const spend = checkSpend(loadPolicy(ctx.projectId).rules, ctx.projectId, estimateSessionCostUsd(ctx.projectId, ctx.now) * (running + started + 1), ctx.now);
   return spend.outcome === "ask" ? spend.reason : undefined;
 }
 
 const hasAccess = (userId: string, projectId: string) => Boolean(listUsers().find((user) => user.id === userId)?.active) && hasProjectAccess(userId, projectId);
+
+const hasRuntime = (sessionId: string) => hasLiveRuntimeForAppSession(sessionId) || hasHostOwnedRuntimeForAppSession(sessionId);
 
 function ownSession(sessionId: string, ctx: OperationContext): Session | undefined {
   const session = getSessionById(sessionId);
@@ -158,7 +163,7 @@ async function nudge(request: OperationRequest, ctx: OperationContext): Promise<
   if (["queued", "merging", "awaiting_review", "escalated"].includes(session.integrationState?.status ?? "")) return refuse("Its work is being integrated or waits for a person.");
   const reviewing = listPlaybookRunsForProject(ctx.projectId).some((run) => run.owner?.sessionId === session.id && (run.status === "queued" || run.status === "running"));
   if (reviewing) return refuse("An owner is reviewing its work.");
-  if (!hasLiveRuntimeForAppSession(session.id) && !hasHostOwnedRuntimeForAppSession(session.id)) return refuse("No agent process runs for it.");
+  if (!hasRuntime(session.id)) return refuse("No agent process runs for it.");
   if (!mayAttemptHostWork(ctx.now.getTime())) return refuse("The agent host is unreachable.");
   const blocked = mayStartWork(ctx);
   if (blocked) return refuse(blocked);
@@ -262,14 +267,15 @@ function setPriority(request: Extract<OperationRequest, { operation: "set_priori
   const task = getImprovementTask(request.targetId);
   if (!task || improvementTaskProjectId(task) !== ctx.projectId) return refuse("The task is not in this project.");
   if (task.status !== "queued" || task.dispatchState || task.dispatchSessionId) return refuse("The task is not waiting in the queue.");
+  if (decisionAbout(ctx.projectId, { taskId: task.id })) return refuse("A decision about it waits for a person.");
   const next = request.priority;
   if (!Number.isInteger(next) || next < 0 || next > MAX_SET_PRIORITY) return refuse(`A priority is a whole number from 0 to ${MAX_SET_PRIORITY}.`);
   const current = taskPriority(task);
   if (current > MAX_SET_PRIORITY) return refuse("An urgent task keeps its priority.");
   if (current === next) return refuse("It already has that priority.");
   const minimum = loadPolicy(ctx.projectId).rules.taskDispatch[task.type].minPriority;
-  // Raising a task over the line would start work by itself.
-  if (current < minimum && next >= minimum) return refuse("That would make it start without a person.");
+  // Raising a task over the line would start work by itself; lowering it under the line would stop it from starting.
+  if (current < minimum !== next < minimum) return refuse("That would change whether it starts without a person.");
   claim(request, ctx);
   patchImprovementTask(task.id, { priority: next });
   return { ok: true, summary: `Changed the priority of ${task.id} from ${current} to ${next} (${oneLine(redactText(request.reason), 160)})` };

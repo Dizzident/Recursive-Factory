@@ -136,14 +136,15 @@ describe("a Team Manager run", () => {
     expect(seen).toHaveLength(2);
   });
 
-  it("tries a failed call again and does not remember it", async () => {
+  it.each([
+    { ok: false, code: "claude_error", reason: "down" },
+    { ok: true, text: "not json" }
+  ] as ClaudeOneShotResult[])("tries a failed call again and does not remember it (ok: $ok)", async (result) => {
     stuck();
-    for (const result of [{ ok: false, code: "claude_error", reason: "down" }, { ok: true, text: "not json" }] as ClaudeOneShotResult[]) {
-      const done = await run({ oneShot: async () => result });
-      expect(done).toMatchObject({ status: "completed", noModelCall: false });
-      expect(done.report!.summary).toContain("the call failed");
-      expect(readState(FACTORY).fingerprint).toBeUndefined();
-    }
+    const done = await run({ oneShot: async () => result });
+    expect(done).toMatchObject({ status: "completed", noModelCall: false });
+    expect(done.report!.summary).toContain("the call failed");
+    expect(readState(FACTORY).fingerprint).toBeUndefined();
     const { seen, oneShot } = fake();
     await run({ oneShot });
     expect(seen).toHaveLength(1);
@@ -204,6 +205,20 @@ describe("a Team Manager run", () => {
     expect(seen).toEqual([]);
     expect(done.report!.summary).toContain("stored record cannot be read");
     expect(readMetadataValue(teamManagerStateKey(FACTORY))).toBe("{broken");
+  });
+
+  it("stops paying for the same question after two failed calls", async () => {
+    stuck();
+    let calls = 0;
+    const oneShot = async (): Promise<ClaudeOneShotResult> => {
+      calls += 1;
+      return { ok: false, code: "timeout", reason: "no answer" };
+    };
+    await run({ oneShot });
+    await run({ oneShot });
+    const third = await run({ oneShot });
+    expect(calls).toBe(2);
+    expect(third.report!.summary).toContain("failed twice");
   });
 
   it("cannot be made to do something else by text in titles, reflections or logs", async () => {

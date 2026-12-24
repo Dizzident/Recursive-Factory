@@ -122,12 +122,13 @@ describe("stuck work", () => {
     expect(found("dispatch_stuck", later(3), { dispatch: first.dispatch })).toEqual([]);
   });
 
-  it("finds a decision open for over a day without showing a members-only title", () => {
+  it("finds a decision open for over a day without quoting any title", () => {
     requestDecision({ projectId: FACTORY, dedupeKey: "open", title: "Merge it", question: "?", context: "", options: [], ruleId: "x", action: { type: "record_only", topic: "merge" } });
     requestDecision({ projectId: FACTORY, dedupeKey: "private", title: "Secret plan", question: "?", context: "", options: [], ruleId: "x", membersOnly: true, action: { type: "record_only", topic: "deploy" } });
     expect(found("decision_open", later(1))).toEqual([]);
     const titles = found("decision_open", later(25)).map((finding) => finding.title);
-    expect(titles).toEqual(expect.arrayContaining(["Decision open for over a day: Merge it", "A members-only decision is still open"]));
-    expect(titles.join()).not.toContain("Secret plan");
+    expect(titles).toHaveLength(2);
+    for (const title of titles) expect(title).toMatch(/^A decision has been open for over a day \(/);
+    expect(titles.join()).not.toMatch(/Secret plan|Merge it/);
   });
 });
