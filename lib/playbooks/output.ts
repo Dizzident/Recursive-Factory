@@ -7,7 +7,6 @@ import {
   createDocumentationTask,
   createImprovementTaskFromPlaybook,
   getFeedback,
-  RUN_FAILURE_RECOMMENDATION,
   updateFeedbackStatus
 } from "@/lib/mock-db";
 import { askWords } from "@/lib/playbooks/ask-words";
@@ -216,7 +215,7 @@ export function raiseRunFailure(playbook: Playbook, run: PlaybookRun, message: s
     severity: "warning",
     title: isOrchestrator ? digestTitle(now) : `Playbook run did not finish: ${playbook.name}`,
     detail: isOrchestrator ? `The daily orchestrator did not produce a digest. ${message}` : message,
-    recommendation: RUN_FAILURE_RECOMMENDATION,
+    recommendation: "Open the run to see what happened. If it was cut off, a person decides whether to raise the budget, timeout or turn limit.",
     link: runLink(playbook, run),
     sourceRunId: run.id,
     sourcePlaybookId: playbook.id,
