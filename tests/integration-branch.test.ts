@@ -38,6 +38,10 @@ const defaultBranch = () => getParentRepositoryByProjectId(PROJECT)!.defaultBran
 // As root (CI) the app runs git as the project's user, so the fixtures belong to that user and the test's own git runs
 // as that user too. For any other user nothing here switches or changes owners.
 const AS_ROOT = process.getuid?.() === 0;
+// As root every git command also switches user. On 2026-12-24, when each also started several `getent` lookups, the
+// slowest test took 10.9 s on the project's server and 27.3 s on GitHub's runner (1.2 s as an ordinary user). Hence a
+// longer limit than vitest.config.ts gives, as root only.
+const REAL_GIT = AS_ROOT ? { timeout: 60_000 } : {};
 /** The folders `reachableTempDir` made in the current test. */
 const reachable: string[] = [];
 
@@ -216,7 +220,7 @@ describe("when integration applies", () => {
   });
 });
 
-describe("merging with real git", () => {
+describe("merging with real git", REAL_GIT, () => {
   it("merges accepted branches one at a time in acceptance order and checks after each merge", async () => {
     const repo = setupRepo();
     branchWith(repo, "rf/session-a", "a.txt", "from a\n");
@@ -444,7 +448,7 @@ describe("merging with real git", () => {
   });
 });
 
-describe("data schema version collisions, with real git", () => {
+describe("data schema version collisions, with real git", REAL_GIT, () => {
   const writeVersion = (repo: string, version: number) =>
     writeFileSync(join(repo, "lib", "mock-db.ts"), `export const CURRENT_DATA_SCHEMA_VERSION = "${version}";\n`);
 
@@ -544,7 +548,7 @@ describe("data schema version collisions, with real git", () => {
   });
 });
 
-describe("additions to the shared logs, with real git", () => {
+describe("additions to the shared logs, with real git", REAL_GIT, () => {
   const CHANGE_LOG = "docs/security/change-log.md";
   const PLAN = "IMPLEMENTATION_PLAN.md";
   const LOG_BASE = "# Security change log\n\n- old entry\n";
@@ -730,7 +734,7 @@ describe("additions to the shared logs, with real git", () => {
   });
 });
 
-describe("git settings that replace how files combine, with real git", () => {
+describe("git settings that replace how files combine, with real git", REAL_GIT, () => {
   const lines = Array.from({ length: 20 }, (_, index) => `line ${index}\n`).join("");
   const edit = (line: number, text: string) => lines.replace(`line ${line}\n`, `${text}\n`);
   const integration = () => integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
@@ -1215,7 +1219,7 @@ describe("git settings that replace how files combine, with real git", () => {
   });
 });
 
-describe("lint after a merge (it-593)", () => {
+describe("lint after a merge (it-593)", REAL_GIT, () => {
   const SECRET = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
   const onlyLint = (_cwd: string, name: string) => name === "lint";
 
@@ -1268,7 +1272,7 @@ describe("lint after a merge (it-593)", () => {
   });
 });
 
-describe("hand-backs after a person's retry, with real git", () => {
+describe("hand-backs after a person's retry, with real git", REAL_GIT, () => {
   /** An accepted branch that conflicts with the default branch, so it is handed back. */
   function conflicting() {
     const repo = setupRepo();
@@ -1318,7 +1322,7 @@ describe("hand-backs after a person's retry, with real git", () => {
   });
 });
 
-describe("a squash-merged rf/integration, with real git", () => {
+describe("a squash-merged rf/integration, with real git", REAL_GIT, () => {
   const PLAN = "IMPLEMENTATION_PLAN.md";
   const integration = () => integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
   const run = () => runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
