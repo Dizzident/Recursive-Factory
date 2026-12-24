@@ -247,6 +247,18 @@ describe("CI excerpt summaries (numbers only)", () => {
     expect(marked).not.toContain("99999");
   });
 
+  it("gives no duration and no file total for a failure past the listed ones", () => {
+    const marked = excerpt(
+      vitestReport([
+        { file: "tests/a.test.ts", ms: 100, tests: named("first", 15, ["Error: x"], 7) },
+        { file: "tests/b.test.ts", ms: 77_777, tests: named("unlisted", 1, ["Error: x"], 66_666) }
+      ])
+    );
+    expect(marked).not.toContain("66666");
+    expect(marked).not.toContain("77777");
+    expect(marked).toContain("1 other failing file not timed here.");
+  });
+
   it("limits the timed tests and files and counts the other files", () => {
     const files = Array.from({ length: 5 }, (_, file) => ({ file: `tests/f${file}.test.ts`, ms: 10 + file, tests: named(`case ${file}`, 3, ["Error: x"], 7) }));
     const marked = excerpt(vitestReport(files));
