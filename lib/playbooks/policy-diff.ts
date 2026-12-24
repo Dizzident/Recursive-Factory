@@ -72,7 +72,22 @@ const normalize = (line: string) => line.toLowerCase().replace(/\s+/g, " ").repl
 const CHANGE_LOG = /^"?docs\/security\/change-log\.md"?$/i;
 /** A change that calls itself a weakening is one. Also catches "not a weakening", which only asks more often. */
 const SAYS_WEAKENING = /weaken|loosen/i;
-const saysWeakening = (line: string) => SAYS_WEAKENING.test(normalize(line.normalize("NFKC").replace(/\p{Cf}/gu, "")));
+const WEAKENING_STEMS = ["weaken", "loosen"];
+/**
+ * Fails closed on look-alike letters (a Cyrillic а or е, say): any letter outside ASCII may stand for any letter of a
+ * stem, so a word mostly in another script asks too. Digits and symbols drawn like letters are not read.
+ */
+const mayDisguise = (word: string) =>
+  WEAKENING_STEMS.some((stem) =>
+    Array.from({ length: Math.max(0, word.length - stem.length + 1) }, (_, start) => start).some((start) =>
+      [...stem].every((letter, at) => word[start + at] === letter || word.charCodeAt(start + at) > 127)
+    )
+  );
+const saysWeakening = (line: string) => {
+  // Accents and invisible characters go first, so neither splits a word.
+  const plain = normalize(line.normalize("NFKD").replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}\p{M}]/gu, ""));
+  return SAYS_WEAKENING.test(plain) || plain.split(/[^\p{L}]+/u).some(mayDisguise);
+};
 
 /** Lines of the change log that say the change weakens or loosens something. */
 function ownWeakeningReasons(path: string, added: readonly string[]): string[] {

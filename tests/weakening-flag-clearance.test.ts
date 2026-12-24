@@ -20,7 +20,7 @@ import { VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
 import { decideWeakening } from "@/lib/playbooks/weakening-clearance";
 import type { DocumentFinding } from "@/lib/playbooks/weakening-clearance";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
-import { makeTempDir } from "./temp";
+import { makePassableTempDir } from "./temp";
 
 const LOG = "docs/security/change-log.md";
 const TM = "docs/security/threat-model.md";
@@ -109,11 +109,24 @@ describe("the classifier separates hard reasons from flagged lines", () => {
     ["a change-log line saying weakening", LOG, [], ["- 2026-12-24, s-1: a **weakening** of the gate."]],
     ["a change-log line saying loosening", LOG, [], ["- 2026-12-24, s-1: this LOOSENS the gate."]],
     ["weakening split by markup and an invisible character", LOG, [], ["- 2026-12-24, s-1: a wea**ken**\u00ading."]],
-    ["a change-log line saying it is not a weakening (errs towards asking)", LOG, [], ["- 2026-12-24, s-1: not a weakening."]]
+    ["a change-log line saying it is not a weakening (errs towards asking)", LOG, [], ["- 2026-12-24, s-1: not a weakening."]],
+    ["weakening with a Cyrillic е", LOG, [], ["- 2026-12-24, s-1: a w\u0435akening."]],
+    ["weakening with a Cyrillic а in capitals", LOG, [], ["- 2026-12-24, s-1: a WE\u0410KENING."]],
+    ["loosening with two Cyrillic о", LOG, [], ["- 2026-12-24, s-1: a l\u043e\u043esening."]],
+    ["loosening with a Cyrillic ѕ and е", LOG, [], ["- 2026-12-24, s-1: it loo\u0455\u0435ns the gate."]],
+    ["a negated weakening with look-alikes", LOG, [], ["- 2026-12-24, s-1: this does not w\u0435\u0430ken anything."]],
+    ["a doubled negation of loosening with look-alikes", LOG, [], ["- 2026-12-24, s-1: never not l\u043e\u043esening, and not w\u0435akening either."]],
+    ["loosening split by an invisible letter", LOG, [], ["- 2026-12-24, s-1: a loo\u3164sening."]],
+    ["weakening under a combining mark", LOG, [], ["- 2026-12-24, s-1: a we\u0301akening."]],
+    ["weakening written wholly in other letters' look-alikes", LOG, [], ["- 2026-12-24, s-1: \u051d\u0435\u0430\u03ba\u0435\u0578."]]
   ])("treats %s as hard", (_name, path, gone, fresh) => {
     const result = classifyDocPolicyChange(path as string, gone as string[], fresh as string[]);
     expect(result.hard.length).toBeGreaterThan(0);
     expect(result.direction).toBe("weakens");
+  });
+
+  it.each(["- 2026-12-24, s-1: a naïve café fix; the weak end of the loop.", "- 2026-12-24, s-1: renamed Zoë's test, résumé included."])("does not treat an ordinary accented line as hard: %s", (line) => {
+    expect(classifyDocPolicyChange(LOG, [], [line]).hard).toEqual([]);
   });
 
   it("treats a weakening line in a new change log as hard", () => {
@@ -331,7 +344,7 @@ describe("the plan gate", () => {
 
   beforeEach(() => {
     // A checkout of this test's own for the planned change to be compared with (empty: the documents are new).
-    vi.stubEnv("RF_SOURCE_CODE_ROOT", makeTempDir("weakening-plan-"));
+    vi.stubEnv("RF_SOURCE_CODE_ROOT", makePassableTempDir("weakening-plan-"));
     mkdirSync(join(getSystemSettings().sourceCodeRoot, PROJECT, "repo"), { recursive: true });
     owners();
     setPolicy("balanced");
