@@ -8,7 +8,7 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 const agentStart = vi.hoisted(() => vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false })));
 vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: agentStart }));
 
-import { compareWithAcceptance, latestAcceptance, refusalToCarry, stillAt, verifiedIntegrationTip } from "@/lib/autonomy/acceptance-carry";
+import { MAX_DELTA_CHARS, compareWithAcceptance, latestAcceptance, refusalToCarry, stillAt, verifiedIntegrationTip } from "@/lib/autonomy/acceptance-carry";
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
@@ -16,10 +16,13 @@ import { clearFailures } from "@/lib/autonomy/guards";
 import { carriedAcceptanceDigestLines, recordCarriedAcceptance } from "@/lib/autonomy/skipped-questions";
 import { describeRule } from "@/lib/autonomy/labels";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
+import { runDecisionContinuation } from "@/lib/autonomy/continuations";
+import { OWNER_TEMPLATES, QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { runIntegration, enqueueIntegration } from "@/lib/integration";
 import {
   answerDecisionItem,
   carriedDigestKey,
+  createPlaybook,
   createSession,
   deleteProjectWithOptions,
   getSessionById,
@@ -83,6 +86,8 @@ function commit(files: Record<string, string>, message = "change") {
 }
 
 const GATE = "lib/autonomy/dispatcher.ts";
+/** An unprotected file: only work without protected files can be carried. */
+const CODE = "lib/util.ts";
 const LOG = "docs/security/change-log.md";
 const TM = "docs/security/threat-model.md";
 const SCHEMA = "lib/mock-db.ts";
@@ -105,7 +110,8 @@ function setupRepo() {
       [LOG]: "# Log\n\n- 2026-01-01, s-0: start.\n",
       [TM]: MODEL,
       [SCHEMA]: schema(26),
-      "lib/util.ts": "export const u = 1;\n",
+      [CODE]: GATE_BASE,
+      "lib/other.ts": "export const o = 1;\n",
       "docs/decisions/0001-first.md": "# 0001. First\n"
     },
     "base"
@@ -140,7 +146,10 @@ function newSession(): Session {
 }
 
 type Verdict = Record<string, unknown>;
-const whoIs = (input: ClaudeOneShotInput) => ((input.systemPrompt ?? "").includes("docs/security/") ? "Security" : "Architect") as "Architect" | "Security";
+const whoIs = (input: ClaudeOneShotInput) => {
+  const prompt = input.systemPrompt ?? "";
+  return prompt.includes("you are the adversary of every change") ? "Quality Manager" : prompt.includes("docs/security/") ? "Security" : "Architect";
+};
 const fine = [{ file: LOG, verdict: "does_not_weaken", reason: "It records." }];
 const APPROVE = { decision: "approve", summary: "Fine.", weakeningVerdicts: fine };
 const unchanged = { ...APPROVE, sinceAcceptance: { verdict: "no_new_weakening", reason: "Only tests changed." } };
@@ -149,6 +158,7 @@ const ESCALATE = { decision: "escalate", summary: "A person should look.", recom
 interface Options {
   security?: Verdict;
   architect?: Verdict;
+  quality?: Verdict;
   lastText?: string;
   runner?: CheckoutRunner;
   seen?: ClaudeOneShotInput[];
@@ -162,7 +172,8 @@ async function turn(session: Session, options: Options = {}) {
   recordAgentTurn(session.id, { state: "idle", endedAt: new Date(Date.UTC(2030, 0, 1, 0, 0, turns)).toISOString(), subtype: "success", lastText: options.lastText ?? "All done." });
   const oneShot = async (input: ClaudeOneShotInput) => {
     options.seen?.push(input);
-    const verdict = whoIs(input) === "Security" ? (options.security ?? unchanged) : (options.architect ?? { decision: "approve", summary: "Fine." });
+    const who = whoIs(input);
+    const verdict = who === "Security" ? (options.security ?? unchanged) : ((who === "Architect" ? options.architect : options.quality) ?? { decision: "approve", summary: "Fine." });
     return { ok: true as const, text: JSON.stringify(verdict), costUsd: 0.01 };
   };
   handOver();
@@ -177,10 +188,13 @@ async function answer(session: Session, optionId = "accept") {
   expect(result.ok).toBe(true);
 }
 
-/** The session does its work (a protected file and a log line), is asked about, and a person accepts it. */
+/** A log line that says "weakening" always needs a person, so Security's approval of it becomes an escalation. */
+const WEAKENING = "- 2026-12-24, s-a: a weakening of the util.\n";
+
+/** The session does its work (code and such a log line), is asked about, and a person accepts it. */
 async function accepted(files: Record<string, string> = {}) {
   const session = newSession();
-  const commitId = commit({ [GATE]: GATE_BASE.replace("two = 2", "two = 22"), [LOG]: `${read(LOG)}- 2026-12-24, s-a: gate change.\n`, ...files }, "work");
+  const commitId = commit({ [CODE]: GATE_BASE.replace("two = 2", "two = 22"), [LOG]: `${read(LOG)}${WEAKENING}`, ...files }, "work");
   const first = await turn(session, { security: APPROVE });
   expect(first.action).toBe("asked");
   await answer(session);
@@ -214,27 +228,30 @@ beforeEach(() => {
   setupRepo();
 });
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 describe("what a person accepted is recorded", () => {
   it("stores the commit and the verified integration tip on the decision", async () => {
     const session = newSession();
-    const commitId = commit({ [GATE]: "export const one = 0;\n", [LOG]: `${read(LOG)}- 2026-12-24, s-a: gate change.\n` });
+    const commitId = commit({ [CODE]: "export const one = 0;\n", [LOG]: `${read(LOG)}${WEAKENING}` });
     await turn(session, { security: APPROVE });
     expect(openDecision(session)!.decision!.action).toMatchObject({ reviewedCommit: commitId, base: git("rev-parse", "rf/integration") });
     expect(latestAcceptance(session)).toBeUndefined();
     await answer(session);
-    expect(latestAcceptance(session)).toMatchObject({ commit: commitId, weakenings: [] });
+    expect(latestAcceptance(session)).toMatchObject({ commit: commitId, weakenings: [LOG] });
   });
 });
 
 describe("an acceptance carries forward", () => {
-  it("when only tests changed, over the owners' escalation and the protected file, and records it", async () => {
+  it("when only tests changed, over Security's escalation, and records it", async () => {
     // lib/mock-db.ts, so the Architect reviews it too.
     const { session, commitId } = await accepted({ [SCHEMA]: `${schema(26)}// note\n` });
     const head = commit({ "tests/a.test.ts": "it();\n" });
     const seen: ClaudeOneShotInput[] = [];
-    const result = await turn(session, { seen, architect: ESCALATE });
+    const result = await turn(session, { seen });
     expect(result.action).toBe("accepted");
     expect(seen.map(whoIs)).toContain("Architect");
     expect(getSessionById(session.id)!.status).toBe("completed");
@@ -242,8 +259,6 @@ describe("an acceptance carries forward", () => {
     const [entry] = carried();
     expect(entry.refs).toMatchObject({ sessionId: session.id, accepted: commitId, head, base: git("rev-parse", "rf/integration") });
     expect(entry.outcome).toContain("tests/a.test.ts");
-    // Another owner's "ask a person" is replaced by the acceptance, so the listing says who asked and why.
-    expect(entry.outcome).toContain("Architect: A person should look.");
     const note = listAttentionItems({ status: "open" }).find((item) => item.title.startsWith("Acceptances carried forward"))!;
     for (const text of [session.id, commitId.slice(0, 12), head.slice(0, 12)]) expect(note.detail).toContain(text);
     expect(describeRule("carried_acceptance")).toBe("Your earlier acceptance was carried forward");
@@ -253,13 +268,23 @@ describe("an acceptance carries forward", () => {
 
   it("after a clean merge of rf/integration", async () => {
     const { session } = await accepted();
-    integrationMoves({ "lib/util.ts": "export const u = 2;\n" });
+    integrationMoves({ "lib/other.ts": "export const o = 2;\n" });
     mergeIntegration();
     expect((await turn(session)).action).toBe("accepted");
     expect(carried()).toHaveLength(1);
   });
 
+  it("when the only protected change is one rf/integration already has, which the merge does not bring", async () => {
+    const { session } = await accepted();
+    integrationMoves({ [GATE]: GATE_BASE.replace("two = 2", "two = 22") });
+    mergeIntegration();
+    expect((await turn(session)).action).toBe("accepted");
+  });
+
   it("lists each carried acceptance in the next digest once", async () => {
+    // A fixed clock, so no step falls on the other side of midnight UTC.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-24T12:00:00.000Z"));
     const { session, commitId } = await accepted();
     commit({ "tests/a.test.ts": "it();\n" });
     await turn(session);
@@ -294,27 +319,44 @@ describe("every carried acceptance stays listed", () => {
   });
 });
 
-describe("when something cannot be read or a check throws, nothing is accepted", () => {
+describe("when something cannot be read or a check throws, the person is asked", () => {
   const failingOn = (argument: string): CheckoutRunner => async (input) => {
     if (input.args.includes(argument)) throw new Error("boom");
     return runner(input);
   };
 
-  it.each(["fsck", "merge-tree", "diff-tree", "merge-base"])("git %s throwing while finished work is judged", async (command) => {
+  /** Asked because of the throw, and carried without it. */
+  async function expectStoppedOnlyByTheThrow(session: Session, command: string) {
+    await expectAsked(session, "the comparison could not run", { runner: failingOn(command) });
+    expect((await turn(session)).action).toBe("accepted");
+  }
+
+  it.each(["fsck", "merge-tree", "diff-tree"])("git %s throwing while finished work is judged", async (command) => {
     const { session } = await accepted();
-    // A gap of the session's own makes the renumbering step, which asks for the merge base, run.
-    commit({ "tests/a.test.ts": "it();\n", "lib/util.ts": "export const u = 9;\n" });
-    const result = await turn(session, { runner: failingOn(command) });
-    expect(result.action).not.toBe("accepted");
-    expect(getSessionById(session.id)!.status).toBe("executing");
-    expect(carried()).toEqual([]);
+    commit({ "tests/a.test.ts": "it();\n" });
+    await expectStoppedOnlyByTheThrow(session, command);
+  });
+
+  it("git merge-base throwing while the session's renumbering is read", async () => {
+    const { session } = await accepted({ "docs/decisions/0002-mine.md": "# 0002. Mine\n\nText.\n" });
+    integrationMoves({ "docs/decisions/0002-theirs.md": "# 0002. Theirs\n" });
+    mergeIntegration();
+    renameSync(join(repo(), "docs/decisions/0002-mine.md"), join(repo(), "docs/decisions/0003-mine.md"));
+    commit({ "docs/decisions/0003-mine.md": "# 0003. Mine\n\nText.\n" });
+    await expectStoppedOnlyByTheThrow(session, "merge-base");
   });
 });
 
+/** Its template is installed only for the factory's own project, so it is added by hand here. */
+function installQualityManager() {
+  const { templateKey, ...fields } = OWNER_TEMPLATES.find((template) => template.templateKey === QUALITY_MANAGER_TEMPLATE_KEY)!;
+  expect(createPlaybook({ ...fields, enabled: false, projectId: PROJECT, agentId: "a-fullstack" }, { id: "pb-quality", templateKey }).ok).toBe(true);
+}
+
 describe("it asks again, showing what changed since", () => {
-  it("for a one-line change in a gate file", async () => {
+  it("for a one-line change in a code file", async () => {
     const { session, commitId } = await accepted();
-    commit({ [GATE]: read(GATE).replace("three = 3", "three = 4") });
+    commit({ [CODE]: read(CODE).replace("three = 3", "three = 4") });
     const detail = await expectAsked(session, "differ from the accepted work");
     expect(detail).toContain(commitId.slice(0, 12));
     expect(detail).toContain("+export const three = 4;");
@@ -323,7 +365,7 @@ describe("it asks again, showing what changed since", () => {
 
   it("for a moved unchanged line", async () => {
     const { session } = await accepted();
-    commit({ [GATE]: "export const two = 22;\nexport const one = 1;\nexport const three = 3;\n" });
+    commit({ [CODE]: "export const two = 22;\nexport const one = 1;\nexport const three = 3;\n" });
     await expectAsked(session, "differ from the accepted work");
   });
 
@@ -339,24 +381,18 @@ describe("it asks again, showing what changed since", () => {
     await expectAsked(session, LOG);
   });
 
-  it("for a protected file under tests/", async () => {
-    const { session } = await accepted();
-    commit({ "tests/.gitattributes": "* merge=ours\n" });
-    await expectAsked(session, "tests/.gitattributes");
-  });
-
   it("for a merge conflict, even resolved", async () => {
     const { session } = await accepted();
-    integrationMoves({ [GATE]: GATE_BASE.replace("two = 2", "two = 3") });
+    integrationMoves({ [CODE]: GATE_BASE.replace("two = 2", "two = 3") });
     expect(() => mergeIntegration()).toThrow();
-    commit({ [GATE]: GATE_BASE.replace("two = 2", "two = 22") }, "resolve");
-    await expectAsked(session, `conflicts in ${GATE}`);
+    commit({ [CODE]: GATE_BASE.replace("two = 2", "two = 22") }, "resolve");
+    await expectAsked(session, `conflicts in ${CODE}`);
   });
 
   it("when rf/integration is not where the app left it", async () => {
     const { session } = await accepted();
     git("checkout", "-q", "rf/integration");
-    commit({ "lib/util.ts": "export const u = 'forged';\n" }, "forged");
+    commit({ "lib/other.ts": "export const o = 'forged';\n" }, "forged");
     git("checkout", "-q", BRANCH);
     mergeIntegration();
     await expectAsked(session, "could not be verified");
@@ -369,11 +405,21 @@ describe("it asks again, showing what changed since", () => {
     await expectAsked(session, "could not be verified");
   });
 
-  it.each(["info/grafts", "info/attributes"])("when the repository has %s", async (name) => {
+  it("when the repository has info/attributes", async () => {
     const { session } = await accepted();
     commit({ "tests/a.test.ts": "it();\n" });
-    write(`.git/${name}`, name === "info/grafts" ? `${git("rev-parse", "HEAD")}\n` : "* merge=ours\n");
+    write(".git/info/attributes", "* merge=ours\n");
     await expectAsked(session, "Not carried over");
+  });
+
+  it("when the repository has info/grafts", async () => {
+    const { session, commitId } = await accepted();
+    commit({ "tests/a.test.ts": "it();\n" });
+    write(".git/info/grafts", `${git("rev-parse", "HEAD")}\n`);
+    // The session's changed files cannot be told either, so the acceptance is not weighed at all.
+    expect(await expectAsked(session, "The agent says it has finished")).not.toContain("Not carried over");
+    handOver();
+    expect(await compareWithAcceptance({ session, accepted: commitId, head: git("rev-parse", "HEAD"), runner, mode: "real" })).toMatchObject({ ok: false });
   });
 
   it("when HEAD moves after the comparison", async () => {
@@ -386,7 +432,7 @@ describe("it asks again, showing what changed since", () => {
       // The second rebuild of the merge is the one the decision rests on: the branch moves right after it.
       if (input.args.includes("diff-tree") && compared && !moved) {
         moved = true;
-        commit({ [GATE]: "export const slipped = true;\n" });
+        commit({ [CODE]: "export const slipped = true;\n" });
       }
       compared ||= input.args.includes("diff-tree");
       return result;
@@ -400,7 +446,7 @@ describe("it asks again, showing what changed since", () => {
     ["gives a blank reason", { ...APPROVE, sinceAcceptance: { verdict: "no_new_weakening", reason: " " } }, "could not say"],
     ["gives an unknown answer", { ...APPROVE, sinceAcceptance: { verdict: "fine", reason: "x" } }, "could not say"],
     ["finds a new weakening", { ...APPROVE, sinceAcceptance: { verdict: "new_weakening", reason: "It skips a check." } }, "found a new weakening"],
-    ["finds a weakening the acceptance did not show", { ...unchanged, weakeningVerdicts: [{ file: LOG, verdict: "weakens", reason: "It grants." }] }, "did not show"],
+    ["finds a weakening the acceptance did not show", { ...unchanged, weakeningVerdicts: [...fine, { file: TM, verdict: "weakens", reason: "It grants." }] }, "did not show"],
     ["escalates", { ...unchanged, ...ESCALATE }, "did not approve"],
     ["finds that a hard stop now applies", { ...unchanged, hardStops: [{ category: "credentials", finding: "acts", reason: "It reads a token." }] }, "a hard stop covers"]
   ])("when Security %s", async (_name, security, why) => {
@@ -418,7 +464,7 @@ describe("it asks again, showing what changed since", () => {
 
   it.each(["keep_going", "stop"])("when a later answer was %s", async (option) => {
     const { session } = await accepted();
-    commit({ [GATE]: "export const changed = 1;\n" });
+    commit({ [CODE]: "export const changed = 1;\n" });
     await turn(session);
     await answer(session, option);
     expect(latestAcceptance(session)).toBeUndefined();
@@ -426,7 +472,7 @@ describe("it asks again, showing what changed since", () => {
 
   it("when the latest answer has no answering user", async () => {
     const { session } = await accepted();
-    commit({ [GATE]: "export const changed = 1;\n" });
+    commit({ [CODE]: "export const changed = 1;\n" });
     await turn(session);
     answerDecisionItem(openDecision(session)!.id, { optionId: "accept", answeredByUserId: "", answeredAt: "2031-01-01T00:00:00.000Z" });
     expect(latestAcceptance(session)).toBeUndefined();
@@ -441,11 +487,63 @@ describe("it asks again, showing what changed since", () => {
   });
 
   it("when another owner asks for changes", async () => {
-    const { session } = await accepted();
-    commit({ "tests/a.test.ts": "it();\n", "lib/mock-db.ts": read(SCHEMA) + "\n// x\n" });
+    const { session } = await accepted({ [SCHEMA]: `${schema(26)}// note\n` });
+    commit({ "tests/a.test.ts": "it();\n" });
     const result = await turn(session, { architect: { decision: "request_changes", summary: "No.", reasons: ["Fix."] } });
     expect(result.action).not.toBe("accepted");
     expect(carried()).toEqual([]);
+  });
+
+  it.each([
+    ["Architect", { architect: ESCALATE }],
+    ["Quality Manager", { quality: ESCALATE }]
+  ])("when the %s asks for a person for a reason of its own", async (owner, verdicts) => {
+    if (owner === "Quality Manager") installQualityManager();
+    // lib/mock-db.ts, so the Architect reviews it too.
+    const { session } = await accepted({ [SCHEMA]: `${schema(26)}// note\n` });
+    commit({ "tests/a.test.ts": "it();\n" });
+    const seen: ClaudeOneShotInput[] = [];
+    await expectAsked(session, `the ${owner} asked for a person for a reason of its own`, { ...verdicts, seen });
+    expect(seen.map(whoIs)).toContain(owner);
+  });
+
+  it("when what changed since is too long to show Security whole, though it approves", async () => {
+    const { session } = await accepted();
+    commit({ "tests/a.test.ts": "// a line of a long test\n".repeat(Math.ceil(MAX_DELTA_CHARS / 20)) });
+    await expectAsked(session, "the Security owner was not shown all it had to judge");
+  });
+});
+
+describe("work that touches a protected file is never carried", () => {
+  it.each([
+    ["the accepted work, then only tests", { [GATE]: GATE_BASE }, { "tests/a.test.ts": "it();\n" }],
+    ["only the later commit", {}, { [GATE]: GATE_BASE }],
+    ["a protected file under tests/", {}, { "tests/.gitattributes": "* merge=ours\n" }]
+  ])("when it is in %s", async (_name, first, later) => {
+    const changed = (files: Record<string, string>) => Object.fromEntries(Object.entries(files).map(([file, content]) => [file, file === GATE ? content.replace("two = 2", "two = 22") : content]));
+    const { session } = await accepted(changed(first));
+    commit(changed(later));
+    const detail = await expectAsked(session, "The agent says it has finished");
+    expect(detail).not.toContain("Not carried over");
+  });
+
+  it("so the person's answer combines it, rather than the merge holding it", async () => {
+    const { session } = await accepted({ [GATE]: GATE_BASE.replace("two = 2", "two = 22") });
+    commit({ "tests/a.test.ts": "it();\n" });
+    expect((await turn(session)).action).toBe("asked");
+    // answerDecision reads git in the test mode, so the continuation is run with real git to record the acceptance.
+    const item = openDecision(session)!;
+    handOver();
+    await runDecisionContinuation(item, item.decision!.options.find((option) => option.id === "accept")!, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
+    expect(getSessionById(session.id)!.status).toBe("completed");
+    expect(getSessionById(session.id)!.reviewRecord?.personAccepted).toBe(true);
+    git("checkout", "-q", "main");
+    setProjectMaxParallelSessions(PROJECT, 2);
+    enqueueIntegration(session.id);
+    handOver();
+    const owners = async () => ({ ok: true as const, text: JSON.stringify(APPROVE), costUsd: 0.01 });
+    const outcomes = await runIntegration(PROJECT, { mode: "real", hasScript: () => true, startAgent: agentStart as never, owner: { oneShot: owners }, runner });
+    expect(outcomes).toMatchObject([{ result: "merged" }]);
   });
 });
 
@@ -455,7 +553,7 @@ describe("what an agent can do to the repository does not get a change past", ()
   it.each(["the accepted commit", "rf/integration"])("a forged tree object for %s", async (which) => {
     const { session, commitId } = await accepted();
     const forged = which === "rf/integration" ? git("rev-parse", "rf/integration") : commitId;
-    commit({ [GATE]: "export const slipped = true;\n" });
+    commit({ [CODE]: "export const slipped = true;\n" });
     const target = object(git("rev-parse", `${forged}^{tree}`));
     const source = object(git("rev-parse", "HEAD^{tree}"));
     chmodSync(target, 0o644);
@@ -630,6 +728,7 @@ describe("the decision itself and its inputs", () => {
       { reviews: [] },
       { reviews: [{ ownerName: "Architect", decision: "escalate" }] },
       { reviews: [...input.reviews, { ownerName: "Architect", decision: "unavailable" }] },
+      { reviews: [...input.reviews, { ownerName: "Quality Manager", decision: "escalate" }] },
       { reviews: review({ notShown: true }) },
       { reviews: review({ since: undefined }) },
       { reviews: review({ since: { ...since, reason: " " } }) },
@@ -669,10 +768,16 @@ describe("the decision itself and its inputs", () => {
     expect(await at("f".repeat(40), later)).toMatchObject({ ok: false, why: "the accepted commit is not in the repository" });
   });
 
+  it("does not count a protected file under tests/ as a test file", async () => {
+    const { session, commitId } = await accepted();
+    const head = commit({ "tests/.gitattributes": "* merge=ours\n" });
+    expect(await compareWithAcceptance({ session, accepted: commitId, head, runner, mode: "real" })).toMatchObject({ ok: true, tests: [], other: ["tests/.gitattributes"] });
+  });
+
   it("does not count a link under tests/ as a test file", async () => {
     const { session, commitId } = await accepted();
     mkdirSync(join(repo(), "tests"), { recursive: true });
-    symlinkSync("../lib/util.ts", join(repo(), "tests/link.ts"));
+    symlinkSync("../lib/other.ts", join(repo(), "tests/link.ts"));
     const head = commit({});
     expect(await compareWithAcceptance({ session, accepted: commitId, head, runner, mode: "real" })).toMatchObject({ ok: true, tests: [], other: ["tests/link.ts"] });
   });

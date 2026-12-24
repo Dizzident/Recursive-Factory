@@ -380,7 +380,8 @@ export interface CarryReview {
 
 /**
  * The one decision: why the acceptance does not carry over, or undefined when it does. It replaces only the question the
- * owners' escalation and a protected file would raise; every other question of finished work is asked as always.
+ * Security owner's escalation would raise; every other question of finished work is asked as always, another owner's
+ * escalation included. Work that touches a protected file is never weighed at all (finished-work.ts).
  */
 export function refusalToCarry(input: {
   acceptance: PriorAcceptance;
@@ -401,6 +402,8 @@ export function refusalToCarry(input: {
   if (input.instructionsWaiting) return "the work changes instructions to planners and builders that a person must accept";
   const blocked = reviews.find((review) => review.decision === "unavailable" || review.decision === "request_changes");
   if (blocked) return `the ${blocked.ownerName} ${blocked.decision === "unavailable" ? "could not review it" : "asked for changes"}`;
+  const other = reviews.find((review) => !review.security && review.decision === "escalate");
+  if (other) return `the ${other.ownerName} asked for a person for a reason of its own`;
   const stopped = reviews.flatMap((review) => (review.hardStops ?? []).filter((found) => found.finding === "acts").map((found) => `${review.ownerName}: ${found.category}`));
   if (stopped.length) return `an owner found that it does something a hard stop covers (${stopped.join(", ")})`;
   const security = reviews.flatMap((review) => (review.security ? [review.security] : []));

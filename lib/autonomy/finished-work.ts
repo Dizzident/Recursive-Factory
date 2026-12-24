@@ -687,8 +687,10 @@ export async function concludeFinishedTurn(
   let ownerNote = "";
   let ownerHardStop = false;
   let ownerDecisions: OwnerDecisionSummary[] = [];
-  const protectedChange = diffHardStopPaths([...(review.status === "none" ? [] : (review.files ?? [])), ...(inspection.changedFiles ?? [])]).length > 0;
-  if (isReviewable(inspection) && review.status !== "changes_requested" && (review.status === "escalate" || protectedChange)) {
+  // Work that touches a protected file, or whose files cannot be told, is never carried: the merge into rf/integration
+  // would hold it, with only "Send it back" or "Keep it out", unless a person accepted this very commit.
+  const mayTouchProtected = inspection.changedFiles === undefined || diffHardStopPaths([...(review.status === "none" ? [] : (review.files ?? [])), ...inspection.changedFiles]).length > 0;
+  if (isReviewable(inspection) && review.status === "escalate" && !mayTouchProtected) {
     carry = await weighAcceptance(getSessionById(sessionId)!, inspection, review, instructions.length > 0, turn.lastText ?? "", deps);
   }
   const carried = Boolean(carry && !carry.why);
@@ -741,7 +743,7 @@ export async function concludeFinishedTurn(
   // From the session's own changed files too: when no owner's area matched, the owners' file list is empty, and s-1272
   // changed lib/autonomy/policy.ts and was accepted without a person (2026-12-22).
   ownerHardStop ||= diffHardStopPaths(inspection.changedFiles ?? []).length > 0;
-  if (ownerHardStop && !carried) {
+  if (ownerHardStop) {
     return await askForDecision(PROTECTED_FILE, "hard_stop:policy_change", ownerNote);
   }
   // A review by the Quality Manager alone counts as none here: it takes every change, so it does not show that an owner
@@ -798,8 +800,7 @@ export async function concludeFinishedTurn(
     // Listed before the session completes, so nothing is carried without being listed.
     if (carried && carry!.comparison.ok) {
       const { accepted, head, base, expectedTree, headTree, tests, renumbered } = carry!.comparison;
-      const askedFor = (review.status === "none" ? [] : review.decisions).filter((decision) => decision.decision === "escalate").map((decision) => `${decision.ownerName}: ${decision.summary}`);
-      recordCarriedAcceptance({ projectId, sessionId, accepted, head, base, expectedTree, headTree, tests, renumbered, askedFor });
+      recordCarriedAcceptance({ projectId, sessionId, accepted, head, base, expectedTree, headTree, tests, renumbered });
     }
     transitionSession(sessionId, "completed", { actorUserId: actor });
     recordAutopilotEvent({

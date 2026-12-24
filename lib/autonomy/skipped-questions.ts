@@ -62,13 +62,12 @@ export function recordClearedWeakening(input: { projectId: string; sessionId: st
   });
 }
 
-/** A person's acceptance of an earlier commit counted for this one, so neither the owners' concern nor a protected file asked. */
-export function recordCarriedAcceptance(input: { projectId: string; sessionId: string; accepted: string; head: string; base: string; expectedTree: string; headTree: string; tests: readonly string[]; renumbered: readonly string[]; askedFor?: readonly string[] }): void {
+/** A person's acceptance of an earlier commit counted for this one, so the Security owner's escalation did not ask. */
+export function recordCarriedAcceptance(input: { projectId: string; sessionId: string; accepted: string; head: string; base: string; expectedTree: string; headTree: string; tests: readonly string[]; renumbered: readonly string[] }): void {
   const { projectId, sessionId, accepted, head, base, expectedTree, headTree } = input;
   const listed = (values: readonly string[]) => (values.length ? values.map((value) => redactText(value)).join(", ") : "none");
   const compared = `Compared commit ${head.slice(0, 12)} with your accepted ${accepted.slice(0, 12)} merged with rf/integration ${base.slice(0, 12)}.`;
-  const owners = (input.askedFor ?? []).map((said) => oneLine(redactText(said), 300));
-  const differences = `${owners.length ? `Owners who asked for a person on this commit: ${owners.join(" | ")} ` : ""}Renumbered: ${listed(input.renumbered)}. Changed test files: ${listed(input.tests)}.`;
+  const differences = `Renumbered: ${listed(input.renumbered)}. Changed test files: ${listed(input.tests)}.`;
   recordAutopilotEvent({
     projectId,
     ruleId: "carried_acceptance",

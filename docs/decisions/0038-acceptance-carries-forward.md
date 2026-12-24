@@ -17,11 +17,13 @@ The latest person-answered finished-work decision of the same session, when it w
 - A Security owner reviewed the work, approved it itself, was shown all it had to judge, answered `no_new_weakening` with a reason about what changed, and found no weakening in a file the accepted decision did not show.
 - No owner is unavailable or asks for changes, the checks pass, the agent did not ask for a person, no instruction change waits, no owner finds that the work does something a hard stop covers, and a person has not sent the work back after the merge review or kept it out.
 
-It replaces only two questions of finished work: the owners' escalation and the protected file. Every other question is asked as before, so a policy that asks a person for every acceptance still does. Replacing the owners' escalation includes an Architect's or Quality Manager's escalation of the new commit for a reason of its own; the audit entry and the attention item say which owners asked and why.
+It replaces one question of finished work: the Security owner's escalation. Every other question is asked as before, so a policy that asks a person for every acceptance still does, and an escalation by the Architect, the Quality Manager or any owner other than Security asks, whatever its reason.
+
+Work whose diff against the base branch (`rf/integration`, the branch it would be combined into, as the owners' review measures it) touches a protected file, or whose changed files cannot be told, is not carried at all: the person is asked as before. A carried acceptance is not a person's acceptance of the new commit, so the merge into `rf/integration` would hold such work with only "Send it back" or "Keep it out"; an accepted answer lets it be combined.
 
 Each carried acceptance is an audit entry, an attention item and a line of the daily digest, with the commits compared.
 
-It is not recorded as a person's acceptance of the new commit, so the review of the merge into `rf/integration` still runs in full and still holds a merge that changes a protected file.
+It is not recorded as a person's acceptance of the new commit, so the review of the merge into `rf/integration` still runs in full.
 
 ## Consequences
 
@@ -29,3 +31,4 @@ It is not recorded as a person's acceptance of the new commit, so the review of 
 - Acceptances given only in chat, and decisions stored before this one (no commit recorded), are never carried.
 - Without a Security owner's review of the work, nothing is carried.
 - A model judges what changed, and the repository can be written during the check (threat-model gap 64).
+- Changes to gate code, `docs/security/policy.md` or the host safety list are never carried.
