@@ -55,6 +55,7 @@ export async function collectNpmAudit(context: CollectorContext): Promise<string
   try {
     result = await run("npm", ["audit", "--json", "--prefix", root], root);
   } catch (error) {
+    context.markUnavailable?.();
     return `(npm audit could not run: ${oneLine(error instanceof Error ? error.message : String(error), 200)}. Treat as unknown, not as clean.)`;
   }
   let parsed: AuditJson;
@@ -63,6 +64,7 @@ export async function collectNpmAudit(context: CollectorContext): Promise<string
     // npm reports its own errors as JSON too; without the counts that would read as "total 0".
     if (!parsed?.metadata?.vulnerabilities) throw new Error("no vulnerability counts");
   } catch {
+    context.markUnavailable?.();
     return `(npm audit gave no usable output, probably offline: ${oneLine(result.stderr || result.stdout, 200)}. Treat as unknown, not as clean.)`;
   }
   const counts = parsed.metadata?.vulnerabilities ?? {};

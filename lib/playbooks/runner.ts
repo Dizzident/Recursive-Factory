@@ -11,7 +11,7 @@ import {
   getProjectById,
   updatePlaybookRun
 } from "@/lib/mock-db";
-import { runCollectors } from "@/lib/playbooks/collectors";
+import { COLLECTORS, runCollectors } from "@/lib/playbooks/collectors";
 import type { CollectorFn } from "@/lib/playbooks/collectors/types";
 import { applyPlaybookReport, raiseRunFailure } from "@/lib/playbooks/output";
 import { referenceExampleText } from "@/lib/playbooks/examples";
@@ -28,6 +28,7 @@ import type { Playbook, PlaybookCollectorId, PlaybookRun, PlaybookRunStatus } fr
 
 const logger = getLogger("playbooks.runner");
 const MAX_INPUT_CHARS = 8000;
+const MAX_ERROR_CHARS = 2000;
 
 export interface PlaybookRunnerDeps {
   oneShot?: (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
@@ -65,6 +66,47 @@ export function statusForFailure(result: Extract<ClaudeOneShotResult, { ok: fals
     return "stopped_timeout";
   }
   return "failed";
+}
+
+/**
+ * What the app itself can say about a run stopped at its turn limit, with no further Claude call. It takes numbers and
+ * collector ids only, never collector output.
+ */
+function turnLimitRecord(input: { turnsUsed?: number; maxTurns: number; costUsd?: number; returned: string[]; unavailable: string[]; failed: string[] }): string {
+  const cost = input.costUsd === undefined ? "unknown" : `$${input.costUsd.toFixed(2)}`;
+  return [
+    "Partial record written by the app: the run stopped at its turn limit",
+    `(turns used: ${input.turnsUsed ?? "unknown"} of a limit of ${input.maxTurns}; cost: ${cost}).`,
+    `Collectors that ran without error (data may still be incomplete): ${input.returned.join(", ") || "none"}.`,
+    `Collectors with no data: ${input.unavailable.join(", ") || "none"}.`,
+    `Collectors that failed: ${input.failed.join(", ") || "none"}.`,
+    "No report was written, so findings are unknown."
+  ].join(" ");
+}
+
+/**
+ * The collectors to run, each noting its id in `failed` when it throws (`runCollectors` turns that into a note), or in
+ * `unavailable` when it says it could read nothing.
+ */
+function trackOutcomes(
+  ids: readonly PlaybookCollectorId[],
+  overrides: PlaybookRunnerDeps["collectors"],
+  unavailable: Set<PlaybookCollectorId>,
+  failed: Set<PlaybookCollectorId>
+) {
+  return Object.fromEntries(
+    ids.map((id): [PlaybookCollectorId, CollectorFn] => [
+      id,
+      async (context) => {
+        try {
+          return await (overrides?.[id] ?? COLLECTORS[id])({ ...context, markUnavailable: () => unavailable.add(id) });
+        } catch (error) {
+          failed.add(id);
+          throw error;
+        }
+      }
+    ])
+  );
 }
 
 export type StartPlaybookRunResult =
@@ -114,10 +156,12 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
   updatePlaybookRun(runId, { status: "running", startedAt: startedAt.toISOString(), versionNumber: getCurrentPlaybookVersionNumber(playbook.id) });
   logger.info("playbook run start", context);
 
-  const fail = (status: PlaybookRunStatus, error: string, extra: Partial<PlaybookRun> = {}) => {
-    const message = redactText(error).slice(0, 2000);
+  const fail = (status: PlaybookRunStatus, error: string, extra: Partial<PlaybookRun> = {}, record?: string) => {
+    const reason = redactText(error).slice(0, MAX_ERROR_CHARS);
+    // The reason gives way to the record, so a long one cannot cut it off. The log line carries the reason alone.
+    const message = record ? `${reason.slice(0, MAX_ERROR_CHARS - record.length - 1)} ${redactText(record)}` : reason;
     const finished = updatePlaybookRun(runId, { status, error: message, finishedAt: clock().toISOString(), ...extra });
-    logger.warn("playbook run ended without a report", { ...context, status, error: message });
+    logger.warn("playbook run ended without a report", { ...context, status, error: reason });
     onPlaybookRunFinished(playbook.id, { start: deps.startReview });
     emitWorkflowSignal({ kind: "playbook_run_finished", projectId: playbook.projectId, runId });
     try {
@@ -148,7 +192,13 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
     const cycle = run.workflowKey ? { runId: run.workflowKey.split(":")[0] } : undefined;
     // The Quality Manager checks what was merged, which is on rf/integration and not yet on the shared checkout.
     const codeRoot = playbook.templateKey === QUALITY_MANAGER_TEMPLATE_KEY ? ownerCodeRoot(playbook.projectId) : undefined;
-    const collected = await runCollectors(playbook.collectors, { project, playbook, now: startedAt, cycle, repoRoot: codeRoot }, deps.collectors);
+    const unavailableCollectors = new Set<PlaybookCollectorId>();
+    const failedCollectors = new Set<PlaybookCollectorId>();
+    const collected = await runCollectors(
+      playbook.collectors,
+      { project, playbook, now: startedAt, cycle, repoRoot: codeRoot },
+      trackOutcomes(playbook.collectors, deps.collectors, unavailableCollectors, failedCollectors)
+    );
     const example = playbook.includeReferenceExample ? referenceExampleText(playbook.id) : undefined;
     const variables = {
       ...collected,
@@ -184,7 +234,18 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
     });
 
     if (!result.ok) {
-      fail(statusForFailure(result), result.reason, { costUsd: result.costUsd, usage: result.usage, claudeSessionId: result.claudeSessionId, turnsUsed: result.numTurns });
+      const record =
+        result.stopReason === "turns"
+          ? turnLimitRecord({
+              turnsUsed: result.numTurns,
+              maxTurns: playbook.budget.maxTurns,
+              costUsd: result.costUsd,
+              returned: (Object.keys(collected) as PlaybookCollectorId[]).filter((id) => !unavailableCollectors.has(id) && !failedCollectors.has(id)),
+              unavailable: [...unavailableCollectors],
+              failed: [...failedCollectors]
+            })
+          : undefined;
+      fail(statusForFailure(result), result.reason, { costUsd: result.costUsd, usage: result.usage, claudeSessionId: result.claudeSessionId, turnsUsed: result.numTurns }, record);
       return;
     }
 

@@ -242,7 +242,9 @@ describe("what never folds", () => {
     raiseRunFailure(playbook(), run("run-a"), "It timed out.");
     let [notice] = open();
     if (kind !== "marked") {
-      const { appNotice: _mark, ...legacy } = notice!;
+      // A warning stored then also holds the advice of that time.
+      const { appNotice: _mark, ...unmarked } = notice!;
+      const legacy = { ...unmarked, recommendation: RUN_FAILURE_RECOMMENDATION };
       getDb().prepare("UPDATE records SET json = ? WHERE type = 'attention_item' AND id = ?").run(JSON.stringify(legacy), legacy.id);
       notice = getAttentionItem(legacy.id)!;
     }
