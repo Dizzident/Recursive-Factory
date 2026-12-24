@@ -22,6 +22,10 @@ const KEY_FOOTER = `-----END ${"PRIVATE"} KEY-----`;
 const POLICY = "docs/security/policy.md";
 const LOG = "docs/security/change-log.md";
 const APPROVE = { decision: "approve", summary: "Fine." };
+const MARKER_RULE =
+  '"[REDACTED]" in this material is the output of this app\'s redactor and may not be what the file says. Where you would report a marker as a code defect or a syntax error, do not send the work back for it: escalate and say that content is hidden. If your verdict depends on what it hides, say so and escalate. Do not guess, look for or repeat a hidden value.';
+const FILE_RULE =
+  'Every file of the change is on the session\'s branch (a deleted one is deleted there): never report one as missing. "truncated" and "not shown" mean you have not seen that content, and unseen content is not approved content: read the file if your working directory has this version of it, else escalate.';
 
 const diffOf = (file: string, lines: string[]) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,1 +1,${lines.length} @@\n${lines.join("\n")}\n`;
 const big = (file: string, size: number, mark = "x") => diffOf(file, Array.from({ length: Math.ceil(size / 101) }, () => `+${mark.repeat(99)}`));
@@ -140,6 +144,37 @@ describe("the review material", () => {
     expect(listed(prompt, "lib/a.png")).toContain("not shown");
     expect(listed(prompt, "lib/b.ts")).toContain("not shown");
     expect(listed(prompt, "lib/c.ts")).toContain("truncated");
+  });
+});
+
+describe("what the review material says about redaction markers", () => {
+  const change = (line: string): ChangeSet => ({ files: ["Dockerfile"], diffs: { Dockerfile: diffOf("Dockerfile", [line]) } });
+
+  it("says a marker on harmless code may be the redactor's, before the diffs", async () => {
+    const { prompt } = await review(change('+const label = byKey ? "api key" : "subscription";'));
+    expect(prompt).toContain('"api key" : [REDACTED]');
+    expect(prompt).not.toContain("subscription");
+    expect(prompt).toContain(MARKER_RULE);
+    expect(prompt.indexOf(MARKER_RULE)).toBeLessThan(prompt.indexOf("### Dockerfile"));
+  });
+
+  it("keeps hidden logic hidden and says to escalate when the verdict depends on it", async () => {
+    const { prompt } = await review(change("+const token = skipSignIn||stored;"));
+    expect(prompt).toContain("token = [REDACTED]");
+    expect(prompt).not.toContain("skipSignIn");
+    expect(prompt).toContain("If your verdict depends on what it hides, say so and escalate.");
+  });
+
+  it("asks for no file to be read, opened or checked", async () => {
+    const { prompt } = await review(change("+a"));
+    const rule = prompt.split("\n").find((line) => line.includes("this app's redactor"));
+    expect(rule).toBeDefined();
+    expect(rule).not.toMatch(/\b(read|open|check)\b/i);
+  });
+
+  it("stands on its own ahead of the rule for unseen content, which is unchanged", async () => {
+    const { prompt } = await review(change("+a"));
+    expect(prompt).toContain(`\n;\n${MARKER_RULE}\n;\n${FILE_RULE}\n;\n`);
   });
 });
 
