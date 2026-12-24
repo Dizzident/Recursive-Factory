@@ -7,6 +7,35 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 vi.mock("@/lib/integration", async (original) => ({ ...(await original<typeof import("@/lib/integration")>()), enqueueIntegration: vi.fn() }));
 
+/** Lets one test make a single kind of git command fail or throw; every other call is real git. */
+const gitFault = vi.hoisted(() => ({ on: undefined as ((args: string[], timeoutMs?: number) => "fail" | "throw" | undefined) | undefined }));
+vi.mock("@/lib/git-runtime", async (original) => {
+  const actual = await original<typeof import("@/lib/git-runtime")>();
+  return {
+    ...actual,
+    runGit: (input: Parameters<typeof actual.runGit>[0]) => {
+      const fault = gitFault.on?.(input.args, input.timeoutMs);
+      if (fault === "throw") throw new Error("SECRET-GIT-OUTPUT");
+      return fault === "fail" ? { ok: false as const, error: "git_failure" as const, errorDescription: "SECRET-GIT-OUTPUT" } : actual.runGit(input);
+    }
+  };
+});
+
+/** What the proposals module logs. */
+const proposalLogs = vi.hoisted(() => [] as unknown[][]);
+vi.mock("@/lib/logging/logger", async (original) => {
+  const actual = await original<typeof import("@/lib/logging/logger")>();
+  return {
+    ...actual,
+    getLogger: (scope: string) => {
+      const logger = actual.getLogger(scope);
+      if (scope !== "playbooks.instruction-proposals") return logger;
+      const note = (...entry: unknown[]) => void proposalLogs.push(entry);
+      return { ...logger, info: note, warn: note, error: note };
+    }
+  };
+});
+
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
@@ -158,6 +187,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  gitFault.on = undefined;
+  proposalLogs.length = 0;
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -553,6 +584,239 @@ describe("the feedback loop", () => {
     expect(listInstructionProposals({ ownerPlaybookId: architect.id })).toMatchObject([{ status: "queued", occurrences: [{ sessionId: "s-1", kind: "plan" }, { sessionId: "s-2" }] }]);
   });
 
+  const consolidations = () => listImprovementTasks().filter((task) => task.description.startsWith("Make room for new builder instructions"));
+  const held = () => listInstructionProposals().map((entry) => [entry.status, entry.taskId]);
+  const notices = () => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => / instructions file /.test(item.title));
+  const recur = (ownerId: string, sessionId = "s-1") => hit(ownerId, sessionId, undefined, { recurring: true });
+  const size = proposal.rule.length + proposal.why.length;
+  const line = `- [when: ${proposal.when}] ${proposal.rule} (why: ${proposal.why})`;
+
+  /** Rules whose rule and reason text add up to `total` characters. */
+  const rulesOf = (total: number) => {
+    const rules: string[] = [];
+    for (let left = total; left > 0; left -= 400) rules.push(`- [when: always] ${"a".repeat(Math.min(left, 400) - 1)} (why: y)`);
+    return rules;
+  };
+  /** A file of headings only, exactly `length` characters long, without a newline at its end. */
+  const headingsOf = (length: number) => {
+    let content = "# h";
+    while (length - content.length > 200) content += `\n# ${"h".repeat(98)}`;
+    return `${content}\n# ${"h".repeat(length - content.length - 3)}`;
+  };
+  const full = file(...rulesOf(MAX_OWNER_CHARS - size + 1));
+  /** How many append and consolidation tasks were filed. */
+  const filed = () => [tasks().length, consolidations().length];
+  const APPEND = [1, 0];
+  const CONSOLIDATE = [0, 1];
+
+  /** Commits on the integration branch, which is then ahead of the default branch. */
+  function onIntegration(content: string | null, path = SEC_FILE) {
+    git("checkout", "-q", "rf/integration");
+    return commit(path, content);
+  }
+
+  const objectPath = (id: string) => join(repo, ".git", "objects", id.slice(0, 2), id.slice(2));
+
+  it.each([
+    ["ends in a newline and then fills the file", `${headingsOf(MAX_FILE_CHARS - line.length - 2)}\n`, true],
+    ["ends in a newline and then is one over", `${headingsOf(MAX_FILE_CHARS - line.length - 1)}\n`, false],
+    ["lacks a newline and then fills the file", headingsOf(MAX_FILE_CHARS - line.length - 2), true],
+    ["lacks a newline, which puts it one over", headingsOf(MAX_FILE_CHARS - line.length - 1), false]
+  ])("counts the whole file: it %s", (_name, content, queued) => {
+    const { security } = owners();
+    onIntegration(content);
+    recur(security.id);
+    expect(filed()).toEqual(queued ? APPEND : CONSOLIDATE);
+    expect(notices()).toEqual([]);
+  });
+
+  it("reads the integration branch when it is ahead of the default branch", () => {
+    const { security } = owners();
+    commit(SEC_FILE, full);
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("branch", "-f", "rf/integration");
+    onIntegration(file(RULE_A));
+    recur(security.id);
+    expect(filed()).toEqual(APPEND);
+  });
+
+  it("queues for an absent file, and reads only committed content", () => {
+    const { architect, security } = owners();
+    recur(security.id);
+    expect(tasks()).toHaveLength(1);
+    onIntegration(file(RULE_A), ARCH_FILE);
+    write(ARCH_FILE, full);
+    recur(architect.id);
+    expect(tasks()).toHaveLength(2);
+    expect(notices()).toEqual([]);
+  });
+
+  it("is not opened up by an uncommitted shorter file", () => {
+    const { security } = owners();
+    onIntegration(full);
+    write(SEC_FILE, file(RULE_A));
+    recur(security.id);
+    expect(filed()).toEqual(CONSOLIDATE);
+  });
+
+  it.each([
+    ["a full file there, with no accepted copy", full, undefined, CONSOLIDATE],
+    ["a short file there, with a full accepted copy", file(RULE_A), full, APPEND]
+  ])("measures the default branch, which the task would change, when there is no integration branch: %s", (_name, committed, accepted, expected) => {
+    const { security } = owners();
+    if (accepted) putInForce(security.id, SEC_FILE, accepted);
+    commit(SEC_FILE, committed);
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("update-ref", "-d", "refs/heads/rf/integration");
+    handOver();
+    recur(security.id);
+    expect(filed()).toEqual(expected);
+  });
+
+  it.each([
+    ["appends to a file shortened", full, file(RULE_A), APPEND],
+    ["consolidates a file filled up", file(RULE_A), full, CONSOLIDATE]
+  ])("%s on a default branch that is ahead of the integration branch", (_name, onBoth, later, expected) => {
+    const { security } = owners();
+    commit(SEC_FILE, onBoth);
+    git("branch", "-f", "rf/integration");
+    commit(SEC_FILE, later);
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    handOver();
+    recur(security.id);
+    expect(filed()).toEqual(expected);
+  });
+
+  it("gives every git call of the check a time limit", () => {
+    const { security } = owners();
+    onIntegration(file(RULE_A));
+    const calls: Array<[string, number | undefined]> = [];
+    gitFault.on = (args, timeoutMs) => void calls.push([args.join(" "), timeoutMs]);
+    recur(security.id);
+    for (const command of ["for-each-ref", "merge-base", "ls-tree", "cat-file"]) expect(calls.some(([args]) => args.includes(command)), command).toBe(true);
+    expect(calls.filter(([, timeoutMs]) => !timeoutMs)).toEqual([]);
+  });
+
+  it.each(["integration branch", "default branch"])("checks both branches when git cannot compare them: full on the %s", (where) => {
+    const { security } = owners();
+    commit(SEC_FILE, where === "default branch" ? full : file(RULE_A));
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("branch", "-f", "rf/integration");
+    onIntegration(where === "integration branch" ? full : file(RULE_B));
+    gitFault.on = (args) => (args.includes("merge-base") ? "fail" : undefined);
+    recur(security.id);
+    expect(filed()).toEqual(CONSOLIDATE);
+  });
+
+  it.each([
+    ["ref_list_failed", () => void vi.stubEnv("RF_SOURCE_CODE_ROOT", join(root, "missing"))],
+    [
+      "no_parent_repository",
+      () => {
+        getDb().prepare("DELETE FROM repositories WHERE project_id = ? AND repository_type = 'parent'").run(PROJECT);
+      }
+    ],
+    [
+      "no_default_branch",
+      () => {
+        onIntegration(file(RULE_A));
+        git("update-ref", "-d", "refs/remotes/origin/main");
+        git("update-ref", "-d", "refs/heads/main");
+      }
+    ],
+    ["ref_list_failed", () => void (gitFault.on = (args) => (args.includes("for-each-ref") ? "fail" : undefined))],
+    [
+      "tree_unreadable",
+      () => {
+        onIntegration(file(RULE_A));
+        unlinkSync(objectPath(git("rev-parse", "HEAD^{tree}")));
+      }
+    ],
+    [
+      "not_a_file",
+      () => {
+        git("checkout", "-q", "rf/integration");
+        git("update-index", "--add", "--cacheinfo", `120000,${store("elsewhere")},${SEC_FILE}`);
+        git("commit", "-q", "-m", "link");
+        handOver();
+      }
+    ],
+    [
+      "blob_unreadable",
+      () => {
+        onIntegration(file(RULE_A));
+        unlinkSync(objectPath(git("rev-parse", `HEAD:${SEC_FILE}`)));
+      }
+    ],
+    [
+      "blob_unreadable",
+      () => {
+        onIntegration(file(RULE_A));
+        const id = git("rev-parse", `HEAD:${SEC_FILE}`);
+        const other = store(file(RULE_B));
+        chmodSync(objectPath(id), 0o644);
+        copyFileSync(objectPath(other), objectPath(id));
+      }
+    ],
+    [
+      "ref_list_failed",
+      () => {
+        onIntegration(full);
+        writeFileSync(join(repo, ".git", "refs", "heads", "rf", "integration"), "not an object id\n");
+        handOver();
+      }
+    ],
+    [
+      "not_a_file",
+      () => {
+        git("checkout", "-q", "rf/integration");
+        git("update-index", "--add", "--cacheinfo", `120000,${store("elsewhere")},docs/security`);
+        git("commit", "-q", "-m", "link");
+        handOver();
+      }
+    ],
+    ["error", () => void (gitFault.on = () => "throw")]
+  ])("holds the task when the committed file cannot be read (%s), even though the accepted copy has room", (reason, breakIt) => {
+    const { security } = owners();
+    putInForce(security.id, SEC_FILE, file(RULE_A));
+    breakIt();
+    recur(security.id);
+    expect(filed()).toEqual([0, 0]);
+    expect(held()).toEqual([["open", undefined]]);
+    expect(notices()).toMatchObject([{ title: `${security.name} instructions file could not be checked (${SEC_FILE})` }]);
+    expect(proposalLogs).toEqual([["instruction task held", { projectId: PROJECT, playbookId: security.id, proposalId: listInstructionProposals()[0].id, reason }]]);
+    expect(`${JSON.stringify(proposalLogs)}${notices()[0].detail}`).not.toContain("SECRET-GIT-OUTPUT");
+  });
+
+  it("raises one notice however often it holds, and queues the held proposal once the file can be read", () => {
+    const { security } = owners();
+    gitFault.on = () => "fail";
+    recur(security.id);
+    recur(security.id, "s-2");
+    expect(notices()).toHaveLength(1);
+    expect(filed()).toEqual([0, 0]);
+    gitFault.on = undefined;
+    recur(security.id, "s-3");
+    expect(filed()).toEqual(APPEND);
+    expect(held()).toEqual([["queued", tasks()[0].id]]);
+  });
+
+  it("holds when a missing file's folder cannot be looked at", () => {
+    const { security } = owners();
+    gitFault.on = (args) => (args.includes("ls-tree") && args.at(-1) === "docs" ? "fail" : undefined);
+    recur(security.id);
+    expect(filed()).toEqual([0, 0]);
+    expect(notices()).toHaveLength(1);
+  });
+
+  it("names the branch whose lines it points at", () => {
+    const { security } = owners();
+    const overlapping = "- [when: always] Write a change-log line for every dependency you change. (why: reviewers read it)";
+    onIntegration(file(overlapping, ...rulesOf(MAX_OWNER_CHARS - 100)));
+    recur(security.id);
+    expect(consolidations()[0].proposedChange).toContain("by line of the file on rf/integration (found");
+  });
+
   describe("when the owner's file has no room", () => {
     const ADDED = `- [when: always] ${proposal.rule} (why: ${proposal.why})`;
     const size = proposal.rule.length + proposal.why.length;
@@ -572,7 +836,6 @@ describe("the feedback loop", () => {
       git("checkout", "-q", "main");
     };
     const recur = (ownerId: string, extra: object = {}) => hit(ownerId, "s-1", undefined, { recurring: true, ...extra });
-    const consolidations = () => listImprovementTasks().filter((task) => task.description.startsWith("Make room for new builder instructions"));
 
     it("files the append task when the line fits exactly", () => {
       const { security } = owners();
@@ -618,24 +881,6 @@ describe("the feedback loop", () => {
       const open = listInstructionProposals({ ownerPlaybookId: security.id }).filter((entry) => entry.status === "open");
       expect(open).toHaveLength(1);
       expect(open[0].taskId).toBeUndefined();
-    });
-
-    it("measures against the accepted version when there is no integration branch", () => {
-      const { security } = owners();
-      putInForce(security.id, SEC_FILE, file(...fillers(MAX_OWNER_CHARS)));
-      git("branch", "-D", "rf/integration");
-      recur(security.id);
-      expect(consolidations()).toHaveLength(1);
-      expect(tasks()).toHaveLength(0);
-    });
-
-    it("files the append task as before when git cannot be read", () => {
-      const { security } = owners();
-      onIntegration(file(...fillers(MAX_OWNER_CHARS)));
-      vi.stubEnv("RF_SOURCE_CODE_ROOT", join(root, "missing"));
-      recur(security.id);
-      expect(tasks()).toHaveLength(1);
-      expect(consolidations()).toHaveLength(0);
     });
   });
 
