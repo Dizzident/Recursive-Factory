@@ -37,7 +37,7 @@ beforeEach(async () => {
   cookieStore.clear();
   expect(await loginWithInternalOAuth("power", "power")).toBeTruthy();
   projectId = createProject({ name: "Pipe", description: "p", githubOrg: "acme", createdByUserId: user("power").id }).id;
-  sessionId = createSession({ projectId, userId: user("power").id, agentId: "a-fullstack", initialPrompt: "work" }).id;
+  sessionId = createSession({ projectId, userId: user("power").id, initialPrompt: "work" }).id;
 });
 
 type Patch = Parameters<typeof patchImprovementTask>[1];

@@ -329,7 +329,7 @@ describe("the plan gates", () => {
   });
 
   it("applies without an owner review step too", async () => {
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Improve" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Improve" });
     patchSession(session.id, { dispatchedTaskIds: [] });
     const facts = { planText: "Never force push.", newRepositories: 0, filesToModify: 1 };
     expect((await gatePlanWithoutReview(session.id, facts, { judgeRunner: judge().runner })).outcome).toBe("auto");

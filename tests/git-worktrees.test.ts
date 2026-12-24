@@ -57,7 +57,7 @@ describe.skipIf(process.getuid?.() === 0)("the record of a worktree's npm ci", (
   async function start(run: () => Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean }>) {
     const root = makeTempDir("rf-install-");
     vi.stubEnv("RF_SOURCE_CODE_ROOT", root);
-    const session = createSession({ projectId: "p-recursive-core", userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Install" });
+    const session = createSession({ projectId: "p-recursive-core", userId: "u-admin", initialPrompt: "Install" });
     const repo = projectCheckoutPaths(root, session.projectId).sharedRepoPath;
     mkdirSync(repo, { recursive: true });
     writeDefaultGitIdentity(ensureProjectUnixIdentity(session.projectId));

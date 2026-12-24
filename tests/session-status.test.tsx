@@ -66,7 +66,7 @@ const noQuery = Promise.resolve({});
 const text = (html: string) => html.replaceAll("<!-- -->", "");
 
 function newSession(): Session {
-  return createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Label check" });
+  return createSession({ projectId, userId: "u-admin", initialPrompt: "Label check" });
 }
 
 function approvedSession(): Session {

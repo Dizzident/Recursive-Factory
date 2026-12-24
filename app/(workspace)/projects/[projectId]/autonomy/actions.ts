@@ -8,6 +8,7 @@ import { requestDecision } from "@/lib/autonomy/decisions";
 import { parsePolicyForm } from "@/lib/autonomy/form";
 import { applyPolicyChange, canChangePolicy } from "@/lib/autonomy/policy-store";
 import { resolvePolicy } from "@/lib/autonomy/policy";
+import { pauseDispatch, resumeDispatch } from "@/lib/dispatch/pause";
 import { getLogger } from "@/lib/logging/logger";
 import { getProjectById, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { parseLimitInput } from "@/lib/parallel/limits";
@@ -76,5 +77,31 @@ export async function saveParallelSessionsAction(formData: FormData) {
     setProjectMaxParallelSessions(projectId, value);
     setMeta({ maxParallelSessions: value });
     redirect(`${basePath}?parallelSaved=1`);
+  });
+}
+
+/** Pause new work, or resume it (lib/dispatch/pause.ts). Administrators and power users of the project only. */
+export async function setDispatchPauseAction(formData: FormData) {
+  const projectId = String(formData.get("projectId") || "");
+  const basePath = `/projects/${encodeURIComponent(projectId)}/autonomy`;
+  await runLoggedAction(logger, { route: "/projects/[projectId]/autonomy#setDispatchPause", projectId }, async (_log, setMeta) => {
+    const actor = await requireProjectAccess(projectId);
+    setMeta({ userId: actor.id });
+    if (!canChangePolicy(actor, projectId)) {
+      setMeta({ rejected: "forbidden" });
+      redirect(`${basePath}?error=pause_forbidden`);
+    }
+    const intent = formData.get("intent");
+    if (!getProjectById(projectId) || (intent !== "pause" && intent !== "resume")) {
+      setMeta({ rejected: "invalid_pause" });
+      redirect(`${basePath}?error=invalid_pause`);
+    }
+    if (intent === "pause") {
+      pauseDispatch(projectId, "Paused from the Autonomy page.", actor.id);
+    } else {
+      resumeDispatch(projectId);
+    }
+    setMeta({ intent });
+    redirect(`${basePath}?pauseSaved=${intent}`);
   });
 }

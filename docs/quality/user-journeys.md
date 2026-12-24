@@ -60,7 +60,7 @@ Beyond `SPEC.md`: a new project also has to be initialized at `/projects/[projec
 
 - 3.1.1 Open a project: `/projects/[projectId]`. A non-member is sent to `/projects`; the message shown there is the generic "Fill out all fields…" text, not an access error. Tests: `list-access.test.tsx`, `paused-conversations-pages.test.tsx` (redirect). The message: not covered.
 - 3.1.2 "Start New Session" → `/projects/[projectId]/sessions/new`. An uninitialized project goes to the initialize page. Tests: `session-creator.test.tsx` (linked sessions list), `list-access.test.tsx` (access).
-- 3.1.3 Choose an agent from the active agents. Tests: not covered for the list.
+- 3.1.3 No agent is chosen (removed by the project owner on 2026-12-23). With no usable setup record the page says so and "Start Session" is disabled. Tests: `agent-removal.test.ts` (the action's refusal). The disabled page: not covered.
 - 3.1.4 Type the prompt; optionally set context and link sessions and repositories. Tests: `server-action-auth.test.ts` (owner is the signed-in user; other projects' links dropped).
 - 3.1.5 "Start Session" → `/projects/[projectId]/sessions/[sessionId]`, in refinement: the prompt and a fixed agent message asking for constraints. Tests: `server-action-auth.test.ts` (session created). The page in this state: `plan-job.test.ts` (in part).
 
@@ -77,7 +77,7 @@ Beyond `SPEC.md`: a new project also has to be initialized at `/projects/[projec
 
 - 3.3.1 The session page shows "Live Claude Session". Tests: `agent-host-stream.test.ts`.
 - 3.3.2 **partial**: Claude Code only; no Codex. The project needs a Claude login (`/projects/[projectId]/claude-login`, admin or power user). Tests: `agent-host-stream.test.ts`, `claude-login-api.test.ts` (with fakes; no real login).
-- 3.3.3 The agent works in its own checkout of the parent repository. The chosen agent's system prompt is given to the planner and the reflection, not to this conversation. Tests: `session-workspace.test.ts`. What the agent actually reads: not covered.
+- 3.3.3 The agent works in its own checkout of the parent repository. The fixed base instructions are given to the planner, not to the reflection or this conversation. Tests: `session-workspace.test.ts`. What the agent actually reads: not covered.
 - 3.3.4 **not implemented**: approving a plan creates no repository. Repositories are created by initialization, or by `POST /api/projects/[projectId]/repositories/modules`, which no screen calls. Tests: `github-integration.test.ts` (module creation function, not plan approval).
 - 3.3.5 The agent commits on the session's branch (`rf/session-<id>`); it does not push. The app pushes on completion (3.4.4). Tests: `session-workspace.test.ts`, `session-branch-push.test.ts`.
 - 3.3.6 Messages and tool calls appear live; follow-up instructions can be sent; "Load earlier" messages is offered for long sessions. Tests: `agent-host-stream.test.ts`, `claude-chat-history.test.tsx`, `claude-message-api.test.ts`, `use-claude-stream-errors.test.ts`.
@@ -104,11 +104,11 @@ Known broken on this page: "View Full Log" (admin, power user) links to a server
 
 ### 4.2 Processing improvements
 
-- 4.2.1 **partial**: no separate Self-Reflection Agent. The reflection reuses the session's agent (a fork of its conversation when there is one). Tests: `session-reflection.test.ts`.
+- 4.2.1 **partial**: no separate Self-Reflection Agent. The reflection is a one-shot with no base instructions (a fork of the session's conversation when there is one). Tests: `session-reflection.test.ts`.
 - 4.2.2 The reflection returns the actionable items; duplicates are merged and likely-fixed tasks held for a person before dispatch. Tests: `session-reflection.test.ts`, `queue-triage.test.ts`.
 - 4.2.3 Tasks are labelled "Scaffolding" or "Code" (also "Playbook" and "Docs" from owner playbooks). Tests: `session-reflection.test.ts`.
 - 4.2.4 `/improvement-pipeline`: tabs All, Queued, Testing, Deployed; project and type filters; a detail panel with the reflection and proposed change. Tests: `session-reflection.test.ts`, `list-access.test.tsx`, `ci-watch-views.test.tsx`.
-- 4.2.5 **not implemented**: an agent prompt improvement runs no prompt test suite. It can be dispatched to a session like any task. Tests: not covered.
+- 4.2.5 **removed** with agents: an instruction improvement runs no prompt test suite. It can be dispatched to a session like any task. Tests: not covered.
 - 4.2.6 **partial**: no confidence or test-result rule deploys a change. The autonomy policy decides whether a queued task is started or asked about (`/projects/[projectId]/autonomy`); "Approve Manual Deployment" and "Reject" only set the task's status, and are shown and accepted only for a task that is queued and not being planned, approved with no session, or testing with no session or a deleted one; a task in a session is decided there, and "Requeue" is only for a merged or closed duplicate. Playbook updates have their own approve/reject. Tests: `autonomy-dispatcher.test.ts`, `server-action-auth.test.ts`, `playbooks-loop-ui.test.tsx`, `improvement-actions.test.tsx`.
 
 ## 5. Investigation and deep dive
@@ -126,17 +126,10 @@ Known broken on this page: "View Full Log" (admin, power user) links to a server
 - 5.2.2 Each finding names service, file and line, with an insight, a code snippet and "Open in GitHub". Tests: `investigation.test.ts` (parsing and links). Display: not covered.
 - 5.2.3 "Export Report" downloads Markdown; "Close" returns to an empty `/investigations`. Tests: not covered.
 
-## 6. Agent management (power user)
+## 6. Agent management (removed)
 
-### 6.1 Viewing and editing agents
-
-- 6.1.1 "Agents" menu → `/agents` (power user, admin). Tests: `server-action-auth.test.ts` (actions refuse standard users). The page redirect: not covered.
-- 6.1.2 A list with name, version and Draft/Active; the selected agent's prompt and version history. Tests: not covered.
-- 6.1.3 Click an agent. Tests: not covered.
-- 6.1.4 **partial**: name, description, system prompt and tools can be edited; there is no constraints field, and the tools list is not passed to Claude. Tests: not covered.
-- 6.1.5 "Save Changes" shows "Draft saved."; "Save Version Note" raises the version. "Create New Agent" adds one. Tests: `dialog-popups.test.tsx` (the create and version note pop-ups open and close on Escape), `server-action-auth.test.ts` (create refused for standard users). Saving: not covered.
-- 6.1.6 **partial**: saving runs no validation and a draft prompt is used at once. "Run Test Suite" is a separate button that checks the stored prompt (not unsaved edits) for one injection phrase, and blocks nothing. Tests: `server-action-auth.test.ts` (refused for standard users). The check itself: not covered.
+The project owner removed agents on 2026-12-23 (`docs/decisions/0041-agents-removed.md`). There is no `/agents` page, so 6.1.1 to 6.1.6 are not implemented. Tests of what replaced it: `agent-removal.test.ts`.
 
 ## Screens outside the six journeys
 
-`SPEC.md` gives these no journey, so they have no numbers here: `/account` (change password; `account-security.test.ts`), sign out (`auth-session.test.ts`), `/playbooks` (`playbooks-pages.test.tsx`), project autonomy (`autonomy-actions.test.tsx`), project workflows (`workflows-view.test.tsx`), decisions on `/dashboard` (`autonomy-actions.test.tsx`), repository and project deletion (`repository-deletion.test.ts`, `project-deletion.test.ts`), feedback (`feedback.test.ts`).
+`SPEC.md` gives these no journey, so they have no numbers here: `/account` (change password; `account-security.test.ts`), sign out (`auth-session.test.ts`), `/playbooks` (`playbooks-pages.test.tsx`), project autonomy (`autonomy-actions.test.tsx`), "Pause new work" and "Resume" on it (`dispatch-pause-action.test.tsx`), project workflows (`workflows-view.test.tsx`), decisions on `/dashboard` (`autonomy-actions.test.tsx`), repository and project deletion (`repository-deletion.test.ts`, `project-deletion.test.ts`), feedback (`feedback.test.ts`).

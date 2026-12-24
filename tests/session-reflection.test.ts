@@ -47,7 +47,6 @@ function endedSession(status: "completed" | "failed" = "completed") {
   const session = createSession({
     projectId: "p-recursive-core",
     userId: "u-admin",
-    agentId: "a-fullstack",
     initialPrompt: "Add caching"
   });
   setSessionPlan(session.id, "Steps:\n1. Add cache");
@@ -106,7 +105,7 @@ describe("parseReflectionResponse", () => {
   it("formats readable reflection text", () => {
     const text = formatReflectionText(parseReflectionResponse(JSON.stringify(reflectionJson))!);
     expect(text).toContain("What went well:\n- Plan matched the code layout");
-    expect(text).toContain("[agent prompt] Tell the agent where tests live");
+    expect(text).toContain("[instructions] Tell the agent where tests live");
   });
 });
 
@@ -123,7 +122,8 @@ describe("runSessionReflection", () => {
     expect(session?.reflectionData).toContain("What went well:");
     const tasks = listImprovementTasks("all").filter((task) => task.sourceSessionId === sessionId);
     expect(listImprovementTasks("all")).toHaveLength(before + 3);
-    expect(tasks.find((task) => task.type === "scaffolding_update")?.targetAgentId).toBe("a-fullstack");
+    expect(tasks.find((task) => task.type === "scaffolding_update")?.targetAgentId).toBeUndefined();
+    expect((runner.mock.calls[0] as unknown as [{ systemPrompt?: string }])[0].systemPrompt).toBeUndefined();
     expect(tasks.find((task) => task.type === "application_update")?.targetAgentId).toBeUndefined();
     expect(new Set(tasks.map((task) => task.id)).size).toBe(3);
   });

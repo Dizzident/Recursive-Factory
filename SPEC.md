@@ -48,7 +48,7 @@
 
 - 3.1.1. User navigates to a specific Project.
 - 3.1.2. User clicks "Start New Session".
-- 3.1.3. User selects an Agent type (e.g., Feature Dev, Bug Fix, Security Audit).
+- 3.1.3. No agent is chosen. The project owner removed agents on 2026-12-23; Claude gets fixed base instructions, playbooks and workflows hold the jobs, the owner playbooks hold the rules and the developer profile holds the developer's limits (`docs/decisions/0041-agents-removed.md`).
 - 3.1.4. User enters a freeform prompt describing the desired outcome (e.g., "Add a user authentication service").
 - 3.1.5. System acknowledges the prompt and begins the refinement phase.
 
@@ -93,10 +93,10 @@
 - 4.2.1. A dedicated "Self-Reflection Agent" retrieves the reflection data.
 - 4.2.2. Agent analyzes the feedback to determine actionable improvements.
 - 4.2.3. Agent categorizes improvements into:
-  * Scaffolding Improvements (Updates to Agent Prompt Templates).
+  * Scaffolding Improvements (changes to how the factory instructs Claude: prompt text and instruction files).
   * Application Improvements (Code changes to Recursive Factory itself).
 - 4.2.4. System creates "Improvement Tasks" in a queue.
-- 4.2.5. If the update is to an Agent prompt, a test suite runs to verify the new prompt passes security checks (prevent injection) and functional tests.
+- 4.2.5. Removed: The project owner removed agents on 2026-12-23, and with them the prompt test suite. An instruction change is made like any other change and reviewed by the owners of the files it touches.
 - 4.2.6. Changes are deployed or flagged for Power User approval based on confidence level/test results.
 
 ### 5. Investigation and Deep Dive
@@ -114,16 +114,13 @@
 - 5.2.2. Report includes code snippets from various child repositories and architectural insights.
 - 5.2.3. User can close the investigation or export the report.
 
-### 6. Agent Management (Power User)
+### 6. Agent Management (removed)
 
-#### 6.1. Viewing and Editing Agents
+The project owner removed agents on 2026-12-23. What replaced each part:
 
-- 6.1.1. Power User navigates to the "Agent Management" section.
-- 6.1.2. Power User views the list of active Agents and their current prompt templates.
-- 6.1.3. Power User selects an Agent to edit.
-- 6.1.4. Power User modifies the system prompt, constraints, or tool definitions.
-- 6.1.5. Power User saves changes.
-- 6.1.6. System runs a validation suite on the updated prompt to ensure security and stability before applying it.
+* Personas and prompts (6.1.1 to 6.1.4): two fixed sentences in `lib/developer-profile.ts` (the security one for the Security owner and for records that stored the Security Audit agent), with playbook and owner instructions appended.
+* Jobs: playbooks and workflows. Rules: the owner playbooks and their builder-instruction files. Developer limits: the developer profile.
+* Saving drafts and the validation suite (6.1.5, 6.1.6): nothing replaces them. New work can be paused on a project's Autonomy page ("Pause new work" / "Resume").
 
 ## Data Model
 
@@ -197,7 +194,7 @@ Represents a single interaction cycle (prompt -> execution -> reflection).
 * `id`: Unique identifier.
 * `projectId`: FK Project.
 * `userId`: FK User (initiator).
-* `agentId`: FK Agent (used for the session).
+* `agentId`: stored only by sessions from before agents were removed; new sessions carry none.
 * `type`: Enum (`user_driven`, `self_reflective`, `improvement`, `security`, `bug_fix`).
 * `status`: Enum (`pending_input`, `refining`, `approved`, `executing`, `completed`, `failed`).
 * `initialPrompt`: Text of the user's starting request.
@@ -211,7 +208,6 @@ Represents a single interaction cycle (prompt -> execution -> reflection).
 
 * Belongs to `Project`.
 * Belongs to `User`.
-* Belongs to `Agent`.
 * Has many `SessionTouchpoint` (links to specific code modules/repos touched).
 
 ### SessionTouchpoint
@@ -231,25 +227,9 @@ Represents a link between a session and a specific repository or component that 
 * Belongs to `Session`.
 * Belongs to `ServiceRepository`.
 
-### Agent
+### Agent (removed)
 
-Represents an AI Agent persona with specific capabilities and prompts.
-
-**Fields:**
-
-* `id`: Unique identifier.
-* `name`: Agent name (e.g., "Python Backend Dev").
-* `description`: Description of agent capabilities.
-* `systemPrompt`: The core prompt template.
-* `version`: Semantic version.
-* `isActive`: Boolean.
-* `lastUpdatedBy`: FK User (who last edited it).
-* `createdAt`: Timestamp.
-* `updatedAt`: Timestamp.
-
-**Relationships:**
-
-* Has many `Session` entities.
+The project owner removed agents on 2026-12-23. Stored agent records and version notes are left unused and are not deleted. One `a-fullstack` record is still seeded on an empty database: starting work is refused when no usable record is stored, and only its id and active and draft flags are read. Playbooks carry `agentId` only if stored before the removal.
 
 ### DocumentationNode
 
@@ -284,7 +264,7 @@ Represents a task generated by the Self-Reflection Agent.
 * `sourceSessionId`: FK Session.
 * `type`: Enum (`scaffolding_update`, `application_update`).
 * `description`: Text description of the suggested change.
-* `targetAgentId`: FK Agent (if type is scaffolding_update).
+* `targetAgentId`: stored only by tasks from before agents were removed.
 * `codeDiff`: Text/JSON of proposed code changes (if type is application_update).
 * `status`: Enum (`queued`, `testing`, `approved`, `deployed`, `rejected`).
 * `createdAt`: Timestamp.
@@ -293,7 +273,6 @@ Represents a task generated by the Self-Reflection Agent.
 **Relationships:**
 
 * Belongs to `Session`.
-* Belongs to `Agent` (optional).
 
 ## Backend Logic
 
@@ -310,7 +289,7 @@ Each project may have one developer profile, shown and edited on the playbooks a
 
 * **Global Route Guard**: The application enforces role-based access control for specific routes.
   * Routes under `/admin` are restricted to users with the `admin` role.
-  * Routes for `/agents` and `/improvement-pipeline` are restricted to users with `power_user` or `admin` roles.
+  * Routes for `/improvement-pipeline` are restricted to users with `power_user` or `admin` roles. The same rule is kept for the removed `/agents` path.
   * If a user attempts to access a restricted route without permission, the system redirects them to the Dashboard and displays a "Access Denied" error toast.
   * Unauthenticated users are always redirected to the Login screen.
 * **Project Scope Access**: When accessing a project-specific route (e.g., `/project/:id`), the system verifies that the user has membership or access rights to that specific project. If not, they are redirected to the Project List with an error message.
@@ -320,15 +299,12 @@ Each project may have one developer profile, shown and edited on the playbooks a
 * **Session End Hook**: When a `Session` entity transitions its status to `completed` or `failed`, the backend automatically triggers the reflection hook.
   * It runs at most once per session, on a cheaper model with a per-run spend cap. Completed sessions with very little recorded work are marked `skipped`. A failed reflection can be retried by a person.
   * Before tasks are dispatched, duplicates are merged and likely already-fixed tasks are held until a person chooses to close or keep them.
-  * The system sends the predefined reflection prompt to the agent used in the session.
-  * The agent's response is stored in the `reflectionData` field and piped to the Improvement Pipeline service to generate `ImprovementTask` records.
+  * The system sends the predefined reflection prompt to Claude, continuing the session's conversation when there is one.
+  * The response is stored in the `reflectionData` field and piped to the Improvement Pipeline service to generate `ImprovementTask` records.
 
-### Agent Validation
+### Agent Validation (removed)
 
-* **Test Suite Execution**: When a Power User requests to "Run Test Suite" on an Agent:
-  * The backend executes a series of security checks (e.g., prompt injection detection) and functional validation.
-  * The result is returned synchronously or via a WebSocket update to the frontend.
-  * If validation fails, the Agent cannot be saved/updated until issues are resolved.
+The project owner removed agents on 2026-12-23; there is no "Run Test Suite" and nothing replaces it. Starting work (a session, a plan, a playbook or owner run, a playbook save or install) is refused with a sentence when the stored setup record is missing or switched off; an operator restores it.
 
 ### Log File Access
 
@@ -341,7 +317,7 @@ Each project may have one developer profile, shown and edited on the playbooks a
 #### Main Navigation
 
 * Recursive Factory logo.
-* Navigation items: Dashboard, Projects, Investigations, Improvement Pipeline (Power Users/Admin only), Agents (Power Users/Admin only), Admin (Admin only).
+* Navigation items: Dashboard, Projects, Investigations, Improvement Pipeline (Power Users/Admin only), Admin (Admin only).
 * User profile dropdown: Profile, Settings, Sign Out.
 
 #### Project Sub-Navigation
@@ -470,7 +446,7 @@ Preview size: 1920x1080
 
 State | Name | Description
 ------|------|--------------------------------
-ID: default | Default | Shows the project header, key statistics (repos, sessions, agents), action buttons, and lists of recent sessions and documentation updates.
+ID: default | Default | Shows the project header, key statistics (repos, sessions, success rate), action buttons, and lists of recent sessions and documentation updates.
 
 #### Contents
 
@@ -480,7 +456,7 @@ Main dashboard for a specific project.
 
 * Breadcrumb navigation (Dashboard > Project Name).
 * Project Header: Name, Description, Settings gear icon.
-* Stats Row: Total Repositories, Total Sessions, Active Agents.
+* Stats Row: Total Repositories, Total Sessions, Success Rate.
 * "Start New Session" primary action button.
 * "Start Investigation" secondary action button.
 * Recent Sessions list (Top 5).
@@ -494,16 +470,18 @@ Main dashboard for a specific project.
 
 ### SessionCreatorScreen
 
-Summary: Allows users to configure a new development session by selecting an AI agent, providing a prompt, and setting context.
+Summary: Allows users to configure a new development session by providing a prompt and setting context.
 
 Preview size: 1920x1080
+
+The project owner removed agents on 2026-12-23, so there is no agent selection. The mockup `screens/SessionCreatorScreen.tsx` still draws it and is kept as a design record.
 
 #### Preview states
 
 State | Name | Description
 ------|------|--------------------------------
-ID: default | Default | Displays the agent selection list (with one agent selected), the prompt input area filled with text, context options, and an enabled "Start Session" button.
-ID: noAgentSelected | No Agent Selected | Displays the agent selection list with no agent selected, an empty prompt area, and a disabled "Start Session" button.
+ID: default | Default | Displays the prompt input area filled with text, context options, and an enabled "Start Session" button.
+ID: noAgentSelected | Setup record missing | A message says the stored setup record is missing or switched off, and "Start Session" is disabled.
 
 #### Contents
 
@@ -512,15 +490,13 @@ Interface to start a new development session.
 **Content Hierarchy:**
 
 * Breadcrumb navigation.
-* Agent Selection: Dropdown or card list of available Agents (e.g., Full Stack, Security, DevOps).
 * Prompt Input Area: Large text area for the initial prompt.
 * Context Section: Option to link to previous Sessions or specific Repositories.
 * Actions: Cancel, Start Session.
 
 **Interactions:**
 
-* Selecting an Agent updates the context/help text to match that agent's specialty.
-* The "Start Session" button is disabled until an Agent is selected.
+* The "Start Session" button is disabled while the stored setup record is missing or switched off.
 * Clicking "Start Session" transitions the screen to the Session Runner.
 
 ### SessionRunnerScreen
@@ -545,7 +521,7 @@ The core interface for monitoring the AI as it works. Supports the hybrid refine
 
 **Content Hierarchy:**
 
-* Session Header: Agent Avatar/Name, Session Status (Refining/Executing/Completed/Failed), Session ID.
+* Session Header: the word "Session", Session Status (Refining/Executing/Completed/Failed), Session ID.
   * Actions: "View Full Log" (Power User/Admin only) - Opens raw log file in new tab (access controlled).
   * **Completion/Failure Indicators**:
     * "Session Completed" Banner (appears on success).
@@ -601,76 +577,9 @@ Read-only interface for the cascading documentation.
 * No edit buttons are present (Strictly Read-Only).
 * External links to specific code lines in GitHub (if referenced in markdown).
 
-### AgentManagementScreen
+### AgentManagementScreen (removed)
 
-Summary: Management interface for Power Users to view, create, edit, and test AI Agent definitions and their prompt templates.
-
-Preview size: 1920x1080
-
-#### Preview states
-
-State | Name | Description
-------|------|--------------------------------
-ID: default | Default | Displays the list of agents on the left and the details (Name, Description, System Prompt, Tools) of a selected agent on the right.
-ID: createAgentModal | Create Agent Modal Open | The "Create Agent Modal" is open, allowing entry of a new agent's name, description, system prompt, and capabilities.
-ID: saveVersionNoteModal | Save Version Note Modal Open | The "Save Version Note Modal" is open, prompting the user to enter a changelog note before saving changes to an agent.
-
-#### Contents
-
-List and edit AI Agent definitions.
-
-**Content Hierarchy:**
-
-* List of Agents:
-  * Name.
-  * Version.
-  * Status.
-  * Last Updated timestamp.
-* "Create New Agent" button.
-* Main Content Area (when an agent is selected):
-  * Agent Name/Description (Editable).
-  * System Prompt Text Area (Editable).
-  * Tools/Capabilities Configuration (Checkboxes/Selection).
-  * Version History List.
-* Actions: Save Changes, Run Test Suite.
-
-**Interactions:**
-
-* Clicking an agent in the list loads its details.
-* Editing text areas marks the agent as "Draft".
-* Clicking "Save" opens the Save Version Note Modal.
-* "Run Test Suite" triggers a background job to validate the prompt. The UI shows a loading indicator, followed by a Success or Error toast with validation details.
-
-#### Create Agent Modal
-
-Modal to create a brand new agent.
-
-**Content Hierarchy:**
-
-* Input: Agent Name.
-* Input: Description.
-* Text Area: System Prompt.
-* Configuration: Tools/Capabilities.
-* Actions: Cancel, Create.
-
-**Interactions:**
-
-* On submit, creates a new agent with version 1.0.0.
-* Closes modal and selects the new agent in the main list.
-
-#### Save Version Note Modal
-
-Modal to capture changes when saving an agent.
-
-**Content Hierarchy:**
-
-* Text Area: Version Note / Changelog.
-* Actions: Cancel, Save.
-
-**Interactions:**
-
-* User enters a note describing the changes.
-* Clicking Save updates the agent version and saves the note to history.
+The project owner removed agents on 2026-12-23. The page is gone from the app. `screens/AgentManagementScreen.tsx` stays as a design record unless the owner asks to remove it.
 
 ### InvestigationViewScreen
 
@@ -832,10 +741,9 @@ Lists all sessions associated with a specific project.
 **Content Hierarchy:**
 
 * Breadcrumb navigation (Dashboard > Project Name > Sessions).
-* Filters: Status (All, Executing, Completed, Failed), Agent Type.
+* Filters: Status (All, Executing, Completed, Failed), Type.
 * List of Sessions:
   * Session ID.
-  * Agent Name.
   * Type (Feature, Bug Fix, etc.).
   * Status Badge.
   * Start Time / End Time.

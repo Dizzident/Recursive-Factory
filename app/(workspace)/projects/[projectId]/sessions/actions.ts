@@ -17,8 +17,7 @@ export async function applyFiltersAction(formData: FormData) {
     setMeta({ userId: actor.id });
 
     const search = new URLSearchParams({
-      status: String(formData.get("status") || "all"),
-      agentId: String(formData.get("agentId") || "all")
+      status: String(formData.get("status") || "all")
     });
     for (const name of ["type", "from", "to", "q"]) {
       const value = String(formData.get(name) || "").trim();

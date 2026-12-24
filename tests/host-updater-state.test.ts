@@ -56,7 +56,7 @@ const busy = (options?: Parameters<typeof state>[0]) => state(options).busy;
 /** Past the preparation window, so only what stays busy by itself is left. */
 const later = () => Date.now() + PREPARATION_GRACE_MS + 60_000;
 
-const session = () => createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "work" });
+const session = () => createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "work" });
 const task = () => createImprovementTaskFromPlaybook({ projectId: PROJECT, title: "Do a thing", detail: "d", recommendation: "r" })!;
 
 /** The seeded project may already hold work in progress; end it so each case stands alone. */

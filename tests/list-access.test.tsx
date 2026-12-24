@@ -158,9 +158,9 @@ beforeEach(() => {
   process.env.SESSION_SECRET = "test-session-secret";
   secret = createProject({ name: "Secret", description: MARK, githubOrg: "acme", createdByUserId: "u-nobody" }).id;
 
-  const session = createSession({ projectId: secret, userId: "u-nobody", agentId: "a-fullstack", initialPrompt: `${MARK} session` });
+  const session = createSession({ projectId: secret, userId: "u-nobody", initialPrompt: `${MARK} session` });
   patch("session", session.id, { status: "approved" });
-  const running = createSession({ projectId: secret, userId: "u-nobody", agentId: "a-fullstack", initialPrompt: `${MARK} running` });
+  const running = createSession({ projectId: secret, userId: "u-nobody", initialPrompt: `${MARK} running` });
   patch("session", running.id, { status: "pending_input" });
   appendAutopilotAudit({ projectId: secret, actor: "autopilot", ruleId: "r", kind: "automatic", summary: `${MARK} audit`, outcome: "done" });
   postOwnersChat({ projectId: secret, authorType: "owner", authorName: "Architect", text: `${MARK} chat` });
@@ -525,7 +525,7 @@ describe("links keep the view", () => {
   it("in the page and task links of the pipeline and the sessions list", async () => {
     for (let index = 0; index < 3; index += 1) {
       createImprovementTaskFromPlaybook({ projectId: CORE, runId: run.id, title: `needle ${index}`, detail: "d", recommendation: "r" });
-      createSession({ projectId: CORE, userId: "u-admin", agentId: "a-fullstack", initialPrompt: `needle ${index}` });
+      createSession({ projectId: CORE, userId: "u-admin", initialPrompt: `needle ${index}` });
     }
     await signIn("admin");
     const pipeline = await renderPage(PipelinePage({ searchParams: params({ filter: "queued", q: "needle", limit: "2", toast: "task_updated" }) }));
@@ -555,7 +555,7 @@ describe("nothing is silently lost on the screens", () => {
 
   it("the dashboard says how many running sessions its list leaves out, and the new-session page that its picker is capped", async () => {
     for (let index = 0; index < 52; index += 1) {
-      const session = createSession({ projectId: CORE, userId: "u-admin", agentId: "a-fullstack", initialPrompt: `busy ${index}` });
+      const session = createSession({ projectId: CORE, userId: "u-admin", initialPrompt: `busy ${index}` });
       patch("session", session.id, { status: "pending_input" });
     }
     await signIn("dev");
@@ -566,7 +566,7 @@ describe("nothing is silently lost on the screens", () => {
   });
 
   it("a last day at the end of the calendar still includes everything", () => {
-    createSession({ projectId: CORE, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "far" });
+    createSession({ projectId: CORE, userId: "u-admin", initialPrompt: "far" });
     expect(pageSessions(memberScope(user("dev")), { to: "9999-12-31" }, {}).items.length).toBeGreaterThan(0);
   });
 });

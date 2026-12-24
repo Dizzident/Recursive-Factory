@@ -37,7 +37,6 @@ vi.mock("@/components/feedback-widget", () => ({
 }));
 
 import AdminPage from "@/app/(workspace)/admin/page";
-import AgentsPage from "@/app/(workspace)/agents/page";
 import DashboardPage from "@/app/(workspace)/dashboard/page";
 import PipelinePage from "@/app/(workspace)/improvement-pipeline/page";
 import PlaybooksPage from "@/app/(workspace)/playbooks/page";
@@ -49,7 +48,6 @@ const PAGES = [
   ["/projects", ProjectsPage],
   ["/improvement-pipeline", PipelinePage],
   ["/playbooks", PlaybooksPage],
-  ["/agents", AgentsPage],
   ["/admin", AdminPage]
 ] as const;
 

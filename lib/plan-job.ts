@@ -12,7 +12,6 @@ import type { SessionPlanResult } from "@/lib/claude/session-plan";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   checkoutProjectRepositories,
-  getAgentById,
   getProjectById,
   getSessionById,
   hasProjectAccess,
@@ -145,7 +144,7 @@ async function runPlanJob(sessionId: string, jobId: string, requestId: string): 
         projectName: getProjectById(projectId)!.name,
         prompt: session.initialPrompt,
         refinement: job.refinement,
-        agent: getAgentById(session.agentId),
+        agentId: session.agentId,
         context: session.context,
         linkedRepositoryNames,
         linkedSessionPrompts,

@@ -44,7 +44,7 @@ beforeEach(async () => {
 const sessionsPage = async (query: Record<string, string> = {}) =>
   renderToStaticMarkup(await SessionsPage({ params: Promise.resolve({ projectId }), searchParams: Promise.resolve(query) }));
 
-const addSession = () => createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Do the thing" });
+const addSession = () => createSession({ projectId, userId: "u-admin", initialPrompt: "Do the thing" });
 
 describe("sessions list", () => {
   it("says there are no sessions yet instead of drawing an empty table", async () => {

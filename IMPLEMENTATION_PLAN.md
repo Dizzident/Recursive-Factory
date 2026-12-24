@@ -1067,3 +1067,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-831: pipeline actions by task state (s-1457, 2026-12-24)
 
 - [x] it-831: Approve, Reject and Requeue are shown and accepted only in the task states that allow them (`lib/improvement-actions.ts`, `tests/improvement-actions.test.tsx`)
+
+## it-779: agents removed (s-1457, 2026-12-24)
+
+- [x] it-779: the Agents page, pickers and stored prompts are removed; fixed base instructions replace them, the refusals are kept, schema 30, and the Autonomy page has "Pause new work" / "Resume" (`tests/agent-removal.test.ts`, `tests/dispatch-pause-action.test.tsx`)

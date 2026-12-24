@@ -13,7 +13,6 @@ export interface ListFilters {
   status?: string;
   projectId?: string;
   type?: string;
-  agentId?: string;
   rating?: string;
   /** First and last day (YYYY-MM-DD, UTC) of the created time. */
   from?: string;
@@ -84,7 +83,7 @@ export function parseListParams(kind: ListKind, source: SearchParamsSource, pref
   if (type && (spec.types instanceof RegExp ? spec.types.test(type) : spec.types?.includes(type))) filters.type = type;
   const rating = get("rating");
   if (rating && spec.ratings?.includes(rating)) filters.rating = rating;
-  for (const name of ["projectId", "agentId"] as const) {
+  for (const name of ["projectId"] as const) {
     const value = get(name);
     if (value && value !== "all" && value.length <= MAX_VALUE_CHARS) filters[name] = value;
   }
@@ -109,7 +108,7 @@ export function pageSize(limit: number | undefined): number {
 
 /** Names of the filters in use, safe to log. Values (above all the search text) are never logged. */
 export function filterNames(filters: ListFilters): string[] {
-  return (["status", "projectId", "type", "agentId", "rating", "from", "to", "q"] as const).filter((name) => filters[name] !== undefined);
+  return (["status", "projectId", "type", "rating", "from", "to", "q"] as const).filter((name) => filters[name] !== undefined);
 }
 
 /** A link that keeps the filters, the page size and any `extra` parameters. Without a cursor it is the first page. */

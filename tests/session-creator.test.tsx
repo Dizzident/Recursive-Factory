@@ -38,7 +38,7 @@ async function linkableIds(projectId: string): Promise<string[]> {
 
 function sessionAt(projectId: string, time: string): string {
   vi.setSystemTime(new Date(time));
-  return createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Link check" }).id;
+  return createSession({ projectId, userId: "u-admin", initialPrompt: "Link check" }).id;
 }
 
 describe("new session: link previous sessions", () => {

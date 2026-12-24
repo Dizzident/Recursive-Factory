@@ -53,7 +53,7 @@ beforeEach(() => {
 describe("change counters", () => {
   it("counts every write of a session, attention item, decision and playbook run", () => {
     let sessionId = "";
-    expect(bumps(() => (sessionId = createSession({ projectId: CORE, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" }).id))).toBeGreaterThan(0);
+    expect(bumps(() => (sessionId = createSession({ projectId: CORE, userId: "u-admin", initialPrompt: "x" }).id))).toBeGreaterThan(0);
     expect(bumps(() => patchSession(sessionId, { waitReason: "later" }))).toBe(1);
 
     let itemId = "";
@@ -89,7 +89,7 @@ describe("change counters", () => {
     const secret = createProject({ name: "Secret", description: "d", githubOrg: "acme", createdByUserId: "u-nobody" }).id;
     const dev = readChangeVersion("u-standard");
     const admin = readChangeVersion("u-admin");
-    createSession({ projectId: secret, userId: "u-nobody", agentId: "a-fullstack", initialPrompt: "x" });
+    createSession({ projectId: secret, userId: "u-nobody", initialPrompt: "x" });
     expect(readChangeVersion("u-standard")).toEqual(dev);
     expect(readChangeVersion("u-admin").changes).toBeGreaterThan(admin.changes);
 
@@ -107,7 +107,7 @@ describe("change counters", () => {
 
   it("forgets a deleted project's counters", async () => {
     const project = createProject({ name: "Gone", description: "d", githubOrg: "acme", createdByUserId: "u-admin" });
-    createSession({ projectId: project.id, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+    createSession({ projectId: project.id, userId: "u-admin", initialPrompt: "x" });
     createAttentionItem({ projectId: project.id, severity: "info", title: "t", detail: "d", membersOnly: true });
     expect(counters(project.id)).toHaveLength(2);
     const projects = readChangeVersion("u-admin").projects;
@@ -127,7 +127,7 @@ describe("GET /api/changes", () => {
 
   it("answers numbers only, for the signed-in user's own scope", async () => {
     expect(await loginWithInternalOAuth("dev", "dev")).toBeTruthy();
-    createSession({ projectId: CORE, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "private words" });
+    createSession({ projectId: CORE, userId: "u-admin", initialPrompt: "private words" });
     const response = await GET();
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");

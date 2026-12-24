@@ -42,7 +42,7 @@ describe("playbook validation", () => {
     );
     expect(bad.ok).toBe(false);
     const errors = !bad.ok ? bad.errors.join(" | ") : "";
-    for (const fragment of ["Name", "Cron", "Unknown collectors", "Max budget", "Max turns", "Timeout", "Window", "Project does not exist", "Agent does not exist", "effort", "Model"]) {
+    for (const fragment of ["Name", "Cron", "Unknown collectors", "Max budget", "Max turns", "Timeout", "Window", "Project does not exist", "stored setup record", "effort", "Model"]) {
       expect(errors, fragment).toContain(fragment);
     }
     expect(listPlaybooks()).toHaveLength(0);
@@ -117,7 +117,7 @@ describe("template seeding", () => {
     expect(seedPlaybookTemplates()).toBe(PLAYBOOK_TEMPLATES.length);
     const playbooks = listPlaybooks({ projectIds: ["p-recursive-factory"] });
     expect(playbooks).toHaveLength(8);
-    expect(playbooks.every((playbook) => playbook.agentId === "a-fullstack")).toBe(true);
+    expect(playbooks.every((playbook) => playbook.agentId === undefined)).toBe(true);
     expect(playbooks.filter((playbook) => playbook.enabled).map((playbook) => playbook.name)).toEqual(["Daily Orchestrator", "Playbook Reviewer"]);
 
     const orchestrator = getPlaybook("pb-daily-orchestrator")!;

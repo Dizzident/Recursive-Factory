@@ -14,7 +14,7 @@ import { listPausedConversations } from "@/lib/agent-host/paused";
 import { REJECTION_HOLD_MS } from "@/lib/autonomy/dispatcher";
 import { canRetryIntegration } from "@/lib/integration";
 import { isPlanJobActive } from "@/lib/plan-job";
-import { getAgentById, getParentRepositoryByProjectId, getProjectById, getSessionById } from "@/lib/mock-db";
+import { getParentRepositoryByProjectId, getProjectById, getSessionById } from "@/lib/mock-db";
 import { CLOSED_SENTENCES, formatSeconds, INTEGRATION_STATUS_LABELS } from "@/lib/session-status";
 import { parsePlanSummary } from "@/lib/session-sim";
 import type { Session } from "@/lib/types";
@@ -35,7 +35,6 @@ export default async function SessionRunnerPage({
   }
 
   const paused = await listPausedConversations(projectId, { appSessionId: session.id });
-  const agent = getAgentById(session.agentId);
   const canViewFullLog = user.role === "power_user" || user.role === "admin";
   const planSummary = session.planSummary ?? parsePlanSummary(session.plan);
   const canManageClaudeLogin = user.role === "power_user" || user.role === "admin";
@@ -75,7 +74,7 @@ export default async function SessionRunnerPage({
       <header className="rf-panel p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-bold uppercase tracking-wider text-accentAlt">{agent?.name ?? "Unknown Agent"}</h1>
+            <h1 className="text-xl font-bold uppercase tracking-wider text-accentAlt">Session</h1>
             <p className="text-xs text-muted">Session ID: {session.id}</p>
           </div>
           <div className="flex items-center gap-3">

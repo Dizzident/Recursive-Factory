@@ -105,7 +105,7 @@ export default async function DashboardPage({
 
       <div>
         <h1 className="text-3xl font-bold uppercase tracking-wider">WELCOME_BACK, COMMANDER.</h1>
-        <p className="text-sm text-muted">System diagnostics nominal. Active agents ready for deployment.</p>
+        <p className="text-sm text-muted">System diagnostics nominal.</p>
       </div>
 
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
@@ -169,7 +169,7 @@ export default async function DashboardPage({
                       <Link href={`/projects/${session.projectId}/sessions/${session.sessionId}`}>{session.projectName}</Link>
                     </p>
                     <p className="text-xs text-muted">
-                      {session.agentName} · {session.sessionId}
+                      {session.sessionId}
                     </p>
                   </div>
                   {session.stalled ? (

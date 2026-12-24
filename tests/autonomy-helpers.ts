@@ -12,7 +12,6 @@ export function executingSession(options: { prompt?: string; idle?: boolean; las
   const session = createSession({
     projectId: options.projectId ?? PROJECT,
     userId: "u-admin",
-    agentId: "a-fullstack",
     initialPrompt: options.prompt ?? "Add a settings toggle"
   });
   setSessionPlan(session.id, "Steps:\n1. Add the toggle");
