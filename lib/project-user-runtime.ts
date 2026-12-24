@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, chownSync, closeSync, constants, existsSync, fchmodSync, fchownSync, lstatSync, mkdirSync, openSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, constants, existsSync, fchmodSync, fchownSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { execFile, spawn, spawnSync } from "node:child_process";
 
@@ -95,13 +95,51 @@ function runSystem(command: string, args: string[], as?: { uid: number; gid: num
   };
 }
 
-function getPasswdByUser(username: string): { uid: number; gid: number; home: string } | undefined {
-  const result = runSystem("getent", ["passwd", username]);
-  if (result.status !== 0 || !result.stdout.trim()) {
+/** How many fields an entry has, and which of them are ids, in each local account file. */
+const ACCOUNT_FILES = { passwd: { fields: 7, ids: [2, 3] }, group: { fields: 4, ids: [2] } } as const;
+
+/**
+ * The entry for `key` (a name, or a user or group id) read from the local account file, only where that is the answer
+ * `getent` would give: nsswitch.conf asks `files` first. It spares a process on every command run for a project. The
+ * file is read each time and nothing is kept, so a removed or recreated user is seen at once. `undefined` means "ask
+ * getent", also when there is no entry, because a later source may have one.
+ */
+export function readLocalAccount(database: keyof typeof ACCOUNT_FILES, key: string, etcDir = "/etc"): string[] | undefined {
+  const { fields, ids } = ACCOUNT_FILES[database];
+  try {
+    const sources = readFileSync(join(etcDir, "nsswitch.conf"), "utf8")
+      .split("\n")
+      .map((line) => line.split("#")[0].trim())
+      .filter((line) => line.startsWith(`${database}:`));
+    const [first, next] = (sources[0]?.slice(database.length + 1).trim() ?? "").split(/\s+/);
+    // An action such as [SUCCESS=continue] after `files` means its answer is not final.
+    if (sources.length !== 1 || first !== "files" || next?.startsWith("[")) {
+      return undefined;
+    }
+    const column = /^\d+$/.test(key) ? 2 : 0;
+    const entry = readFileSync(join(etcDir, database), "utf8")
+      .split("\n")
+      .map((line) => line.split(":"))
+      .find((parts) => parts[column] === key);
+    return entry && entry.length === fields && ids.every((id) => /^\d+$/.test(entry[id])) ? entry : undefined;
+  } catch {
     return undefined;
   }
-  const parts = result.stdout.trim().split(":");
-  if (parts.length < 7) {
+}
+
+/** The fields of a user's or group's entry, or `undefined` when there is none. */
+function lookupAccount(database: keyof typeof ACCOUNT_FILES, key: string): string[] | undefined {
+  const local = readLocalAccount(database, key);
+  if (local) {
+    return local;
+  }
+  const result = runSystem("getent", [database, key]);
+  return result.status === 0 && result.stdout.trim() ? result.stdout.trim().split(":") : undefined;
+}
+
+function getPasswdByUser(username: string): { uid: number; gid: number; home: string } | undefined {
+  const parts = lookupAccount("passwd", username);
+  if (!parts || parts.length < 7) {
     return undefined;
   }
   return {
@@ -112,12 +150,8 @@ function getPasswdByUser(username: string): { uid: number; gid: number; home: st
 }
 
 function getPasswdByUid(uid: number): { username: string; uid: number; gid: number; home: string } | undefined {
-  const result = runSystem("getent", ["passwd", String(uid)]);
-  if (result.status !== 0 || !result.stdout.trim()) {
-    return undefined;
-  }
-  const parts = result.stdout.trim().split(":");
-  if (parts.length < 7) {
+  const parts = lookupAccount("passwd", String(uid));
+  if (!parts || parts.length < 7) {
     return undefined;
   }
   return {
@@ -129,12 +163,7 @@ function getPasswdByUid(uid: number): { username: string; uid: number; gid: numb
 }
 
 function ensureGroup(gid: number, groupName: string): void {
-  const byId = runSystem("getent", ["group", String(gid)]);
-  if (byId.status === 0 && byId.stdout.trim()) {
-    return;
-  }
-  const byName = runSystem("getent", ["group", groupName]);
-  if (byName.status === 0 && byName.stdout.trim()) {
+  if (lookupAccount("group", String(gid)) || lookupAccount("group", groupName)) {
     return;
   }
   const created = runSystem("groupadd", ["-g", String(gid), groupName]);
