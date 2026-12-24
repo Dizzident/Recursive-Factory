@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { descriptionOverlap, findDuplicate } from "@/lib/autonomy/task-similarity";
+import { descriptionOverlap, DUPLICATE_OVERLAP, findDuplicate } from "@/lib/autonomy/task-similarity";
 import { buildReflectionPrompt, MAX_NEW_TASKS_FROM_IMPROVEMENT, selectNewImprovements } from "@/lib/claude/session-reflection";
 
 describe("near-duplicate improvement tasks", () => {
@@ -24,6 +24,27 @@ describe("near-duplicate improvement tasks", () => {
 
   it("ignores descriptions too short to compare", () => {
     expect(descriptionOverlap("Fix it", "Fix it")).toBe(0);
+  });
+});
+
+describe("descriptions that mention ip-", () => {
+  it("matches two tasks that name the same instruction proposal", () => {
+    const title = "Add a builder instruction (ip-10) to docs/security/builder-instructions.md";
+    expect(descriptionOverlap(title, title.toUpperCase())).toBeGreaterThanOrEqual(DUPLICATE_OVERLAP);
+  });
+
+  // Each pair has "ip-" on one side only, so reading the word as an id would drop the score to 0.
+  it.each([
+    ["Log the ip-address of failed sign-ins", "Log the address of failed sign-ins", 0.75],
+    ["Rate limit ip-based login attempts", "Rate limit the login attempts per account", 0.8],
+    ["Restart the health check on ip-10-0-0-1", "Restart the health check on the worker", 0.75]
+  ])("does not read an ordinary word or host name as an id: %s", (a, b, score) => {
+    expect(descriptionOverlap(a, b)).toBe(score);
+    expect(descriptionOverlap(b, a)).toBe(score);
+  });
+
+  it("scores titles without ids by their words", () => {
+    expect(descriptionOverlap("Show the waiting reason on the session page", "Show the waiting reason on the project list")).toBe(0.6);
   });
 });
 

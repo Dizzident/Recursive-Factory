@@ -156,6 +156,21 @@ describe("flagging already-fixed tasks", () => {
     });
   });
 
+  it("flags a queued instruction task when a deployed task names the same proposal", () => {
+    const title = "Add a builder instruction (ip-10) to docs/security/builder-instructions.md";
+    const fixId = deployedFix(COMMIT_A, title);
+    const queued = createDocumentationTask({
+      projectId: PROJECT,
+      ownerPlaybookId: "pb-s",
+      runId: "instructions:ip-10",
+      title,
+      proposedChange: "Add the rule.",
+      docChange: { files: [{ path: "docs/security/builder-instructions.md" }], reason: "Recurring correction (ip-10)" }
+    })!;
+    expect(triageQueue(PROJECT, ancestor(false)).suspected).toEqual([{ taskId: queued.id, fixedByTaskId: fixId }]);
+    expect(findDecisionByKey(PROJECT, `close_task:${queued.id}:${fixId}`)).toMatchObject({ status: "open" });
+  });
+
   it("does not flag when the source session already had the fix", () => {
     deployedFix(COMMIT_A);
     reflected(COMMIT_B);
