@@ -72,25 +72,34 @@ export function statusForFailure(result: Extract<ClaudeOneShotResult, { ok: fals
  * What the app itself can say about a run stopped at its turn limit, with no further Claude call. It takes numbers and
  * collector ids only, never collector output.
  */
-function turnLimitRecord(input: { turnsUsed?: number; maxTurns: number; costUsd?: number; returned: string[]; failed: string[] }): string {
+function turnLimitRecord(input: { turnsUsed?: number; maxTurns: number; costUsd?: number; returned: string[]; unavailable: string[]; failed: string[] }): string {
   const cost = input.costUsd === undefined ? "unknown" : `$${input.costUsd.toFixed(2)}`;
   return [
     "Partial record written by the app: the run stopped at its turn limit",
     `(turns used: ${input.turnsUsed ?? "unknown"} of a limit of ${input.maxTurns}; cost: ${cost}).`,
-    `Collectors that returned: ${input.returned.join(", ") || "none"}.`,
+    `Collectors that ran without error (data may still be incomplete): ${input.returned.join(", ") || "none"}.`,
+    `Collectors with no data: ${input.unavailable.join(", ") || "none"}.`,
     `Collectors that failed: ${input.failed.join(", ") || "none"}.`,
-    "There are no findings."
+    "No report was written, so findings are unknown."
   ].join(" ");
 }
 
-/** The collectors to run, each noting its id in `failed` when it throws (`runCollectors` turns that into a note). */
-function trackFailures(ids: readonly PlaybookCollectorId[], overrides: PlaybookRunnerDeps["collectors"], failed: Set<PlaybookCollectorId>) {
+/**
+ * The collectors to run, each noting its id in `failed` when it throws (`runCollectors` turns that into a note), or in
+ * `unavailable` when it says it could read nothing.
+ */
+function trackOutcomes(
+  ids: readonly PlaybookCollectorId[],
+  overrides: PlaybookRunnerDeps["collectors"],
+  unavailable: Set<PlaybookCollectorId>,
+  failed: Set<PlaybookCollectorId>
+) {
   return Object.fromEntries(
     ids.map((id): [PlaybookCollectorId, CollectorFn] => [
       id,
       async (context) => {
         try {
-          return await (overrides?.[id] ?? COLLECTORS[id])(context);
+          return await (overrides?.[id] ?? COLLECTORS[id])({ ...context, markUnavailable: () => unavailable.add(id) });
         } catch (error) {
           failed.add(id);
           throw error;
@@ -183,11 +192,12 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
     const cycle = run.workflowKey ? { runId: run.workflowKey.split(":")[0] } : undefined;
     // The Quality Manager checks what was merged, which is on rf/integration and not yet on the shared checkout.
     const codeRoot = playbook.templateKey === QUALITY_MANAGER_TEMPLATE_KEY ? ownerCodeRoot(playbook.projectId) : undefined;
+    const unavailableCollectors = new Set<PlaybookCollectorId>();
     const failedCollectors = new Set<PlaybookCollectorId>();
     const collected = await runCollectors(
       playbook.collectors,
       { project, playbook, now: startedAt, cycle, repoRoot: codeRoot },
-      trackFailures(playbook.collectors, deps.collectors, failedCollectors)
+      trackOutcomes(playbook.collectors, deps.collectors, unavailableCollectors, failedCollectors)
     );
     const example = playbook.includeReferenceExample ? referenceExampleText(playbook.id) : undefined;
     const variables = {
@@ -230,7 +240,8 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
               turnsUsed: result.numTurns,
               maxTurns: playbook.budget.maxTurns,
               costUsd: result.costUsd,
-              returned: Object.keys(collected).filter((id) => !failedCollectors.has(id as PlaybookCollectorId)),
+              returned: (Object.keys(collected) as PlaybookCollectorId[]).filter((id) => !unavailableCollectors.has(id) && !failedCollectors.has(id)),
+              unavailable: [...unavailableCollectors],
               failed: [...failedCollectors]
             })
           : undefined;

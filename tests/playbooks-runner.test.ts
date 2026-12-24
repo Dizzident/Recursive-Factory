@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
@@ -8,11 +10,15 @@ import {
   listImprovementTasks,
   listPlaybookRuns
 } from "@/lib/mock-db";
+import { collectAppLogs } from "@/lib/playbooks/collectors/app-logs";
+import { collectNpmAudit } from "@/lib/playbooks/collectors/security";
 import { applyPlaybookReport, digestTitle } from "@/lib/playbooks/output";
 import { buildPlaybookSystemPrompt, executePlaybookRun, renderPromptTemplate, startPlaybookRun, statusForFailure } from "@/lib/playbooks/runner";
+import type { PlaybookRunnerDeps } from "@/lib/playbooks/runner";
 import { PLAYBOOK_REPORT_SCHEMA, parsePlaybookReport } from "@/lib/playbooks/schema";
 import type { PlaybookReport } from "@/lib/types";
 import { makePlaybook } from "./playbooks-helpers";
+import { makeTempDir } from "./temp";
 
 const USAGE = { inputTokens: 100, outputTokens: 50, cacheCreationTokens: 10, cacheReadTokens: 20 };
 
@@ -162,7 +168,7 @@ describe("running a playbook", () => {
     numTurns: 8
   };
 
-  async function runStopped(result: ClaudeOneShotResult, overrides: Parameters<typeof makePlaybook>[0] = {}) {
+  async function runStopped(result: ClaudeOneShotResult, overrides: Parameters<typeof makePlaybook>[0] = {}, collectors: PlaybookRunnerDeps["collectors"] = {}) {
     const playbook = makePlaybook({ promptTemplate: "x", budget: { maxBudgetUsd: 0.4, maxTurns: 7, timeoutMinutes: 3 }, ...overrides });
     const started = startPlaybookRun(playbook.id, { trigger: "schedule" }, {
       oneShot: async () => result,
@@ -170,7 +176,8 @@ describe("running a playbook", () => {
         app_logs: () => "password=hunter2hunter2 collected-output-marker",
         costs: () => {
           throw new Error("token=abc123secret collector-error-marker");
-        }
+        },
+        ...collectors
       }
     });
     await waitForBackgroundJobsForTests();
@@ -186,9 +193,10 @@ describe("running a playbook", () => {
       expect(text).toContain("error_max_turns");
       expect(text).toContain("turns used: 8 of a limit of 7");
       expect(text).toContain("cost: $0.21");
-      expect(text).toContain("Collectors that returned: app_logs.");
+      expect(text).toContain("Collectors that ran without error (data may still be incomplete): app_logs.");
       expect(text).toContain("Collectors that failed: costs.");
-      expect(text).toContain("no findings");
+      expect(text).toContain("No report was written, so findings are unknown.");
+      expect(text).not.toContain("There are no findings");
       for (const hidden of ["collected-output-marker", "collector-error-marker", "hunter2hunter2", "abc123secret"]) {
         expect(text).not.toContain(hidden);
       }
@@ -201,7 +209,8 @@ describe("running a playbook", () => {
     const { run } = await runStopped({ ...turnLimit, numTurns: undefined, costUsd: undefined });
     expect(run.error).toContain("turns used: unknown of a limit of 7");
     expect(run.error).toContain("cost: unknown");
-    expect(run.error).toContain("Collectors that returned: none.");
+    expect(run.error).toContain("Collectors that ran without error (data may still be incomplete): none.");
+    expect(run.error).toContain("Collectors with no data: none.");
     expect(run.error).toContain("Collectors that failed: none.");
   });
 
@@ -209,7 +218,7 @@ describe("running a playbook", () => {
     const { run } = await runStopped({ ...turnLimit, reason: "very long reason ".repeat(300) }, { collectors: ["app_logs", "costs"] });
     expect(run.error!.length).toBeLessThanOrEqual(2000);
     expect(run.error).toContain("Collectors that failed: costs.");
-    expect(run.error!.endsWith("There are no findings.")).toBe(true);
+    expect(run.error!.endsWith("No report was written, so findings are unknown.")).toBe(true);
   });
 
   it("adds no turn-limit record to budget or wall-clock timeout stops", async () => {
@@ -222,6 +231,44 @@ describe("running a playbook", () => {
       expect(run.error).toBe(result.ok ? "" : result.reason);
       expect(item.detail).toBe(run.error);
     }
+  });
+
+  it("lists a collector that returned an unavailable note as having no data, not as having run", async () => {
+    const root = makeTempDir("rf-turn-limit-audit-");
+    writeFileSync(join(root, "package-lock.json"), "{}");
+    const outcomes = [
+      async () => ({ code: 1, stdout: "", stderr: "offline-marker" }),
+      async (): Promise<never> => {
+        throw new Error("offline-marker");
+      }
+    ];
+    for (const [index, runCommand] of outcomes.entries()) {
+      const playbook = makePlaybook({ name: `audit ${index}`, promptTemplate: "{{npm_audit}}", collectors: ["npm_audit", "costs"] });
+      let prompt = "";
+      const started = startPlaybookRun(playbook.id, { trigger: "manual" }, {
+        oneShot: async (input) => {
+          prompt = input.prompt;
+          return turnLimit;
+        },
+        collectors: {
+          npm_audit: (context) => collectNpmAudit({ ...context, repoRoot: root, runCommand }),
+          costs: () => "spend"
+        }
+      });
+      await waitForBackgroundJobsForTests();
+      expect(prompt).toContain("Treat as unknown, not as clean.");
+      const run = getPlaybookRun(started.ok ? started.run.id : "")!;
+      expect(run.error).toContain("Collectors that ran without error (data may still be incomplete): costs.");
+      expect(run.error).toContain("Collectors with no data: npm_audit.");
+      expect(run.error).not.toContain("offline-marker");
+    }
+  });
+
+  it("lists the log collector as having no data when no log file covers the window", async () => {
+    const empty = makeTempDir("rf-turn-limit-logs-");
+    const { run } = await runStopped(turnLimit, { collectors: ["app_logs"] }, { app_logs: (context) => collectAppLogs(context, empty) });
+    expect(run.error).toContain("Collectors that ran without error (data may still be incomplete): none.");
+    expect(run.error).toContain("Collectors with no data: app_logs.");
   });
 
   // No person has accepted telling a run its turn limit (a report on partial checks could be saved as completed).

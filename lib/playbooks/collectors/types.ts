@@ -6,6 +6,8 @@ export interface CollectorContext {
   now: Date;
   /** Set when a workflow step started the run: collectors about "other runs" keep to that workflow run. */
   cycle?: { runId: string };
+  /** Called by a collector that returns a note instead of data because it could read nothing. */
+  markUnavailable?: () => void;
   /** Test seam: the repository to read instead of the project's shared checkout. */
   repoRoot?: string;
   /** Test seam: environment to inspect instead of process.env. */

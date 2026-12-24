@@ -104,6 +104,7 @@ export async function collectAppLogs(context: CollectorContext, logDir: string =
   const since = new Date(context.now.getTime() - context.playbook.windowHours * 3_600_000);
   const files = logFilesForWindow(logDir, since, context.now);
   if (!files.length) {
+    context.markUnavailable?.();
     return `No application log files cover the last ${context.playbook.windowHours} hours.`;
   }
 
