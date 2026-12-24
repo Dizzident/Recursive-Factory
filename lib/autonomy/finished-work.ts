@@ -5,6 +5,8 @@ import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy"
 import type { AcceptanceChecks, GateOutcome } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
+import { buildProfileHandBackMessage, canEnforce, describeProfileItem, judgeChangedFiles, parseProfileContent, unmetEnforced } from "@/lib/developer-profile";
+import type { ProfileItem } from "@/lib/developer-profile";
 import { buildHandBackMessage, handBackDetail, INTEGRATION_BRANCH, isCommitId, isHandedBack } from "@/lib/integration-state";
 import { handBackBranch, refreshHandBack } from "@/lib/integration-handback";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
@@ -14,7 +16,7 @@ import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-revie
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { recordTestRun } from "@/lib/playbooks/test-reruns";
 import { describeInstructionCandidates, instructionVersionKey } from "@/lib/playbooks/builder-instructions";
-import { findDecisionByKey, getParentRepositoryByProjectId, getSessionById, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
+import { findDecisionByKey, getDeveloperProfile, getParentRepositoryByProjectId, getSessionById, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { hasPackageScript } from "@/lib/package-scripts";
 import { areasFromPaths, changedPathsFromPlanText } from "@/lib/dispatch/areas";
 import { redactText } from "@/lib/playbooks/text";
@@ -22,7 +24,7 @@ import { runAsProjectUserAsync } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import { sessionWorkingDirectory, sharedCheckoutPath } from "@/lib/session-workspace";
 import { transitionSession } from "@/lib/session-lifecycle";
-import type { Session, SessionReviewRecord } from "@/lib/types";
+import type { DeveloperProfileContent, Session, SessionReviewRecord } from "@/lib/types";
 import { evaluateDeliveryTurn } from "@/lib/workflows/delivery";
 
 const logger = getLogger("autonomy.finished-work");
@@ -34,9 +36,19 @@ const TYPECHECK_TIMEOUT_MS = 5 * 60_000;
 const TEST_TIMEOUT_MS = 30 * 60_000;
 const LINT_TIMEOUT_MS = 5 * 60_000;
 const OUTPUT_TAIL = 1500;
+/** More than any real list of changed files; a longer one counts as unreadable, never as cut short. */
+const MAX_FILE_LIST_BYTES = 4 * 1024 * 1024;
 
 /** Runs a command in the project's checkout as the project user. Injected in tests. */
-export type CheckoutRunner = (input: { projectId: string; cwd: string; command: "git" | "npm"; args: string[]; timeoutMs: number; env?: NodeJS.ProcessEnv }) => Promise<AsyncRunResult>;
+export type CheckoutRunner = (input: {
+  projectId: string;
+  cwd: string;
+  command: "git" | "npm";
+  args: string[];
+  timeoutMs: number;
+  env?: NodeJS.ProcessEnv;
+  maxStdoutBytes?: number;
+}) => Promise<AsyncRunResult & { overflowed?: boolean }>;
 
 export const defaultCheckoutRunner: CheckoutRunner = (input) => runAsProjectUserAsync(input);
 
@@ -498,6 +510,90 @@ export function isReviewable(inspection: AcceptanceChecks): boolean {
 }
 
 /**
+ * The files the session's commits add or change, a renamed file under its new name and no deleted one, from the same
+ * base `recordChangedAreas` uses. Names only: no file is opened. Undefined when they cannot be told, or when the branch
+ * is no longer at the commit the checks ran on. Agents can move the local refs, so this is not tamper-proof
+ * (docs/security/threat-model.md).
+ */
+async function readAddedOrChangedFiles(session: Session, inspection: CheckoutInspection, deps: FinishedWorkDeps): Promise<string[] | undefined> {
+  const runner = deps.runner ?? defaultCheckoutRunner;
+  const cwd = sessionWorkingDirectory(session);
+  const git = (args: string[]) =>
+    runner({
+      projectId: session.projectId,
+      cwd,
+      command: "git",
+      args,
+      timeoutMs: GIT_TIMEOUT_MS,
+      env: { GIT_GRAFT_FILE: "/dev/null" } as unknown as NodeJS.ProcessEnv,
+      maxStdoutBytes: MAX_FILE_LIST_BYTES
+    });
+  const head = async () => {
+    const result = await git(["--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}"]);
+    return result.status === 0 ? result.stdout.trim() : "";
+  };
+  const commit = inspection.commit;
+  if (!commit || (await head()) !== commit) return undefined;
+  /** The names a base's diff lists; undefined when it could not be read in full. */
+  const changedSince = async (base: string) => {
+    const result = await git(["--no-replace-objects", "-c", "core.commitGraph=false", "diff", "--name-only", "--no-renames", "--no-relative", "--diff-filter=d", "--ignore-submodules=none", "-z", `${base}...${commit}`, "--"]);
+    return result.status !== 0 || result.timedOut || result.overflowed ? undefined : result.stdout.split("\0").filter(Boolean);
+  };
+  // Since the commit the app recorded as the session's start: a stale integration branch cannot then count other work.
+  const own = await changedSince(session.baseCommit ?? `origin/${inspection.defaultBranch}`);
+  if (!own && session.baseCommit) return undefined;
+  // Since the integration branch: other sessions' accepted work merged into this branch is not counted.
+  const unmerged = await changedSince(`refs/heads/${INTEGRATION_BRANCH}`);
+  if (!unmerged) return own;
+  if (!own) return unmerged;
+  // Nothing left although files changed: the integration branch may have been moved onto this work.
+  if (!unmerged.length && own.length) return undefined;
+  const counted = new Set(unmerged);
+  return own.filter((file) => counted.has(file));
+}
+
+interface ProfileCheck {
+  /** What a person or the activity list is told; empty without a profile or without findings. */
+  note: string;
+  unmet: ProfileItem[];
+  /** The profile or the changed files could not be read, and something in the profile may be enforced. */
+  unreadable: boolean;
+}
+
+const NO_PROFILE: ProfileCheck = { note: "", unmet: [], unreadable: false };
+
+/** Checks finished work against the project's developer profile. Never throws: what it cannot tell, it says. */
+async function checkDeveloperProfile(session: Session, inspection: CheckoutInspection, deps: FinishedWorkDeps): Promise<ProfileCheck> {
+  const { id: sessionId, projectId } = session;
+  // Unknown until the profile is read: an unreadable one may enforce anything.
+  let content: DeveloperProfileContent | undefined;
+  const report = (note: string) => recordAutopilotEvent({ projectId, ruleId: "developer_profile", kind: "recorded", summary: `Developer profile check of ${sessionId}`, outcome: note, refs: { sessionId } });
+  try {
+    const profile = getDeveloperProfile(projectId);
+    if (!profile) return NO_PROFILE;
+    const parsed = parseProfileContent(profile);
+    // A stored profile that the word check would refuse today still counts as unreadable: fail closed.
+    if (!parsed.ok) throw new Error("The stored developer profile is not valid.");
+    content = parsed.content;
+    if (inspection.commitsAhead <= 0) return NO_PROFILE;
+    const files = await readAddedOrChangedFiles(session, inspection, deps);
+    if (!files) throw new Error("The changed files could not be read.");
+    const items = judgeChangedFiles(content, files, inspection);
+    if (!items.length) return NO_PROFILE;
+    const lines = items.map(describeProfileItem);
+    report(lines.join(" | "));
+    // "Note only" findings stay in the activity list.
+    const shown = items.filter((item) => item.mode !== "note").map((item) => `- ${describeProfileItem(item)}`);
+    return { note: shown.length ? redactText(`Developer profile:\n${shown.join("\n")}`) : "", unmet: unmetEnforced(items), unreadable: false };
+  } catch (error) {
+    logger.warn("could not check finished work against the developer profile", { projectId, sessionId, error: serializeError(error) });
+    const note = "The app could not check this work against the developer profile: the profile or the list of changed files could not be read.";
+    report(note);
+    return { note, unmet: [], unreadable: content ? canEnforce(content) : true };
+  }
+}
+
+/**
  * Phase 3, after the owners' reviews (`review`; "none" when no owner is affected): hand back once with every reason,
  * ask a person, or accept per the session_acceptance rule.
  */
@@ -522,6 +618,7 @@ export async function concludeFinishedTurn(
     sessionId,
     ...(instructions.length ? { instructionVersions: instructions.map(instructionVersionKey) } : {})
   };
+  let profile = NO_PROFILE;
   /** Stores what was judged, for the integration review; only where this turn's work is not handed back. */
   const record = async (): Promise<{ reviewedCommit?: string }> => {
     const stored = await reviewRecordOf(sessionId, inspection, review, deps);
@@ -535,7 +632,7 @@ export async function concludeFinishedTurn(
       dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
       title: `Review finished work: ${title}`,
       question: "The agent says it has finished. Do you want to accept its work?",
-      context: `${reason}\n\n${plainChecks(inspection)}${more ? `\n\n${more}` : ""}${instructionNote}`,
+      context: `${reason}\n\n${plainChecks(inspection)}${more ? `\n\n${more}` : ""}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`,
       options: acceptOptions(),
       ruleId,
       link,
@@ -569,6 +666,8 @@ export async function concludeFinishedTurn(
       log.warn("could not hand unfinished work back to its session", { reason: started.reason });
     }
   }
+
+  profile = await checkDeveloperProfile(getSessionById(sessionId)!, inspection, deps);
 
   let ownerNote = "";
   let ownerHardStop = false;
@@ -644,6 +743,31 @@ export async function concludeFinishedTurn(
   const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });
   const actor = autopilotActorUserId(projectId);
 
+  // The developer profile only acts where the work would otherwise be accepted, so it puts off no other question: what it
+  // does not meet goes back to the agent, counted with the unfinished work (never reset for the session), or to a person.
+  if (gate.outcome === "auto" && actor && profile.unreadable) {
+    return await askForDecision("The app could not check this work against the developer profile, so it cannot accept it on its own.", "developer_profile", ownerNote);
+  }
+  if (gate.outcome === "auto" && actor && profile.unmet.length) {
+    const limit = Math.min(MAX_UNFINISHED_HANDBACKS, policy.rules.escalation.maxFailures);
+    if (!overBudget && !asksForPerson(turn.lastText ?? "") && failureCount("unfinished", sessionId) < limit) {
+      const started = await (deps.startAgent ?? startAgentInBackground)({ sessionId, message: buildProfileHandBackMessage(profile.unmet) });
+      if (started.ok) {
+        const attempts = recordFailure("unfinished", sessionId);
+        const reasons = profile.unmet.map(describeProfileItem);
+        recordAutopilotEvent({ projectId, ruleId: "developer_profile", kind: "automatic", summary: `Sent ${sessionId} back to meet the developer profile (round ${attempts})`, outcome: reasons.join(" | "), refs: { sessionId } });
+        log.info("work handed back for the developer profile", { attempts, items: reasons.length });
+        return { action: "unfinished_handed_back", sessionId, reasons };
+      }
+      log.warn("could not hand work back for the developer profile", { reason: started.reason });
+    }
+    return await askForDecision(
+      "The work does not meet the developer profile, and the app has not sent it back (it was sent back often enough already, the budget does not allow it, the agent asked for a person, or it could not be restarted). Accept it only if you want it as it is; otherwise ask the agent to keep going, or stop it.",
+      "developer_profile",
+      ownerNote
+    );
+  }
+
   if (gate.outcome === "auto" && actor) {
     await record();
     transitionSession(sessionId, "completed", { actorUserId: actor });
@@ -675,7 +799,7 @@ export async function concludeFinishedTurn(
     question: "The agent says it has finished. Do you want to accept its work?",
     context: `${reason}\n\n${plainChecks(inspection)}${inspection.typecheckOutput && inspection.typecheck === "failed" ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
       inspection.testsOutput && inspection.tests === "failed" ? `\n\nTest output:\n${inspection.testsOutput}` : ""
-    }${inspection.lintOutput && inspection.lint === "failed" ? `\n\nLint output:\n${inspection.lintOutput}` : ""}${escalation}${ownerNote}`,
+    }${inspection.lintOutput && inspection.lint === "failed" ? `\n\nLint output:\n${inspection.lintOutput}` : ""}${escalation}${ownerNote}${profile.note ? `\n\n${profile.note}` : ""}`,
     options: acceptOptions(),
     ruleId: gate.ruleId,
     link,

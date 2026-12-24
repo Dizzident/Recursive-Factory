@@ -63,6 +63,9 @@ import type {
   PlaybookConfigSnapshot,
   PlaybookProposal,
   PlaybookVersion,
+  DeveloperProfile,
+  DeveloperProfileContent,
+  DeveloperProfileVersion,
   AcceptedInstructions,
   InstructionProposal,
   ProposalGrade,
@@ -128,13 +131,15 @@ const TYPE_PLAYBOOK_VERSION = "playbook_version";
 const TYPE_PLAYBOOK_PROPOSAL = "playbook_proposal";
 const TYPE_INSTRUCTION_PROPOSAL = "instruction_proposal";
 const TYPE_REFERENCE_EXAMPLE = "reference_example";
+const TYPE_DEVELOPER_PROFILE = "developer_profile";
+const TYPE_DEVELOPER_PROFILE_VERSION = "developer_profile_version";
 const TYPE_FEEDBACK = "feedback";
 const TYPE_INTERVENTION_POLICY = "intervention_policy";
 const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "25";
+export const CURRENT_DATA_SCHEMA_VERSION = "26";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -611,6 +616,79 @@ function deleteRecord(type: string, id: string): void {
   const removed = WATCHED_TYPES.has(type) ? getRecord<unknown>(type, id) : undefined;
   db().prepare("DELETE FROM records WHERE type = ? AND id = ?").run(type, id);
   if (removed) countChange(type, removed);
+}
+
+// --- Developer profile: one per project, a version per save (lib/developer-profile.ts) ---
+
+/** Metadata key of the newest loosening already listed in a daily digest; deleted with the project. */
+const developerProfileDigestKey = (projectId: string) => `developer_profile_digest:${projectId}`;
+
+export function readDeveloperProfileDigestMark(projectId: string): string | undefined {
+  return getMetadata(developerProfileDigestKey(projectId));
+}
+
+export function writeDeveloperProfileDigestMark(projectId: string, createdAt: string): void {
+  setMetadata(developerProfileDigestKey(projectId), createdAt);
+}
+
+/** Throws when the stored record cannot be read: a gate must not take that for "no profile". */
+export function getDeveloperProfile(projectId: string): DeveloperProfile | undefined {
+  return getRecord<DeveloperProfile>(TYPE_DEVELOPER_PROFILE, projectId);
+}
+
+/**
+ * Saves a person's edit as the next version. `expectedVersion` is the version the person was shown (0 for none): a save
+ * made from an older one is refused. The only caller is the profile screen's action, which checks who may save what;
+ * the text reaches planner and builder prompts, so nothing automatic may call this.
+ */
+export function saveDeveloperProfile(input: {
+  projectId: string;
+  content: DeveloperProfileContent;
+  expectedVersion: number;
+  note: string;
+  author: string;
+  loosened: string[];
+}): { ok: true; profile: DeveloperProfile } | { ok: false; reason: "stale" } {
+  const save = db().transaction(() => {
+    const current = getDeveloperProfile(input.projectId);
+    if ((current?.version ?? 0) !== input.expectedVersion) return { ok: false as const, reason: "stale" as const };
+    const now = new Date().toISOString();
+    const number = input.expectedVersion + 1;
+    const profile: DeveloperProfile = {
+      id: input.projectId,
+      projectId: input.projectId,
+      version: number,
+      languages: input.content.languages,
+      unmatched: input.content.unmatched,
+      createdAt: current?.createdAt ?? now,
+      updatedAt: now
+    };
+    upsertRecord(TYPE_DEVELOPER_PROFILE, profile.id, profile);
+    const version: DeveloperProfileVersion = {
+      id: `${input.projectId}@${number}`,
+      projectId: input.projectId,
+      number,
+      content: input.content,
+      note: input.note,
+      author: input.author,
+      loosened: input.loosened,
+      createdAt: now
+    };
+    upsertRecord(TYPE_DEVELOPER_PROFILE_VERSION, version.id, version);
+    return { ok: true as const, profile };
+  });
+  return save.immediate();
+}
+
+export function getDeveloperProfileVersion(projectId: string, number: number): DeveloperProfileVersion | undefined {
+  return getRecord<DeveloperProfileVersion>(TYPE_DEVELOPER_PROFILE_VERSION, `${projectId}@${number}`);
+}
+
+/** The versions that loosened the profile after `since`, oldest first. */
+export function listDeveloperProfileLoosenings(projectId: string, since: string): DeveloperProfileVersion[] {
+  return listRecords<DeveloperProfileVersion>(TYPE_DEVELOPER_PROFILE_VERSION)
+    .filter((version) => version.projectId === projectId && version.loosened.length > 0 && version.createdAt > since)
+    .sort((a, b) => a.number - b.number);
 }
 
 // --- Change counters: open pages compare them to know when to refetch (app/api/changes) ---
@@ -1486,7 +1564,8 @@ function listIndexStatements(): string[] {
     ["investigation_project", "investigation", [json("projectId"), "created_at", "id"]],
     ["feedback_created", "feedback", ["created_at", "id"]],
     ["feedback_subject", "feedback", [json("subjectId")]],
-    ["usage_ref", "claude_usage", [json("projectId"), json("refId")]]
+    ["usage_ref", "claude_usage", [json("projectId"), json("refId")]],
+    ["developer_profile_version", "developer_profile_version", [json("projectId"), "created_at", "id"]]
   ];
   // `type` leads every index, so SQLite prefers them to the plain type index, which would have to sort.
   return indexes.map(([name, type, columns]) => `CREATE INDEX IF NOT EXISTS idx_list_${name} ON records(type, ${columns.join(", ")}) WHERE type = '${type}'`);
@@ -1768,6 +1847,17 @@ function applyUpgradeToV25(): void {
   db().exec("DROP INDEX IF EXISTS idx_list_attention_status; DROP INDEX IF EXISTS idx_list_attention_project");
 }
 
+/**
+ * v26: the developer profile and its versions, two new record types. No stored record changes; only the index of the
+ * paged version history. Older code does not know the profile, so it must not run on the database. Safe to run twice and
+ * on an empty database.
+ */
+function applyUpgradeToV26(): void {
+  for (const statement of listIndexStatements()) {
+    db().exec(statement);
+  }
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1871,6 +1961,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 24) {
     applyUpgradeToV25();
+    return;
+  }
+  if (fromVersion === 25) {
+    applyUpgradeToV26();
     return;
   }
 
@@ -4811,6 +4905,12 @@ export function saveInstructionProposal(proposal: Omit<InstructionProposal, "id"
 }
 
 function deletePlaybookDataForProject(projectId: string): void {
+  // The developer profile and its whole history go with the project (accepted by the project's owner, dec-7f74eaba5dec).
+  for (const version of listRecords<DeveloperProfileVersion>(TYPE_DEVELOPER_PROFILE_VERSION).filter((row) => row.projectId === projectId)) {
+    deleteRecord(TYPE_DEVELOPER_PROFILE_VERSION, version.id);
+  }
+  deleteRecord(TYPE_DEVELOPER_PROFILE, projectId);
+  deleteMetadata(developerProfileDigestKey(projectId));
   for (const playbook of listPlaybooks({ projectIds: [projectId] })) {
     deletePlaybook(playbook.id);
   }
@@ -6096,6 +6196,23 @@ export function pageAuditEntries(scope: ListScope, projectId: string, filters: L
   whereCreated(segment.where, filters);
   whereSearch(segment.where, filters, [field("ruleId"), field("summary"), field("outcome")]);
   return pageSegments([segment], page, parseJson<AutopilotAuditEntry>);
+}
+
+// Developer profile versions
+
+function profileVersionSegment(scope: ListScope, projectId: string): Segment {
+  const segment = records(TYPE_DEVELOPER_PROFILE_VERSION);
+  add(segment.where, `${field("projectId")} = ?`, projectId);
+  whereProjects(segment.where, field("projectId"), scope, undefined);
+  return segment;
+}
+
+export function pageDeveloperProfileVersions(scope: ListScope, projectId: string, page: PageRequest): Page<DeveloperProfileVersion> {
+  return pageSegments([profileVersionSegment(scope, projectId)], page, parseJson<DeveloperProfileVersion>);
+}
+
+export function countDeveloperProfileVersions(scope: ListScope, projectId: string): number {
+  return countRows(profileVersionSegment(scope, projectId));
 }
 
 // Playbook runs and proposals
