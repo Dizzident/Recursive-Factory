@@ -94,7 +94,18 @@ describe("base instructions", () => {
     }
   });
 
-  it("keeps the security sentence for a playbook that stored a-security, not the stored prompt", async () => {
+  it("gives a playbook that stored a-security the security sentence, without the Security owner's template key", async () => {
+    getDb()
+      .prepare("INSERT INTO records (type, id, json, created_at, updated_at) VALUES ('agent', 'a-security', ?, '', '')")
+      .run(JSON.stringify({ id: "a-security", isActive: true, draft: false, systemPrompt: "Stored prompt" }));
+    const playbook = makePlaybook({ agentId: "a-security", promptTemplate: "x" });
+    expect(playbook.templateKey).toBeUndefined();
+    const { oneShot } = await playbookRun(playbook.id);
+    expect(oneShot.mock.calls[0][0].systemPrompt?.startsWith(SECURITY_INSTRUCTIONS)).toBe(true);
+    expect(oneShot.mock.calls[0][0].systemPrompt).not.toContain("Stored prompt");
+  });
+
+  it("does not send a stored prompt to Claude", async () => {
     setAgents({ systemPrompt: "Stored prompt" });
     const { oneShot } = await playbookRun(makePlaybook({ agentId: "a-fullstack", promptTemplate: "x" }).id);
     expect(oneShot.mock.calls[0][0].systemPrompt).not.toContain("Stored prompt");
