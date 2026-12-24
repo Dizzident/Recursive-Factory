@@ -219,7 +219,7 @@ describe("restart refusals", () => {
   it("counts closed sessions apart in what the playbooks read", () => {
     closedSession();
     const text = collectSessions({ project: { id: PROJECT }, playbook: { windowHours: 24 }, now: new Date() } as never);
-    expect(text).toContain("closed=1");
+    expect(text).toContain("closed_without_work=1");
   });
 
   it("says why from every later delivery step", async () => {

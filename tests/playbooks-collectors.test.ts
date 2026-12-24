@@ -13,6 +13,7 @@ import { COLLECTORS, runCollectors } from "@/lib/playbooks/collectors";
 import { collectPlaybookRuns } from "@/lib/playbooks/collectors/playbook-runs";
 import { collectSessions } from "@/lib/playbooks/collectors/sessions";
 import { COLLECTOR_MAX_CHARS } from "@/lib/playbooks/collectors/types";
+import { releaseInterruptedPlans, releaseRejectedSession, replanAfterOwnerReview } from "@/lib/autonomy/dispatcher";
 import { capText, oneLine, redactText } from "@/lib/playbooks/text";
 import {
   connectGithubForUserOrg,
@@ -21,12 +22,14 @@ import {
   createPlaybookRun,
   createSession,
   getProjectById,
+  getSessionById,
   patchImprovementTask,
   patchSession,
   recordClaudeUsage,
   recordSessionReflection,
   transitionSessionStatus,
-  updatePlaybookRun
+  updatePlaybookRun,
+  updateSessionClaudeRuntime
 } from "@/lib/mock-db";
 import { startTestHost } from "./agent-host-harness";
 import { makeFactoryProject, makePlaybook } from "./playbooks-helpers";
@@ -385,6 +388,106 @@ describe("runCollectors", () => {
 
   it("has a collector for every id", () => {
     expect(Object.keys(COLLECTORS).sort()).toEqual([...PLAYBOOK_COLLECTOR_IDS].sort());
+  });
+});
+
+describe("sessions collector: plans closed without work", () => {
+  /** A project with one completed session, so the success rate shows whether anything else was counted. */
+  function projectWithCompletedSession() {
+    const factory = makeFactoryProject();
+    const add = () => createSession({ projectId: factory.id, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+    transitionSessionStatus(add().id, "completed", { skipReflection: true });
+    const dispatched = () => {
+      const session = add();
+      const task = createImprovementTaskFromPlaybook({ projectId: factory.id, runId: `r-${session.id}`, title: `Task of ${session.id}`, detail: "d", recommendation: "c" })!;
+      patchImprovementTask(task.id, { dispatchSessionId: session.id });
+      patchSession(session.id, { dispatchedTaskIds: [task.id] });
+      return session.id;
+    };
+    const collect = () => collectSessions({ project: factory, playbook: { id: "pb-x", windowHours: 6 }, now: new Date() });
+    return { factory, add, dispatched, collect };
+  }
+
+  const windowLine = (touched: number, working: number, failed: number, completed: number, closed: number) =>
+    `Sessions touched in the last 6h: ${touched}. Working sessions (executing, completed or failed while working): ${working}, of which ${failed} failed while working and ${completed} completed. Plans closed without work (not failures): ${closed}`;
+
+  it.each([
+    ["rejected by a person", (id: string) => expect(releaseRejectedSession(id, "u-admin")).toBe(true)],
+    ["sent back by the owners for replanning", (id: string) => expect(replanAfterOwnerReview(id, ["note"])).toBe(true)],
+    ["released after interrupted planning", (id: string) => expect(releaseInterruptedPlans(getProjectById(getSessionById(id)!.projectId)!.id, new Date(Date.now() + 3_600_000))).toContain(id)]
+  ])("does not count a plan %s as failed work", (_how, close) => {
+    const { dispatched, collect } = projectWithCompletedSession();
+    const id = dispatched();
+    close(id);
+    expect(getSessionById(id)!.status).toBe("failed");
+
+    const output = collect();
+    expect(output).toContain("Sessions by status (all time): completed=1, closed_without_work=1");
+    expect(output).toContain("Success rate (completed / working sessions that finished): 100%");
+    expect(output).toContain(windowLine(2, 1, 0, 1, 1));
+  });
+
+  it("still counts a closed plan as closed after its page connected a conversation", () => {
+    const { dispatched, collect } = projectWithCompletedSession();
+    const connected = dispatched();
+    releaseRejectedSession(connected, "u-admin");
+    // What the stream route records when the owner opens the page.
+    updateSessionClaudeRuntime({ sessionId: connected, runtimeSessionId: "rt-1" });
+    const started = dispatched();
+    releaseRejectedSession(started, "u-admin");
+    // With a working login the page also starts an agent, which reports its own id.
+    updateSessionClaudeRuntime({ sessionId: started, runtimeSessionId: "rt-2", claudeSessionId: "c-2" });
+
+    const output = collect();
+    expect(output).toContain("Sessions by status (all time): completed=1, closed_without_work=2");
+    expect(output).toContain(windowLine(3, 1, 0, 1, 2));
+  });
+
+  it("does not report a closed plan that was moved back to refining as closed", () => {
+    const { dispatched, collect } = projectWithCompletedSession();
+    const id = dispatched();
+    releaseRejectedSession(id, "u-admin");
+    transitionSessionStatus(id, "refining");
+
+    const output = collect();
+    expect(output).toContain("Sessions by status (all time): completed=1, refining=1");
+    expect(output).toContain(windowLine(2, 1, 0, 1, 0));
+  });
+
+  it("counts failed work: failed while executing, closed then reopened and run, and failed with no close record", () => {
+    const { add, dispatched, collect } = projectWithCompletedSession();
+    const whileExecuting = add().id;
+    transitionSessionStatus(whileExecuting, "executing");
+    transitionSessionStatus(whileExecuting, "failed", { skipReflection: true });
+    const reopened = dispatched();
+    releaseRejectedSession(reopened, "u-admin");
+    transitionSessionStatus(reopened, "executing");
+    transitionSessionStatus(reopened, "failed");
+    transitionSessionStatus(dispatched(), "failed", { errorSummary: "Its plan was rejected.", skipReflection: true });
+
+    const output = collect();
+    expect(output).toContain("Sessions by status (all time): completed=1, failed=3");
+    expect(output).toContain("Success rate (completed / working sessions that finished): 25%");
+    expect(output).toContain(windowLine(4, 4, 3, 1, 0));
+  });
+
+  it("recognises a plan the v11 upgrade closed without an audit record, only by its exact last line", () => {
+    const { dispatched, collect } = projectWithCompletedSession();
+    const reason = "Its plan was rejected and the tasks went back to the queue.";
+    const fail = (id: string, errorSummary: string) => transitionSessionStatus(id, "failed", { errorSummary, skipReflection: true });
+    const closed = dispatched();
+    fail(closed, reason);
+    const quoted = dispatched();
+    fail(quoted, `${reason}\nFailure: something broke`);
+    const ran = dispatched();
+    fail(ran, reason);
+    // Put back to work and failed again: that transition queues a reflection, a close does not.
+    transitionSessionStatus(ran, "executing");
+    transitionSessionStatus(ran, "failed");
+
+    const output = collect();
+    expect(output).toContain("Sessions by status (all time): completed=1, closed_without_work=1, failed=2");
+    expect(output).toContain(windowLine(4, 3, 2, 1, 1));
   });
 });
 
