@@ -44,6 +44,58 @@ export function planCheckoutsRoot(sourceCodeRoot: string, projectId: string): st
   return join(sourceCodeRoot, projectId, "plan-checkouts");
 }
 
+/**
+ * A detached worktree of one commit of the shared checkout, under `plan-checkouts`; the caller releases it when done.
+ * Also what session reflection reads (lib/claude/session-reflection.ts). The project's user can write it.
+ */
+export function prepareCommitCheckout(input: { projectId: string; commit: string; mode: GitRuntimeMode }): { ok: true; cwd: string; release: () => void } | { ok: false; reason: string } {
+  const { projectId, commit, mode } = input;
+  const sourceCodeRoot = getSystemSettings().sourceCodeRoot;
+  const { sharedRepoPath } = projectCheckoutPaths(sourceCodeRoot, projectId);
+  const root = planCheckoutsRoot(sourceCodeRoot, projectId);
+  const path = join(root, commit.slice(0, 12));
+  const git = (cwd: string, args: string[]) => runGit({ projectId, cwd, args, mode });
+  const remove = (target: string) => git(sharedRepoPath, ["worktree", "remove", "--force", target]);
+  const intact =
+    existsSync(join(path, ".git")) && resolveRef(projectId, path, "HEAD", mode) === commit && git(path, ["status", "--porcelain"]).ok;
+  if (!intact) {
+    if (existsSync(path)) {
+      remove(path);
+    }
+    git(sharedRepoPath, ["worktree", "prune"]);
+    const made = runAsProjectUser({ projectId, command: "mkdir", args: ["-p", root], cwd: sharedRepoPath });
+    if (made.status !== 0) {
+      return { ok: false, reason: made.stderr.trim() || `could not create ${root}.` };
+    }
+    const added = git(sharedRepoPath, ["worktree", "add", "--detach", path, commit]);
+    if (!added.ok) {
+      return { ok: false, reason: added.errorDescription };
+    }
+  }
+
+  // Tidying old checkouts must not fail the plan. The use count is taken last, so a failure here cannot leave it up.
+  try {
+    for (const name of readdirSync(root)) {
+      const other = join(root, name);
+      if (other !== path && !inUse.get(other)) {
+        remove(other);
+      }
+    }
+  } catch (error) {
+    logger.warn("could not tidy old plan checkouts", { projectId, error: serializeError(error) });
+  }
+  inUse.set(path, (inUse.get(path) ?? 0) + 1);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    const left = (inUse.get(path) ?? 1) - 1;
+    if (left > 0) inUse.set(path, left);
+    else inUse.delete(path);
+  };
+  return { ok: true, cwd: path, release };
+}
+
 export function preparePlanCheckout(input: PlanCheckoutInput): PlanCheckout {
   const { projectId } = input;
   const parent = getParentRepositoryByProjectId(projectId);
@@ -82,48 +134,8 @@ export function preparePlanCheckout(input: PlanCheckoutInput): PlanCheckout {
       return unavailable(`the branch ${base.baseBranch} does not exist.`);
     }
 
-    const root = planCheckoutsRoot(sourceCodeRoot, projectId);
-    const path = join(root, commit.slice(0, 12));
-    const git = (cwd: string, args: string[]) => runGit({ projectId, cwd, args, mode });
-    const remove = (target: string) => git(sharedRepoPath, ["worktree", "remove", "--force", target]);
-    const intact =
-      existsSync(join(path, ".git")) && resolveRef(projectId, path, "HEAD", mode) === commit && git(path, ["status", "--porcelain"]).ok;
-    if (!intact) {
-      if (existsSync(path)) {
-        remove(path);
-      }
-      git(sharedRepoPath, ["worktree", "prune"]);
-      const made = runAsProjectUser({ projectId, command: "mkdir", args: ["-p", root], cwd: sharedRepoPath });
-      if (made.status !== 0) {
-        return unavailable(made.stderr.trim() || `could not create ${root}.`);
-      }
-      const added = git(sharedRepoPath, ["worktree", "add", "--detach", path, commit]);
-      if (!added.ok) {
-        return unavailable(added.errorDescription);
-      }
-    }
-
-    // Tidying old checkouts must not fail the plan. The use count is taken last, so a failure here cannot leave it up.
-    try {
-      for (const name of readdirSync(root)) {
-        const other = join(root, name);
-        if (other !== path && !inUse.get(other)) {
-          remove(other);
-        }
-      }
-    } catch (error) {
-      logger.warn("could not tidy old plan checkouts", { projectId, error: serializeError(error) });
-    }
-    inUse.set(path, (inUse.get(path) ?? 0) + 1);
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      const left = (inUse.get(path) ?? 1) - 1;
-      if (left > 0) inUse.set(path, left);
-      else inUse.delete(path);
-    };
-    return { ok: true, cwd: path, baseBranch: base.baseBranch, baseCommit: commit, release };
+    const checkout = prepareCommitCheckout({ projectId, commit, mode });
+    return checkout.ok ? { ...checkout, baseBranch: base.baseBranch, baseCommit: commit } : unavailable(checkout.reason);
   } catch (error) {
     logger.error("plan checkout threw", { projectId, error: serializeError(error) });
     return { ok: false, reason: "Could not prepare the code to plan against." };
