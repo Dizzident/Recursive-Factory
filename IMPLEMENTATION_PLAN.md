@@ -1064,3 +1064,8 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-850 item 1: every question except a tool permission is stored with advice, shown on the dashboard, with one plain sentence when there is none or it is out of date (`lib/autonomy/recommendation.ts`, `tests/decision-recommendation.test.ts`)
 - [ ] it-850 items 6 and 7: the decision-rules page and the delegation recorded as revocable rules are NOT built; it-818 part 1 (stored decision rules) is not in this checkout
 - [ ] it-796 and it-770 (A: a named delegate in the policy; B: a project-owner mark that shows `accept_work` answers to owners) are NOT built and not accepted by any person; for the project owner to decide in a later plan (it-855)
+## it-632 and it-816: private TMPDIR per session (s-1428, 2026-12-24)
+
+- [ ] it-632, not built: a private `TMPDIR` per conversation. The approval note on the s-1428 plan says Claude entered it for the project owner; the plan counts only the owner's own approval in the app
+- [ ] it-816, not built: removal of that folder after the session ends, for the same reason
+- [ ] it-632, it-816, person (project owner): to have them built, have them planned again and approve that plan yourself in the app, with a note accepting both weakenings. Carry over the conditions of the 2026-12-24 note: no second removal of a folder while one is running, and at least 10 minutes before a failed removal is tried again
