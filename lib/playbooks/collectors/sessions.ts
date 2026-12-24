@@ -23,12 +23,15 @@ function closeRecords(projectId: string): Set<string> {
 }
 
 /**
- * A plan closed before any work, not a failure. The close skips reflection, and a later move to completed or failed
- * queues one, so a reflection status means the session was put back to work. An agent conversation means nothing here:
- * opening a failed session's page connects one. Anything that cannot be told apart counts as failed.
+ * A plan closed before any work, not a failure. A stored `closedReason` (gave way, split) says so itself. For the other
+ * closes the audit does: they skip reflection, and a later move to completed or failed queues one, so a reflection status
+ * means the session was put back to work. An agent conversation means nothing here: opening a failed session's page
+ * connects one. Anything that cannot be told apart counts as failed.
  */
 function closedWithoutWork(session: Session, recorded: Set<string>): boolean {
-  if (session.status !== "failed" || session.reflectionStatus) return false;
+  if (session.status !== "failed") return false;
+  if (session.closedReason) return true;
+  if (session.reflectionStatus) return false;
   return recorded.has(session.id) || (Boolean(session.dispatchedTaskIds?.length) && session.plan.split("\n").at(-1) === V11_CLOSE_LINE);
 }
 

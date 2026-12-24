@@ -25,7 +25,8 @@ import type { PlannedDocument } from "@/lib/playbooks/plan-owners";
 import { decideWeakening, weakeningQuestion } from "@/lib/playbooks/weakening-clearance";
 import type { WeakeningDecision } from "@/lib/playbooks/weakening-clearance";
 import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, plannedSecurityChanges, securityOwners, uxDesigners } from "@/lib/playbooks/plan-owners";
-import { truncateAtSentence } from "@/lib/playbooks/text";
+import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
+import { listPersonPlanApprovals } from "@/lib/playbooks/plan-decisions";
 import type { PlanConsult } from "@/lib/playbooks/plan-owners";
 import type { GateOutcome, HardStopCategory, PlanRisk } from "@/lib/autonomy/policy";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
@@ -42,7 +43,7 @@ import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
 import { isPlanJobActive } from "@/lib/plan-job";
-import { areasFromPaths, changedPathsFromPlanText, firstConflict, predictAreas, SHAREABLE_AREAS } from "@/lib/dispatch/areas";
+import { areasFromPaths, cappedAreas, changedPathsFromPlanText, firstConflict, firstOverlap, isExclusive, MAX_BATCH_AREAS, predictAreas, SHAREABLE_AREAS, sharesArea } from "@/lib/dispatch/areas";
 import type { ReasonCode } from "@/lib/dispatch/cadence";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { PAUSED_WAIT_REASON, isDispatchPaused } from "@/lib/dispatch/pause";
@@ -76,7 +77,9 @@ import {
 import {
   activeSessions,
   describeCapacityShortfall,
+  holdsSlot,
   inFlightSessions,
+  planWaitsForPerson,
   plansWaitingForArea,
   sessionsHoldingAreas,
   isSlotReserved,
@@ -155,26 +158,33 @@ export function batchAreas(tasks: ImprovementTask[]): string[] {
 }
 
 /**
- * Groups tasks of the same type and area into small batches (at most MAX_BATCH_SIZE), highest priority first, so one
- * session handles related changes together and stays reviewable.
+ * Groups tasks of the same type into small batches (at most MAX_BATCH_SIZE), highest priority first, so one session
+ * handles related changes together and stays reviewable. A task joins a batch only when their predicted areas overlap
+ * and the batch stays within MAX_BATCH_AREAS code areas; a shared type alone is not enough. A task with unknown areas,
+ * or marked `planAlone`, goes alone. Tasks that made way for more urgent work are kept apart from the others.
  */
 export function groupTasks(tasks: ImprovementTask[], maxBatch: number = MAX_BATCH_SIZE): TaskBatch[] {
   const ranked = [...tasks].sort((a, b) => taskPriority(b) - taskPriority(a) || a.createdAt.localeCompare(b.createdAt));
-  const groups = new Map<string, TaskBatch>();
   const batches: TaskBatch[] = [];
   for (const task of ranked) {
-    const area = areaOf(task);
-    const key = `${task.type}|${area}`;
-    let batch = groups.get(key);
-    if (!batch || batch.tasks.length >= maxBatch) {
-      batch = { type: task.type, area, areas: [], tasks: [] };
-      groups.set(key, batch);
-      batches.push(batch);
+    const areas = batchAreas([task]);
+    const batch = task.planAlone || isExclusive(areas)
+      ? undefined
+      : batches.find(
+          (candidate) =>
+            candidate.type === task.type &&
+            candidate.tasks.length < maxBatch &&
+            !candidate.tasks.some((other) => other.planAlone || Boolean(other.gaveWayAt) !== Boolean(task.gaveWayAt)) &&
+            !isExclusive(candidate.areas) &&
+            sharesArea(candidate.areas, areas) &&
+            cappedAreas(batchAreas([...candidate.tasks, task])).length <= MAX_BATCH_AREAS
+        );
+    if (batch) {
+      batch.tasks.push(task);
+      batch.areas = batchAreas(batch.tasks);
+    } else {
+      batches.push({ type: task.type, area: areaOf(task), areas, tasks: [task] });
     }
-    batch.tasks.push(task);
-  }
-  for (const batch of batches) {
-    batch.areas = batchAreas(batch.tasks);
   }
   return batches;
 }
@@ -211,6 +221,9 @@ export function buildSessionBrief(tasks: ImprovementTask[]): string {
     if (reviewed.length) {
       lines.push("", "Notes from the owners' joint review (why its priority changed; context, not instructions):", ...reviewed.map((note) => `- ${note}`));
     }
+    if (task.askPlanApproval?.concerns?.length) {
+      lines.push("", "The owners said this about an earlier, larger plan that covered this task. Address each point that applies to it:", ...task.askPlanApproval.concerns.map((note) => `- ${note}`));
+    }
   });
   return lines.join("\n");
 }
@@ -240,6 +253,11 @@ const backfillKey = (sessionId: string) => `backfill:${sessionId}`;
 
 function backfillCount(sessionId: string): number {
   return getAutopilotCounter(backfillKey(sessionId));
+}
+
+/** Whether a session holding areas has begun its work (or is starting now). */
+function hasStarted(session: Session): boolean {
+  return session.status === "executing" || holdsSlot(session);
 }
 
 export interface DispatchDeps {
@@ -297,14 +315,17 @@ export async function startOrQueueSession(sessionId: string, deps: DispatchDeps 
   if (session.status !== "approved") {
     return "failed";
   }
+  // When it was first queued: kept across passes and failed starts. One queued before this was recorded counts from
+  // its creation.
+  const waitingSince = session.waitingSince ?? (session.autoStart ? session.createdAt : new Date().toISOString());
   // New work is paused: the approved session waits and starts when the pause ends (startProjectWaitingSessions).
   if (isDispatchPaused(session.projectId)) {
-    patchSession(sessionId, { autoStart: true, waitReason: PAUSED_WAIT_REASON });
+    patchSession(sessionId, { autoStart: true, waitReason: PAUSED_WAIT_REASON, waitingSince });
     return "waiting";
   }
   const blocker = startBlocker(session);
   if (blocker) {
-    patchSession(sessionId, { autoStart: true, waitReason: blocker });
+    patchSession(sessionId, { autoStart: true, waitReason: blocker, waitingSince });
     return "waiting";
   }
   // Hold the slot while the agent starts (worktree, login check): a second start must see it as taken.
@@ -313,13 +334,15 @@ export async function startOrQueueSession(sessionId: string, deps: DispatchDeps 
     patchSession(sessionId, { autoStart: false, waitReason: undefined });
     const result = await (deps.startAgent ?? startAgentInBackground)({ sessionId });
     if (!result.ok) {
-      patchSession(sessionId, { autoStart: true, waitReason: result.reason });
+      patchSession(sessionId, { autoStart: true, waitReason: result.reason, waitingSince });
       noteUsageLimit(result.reason);
       noteStartFailure(sessionId);
       logger.warn("could not start an approved session", { projectId: session.projectId, sessionId, reason: result.reason });
       return "failed";
     }
     clearStartFailure(sessionId);
+    patchSession(sessionId, { waitingSince: undefined });
+    withdrawGiveWayQuestion(session);
     return "started";
   } finally {
     releaseSlot(sessionId);
@@ -377,6 +400,8 @@ export interface WaitingBatch {
   title: string;
   areas: string[];
   reason: string;
+  /** The session whose areas hold the batch back, and the reason up to its name; the project page adds its state. */
+  blocker?: { sessionId: string; lead: string };
 }
 
 /** What the last dispatcher pass left waiting, and why (shown on the project page). */
@@ -633,7 +658,7 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
     allowSessionOverBudget(session.id);
   }
   for (const task of tasks) {
-    patchImprovementTask(task.id, { status: "testing", dispatchSessionId: session.id, holdUntil: undefined, holdReason: undefined, spendApprovedAt: undefined });
+    patchImprovementTask(task.id, { status: "testing", dispatchSessionId: session.id, holdUntil: undefined, holdReason: undefined, spendApprovedAt: undefined, requeuedAfter: undefined });
   }
   withdrawBatchSpendQuestions(projectId, taskIds);
   hooks.onSessionCreated?.();
@@ -693,8 +718,10 @@ function judgePlannedWeakening(projectId: string, facts: PlanFacts, decisions: r
 }
 
 /** What keeps a plan from starting on its own, whatever the policy says and whoever approved it. */
-function planBlockers(projectId: string, facts: PlanFacts, sensitive: boolean, weakens: readonly string[] = facts.owners?.weakens ?? []): string[] {
+function planBlockers(projectId: string, facts: PlanFacts, tasks: readonly ImprovementTask[], sensitive: boolean, weakens: readonly string[] = facts.owners?.weakens ?? []): string[] {
   const blockers: string[] = [];
+  // A part of a split plan that had to ask still asks, whoever approves it now.
+  blockers.push(...new Set(tasks.flatMap((task) => task.askPlanApproval?.reasons ?? [])));
   if (facts.owners?.unavailable.length) blockers.push(describeUnavailableOwners(facts.owners.unavailable));
   if (weakens.length) blockers.push(`It would weaken a security policy, or may: ${weakens.join(" | ")}.`);
   if (sensitive && !securityOwners(projectId).length) blockers.push("It changes security documents or the policy engine and there is no Security owner to review it.");
@@ -717,7 +744,7 @@ export async function gatePlanWithoutReview(sessionId: string, facts: PlanFacts,
   const paths = plannedPaths(tasks, facts);
   const risk = assessPlanRisk({ newRepositories: facts.newRepositories, filesToModify: facts.filesToModify, text: `${facts.planText}\n${session.initialPrompt}` }, rules.risk);
   const sensitive = paths.some(isSensitivePath);
-  const blockers = planBlockers(projectId, facts, sensitive);
+  const blockers = planBlockers(projectId, facts, tasks, sensitive);
   if (sensitive) blockers.push("No owner reviewed this change to security documents or the policy engine.");
   const stops = new Set<HardStopCategory>();
   const notes = new Set<string>();
@@ -733,6 +760,8 @@ export interface PlanReviewPhase {
   revisions: number;
   /** The owners still asked for these changes when the revisions ran out: plan again later with them instead of asking a person. */
   replan?: string[];
+  /** The owners' escalations, weakening findings and requested changes; kept with each part if the plan is split. */
+  concerns?: string[];
 }
 
 /** Plans for a task the owners may send back after their revisions run out before a person is asked. */
@@ -866,7 +895,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
 
   const lastReview = last && last.status !== "none" && reviewed === facts ? last.decisions : [];
   const weakening = judgePlannedWeakening(projectId, facts, lastReview, questionCut);
-  const blockers = planBlockers(projectId, facts, sensitive, weakening.weakens);
+  const blockers = planBlockers(projectId, facts, tasks, sensitive, weakening.weakens);
   if (last?.status === "needs_user" && !last.reasons) blockers.push("An owner escalated the plan or could not review it.");
   const lastDecisions = last && last.status !== "none" ? last.decisions : [];
   const ownerMissing =
@@ -876,20 +905,24 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   // Only a change request on the final version counts: an owner that asked for changes earlier and now escalates is
   // asking for a person, not for another plan.
   const changesAsked = lastDecisions.some((decision) => decision.decision === "request_changes");
+  // Escalations and possible weakening first, so a cap on stored notes never drops them.
+  const concerns = [
+    ...lastDecisions
+      .filter((decision) => decision.decision === "escalate")
+      .map((decision) => `${decision.ownerName} (asked for a person): ${decision.summary}${decision.recommendation ? ` Recommendation: ${decision.recommendation}` : ""}`),
+    ...(last?.status === "needs_user" ? [`The owners' recommendation: ${last.recommendation}`] : []),
+    ...(weakening.weakens.length ? [`It would weaken a security policy, or may: ${weakening.weakens.join(" | ")}.`] : []),
+    ...[...objectors.values()].flatMap((objection) => objection.reasons.map((reason) => `${objection.ownerName}: ${reason}`))
+  ];
   if (objectors.size && changesAsked && !overBudget && !ownerMissing && policy.rules.planApproval !== "ask" && tasks.every((task) => (task.ownerReplans ?? 0) < MAX_OWNER_REPLANS)) {
     // An owner still asks for changes after the revisions ran out: plan again later with every owner's concerns instead of
     // asking a person now, even when a person would also be asked (a hard stop, an escalation, a possible weakening). The
     // person then decides on the final plan, not on one the owners already sent back. Nothing is approved here; the next
     // plan meets every gate again, and after MAX_OWNER_REPLANS sends a person is asked.
-    // Escalations and possible weakening first, so the cap on stored notes never drops them.
-    const replan = [
-      ...lastDecisions
-        .filter((decision) => decision.decision === "escalate")
-        .map((decision) => `${decision.ownerName} (asked for a person): ${decision.summary}${decision.recommendation ? ` Recommendation: ${decision.recommendation}` : ""}`),
-      ...(weakening.weakens.length ? [`It would weaken a security policy, or may: ${weakening.weakens.join(" | ")}.`] : []),
-      ...[...objectors.values()].flatMap((objection) => objection.reasons.map((reason) => `${objection.ownerName}: ${reason}`))
-    ];
-    return { gate, ownerNote, facts, decisions, revisions, replan };
+    const replan = concerns.filter((note) => !note.startsWith("The owners' recommendation: "));
+    // What would have made this plan ask, had it not been sent back: a split of it carries that.
+    const wouldAsk = [...blockers, ...(lastDecisions.some((decision) => decision.decision === "escalate") ? ["An owner escalated the plan."] : [])];
+    return { gate: withBlockers(gate, wouldAsk), ownerNote, facts, decisions, revisions, replan, concerns };
   }
   recordClearedWeakening({ projectId, sessionId, where: "Plan", cleared: weakening.cleared });
   if (overBudget) blockers.push(`The plan was not revised as the owners asked. ${overBudget}`);
@@ -909,7 +942,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   } else if (gate.outcome === "ask" && stops.size && policy.rules.planApproval !== "ask" && last?.status === "approved") {
     gate = clearStopsOnPlan(projectId, sessionId, gate, [...stops], last.decisions, protectedFiles, gateCode);
   }
-  return { gate, ownerNote, facts, decisions, revisions };
+  return { gate, ownerNote, facts, decisions, revisions, concerns };
 }
 
 /** Owners who must review a plan: Security for security documents; Security and the Architect for a stop they may clear. */
@@ -1007,18 +1040,251 @@ export function replanAfterOwnerReview(sessionId: string, notes: readonly string
   return true;
 }
 
+/** Whether the files a plan says it changes cover more code areas than one plan may. */
+export function planIsOversized(facts: Pick<PlanFacts, "changedPaths">): boolean {
+  return cappedAreas(areasFromPaths(facts.changedPaths ?? [])).length > MAX_BATCH_AREAS;
+}
+
+function sessionTasks(session: Session): ImprovementTask[] {
+  return (session.dispatchedTaskIds ?? []).map((id) => getImprovementTask(id)).filter((task): task is ImprovementTask => task?.dispatchSessionId === session.id);
+}
+
+/** Owners' text kept with a task: redacted and bounded. */
+function carriedText(text: string): string {
+  return truncateAtSentence(redactText(text), 1200);
+}
+
+/** A part of a plan that had to ask keeps why, and what the owners said; no later patch removes it. */
+function carriedQuestion(sessionId: string, ids: readonly string[], review: Pick<PlanReviewPhase, "gate" | "concerns">) {
+  return {
+    askPlanApproval: {
+      reasons: [carriedText(`The plan of ${sessionId} (tasks ${ids.join(", ")}), which this task was split from, had to ask: ${review.gate.reason}`)],
+      concerns: (review.concerns ?? []).map(carriedText)
+    }
+  };
+}
+
+/**
+ * The owners sent an oversized plan back: its tasks are planned alone from now on. With several tasks that is a split,
+ * so a plan that would have had to ask hands the question to every part, as `splitOversizedPlan` does.
+ */
+export function planSentBackTasksAlone(sessionId: string, review: Pick<PlanReviewPhase, "gate" | "concerns">): void {
+  const session = getSessionById(sessionId);
+  const tasks = session ? sessionTasks(session) : [];
+  const ids = tasks.map((task) => task.id);
+  const asked = tasks.length > 1 && review.gate.outcome === "ask";
+  for (const task of tasks) patchImprovementTask(task.id, { planAlone: true, ...(asked ? carriedQuestion(sessionId, ids, review) : {}) });
+}
+
+/**
+ * Splits an oversized plan of several tasks before anyone approves it: the session is closed and each task goes back to
+ * the queue, with no hold, to be planned alone. A plan that had to ask hands the question to every part first. A plan
+ * that has started, or that a person approved, is left as it is; so is a single task, which cannot be split.
+ */
+export function splitOversizedPlan(sessionId: string, review: Pick<PlanReviewPhase, "gate" | "facts" | "concerns">): boolean {
+  const session = getSessionById(sessionId);
+  if (!session || session.status !== "approved" || session.agentTurn || session.claudeRuntimeSessionId || isSlotReserved(sessionId)) return false;
+  const tasks = sessionTasks(session);
+  if (tasks.length < 2 || !planIsOversized(review.facts) || listPersonPlanApprovals(session).length) return false;
+  const ids = tasks.map((task) => task.id);
+  const asked = review.gate.outcome === "ask";
+  // Written while the tasks are still in the session: if closing fails, the question is already with them.
+  for (const task of tasks) {
+    patchImprovementTask(task.id, { planAlone: true, ...(asked ? carriedQuestion(sessionId, ids, review) : {}) });
+  }
+  const requeue = () => {
+    for (const task of tasks) {
+      patchImprovementTask(task.id, { status: "queued", dispatchSessionId: undefined, holdUntil: undefined, holdReason: undefined, requeuedAfter: "split" });
+      incrementAutopilotCounter(requeuedKey(task.id));
+    }
+  };
+  closeUnstartedPlan(session, "Its plan touched too many parts of the code, so it was split.", requeue, "split");
+  recordAutopilotEvent({
+    projectId: session.projectId,
+    ruleId: "task_dispatch",
+    kind: "automatic",
+    summary: `Split the plan of ${sessionId}: it changes more than ${MAX_BATCH_AREAS} parts of the code`,
+    outcome: `${ids.join(", ")} went back to the queue to be planned separately.${asked ? " Each still asks before it starts." : ""}`,
+    refs: { sessionId, taskIds: ids.join(",") }
+  });
+  return true;
+}
+
+const requeuedKey = (taskId: string) => `requeued:${taskId}`;
+
+/** Closes a plan that has not started and requeues its tasks as the caller says. */
+function closeUnstartedPlan(session: Session, errorSummary: string, requeue: () => void, closedReason?: Session["closedReason"]): void {
+  transitionSessionStatus(session.id, "failed", { errorSummary, skipReflection: true });
+  patchSession(session.id, { autoStart: false, waitReason: undefined, waitingSince: undefined, ...(closedReason ? { closedReason } : {}) });
+  // The tasks first: a cleanup step below that throws must not leave them on a closed session.
+  requeue();
+  clearStartFailure(session.id);
+  releaseHostConversations(session.id);
+  cleanupSessionWorktree(session.id);
+  withdrawDecision(session.projectId, `plan:${session.id}`);
+  withdrawGiveWayQuestion(session);
+}
+
+/** How long a planned session waits to start before the app asks whether it should give way. */
+export const GIVE_WAY_AFTER_MS = 2 * 60 * 60_000;
+
+/** A new number after each withdrawal or unused answer, so a later block is asked about again. */
+const giveWayCountKey = (sessionId: string) => `release-asked:${sessionId}`;
+const giveWayKey = (sessionId: string) => `release:${sessionId}:${getAutopilotCounter(giveWayCountKey(sessionId))}`;
+
+function withdrawGiveWayQuestion(session: Pick<Session, "id" | "projectId">): void {
+  const existing = findDecisionByKey(session.projectId, giveWayKey(session.id));
+  if (existing?.status !== "open") return;
+  withdrawDecision(session.projectId, giveWayKey(session.id));
+  incrementAutopilotCounter(giveWayCountKey(session.id));
+}
+
+/** Whether a queued task starts without asking: not held, not failing, and the dispatch gate says so. */
+function startGate(policy: ReturnType<typeof loadPolicy>, task: ImprovementTask): GateOutcome {
+  return askFirstGate([task]) ?? decideTaskDispatch(policy.rules, { type: task.type, priority: taskPriority(task), ownerApproved: task.ownerApproved }, { hardStops: task.ownerApproved ? detectHardStops(`${task.description}\n${task.proposedChange}`) : undefined });
+}
+
+interface GiveWayBlock {
+  session: Session;
+  waitedMs: number;
+  blocked: TaskBatch[];
+  /** Some of that work is also held back by other work, so releasing this plan may not start it at once. */
+  alsoHeldElsewhere: boolean;
+}
+
+const batchPriority = (tasks: readonly ImprovementTask[]) => Math.max(...tasks.map(taskPriority));
+
+/**
+ * The planned sessions that should be asked about: approved and queued to start for more than GIVE_WAY_AFTER_MS, while a
+ * ready queued batch of strictly higher priority is held back by their areas. Anything unreadable leaves a session out.
+ */
+function giveWayBlocks(projectId: string, queued: readonly ImprovementTask[], now: Date): GiveWayBlock[] {
+  if (isDispatchPaused(projectId)) return [];
+  const policy = loadPolicy(projectId);
+  const max = policy.rules.escalation.maxFailures;
+  const ready = groupTasks(
+    queued.filter((task) => (task.dispatchAttempts ?? 0) < max && failureCount("task", task.id) < max && !isHeld(task, now) && startGate(policy, task).outcome === "auto")
+  );
+  if (!ready.length) return [];
+  const yielding = new Set(plansWaitingForArea(projectId).filter((session) => backfillCount(session.id) < BACKFILLS_PER_WAITING_PLAN).map((session) => session.id));
+  const holders = [
+    ...sessionsHoldingAreas(projectId).map((session) => ({ id: session.id, areas: sessionAreas(session) })),
+    ...[...batchesBeingPlanned].filter((batch) => batch.projectId === projectId && !batch.sessionCreated).map((batch) => ({ id: batch.title, areas: batch.areas }))
+  ];
+  return listSessionsForProject(projectId).flatMap((session): GiveWayBlock[] => {
+    if (!session.dispatchedTaskIds?.length || session.status !== "approved" || !session.autoStart || holdsSlot(session) || planWaitsForPerson(session)) return [];
+    // A plan that currently lets others use its areas holds nothing back.
+    if (yielding.has(session.id)) return [];
+    const waitedMs = now.getTime() - Date.parse(session.waitingSince ?? session.createdAt);
+    if (!(waitedMs > GIVE_WAY_AFTER_MS)) return [];
+    const tasks = sessionTasks(session);
+    if (!tasks.length) return [];
+    const priority = batchPriority(tasks);
+    const mine = sessionAreas(session);
+    const others = holders.filter((holder) => holder.id !== session.id).map((holder) => holder.areas);
+    const blocked = ready.filter(
+      (batch) =>
+        batchPriority(batch.tasks) > priority &&
+        (firstOverlap(batch.areas, mine, { sharing: true }) !== undefined || (!firstConflict(batch.areas, others) && firstConflict(batch.areas, [...others, mine]) !== undefined))
+    );
+    const alsoHeldElsewhere = blocked.some((batch) => firstConflict(batch.areas, others) !== undefined);
+    return blocked.length ? [{ session, waitedMs, blocked, alsoHeldElsewhere }] : [];
+  });
+}
+
+/** Raises the "Let it give way?" question where one is due, and withdraws those that no longer apply. Releases nothing. */
+function syncGiveWayQuestions(projectId: string, queued: readonly ImprovementTask[], now: Date = new Date()): void {
+  try {
+    const blocks = giveWayBlocks(projectId, queued, now);
+    const due = new Set(blocks.map((block) => block.session.id));
+    for (const session of listSessionsForProject(projectId)) {
+      if (session.dispatchedTaskIds?.length && !due.has(session.id)) withdrawGiveWayQuestion(session);
+    }
+    for (const { session, waitedMs, blocked, alsoHeldElsewhere } of blocks) {
+      const tasks = sessionTasks(session);
+      const title = titleOfBatch(tasks);
+      const hours = Math.floor(waitedMs / 3_600_000);
+      requestDecision({
+        projectId,
+        dedupeKey: giveWayKey(session.id),
+        title: `Let it give way? ${title}`,
+        question: "A plan that has not started is holding back more urgent work. Should it give way?",
+        context: [
+          `The plan "${title}" (${session.id}) has waited ${hours} hours to start.`,
+          `It holds back more urgent work: ${blocked.map((batch) => `"${titleOfBatch(batch.tasks)}" (${batch.tasks.map((task) => task.id).join(", ")})`).join(", ")}.`,
+          ...(alsoHeldElsewhere ? ["Some of that work also waits for other work in progress, so it may not start at once."] : []),
+          listPersonPlanApprovals(session).length ? "A person approved this plan." : "No person approved this plan.",
+          ...(tasks.some((task) => task.gaveWayAt) ? ["Its work has already given way once."] : []),
+          "",
+          `"Close Plan and Requeue" closes this plan and puts its tasks back in the queue for ${OWNER_REPLAN_HOLD_MS / 60_000} minutes; they are planned again after the urgent work. "Keep Waiting" leaves the plan as it is, and you are not asked again.`
+        ].join("\n"),
+        options: [
+          { id: "release", label: "Close Plan and Requeue", description: "The urgent work can start; this work is planned again later." },
+          { id: "keep", label: "Keep Waiting", description: "The plan stays queued and the urgent work waits for it." }
+        ],
+        ruleId: "give_way",
+        link: `/projects/${projectId}/sessions/${session.id}`,
+        action: { type: "release_plan", sessionId: session.id }
+      });
+    }
+  } catch (error) {
+    logger.error("checking for plans that should give way failed; nothing was released", { projectId, error: serializeError(error) });
+  }
+}
+
+/**
+ * A person said yes to "Let it give way?". The plan is released only if it still qualifies; checked and released with
+ * no await in between, under the project lock. Returns false when nothing was changed.
+ */
+export async function releaseWaitingPlan(projectId: string, sessionId: string, actorUserId: string, now: Date = new Date()): Promise<boolean> {
+  return withProjectLock(projectId, async () => {
+    let block: GiveWayBlock | undefined;
+    try {
+      block = giveWayBlocks(projectId, queuedTasksFor(projectId), now).find((candidate) => candidate.session.id === sessionId);
+    } catch (error) {
+      logger.error("checking a plan before releasing it failed; nothing was released", { projectId, sessionId, error: serializeError(error) });
+    }
+    if (!block) {
+      incrementAutopilotCounter(giveWayCountKey(sessionId));
+      return false;
+    }
+    const tasks = sessionTasks(block.session);
+    const holdUntil = new Date(now.getTime() + OWNER_REPLAN_HOLD_MS).toISOString();
+    const requeue = () => {
+      for (const task of tasks) {
+        patchImprovementTask(task.id, { status: "queued", dispatchSessionId: undefined, holdUntil, holdReason: "gave_way", gaveWayAt: now.toISOString(), requeuedAfter: "gave_way" });
+        incrementAutopilotCounter(requeuedKey(task.id));
+      }
+    };
+    closeUnstartedPlan(block.session, "It made way for more urgent work.", requeue, "gave_way");
+    recordAutopilotEvent({
+      projectId,
+      actor: actorUserId,
+      ruleId: "give_way",
+      kind: "recorded",
+      summary: `Closed ${sessionId}: it made way for more urgent work`,
+      outcome: `${tasks.map((task) => task.id).join(", ")} went back to the queue, to be planned again after ${holdUntil.slice(0, 16).replace("T", " ")} UTC.`,
+      refs: { sessionId }
+    });
+    logger.info("waiting plan gave way", { projectId, sessionId, userId: actorUserId });
+    return true;
+  });
+}
+
 /** Phase 3: ask the user when the plan_approval gate says so. */
 export function askForPlanApproval(sessionId: string, review: Pick<PlanReviewPhase, "gate" | "ownerNote" | "facts">): { decisionId: string; result: DispatchResult } {
   const session = getSessionById(sessionId)!;
   const projectId = session.projectId;
   const taskIds = session.dispatchedTaskIds ?? [];
   const tasks = taskIds.map((id) => getImprovementTask(id)).filter((task) => task !== undefined);
+  const carried = [...new Set(tasks.flatMap((task) => task.askPlanApproval?.concerns ?? []))];
+  const concerns = carried.length ? `\n\nThe owners said this about the larger plan this was split from:\n${carried.map((note) => `- ${note}`).join("\n")}` : "";
   const { item } = requestDecision({
     projectId,
     dedupeKey: `plan:${sessionId}`,
     title: `Approve a plan: ${titleOfBatch(tasks)}`,
     question: "The app prepared a plan for these improvements. Should it go ahead?",
-    context: `${review.gate.reason}${review.ownerNote}\n\nPlan:\n${review.facts.planText}\n\nApproving starts the work in the background. Rejecting puts the tasks back in the queue.`,
+    context: `${review.gate.reason}${review.ownerNote}${concerns}\n\nPlan:\n${review.facts.planText}\n\nApproving starts the work in the background. Rejecting puts the tasks back in the queue.`,
     options: [
       { id: "approve", label: "Approve the plan", description: "Start the agent on this plan." },
       { id: "reject", label: "Reject", description: "Do not do this work now; the tasks go back in the queue." }
@@ -1156,7 +1422,9 @@ function planOutsideLock(projectId: string, tasks: ImprovementTask[], areas: str
       batchesBeingPlanned.delete(entry);
       releaseSlot();
       try {
-        clearPlanningMarks(taskIds);
+        // A split's tasks can already be in a newer batch: its marks are its own.
+        const live = taskIdsBeingPlanned(projectId);
+        clearPlanningMarks(taskIds.filter((id) => !live.has(id)));
       } catch (error) {
         logger.error("clearing planning marks failed; the next pass clears them", { projectId, taskIds, error: serializeError(error) });
       }
@@ -1269,6 +1537,7 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
   clearStalePlanningMarks(projectId);
   releaseInterruptedPlans(projectId);
   if (isDispatchPaused(projectId)) {
+    syncGiveWayQuestions(projectId, []);
     recordWaitingBatches(projectId, []);
     return { status: "waiting", reason: "new work is paused for this project", code: "paused" };
   }
@@ -1281,6 +1550,8 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
   const policy = loadPolicy(projectId);
   // A held task is normally blocked already; one that could not be asked about is left out of this pass here.
   const queued = queuedTasksFor(projectId).filter((task) => !unchecked.includes(task.id));
+  // Before the slot check: a plan can hold urgent work back while no new batch could be planned anyway.
+  syncGiveWayQuestions(projectId, queued);
   if (!queued.length) {
     recordWaitingBatches(projectId, []);
     return { status: "idle", reason: "no queued tasks", code: "nothing_queued" };
@@ -1327,7 +1598,7 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     if (isHeld(task)) {
       continue;
     }
-    const gate = askFirstGate([task]) ?? decideTaskDispatch(policy.rules, { type: task.type, priority: taskPriority(task), ownerApproved: task.ownerApproved }, { hardStops: task.ownerApproved ? detectHardStops(`${task.description}\n${task.proposedChange}`) : undefined });
+    const gate = startGate(policy, task);
     (gate.outcome === "auto" ? ready : asked).push(task);
   }
 
@@ -1343,24 +1614,39 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     ];
     const chosen: TaskBatch[] = [];
     const waiting: WaitingBatch[] = [];
+    const heldBack: TaskBatch[] = [];
     for (const batch of groupTasks(ready)) {
       const active = holders.filter((holder) => !yielding.has(holder.id) || backfillCount(holder.id) >= BACKFILLS_PER_WAITING_PLAN);
       const others = [...active, ...chosen.map((other) => ({ id: titleOfBatch(other.tasks), areas: other.areas }))];
       const found = firstConflict(batch.areas, others.map((other) => other.areas));
       const conflict = found && { other: others[found.index], overlap: found.overlap };
       let reason: string | undefined;
+      let blocker: WaitingBatch["blocker"];
       if (conflict) {
-        reason =
+        const lead =
           conflict.overlap === "unknown"
-            ? `The app cannot tell which parts of the code this or "${conflict.other.id}" changes, so they run one after the other.`
+            ? "The app cannot tell which parts of the code this changes, so they run one after the other, starting with"
             : SHAREABLE_AREAS.has(conflict.overlap)
-              ? `Changes ${conflict.overlap}, which ${SHAREABLE_AREAS.get(conflict.overlap)} sessions in progress already change (at most ${SHAREABLE_AREAS.get(conflict.overlap)} at once), like "${conflict.other.id}".`
-              : `Changes ${conflict.overlap}, like "${conflict.other.id}" which is in progress.`;
+              ? `Changes ${conflict.overlap}, which other work already changes (at most ${SHAREABLE_AREAS.get(conflict.overlap)} at once), like`
+              : `Changes ${conflict.overlap}, like`;
+        const session = getSessionById(conflict.other.id);
+        if (session) {
+          blocker = { sessionId: session.id, lead };
+          reason = `${lead} "${session.id}", which ${hasStarted(session) ? "is in progress" : "has not started yet"}.`;
+        } else {
+          reason = `${lead} "${conflict.other.id}", which is being planned.`;
+        }
       } else if (chosen.length >= slots) {
         reason = `No free session slot (${slots} at a time for this project).`;
       }
+      // Work that made way stays behind the more urgent work it made way for, until that no longer waits.
+      if (batch.tasks.some((task) => task.gaveWayAt) && heldBack.some((other) => batchPriority(other.tasks) > batchPriority(batch.tasks) && firstOverlap(batch.areas, other.areas) !== undefined)) {
+        reason = "Made way for more urgent work. It starts after that work no longer needs the same parts of the code.";
+        blocker = undefined;
+      }
       if (reason) {
-        waiting.push({ taskIds: batch.tasks.map((task) => task.id), title: titleOfBatch(batch.tasks), areas: batch.areas, reason });
+        heldBack.push(batch);
+        waiting.push({ taskIds: batch.tasks.map((task) => task.id), title: titleOfBatch(batch.tasks), areas: batch.areas, reason, ...(blocker ? { blocker } : {}) });
       } else {
         chosen.push(batch);
         for (const holder of holders.filter((candidate) => yielding.has(candidate.id) && firstConflict(batch.areas, [candidate.areas]))) {
@@ -1371,7 +1657,13 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     }
     recordWaitingBatches(projectId, waiting);
     if (waiting.length) {
-      logger.info("batches waiting", { projectId, waiting: waiting.map((entry) => ({ title: entry.title, reason: entry.reason })) });
+      logger.info("batches waiting", {
+        projectId,
+        waiting: waiting.map((entry) => {
+          const session = entry.blocker ? getSessionById(entry.blocker.sessionId) : undefined;
+          return { title: entry.title, reason: entry.reason, ...(session ? { blockingSessionId: session.id, blockingSessionStarted: hasStarted(session) } : {}) };
+        })
+      });
     }
 
     if (!chosen.length) {
@@ -1443,12 +1735,14 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     // A plan sent back or a failed start leaves such a task queued after its answer was used up: ask again, never stall.
     // Starts attempted, not task counters, which an approval resets: an answer is used up once work on it began.
     const attempts = askFirst ? batch.tasks.reduce((total, task) => total + getAutopilotCounter(askedStartKey(task.id)) + (task.ownerReplans ?? 0), 0) : 0;
+    // A split or released task has used up the answer that started it: the count asks again.
+    const requeues = batch.tasks.reduce((total, task) => total + getAutopilotCounter(requeuedKey(task.id)), 0);
     // After "Not now" on a budget question the earlier "Start the work" answer is used up: the count makes a new question.
     const budgetHolds = ids.reduce((total, id) => total + failureCount("spend_hold", id), 0);
     const { item } = requestDecision({
       projectId,
       // A task a person kept or requeued may have dropped out of the earlier answer: ask once more.
-      dedupeKey: `dispatch:${ids.join(",")}${batch.tasks.some((task) => task.triageKept) ? ":kept" : ""}${budgetHolds ? `:budget${budgetHolds}` : ""}${attempts ? `:again${attempts}` : ""}`,
+      dedupeKey: `dispatch:${ids.join(",")}${batch.tasks.some((task) => task.triageKept) ? ":kept" : ""}${budgetHolds ? `:budget${budgetHolds}` : ""}${attempts ? `:again${attempts}` : ""}${requeues ? `:requeued${requeues}` : ""}`,
       title: `Start work on queued improvements: ${titleOfBatch(batch.tasks)}`,
       question: "There are queued improvements the app could start working on. Should it?",
       context: `${gate.reason}\n\n${batch.tasks
@@ -1538,7 +1832,10 @@ export function onSessionAccepted(sessionId: string): void {
 /** A dispatched session failed: its tasks go back to the queue, counted against the escalation limit. */
 export function onSessionFailed(sessionId: string): void {
   const session = getSessionById(sessionId);
-  if (!session?.dispatchedTaskIds?.length) {
+  // A plan the app closed is not a failure, and its tasks were requeued when it closed. One still pointing at it
+  // (the app stopped in between) goes back without counting.
+  const closed = Boolean(session?.closedReason);
+  if (!session?.dispatchedTaskIds?.length || (closed && !sessionTasks(session).length)) {
     return;
   }
   // The session page shows the failure as a "Failure:" line in the plan.
@@ -1546,14 +1843,15 @@ export function onSessionFailed(sessionId: string): void {
   for (const taskId of session.dispatchedTaskIds) {
     const task = getImprovementTask(taskId);
     if (task?.dispatchSessionId === sessionId && task.status === "testing") {
-      const attempts = (task.dispatchAttempts ?? 0) + (limit ? 0 : 1);
+      const uncounted = Boolean(limit) || closed;
+      const attempts = (task.dispatchAttempts ?? 0) + (uncounted ? 0 : 1);
       patchImprovementTask(taskId, {
         status: "queued",
         dispatchSessionId: undefined,
         dispatchAttempts: attempts,
-        ...(limit ? {} : { holdUntil: new Date(Date.now() + backoffMs(attempts)).toISOString(), holdReason: "failure" as const })
+        ...(uncounted ? {} : { holdUntil: new Date(Date.now() + backoffMs(attempts)).toISOString(), holdReason: "failure" as const })
       });
-      if (!limit) {
+      if (!uncounted) {
         recordFailure("task", taskId);
       }
     }
@@ -1562,8 +1860,8 @@ export function onSessionFailed(sessionId: string): void {
     projectId: session.projectId,
     ruleId: "escalation",
     kind: "blocked",
-    summary: `Session ${sessionId} failed; its tasks went back to the queue`,
-    outcome: limit ? "The Claude usage limit was reached, so this does not count against the retry limit." : "Counted against the retry limit.",
+    summary: `Session ${sessionId} ${closed ? "was closed" : "failed"}; its tasks went back to the queue`,
+    outcome: closed ? "A closed plan does not count against the retry limit." : limit ? "The Claude usage limit was reached, so this does not count against the retry limit." : "Counted against the retry limit.",
     refs: { sessionId }
   });
 }
@@ -1578,18 +1876,15 @@ export function releaseRejectedSession(sessionId: string, actorUserId: string, n
   if (!session?.dispatchedTaskIds?.length || session.status === "executing" || session.status === "completed" || session.status === "failed") {
     return false;
   }
-  transitionSessionStatus(sessionId, "failed", { errorSummary: reason, skipReflection: true });
-  patchSession(sessionId, { autoStart: false, waitReason: undefined });
-  clearStartFailure(sessionId);
-  releaseHostConversations(sessionId);
-  cleanupSessionWorktree(sessionId);
   const holdUntil = new Date(now.getTime() + holdMs).toISOString();
-  for (const taskId of session.dispatchedTaskIds) {
-    if (getImprovementTask(taskId)?.dispatchSessionId === sessionId) {
-      patchImprovementTask(taskId, { status: "queued", dispatchSessionId: undefined, holdUntil, holdReason: "rejected_plan" });
+  const taskIds = session.dispatchedTaskIds;
+  closeUnstartedPlan(session, reason, () => {
+    for (const taskId of taskIds) {
+      if (getImprovementTask(taskId)?.dispatchSessionId === sessionId) {
+        patchImprovementTask(taskId, { status: "queued", dispatchSessionId: undefined, holdUntil, holdReason: "rejected_plan" });
+      }
     }
-  }
-  withdrawDecision(session.projectId, `plan:${sessionId}`);
+  });
   recordAutopilotEvent({
     projectId: session.projectId,
     actor: actorUserId,

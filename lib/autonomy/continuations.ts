@@ -1,6 +1,6 @@
 import { applyPolicyChange, isPolicyPreset } from "@/lib/autonomy/policy-store";
 import { allowSessionOverBudget, clearFailures } from "@/lib/autonomy/guards";
-import { allowOverBudget, declineTasks, dispatchApprovedTasks, holdTasksForBudget, onSessionFailed, releaseRejectedSession, startOrQueueSession } from "@/lib/autonomy/dispatcher";
+import { allowOverBudget, declineTasks, dispatchApprovedTasks, holdTasksForBudget, onSessionFailed, releaseRejectedSession, releaseWaitingPlan, startOrQueueSession } from "@/lib/autonomy/dispatcher";
 import { isRestarting, RESTART_MESSAGE, restartSession } from "@/lib/autonomy/recovery";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { denyFromDecision } from "@/lib/claude/permission-requests";
@@ -20,8 +20,12 @@ import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { handBackBranch } from "@/lib/integration-handback";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
+import { emitWorkflowSignal } from "@/lib/workflows/signals";
 import { applyApprovedWorkflowChange } from "@/lib/workflows/editing";
 import type { AttentionItem, DecisionOption, PolicyOverrides, Session, User } from "@/lib/types";
+
+/** The answer changed nothing: the decision panel's action shows a warning instead of thanks. */
+export const RELEASE_UNCHANGED_OUTCOME = "Nothing was changed, because the situation is different now. The plan is still as it was.";
 
 /**
  * What answering a decision does. Each branch returns a one-line, plain-language outcome that is stored with the answer
@@ -50,6 +54,16 @@ export async function runDecisionContinuation(
       }
       const outcome = await startOrQueueSession(action.sessionId);
       return outcome === "started" ? "Plan approved; the agent started in the background." : outcome === "waiting" ? "Plan approved; it starts when the project's checkout is free." : "Plan approved, but the agent could not start yet. The autopilot will retry.";
+    }
+    case "release_plan": {
+      if (option.id !== "release") {
+        return "Kept waiting; the plan stays as it was.";
+      }
+      if (getSessionById(action.sessionId)?.projectId !== item.projectId || !(await releaseWaitingPlan(item.projectId, action.sessionId, user.id))) {
+        return RELEASE_UNCHANGED_OUTCOME;
+      }
+      emitWorkflowSignal({ kind: "session_changed", projectId: item.projectId, sessionId: action.sessionId });
+      return "The plan made way; it is closed and its tasks went back in the queue.";
     }
     case "accept_work": {
       const session = getSessionById(action.sessionId);

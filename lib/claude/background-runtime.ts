@@ -57,6 +57,9 @@ export async function startAgentInBackground(
   if (!session) {
     return { ok: false, reason: "The session no longer exists." };
   }
+  if (session.closedReason) {
+    return { ok: false, reason: "The app closed this plan before it started, so no agent is started for it." };
+  }
   const context = { sessionId: session.id, projectId: session.projectId, userId: session.userId, requestId: input.requestId };
 
   const liveTab = findLiveRuntimeTabForAppSession(session.id, session.userId);

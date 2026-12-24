@@ -5,10 +5,19 @@ import { SERIAL_AREA_PREFIX } from "@/lib/dispatch/areas";
 import { readUpdaterStatus } from "@/lib/host-updater/status";
 import type { UpdaterStatus } from "@/lib/host-updater/status";
 import { getProjectIntegrationState } from "@/lib/integration-state";
-import { getParentRepositoryByProjectId, listSessionsForProject } from "@/lib/mock-db";
-import { effectiveSessionLimit, runningSessions, sessionCapacity } from "@/lib/parallel/capacity";
+import { getParentRepositoryByProjectId, getSessionById, listSessionsForProject } from "@/lib/mock-db";
+import { effectiveSessionLimit, holdsSlot, runningSessions, sessionCapacity } from "@/lib/parallel/capacity";
 import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type { IntegrationBranchState, Session } from "@/lib/types";
+
+/** The session holding a waiting batch back, as it is when the page is read. */
+export interface BlockedBy {
+  lead: string;
+  sessionId: string;
+  /** Absent when the session no longer exists. */
+  title?: string;
+  state: "not_started" | "in_progress" | "ended" | "gone";
+}
 
 export interface ParallelSummary {
   limit: number;
@@ -17,7 +26,7 @@ export interface ParallelSummary {
   running: Array<Pick<Session, "id" | "initialPrompt" | "branchName" | "areas">>;
   /** Approved sessions waiting for a slot or for another session to finish, with the reason. */
   waitingSessions: Array<{ id: string; title: string; reason: string }>;
-  waitingBatches: WaitingBatch[];
+  waitingBatches: Array<WaitingBatch & { blockedBy?: BlockedBy }>;
   integration: IntegrationBranchState;
   /** Latest GitHub CI result of each watched branch (lib/ci-watch). */
   ci: Array<{ branch: string; passed: boolean; commit: string; at: string; url: string; notRun?: { reason: string; url: string } }>;
@@ -60,6 +69,13 @@ function ciResults(projectId: string): ParallelSummary["ci"] {
     }));
 }
 
+function blockedBy(projectId: string, blocker: NonNullable<WaitingBatch["blocker"]>): BlockedBy {
+  const session = getSessionById(blocker.sessionId);
+  if (!session || session.projectId !== projectId) return { ...blocker, state: "gone" };
+  const state = session.status === "completed" || session.status === "failed" ? "ended" : session.status === "executing" || holdsSlot(session) ? "in_progress" : "not_started";
+  return { ...blocker, title: titleOf(session), state };
+}
+
 /** What the project page shows about parallel work. */
 export function buildParallelSummary(projectId: string): ParallelSummary {
   const sessions = listSessionsForProject(projectId);
@@ -72,7 +88,7 @@ export function buildParallelSummary(projectId: string): ParallelSummary {
     waitingSessions: sessions
       .filter((session) => session.status === "approved" && session.autoStart)
       .map((session) => ({ id: session.id, title: titleOf(session), reason: session.waitReason ?? "Waiting for a free session slot." })),
-    waitingBatches: getWaitingBatches(projectId),
+    waitingBatches: getWaitingBatches(projectId).map((batch) => (batch.blocker ? { ...batch, blockedBy: blockedBy(projectId, batch.blocker) } : batch)),
     integration: getProjectIntegrationState(projectId),
     ci: ciResults(projectId),
     updater: projectId === TEMPLATE_PROJECT_ID ? readUpdaterStatus() : null,

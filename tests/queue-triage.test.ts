@@ -119,6 +119,17 @@ describe("merging duplicates", () => {
     expect(triageQueue(PROJECT).merged).toEqual([]);
   });
 
+  it.each([
+    ["carries a plan question", { askPlanApproval: { reasons: ["The larger plan had to ask."] } }],
+    ["is planned alone", { planAlone: true }]
+  ])("never merges a task that %s into one that does not", (_label, patch) => {
+    task(TITLE);
+    const second = task(`${TITLE} code`);
+    patchImprovementTask(second.id, patch);
+    expect(triageQueue(PROJECT).merged).toEqual([]);
+    expect(get(second.id).status).toBe("queued");
+  });
+
   it("leaves a requeued task alone", () => {
     task(TITLE);
     const second = task(`${TITLE} code`);
