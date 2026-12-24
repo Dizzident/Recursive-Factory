@@ -1,8 +1,15 @@
+import { baseRefCandidates } from "@/lib/git-base";
 import { runGit } from "@/lib/git-runtime";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { createDocumentationTask, listInstructionProposals, saveInstructionProposal } from "@/lib/mock-db";
-import { DISALLOWED_CHARACTERS, instructionsPath, parseInstructions, readAcceptedInstructions } from "@/lib/playbooks/builder-instructions";
+import {
+  createAttentionItem,
+  createDocumentationTask,
+  getParentRepositoryByProjectId,
+  listInstructionProposals,
+  saveInstructionProposal
+} from "@/lib/mock-db";
+import { DISALLOWED_CHARACTERS, MAX_FILE_CHARS, MAX_OWNER_CHARS, blobId, instructionsPath, parseInstructions } from "@/lib/playbooks/builder-instructions";
 import { OWNER_TASK_LABELS } from "@/lib/playbooks/owner-templates";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
@@ -11,8 +18,9 @@ import type { InstructionOccurrence, InstructionProposal, InstructionProposalInp
 /**
  * The feedback loop: the standing rules owners propose when they ask for changes. A correction that two sessions hit
  * within a week, or that the owner marks as recurring, becomes a documentation task that adds the rule to the owner's
- * instructions file, or, when the file has no room for it, one that merges or shortens its rules. The text is data: it
- * takes effect only through that file's review (lib/playbooks/instruction-gate.ts).
+ * instructions file, or, when the file has no room for it, one that merges or shortens its rules. A committed file that
+ * cannot be read holds the task. The text is data: it takes effect only through that file's review
+ * (lib/playbooks/instruction-gate.ts).
  */
 
 const logger = getLogger("playbooks.instruction-proposals");
@@ -23,6 +31,8 @@ const MAX_WHY = 140;
 const MAX_REASON = 300;
 const MAX_OCCURRENCES = 20;
 const MAX_SHOWN = 20;
+/** Sessions can write what these git calls read, so none may run without a limit. */
+const GIT_TIMEOUT_MS = 30_000;
 
 /** One redacted line: no line breaks, invisible characters or comment markers, capped. */
 function clean(text: string, max: number): string {
@@ -48,37 +58,94 @@ export function isRecurring(proposal: Pick<InstructionProposal, "occurrences" | 
   );
 }
 
+const newFileHeading = (owner: Playbook) => `# ${owner.name} instructions for planners and builders`;
+
+type CommittedFile = { branch: string; content: string };
+type CommittedFiles = { ok: true; files: CommittedFile[] } | { ok: false; problem: string };
+
 /**
- * The owner's file as the next session would find it: on the integration branch of the shared checkout, or the accepted
- * version when there is no such branch. Undefined when git cannot say. Agents can write that checkout, so the answer only
- * chooses which task is filed; the instruction review still judges what the task changes.
+ * The owner's file as committed on the branches a new task could start from, read from the shared checkout without
+ * fetching and never from a worktree or checkout file. The integration branch when it holds the default branch, the
+ * default branch when it holds the integration branch or there is none (a new session starts there, so it is the file
+ * the task would change), otherwise both. A missing file reads as empty; anything that cannot be read is a problem.
  */
-function currentInstructions(owner: Playbook, path: string): string | undefined {
-  const git = (args: string[]) => {
-    const result = runGit({ projectId: owner.projectId, cwd: sharedCheckoutPath(owner.projectId), args: ["--no-replace-objects", "--literal-pathspecs", ...args], timeoutMs: 30_000, mode: "real" });
-    return result.ok ? result.value.stdout : undefined;
-  };
-  try {
-    const tip = git(["for-each-ref", "--format=%(objectname)", `refs/heads/${INTEGRATION_BRANCH}`])?.trim();
-    if (tip === undefined) return undefined;
-    if (!tip) return readAcceptedInstructions(owner)?.content ?? "";
-    const listed = git(["ls-tree", tip, "--", path]);
-    if (listed === undefined) return undefined;
-    if (!listed.trim()) return "";
-    const id = /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(listed)?.[1];
-    return id ? git(["cat-file", "blob", id]) : undefined;
-  } catch (error) {
-    logger.warn("could not read an instructions file", { projectId: owner.projectId, playbookId: owner.id, error: serializeError(error) });
-    return undefined;
+function readCommittedFiles(owner: Playbook, path: string): CommittedFiles {
+  const git = (args: string[]) =>
+    runGit({ projectId: owner.projectId, cwd: sharedCheckoutPath(owner.projectId), args: ["--no-replace-objects", ...args], timeoutMs: GIT_TIMEOUT_MS, mode: "real" });
+  const defaultBranch = getParentRepositoryByProjectId(owner.projectId)?.defaultBranch;
+  if (!defaultBranch) return { ok: false, problem: "no_parent_repository" };
+
+  const fullName = (ref: string) => (ref.startsWith("refs/") ? ref : ref.startsWith("origin/") ? `refs/remotes/${ref}` : `refs/heads/${ref}`);
+  const defaults = baseRefCandidates(defaultBranch).map(fullName);
+  const integrationRef = fullName(baseRefCandidates(INTEGRATION_BRANCH)[0]);
+  const listed = git(["for-each-ref", "--format=%(objectname) %(refname)", ...defaults, integrationRef]);
+  // git skips a broken ref with only a warning naming it, which would read as a branch that does not exist.
+  if (!listed.ok || [...defaults, integrationRef].some((ref) => listed.value.stderr.includes(ref))) return { ok: false, problem: "ref_list_failed" };
+  const commits = new Map(listed.value.stdout.split("\n").map((line) => line.split(" ")).map(([id, name]) => [name, id]));
+  const base = defaults.map((ref) => commits.get(ref)).find(Boolean);
+  if (!base) return { ok: false, problem: "no_default_branch" };
+
+  const integration = commits.get(integrationRef);
+  const contains = (older: string, newer: string) => git(["merge-base", "--is-ancestor", older, newer]).ok;
+  const chosen = !integration ? [base] : contains(base, integration) ? [integration] : contains(integration, base) ? [base] : [base, integration];
+
+  const files: CommittedFile[] = [];
+  for (const commit of chosen) {
+    const branch = commit === integration ? INTEGRATION_BRANCH : defaultBranch;
+    const entry = git(["--literal-pathspecs", "ls-tree", commit, "--", path]);
+    if (!entry.ok) return { ok: false, problem: "tree_unreadable" };
+    if (!entry.value.stdout.trim()) {
+      // A folder replaced by a file or a link also lists nothing: only real folders, or none, mean there is no file.
+      const folders = path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"));
+      for (const folder of folders) {
+        const parent = git(["--literal-pathspecs", "ls-tree", commit, "--", folder]);
+        if (!parent.ok) return { ok: false, problem: "tree_unreadable" };
+        if (parent.value.stdout.trim() && !parent.value.stdout.startsWith("040000 tree ")) return { ok: false, problem: "not_a_file" };
+      }
+      files.push({ branch, content: "" });
+      continue;
+    }
+    const id = /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(entry.value.stdout)?.[1];
+    if (!id) return { ok: false, problem: "not_a_file" };
+    const blob = git(["--literal-pathspecs", "cat-file", "blob", id]);
+    if (!blob.ok || blobId(blob.value.stdout, id) !== id) return { ok: false, problem: "blob_unreadable" };
+    files.push({ branch, content: blob.value.stdout });
   }
+  return { ok: true, files };
 }
 
-/** What keeps the file with this line added from being valid; empty when it fits, or when the file cannot be read. */
-function roomProblems(owner: Playbook, path: string, line: string): { problems: string[]; content: string } {
-  const content = currentInstructions(owner, path);
-  if (content === undefined) return { problems: [], content: "" };
-  const kept = content.replace(/\n+$/, "");
-  return { problems: parseInstructions(kept ? `${kept}\n${line}\n` : `${line}\n`).errors, content };
+/**
+ * The committed copies to measure against. When they cannot be read, one notice is raised for the owner and the proposal
+ * stays open, to be queued when the correction is seen again.
+ */
+function readOrHold(owner: Playbook, proposal: InstructionProposal, path: string): CommittedFile[] | undefined {
+  let read: CommittedFiles;
+  try {
+    read = readCommittedFiles(owner, path);
+  } catch {
+    // The error's text is not logged: it can hold git output.
+    read = { ok: false, problem: "error" };
+  }
+  if (read.ok) return read.files;
+
+  createAttentionItem({
+    projectId: owner.projectId,
+    severity: "warning",
+    title: `${owner.name} instructions file could not be checked (${path})`,
+    detail: `The app could not read the committed ${path}, so it does not know whether one more rule fits and queued no task. The task is queued when this correction (${proposal.id}) is seen again.`,
+    link: `/playbooks/${owner.id}`
+  });
+  logger.warn("instruction task held", { projectId: owner.projectId, playbookId: owner.id, proposalId: proposal.id, reason: read.problem });
+  return undefined;
+}
+
+/** What keeps a copy of the file with this line added from being valid, for the first copy where something does. */
+function roomProblems(files: CommittedFile[], line: string): { problems: string[]; content: string; branch: string } {
+  for (const { branch, content } of files) {
+    const problems = parseInstructions(`${content}${content.endsWith("\n") ? "" : "\n"}${line}\n`).errors;
+    if (problems.length) return { problems, content, branch };
+  }
+  return { problems: [], content: "", branch: "" };
 }
 
 const MIN_SHARED_WORDS = 3;
@@ -106,9 +173,11 @@ function overlappingLines(content: string, rule: string): number[] {
 function queueIfRecurring(owner: Playbook, proposal: InstructionProposal): InstructionProposal {
   const path = instructionsPath(owner);
   if (proposal.status !== "open" || proposal.taskId || !path || !isRecurring(proposal)) return proposal;
+  const files = readOrHold(owner, proposal, path);
+  if (!files) return proposal;
   const line = proposalLine(proposal);
   const label = owner.templateKey ? OWNER_TASK_LABELS[owner.templateKey] : undefined;
-  const { problems, content } = roomProblems(owner, path, line);
+  const { problems, content, branch } = roomProblems(files, line);
   const overlapping = problems.length ? overlappingLines(content, proposal.rule) : [];
   // One consolidation task per file: while it is open this returns nothing and the proposal stays open.
   const task = createDocumentationTask({
@@ -122,7 +191,7 @@ function queueIfRecurring(owner: Playbook, proposal: InstructionProposal): Instr
           "Fix the lines named above, or make room by merging or shortening the existing rules, then add the new line below with its text unchanged. Keep the paths in each rule's `[when: ...]` and what each rule is for; do not drop a rule's meaning or widen what it allows. A removed or reworded rule needs a person in the usual instruction review.",
           "",
           overlapping.length
-            ? `Rules that may overlap with the new one, by line of the file on ${INTEGRATION_BRANCH} or the accepted version (found by shared words only, so check them): line ${overlapping.join(", line ")}.`
+            ? `Rules that may overlap with the new one, by line of the file on ${branch} (found by shared words only, so check them): line ${overlapping.join(", line ")}.`
             : "No existing rule looks like it overlaps with the new one (found by shared words only).",
           "",
           line,
@@ -131,7 +200,7 @@ function queueIfRecurring(owner: Playbook, proposal: InstructionProposal): Instr
         ]
       : [
           `The ${owner.name} keeps correcting the same thing. Add the rule below to ${path}.`,
-          `Add exactly this one line at the end of the file; do not change, remove, reword or move any other line. If the file does not exist, create it with the heading \`# ${owner.name} instructions for planners and builders\` and this line.`,
+          `Add exactly this one line at the end of the file; do not change, remove, reword or move any other line. If the file does not exist, create it with the heading \`${newFileHeading(owner)}\` and this line.`,
           "",
           line,
           "",

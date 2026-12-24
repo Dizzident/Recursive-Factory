@@ -1074,3 +1074,4 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-824: a test that reaches each new refusal (s-1476, 2026-12-24)
 
 - [x] it-824: `AGENTS.md` asks, before work is reported done, for a named test that reaches each new refusal or check and fails in a throwaway copy with only that check removed, or for the check to be listed as untested (prompt text only; `tests/agents-instructions.test.ts` checks the wording is there)
+- [x] it-868 (s-1478): an instruction proposal becomes a task only when the owner's committed `builder-instructions.md` has room for the line; a full file gets it-853's consolidation task, an unreadable one is held with a notice (`tests/builder-instructions.test.ts`)
