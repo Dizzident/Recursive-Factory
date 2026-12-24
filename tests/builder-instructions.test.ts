@@ -758,6 +758,23 @@ describe("the feedback loop", () => {
         copyFileSync(objectPath(other), objectPath(id));
       }
     ],
+    [
+      "ref_list_failed",
+      () => {
+        onIntegration(full);
+        writeFileSync(join(repo, ".git", "refs", "heads", "rf", "integration"), "not an object id\n");
+        handOver();
+      }
+    ],
+    [
+      "not_a_file",
+      () => {
+        git("checkout", "-q", "rf/integration");
+        git("update-index", "--add", "--cacheinfo", `120000,${store("elsewhere")},docs/security`);
+        git("commit", "-q", "-m", "link");
+        handOver();
+      }
+    ],
     ["error", () => void (gitFault.on = () => "throw")]
   ])("holds the task when the committed file cannot be read (%s), even though the accepted copy has room", (reason, breakIt) => {
     const { security } = owners();
@@ -782,6 +799,14 @@ describe("the feedback loop", () => {
     recur(security.id, "s-3");
     expect(filed()).toEqual(APPEND);
     expect(held()).toEqual([["queued", tasks()[0].id]]);
+  });
+
+  it("holds when a missing file's folder cannot be looked at", () => {
+    const { security } = owners();
+    gitFault.on = (args) => (args.includes("ls-tree") && args.at(-1) === "docs" ? "fail" : undefined);
+    recur(security.id);
+    expect(filed()).toEqual([0, 0]);
+    expect(notices()).toHaveLength(1);
   });
 
   it("names the branch whose lines it points at", () => {

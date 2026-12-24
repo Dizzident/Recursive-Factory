@@ -79,7 +79,8 @@ function readCommittedFiles(owner: Playbook, path: string): CommittedFiles {
   const defaults = baseRefCandidates(defaultBranch).map(fullName);
   const integrationRef = fullName(baseRefCandidates(INTEGRATION_BRANCH)[0]);
   const listed = git(["for-each-ref", "--format=%(objectname) %(refname)", ...defaults, integrationRef]);
-  if (!listed.ok) return { ok: false, problem: "ref_list_failed" };
+  // git skips a broken ref with only a warning naming it, which would read as a branch that does not exist.
+  if (!listed.ok || [...defaults, integrationRef].some((ref) => listed.value.stderr.includes(ref))) return { ok: false, problem: "ref_list_failed" };
   const commits = new Map(listed.value.stdout.split("\n").map((line) => line.split(" ")).map(([id, name]) => [name, id]));
   const base = defaults.map((ref) => commits.get(ref)).find(Boolean);
   if (!base) return { ok: false, problem: "no_default_branch" };
@@ -94,6 +95,13 @@ function readCommittedFiles(owner: Playbook, path: string): CommittedFiles {
     const entry = git(["--literal-pathspecs", "ls-tree", commit, "--", path]);
     if (!entry.ok) return { ok: false, problem: "tree_unreadable" };
     if (!entry.value.stdout.trim()) {
+      // A folder replaced by a file or a link also lists nothing: only real folders, or none, mean there is no file.
+      const folders = path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"));
+      for (const folder of folders) {
+        const parent = git(["--literal-pathspecs", "ls-tree", commit, "--", folder]);
+        if (!parent.ok) return { ok: false, problem: "tree_unreadable" };
+        if (parent.value.stdout.trim() && !parent.value.stdout.startsWith("040000 tree ")) return { ok: false, problem: "not_a_file" };
+      }
       files.push({ branch, content: "" });
       continue;
     }
