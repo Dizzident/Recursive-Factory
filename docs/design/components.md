@@ -52,7 +52,7 @@ A dimmed full-screen layer with a centred `rf-panel`, a title and Cancel or Clos
 
 ## Decision and attention panels
 
-[DecisionPanel](../../components/decision-panel.tsx) is the only place the app asks the user for something; it has a `warning` border, the question, the reason and one form per option. [AttentionPanel](../../components/attention-panel.tsx) lists information with Acknowledge and Dismiss. No mockup for either.
+[DecisionPanel](../../components/decision-panel.tsx) is the only place the app asks the user for something; it has a `warning` border, the question, the reason, a boxed "Advice" section (so quoted agent or owner words cannot pass for the app's advice) and one form per option. [AttentionPanel](../../components/attention-panel.tsx) lists information with Acknowledge and Dismiss. No mockup for either.
 
 ## Empty, loading and error states
 

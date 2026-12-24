@@ -2,15 +2,28 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+const claimCheck = vi.hoisted(() => ({ throws: false }));
+vi.mock("@/lib/workflows/planning-claims", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/workflows/planning-claims")>();
+  return {
+    ...original,
+    claimPlanning: (...args: Parameters<typeof original.claimPlanning>) => {
+      if (claimCheck.throws) throw new Error("the claim check broke");
+      return original.claimPlanning(...args);
+    }
+  };
+});
 
 import { answerDecision } from "@/lib/autonomy/decisions";
-import { launchBatch } from "@/lib/autonomy/dispatcher";
+import { dispatchApprovedTasks, dispatchProject, launchBatch, onSessionFailed, waitForPlanningForTests } from "@/lib/autonomy/dispatcher";
+import { failureCount } from "@/lib/autonomy/guards";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
-import { createImprovementTaskFromPlaybook, getSessionById, listAttentionItems, recordAgentTurn, transitionSessionStatus } from "@/lib/mock-db";
+import { createImprovementTaskFromPlaybook, getImprovementTask, getSessionById, listAttentionItems, listAutopilotAudit, listSessionsForProject, recordAgentTurn, transitionSessionStatus } from "@/lib/mock-db";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { attachInFlightSessions, deliveryDefinition, deliveryRunsFor } from "@/lib/workflows/delivery";
-import { getDefinition, saveDefinition, updateRun } from "@/lib/workflows/store";
+import { detectStuck } from "@/lib/team-manager/detect";
+import { getDefinition, listRuns, saveDefinition, updateRun } from "@/lib/workflows/store";
 import { listThread } from "@/lib/workflows/thread";
 import { noteAgentTurnEnded } from "@/lib/autonomy/turns";
 import { previousRound } from "@/lib/workflows/steps/delivery";
@@ -285,5 +298,258 @@ describe("change delivery as a workflow", () => {
     expect(statuses(session.id)).toMatchObject({ plan: "skipped", approval: "skipped", develop: "running", checks: "waiting" });
     expect(attachInFlightSessions()).toBe(0);
     expect(deliveryRunsFor(session.id)).toHaveLength(1);
+  });
+});
+
+/** A second delivery start on tasks a live run is still planning (it-870). */
+describe("a delivery start that overlaps a live one", () => {
+  const PLAN = { ok: true, text: JSON.stringify({ summary: "Do it", steps: ["Edit lib/a.ts"], newRepositories: [], filesToModify: 2, testSuites: 1, assumptions: [] }) };
+  const FAILED = { ok: false, code: "claude_error", reason: "the planner broke" };
+
+  /** A planner whose first call waits until released; later calls answer at once. */
+  function heldPlanner(first: unknown = PLAN) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const runner = vi.fn(async () => {
+      if (runner.mock.calls.length > 1) return PLAN as never;
+      await gate;
+      if (first instanceof Error) throw first;
+      return first as never;
+    });
+    return { runner, release };
+  }
+
+  const start = (tasks: ReturnType<typeof task>[], planRunner: unknown) => launchBatch(PROJECT, tasks, { planRunner: planRunner as never, startAgent: startAgent as never });
+  const deliveryRuns = () => listRuns(PROJECT).filter((run) => run.templateKey === "change-delivery");
+  const newSessions = (before: Set<string>) => listSessionsForProject(PROJECT).filter((session) => !before.has(session.id));
+  const sessionIds = () => new Set(listSessionsForProject(PROJECT).map((session) => session.id));
+  const questions = () => listAttentionItems({ status: "open" }).map((item) => item.title);
+  const accounting = (id: string) => {
+    const { dispatchAttempts, holdUntil, holdReason } = getImprovementTask(id)!;
+    return { dispatchAttempts, holdUntil, holdReason, failures: failureCount("task", id) };
+  };
+  const planned = (runner: { mock: { calls: unknown[] } }) => vi.waitFor(() => expect(runner.mock.calls).toHaveLength(1));
+
+  it("ends the second run as cancelled, names the first and counts nothing against the task", async () => {
+    const work = task("Tidy lib/a.ts");
+    const before = sessionIds();
+    const untouched = accounting(work.id);
+    const held = heldPlanner();
+
+    const first = start([work], held.runner);
+    await planned(held.runner);
+    const firstRun = deliveryRuns()[0];
+    const second = await start([work], held.runner);
+
+    expect(second).toEqual({ status: "waiting", code: "held", reason: `These tasks are already being planned by workflow run ${firstRun.id}.` });
+    const secondRun = deliveryRuns().find((run) => run.id !== firstRun.id)!;
+    expect(secondRun.status).toBe("cancelled");
+    expect(secondRun.finishedAt).toBeDefined();
+    for (const step of secondRun.steps) {
+      expect(secondRun.states[step.id]).toMatchObject({ status: "skipped", skip: "cancelled", detail: expect.stringContaining(firstRun.id) });
+    }
+    expect(accounting(work.id)).toEqual(untouched);
+
+    // The second run's cleanup releases only its own claims: the first run's still refuses a third start.
+    expect(await start([work], held.runner)).toEqual({ status: "waiting", code: "held", reason: `These tasks are already being planned by workflow run ${firstRun.id}.` });
+    expect(held.runner).toHaveBeenCalledTimes(1);
+
+    held.release();
+    expect(await first).toMatchObject({ status: "dispatched" });
+    expect(newSessions(before)).toHaveLength(1);
+    expect(held.runner).toHaveBeenCalledTimes(1);
+    expect(accounting(work.id).failures).toBe(0);
+    expect(listAutopilotAudit(PROJECT).map((entry) => entry.summary).filter((summary) => summary.startsWith("Could not plan work"))).toEqual([]);
+    expect(detectStuck(PROJECT, {}).findings.filter((finding) => finding.kind === "workflow_failed")).toEqual([]);
+  });
+
+  it("skips a batch that only partly overlaps and leaves its other task queued; a later pass asks about it", async () => {
+    const [one, two, three] = [task("Tidy lib/a.ts"), task("Tidy lib/bb.ts"), task("Tidy lib/ccc.ts")];
+    const before = sessionIds();
+    const untouched = accounting(three.id);
+    const held = heldPlanner();
+
+    const first = start([one, two], held.runner);
+    await planned(held.runner);
+    const firstRun = deliveryRuns()[0];
+    expect(await start([two, three], held.runner)).toMatchObject({ status: "waiting", code: "held", reason: expect.stringContaining(firstRun.id) });
+    held.release();
+    await first;
+
+    expect(held.runner).toHaveBeenCalledTimes(1);
+    expect(newSessions(before).map((session) => session.dispatchedTaskIds)).toEqual([[one.id, two.id]]);
+    expect(getImprovementTask(three.id)).toMatchObject({ status: "queued" });
+    expect(getImprovementTask(three.id)?.dispatchState).toBeUndefined();
+    expect(getImprovementTask(three.id)?.dispatchSessionId).toBeUndefined();
+    expect(accounting(three.id)).toEqual(untouched);
+
+    setPolicy("guided");
+    expect(await dispatchProject(PROJECT, { planRunner: held.runner as never, startAgent: startAgent as never })).toMatchObject({ status: "asked" });
+    const [question] = listAttentionItems({ status: "open" });
+    expect(question.decision?.action).toEqual({ type: "dispatch_tasks", taskIds: [three.id] });
+  });
+
+  it("skips a second start while the first plan is with the owners", async () => {
+    installOwners();
+    const work = task("Harden sign-in in lib/a.ts");
+    const before = sessionIds();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const planRunner = vi.fn(plan({ steps: ["Change how sign-in checks the password"] }));
+    let reviewing = false;
+    const oneShot = async (input: ClaudeOneShotInput) => {
+      if (planRunner.mock.calls.length) {
+        reviewing = true;
+        await gate;
+      }
+      return ownerVerdicts({ architect: approve, security: approve })(input);
+    };
+    const launch = () => launchBatch(PROJECT, [work], { planRunner: planRunner as never, startAgent: startAgent as never, owner: { oneShot: oneShot as never, repoRoot: "/nonexistent" } });
+
+    const first = launch();
+    await vi.waitFor(() => expect(reviewing).toBe(true));
+    const firstRun = deliveryRuns()[0];
+    expect(await launch()).toMatchObject({ status: "waiting", code: "held", reason: expect.stringContaining(firstRun.id) });
+    release();
+    await first;
+    expect(planRunner).toHaveBeenCalledTimes(1);
+    expect(newSessions(before)).toHaveLength(1);
+  });
+
+  it("plans a task again when the first run's session was closed while that run is still going", async () => {
+    installOwners();
+    const work = task("Harden sign-in in lib/a.ts");
+    const before = sessionIds();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const planRunner = vi.fn(plan({ steps: ["Change how sign-in checks the password"] }));
+    let reviewing = false;
+    // Only the first run's first review waits.
+    const oneShot = async (input: ClaudeOneShotInput) => {
+      if (planRunner.mock.calls.length && !reviewing) {
+        reviewing = true;
+        await gate;
+      }
+      return ownerVerdicts({ architect: approve, security: approve })(input);
+    };
+    const launch = () => launchBatch(PROJECT, [getImprovementTask(work.id)!], { planRunner: planRunner as never, startAgent: startAgent as never, owner: { oneShot: oneShot as never, repoRoot: "/nonexistent" } });
+
+    const first = launch();
+    await vi.waitFor(() => expect(reviewing).toBe(true));
+    const [session] = newSessions(before);
+    transitionSessionStatus(session.id, "executing");
+    transitionSessionStatus(session.id, "failed");
+    onSessionFailed(session.id);
+    expect(getImprovementTask(work.id)).toMatchObject({ status: "queued" });
+
+    expect(await launch()).not.toMatchObject({ code: "held" });
+    expect(planRunner).toHaveBeenCalledTimes(2);
+    expect(newSessions(before)).toHaveLength(2);
+    release();
+    await first;
+  });
+
+  it("raises the first run's plan question as before, and leaves an earlier question open", async () => {
+    setPolicy("guided");
+    await launchBatch(PROJECT, [task("Tidy lib/earlier.ts")], { planRunner: plan(), startAgent: startAgent as never });
+    const earlier = listAttentionItems({ status: "open" });
+    expect(earlier).toHaveLength(1);
+    const work = task("Tidy lib/a.ts");
+    const before = sessionIds();
+    const held = heldPlanner();
+
+    const first = start([work], held.runner);
+    await planned(held.runner);
+    await start([work], held.runner);
+    expect(listAttentionItems({ status: "open" }).map((item) => item.id)).toEqual([earlier[0].id]);
+    held.release();
+
+    expect(await first).toMatchObject({ status: "dispatched", plan: "asked" });
+    const open = listAttentionItems({ status: "open" });
+    expect(open).toHaveLength(2);
+    expect(open.map((item) => item.id)).toContain(earlier[0].id);
+    const added = open.find((item) => item.id !== earlier[0].id)!;
+    const sessionId = newSessions(before).find((session) => session.dispatchedTaskIds?.includes(work.id))!.id;
+    expect(added.decision?.action).toMatchObject({ sessionId });
+  });
+
+  it("still asks about the budget when the second start would go over it", async () => {
+    const work = task("Tidy lib/a.ts");
+    const held = heldPlanner();
+    const first = start([work], held.runner);
+    await planned(held.runner);
+
+    setPolicy("balanced", { spend: { dailyUsd: 1, monthlyUsd: 100 } });
+    expect(await start([work], held.runner)).toMatchObject({ status: "asked", code: "spend_limit" });
+    expect(listAttentionItems({ status: "open" })).toHaveLength(1);
+    held.release();
+    await first;
+  });
+
+  it("still asks 'Work keeps failing' after that many real failures, however many starts overlapped", async () => {
+    setPolicy("balanced", { escalation: { maxFailures: 2 } });
+    const work = task("Tidy lib/a.ts");
+    const pass = () => dispatchProject(PROJECT, { planRunner: plan() as never, startAgent: startAgent as never });
+    const failingStart = async () => {
+      const held = heldPlanner(FAILED);
+      // Read again: the attempt count of a failed plan comes from the task handed in.
+      const first = start([getImprovementTask(work.id)!], held.runner);
+      await planned(held.runner);
+      await start([work], held.runner);
+      held.release();
+      expect(await first).toMatchObject({ status: "failed" });
+    };
+
+    await failingStart();
+    expect(accounting(work.id)).toMatchObject({ dispatchAttempts: 1, failures: 1 });
+    await pass();
+    expect(questions()).toEqual([]);
+
+    await failingStart();
+    expect(accounting(work.id)).toMatchObject({ dispatchAttempts: 2, failures: 2 });
+    await pass();
+    expect(questions()).toEqual([expect.stringMatching(/^Work keeps failing/)]);
+  });
+
+  it("plans the same task normally after a first start whose plan failed or threw", async () => {
+    for (const first of [FAILED, new Error("boom")]) {
+      const work = task(`Tidy lib/after-${first instanceof Error ? "a-throw" : "failure"}.ts`);
+      const held = heldPlanner(first);
+      const failing = start([work], held.runner);
+      held.release();
+      expect(await failing).toMatchObject({ status: "failed" });
+      expect(await start([work], held.runner)).toMatchObject({ status: "dispatched" });
+    }
+  });
+
+  it.each([
+    ["a pass holding the lock", (_id: string, deps: object) => dispatchProject(PROJECT, deps), undefined],
+    ["a pass planning outside the lock", (_id: string, deps: object) => dispatchProject(PROJECT, deps, { outsideLock: true }), "failure"],
+    ["an approved start", (id: string, deps: object) => dispatchApprovedTasks([id], deps), "failure"]
+  ])("plans nothing when the overlap check throws: %s", async (_path, dispatch, hold) => {
+    const work = task("Tidy lib/a.ts");
+    const before = sessionIds();
+    const planRunner = vi.fn(plan());
+    claimCheck.throws = true;
+    try {
+      await dispatch(work.id, { planRunner, startAgent });
+      await waitForPlanningForTests();
+    } finally {
+      claimCheck.throws = false;
+    }
+    expect(planRunner).not.toHaveBeenCalled();
+    expect(newSessions(before)).toEqual([]);
+    expect(getImprovementTask(work.id)?.status).toBe("queued");
+    // The inline pass holds nothing after any launch that throws; only the other paths do.
+    expect(getImprovementTask(work.id)?.holdReason).toBe(hold);
+  });
+
+  it("releases the tasks when the launch itself throws", async () => {
+    const work = task("Tidy lib/a.ts");
+    const onSessionCreated = () => {
+      throw new Error("boom");
+    };
+    await expect(launchBatch(PROJECT, [work], { planRunner: plan(), startAgent: startAgent as never }, { onSessionCreated })).rejects.toThrow("boom");
+    expect(await start([work], plan())).toMatchObject({ status: "dispatched" });
   });
 });

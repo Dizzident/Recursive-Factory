@@ -11,6 +11,7 @@ import { redactText } from "@/lib/playbooks/text";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { advanceRun, isAdvancing, resetFrom, startRun } from "@/lib/workflows/engine";
 import { listWorkflowRunsForSession } from "@/lib/mock-db";
+import { releasePlanningClaims } from "@/lib/workflows/planning-claims";
 import { builtinDefinition, getDefinition, updateRun } from "@/lib/workflows/store";
 import { postMessage } from "@/lib/workflows/thread";
 import { CHANGE_DELIVERY } from "@/lib/workflows/templates";
@@ -51,7 +52,12 @@ export async function launchDelivery(projectId: string, tasks: ImprovementTask[]
     subject: { taskIds }
   });
   const bag: DeliveryBag = { launch: { tasks, hooks } };
-  await advanceRun(run.id, { bag, deps: { dispatch: deps, owner: deps.owner } });
+  try {
+    await advanceRun(run.id, { bag, deps: { dispatch: deps, owner: deps.owner } });
+  } finally {
+    // Held from the plan step through the owners' review and any revision.
+    releasePlanningClaims(run.id);
+  }
   if (bag.error) throw bag.error;
   return bag.launchResult ?? { status: "failed", reason: "The batch could not be started.", taskIds, code: "failures" };
 }
