@@ -1079,3 +1079,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-779: the Agents page, pickers and stored prompts are removed; fixed base instructions replace them, the refusals are kept, schema 30, and the Autonomy page has "Pause new work" / "Resume" (`tests/agent-removal.test.ts`, `tests/dispatch-pause-action.test.tsx`)
 - [ ] it-779, reflection's base instruction: not built. The approved plan builds it only if a person names it; Claude acting as operator asked for it on 2026-12-24 and said that is not a person's acceptance. Do not mark it-779 deployed until a person accepts it and it is built, or decides it is not wanted
+## it-824: a test that reaches each new refusal (s-1476, 2026-12-24)
+
+- [x] it-824: `AGENTS.md` asks, before work is reported done, for a named test that reaches each new refusal or check and fails in a throwaway copy with only that check removed, or for the check to be listed as untested (prompt text only; `tests/agents-instructions.test.ts` checks the wording is there)
