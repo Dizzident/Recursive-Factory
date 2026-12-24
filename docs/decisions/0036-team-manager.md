@@ -1,4 +1,4 @@
-# 0035 A Team Manager unsticks work through a closed list of operations
+# 0036 A Team Manager unsticks work through a closed list of operations
 
 **Status**: accepted
 
@@ -15,4 +15,4 @@
 - It never changes a policy or a rule: a recurring problem becomes a task for Security or Architect that asks a person before anyone works on it.
 - A stored record it cannot read makes it do nothing, so the caps cannot be reset by accident.
 
-**Consequences**: It can restart agent work and spend money with nobody asking, within the pause, usage limit and budget checks. Text from tasks, sessions and logs reaches a scheduled model call (threat-model gap 60). A choice is withdrawn by changing its constant.
+**Consequences**: It can restart agent work and spend money with nobody asking, within the pause, usage limit and budget checks. Text from tasks, sessions and logs reaches a scheduled model call (threat-model gap 62). A choice is withdrawn by changing its constant.
