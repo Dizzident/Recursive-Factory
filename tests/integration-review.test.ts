@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -881,6 +881,12 @@ describe("rf/integration while a merge is tried (it-787)", () => {
       ["the branch moved", () => void git(shared(), "update-ref", "refs/heads/rf/integration", "rf/session-a")],
       ["the branch is a symbolic ref", () => void git(shared(), "symbolic-ref", "refs/heads/rf/integration", "refs/heads/rf/session-a")],
       ["the worktree is gone", () => rmSync(integrationPath(), { recursive: true })],
+      // The link leads to the real worktree, still on the branch at the passed commit: only the folder check refuses.
+      ["the worktree's folder was replaced by a link to another folder", () => {
+        const elsewhere = `${integrationPath()}-moved`;
+        renameSync(integrationPath(), elsewhere);
+        symlinkSync(elsewhere, integrationPath());
+      }],
       ["the app has no record of the commit that passed", () => {
         const { status, mergedSessionIds, queuedSessionIds } = getProjectIntegrationState(PROJECT);
         saveProjectIntegrationState(PROJECT, { status, mergedSessionIds, queuedSessionIds });
