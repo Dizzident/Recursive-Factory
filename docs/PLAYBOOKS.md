@@ -94,6 +94,12 @@ The parsing is tested against real CLI results recorded with Claude Code 2.1.353
 budget-stopped result reports zero tokens in its top-level `usage` block, so token counts are read from the per-model
 `modelUsage` totals. The CLI checks the budget between steps, so a run can overshoot its cap slightly.
 
+A run stopped at its turn limit (`error_max_turns`) has no report or health. The app, with no further Claude call, adds
+a short partial record to the run's error and its attention item: turns used and the limit, cost, which collectors
+returned or failed (ids only, never their output), and that there are no findings. A collector that returns a note that
+its own data is unavailable counts as returned. Budget and wall-clock timeout stops get no such record. The run is not
+told its turn limit.
+
 Any run that does not complete raises an attention item (the orchestrator's takes the place of its daily digest). Runs
 orphaned by a restart are failed at boot.
 

@@ -5273,7 +5273,7 @@ export function countOpenAttentionForUser(userId: string): number {
   return countAttentionItems(attentionScopeForUser(userId), { status: "open" });
 }
 
-/** What `raiseRunFailure` writes; also how run failures stored before `appNotice` existed are known. */
+/** How run failures stored before `appNotice` existed are known: the advice `raiseRunFailure` wrote then. */
 export const RUN_FAILURE_RECOMMENDATION = "Open the run to see what happened; raise the budget or timeout if it was cut off.";
 /** The same for the digest the app composes when the orchestrator's report has none. */
 export const APP_DIGEST_RECOMMENDATION = "Open the run report for the details.";

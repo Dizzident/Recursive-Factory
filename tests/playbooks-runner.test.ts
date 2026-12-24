@@ -153,6 +153,94 @@ describe("running a playbook", () => {
     }
   });
 
+  const turnLimit: ClaudeOneShotResult = {
+    ok: false,
+    code: "claude_error",
+    reason: "Claude did not finish successfully: the run hit its turn limit (error_max_turns)",
+    stopReason: "turns",
+    costUsd: 0.21,
+    numTurns: 8
+  };
+
+  async function runStopped(result: ClaudeOneShotResult, overrides: Parameters<typeof makePlaybook>[0] = {}) {
+    const playbook = makePlaybook({ promptTemplate: "x", budget: { maxBudgetUsd: 0.4, maxTurns: 7, timeoutMinutes: 3 }, ...overrides });
+    const started = startPlaybookRun(playbook.id, { trigger: "schedule" }, {
+      oneShot: async () => result,
+      collectors: {
+        app_logs: () => "collected-output-marker password=hunter2hunter2",
+        costs: () => {
+          throw new Error("collector-error-marker token=abc123secret");
+        }
+      }
+    });
+    await waitForBackgroundJobsForTests();
+    const run = getPlaybookRun(started.ok ? started.run.id : "")!;
+    return { run, item: listAttentionItems().find((entry) => entry.sourceRunId === run.id)! };
+  }
+
+  it("records what a run stopped at its turn limit collected, on the run and on its warning", async () => {
+    const { run, item } = await runStopped(turnLimit, { collectors: ["app_logs", "costs"] });
+    expect(run).toMatchObject({ status: "stopped_timeout", turnsUsed: 8, costUsd: 0.21 });
+    expect(run.report).toBeUndefined();
+    for (const text of [run.error!, item.detail]) {
+      expect(text).toContain("error_max_turns");
+      expect(text).toContain("turns used: 8 of a limit of 7");
+      expect(text).toContain("cost: $0.21");
+      expect(text).toContain("Collectors that returned: app_logs.");
+      expect(text).toContain("Collectors that failed: costs.");
+      expect(text).toContain("no findings");
+      for (const hidden of ["collected-output-marker", "collector-error-marker", "hunter2hunter2", "abc123secret"]) {
+        expect(text).not.toContain(hidden);
+      }
+    }
+    expect(item.recommendation).toContain("turn limit");
+    expect(item.recommendation).toContain("person");
+  });
+
+  it("says unknown for turns and cost the CLI did not report, and none for an empty collector list", async () => {
+    const { run } = await runStopped({ ...turnLimit, numTurns: undefined, costUsd: undefined });
+    expect(run.error).toContain("turns used: unknown of a limit of 7");
+    expect(run.error).toContain("cost: unknown");
+    expect(run.error).toContain("Collectors that returned: none.");
+    expect(run.error).toContain("Collectors that failed: none.");
+  });
+
+  it("keeps the whole record within the error cap when the failure reason is long", async () => {
+    const { run } = await runStopped({ ...turnLimit, reason: "very long reason ".repeat(300) }, { collectors: ["app_logs", "costs"] });
+    expect(run.error!.length).toBeLessThanOrEqual(2000);
+    expect(run.error).toContain("Collectors that failed: costs.");
+    expect(run.error!.endsWith("There are no findings.")).toBe(true);
+  });
+
+  it("adds no turn-limit record to budget or wall-clock timeout stops", async () => {
+    const stops: ClaudeOneShotResult[] = [
+      { ok: false, code: "claude_error", reason: "spend limit", stopReason: "budget" },
+      { ok: false, code: "timeout", reason: "no answer in time", stopReason: "timeout" }
+    ];
+    for (const [index, result] of stops.entries()) {
+      const { run, item } = await runStopped(result, { name: `stop ${index}`, collectors: ["app_logs"] });
+      expect(run.error).toBe(result.ok ? "" : result.reason);
+      expect(item.detail).toBe(run.error);
+    }
+  });
+
+  // No person has accepted telling a run its turn limit (a report on partial checks could be saved as completed).
+  it("does not tell the run its turn limit", async () => {
+    const prompts: string[] = [];
+    for (const maxTurns of [3, 17]) {
+      const playbook = makePlaybook({ name: `limit ${maxTurns}`, promptTemplate: "x", budget: { maxBudgetUsd: 0.4, maxTurns, timeoutMinutes: 3 } });
+      startPlaybookRun(playbook.id, { trigger: "schedule" }, {
+        oneShot: async (input) => {
+          prompts.push(`${input.systemPrompt}\n${input.prompt}`);
+          return okResult();
+        }
+      });
+      await waitForBackgroundJobsForTests();
+    }
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toBe(prompts[1]);
+  });
+
   it("fails the run when the collectors or Claude crash, without throwing out of the queue", async () => {
     const playbook = makePlaybook({ promptTemplate: "x" });
     const started = startPlaybookRun(playbook.id, { trigger: "manual" }, {
