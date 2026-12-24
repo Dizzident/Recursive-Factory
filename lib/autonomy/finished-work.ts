@@ -864,10 +864,11 @@ export async function concludeFinishedTurn(
   }
 
   const repeated = failureCount("checks", sessionId);
-  // A run stopped at its time limit does not show that the checks fail, so no such claim is made about it alone.
+  // Where only time limits stopped this turn's checks, the warning stays and says so.
+  const failed = inspection.timedOut && !checkReallyFailed(inspection) ? "failed (timed out)" : "have failed";
   const escalation =
-    (!inspection.timedOut || checkReallyFailed(inspection)) && repeated >= policy.rules.escalation.maxFailures
-      ? `\n\nThe checks have failed ${repeated} times in a row for this work, so the app is not trying again by itself.`
+    repeated >= policy.rules.escalation.maxFailures
+      ? `\n\nThe checks ${failed} ${repeated} times in a row for this work, so the app is not trying again by itself.`
       : "";
   const reviewed = await record();
   let reason = gate.outcome === "auto" ? "The app has no user to publish the branch as, so it cannot accept this on its own." : gate.reason;

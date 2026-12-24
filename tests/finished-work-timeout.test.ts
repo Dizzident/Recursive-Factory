@@ -19,7 +19,7 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 import { checkFinishedTurn, evaluateFinishedSession, inspectCheckout } from "@/lib/autonomy/finished-work";
 import type { FinishedWorkDeps } from "@/lib/autonomy/finished-work";
 import { failureCount } from "@/lib/autonomy/guards";
-import { judgeChangedFiles } from "@/lib/developer-profile";
+import { describeProfileItem, judgeChangedFiles } from "@/lib/developer-profile";
 import { checkTimeoutKey, deleteProjectWithOptions, getProjectById, getSessionById, readMetadataValue, recordAgentTurn, writeMetadataValue } from "@/lib/mock-db";
 import { readTestRuns } from "@/lib/playbooks/test-reruns";
 import { deliveryRunsFor } from "@/lib/workflows/delivery";
@@ -77,7 +77,7 @@ describe("a finished-work check that times out", () => {
     expect(result).toMatchObject({ action: "unfinished_handed_back", reasons: ["The tests timed out.", "The lint check failed."] });
   });
 
-  it("tells a person it timed out, with the report, and does not say the checks keep failing", async () => {
+  it("tells a person it timed out, with the report, and warns that it keeps happening", async () => {
     setPolicy("guided", { escalation: { maxFailures: 1 } });
     const session = executingSession();
     const result = await evaluateFinishedSession(session.id, deps({ testsTimeOut: true }).all);
@@ -86,7 +86,8 @@ describe("a finished-work check that times out", () => {
     expect(decision.severity).toBe("warning");
     expect(decision.detail).toContain("Tests: TIMED OUT");
     expect(decision.detail).toContain(`The tests timed out. Timed out after 30 minutes. ${REPORT}`);
-    expect(decision.detail).not.toMatch(/tests failed|FAILED|failed \d+ times|partial output/);
+    expect(decision.detail).toContain("The checks failed (timed out) 1 times in a row");
+    expect(decision.detail).not.toMatch(/tests failed|FAILED|partial output/);
   });
 
   it("says it timed out in the reason when the app cannot accept the work", async () => {
@@ -96,7 +97,7 @@ describe("a finished-work check that times out", () => {
     const result = await evaluateFinishedSession(session.id, deps({ testsTimeOut: true }).all);
     expect(result.action).toBe("asked");
     expect(decisions()[0].detail).toContain("The app cannot accept this work on its own: the tests timed out.");
-    expect(decisions()[0].detail).not.toContain("in a row");
+    expect(decisions()[0].detail).toContain("The checks failed (timed out) 1 times in a row for this work, so the app is not trying again by itself.");
   });
 
   it("says so in the workflow thread", async () => {
@@ -212,7 +213,8 @@ describe("the count of repeated check failures", () => {
     setPolicy("balanced", { escalation: { maxFailures: 1 } });
     const session = executingSession({ lastText: "Done. There are leftovers in tmp/." });
     await evaluateFinishedSession(session.id, deps({ testsTimeOut: true, lint: 1 }).all);
-    expect(decisions()[0].detail).toContain("failed 1 times in a row");
+    expect(decisions()[0].detail).toContain("The checks have failed 1 times in a row");
+    expect(decisions()[0].detail).not.toContain("failed (timed out)");
   });
 });
 
@@ -220,9 +222,16 @@ describe("the developer profile and a timed-out check", () => {
   const rule = (mode: "enforce" | "report") => ({ mode, check: "test" as const, text: "Tests pass" });
   const content = { unmatched: "note" as const, languages: [{ name: "TypeScript", patterns: ["*.ts"], rules: [rule("report"), rule("enforce")] }] };
 
-  it("does not call the reported rule unmet, and says the check timed out", () => {
+  it("still calls both rules not met, and adds that the check timed out", () => {
     const items = judgeChangedFiles(content, ["a.ts"], { tests: "failed", timedOut: ["tests"] });
-    expect(items.map((item) => item.result)).toEqual(["not_checked", "not_met"]);
-    expect(items.every((item) => item.text.endsWith("(check: Tests, timed out)"))).toBe(true);
+    expect(items.map(describeProfileItem)).toEqual([
+      "[Report] Not met (the check timed out): Language 1, rule 1 (check: Tests)",
+      "[Enforce] Not met (the check timed out): Language 1, rule 2 (check: Tests)"
+    ]);
+  });
+
+  it("adds nothing for a check that really failed", () => {
+    const items = judgeChangedFiles(content, ["a.ts"], { tests: "failed" });
+    expect(items.map(describeProfileItem).join()).not.toContain("timed out");
   });
 });
