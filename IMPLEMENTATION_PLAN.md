@@ -1057,6 +1057,13 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] it-775, not built: approval notes appended to the owner hand-back; a weakening no person has accepted
 - [ ] it-624, for a person (not an agent session; paid calls): run `npm run smoke:reviewer-schemas -- --record`, read every file it writes to `tests/fixtures/claude-cli`, confirm none holds anything sensitive, commit them, and queue a `lib/playbooks/schema.ts` fix if the CLI rejects a schema or drops entries. Not done: the check was not run
 
+## Weakenings, instruction room and decision advice (s-1454)
+
+- [x] it-752: a dispatched plan that writes `Weakening to accept:` goes to a person even when every owner approves (decision 0041, `tests/plan-weakening-gate.test.ts`)
+- [x] it-853: a proposed instruction that does not fit its owner's file files a consolidation task instead of an append task (`tests/builder-instructions.test.ts`); `MAX_OWNER_CHARS` stays 2000
+- [x] it-850 item 1: every question except a tool permission is stored with advice, shown on the dashboard, with one plain sentence when there is none or it is out of date (`lib/autonomy/recommendation.ts`, `tests/decision-recommendation.test.ts`)
+- [ ] it-850 items 6 and 7: the decision-rules page and the delegation recorded as revocable rules are NOT built; it-818 part 1 (stored decision rules) is not in this checkout
+- [ ] it-796 and it-770 (A: a named delegate in the policy; B: a project-owner mark that shows `accept_work` answers to owners) are NOT built and not accepted by any person; for the project owner to decide in a later plan (it-855)
 ## it-632 and it-816: private TMPDIR per session (s-1428, 2026-12-24)
 
 - [ ] it-632, not built: a private `TMPDIR` per conversation. The approval note on the s-1428 plan says Claude entered it for the project owner; the plan counts only the owner's own approval in the app

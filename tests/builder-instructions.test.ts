@@ -553,6 +553,92 @@ describe("the feedback loop", () => {
     expect(listInstructionProposals({ ownerPlaybookId: architect.id })).toMatchObject([{ status: "queued", occurrences: [{ sessionId: "s-1", kind: "plan" }, { sessionId: "s-2" }] }]);
   });
 
+  describe("when the owner's file has no room", () => {
+    const ADDED = `- [when: always] ${proposal.rule} (why: ${proposal.why})`;
+    const size = proposal.rule.length + proposal.why.length;
+    /** Valid rules whose rule and reason text add up to exactly `total`. */
+    const fillers = (total: number) => {
+      const rules: string[] = [];
+      for (let left = total; left > 0; ) {
+        const take = left > 400 ? (left - 400 < 40 ? 360 : 400) : left;
+        rules.push(`- [when: always] ${"a".repeat(take - 4)} (why: bbbb)`);
+        left -= take;
+      }
+      return rules;
+    };
+    const onIntegration = (content: string) => {
+      git("checkout", "-q", "rf/integration");
+      commit(SEC_FILE, content);
+      git("checkout", "-q", "main");
+    };
+    const recur = (ownerId: string, extra: object = {}) => hit(ownerId, "s-1", undefined, { recurring: true, ...extra });
+    const consolidations = () => listImprovementTasks().filter((task) => task.description.startsWith("Make room for new builder instructions"));
+
+    it("files the append task when the line fits exactly", () => {
+      const { security } = owners();
+      onIntegration(file(...fillers(MAX_OWNER_CHARS - size)));
+      recur(security.id);
+      expect(tasks()).toHaveLength(1);
+      expect(consolidations()).toHaveLength(0);
+    });
+
+    it("files a consolidation task one character over the limit", () => {
+      const { security } = owners();
+      const content = file(...fillers(MAX_OWNER_CHARS - size + 1));
+      expect(parseInstructions(content).errors).toEqual([]);
+      onIntegration(content);
+      recur(security.id);
+      expect(tasks()).toHaveLength(0);
+      expect(consolidations()).toMatchObject([{ description: `Make room for new builder instructions in ${SEC_FILE}`, ownerPlaybookId: security.id, docChange: { files: [{ path: SEC_FILE }] } }]);
+      const change = consolidations()[0].proposedChange;
+      expect(change).toContain(ADDED);
+      expect(change).toContain(`${MAX_OWNER_CHARS} characters`);
+      expect(change).toContain("paths");
+      expect(change).toContain("No existing rule looks like it overlaps");
+      expect(listInstructionProposals({ ownerPlaybookId: security.id })).toMatchObject([{ status: "queued", taskId: consolidations()[0].id }]);
+    });
+
+    it("names the rule that overlaps, by line, and no other", () => {
+      const { security } = owners();
+      const overlapping = "- [when: always] Write a change-log line for every dependency you change. (why: reviewers read it)";
+      onIntegration(file(overlapping, ...fillers(MAX_OWNER_CHARS - 100)));
+      recur(security.id);
+      const change = consolidations()[0].proposedChange;
+      expect(change).toContain("(found by shared words only, so check them): line 3.");
+      expect(change).not.toContain("Write a change-log line for every dependency you change.");
+    });
+
+    it("files no second task and leaves a further proposal open", () => {
+      const { security } = owners();
+      onIntegration(file(...fillers(MAX_OWNER_CHARS)));
+      recur(security.id);
+      recur(security.id, { rule: "Pin every container image to a digest." });
+      expect(consolidations()).toHaveLength(1);
+      expect(tasks()).toHaveLength(0);
+      const open = listInstructionProposals({ ownerPlaybookId: security.id }).filter((entry) => entry.status === "open");
+      expect(open).toHaveLength(1);
+      expect(open[0].taskId).toBeUndefined();
+    });
+
+    it("measures against the accepted version when there is no integration branch", () => {
+      const { security } = owners();
+      putInForce(security.id, SEC_FILE, file(...fillers(MAX_OWNER_CHARS)));
+      git("branch", "-D", "rf/integration");
+      recur(security.id);
+      expect(consolidations()).toHaveLength(1);
+      expect(tasks()).toHaveLength(0);
+    });
+
+    it("files the append task as before when git cannot be read", () => {
+      const { security } = owners();
+      onIntegration(file(...fillers(MAX_OWNER_CHARS)));
+      vi.stubEnv("RF_SOURCE_CODE_ROOT", join(root, "missing"));
+      recur(security.id);
+      expect(tasks()).toHaveLength(1);
+      expect(consolidations()).toHaveLength(0);
+    });
+  });
+
   it("deletes a playbook's proposal records with it", () => {
     const { security } = owners();
     hit(security.id, "s-1");
