@@ -118,6 +118,13 @@ export interface Session {
   planCommit?: string;
   /** Why an approved session has not started yet (no free slot, or an area conflict with a running session). */
   waitReason?: string;
+  /** When an approved session was first queued to start; cleared once it starts. */
+  waitingSince?: string;
+  /**
+   * The app closed this plan before it started (status "failed"): it made way for more urgent work after a person said
+   * so, or it was too large and was split. Never restarted, and not counted as a failure.
+   */
+  closedReason?: "gave_way" | "split";
   /** Builder-instruction versions an owner review accepted on this session, waiting for the session to be completed. */
   instructionCandidates?: InstructionCandidate[];
   /** Where the session's accepted branch is in the integration flow. */
@@ -402,6 +409,13 @@ export interface Investigation {
   updatedAt: string;
 }
 
+export interface AskPlanApproval {
+  /** Why the larger plan had to ask. */
+  reasons: string[];
+  /** What the owners said about that plan, for the question and for the next planner. */
+  concerns?: string[];
+}
+
 export interface ImprovementTask {
   id: string;
   sourceSessionId: string;
@@ -435,7 +449,15 @@ export interface ImprovementTask {
   dispatchState?: "declined" | "blocked" | "planning";
   /** The dispatcher leaves the task alone until this time (rejected plan, budget "not now", backoff after a failure). */
   holdUntil?: string;
-  holdReason?: "rejected_plan" | "spend" | "failure";
+  holdReason?: "rejected_plan" | "spend" | "failure" | "gave_way";
+  /** A plan for this task must ask a person, because the larger plan it was split from had to. */
+  askPlanApproval?: AskPlanApproval;
+  /** Never batched with other tasks: it was split out of a plan that changed too many areas. */
+  planAlone?: boolean;
+  /** When a waiting plan for this task made way for more urgent work. */
+  gaveWayAt?: string;
+  /** Why the task is waiting in the queue again; cleared when it is planned. */
+  requeuedAfter?: "gave_way" | "split";
   /** A person allowed going over the budget once for this task; cleared when a session is created for it. */
   spendApprovedAt?: string;
   /** What the owners still asked for when a plan for this task ran out of revisions; the next plan's brief carries it. */
@@ -1006,6 +1028,8 @@ export interface DecisionOption {
 /** What answering a decision continues. The payload carries only ids, never secrets. */
 export type DecisionAction =
   | { type: "approve_plan"; sessionId: string }
+  /** "Let it give way?": close a plan that waits to start and requeue its tasks. */
+  | { type: "release_plan"; sessionId: string }
   /** `instructionVersions`: the builder-instruction versions this decision shows; only its yes activates those. */
   /**
    * `reviewedCommit`: the commit both checked and reviewed by the owners. `base`: the rf/integration tip then, when it was

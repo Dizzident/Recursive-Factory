@@ -29,6 +29,7 @@ import {
   hasProjectAccess,
   updateSessionClaudeRuntime
 } from "@/lib/mock-db";
+import { isSlotReserved, releaseSlot, reserveSlot } from "@/lib/parallel/capacity";
 import { prepareSessionWorkspace } from "@/lib/session-workspace";
 import { transitionSession } from "@/lib/session-lifecycle";
 
@@ -127,6 +128,17 @@ export async function GET(request: Request) {
     });
   }
 
+  const refuseClosed = () => {
+    logRequestEnd(logger, requestLog, 409, { userId: user.id, reason: "closed_plan" });
+    return new Response(JSON.stringify({ error: "session_closed", error_description: "The app closed this plan before it started; it has no conversation to open." }), {
+      status: 409,
+      headers: { "Content-Type": "application/json" }
+    });
+  };
+  if (appSession.closedReason) {
+    return refuseClosed();
+  }
+
   const settings = getSystemSettings();
   // Each session works in its own git worktree (created on the first start, reused afterwards).
   const workspace = await prepareSessionWorkspace(appSessionId);
@@ -169,6 +181,18 @@ export async function GET(request: Request) {
       }
     });
   }
+
+  // Read again: the plan may have been closed while the workspace and login were prepared. From here the slot is held
+  // until the start is recorded, so a waiting plan cannot be released underneath it.
+  const current = getSessionById(appSessionId);
+  if (current?.closedReason) {
+    return refuseClosed();
+  }
+  const reserving = current?.status === "approved" && !isSlotReserved(appSessionId);
+  if (reserving) reserveSlot(appSessionId);
+  const releaseReserved = () => {
+    if (reserving) releaseSlot(appSessionId);
+  };
 
   const runtimeSession = ensureRuntimeSession({
     userId: user.id,
@@ -216,6 +240,7 @@ export async function GET(request: Request) {
     });
     noteHostReachable();
   } catch (error) {
+    releaseReserved();
     const unreachable = error instanceof HostUnreachable || error instanceof ProtocolMismatch;
     if (unreachable) {
       noteHostUnreachable();
@@ -246,6 +271,7 @@ export async function GET(request: Request) {
     }
     if (initialPrompt) queueOwnerBootstrapTasks(projectId, startingSession.worktreePath);
   }
+  releaseReserved();
 
   // Latest events only: the host says how long the log is, and what the header needs from the part left out.
   let history: ClaudeSseFrame["history"];

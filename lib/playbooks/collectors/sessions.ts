@@ -14,7 +14,8 @@ export function collectSessions(context: CollectorContext): string {
 
   const byStatus = new Map<string, number>();
   for (const session of sessions) {
-    byStatus.set(session.status, (byStatus.get(session.status) ?? 0) + 1);
+    const status = session.closedReason ? "closed" : session.status;
+    byStatus.set(status, (byStatus.get(status) ?? 0) + 1);
   }
   const recent = sessions.filter((session) => session.updatedAt >= since);
   const stalled = sessions.filter((session) => session.status === "executing" && !hasLiveRuntimeForAppSession(session.id));
@@ -29,7 +30,7 @@ export function collectSessions(context: CollectorContext): string {
   const lines = [
     `Sessions by status (all time): ${[...byStatus.entries()].map(([status, count]) => `${status}=${count}`).join(", ")}`,
     `Success rate (completed / finished): ${formatSessionSuccessRate(computeSessionSuccessRate(sessions))}`,
-    `Sessions touched in the last ${context.playbook.windowHours}h: ${recent.length} (${recent.filter((s) => s.status === "failed").length} failed, ${recent.filter((s) => s.status === "completed").length} completed)`,
+    `Sessions touched in the last ${context.playbook.windowHours}h: ${recent.length} (${recent.filter((s) => s.status === "failed" && !s.closedReason).length} failed, ${recent.filter((s) => s.status === "completed").length} completed)`,
     `Stalled sessions (executing but no live Claude process): ${stalled.length}`,
     ...stalled.slice(0, 10).map((session) => `  - ${session.id} since ${session.updatedAt}: ${oneLine(session.initialPrompt, 100)}`),
     `Branch push outcomes (all time): ${pushOutcomes.size ? [...pushOutcomes.entries()].map(([status, count]) => `${status}=${count}`).join(", ") : "none recorded"}`,

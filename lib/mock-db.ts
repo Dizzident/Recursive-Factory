@@ -140,7 +140,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "28";
+export const CURRENT_DATA_SCHEMA_VERSION = "29";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1920,6 +1920,16 @@ function applyUpgradeToV28(): void {
   // Nothing to rewrite.
 }
 
+/**
+ * v29: plans the app closes before they start (`closedReason`, `waitingSince` on sessions), the task fields
+ * `askPlanApproval`, `planAlone`, `gaveWayAt`, `requeuedAfter`, hold reason "gave_way" and the `release_plan` decision.
+ * No stored record changes. Older code would restart or miscount a closed session and drop a carried question, so it
+ * must not run on the database. Safe to run twice and on an empty database.
+ */
+function applyUpgradeToV29(): void {
+  // Nothing to rewrite.
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -2035,6 +2045,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 27) {
     applyUpgradeToV28();
+    return;
+  }
+  if (fromVersion === 28) {
+    applyUpgradeToV29();
     return;
   }
 
@@ -4192,7 +4206,8 @@ export function setSessionPlan(
   options?: { summary?: Session["planSummary"]; refinement?: string; planCommit?: string }
 ): Session | undefined {
   const session = getSessionById(sessionId);
-  if (!session) {
+  // A saved plan approves the session again: never one the app closed.
+  if (!session || session.closedReason) {
     return undefined;
   }
 
@@ -4323,7 +4338,8 @@ export function transitionSessionStatus(
   options?: { errorSummary?: string; skipReflection?: boolean }
 ): Session | undefined {
   const session = getSessionById(sessionId);
-  if (!session) {
+  // A plan the app closed stays closed: nothing may reopen, complete or fail it again.
+  if (!session || session.closedReason) {
     return undefined;
   }
 
@@ -6034,7 +6050,7 @@ export function setProjectMaxParallelSessions(projectId: string, value: number):
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "waitingSince" | "closedReason">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
@@ -6045,9 +6061,19 @@ export function patchSession(
   return updated;
 }
 
+/** Entries kept of a task's carried reasons and concerns. */
+const MAX_CARRIED_ENTRIES = 36;
+
+function addAskPlanApproval(current: ImprovementTask["askPlanApproval"], added: ImprovementTask["askPlanApproval"]): ImprovementTask["askPlanApproval"] {
+  if (!current || !added) return current ?? added;
+  const union = (a: string[] = [], b: string[] = []) => [...new Set([...a, ...b])].slice(-MAX_CARRIED_ENTRIES);
+  const concerns = union(current.concerns, added.concerns);
+  return { reasons: union(current.reasons, added.reasons), ...(concerns.length ? { concerns } : {}) };
+}
+
 export function patchImprovementTask(
   taskId: string,
-  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart">>
+  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart" | "askPlanApproval" | "planAlone" | "gaveWayAt" | "requeuedAfter">>
 ): ImprovementTask | undefined {
   const task = getImprovementTask(taskId);
   if (!task) {
@@ -6055,7 +6081,9 @@ export function patchImprovementTask(
   }
   // `askBeforeStart` can only be set here: no patch clears it or forgets what it was set for.
   const askBeforeStart = task.askBeforeStart ?? patch.askBeforeStart;
-  const updated: ImprovementTask = { ...task, ...patch, ...(askBeforeStart ? { askBeforeStart } : {}), updatedAt: new Date().toISOString() };
+  // Likewise a carried question: a patch can add reasons and concerns, never remove the question.
+  const askPlanApproval = addAskPlanApproval(task.askPlanApproval, patch.askPlanApproval);
+  const updated: ImprovementTask = { ...task, ...patch, ...(askBeforeStart ? { askBeforeStart } : {}), ...(askPlanApproval ? { askPlanApproval } : {}), updatedAt: new Date().toISOString() };
   upsertRecord(TYPE_IMPROVEMENT_TASK, taskId, updated);
   announceRequeued(task, updated);
   return updated;
@@ -6251,7 +6279,10 @@ function sessionSegment(scope: ListScope, filters: SessionListFilters, ordered: 
   const segment = records(TYPE_SESSION);
   const where = segment.where;
   whereProjects(where, field("projectId"), scope, filters.projectId, ordered);
-  whereEquals(where, field("status"), filters.status);
+  // "closed": plans the app closed before they started. They are stored as failed, but are not failures.
+  whereEquals(where, field("status"), filters.status === "closed" ? "failed" : filters.status);
+  if (filters.status === "closed") add(where, `${field("closedReason")} IS NOT NULL`);
+  if (filters.status === "failed") add(where, `${field("closedReason")} IS NULL`);
   if (filters.statuses) add(where, `${field("status")} IN (${filters.statuses.map(() => "?").join(", ")})`, ...filters.statuses);
   whereEquals(where, field("agentId"), filters.agentId);
   whereEquals(where, field("type"), filters.type);

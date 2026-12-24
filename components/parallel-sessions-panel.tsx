@@ -53,6 +53,28 @@ function ServerUpdates({ status }: { status: ParallelSummary["updater"] }) {
   );
 }
 
+const BLOCKER_STATE = { not_started: "which has not started yet", in_progress: "which is in progress", ended: "which has since ended" } as const;
+
+/** Why a batch waits, naming the session that holds it back. */
+function Blocker({ projectId, blocker }: { projectId: string; blocker: NonNullable<ParallelSummary["waitingBatches"][number]["blockedBy"]> }) {
+  if (blocker.state === "gone") {
+    return (
+      <>
+        {blocker.lead} {blocker.sessionId}, which no longer exists. This is checked again at the next look at the queue.
+      </>
+    );
+  }
+  return (
+    <>
+      {blocker.lead}{" "}
+      <Link href={`/projects/${projectId}/sessions/${blocker.sessionId}`} className="break-words text-accent">
+        {blocker.title}
+      </Link>
+      , {BLOCKER_STATE[blocker.state]}.
+    </>
+  );
+}
+
 /** Sessions running now against the limit, what is waiting and why, and the state of the integration branch. */
 export function ParallelSessionsPanel({ projectId, summary }: { projectId: string; summary: ParallelSummary }) {
   const { integration } = summary;
@@ -119,8 +141,11 @@ export function ParallelSessionsPanel({ projectId, summary }: { projectId: strin
               </li>
             ))}
             {summary.waitingBatches.map((batch) => (
-              <li key={batch.taskIds.join(",")}>
-                {batch.title} <span className="text-muted">({batch.taskIds.join(", ")}) — {batch.reason}</span>
+              <li key={batch.taskIds.join(",")} className="break-words">
+                {batch.title}{" "}
+                <span className="text-muted">
+                  ({batch.taskIds.join(", ")}) — {batch.blockedBy ? <Blocker projectId={projectId} blocker={batch.blockedBy} /> : batch.reason}
+                </span>
               </li>
             ))}
           </ul>

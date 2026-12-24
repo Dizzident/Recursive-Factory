@@ -33,7 +33,7 @@ import { parseListParams } from "@/lib/list-query";
 import { listConsultableOwners, listConsults, listOwnerReviews } from "@/lib/playbooks/consult";
 import { buildParallelSummary } from "@/lib/parallel/summary";
 import { formatSessionSuccessRate, successRate as rateOf } from "@/lib/session-metrics";
-import { sessionStatusLabel } from "@/lib/session-status";
+import { sessionLabel } from "@/lib/session-status";
 import { checkQueueNowAction, updateProjectSettingsAction } from "./actions";
 
 export default async function ProjectOverviewPage({
@@ -187,7 +187,7 @@ export default async function ProjectOverviewPage({
                     <Link href={`/projects/${projectId}/sessions/${session.id}`} className="font-medium">
                       {session.id}
                     </Link>{" "}
-                    • {sessionStatusLabel(session.status)} • {session.initialPrompt}
+                    • {sessionLabel(session)} • {session.initialPrompt}
                   </li>
                 ))
               ) : (

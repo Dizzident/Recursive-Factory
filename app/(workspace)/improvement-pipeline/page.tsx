@@ -26,6 +26,16 @@ import { computeRunSignals } from "@/lib/playbooks/signals";
 import type { ImprovementTask } from "@/lib/types";
 import { approvePlaybookProposalAction, rejectPlaybookProposalAction, updateTaskStatusAction } from "./actions";
 
+/** Shown only while the task really waits: not once it is being planned, worked on or finished. */
+const REQUEUED_NOTES: Record<NonNullable<ImprovementTask["requeuedAfter"]>, string> = {
+  gave_way: "Waiting again: its plan made way for more urgent work.",
+  split: "Waiting again: its plan touched too many parts of the code, so its tasks were sent back to be planned separately."
+};
+
+function requeuedNote(task: ImprovementTask): string | undefined {
+  return task.requeuedAfter && task.status === "queued" && !task.dispatchSessionId && !task.dispatchState ? REQUEUED_NOTES[task.requeuedAfter] : undefined;
+}
+
 const TYPE_LABELS: Record<ImprovementTask["type"], string> = { scaffolding_update: "Scaffolding", application_update: "Code", playbook_update: "Playbook", documentation_update: "Docs" };
 
 export default async function ImprovementPipelinePage({
@@ -137,6 +147,7 @@ export default async function ImprovementPipelinePage({
                     </p>
                     <p className="mt-1 text-muted">{task.description}</p>
                     <p className="mt-1 text-xs uppercase text-muted">{task.status}</p>
+                    {requeuedNote(task) ? <p className="mt-1 text-xs text-muted">{requeuedNote(task)}</p> : null}
                   </a>
                 </li>
               ))

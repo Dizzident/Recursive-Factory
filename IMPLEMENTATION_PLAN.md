@@ -1029,3 +1029,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 > L7 (would be kept as it is): - [when: always] When a plan offers a weakening only "if accepted", build only its fail-closed form and record the weakening as not accepted, unless the plan cites a person's acceptance that is recorded in the repository or the decision log. (why: an unaccepted offer must not read as an approval.)
 >
 > L8 (would be reworded): - [when: docs/security/change-log.md, docs/security/policy.md] A change-log line for a new stored-credential call cites the repository file and line showing no widening, or says weakening in part; for a new word match, says words check and names its threat-model gap. It and policy.md cite only the repository. (why: owners can verify these documents only against repository sources, so an outside one cannot be checked.)
+
+## Waiting plans give way, batch cap and split (s-1458, it-840)
+
+- [x] Batches share a type and an area and hold at most 10 code areas; an oversized plan of several tasks is split before approval and keeps any pending question
+- [x] A plan waiting more than 2 hours that holds back more urgent work raises "Let it give way?"; it is closed only on a yes
+- [x] Closed plans read "Closed", cannot be restarted and are not counted as failures; the waiting list names the blocking session
+- [ ] Release a waiting plan without asking (requested, not built: needs a person's decision, `docs/decisions/0040`)
