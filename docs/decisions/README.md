@@ -43,3 +43,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0031-tool-permission-decisions.md` | A tool permission with no browser attached becomes an owner-only decision that can only deny |
 | `0032-review-at-integration.md` | The merged change is reviewed before `rf/integration` moves; held work is only sent back or kept out |
 | `0033-attention-repeats.md` | Repeats in the attention inbox fold on an identical title and keep the earlier text |
+| `0034-team-manager.md` | A Team Manager finds stuck work and acts only through a capped, closed list; it never decides for a person or edits policy |

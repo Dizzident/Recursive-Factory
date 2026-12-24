@@ -937,3 +937,10 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-522: the check-in prompt is tested in jsdom: shown, dismissed, "What went wrong?", cooldown and never twice (`tests/feedback-widget.test.tsx`)
 - [x] it-523: a proposal keeps its last outcome check (`outcomeCheck`); "Report a problem" is also on the dashboard, projects, improvement pipeline, playbooks, agents and admin pages
+
+## Application update it-725: Team Manager (s-1410)
+
+- [x] Team Manager playbook for p-recursive-factory, every 30 minutes and in the daily cycle (data schema v26)
+- [x] Stuck-work detection, the closed and capped operation list, gates per accepted choice
+- [x] Improvement and policy backlog, digest section, workflow owner of change delivery and incident
+- [ ] A person watches the first scheduled runs with a real Claude call (not done in the session)

@@ -186,6 +186,16 @@ enabled; the first six are the original templates, the last two are the self-imp
 7. **Playbook Reviewer** — meta, `30 6 * * *` (before the orchestrator's 07:00), about $1, enabled. See below.
 8. **Feedback Triage** — meta, `0 6 * * *`, $0.25, `haiku`, disabled. See below.
 
+## Team Manager
+
+`lib/team-manager/`, decision `decisions/0034-team-manager.md`. A playbook of `p-recursive-factory` only, installed enabled, every 30 minutes and in the daily cycle. It is not an owner playbook.
+
+- **Finds** (code, `detect.ts`): approved sessions not started for 2 hours; interrupted or idle sessions (1 hour); work sent back more than twice; integration that failed twice or more; failed plans; tasks that lost their session; tasks held or re-planned repeatedly; workflow runs that failed in the last day; queued work with free slots whose dispatcher reason is unchanged for 2 hours; decisions open for a day.
+- **Acts** only through the list in `operations.ts`, when the choice for it is accepted (`gates.ts`): resume an interrupted session, retry a failed plan once, re-queue a task that lost its session, send a fixed nudge to an idle session the autopilot started, queue one owner-approved `team-manager` fix task for a cause seen on two records, file a policy proposal for Security or Architect for a kind seen on three records (a person is asked before anyone works on it), and change the priority of a waiting task (never above 80, never one already above it, and never across the line at which the task would start by itself). Operations that start agent work also check the pause, the usage limit and the budget. It answers no decision, approves no plan, accepts no work, clears no stop, deletes and pushes nothing.
+- **Model**: one call with no tools, only when what is stuck or the Playbook Reviewer's latest report changed, and only after the budget and usage limit are checked. A failed or skipped call leaves the code's findings. Its answer can name only the findings and open tasks it was given; duplicates are suggested, never closed.
+- **Reports** its findings as information only (no inbox item, no task, no workflow signal). The Daily Orchestrator's digest has a "Team Manager" section: stuck, done in the last 24 hours, needs a person.
+- **Its record** is `team_manager_state:<project>`. If that cannot be read, it performs no operation, makes no call and does not overwrite it; a person has to remove the record.
+
 ## The self-improvement loop
 
 Not in `SPEC.md`; see `IMPLEMENTATION_PLAN.md` section 26. Playbooks review other playbooks' runs, grade them, collect user
