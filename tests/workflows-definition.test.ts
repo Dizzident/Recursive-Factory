@@ -57,8 +57,8 @@ describe("policy loosening", () => {
   });
 
   it("has the code that reads and gates plans behind a hard stop too", () => {
-    const guarded = ["lib/autonomy/hard-stops.ts", "lib/autonomy/policy-intent.ts", "lib/autonomy/dispatcher.ts", "lib/playbooks/owner-review.ts"];
-    expect(diffHardStopPaths([...guarded, "lib/autonomy/guards.ts", "lib/playbooks/owner-run.ts"])).toEqual(guarded);
+    const guarded = ["lib/autonomy/hard-stops.ts", "lib/autonomy/policy-intent.ts", "lib/autonomy/dispatcher.ts", "lib/playbooks/owner-review.ts", "lib/playbooks/owner-run.ts", "lib/playbooks/policy-diff.ts"];
+    expect(diffHardStopPaths([...guarded, "lib/autonomy/guards.ts", "lib/playbooks/text.ts"])).toEqual(guarded);
   });
 
   it("is itself behind a hard stop", () => {
