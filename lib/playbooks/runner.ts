@@ -18,7 +18,7 @@ import { referenceExampleText } from "@/lib/playbooks/examples";
 import { ownerCodeRoot } from "@/lib/playbooks/owner-run";
 import { QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import type { TeamManagerDeps } from "@/lib/team-manager/run";
-import { TEAM_MANAGER_KEYS } from "@/lib/team-manager/digest";
+import { TEAM_MANAGER_KEYS } from "@/lib/team-manager/gates";
 import { onPlaybookRunFinished } from "@/lib/playbooks/review-trigger";
 import type { ReviewTriggerDeps } from "@/lib/playbooks/review-trigger";
 import { parsePlaybookReport, reportSchemaFor } from "@/lib/playbooks/schema";

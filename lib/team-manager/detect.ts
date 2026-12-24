@@ -267,7 +267,7 @@ export function isHeldBackRun(run: Pick<WorkflowRun, "subject">): boolean {
 function withoutHeldText(found: Finding): Finding {
   const held =
     (found.targetType === "session" && isHeldBackSession(found.targetId)) || (found.targetType === "task" && isHeldBackTask(getImprovementTask(found.targetId)));
-  return held ? { ...found, cause: `${found.kind.replaceAll("_", " ")}. ${HELD_BACK}; open it in the app.` } : found;
+  return held ? { ...found, cause: "Its text is held back. Open it in the app." } : found;
 }
 
 function workflowFindings(projectId: string, now: Date): Finding[] {

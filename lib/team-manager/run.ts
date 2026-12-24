@@ -11,7 +11,7 @@ import { noteUsageLimit, usageLimitedUntil } from "@/lib/dispatch/usage-limit";
 import { getLogger } from "@/lib/logging/logger";
 import { getAgentById, getImprovementTask, listOpenImprovementTasksForProject } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
-import { ADVICE_SCHEMA, buildPromptParts, fingerprintOf, latestReviewerRun, parseAdvice } from "@/lib/team-manager/advise";
+import { ADVICE_SCHEMA, buildPromptParts, fingerprintOf, latestReviewerRun, parseAdvice, SUGGESTION_SENTENCES } from "@/lib/team-manager/advise";
 import type { Advice } from "@/lib/team-manager/advise";
 import { detectStuck } from "@/lib/team-manager/detect";
 import type { Finding } from "@/lib/team-manager/detect";
@@ -201,7 +201,7 @@ export async function executeTeamManagerRun(input: TeamManagerRunInput): Promise
       kind: "info",
       severity: "warning",
       title: finding.title,
-      detail: [finding.cause, cause(finding) ? `Likely cause (model): ${cause(finding)}` : "", suggestion(finding) ? `The model suggests: ${suggestion(finding)}.` : ""].filter(Boolean).join(" "),
+      detail: [finding.cause, cause(finding) ? `Likely cause (model): ${cause(finding)}` : "", suggestion(finding) ? SUGGESTION_SENTENCES[suggestion(finding)!] : ""].filter(Boolean).join(" "),
       recommendation: finding.recommendation
     })),
     policy: state.policy.map((proposal) => ({ kind: proposal.kind, title: proposal.title, taskId: proposal.taskId, state: proposalState(proposal) }))

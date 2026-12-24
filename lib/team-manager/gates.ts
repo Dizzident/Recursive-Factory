@@ -23,6 +23,9 @@ export const NOTHING_ACCEPTED: TeamManagerGates = Object.freeze({ A: false, B: f
  */
 export const TEAM_MANAGER_GATES: TeamManagerGates = Object.freeze({ A: true, B: true, C: true, D: true, E: true, F: true, G: true });
 
+/** Both keys are one template: choice E changes which one a new install gets. */
+export const TEAM_MANAGER_KEYS: ReadonlySet<string> = new Set(["team-manager", "team-manager-owner"]);
+
 /** Only the owner key makes it a workflow owner (lib/workflows/templates.ts looks for it). */
 export function teamManagerTemplateKey(gates: TeamManagerGates): string {
   return gates.E ? "team-manager-owner" : "team-manager";

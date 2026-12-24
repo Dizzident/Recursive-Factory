@@ -43,7 +43,7 @@ import {
   DEFAULT_PLAN_LANE_SIZE,
   normalizeLimit
 } from "@/lib/parallel/limits";
-import { TEAM_MANAGER_TEMPLATE_KEY } from "@/lib/team-manager/gates";
+import { TEAM_MANAGER_KEYS, TEAM_MANAGER_TEMPLATE_KEY } from "@/lib/team-manager/gates";
 import { FACTORY_ONLY_OWNER_TEMPLATE_KEYS, OWNER_TEMPLATES, QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { detectOwnershipOverlap, matchesAny, MAX_PATTERNS, parsePatterns } from "@/lib/playbooks/ownership";
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
@@ -2789,8 +2789,8 @@ function rollbackProjectCreation(projectId: string): void {
   deleteDerivedRecordsForProject(projectId);
   deleteMetadata(testRerunsKey(projectId));
   deleteMetadata(teamManagerStateKey(projectId));
-  for (const { templateKey } of OWNER_TEMPLATES) {
-    deleteMetadata(ownerTemplateMarker(projectId, templateKey));
+  for (const key of OWNER_TEMPLATES.flatMap((template) => ownerTemplateKeys(template.templateKey))) {
+    deleteMetadata(ownerTemplateMarker(projectId, key));
   }
   // Last: the deletes above count as changes.
   deleteChangeCounters(projectId);
@@ -3186,8 +3186,8 @@ export async function deleteProjectWithOptions(input: {
       deleteRecord(TYPE_PROJECT_SETTINGS, input.projectId);
       deletePlaybookDataForProject(input.projectId);
       // A project recreated with the same name reuses the id; a marker left behind would keep its owners from being installed.
-      for (const { templateKey } of OWNER_TEMPLATES) {
-        deleteMetadata(ownerTemplateMarker(input.projectId, templateKey));
+      for (const key of OWNER_TEMPLATES.flatMap((template) => ownerTemplateKeys(template.templateKey))) {
+        deleteMetadata(ownerTemplateMarker(input.projectId, key));
       }
       deleteMetadata(ciStateKey(input.projectId));
       deleteMetadata(testRerunsKey(input.projectId));
@@ -5183,6 +5183,11 @@ function ownerTemplateMarker(projectId: string, templateKey: string): string {
   return `owner_template_installed:${projectId}:${templateKey}`;
 }
 
+/** Every key one template has been installed under. */
+function ownerTemplateKeys(templateKey: string): string[] {
+  return TEAM_MANAGER_KEYS.has(templateKey) ? [...TEAM_MANAGER_KEYS] : [templateKey];
+}
+
 /**
  * Installs the owner playbooks (Architect, Security, UX Designer and, in the factory's own project only, Quality
  * Manager) and, there too, the Team Manager (not an owner) for a project, once per template: new projects get them enabled, existing projects with schedules disabled
@@ -5206,12 +5211,14 @@ export function installOwnerTemplatesForProject(projectId: string, options: { en
       continue;
     }
     const marker = ownerTemplateMarker(projectId, template.templateKey);
-    if (getMetadata(marker)) {
+    const keys = ownerTemplateKeys(template.templateKey);
+    if (keys.some((key) => getMetadata(ownerTemplateMarker(projectId, key)))) {
       continue;
     }
     const { templateKey, ...fields } = template;
-    const id = projectId === TEMPLATE_PROJECT_ID ? `pb-${templateKey}` : `pb-${templateKey}-${projectId.replace(/^p-/, "")}`;
-    if (getPlaybook(id)) {
+    const playbookId = (key: string) => (projectId === TEMPLATE_PROJECT_ID ? `pb-${key}` : `pb-${key}-${projectId.replace(/^p-/, "")}`);
+    const id = playbookId(templateKey);
+    if (keys.some((key) => getPlaybook(playbookId(key)))) {
       setMetadata(marker, new Date().toISOString());
       continue;
     }

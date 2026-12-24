@@ -40,6 +40,14 @@ const MAX_PROMPT_SECTION = 6000;
 
 export const SUGGESTABLE = ["resume", "retry_plan", "nudge", "requeue"] as const;
 
+/** What the run report says for each suggestion. */
+export const SUGGESTION_SENTENCES: Readonly<Record<(typeof SUGGESTABLE)[number], string>> = {
+  resume: "The model suggests resuming the session.",
+  retry_plan: "The model suggests proposing the plan again.",
+  nudge: "The model suggests sending the agent a message.",
+  requeue: "The model suggests putting the task back in the queue."
+};
+
 export interface Advice {
   causes: Array<{ findingId: string; cause: string }>;
   /** Shown beside the finding; the app chooses what it does from its own records alone. */

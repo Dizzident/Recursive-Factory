@@ -170,6 +170,8 @@ describe("text the report and the prompt leave out", () => {
     const found = detectStuck(FACTORY, {}, later(3)).findings;
     expect(found.map((finding) => finding.kind)).toEqual(expect.arrayContaining(["waiting_approved", "task_held", "workflow_failed"]));
     expect(text(found)).not.toContain("CI-WORDS");
+    const held = found.filter((finding) => finding.kind !== "workflow_failed");
+    for (const finding of held) expect(finding.cause).toBe("Its text is held back. Open it in the app.");
     const evidence = await gatherEvidence(FACTORY, found, later(3), makeTempDir("tm-ci-"));
     expect(evidence).toContain(`workflow_failed:${run.id}`);
     expect(evidence).not.toContain("CI-WORDS");

@@ -1,10 +1,10 @@
 /** The "Team Manager" section of the Daily Orchestrator's digest: what was stuck, what was done, what needs a person. */
 import { getImprovementTask, listPlaybooks } from "@/lib/mock-db";
+import { TEAM_MANAGER_KEYS } from "@/lib/team-manager/gates";
 import { capText, oneLine, redactText } from "@/lib/playbooks/text";
 import { readState } from "@/lib/team-manager/store";
 import type { PolicyProposalRecord } from "@/lib/team-manager/store";
 
-export const TEAM_MANAGER_KEYS: ReadonlySet<string> = new Set(["team-manager", "team-manager-owner"]);
 const MAX_LINES_PER_PART = 8;
 const MAX_DIGEST_CHARS = 4000;
 
