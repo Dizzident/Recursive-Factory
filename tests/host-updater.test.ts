@@ -4,8 +4,8 @@
  * missing commits behave as they do on a server. git runs as the checkout's owner: as root the checkout is another
  * user's and the real setpriv switches to it; as anyone else a fake records setpriv's arguments and runs the command.
  */
-import { spawnSync } from "node:child_process";
-import { chmodSync, chownSync, existsSync, lchownSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync, type StdioOptions } from "node:child_process";
+import { chmodSync, chownSync, closeSync, existsSync, lchownSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { beforeEach, describe, expect, it } from "vitest";
@@ -40,11 +40,14 @@ const write = (name: string, text: string, mode = 0o600) => {
 };
 const lines = (name: string) => (existsSync(at(name)) ? readFileSync(at(name), "utf8").split("\n").filter(Boolean) : []);
 
-/** As root, gives a file or folder and everything in it to the checkout's owner. */
+/**
+ * As root, gives a file or folder and everything in it to the checkout's owner. The checkout's .data is left alone: the
+ * updater makes its status folder as root and refuses one that is anyone else's.
+ */
 function give(path: string): void {
   if (!isRoot) return;
   lchownSync(path, OWNER_UID, OWNER_GID);
-  if (lstatSync(path).isDirectory()) for (const name of readdirSync(path)) give(join(path, name));
+  if (lstatSync(path).isDirectory()) for (const name of readdirSync(path)) if (join(path, name) !== join(checkout, ".data")) give(join(path, name));
 }
 
 function git(...args: string[]): string {
@@ -163,6 +166,8 @@ d='${dir}'
 echo "$*" >> "$d/git.log"
 env >> "$d/env.log"
 env | sed 's/^/git env /' >> "$d/ids.log"
+ls -l /proc/$$/fd | sed 's/^/git fd /' >> "$d/ids.log"
+echo "git cwd=$(pwd -P)" >> "$d/ids.log"
 echo "git uid=$(id -u) gid=$(id -g) groups=$(id -G) nnp=$(awk '/^NoNewPrivs:/ {print $2}' /proc/self/status) sid=$(cut -d' ' -f6 /proc/$$/stat)" >> "$d/ids.log"
 if [ -f "$d/git.fail" ] && echo "$*" | grep -qF -f "$d/git.fail"; then exit 128; fi
 exec '${realGit}' "$@"
@@ -174,7 +179,8 @@ exec '${realGit}' "$@"
     write("bin/setpriv", `#!/bin/sh\necho "$*" >> '${at("setpriv.log")}'\nwhile [ "\${1#--}" != "$1" ]; do shift; done\nexec "$@"\n`, 0o755);
   }
   // Reports the path named in `foreign` as another user's, and in `rootowned` as root's, which only root could really arrange.
-  write("bin/stat", `#!/bin/sh\nif [ -f '${at("rootowned")}' ] && [ "$2" = %u ] && [ "$4" = "$(cat '${at("rootowned")}')" ]; then echo 0; exit 0; fi\nif [ -f '${at("foreign")}' ] && [ "$2" = %u ] && [ "$4" = "$(cat '${at("foreign")}')" ]; then echo 19000; exit 0; fi\nexec '${realStat}' "$@"\n`, 0o755);
+  // It also lists the files it was started with, and answers for the checkout's owner as `ownerstat` says.
+  write("bin/stat", `#!/bin/sh\nls -l /proc/$$/fd >> '${at("stat.fds")}'\nif [ -f '${at("ownerstat")}' ] && [ "$2" = %u ] && [ "$4" = '${checkout}' ]; then . '${at("ownerstat")}'; fi\nif [ -f '${at("rootowned")}' ] && [ "$2" = %u ] && [ "$4" = "$(cat '${at("rootowned")}')" ]; then echo 0; exit 0; fi\nif [ -f '${at("foreign")}' ] && [ "$2" = %u ] && [ "$4" = "$(cat '${at("foreign")}')" ]; then echo 19000; exit 0; fi\nexec '${realStat}' "$@"\n`, 0o755);
   write("bin/curl", `#!/bin/sh\necho "$*" >> '${at("curl.log")}'\n`, 0o755);
   write("ps", `${APP}\n`);
   write("started", "2026-12-23T10:00:00.123456789Z\n");
@@ -528,6 +534,15 @@ describe("a checkout whose owner git may not run as", () => {
     refused("the deploy checkout is owned by root", args());
   });
 
+  it.each([
+    ["stat fails", "exit 1"],
+    ["stat fails after naming a user", `echo ${OWNER_UID}; exit 1`],
+    ["stat answers no number", "echo nobody; exit 0"]
+  ])("refuses an owner it cannot read: %s", (_name, answer) => {
+    write("ownerstat", `${answer}\n`);
+    refused("the deploy checkout's owner could not be read");
+  });
+
   it("refuses an owner with no account", () => {
     write("passwd", "", 0o644);
     refused("the deploy checkout's owner has no account");
@@ -630,6 +645,44 @@ describe("how it runs", () => {
     expect(env("git").filter((line) => line.startsWith("DOCKER_CONFIG="))).toEqual([]);
     expect(env("docker")).toContain(`HOME=${stateDir}/home`);
     expect(env("docker")).toContain(`DOCKER_CONFIG=${stateDir}/docker`);
+  });
+
+  it("hands git no file the caller left open, and not the caller's folder", () => {
+    appSays();
+    writeFileSync(at("caller-file"), "x");
+    const file = openSync(at("caller-file"), "r");
+    try {
+      // Open as descriptors 3 and 12, below and above the lock's 9.
+      const stdio: StdioOptions = ["ignore", "pipe", "pipe", file, ...Array<"ignore">(8).fill("ignore"), file];
+      for (const args of [["--record-deployed", deployedSha], []]) {
+        const result = spawnSync("bash", ["-p", script(), "--config", config(), ...args], { cwd: dir, env: { PATH: process.env.PATH } as unknown as NodeJS.ProcessEnv, stdio, timeout: 20_000 });
+        expect(result.status).toBe(0);
+      }
+    } finally {
+      closeSync(file);
+    }
+    // The script itself does get them, so their absence below is the script's doing.
+    expect(lines("stat.fds").join("\n")).toContain(at("caller-file"));
+    const ids = lines("ids.log");
+    expect(ids.filter((line) => line.startsWith("git fd ")).length).toBeGreaterThan(0);
+    expect(ids.filter((line) => line.startsWith("git fd ") && line.includes("caller-file"))).toEqual([]);
+    const folders = ids.filter((line) => line.startsWith("git cwd="));
+    expect(folders.length).toBeGreaterThan(0);
+    expect(new Set(folders)).toEqual(new Set(["git cwd=/"]));
+  });
+
+  it("starts no git when it cannot list the files it would hand over", () => {
+    record(deployedSha);
+    appSays();
+    const copy = readFileSync(script(), "utf8");
+    const blind = copy.replace("/proc/$BASHPID/fd/", at("no-such-folder/"));
+    expect(blind).not.toBe(copy);
+    write("updater.sh", blind, 0o700);
+    write("git.log", "", 0o644);
+    expect(run().status).not.toBe(0);
+    expect(report()).toMatchObject({ outcome: "check_failed" });
+    expect(lines("git.log")).toEqual([]);
+    expect(logText()).toContain("step=status exit=126");
   });
 
   it("holds no code that builds, deploys, backs up, fetches or moves a branch", () => {

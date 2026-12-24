@@ -13,9 +13,9 @@
 # An app or server that cannot be checked ends the pass with the outcome check_failed. When the config, state folder,
 # checkout or status folder is unsafe, or another run holds the lock, no report is written.
 # git here reads the deploy checkout with its own configuration (hooks and fsmonitor off), so it runs as the checkout's
-# owner, who must not be root: no supplementary groups, no new privileges and no controlling terminal. A root-owned
-# checkout is refused and the owner is read once. Only the owner and root should be able to write the checkout; the
-# write-bit check does not cover the files inside or access control lists.
+# owner, who must not be root: no supplementary groups, no new privileges, no controlling terminal and none of the
+# caller's open files or working folder. A root-owned checkout is refused and the owner is read once. Only the owner and
+# root should be able to write the checkout; the write-bit check does not cover the files inside or access control lists.
 set -euo pipefail
 umask 077
 FIXED_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -107,11 +107,19 @@ fi
 
 # git and docker start from an empty environment, so nothing of the caller's shell (COMPOSE, DOCKER_HOST, proxy, git or
 # SSH settings) reaches them. git may not fetch: in a partial clone, asking for a missing commit would otherwise fetch it.
-clean() { # <NAME=VALUE...> <command...>
-  env -i PATH="$FIXED_PATH" LANG=C \
+# Nothing of the caller's open files or working folder reaches them either: every descriptor above 2 (the lock's
+# included) is closed, and they start in /. When the descriptors cannot be listed, nothing is started.
+clean() ( # <NAME=VALUE...> <command...>
+  cd / || exit 126
+  for path in /proc/$BASHPID/fd/*; do
+    fd="${path##*/}"
+    [[ "$fd" =~ ^[0-9]+$ ]] || exit 126
+    if ((fd > 2)); then exec {fd}>&-; fi
+  done
+  exec env -i PATH="$FIXED_PATH" LANG=C \
     GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none \
-    "$@" </dev/null 9>&-
-}
+    "$@" </dev/null
+)
 run() { # <seconds> <command...>
   local seconds="$1"
   shift
