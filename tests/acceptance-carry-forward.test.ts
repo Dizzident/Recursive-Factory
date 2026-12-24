@@ -353,6 +353,24 @@ function installQualityManager() {
   expect(createPlaybook({ ...fields, enabled: false, projectId: PROJECT, agentId: "a-fullstack" }, { id: "pb-quality", templateKey }).ok).toBe(true);
 }
 
+describe("an rf/integration tip that cannot be read", () => {
+  it("leaves the tip off the decision and still asks the person", async () => {
+    const session = newSession();
+    commit({ [CODE]: "export const one = 0;\n", [LOG]: `${read(LOG)}${WEAKENING}` });
+    let thrown = false;
+    const failing: CheckoutRunner = async (input) => {
+      if (input.args.includes("rev-parse") && input.args.includes("refs/heads/rf/integration^{commit}")) {
+        thrown = true;
+        throw new Error("boom");
+      }
+      return runner(input);
+    };
+    expect((await turn(session, { security: APPROVE, runner: failing })).action).toBe("asked");
+    expect(thrown).toBe(true);
+    expect(openDecision(session)!.decision!.action).not.toHaveProperty("base");
+  });
+});
+
 describe("it asks again, showing what changed since", () => {
   it("for a one-line change in a code file", async () => {
     const { session, commitId } = await accepted();
@@ -580,6 +598,28 @@ describe("what an agent can do to the repository does not get a change past", ()
     const result = await compareWithAcceptance({ session, accepted: commitId, head, runner: forging, mode: "real" });
     expect(forged).toBe(true);
     expect(result).toMatchObject({ ok: false });
+  });
+
+  it("an object forged before the comparison and put back while it reads", async () => {
+    const { session, commitId } = await accepted();
+    const head = commit({ [CODE]: "export const slipped = true;\n" });
+    const target = object(git("rev-parse", `${commitId}^{tree}`));
+    const genuine = readFileSync(target);
+    chmodSync(target, 0o644);
+    copyFileSync(object(git("rev-parse", "HEAD^{tree}")), target);
+    handOver();
+    let restored = false;
+    // Put back on the last read, so only the check before the reads can see the forged object.
+    const restoring: CheckoutRunner = async (input) => {
+      if (input.args.includes("-U3")) {
+        restored = true;
+        writeFileSync(target, genuine);
+      }
+      return runner(input);
+    };
+    const result = await compareWithAcceptance({ session, accepted: commitId, head, runner: restoring, mode: "real" });
+    expect(result).toMatchObject({ ok: false, why: "the repository's objects could not be verified" });
+    expect(restored).toBe(false);
   });
 
   it.each([
