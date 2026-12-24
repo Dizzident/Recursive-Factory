@@ -634,7 +634,8 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
     // A used-up subscription is not the task's fault: it waits, and nothing counts against its retry limit.
     for (const task of limit ? [] : tasks) {
       const attempts = (task.dispatchAttempts ?? 0) + 1;
-      patchImprovementTask(task.id, { dispatchAttempts: attempts, holdUntil: new Date(Date.now() + backoffMs(attempts)).toISOString(), holdReason: "failure" });
+      const holdUntil = new Date(Date.now() + backoffMs(attempts)).toISOString();
+      patchImprovementTask(task.id, { dispatchAttempts: attempts, holdUntil, holdReason: "failure", ...(planResult.timedOut ? { planTimeoutHoldUntil: holdUntil } : {}) });
       recordFailure("task", task.id);
     }
     recordAutopilotEvent({
@@ -1763,10 +1764,17 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
   if (held.length) {
     const reasons = new Set(held.map((task) => task.holdReason));
     const code: ReasonCode = reasons.has("spend") ? "spend_limit" : reasons.has("failure") ? "failures" : "held";
-    return { status: "waiting", reason: "the queued tasks are on hold", code, until: held[0].holdUntil };
+    const timedOut = held.filter(isPlanTimeoutHold).length;
+    const note = !timedOut ? "" : timedOut === held.length ? ": planning timed out" : ": planning timed out for some of them";
+    return { status: "waiting", reason: `the queued tasks are on hold${note}`, code, until: held[0].holdUntil };
   }
   // What is left is blocked after repeated failures and waits for the answer to that question.
   return { status: "idle", reason: "nothing to dispatch", code: "decision_pending" };
+}
+
+/** Whether the task's current hold is the one a planning timeout set. Read-only reporting: no decision uses it. */
+export function isPlanTimeoutHold(task: Pick<ImprovementTask, "holdUntil" | "planTimeoutHoldUntil">): boolean {
+  return task.holdUntil !== undefined && task.planTimeoutHoldUntil === task.holdUntil;
 }
 
 export function isHeld(task: Pick<ImprovementTask, "holdUntil">, now: Date = new Date()): boolean {

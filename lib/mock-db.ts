@@ -6073,7 +6073,7 @@ function addAskPlanApproval(current: ImprovementTask["askPlanApproval"], added: 
 
 export function patchImprovementTask(
   taskId: string,
-  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart" | "askPlanApproval" | "planAlone" | "gaveWayAt" | "requeuedAfter">>
+  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "planTimeoutHoldUntil" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart" | "askPlanApproval" | "planAlone" | "gaveWayAt" | "requeuedAfter">>
 ): ImprovementTask | undefined {
   const task = getImprovementTask(taskId);
   if (!task) {

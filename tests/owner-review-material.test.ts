@@ -60,7 +60,11 @@ describe("the review material", () => {
   it("lists every file and keeps small ones whole beside a very large first file", async () => {
     const files = ["Dockerfile", "lib/auth.ts", "lib/other.ts"];
     const { prompt } = await review(
-      { files, statuses: { Dockerfile: "modified", "lib/auth.ts": "added", "lib/other.ts": "deleted" }, diffs: { Dockerfile: big("Dockerfile", 150_000), "lib/auth.ts": diffOf("lib/auth.ts", ["+AUTH-LINE"]), "lib/other.ts": diffOf("lib/other.ts", ["-OTHER-LINE"]) } },
+      { files, statuses: { Dockerfile: "modified", "lib/auth.ts": "added", "lib/other.ts": "deleted" }, diffs: {
+        Dockerfile: big("Dockerfile", 150_000),
+        "lib/auth.ts": diffOf("lib/auth.ts", ["+AUTH-LINE"]),
+        // Larger than what cutting the big diff at a line end can leave over, whatever the length of the notes.
+        "lib/other.ts": diffOf("lib/other.ts", ["-OTHER-LINE", `-${"o".repeat(400)}`]) } },
       APPROVE,
       `NOTE-START ${"note ".repeat(3000)}`
     );
@@ -309,5 +313,50 @@ describe("a plan's second review", () => {
     // The plan's cut is made once, so its marker states the true amount.
     expect(seen[0]).toContain("plan truncated: 61000 more characters omitted");
     expect(seen[0]).not.toContain("material truncated");
+  });
+});
+
+describe("what the review material asks of a reviewer's requests", () => {
+  const change: ChangeSet = { files: ["Dockerfile"], diffs: { Dockerfile: diffOf("Dockerfile", ["+a"]) } };
+  const QUOTING = "quote the relied-on wording in the reason itself";
+  const MARK = "'Reverses an earlier request:'";
+
+  it("asks for relied-on wording to be quoted in every review, outside the quoted data", async () => {
+    const { prompt } = await review(change);
+    const line = prompt.split("\n").find((entry) => entry.includes(QUOTING))!;
+    expect(line).not.toMatch(/^;> /);
+    // Room is left under the 2,000 limit for the owner's name, which the merge review adds before it cuts.
+    expect(line).toContain("1900 characters");
+    expect(line).toContain("hidden or secret values");
+    expect(prompt).not.toContain(MARK);
+  });
+
+  it("takes approval wording from the decision records only, and asks for each quote's source", async () => {
+    const { prompt } = await review(change);
+    const line = prompt.split("\n").find((entry) => entry.includes(QUOTING))!;
+    expect(line).toContain("Quote an approval only from the app's decision records shown above");
+    expect(line).toContain("say where each quoted wording comes from");
+  });
+
+  it("states the number of reasons that are really kept", async () => {
+    const reasons = Array.from({ length: 30 }, (_, index) => `Point ${index}`);
+    const { prompt, decision } = await review(change, { decision: "request_changes", summary: "No.", reasons });
+    const kept = decision.reasons!.filter((reason) => reason.startsWith("Point ")).length;
+    expect(prompt.split("\n").find((entry) => entry.includes(QUOTING))).toContain(`only the first ${kept} reasons are sent back`);
+  });
+
+  it("asks for a reversal to be marked when a previous round is shown", async () => {
+    securityOwner();
+    const session = executingSession();
+    const seen: ClaudeOneShotInput[] = [];
+    const oneShot = async (input: ClaudeOneShotInput) => {
+      seen.push(input);
+      return { ok: true as const, text: JSON.stringify(APPROVE), costUsd: 0.01 };
+    };
+    const match = ownerMatches(PROJECT, change.files).find((entry) => (entry.playbook as { name: string }).name === "Security")!;
+    await reviewChangeAsOwner(session.id, match, change, { oneShot, repoRoot: "/nonexistent" }, "", { requests: "Add a test.", replies: ["Done."] });
+    const line = seen[0].prompt.split("\n").find((entry) => entry.includes(MARK))!;
+    expect(line).not.toMatch(/^;> /);
+    expect(line).toContain("say why");
   });
 });

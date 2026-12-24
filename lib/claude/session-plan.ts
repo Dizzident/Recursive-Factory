@@ -21,6 +21,10 @@ import type { Agent, PlanSummary, PriorWorkReference, Session, SessionContext } 
 
 const logger = getLogger("claude.session-plan");
 
+/** The planner's own run limits, the same values as the one-shot defaults (docs/architecture/flows.md, "Planning"). */
+export const PLAN_TIMEOUT_MS = 180_000;
+export const PLAN_MAX_TURNS = 15;
+
 const MAX_STEPS = 30;
 const MAX_LIST_ITEMS = 10;
 const MAX_OWNER_ADVICE_CHARS = 8000;
@@ -64,7 +68,7 @@ export interface SessionPlanInput {
 
 export type SessionPlanResult =
   | { ok: true; plan: StructuredPlan; planText: string; summary: PlanSummary; planCommit?: string }
-  | { ok: false; reason: string; authUnavailable: boolean };
+  | { ok: false; reason: string; authUnavailable: boolean; timedOut?: true };
 
 export type OneShotRunner = (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
 
@@ -406,8 +410,11 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     excludeBrief: input.rejectedPlan?.trim() ? input.prompt : undefined,
     baseBranch: input.checkout?.baseBranch
   });
+  const startedAt = Date.now();
   const result = await runner({
     projectId: input.projectId,
+    timeoutMs: PLAN_TIMEOUT_MS,
+    maxTurns: PLAN_MAX_TURNS,
     prompt: buildPlanPrompt(input, packageScripts, relatedWork),
     cwd: input.checkout?.cwd,
     jsonSchema: PLAN_SCHEMA,
@@ -419,8 +426,9 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
   });
 
   if (!result.ok) {
-    return { ok: false, reason: result.reason, authUnavailable: result.code === "auth_unavailable" };
+    return { ok: false, reason: result.reason, authUnavailable: result.code === "auth_unavailable", ...(result.code === "timeout" ? { timedOut: true } : {}) };
   }
+  const durationMs = Date.now() - startedAt;
 
   const plan = parsePlanResponse(result.text);
   if (!plan) {
@@ -435,6 +443,14 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     plan.assumptions.push(...missingScriptNotes(plan.steps, packageScripts.scripts));
   }
 
+  logger.info("plan made", {
+    requestId: input.requestId,
+    projectId: input.projectId,
+    sessionId: input.sessionId,
+    durationMs,
+    timeoutMs: PLAN_TIMEOUT_MS,
+    maxTurns: PLAN_MAX_TURNS
+  });
   return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan), planCommit: input.checkout?.baseCommit };
 }
 

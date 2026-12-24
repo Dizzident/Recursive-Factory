@@ -450,6 +450,8 @@ export interface ImprovementTask {
   /** The dispatcher leaves the task alone until this time (rejected plan, budget "not now", backoff after a failure). */
   holdUntil?: string;
   holdReason?: "rejected_plan" | "spend" | "failure" | "gave_way";
+  /** Equals `holdUntil` while the current hold follows a planning timeout; any later hold has another time. */
+  planTimeoutHoldUntil?: string;
   /** A plan for this task must ask a person, because the larger plan it was split from had to. */
   askPlanApproval?: AskPlanApproval;
   /** Never batched with other tasks: it was split out of a plan that changed too many areas. */
