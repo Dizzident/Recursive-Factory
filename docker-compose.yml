@@ -3,6 +3,9 @@ services:
     image: recursive-factory:local
     # Reaps orphaned children (git and shells run as project users); without it they pile up as zombies.
     init: true
+    # Twice the default share (1024), used only when the CPU is contended. It favours this whole container, the
+    # integration checks among it, over the agent host and the sessions' own test runs there.
+    cpu_shares: 2048
     build:
       context: .
       dockerfile: Dockerfile

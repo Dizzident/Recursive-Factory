@@ -1030,6 +1030,12 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 >
 > L8 (would be reworded): - [when: docs/security/change-log.md, docs/security/policy.md] A change-log line for a new stored-credential call cites the repository file and line showing no widening, or says weakening in part; for a new word match, says words check and names its threat-model gap. It and policy.md cite only the repository. (why: owners can verify these documents only against repository sources, so an outside one cannot be checked.)
 
+## it-782: integration checks and session runs on a busy host (s-1442, 2026-12-24)
+
+- [x] Finished-work `npm` checks start through `/usr/bin/nice` (may have no effect where a host tool changes nice values)
+- [x] Higher `cpu_shares` for the `app` service
+- [x] Integration checks log start, end, duration and exit status; timeout messages say the check did not pass
+- [ ] Operator: deploy with `scripts/deploy-web.sh` and verify the CPU share and nice values on running containers
 ## Planning timeouts (it-859, s-1463)
 
 - [x] it-859: the planner passes its own limits at today's values (180 s, 15 turns) and logs a successful plan's duration

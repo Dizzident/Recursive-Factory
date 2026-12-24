@@ -1483,6 +1483,46 @@ describe("lint after a merge (it-593)", REAL_GIT, () => {
     expect(JSON.stringify([getSessionById(id)?.integrationState, listAttentionItems({}), listAutopilotAudit(PROJECT)])).not.toContain(SECRET);
   });
 
+  it.each([
+    ["passing", { status: 0 }, "merged"],
+    ["failing", { status: 1, output: "a.ts 1:1 error no-undef" }, "checks_failed"],
+    ["timed-out", { status: null, timedOut: true }, "checks_failed"]
+  ] as const)("logs when a %s check started and ended, without its output", async (_name, lint, result) => {
+    queued();
+    const prototype = Object.getPrototypeOf(getLogger("integration")) as ReturnType<typeof getLogger>;
+    const info = vi.spyOn(prototype, "info");
+    const warn = vi.spyOn(prototype, "warn");
+    const fake = fakeRunner({ lint });
+    const niceness: unknown[] = [];
+    const runner: CheckoutRunner = (input) => (niceness.push(input.niceness), fake.runner(input));
+    expect(await runIntegration(PROJECT, deps({ runner, hasScript: onlyLint }))).toMatchObject([{ result }]);
+
+    const logged = (spy: typeof info, message: string) => spy.mock.calls.filter(([name]) => name === message).map(([, fields]) => fields as Record<string, unknown>);
+    const [started] = logged(info, "integration checks started");
+    const [finished] = logged(info, "integration checks finished");
+    expect(started).toMatchObject({ projectId: PROJECT, check: "lint check", startedAt: expect.any(String) });
+    const exitStatus = lint.status;
+    expect(finished).toMatchObject({ projectId: PROJECT, check: "lint check", startedAt: started!.startedAt, exitStatus, timedOut: "timedOut" in lint });
+    expect(finished!.durationMs).toBe(Date.parse(finished!.endedAt as string) - Date.parse(finished!.startedAt as string));
+    expect(logged(warn, "integration checks failed")).toEqual(result === "merged" ? [] : [finished]);
+    expect(JSON.stringify([started, finished])).not.toContain("no-undef");
+    // The integration checks run at the app's own priority.
+    expect(niceness.filter((value) => value !== undefined)).toEqual([]);
+    info.mockRestore();
+    warn.mockRestore();
+  });
+
+  it.each([
+    ["timeout", { status: null, timedOut: true }, true],
+    ["failure", { status: 1, output: "a.ts 1:1 error" }, false]
+  ] as const)("explains a busy host only for a %s hand-back that has one", async (_name, lint, noted) => {
+    const id = queued();
+    await runIntegration(PROJECT, deps({ runner: fakeRunner({ lint }).runner, hasScript: onlyLint }));
+    const sent = JSON.stringify(startAgent.mock.calls);
+    expect(sent.includes("This check did not pass and gave no result.")).toBe(noted);
+    expect(getSessionById(id)?.integrationState?.message?.split("\n")[0]).toBe("The lint check failed after merging with the other accepted work.");
+  });
+
   it("keeps a secret out of the attention item when the retries are used up", async () => {
     const id = queued();
     patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, attempts: MAX_INTEGRATION_RETRIES } });

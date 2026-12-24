@@ -424,3 +424,29 @@ describe("lint on finished work (it-593)", () => {
     expect(isReviewable(old)).toBe(true);
   });
 });
+
+describe("the priority and timeout wording of the finished-work checks", () => {
+  const NOTE = "This check did not pass and gave no result. The host may have been busy, and a hang in the code can also cause this. Run the check again before searching for a bug.";
+
+  it("starts the three npm checks at a lower priority, and no git command", async () => {
+    const { runner } = fakeRunner();
+    const inputs: Array<Parameters<typeof runner>[0]> = [];
+    await inspectCheckout(PROJECT, { runner: (input) => (inputs.push(input), runner(input)), hasScript: () => true });
+    expect(inputs.filter((input) => input.command === "npm").map((input) => [input.args.join(" "), input.niceness])).toEqual([["run typecheck", 5], ["test", 5], ["run lint", 5]]);
+    const git = inputs.filter((input) => input.command === "git");
+    expect(git.length).toBeGreaterThan(0);
+    expect(git.filter((input) => input.niceness !== undefined)).toEqual([]);
+  });
+
+  it("says that a timed-out check did not pass and must be run again", async () => {
+    const inspection = await inspectCheckout(PROJECT, { runner: fakeRunner({ testsTimeOut: true }).runner, hasScript: () => true });
+    expect(inspection.testsOutput).toMatch(/^Timed out after 30 minutes\. It ran /);
+    expect(inspection.testsOutput).toContain(NOTE);
+  });
+
+  it("adds no such note to an ordinary failure", async () => {
+    const inspection = await inspectCheckout(PROJECT, { runner: fakeRunner({ tests: 1 }).runner, hasScript: () => true });
+    expect(inspection.tests).toBe("failed");
+    expect(inspection.testsOutput).not.toContain("gave no result");
+  });
+});

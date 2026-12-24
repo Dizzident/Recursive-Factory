@@ -299,3 +299,10 @@ describe("the bundled agent host", () => {
     expect(JSON.parse(result.stdout)).toMatchObject({ state: "unreachable", reachable: false });
   });
 });
+
+describe("compose: CPU shares", () => {
+  it("gives the app, which runs the integration checks, a higher share than the agent host", () => {
+    const share = (name: string) => Number(/^ {4}cpu_shares: (\d+)$/m.exec(service(name))?.[1] ?? 1024);
+    expect(share("app")).toBeGreaterThan(share("agent-host"));
+  });
+});
