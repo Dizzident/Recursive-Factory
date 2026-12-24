@@ -12,6 +12,13 @@ export interface PolicyDiffResult {
   reasons: string[];
 }
 
+export interface DocPolicyDiffResult extends PolicyDiffResult {
+  /** Reasons that always need a person, whatever an owner says (weakening-clearance.ts). Also in `reasons`. */
+  hard: string[];
+  /** Every added line the word check matched: a hint the Security owner must judge, never a clearance by itself. */
+  flagged: string[];
+}
+
 const STRICT_WORDS = /\b(never|must not|may not|forbidden|prohibit(ed)?|not allowed|deny|denied|required|must|always)\b/i;
 const RELAXING_WORDS = /\b(allow(ed|s)?|permit(ted|s)?|exception|no longer|disable[sd]?|relax(ed)?|optional|except|bypass|skip)\b/i;
 
@@ -62,6 +69,17 @@ export function splitDiffLines(diff: string): { removed: string[]; added: string
 
 const normalize = (line: string) => line.toLowerCase().replace(/\s+/g, " ").replace(/[`*_]/g, "").trim();
 
+const CHANGE_LOG = /^"?docs\/security\/change-log\.md"?$/i;
+/** A change that calls itself a weakening is one. Also catches "not a weakening", which only asks more often. */
+const SAYS_WEAKENING = /weaken|loosen/i;
+const saysWeakening = (line: string) => SAYS_WEAKENING.test(normalize(line.normalize("NFKC").replace(/\p{Cf}/gu, "")));
+
+/** Lines of the change log that say the change weakens or loosens something. */
+function ownWeakeningReasons(path: string, added: readonly string[]): string[] {
+  const said = CHANGE_LOG.test(path) ? added.filter(saysWeakening) : [];
+  return said.length ? [`adds a change-log line that says it weakens or loosens something (${said[0].slice(0, 80)})`] : [];
+}
+
 /** The threat model lists known risks; it grants nothing, so its entries are read as risks, not rules. */
 const RISK_REGISTER = /^docs\/security\/threat-model\.md$/;
 
@@ -76,7 +94,7 @@ export function riskEntryKey(line: string): string | undefined {
   return key && key.length >= 3 ? key : undefined;
 }
 
-export function classifyDocPolicyChange(path: string, removed: readonly string[], added: readonly string[]): PolicyDiffResult {
+export function classifyDocPolicyChange(path: string, removed: readonly string[], added: readonly string[]): DocPolicyDiffResult {
   const reasons: string[] = [];
   const addedSet = new Set(added.map(normalize));
   const isHostList = /host-safety-list/i.test(path);
@@ -114,20 +132,28 @@ export function classifyDocPolicyChange(path: string, removed: readonly string[]
   }
   const removedRules = dropped.filter((line) => STRICT_WORDS.test(line));
   if (removedRules.length && !isHostList) reasons.push(`removes ${removedRules.length} rule line${removedRules.length === 1 ? "" : "s"} (${removedRules[0].slice(0, 80)})`);
-  const relaxed = checkedAdded.filter((line) => RELAXING_WORDS.test(line) && !/^#/.test(line) && !/\bnever\b|\bmust not\b|\bmay not\b|\bnot allowed\b/i.test(line));
+  reasons.push(...ownWeakeningReasons(path, added));
+  // Everything found so far is hard: what the word match below adds is only a hint.
+  const hard = [...reasons];
+  // Wider than the reason below: a line that also says "never" or "must not" is still for Security to judge.
+  const flagged = checkedAdded.filter((line) => RELAXING_WORDS.test(line));
+  const relaxed = flagged.filter((line) => !/^#/.test(line) && !/\bnever\b|\bmust not\b|\bmay not\b|\bnot allowed\b/i.test(line));
   if (relaxed.length) reasons.push(`adds ${relaxed.length} line${relaxed.length === 1 ? "" : "s"} that allow or relax something (${relaxed[0].slice(0, 80)})`);
-  if (reasons.length) return { direction: "weakens", reasons };
+  if (reasons.length) return { direction: "weakens", reasons, hard, flagged };
   const strengthened = checkedAdded.some((line) => STRICT_WORDS.test(line) || (isHostList && /^[-*]\s+\S/.test(line)));
-  return { direction: strengthened ? "tightens" : "neutral", reasons: strengthened ? ["adds rules or host safety list entries"] : [] };
+  return { direction: strengthened ? "tightens" : "neutral", reasons: strengthened ? ["adds rules or host safety list entries"] : [], hard, flagged };
 }
 
 /** Classifies a unified diff of one file of the owner's security documents. */
-export function classifyDiffPolicyChange(path: string, diff: string): PolicyDiffResult {
+export function classifyDiffPolicyChange(path: string, diff: string): DocPolicyDiffResult {
   // A document that did not exist cannot relax an earlier rule: its first version describes the rules (and the known gaps)
   // as they are, and its owner reviews that content. Bootstrap documents were flagged as "weakening" for listing gaps.
   const header = parseDiff(diff).header.join("\n");
   if (/^new file mode /m.test(header) || /^--- \/dev\/null$/m.test(header)) {
-    return { direction: "neutral", reasons: [`${path} is a new document; its owner reviews its content`] };
+    const { added } = splitDiffLines(diff);
+    const hard = ownWeakeningReasons(path, added);
+    const flagged = added.filter((line) => RELAXING_WORDS.test(line));
+    return { direction: hard.length ? "weakens" : "neutral", reasons: hard.length ? hard : [`${path} is a new document; its owner reviews its content`], hard, flagged };
   }
   const { removed, added } = splitDiffLines(diff);
   return classifyDocPolicyChange(path, removed, added);

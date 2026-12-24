@@ -813,7 +813,7 @@ export type OwnerVerdict = (
   | { decision: "approve"; summary: string }
   | { decision: "request_changes"; summary: string; reasons: string[]; instructionProposal?: InstructionProposalInput }
   | { decision: "escalate"; summary: string; recommendation: string }
-) & { hardStops?: HardStopFinding[]; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string };
+) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string }>; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string };
 
 export interface OwnerRunRecord {
   kind: "consult" | "review" | "plan_review" | "joint_review" | "joint_reply" | "joint_chair";

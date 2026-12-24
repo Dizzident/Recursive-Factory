@@ -37,6 +37,8 @@ Builder instructions (`../decisions/0020-owner-builder-instructions.md`): a play
 
 `git_derived_commit` records (`../decisions/0019-held-back-protected-files.md`) are read and written by `lib/git-derived-records.ts` itself, not `lib/mock-db.ts`, which imports the git code. The id is `<projectId>:<owner/name in lower case>:<derived commit id>`, so saving again is safe; the JSON holds `projectId`, `repository`, `derived`, `source` and `branch`. They are deleted with the project, and with a repository when no other entry of the project names the same GitHub repository.
 
+A review run's `verdict` and a finished-work owner decision may hold `weakeningVerdicts` (file, verdict, redacted reason), and a delivery run's saved plan facts may hold `owners.unknown` and `owners.documents` (the redacted lines of planned security document changes; `../decisions/0036-security-verdict-on-weakenings.md`). All are optional, so there is no upgrade step; plan facts saved without them keep every weakening finding.
+
 A `developer_profile` record (id: the project id; `../decisions/0034-developer-profile.md`) holds `version`, `languages` (name, patterns, rules) and `unmatched`. Each save adds a `developer_profile_version` (`<project>@<n>`: content, note, author, `loosened`). Both are deleted with the project, with the metadata key `developer_profile_digest:<project>` (the newest loosenings a daily digest has listed).
 
 ### Paged lists

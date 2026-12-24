@@ -410,8 +410,8 @@ export const OWNER_TIGHTENING_STOPS: ReadonlySet<HardStopCategory> = new Set<Har
 
 /**
  * The code that decides whether a person is asked. A plan that changes it may call itself stricter, but a plan cannot show
- * that, so `tightens` does not clear a stop for such a plan (`mentions_only` still may). The policy engine itself is a
- * protected file and is never cleared at all (`diffHardStopPaths`).
+ * that, so `tightens` does not clear a stop for such a plan (`mentions_only` still may). Every one of these files is also
+ * a protected file (`diffHardStopPaths`): a change to it asks a person, and a plan that lists it is never cleared.
  */
 export const GATE_CODE_FILES: readonly string[] = [
   "lib/autonomy/hard-stops.ts",
@@ -426,6 +426,12 @@ export const GATE_CODE_FILES: readonly string[] = [
   "lib/playbooks/instruction-gate.ts",
   "lib/playbooks/plan-owners.ts",
   "lib/playbooks/policy-diff.ts",
+  "lib/playbooks/weakening-clearance.ts",
+  "lib/playbooks/verdict-schema.ts",
+  "lib/autonomy/acceptance-carry.ts",
+  "lib/autonomy/skipped-questions.ts",
+  "lib/autonomy/policy.ts",
+  "lib/integration.ts",
   "lib/workflows/steps/delivery.ts"
 ];
 

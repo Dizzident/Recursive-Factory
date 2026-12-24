@@ -832,7 +832,7 @@ async function reviewRecordOf(sessionId: string, inspection: CheckoutInspection,
   return { ...judged, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], personAccepted: false };
 }
 
-const PROTECTED_FILE = "This work changes a protected file (the intervention policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.";
+const PROTECTED_FILE = "This work changes a protected file (the intervention policy, the code that decides when a person is asked, the security policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.";
 const UNREADABLE_FILES = "The app could not read which files this work changes, so it cannot tell whether it changes a protected file.";
 const CHANGED_INSTRUCTIONS = "This work changes the instructions planners and builders follow in a way that needs a person.";
 

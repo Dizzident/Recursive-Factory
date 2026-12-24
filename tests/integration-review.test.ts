@@ -225,13 +225,15 @@ describe("the review of a merge, with real git", () => {
   it("has the merged change reviewed before any check, reading documents from before the merge", async () => {
     setupRepo();
     const before = git(shared(), "rev-parse", "HEAD");
-    branchWith("rf/session-a", { [AUTH]: "export const a = 'MERGED-LINE';\n", [POLICY]: "# Policy\nOLD-POLICY\nMore rules: ask first.\n" });
+    const notes = "docs/security/notes.md";
+    branchWith("rf/session-a", { [AUTH]: "export const a = 'MERGED-LINE';\n", [notes]: "# Notes\nMore rules: ask first.\n" });
     const id = queue("rf/session-a");
     const { runner, calls } = checks();
-    const reads: Array<{ head: string; policy: string; checks: number }> = [];
-    const fake = owners(APPROVE, (input) => reads.push({ head: git(input.cwd!, "rev-parse", "HEAD"), policy: readFileSync(join(input.cwd!, POLICY), "utf8"), checks: calls.length }));
+    const reads: Array<{ head: string; merged: boolean; checks: number }> = [];
+    const approved = { ...APPROVE, weakeningVerdicts: [{ file: notes, verdict: "does_not_weaken", reason: "It adds a rule." }] };
+    const fake = owners(approved, (input) => reads.push({ head: git(input.cwd!, "rev-parse", "HEAD"), merged: existsSync(join(input.cwd!, notes)), checks: calls.length }));
     expect(await run({ runner, owner: { oneShot: fake.oneShot } })).toMatchObject([{ result: "merged" }]);
-    expect(reads[0]).toEqual({ head: before, policy: "# Policy\nOLD-POLICY\n", checks: 0 });
+    expect(reads[0]).toEqual({ head: before, merged: false, checks: 0 });
     expect(fake.seen[0].prompt).toContain("MERGED-LINE");
     expect(tip()).toBe(state(id).mergedCommit);
     expect(git(integrationPath(), "symbolic-ref", "HEAD")).toBe("refs/heads/rf/integration");
@@ -317,7 +319,7 @@ describe("the review of a merge, with real git", () => {
   });
 
   it("treats its own skip rules as a protected file", () => {
-    expect(diffHardStopPaths(["lib/integration-review.ts", "lib/integration.ts"])).toEqual(["lib/integration-review.ts"]);
+    expect(diffHardStopPaths(["lib/integration-review.ts", "lib/integration-state.ts"])).toEqual(["lib/integration-review.ts"]);
   });
 
   it("sends requested changes back and moves nothing", async () => {

@@ -16,5 +16,8 @@ export function describeRule(ruleId: string): string {
   if (ruleId === "owner_cleared_stop") {
     return "The owners cleared a safety stop on a plan";
   }
+  if (ruleId === "owner_cleared_weakening") {
+    return "Security cleared a weakening flag";
+  }
   return GATE_LABELS[ruleId as GateId] ?? ruleId.replace(/_/g, " ");
 }

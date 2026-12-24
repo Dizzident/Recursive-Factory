@@ -975,3 +975,8 @@ The word check refuses some rules the request lists ("logs through getLogger", "
 ## Application update it-636 (s-1425): owner reviewers and redaction markers
 
 - [x] it-636: finished-work reviews say that a "[REDACTED]" marker is the redactor's output, and escalate instead of sending work back for one (fail-closed form; the looser wording is not accepted by a person and not built)
+
+## Application updates it-723 and it-786 (s-1401): Security's weakening verdict, and carrying an acceptance forward
+
+- [x] it-723: the word match on security documents is a hint; Security's verdict per file sends a weakening to a person, hard cases always ask, and every file that decides to skip asking is protected (`lib/playbooks/weakening-clearance.ts`, decision 0036)
+- [ ] it-723, person: run `npm run smoke:reviewer-schemas` (paid) to check the new `weakeningVerdicts` field against the real model, and read the first cleared flags in the attention item
