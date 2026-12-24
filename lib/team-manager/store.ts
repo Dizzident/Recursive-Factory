@@ -39,6 +39,8 @@ export interface TeamManagerState {
   policy: PolicyProposalRecord[];
   duplicates: DuplicateNote[];
   dispatch?: { code: string; since: string };
+  /** The stored record is not readable: caps cannot be checked, so nothing is done and it is not overwritten. */
+  unreadable?: true;
 }
 
 export const MAX_ACTIONS = 100;
@@ -50,15 +52,19 @@ const MAX_POLICY = 50;
 const empty = (): TeamManagerState => ({ findings: [], attempts: {}, actions: [], history: {}, policy: [], duplicates: [] });
 
 export function readState(projectId: string): TeamManagerState {
+  const stored = readMetadataValue(teamManagerStateKey(projectId));
+  if (stored === undefined) return empty();
   try {
-    const parsed = JSON.parse(readMetadataValue(teamManagerStateKey(projectId)) ?? "null") as Partial<TeamManagerState> | null;
-    return { ...empty(), ...(parsed ?? {}) };
+    const parsed: unknown = JSON.parse(stored);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return { ...empty(), ...(parsed as Partial<TeamManagerState>) };
   } catch {
-    return empty();
+    // Unreadable.
   }
+  return { ...empty(), unreadable: true };
 }
 
 export function writeState(projectId: string, state: TeamManagerState): void {
+  if (state.unreadable) return;
   const attempts = Object.entries(state.attempts);
   writeMetadataValue(
     teamManagerStateKey(projectId),

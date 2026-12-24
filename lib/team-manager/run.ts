@@ -91,7 +91,11 @@ export async function executeTeamManagerRun(input: TeamManagerRunInput): Promise
   let call: ClaudeOneShotResult | undefined;
   const reviewerRunId = latestReviewerRun(project.id)?.id;
   const fingerprint = fingerprintOf(findings, reviewerRunId);
-  if (!gates.G) {
+  if (state.unreadable) {
+    // Without the fingerprint every run would pay for the same answer.
+    skipped = "The Team Manager's stored record cannot be read: it does nothing until a person removes that record.";
+    logger.error("team manager stored record unreadable", context);
+  } else if (!gates.G) {
     skipped = "Model advice is switched off.";
   } else if ((findings.length || reviewerRunId) && fingerprint !== state.fingerprint) {
     const parts = await buildPromptParts({ project, playbook, findings, now, logDir: input.deps?.logDir });

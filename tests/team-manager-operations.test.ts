@@ -1,11 +1,12 @@
 /** The closed operation list: each gate, cap and re-check, with a fake agent start. No Claude call. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { noteHostUnreachable, resetHostBackoffForTests } from "@/lib/agent-host/backoff";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { failureCount, recordFailure } from "@/lib/autonomy/guards";
 import { pauseDispatch } from "@/lib/dispatch/pause";
 import { noteUsageLimit } from "@/lib/dispatch/usage-limit";
-import { createImprovementTaskFromPlaybook, deactivateUser, getAttentionItem, getImprovementTask, getSessionById, listAttentionItems, listAutopilotAudit, listImprovementTasks, patchImprovementTask, patchSession, recordClaudeUsage, transitionSessionStatus } from "@/lib/mock-db";
+import { createImprovementTaskFromPlaybook, deactivateUser, getAttentionItem, getImprovementTask, getSessionById, listAttentionItems, listAutopilotAudit, listImprovementTasks, patchImprovementTask, patchSession, recordClaudeUsage, teamManagerStateKey, transitionSessionStatus, writeMetadataValue, readMetadataValue } from "@/lib/mock-db";
 import { NOTHING_ACCEPTED, TEAM_MANAGER_GATES } from "@/lib/team-manager/gates";
 import type { GateLetter } from "@/lib/team-manager/gates";
 import { NUDGE_MESSAGE, OPERATION_GATES, runOperation, TEAM_OPERATIONS } from "@/lib/team-manager/operations";
@@ -40,10 +41,12 @@ beforeEach(() => {
   planned.length = 0;
   started.length = 0;
   start.mockClear();
+  resetHostBackoffForTests();
 });
 
 const ctx = (options: Parameters<typeof context>[0] = {}) => context({ start: { start }, ...options });
-const task = (title = "Fix it") => createImprovementTaskFromPlaybook({ projectId: FACTORY, title, detail: "d", recommendation: "r" })!;
+let made = 0;
+const task = (title = `Fix it ${(made += 1)}`) => createImprovementTaskFromPlaybook({ projectId: FACTORY, title, detail: "d", recommendation: "r" })!;
 const without = (letter: GateLetter) => Object.freeze({ ...TEAM_MANAGER_GATES, [letter]: false });
 const recur = (context: OperationContext, kind: "task_held", targets: number) => {
   context.state.history[kind] = Object.fromEntries(Array.from({ length: targets }, (_, index) => [`t${index}`, new Date().toISOString()]));
@@ -285,5 +288,118 @@ describe("the operation list", () => {
     const s = session({ status: "refining" });
     for (const operation of TEAM_OPERATIONS) await runOperation({ operation, targetId: s.id, title: "t", detail: "d", recommendation: "r", evidence: ["e"], priority: 1, reason: "", area: "security" } as unknown as OperationRequest, ctx());
     expect(getSessionById(s.id)).toMatchObject({ status: "refining", plan: s.id ? expect.stringContaining("Add the toggle") : "" });
+  });
+
+  // Each of these reaches one re-check by itself: the exact reason says which.
+  const expectRefused = async (request: OperationRequest, reason: string, c: OperationContext = ctx()) => {
+    expect(await runOperation(request, c)).toEqual({ ok: false, reason });
+  };
+  const held = (title?: string) => {
+    const t = task(title);
+    patchImprovementTask(t.id, { holdReason: "failure", holdUntil: later(10).toISOString() });
+    return t;
+  };
+  const lost = () => {
+    const t = task();
+    patchImprovementTask(t.id, { status: "testing", dispatchSessionId: "s-gone" });
+    return t;
+  };
+
+  it.each(["resume", "nudge"] as const)("does not %s while the agent host is unreachable", async (operation) => {
+    const { request } = ready(operation);
+    const c = ctx();
+    noteHostUnreachable(c.now.getTime());
+    await expectRefused(request, "The agent host is unreachable.", c);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("does not resume a session that only waits, and counts no failure when the host does not answer", async () => {
+    await expectRefused({ operation: "resume", targetId: session({ turn: "idle" }).id }, "It is not interrupted any more.");
+    const s = session({ turn: "working" });
+    const down = async () => ({ ok: false as const, reason: "no socket", hostUnreachable: true });
+    await expectRefused({ operation: "resume", targetId: s.id }, "The agent host is unreachable.", ctx({ start: { start: down } }));
+    expect(failureCount("resume", s.id)).toBe(0);
+  });
+
+  it("does not nudge an agent idle for too short a time, one being integrated, or one whose owner lost access", async () => {
+    const { request } = ready("nudge");
+    await expectRefused(request, "The agent has not been idle long enough.", ctx({ now: new Date() }));
+    for (const status of ["queued", "merging", "awaiting_review", "escalated"] as const) {
+      patchSession(request.targetId as string, { integrationState: { status } as never });
+      await expectRefused(request, "Its work is being integrated or waits for a person.");
+    }
+    patchSession(request.targetId as string, { integrationState: undefined });
+    deactivateUser("u-admin");
+    await expectRefused(request, "Its owner no longer has access to the project.");
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("retries only a plan that failed, of this project", async () => {
+    const running = session({ status: "refining" });
+    patchSession(running.id, { planJob: { id: "job-2", state: "queued", requesterId: "u-admin", refinement: "keep", queuedAt: "x", updatedAt: "x" } });
+    await expectRefused({ operation: "retry_plan", targetId: running.id }, "Its plan has not failed.");
+    const theirs = createImprovementTaskFromPlaybook({ projectId: "p-recursive-core", title: "Theirs", detail: "d", recommendation: "r" })!;
+    patchImprovementTask(theirs.id, { holdReason: "failure", holdUntil: later(10).toISOString() });
+    await expectRefused({ operation: "retry_plan", targetId: theirs.id }, "The task is not in this project.");
+    expect(planned).toEqual([]);
+  });
+
+  it("keeps the hold of a task that failed too often, waits on a decision, or may not start work", async () => {
+    const often = held("Often");
+    for (let index = 0; index < 10; index += 1) recordFailure("task", often.id);
+    await expectRefused({ operation: "retry_plan", targetId: often.id }, "It failed too often; a person decides.");
+    const asked = held("Asked");
+    requestDecision({ projectId: FACTORY, dedupeKey: "h", title: "h", question: "?", context: "", options: [], ruleId: "x", action: { type: "dispatch_tasks", taskIds: [asked.id] } });
+    await expectRefused({ operation: "retry_plan", targetId: asked.id }, "A decision about it waits for a person.");
+    const paused = held("Paused");
+    pauseDispatch(FACTORY, "holiday", "u-admin");
+    await expectRefused({ operation: "retry_plan", targetId: paused.id }, "New work is paused for this project.");
+    for (const entry of [often, asked, paused]) expect(getImprovementTask(entry.id)?.holdUntil).toBeDefined();
+  });
+
+  it("requeues only a task that lost its session and has not failed too often", async () => {
+    await expectRefused({ operation: "requeue", targetId: task("Waiting").id }, "The task has not lost a session.");
+    const often = lost();
+    for (let index = 0; index < 10; index += 1) recordFailure("task", often.id);
+    await expectRefused({ operation: "requeue", targetId: often.id }, "It failed too often; a person decides.");
+    expect(getImprovementTask(often.id)).toMatchObject({ status: "testing", dispatchSessionId: "s-gone" });
+  });
+
+  it("needs evidence for a fix, and enough cases and no earlier record for a policy proposal", async () => {
+    const fix = ready("queue_fix").request as Extract<OperationRequest, { operation: "queue_fix" }>;
+    await expectRefused({ ...fix, evidence: [] }, "A fix task needs evidence.", recur(ctx(), "task_held", 2));
+    const { request } = ready("propose_policy");
+    await expectRefused(request, "The problem has not recurred often enough.", recur(ctx(), "task_held", 2));
+    expect((await runOperation(request, recur(ctx(), "task_held", 3))).ok).toBe(true);
+    const again = recur(ctx(), "task_held", 3);
+    again.state.attempts = {}; // as after the bounded list of attempts dropped this one
+    await expectRefused(request, "A proposal for this kind of problem is already on record.", again);
+  });
+
+  it("records no policy proposal when an open task already has its title", async () => {
+    task("Policy proposal (Architect): A rule");
+    const c = recur(ctx(), "task_held", 3);
+    await expectRefused(ready("propose_policy").request, "An open task with that title exists.", c);
+    expect(c.state.policy).toEqual([]);
+  });
+
+  it("changes a priority only for a task waiting in the queue, and only to another value", async () => {
+    await expectRefused({ operation: "set_priority", targetId: lost().id, priority: 1, reason: "" }, "The task is not waiting in the queue.");
+    const t = task("Same");
+    patchImprovementTask(t.id, { priority: 20 });
+    await expectRefused({ operation: "set_priority", targetId: t.id, priority: 20, reason: "" }, "It already has that priority.");
+  });
+
+  it.each(["not json", "[]", "7", "\"text\""])("does nothing, and keeps the record, when the stored record reads %s", async (stored) => {
+    writeMetadataValue(teamManagerStateKey(FACTORY), stored);
+    for (const operation of TEAM_OPERATIONS) {
+      const { request, prepare } = ready(operation);
+      const c = ctx();
+      prepare(c);
+      await expectRefused(request, "The stored record of earlier attempts cannot be read.", c);
+    }
+    expect(start).not.toHaveBeenCalled();
+    expect(planned).toEqual([]);
+    expect(readMetadataValue(teamManagerStateKey(FACTORY))).toBe(stored);
   });
 });

@@ -303,6 +303,7 @@ export async function runOperation(request: OperationRequest, ctx: OperationCont
   };
   if (!(TEAM_OPERATIONS as readonly string[]).includes(request.operation)) return refused("Not a Team Manager operation.");
   if (ctx.gates[OPERATION_GATES[request.operation]] !== true) return refused("A person has not accepted this operation.");
+  if (ctx.state.unreadable) return refused("The stored record of earlier attempts cannot be read.");
   if ((ctx.done[request.operation] ?? 0) >= RUN_CAPS[request.operation]) return refused("The limit for one run is reached.");
   if ((ctx.state.attempts[attemptKey(request, ctx)] ?? 0) >= TARGET_CAPS[request.operation]) return refused("Already tried as often as allowed.");
   try {
