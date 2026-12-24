@@ -1,3 +1,4 @@
+import { availableParallelism, loadavg } from "node:os";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { APPROVE_OPTION, requestDecision } from "@/lib/autonomy/decisions";
 import { checkRetrySpend, clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
@@ -16,7 +17,7 @@ import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-revie
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { recordTestRun } from "@/lib/playbooks/test-reruns";
 import { describeInstructionCandidates, instructionVersionKey } from "@/lib/playbooks/builder-instructions";
-import { findDecisionByKey, getDeveloperProfile, getParentRepositoryByProjectId, getSessionById, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
+import { checkTimeoutKey, findDecisionByKey, getDeveloperProfile, getParentRepositoryByProjectId, getSessionById, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { hasPackageScript } from "@/lib/package-scripts";
 import { areasFromPaths, changedPathsFromPlanText } from "@/lib/dispatch/areas";
 import { redactText } from "@/lib/playbooks/text";
@@ -32,7 +33,8 @@ const logger = getLogger("autonomy.finished-work");
 const GIT_TIMEOUT_MS = 60_000;
 const TYPECHECK_TIMEOUT_MS = 5 * 60_000;
 // The whole suite: about 10 minutes on a quiet host, 15 or more on a busy one (other programs, and sessions running
-// their own tests). A run past this limit counts as failed; 10 minutes failed three merges on 2026-12-23 (operator).
+// their own tests). A run past this limit is reported as timed out and never counts as passed; 10 minutes failed three
+// merges on 2026-12-23 (operator).
 const TEST_TIMEOUT_MS = 30 * 60_000;
 const LINT_TIMEOUT_MS = 5 * 60_000;
 const OUTPUT_TAIL = 1500;
@@ -63,9 +65,16 @@ export interface CheckoutInspection extends AcceptanceChecks {
   typecheckOutput?: string;
   testsOutput?: string;
   lintOutput?: string;
+  /** The checks stopped at their time limit. Their status is "failed": nothing that reads it takes them for passed. */
+  timedOut?: CheckName[];
 }
 
+export type CheckName = "typecheck" | "tests" | "lint";
+
 export interface FinishedWorkDeps {
+  /** The clock a check is timed with, and the host's load when it is stopped. Injected in tests. */
+  now?: () => number;
+  hostLoad?: () => { load: number[]; cpus: number };
   runner?: CheckoutRunner;
   /** Whether the checkout's package.json defines an npm script. */
   hasScript?: (cwd: string, name: string) => boolean;
@@ -108,7 +117,7 @@ function tail(output: string): string {
  * Looks at the session's checkout (its own worktree) the way a reviewer would: which branch, how many commits ahead of the default branch,
  * whether anything is unsaved, and whether the type check, tests and lint check pass. Runs as the project user.
  */
-export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps = {}, sessionId?: string): Promise<CheckoutInspection> {
+export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps = {}, sessionId?: string, turnEndedAt?: string): Promise<CheckoutInspection> {
   const runner = deps.runner ?? defaultCheckoutRunner;
   const hasScript = deps.hasScript ?? hasPackageScript;
   // A session is inspected in its own worktree; the shared checkout only for legacy sessions or when no session is named.
@@ -146,21 +155,29 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
     return inspection;
   }
 
-  const check = async (script: string, timeoutMs: number): Promise<["passed" | "failed" | "unavailable", string | undefined]> => {
+  const now = deps.now ?? Date.now;
+  const hostLoad = deps.hostLoad ?? (() => ({ load: loadavg(), cpus: availableParallelism() }));
+  const check = async (name: CheckName, script: string, timeoutMs: number): Promise<["passed" | "failed" | "unavailable", string | undefined]> => {
     if (!hasScript(cwd, script)) {
       return ["unavailable", `The project has no "${script}" script.`];
     }
+    const started = now();
     const result = await runner({ projectId, cwd, command: "npm", args: script === "test" ? ["test"] : ["run", script], timeoutMs });
     if (result.timedOut) {
-      return ["failed", `Timed out after ${Math.round(timeoutMs / 60_000)} minutes.`];
+      const elapsed = ((now() - started) / 60_000).toFixed(1);
+      // Written at once, so a restart during a later check keeps it: this turn is not accepted on a later run.
+      if (sessionId && turnEndedAt) writeMetadataValue(checkTimeoutKey(sessionId), turnEndedAt);
+      (inspection.timedOut ??= []).push(name);
+      const { load, cpus } = hostLoad();
+      return ["failed", `Timed out after ${Math.round(timeoutMs / 60_000)} minutes. It ran ${elapsed} minutes; host load ${load.map((value) => value.toFixed(2)).join(", ")} (1, 5 and 15 minute averages) on ${cpus} CPUs.`];
     }
     return [result.status === 0 ? "passed" : "failed", tail(`${result.stdout}\n${result.stderr}`)];
   };
   // Read before the checks, so the result is filed under the commit that was tested.
   const tested = await git(["rev-parse", "HEAD"]).catch(() => undefined);
-  [inspection.typecheck, inspection.typecheckOutput] = await check("typecheck", TYPECHECK_TIMEOUT_MS);
-  [inspection.tests, inspection.testsOutput] = await check("test", TEST_TIMEOUT_MS);
-  if (tested?.status === 0 && inspection.tests !== "unavailable") {
+  [inspection.typecheck, inspection.typecheckOutput] = await check("typecheck", "typecheck", TYPECHECK_TIMEOUT_MS);
+  [inspection.tests, inspection.testsOutput] = await check("tests", "test", TEST_TIMEOUT_MS);
+  if (tested?.status === 0 && inspection.tests !== "unavailable" && !inspection.timedOut?.includes("tests")) {
     // A record for the Quality Manager's flaky-test list only: failing to keep it never changes the check.
     try {
       recordTestRun(projectId, { commit: tested.stdout.trim(), result: inspection.tests, at: new Date().toISOString() });
@@ -170,7 +187,7 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
   }
   // A project without a lint script is not held to one.
   if (hasScript(cwd, "lint")) {
-    const [status, output] = await check("lint", LINT_TIMEOUT_MS);
+    const [status, output] = await check("lint", "lint", LINT_TIMEOUT_MS);
     inspection.lint = status === "passed" ? "passed" : "failed";
     inspection.lintOutput = output;
   }
@@ -236,15 +253,28 @@ function titleOf(session: Session): string {
   return firstLine.replace(/^#+\s*/, "").slice(0, 80);
 }
 
-function plainChecks(inspection: CheckoutInspection): string {
-  const word = (value: AcceptanceChecks["typecheck"]) => (value === "passed" ? "passed" : value === "failed" ? "FAILED" : "not run");
+const CHECK_LABEL: Record<CheckName, string> = { typecheck: "The type check", tests: "The tests", lint: "The lint check" };
+
+/** What a person is told about checks stopped at their time limit, and about an earlier one of the same turn. */
+function timeoutReport(inspection: CheckoutInspection, timedOutEarlier: boolean): string[] {
+  const output = { typecheck: inspection.typecheckOutput, tests: inspection.testsOutput, lint: inspection.lintOutput };
+  if (inspection.timedOut?.length) return inspection.timedOut.map((name) => `${CHECK_LABEL[name]} timed out. ${output[name]}`);
+  return timedOutEarlier ? ["An earlier check of this turn timed out, so the app does not accept this work on its own."] : [];
+}
+
+function plainChecks(inspection: CheckoutInspection, timedOutEarlier: boolean): string {
+  const word = (name: CheckName) => {
+    if (inspection.timedOut?.includes(name)) return "TIMED OUT";
+    return inspection[name] === "passed" ? "passed" : inspection[name] === "failed" ? "FAILED" : "not run";
+  };
   return [
     `Branch: ${inspection.branch || "(unknown)"}`,
     `Saved changes (commits) ahead of ${inspection.defaultBranch}: ${inspection.commitsAhead}`,
     `Unsaved changes: ${inspection.clean ? "none" : inspection.dirtyFiles.slice(0, 5).join(", ")}`,
-    `Type check: ${word(inspection.typecheck)}`,
-    `Tests: ${word(inspection.tests)}`,
-    `Lint: ${inspection.lint === "passed" ? "passed" : inspection.lint === "failed" ? "FAILED" : "not run"}`
+    `Type check: ${word("typecheck")}`,
+    `Tests: ${word("tests")}`,
+    `Lint: ${word("lint")}`,
+    ...timeoutReport(inspection, timedOutEarlier)
   ].join("\n");
 }
 
@@ -434,7 +464,7 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
 
   let inspection: CheckoutInspection;
   try {
-    inspection = await inspectCheckout(projectId, deps, sessionId);
+    inspection = await inspectCheckout(projectId, deps, sessionId, turn.endedAt);
   } catch (error) {
     log.error("checkout inspection failed", { error: serializeError(error) });
     const { item, created } = requestDecision({
@@ -473,11 +503,13 @@ function checksFailed(checks: AcceptanceChecks): boolean {
 export function unfinishedProblems(inspection: CheckoutInspection): string[] {
   if (inspection.commitsAhead <= 0 && inspection.clean) return [];
   const problems: string[] = [];
+  const problem = (name: CheckName, output: string | undefined) =>
+    `${CHECK_LABEL[name]} ${inspection.timedOut?.includes(name) ? "timed out" : "failed"}.${output ? `\n${redactText(output)}` : ""}`;
   if (!inspection.clean) problems.push(`Some changes are not committed: ${inspection.dirtyFiles.slice(0, 10).join(", ")}${inspection.dirtyFiles.length > 10 ? ", …" : ""}.`);
-  if (inspection.typecheck === "failed") problems.push(`The type check failed.${inspection.typecheckOutput ? `\n${redactText(inspection.typecheckOutput)}` : ""}`);
-  if (inspection.tests === "failed") problems.push(`The tests failed.${inspection.testsOutput ? `\n${redactText(inspection.testsOutput)}` : ""}`);
-  if (inspection.lint === "failed") problems.push(`The lint check failed.${inspection.lintOutput ? `\n${redactText(inspection.lintOutput)}` : ""}`);
-  return problems.map((problem) => redactText(problem));
+  if (inspection.typecheck === "failed") problems.push(problem("typecheck", inspection.typecheckOutput));
+  if (inspection.tests === "failed") problems.push(problem("tests", inspection.testsOutput));
+  if (inspection.lint === "failed") problems.push(problem("lint", inspection.lintOutput));
+  return problems.map((text) => redactText(text));
 }
 
 export function buildUnfinishedHandBackMessage(problems: string[]): string {
@@ -618,6 +650,8 @@ export async function concludeFinishedTurn(
     sessionId,
     ...(instructions.length ? { instructionVersions: instructions.map(instructionVersionKey) } : {})
   };
+  // A check of this turn timed out, now or before a restart: a later run that passes is not accepted without a person.
+  const timedOutThisTurn = readMetadataValue(checkTimeoutKey(sessionId)) === turn.endedAt;
   let profile = NO_PROFILE;
   /** Stores what was judged, for the integration review; only where this turn's work is not handed back. */
   const record = async (): Promise<{ reviewedCommit?: string }> => {
@@ -632,7 +666,7 @@ export async function concludeFinishedTurn(
       dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
       title: `Review finished work: ${title}`,
       question: "The agent says it has finished. Do you want to accept its work?",
-      context: `${reason}\n\n${plainChecks(inspection)}${more ? `\n\n${more}` : ""}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`,
+      context: `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${more ? `\n\n${more}` : ""}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`,
       options: acceptOptions(),
       ruleId,
       link,
@@ -743,6 +777,10 @@ export async function concludeFinishedTurn(
   const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });
   const actor = autopilotActorUserId(projectId);
 
+  if (gate.outcome === "auto" && actor && timedOutThisTurn) {
+    return await askForDecision("A check of this work timed out before, so the app does not accept it on its own.", "session_acceptance", ownerNote);
+  }
+
   // The developer profile only acts where the work would otherwise be accepted, so it puts off no other question: what it
   // does not meet goes back to the agent, counted with the unfinished work (never reset for the session), or to a person.
   if (gate.outcome === "auto" && actor && profile.unreadable) {
@@ -786,20 +824,27 @@ export async function concludeFinishedTurn(
   }
 
   const repeated = failureCount("checks", sessionId);
+  // A run stopped at its time limit does not show that the checks fail, so no such claim is made about it.
   const escalation =
-    repeated >= policy.rules.escalation.maxFailures
+    !inspection.timedOut && repeated >= policy.rules.escalation.maxFailures
       ? `\n\nThe checks have failed ${repeated} times in a row for this work, so the app is not trying again by itself.`
       : "";
   const reviewed = await record();
-  const reason = gate.outcome === "auto" ? "The app has no user to publish the branch as, so it cannot accept this on its own." : gate.reason;
+  let reason = gate.outcome === "auto" ? "The app has no user to publish the branch as, so it cannot accept this on its own." : gate.reason;
+  for (const name of inspection.timedOut ?? []) {
+    const label = CHECK_LABEL[name].toLowerCase();
+    reason = reason.replace(`${label} failed`, `${label} timed out`);
+  }
+  // A timed-out check's output is only the timeout report, which the list of checks already holds.
+  const printed = (name: CheckName, output: string | undefined) => Boolean(output) && inspection[name] === "failed" && !inspection.timedOut?.includes(name);
   const { item, created } = requestDecision({
     projectId,
     dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
     title: `Review finished work: ${title}`,
     question: "The agent says it has finished. Do you want to accept its work?",
-    context: `${reason}\n\n${plainChecks(inspection)}${inspection.typecheckOutput && inspection.typecheck === "failed" ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
-      inspection.testsOutput && inspection.tests === "failed" ? `\n\nTest output:\n${inspection.testsOutput}` : ""
-    }${inspection.lintOutput && inspection.lint === "failed" ? `\n\nLint output:\n${inspection.lintOutput}` : ""}${escalation}${ownerNote}${profile.note ? `\n\n${profile.note}` : ""}`,
+    context: `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${printed("typecheck", inspection.typecheckOutput) ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
+      printed("tests", inspection.testsOutput) ? `\n\nTest output:\n${inspection.testsOutput}` : ""
+    }${printed("lint", inspection.lintOutput) ? `\n\nLint output:\n${inspection.lintOutput}` : ""}${escalation}${ownerNote}${profile.note ? `\n\n${profile.note}` : ""}`,
     options: acceptOptions(),
     ruleId: gate.ruleId,
     link,

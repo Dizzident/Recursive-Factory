@@ -142,10 +142,11 @@ export const checks = guarded(async (context, bag) => {
   }
   const { inspection } = checked;
   bag.inspection = inspection;
+  const result = (name: "typecheck" | "tests" | "lint") => (inspection.timedOut?.includes(name) ? "timed out" : (inspection[name] ?? "skipped"));
   return {
     status: "done",
     outcome: "pass",
-    summary: `${inspection.commitsAhead} commit(s) on ${inspection.branch || "(unknown)"}; ${inspection.clean ? "clean" : "unsaved changes"}; type check ${inspection.typecheck}; tests ${inspection.tests}; lint ${inspection.lint ?? "skipped"}.`,
+    summary: `${inspection.commitsAhead} commit(s) on ${inspection.branch || "(unknown)"}; ${inspection.clean ? "clean" : "unsaved changes"}; type check ${result("typecheck")}; tests ${result("tests")}; lint ${result("lint")}.`,
     data
   };
 });

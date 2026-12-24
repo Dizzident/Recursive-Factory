@@ -32,6 +32,10 @@ export interface CheckoutState {
   lint?: number;
   lintOutput?: string;
   lintTimesOut?: boolean;
+  typecheckTimesOut?: boolean;
+  testsTimeOut?: boolean;
+  /** Answer of `git rev-parse HEAD`, where a test needs a full commit id. */
+  head?: string;
   throwOn?: string;
   /** Exit status of `git merge-base --is-ancestor rf/integration HEAD` (0: the branch contains the integration branch). */
   containsIntegration?: number;
@@ -52,13 +56,15 @@ export function fakeRunner(state: CheckoutState = {}): { runner: CheckoutRunner;
     if (line.startsWith("git rev-parse --path-format")) return ok("/repo/.git\n");
     if (line === "git rev-parse --is-shallow-repository") return ok("false\n");
     if (line.includes(" ls-files ")) return ok();
+    if (line === "git rev-parse HEAD" && state.head) return ok(`${state.head}\n`);
     if (line.startsWith("git rev-parse")) return ok(`${state.branch ?? "rf/session-x"}\n`);
     if (line.startsWith("git rev-list")) return ok(`${state.ahead ?? 2}\n`);
     if (line.startsWith("git status")) return ok(state.dirty ?? "");
     if (line.startsWith("git diff --name-only")) return ok(state.changedFiles ?? "");
     if (line.includes("merge-base --is-ancestor")) return { status: state.containsIntegration ?? 0, stdout: "", stderr: "", timedOut: false };
-    if (line === "npm run typecheck") return { status: state.typecheck ?? 0, stdout: "src/a.ts(1,1): error TS2322", stderr: "", timedOut: false };
-    if (line === "npm test") return { status: state.tests ?? 0, stdout: "1 failed", stderr: "", timedOut: false };
+    const stopped = { status: null, stdout: "partial output", stderr: "", timedOut: true };
+    if (line === "npm run typecheck") return state.typecheckTimesOut ? stopped : { status: state.typecheck ?? 0, stdout: "src/a.ts(1,1): error TS2322", stderr: "", timedOut: false };
+    if (line === "npm test") return state.testsTimeOut ? stopped : { status: state.tests ?? 0, stdout: "1 failed", stderr: "", timedOut: false };
     if (line === "npm run lint") {
       return { status: state.lintTimesOut ? null : (state.lint ?? 0), stdout: state.lintOutput ?? "a.ts 1:1 error no-undef", stderr: "", timedOut: state.lintTimesOut ?? false };
     }
