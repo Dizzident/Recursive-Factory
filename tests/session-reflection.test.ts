@@ -4,6 +4,8 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { getDb } from "@/lib/db/connection";
+import { FULL_STACK_INSTRUCTIONS, SECURITY_INSTRUCTIONS } from "@/lib/developer-profile";
 import * as backgroundJobs from "@/lib/claude/background-jobs";
 import { waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
@@ -123,9 +125,20 @@ describe("runSessionReflection", () => {
     const tasks = listImprovementTasks("all").filter((task) => task.sourceSessionId === sessionId);
     expect(listImprovementTasks("all")).toHaveLength(before + 3);
     expect(tasks.find((task) => task.type === "scaffolding_update")?.targetAgentId).toBeUndefined();
-    expect((runner.mock.calls[0] as unknown as [{ systemPrompt?: string }])[0].systemPrompt).toBeUndefined();
+    expect((runner.mock.calls[0] as unknown as [{ systemPrompt?: string }])[0].systemPrompt).toBe(FULL_STACK_INSTRUCTIONS);
     expect(tasks.find((task) => task.type === "application_update")?.targetAgentId).toBeUndefined();
     expect(new Set(tasks.map((task) => task.id)).size).toBe(3);
+  });
+
+  it("gives a session that stored a-security the security sentence", async () => {
+    const sessionId = endedSession();
+    const stored = { ...getSessionById(sessionId)!, agentId: "a-security" };
+    getDb().prepare("UPDATE records SET json = ? WHERE type = 'session' AND id = ?").run(JSON.stringify(stored), sessionId);
+    const runner = runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) });
+
+    await runSessionReflection(sessionId, runner);
+
+    expect(runner.mock.calls[0]![0].systemPrompt).toBe(SECURITY_INSTRUCTIONS);
   });
 
   it("resumes a fork of the execution session when one exists", async () => {

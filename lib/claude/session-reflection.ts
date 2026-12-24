@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 
+import { baseInstructions } from "@/lib/developer-profile";
 import { enqueueBackgroundJob, processBootTimeIso } from "@/lib/claude/background-jobs";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
@@ -343,6 +344,7 @@ export async function runSessionReflection(sessionId: string, runner: OneShotRun
     projectId: session.projectId,
     sessionId,
     prompt: buildReflectionPrompt(session, Boolean(resumeSessionId), openTasks(), checkout?.cwd),
+    systemPrompt: baseInstructions({ agentId: session.agentId }),
     resumeSessionId,
     forkSession: Boolean(resumeSessionId),
     jsonSchema: REFLECTION_SCHEMA,

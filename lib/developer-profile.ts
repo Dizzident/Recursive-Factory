@@ -18,7 +18,7 @@ import type {
  */
 
 /**
- * The base instructions Claude is given for planning, playbook runs, owner runs and the Team Manager. Fixed text, not a
+ * The base instructions Claude is given for planning, reflection, playbook runs, owner runs and the Team Manager. Fixed text, not a
  * profile field: they are the two sentences the seeded agent records held before agents were removed (decision record
  * in docs/decisions).
  */

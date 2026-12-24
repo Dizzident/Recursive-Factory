@@ -77,7 +77,7 @@ Beyond `SPEC.md`: a new project also has to be initialized at `/projects/[projec
 
 - 3.3.1 The session page shows "Live Claude Session". Tests: `agent-host-stream.test.ts`.
 - 3.3.2 **partial**: Claude Code only; no Codex. The project needs a Claude login (`/projects/[projectId]/claude-login`, admin or power user). Tests: `agent-host-stream.test.ts`, `claude-login-api.test.ts` (with fakes; no real login).
-- 3.3.3 The agent works in its own checkout of the parent repository. The fixed base instructions are given to the planner, not to the reflection or this conversation. Tests: `session-workspace.test.ts`. What the agent actually reads: not covered.
+- 3.3.3 The agent works in its own checkout of the parent repository. The fixed base instructions are given to the planner and the reflection, not to this conversation. Tests: `session-workspace.test.ts`. What the agent actually reads: not covered.
 - 3.3.4 **not implemented**: approving a plan creates no repository. Repositories are created by initialization, or by `POST /api/projects/[projectId]/repositories/modules`, which no screen calls. Tests: `github-integration.test.ts` (module creation function, not plan approval).
 - 3.3.5 The agent commits on the session's branch (`rf/session-<id>`); it does not push. The app pushes on completion (3.4.4). Tests: `session-workspace.test.ts`, `session-branch-push.test.ts`.
 - 3.3.6 Messages and tool calls appear live; follow-up instructions can be sent; "Load earlier" messages is offered for long sessions. Tests: `agent-host-stream.test.ts`, `claude-chat-history.test.tsx`, `claude-message-api.test.ts`, `use-claude-stream-errors.test.ts`.
@@ -104,7 +104,7 @@ Known broken on this page: "View Full Log" (admin, power user) links to a server
 
 ### 4.2 Processing improvements
 
-- 4.2.1 **partial**: no separate Self-Reflection Agent. The reflection is a one-shot with no base instructions (a fork of the session's conversation when there is one). Tests: `session-reflection.test.ts`.
+- 4.2.1 **partial**: no separate Self-Reflection Agent. The reflection is a one-shot with the same fixed base instructions as planning (a fork of the session's conversation when there is one). Tests: `session-reflection.test.ts`.
 - 4.2.2 The reflection returns the actionable items; duplicates are merged and likely-fixed tasks held for a person before dispatch. Tests: `session-reflection.test.ts`, `queue-triage.test.ts`.
 - 4.2.3 Tasks are labelled "Scaffolding" or "Code" (also "Playbook" and "Docs" from owner playbooks). Tests: `session-reflection.test.ts`.
 - 4.2.4 `/improvement-pipeline`: tabs All, Queued, Testing, Deployed; project and type filters; a detail panel with the reflection and proposed change. Tests: `session-reflection.test.ts`, `list-access.test.tsx`, `ci-watch-views.test.tsx`.
