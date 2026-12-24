@@ -185,12 +185,17 @@ report_tmp=""
 quoted() {
   if [[ -n "$1" ]]; then printf '"%s"' "$1"; else printf 'null'; fi
 }
+drop_report_tmp() {
+  if [[ -n "$report_tmp" ]]; then rm -f -- "$report_tmp" || true; fi
+  report_tmp=""
+}
+# Each step returns on its own failure: errexit is off when the caller tests the result, as `finish` does.
 report() { # <outcome> <candidate or ""> <schema changed: true, false or null>
-  report_tmp="$(mktemp "$STATUS_DIR/.status.XXXXXX")"
+  report_tmp="$(mktemp "$STATUS_DIR/.status.XXXXXX")" || return 1
   printf '{"time":"%s","outcome":"%s","candidate":%s,"deployed":%s,"schemaChanged":%s}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$(quoted "$2")" "$(quoted "$deployed")" "$3" >"$report_tmp"
-  chmod 600 "$report_tmp"
-  mv -f -T "$report_tmp" "$STATUS_DIR/status.json"
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$(quoted "$2")" "$(quoted "$deployed")" "$3" >"$report_tmp" || return 1
+  chmod 600 "$report_tmp" || return 1
+  mv -f -T "$report_tmp" "$STATUS_DIR/status.json" || return 1
   report_tmp=""
   reported=1
   log "outcome=$1 candidate=${2:-none} deployed=${deployed:-none}"
@@ -198,11 +203,13 @@ report() { # <outcome> <candidate or ""> <schema changed: true, false or null>
 finish() {
   local code=$?
   trap - EXIT
+  # What a failed save left goes first: the next call would forget its name.
+  drop_report_tmp
   if ((!reported)); then
-    report check_failed "" null || true
+    report check_failed "" null || log "stopped: the report could not be saved"
+    drop_report_tmp
     if ((!code)); then code=1; fi
   fi
-  if [[ -n "$report_tmp" ]]; then rm -f -- "$report_tmp"; fi
   exit "$code"
 }
 deployed=""

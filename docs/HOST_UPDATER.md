@@ -104,6 +104,7 @@ The log line `busy=…` names why, also for the integration message. The kinds a
 - Report: `<checkout>/.data/updater-status/status.json`, mounted read-only into the app.
 - The script itself never opens `.env`; `docker compose` reads it, as for every compose command.
 - It refuses to run, and writes no report, when the config file, the state folder, the checkout or the status folder can be written by others. The page then shows the last report, and after 45 minutes that nothing has arrived.
+- If the report cannot be saved (a full disk, say), the pass fails and the log says so.
 
 ## After an update of the updater
 

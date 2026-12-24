@@ -539,6 +539,22 @@ describe("how it runs", () => {
     expect(logText() + readFileSync(statusFile(), "utf8")).not.toContain("planted-env-secret");
   });
 
+  it.each(["before a deployed commit is recorded", "after one is recorded"])("leaves nothing behind and claims no outcome when the report cannot be saved, %s", (when) => {
+    if (when === "after one is recorded") {
+      record(deployedSha);
+      appSays();
+    }
+    const folder = join(checkout, ".data", "updater-status");
+    mkdirSync(folder, { recursive: true });
+    chmodSync(join(checkout, ".data"), 0o755);
+    chmodSync(folder, 0o700);
+    mkdirSync(join(folder, "status.json"));
+    expect(run().status).not.toBe(0);
+    expect(readdirSync(folder)).toEqual(["status.json"]);
+    expect(logText()).not.toContain("outcome=");
+    expect(logText()).toContain("the report could not be saved");
+  });
+
   it("closes a status folder compose made with a wider mode", () => {
     mkdirSync(join(checkout, ".data", "updater-status"), { recursive: true });
     chmodSync(join(checkout, ".data", "updater-status"), 0o755);
