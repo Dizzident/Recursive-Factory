@@ -99,6 +99,7 @@ import type {
   User,
   UserRole
 } from "@/lib/types";
+import { allowedTaskActions } from "@/lib/improvement-actions";
 
 import { emitWorkflowSignal } from "@/lib/workflows/signals";
 
@@ -4631,6 +4632,12 @@ export function updateImprovementTaskStatus(
     return undefined;
   }
 
+  const updated = writeImprovementTaskStatus(task, status);
+  announceRequeued(task, updated);
+  return updated;
+}
+
+function writeImprovementTaskStatus(task: ImprovementTask, status: ImprovementTask["status"]): ImprovementTask {
   const updated: ImprovementTask = {
     ...task,
     status,
@@ -4641,10 +4648,28 @@ export function updateImprovementTaskStatus(
     updatedAt: new Date().toISOString()
   };
 
-  upsertRecord(TYPE_IMPROVEMENT_TASK, taskId, updated);
-  withdrawCloseTaskDecisions(taskId);
-  announceRequeued(task, updated);
+  upsertRecord(TYPE_IMPROVEMENT_TASK, task.id, updated);
+  withdrawCloseTaskDecisions(task.id);
   return updated;
+}
+
+/**
+ * A person's Approve (deployed), Reject (rejected) or Requeue (queued) from the pipeline. The task is read again and
+ * written in one immediate transaction, so it cannot change in between. False, and nothing is written, for any other
+ * target and for a state that does not allow the action (`allowedTaskActions`).
+ */
+export function applyPipelineDecision(taskId: string, status: ImprovementTask["status"]): boolean {
+  const change = db().transaction(() => {
+    const before = getImprovementTask(taskId);
+    if (!before) return undefined;
+    const allowed = allowedTaskActions(before, Boolean(before.dispatchSessionId && getSessionById(before.dispatchSessionId)));
+    const ok = status === "deployed" || status === "rejected" ? allowed.decide : status === "queued" && allowed.requeue;
+    return ok ? { before, after: writeImprovementTaskStatus(before, status) } : undefined;
+  }).immediate();
+  if (!change) return false;
+  // After the commit: whoever listens reads the stored task.
+  announceRequeued(change.before, change.after);
+  return true;
 }
 
 function withdrawCloseTaskDecisions(taskId: string): void {

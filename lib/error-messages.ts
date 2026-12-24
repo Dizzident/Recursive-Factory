@@ -104,6 +104,7 @@ const ENTRIES: readonly Entry[] = [
   // Codes the actions put in the address themselves.
   { code: "not_found", match: "Playbook not found.", sentence: "Playbook not found. Open the playbook list and choose another." },
   { code: "invalid_update", sentence: "Unable to apply task update. Reload the page and try again." },
+  { code: "task_state_refused", sentence: "This task can no longer be changed that way. Reload the page to see its current state." },
   { code: "use_proposal_actions", sentence: "Playbook updates are approved or rejected through their proposal. Use the buttons in the task detail." }
 ];
 

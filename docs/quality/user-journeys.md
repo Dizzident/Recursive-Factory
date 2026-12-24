@@ -109,7 +109,7 @@ Known broken on this page: "View Full Log" (admin, power user) links to a server
 - 4.2.3 Tasks are labelled "Scaffolding" or "Code" (also "Playbook" and "Docs" from owner playbooks). Tests: `session-reflection.test.ts`.
 - 4.2.4 `/improvement-pipeline`: tabs All, Queued, Testing, Deployed; project and type filters; a detail panel with the reflection and proposed change. Tests: `session-reflection.test.ts`, `list-access.test.tsx`, `ci-watch-views.test.tsx`.
 - 4.2.5 **not implemented**: an agent prompt improvement runs no prompt test suite. It can be dispatched to a session like any task. Tests: not covered.
-- 4.2.6 **partial**: no confidence or test-result rule deploys a change. The autonomy policy decides whether a queued task is started or asked about (`/projects/[projectId]/autonomy`); "Approve Manual Deployment" and "Reject" only set the task's status. Playbook updates have their own approve/reject. Tests: `autonomy-dispatcher.test.ts`, `server-action-auth.test.ts`, `playbooks-loop-ui.test.tsx`.
+- 4.2.6 **partial**: no confidence or test-result rule deploys a change. The autonomy policy decides whether a queued task is started or asked about (`/projects/[projectId]/autonomy`); "Approve Manual Deployment" and "Reject" only set the task's status, and are shown and accepted only for a task that is queued and not being planned, approved with no session, or testing with no session or a deleted one; a task in a session is decided there, and "Requeue" is only for a merged or closed duplicate. Playbook updates have their own approve/reject. Tests: `autonomy-dispatcher.test.ts`, `server-action-auth.test.ts`, `playbooks-loop-ui.test.tsx`, `improvement-actions.test.tsx`.
 
 ## 5. Investigation and deep dive
 

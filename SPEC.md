@@ -735,7 +735,10 @@ View suggestions from the self-reflection agents.
 * Detail View (on click):
   * Full reflection text ("What went well...").
   * Proposed diff or prompt change.
-  * Actions: Approve Manual Deployment, Reject.
+  * Actions, only where the task's state allows them (the server refuses the rest with a sentence):
+    * Approve Manual Deployment and Reject: a queued task that is not being planned, an approved task with no session, or a testing task with no session or one whose record is gone.
+    * Requeue: a rejected task that was merged into another or closed as already fixed.
+    * Otherwise one sentence says why (being planned, being worked on in a session, already deployed, rejected, state unreadable); a task in a session links to it for members of the project. Auto-verified and playbook update tasks have neither button.
 
 **Interactions:**
 
