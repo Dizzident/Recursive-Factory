@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 
 import { ClaudeSessionManager } from "@/lib/claude/claude-session";
+import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import {
   buildExecutionPrompt,
   initialExecutionPrompt,
@@ -35,6 +36,41 @@ const baseInput: SessionPlanInput = {
 const acceptanceSentence =
   "A person's acceptance is needed; only a person's approval of this plan counts as that acceptance; automatic or owner approval does not, and records such as the security change log must then say that no person has accepted it.";
 const failClosedSentence = "When no person has accepted it, the builder takes the stricter fail-closed option and records the weakening as not accepted.";
+
+describe("the planner's run limits", () => {
+  it("allows 15 turns and times out at 180 seconds through the real one-shot runner", async () => {
+    vi.useFakeTimers();
+    try {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: vi.fn(() => true)
+      });
+      const spawnImpl = vi.fn((_command: string, _args: readonly string[]) => child as never);
+      const settled = vi.fn();
+      const pending = generateSessionPlan(baseInput, (input) =>
+        runClaudeOneShot(input, { spawnImpl, resolveRuntime: async () => ({ cwd: process.cwd(), env: { ...process.env }, auth: { mode: "cli_login" } }) })
+      );
+      void pending.then(settled);
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(spawnImpl).toHaveBeenCalledTimes(1);
+      const args = spawnImpl.mock.calls[0][1];
+      expect(args[args.indexOf("--max-turns") + 1]).toBe("15");
+
+      await vi.advanceTimersByTimeAsync(179_999);
+      expect(settled).not.toHaveBeenCalled();
+      expect(child.kill).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toMatchObject({ ok: false, reason: "Claude did not respond within 180 seconds." });
+      expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("buildPlanPrompt", () => {
   it("includes the request, refinement, context and rejected plan", () => {
