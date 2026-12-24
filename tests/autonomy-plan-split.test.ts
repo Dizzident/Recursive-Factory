@@ -106,6 +106,12 @@ describe("batching", () => {
     expect(planIsOversized({ changedPaths: BIG })).toBe(true);
   });
 
+  it("does not batch a task that stepped aside with one that did not", () => {
+    const [first, second] = two();
+    patchImprovementTask(second.id, { gaveWayAt: new Date().toISOString() });
+    expect(sizes(groupTasks([first, getImprovementTask(second.id)!]))).toEqual([1, 1]);
+  });
+
   it("puts a task with unknown areas, or one marked to go alone, in a batch of its own", () => {
     expect(sizes(groupTasks([task("Be nicer"), task("Be kinder")]))).toEqual([1, 1]);
     const [first, second] = two();

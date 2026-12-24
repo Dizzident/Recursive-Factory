@@ -38,6 +38,7 @@ import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { pauseDispatch, resumeDispatch } from "@/lib/dispatch/pause";
 import {
+  answerDecisionItem,
   createDecisionItem,
   createImprovementTaskFromPlaybook,
   createProject,
@@ -57,7 +58,7 @@ import {
   transitionSessionStatus
 } from "@/lib/mock-db";
 import { releaseSlot, reserveSlot } from "@/lib/parallel/capacity";
-import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession } from "./autonomy-helpers";
+import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, setPolicy } from "./autonomy-helpers";
 
 const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "rs-1", alreadyRunning: false }));
 const planRunner = async () =>
@@ -65,16 +66,16 @@ const planRunner = async () =>
 const admin = { id: "u-admin", role: "admin" as const };
 let counter = 0;
 
-function task(priority: number, change = "Change lib/scheduler.ts") {
+function task(priority: number, change = "Change lib/scheduler.ts", ownerPlaybookId?: string) {
   counter += 1;
-  return createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: `g-${counter}`, title: `Give way ${counter}`, detail: "d", recommendation: change, priority, triageKept: true })!;
+  return createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: `g-${counter}`, title: `Give way ${counter}`, detail: "d", recommendation: change, priority, triageKept: true, ownerPlaybookId })!;
 }
 
 /** An approved plan queued to start behind a running session, for `hours`. */
-function waitingPlan(options: { hours?: number; priority?: number; areas?: string[]; lends?: boolean } = {}) {
+function waitingPlan(options: { hours?: number; priority?: number; areas?: string[]; lends?: boolean; owned?: ReturnType<typeof task> } = {}) {
   const running = executingSession({ idle: false });
   patchSession(running.id, { areas: ["lib/scheduler"] });
-  const owned = task(options.priority ?? 50);
+  const owned = options.owned ?? task(options.priority ?? 50);
   const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Improvement: the waiting plan" });
   setSessionPlan(session.id, "Steps:\n1. Work");
   patchImprovementTask(owned.id, { status: "testing", dispatchSessionId: session.id });
@@ -103,6 +104,7 @@ beforeEach(() => {
   broken.on = false;
   broken.cleanup = false;
   resumeDispatch(PROJECT);
+  setPolicy("balanced");
 });
 
 describe("asking whether a waiting plan should give way", () => {
@@ -202,7 +204,6 @@ describe("asking whether a waiting plan should give way", () => {
 
   it("says that a person approved the plan, and still only asks", async () => {
     const { session } = waitingPlan();
-    const { answerDecisionItem } = await import("@/lib/mock-db");
     const approval = createDecisionItem({
       projectId: PROJECT,
       title: "Approve a plan",
@@ -282,6 +283,29 @@ describe("answering", () => {
     expect(getImprovementTask(urgent.id)!.status).toBe("queued");
     const waiting = getWaitingBatches(PROJECT).find((batch) => batch.taskIds.includes(owned.id))!;
     expect(waiting.reason).toBe("Made way for more urgent work. It starts after that work no longer needs the same parts of the code.");
+  });
+
+  it("asks again before starting a released task whose start question was already used up", async () => {
+    setPolicy("balanced", { taskDispatch: { application_update: { mode: "ask", minPriority: 0 } } });
+    const starts = (taskId: string) =>
+      listAttentionItems({ status: "open" }).filter((item) => item.decision?.action.type === "dispatch_tasks" && item.decision.action.taskIds.includes(taskId));
+    const owned = task(50);
+    await pass();
+    const [first] = starts(owned.id);
+    answerDecisionItem(first.id, { optionId: "approve", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
+    const { session } = waitingPlan({ owned });
+    // Approved by its owner, so it starts by itself under a policy that asks.
+    const urgent = task(95, "Change lib/logging/logger.ts", "pb-owner");
+    await pass();
+    await answer("release");
+    expect(getSessionById(session.id)!.closedReason).toBe("gave_way");
+
+    patchImprovementTask(urgent.id, { status: "rejected" });
+    patchImprovementTask(owned.id, { holdUntil: undefined });
+    await pass();
+    expect(starts(owned.id)).toHaveLength(1);
+    expect(starts(owned.id)[0].id).not.toBe(first.id);
+    expect(startAgent).not.toHaveBeenCalled();
   });
 
   it("keeps the plan on 'Keep Waiting' and does not ask again", async () => {
