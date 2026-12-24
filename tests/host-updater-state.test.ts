@@ -23,6 +23,7 @@ import {
   createSession,
   patchImprovementTask,
   patchSession,
+  recordAgentTurn,
   transitionSessionStatus,
   updatePlaybookRun,
   updateSessionReflectionStatus,
@@ -288,6 +289,87 @@ describe("what it does not know or cannot read", () => {
     saveProjectIntegrationState(PROJECT, { status: "rebasing" as never, mergedSessionIds: [], queuedSessionIds: [] });
     expect(state().integration.status).toBe("unknown");
     expect(busy()).toEqual(["unknown_status"]);
+  });
+
+  it.each(["planJob", "integrationState"] as const)("counts a session with an unknown %s state as busy", (field) => {
+    const made = session();
+    transitionSessionStatus(made.id, "completed", { skipReflection: true });
+    patchSession(made.id, field === "planJob" ? { planJob: { state: "paused" } as never } : { integrationState: { status: "rebasing" } as never });
+    expect(busy()).toEqual(["unknown_status"]);
+  });
+
+  it("counts an unknown reflection status as busy", () => {
+    const made = session();
+    transitionSessionStatus(made.id, "completed", { skipReflection: true });
+    updateSessionReflectionStatus(made.id, "paused" as never);
+    expect(busy()).toEqual(["unknown_status"]);
+  });
+
+  it.each([
+    ["an unknown agent turn state", { state: "sleeping" as never }],
+    ["a session time it cannot read", { state: "idle" as const, endedAt: "yesterday" }]
+  ])("counts %s as busy", (_name, turn) => {
+    const made = session();
+    transitionSessionStatus(made.id, "executing");
+    recordAgentTurn(made.id, turn);
+    expect(busy({ now: later() })).toEqual(["unknown_status"]);
+  });
+
+  it("counts a workflow run with an unknown status as busy, with no step running", () => {
+    const definition = builtinDefinition(PROJECT, CHANGE_DELIVERY)!;
+    const { run } = startRun({ definition, trigger: { kind: "manual", key: "k" }, title: "t" });
+    updateRun(run.id, (fresh) => void (fresh.status = "paused" as never));
+    expect(busy()).toEqual(["unknown_status"]);
+  });
+
+  it("counts a job run with an unknown status as busy", async () => {
+    registerJob({ key: "odd", scheduleKind: "cron", cronExpression: "* * * * *", isEnabled: () => true, run: async () => ({ status: "paused" as never }) });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await runDueJobsOnce();
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    await runDueJobsOnce();
+    expect(busy()).toEqual(["unknown_status"]);
+  });
+
+  it("counts a running job whose start time it cannot read as running now", async () => {
+    let release = () => {};
+    let running = () => {};
+    const isRunning = new Promise<void>((done) => (running = done));
+    registerJob({
+      key: "slow",
+      scheduleKind: "cron",
+      cronExpression: "* * * * *",
+      isEnabled: () => true,
+      run: () =>
+        new Promise((done) => {
+          release = () => done({ status: "success" });
+          running();
+        })
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await runDueJobsOnce();
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    const tick = runDueJobsOnce();
+    await isRunning;
+    // By hand: the app never writes such a time, so none of its functions can.
+    getDb().prepare("UPDATE job_runs SET started_at = 'never'").run();
+    expect(busy({ since: new Date(Date.now() + 1000).toISOString() })).toEqual(["scheduled_job"]);
+    release();
+    await tick;
+  });
+
+  it.each(["", "0", "2.5", "newest"])("fails when the data schema version is %j", (version) => {
+    writeMetadataValue("data_schema_version", version);
+    try {
+      expect(() => busy()).toThrow("no data schema version");
+    } finally {
+      writeMetadataValue("data_schema_version", CURRENT_DATA_SCHEMA_VERSION);
+    }
+  });
+
+  it("fails when the factory's integration head is not a commit", () => {
+    saveProjectIntegrationState(PROJECT, { status: "ready", mergedSessionIds: [], queuedSessionIds: [], head: "main" });
+    expect(() => busy()).toThrow("unexpected head");
   });
 
   it("fails for a project that does not exist, a missing database and a damaged record", () => {

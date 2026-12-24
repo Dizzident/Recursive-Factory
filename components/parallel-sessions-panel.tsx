@@ -33,7 +33,7 @@ function ServerUpdates({ status }: { status: ParallelSummary["updater"] }) {
     <div>
       <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Server Updates</h3>
       {status.state === "rejected" ? (
-        <p className="mt-1 text-sm text-muted">Updater status could not be read</p>
+        <p className="mt-1 text-sm text-muted">The updater status could not be read. Check the status file on the server, see docs/HOST_UPDATER.md.</p>
       ) : status.stale ? (
         // The old outcome is left out, so it never looks current.
         <p className="mt-1 text-sm text-warning">

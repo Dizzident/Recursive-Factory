@@ -135,7 +135,7 @@ describe("the panel", () => {
   ])("says the status could not be read when it is %s", (_name, value) => {
     put(value);
     expect(readUpdaterStatus()).toEqual({ state: "rejected" });
-    expect(block()).toContain('<p class="mt-1 text-sm text-muted">Updater status could not be read</p>');
+    expect(block()).toContain('<p class="mt-1 text-sm text-muted">The updater status could not be read. Check the status file on the server, see docs/HOST_UPDATER.md.</p>');
   });
 
   it.each([
@@ -148,7 +148,7 @@ describe("the panel", () => {
     make();
     try {
       expect(readUpdaterStatus()).toEqual({ state: "rejected" });
-      expect(block()).toContain("Updater status could not be read");
+      expect(block()).toContain("The updater status could not be read. Check the status file on the server, see docs/HOST_UPDATER.md.");
     } finally {
       try {
         unlinkSync(file());

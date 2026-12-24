@@ -89,7 +89,7 @@ With cron instead, one line in root's crontab: `*/15 * * * * /usr/local/sbin/rec
 | The integration branch has work the server does not have yet, … | Bring the branch to the server as you do today, then deploy and `--record-deployed`. |
 | The updater could not check the app or the server, … | Read the log. |
 | The updater has not reported since … | Check the timer (`systemctl status recursive-factory-updater.timer`), then the log. |
-| Updater status could not be read | Look at `<checkout>/.data/updater-status/status.json` and reinstall the script. |
+| The updater status could not be read. … | Look at `<checkout>/.data/updater-status/status.json` and reinstall the script. |
 
 On the factory's own project, no "Server Updates" block means the app sees no report file: none has been written, or the folder is not mounted. Other projects never show it.
 

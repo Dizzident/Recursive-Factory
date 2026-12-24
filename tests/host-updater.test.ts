@@ -4,7 +4,7 @@
  * missing commits behave as they do on a server.
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { beforeEach, describe, expect, it } from "vitest";
@@ -18,6 +18,7 @@ import { makeTempDir } from "./temp";
 const root = resolve(__dirname, "..");
 const source = readFileSync(resolve(root, "scripts", "host-updater.sh"), "utf8");
 const realGit = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+const realStat = spawnSync("bash", ["-c", "command -v stat"], { encoding: "utf8" }).stdout.trim();
 const PROJECT = "p-recursive-factory";
 const APP = "0123456789ab";
 
@@ -130,6 +131,8 @@ esac
     0o755
   );
   write("bin/git", `#!/bin/sh\necho "$*" >> '${at("git.log")}'\nenv >> '${at("env.log")}'\nif [ -f '${at("git.fail")}' ] && echo "$*" | grep -qF -f '${at("git.fail")}'; then exit 128; fi\nexec '${realGit}' "$@"\n`, 0o755);
+  // Reports the path named in `foreign` as another user's, which only root could really arrange.
+  write("bin/stat", `#!/bin/sh\nif [ -f '${at("foreign")}' ] && [ "$2" = %u ] && [ "$4" = "$(cat '${at("foreign")}')" ]; then echo 19000; exit 0; fi\nexec '${realStat}' "$@"\n`, 0o755);
   write("bin/curl", `#!/bin/sh\necho "$*" >> '${at("curl.log")}'\n`, 0o755);
   write("ps", `${APP}\n`);
   write("started", "2026-12-23T10:00:00.123456789Z\n");
@@ -149,12 +152,18 @@ describe("what a pass reports", () => {
     expect(lines("docker.log")).toEqual([]);
   });
 
+  it.each(["main", "HEAD~0", "$(id)", "abc123", "a".repeat(41)])("refuses %s as a commit id without asking git", (bad) => {
+    const result = run(["--record-deployed", bad]);
+    expect(result.status).not.toBe(0);
+    expect(result.err).toContain("give the commit as 7 to 40 hex digits");
+    expect(lines("git.log").filter((call) => call.includes("rev-parse"))).toEqual([]);
+    expect(existsSync(join(stateDir, "deployed"))).toBe(false);
+  });
+
   it("records a deployed commit by its full id, and refuses one the checkout does not have", () => {
     expect(run(["--record-deployed", deployedSha.slice(0, 8)]).status).toBe(0);
     expect(readFileSync(join(stateDir, "deployed"), "utf8")).toBe(`${deployedSha}\n`);
-    for (const bad of ["1".repeat(40), "main", "HEAD~0", "$(id)"]) {
-      expect(run(["--record-deployed", bad]).status, bad).not.toBe(0);
-    }
+    expect(run(["--record-deployed", "1".repeat(40)]).status).not.toBe(0);
     expect(readFileSync(join(stateDir, "deployed"), "utf8")).toBe(`${deployedSha}\n`);
   });
 
@@ -333,6 +342,25 @@ describe("what it cannot check ends the pass as check_failed", () => {
     writeFileSync(join(stateDir, "deployed"), "junk\n");
     failed(run());
   });
+
+  it.each([
+    ["can be written by the group", () => chmodSync(join(stateDir, "deployed"), 0o620)],
+    [
+      "is a link",
+      () => {
+        renameSync(join(stateDir, "deployed"), at("real-deployed"));
+        symlinkSync(at("real-deployed"), join(stateDir, "deployed"));
+      }
+    ],
+    ["belongs to another user", () => write("foreign", join(stateDir, "deployed"))]
+  ])("the recorded commit is valid but its file %s", (_name, damage) => {
+    record(deployedSha);
+    appSays();
+    damage();
+    failed(run());
+    expect(report()).toMatchObject({ deployed: null });
+    expect(lines("docker.log")).toEqual([]);
+  });
 });
 
 describe("what it refuses outright, writing no report", () => {
@@ -353,6 +381,25 @@ describe("what it refuses outright, writing no report", () => {
   ])("%s can be written by others", (_name, open) => {
     open();
     refused();
+  });
+
+  const foreign = [
+    ["the config file", () => config()],
+    ["the state folder", () => (mkdirSync(stateDir, { mode: 0o700 }), stateDir)],
+    ["the status folder", () => (mkdirSync(join(checkout, ".data", "updater-status"), { recursive: true, mode: 0o700 }), join(checkout, ".data", "updater-status"))]
+  ] as const;
+
+  it.each(foreign)("%s is reported as another user's", (_name, make) => {
+    write("foreign", make());
+    refused();
+  });
+
+  // The same with a real owner, which only root can give.
+  describe.skipIf(process.getuid?.() !== 0)("as root", () => {
+    it.each(foreign)("%s belongs to another user", (_name, make) => {
+      chownSync(make(), 19000, 19000);
+      refused();
+    });
   });
 
   it.each(["updater-status", ""])("a link in place of .data/%s is not followed", (inside) => {
