@@ -160,6 +160,13 @@ describe("a plan question", () => {
     expect(review.facts.advice?.nothingBlocks).toBe(false);
   });
 
+  it("suggests nothing for a plan too long for the owners to read in full", async () => {
+    const { ask, review } = await askAboutPlan({ decision: "approve", summary: "Fine." }, `Steps:\n1. Do the work.\n${"Keep it small.\n".repeat(4000)}`);
+    expect(review.facts.advice?.owners?.every((entry) => entry.decision === "approve")).toBe(true);
+    expect(review.facts.advice?.nothingBlocks).toBe(false);
+    expect(ask().recommendation).not.toContain("Suggested answer:");
+  });
+
   it("says when the owners could not review it", async () => {
     const { ask } = await askAboutPlan("down");
     expect(ask().recommendation).toContain("could not review it");
@@ -172,22 +179,27 @@ describe("a plan question", () => {
   });
 });
 
+const HEAD = "a".repeat(40);
+
 interface Finish {
   state?: Parameters<typeof fakeRunner>[0];
   diff?: string;
   /** The changed-file list the developer profile reads; a number is the exit status of a failed read. */
   profileFiles?: string[] | number;
+  /** The commit the owners read; the checks ran on `HEAD`. */
+  judged?: string;
+  lastText?: string;
   before?: (session: ReturnType<typeof executingSession>) => void;
 }
 
 async function finish(verdict: Record<string, unknown>, options: Finish = {}) {
-  const session = executingSession();
+  const session = executingSession({ lastText: options.lastText });
   options.before?.(session);
-  const base = fakeRunner({ changedFiles: "Dockerfile\n", ...options.state }).runner;
+  const base = fakeRunner({ changedFiles: "Dockerfile\n", head: HEAD, ...options.state }).runner;
   const files = options.profileFiles ?? ["Dockerfile"];
   const runner: typeof base = async (input) => {
     const ok = (stdout: string, status = 0) => ({ status, stdout, stderr: "", timedOut: false });
-    if (input.args.includes("HEAD^{commit}")) return ok(`${"a".repeat(40)}\n`);
+    if (input.args.includes("HEAD^{commit}")) return ok(`${HEAD}\n`);
     if (input.args.includes("--diff-filter=d")) return typeof files === "number" ? ok("", files) : ok(files.map((file) => `${file}\0`).join(""));
     return base(input);
   };
@@ -195,7 +207,7 @@ async function finish(verdict: Record<string, unknown>, options: Finish = {}) {
     runner,
     hasScript: () => true,
     startAgent: (async () => ({ ok: false as const, reason: "no" })) as never,
-    owner: { ...ownerFake(verdict), change: async (): Promise<ChangeSet> => ({ files: ["Dockerfile"], diffs: { Dockerfile: options.diff ?? "+RUN echo hi" } }) }
+    owner: { ...ownerFake(verdict), change: async (): Promise<ChangeSet> => ({ files: ["Dockerfile"], diffs: { Dockerfile: options.diff ?? "+RUN echo hi" }, judged: { commit: options.judged ?? HEAD, tree: HEAD, from: HEAD } }) }
   });
   expect(result.action).toBe("asked");
   return { sessionId: session.id, item: getAttentionItem((result as { decisionId: string }).decisionId)! };
@@ -238,6 +250,8 @@ describe("a finished-work question", () => {
   it.each([
     ["an owner was not shown all of the change", { diff: "+x\n".repeat(200_000) }],
     ["a check of this turn had timed out", { before: (session: ReturnType<typeof executingSession>) => writeMetadataValue(checkTimeoutKey(session.id), session.agentTurn?.endedAt ?? getSessionById(session.id)!.agentTurn!.endedAt!) }],
+    ["the owners read another commit than the checks ran on", { judged: "b".repeat(40) }],
+    ["the agent asked for a person", { lastText: "All done. Tests pass. A person should check the migration before this is accepted." }],
     ["the developer profile is not met", { profileFiles: ["tool.sh"], before: profile }],
     ["the developer profile cannot be checked", { profileFiles: 1, before: profile }]
   ] as Array<[string, Finish]>)("suggests nothing when %s, though the owners approved", async (_, options) => {

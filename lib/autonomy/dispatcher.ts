@@ -44,6 +44,8 @@ import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
 import { isPlanJobActive } from "@/lib/plan-job";
+import { redactText } from "@/lib/playbooks/text";
+import { MAX_MATERIAL_CHARS } from "@/lib/playbooks/owner-run";
 import { areasFromPaths, changedPathsFromPlanText, firstConflict, predictAreas, SHAREABLE_AREAS } from "@/lib/dispatch/areas";
 import type { ReasonCode } from "@/lib/dispatch/cadence";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
@@ -797,10 +799,12 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   // The plan version the last review judged, and whether Security was shown all it was asked about.
   let reviewed: PlanFacts | undefined;
   let questionCut = false;
+  let questionChars = 0;
   while (sensitive || objectors.size || flagged()) {
     const question = facts.owners?.documents?.length ? weakeningQuestion(facts.owners.documents) : undefined;
     reviewed = facts;
     questionCut = Boolean(question?.cut);
+    questionChars = redactText(question?.text ?? "").length;
     const review = await reviewPlanWithOwners(
       {
         securityMaterial: question?.text,
@@ -923,12 +927,14 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   } else if (gate.outcome === "ask" && stops.size && policy.rules.planApproval !== "ask" && last?.status === "approved") {
     gate = clearStopsOnPlan(projectId, sessionId, gate, [...stops], last.decisions, protectedFiles, gateCode);
   }
+  // Past this the owners were shown a cut plan (`reviewPlanWithOwners`); counting short only withholds a suggestion.
+  const planShownInFull = !questionCut && redactText(facts.planText).length + questionChars <= MAX_MATERIAL_CHARS - 1000;
   const advice: AdviceBasis = {
     owners: [
       ...lastReview.map((decision) => ({ ownerName: decision.ownerName, decision: decision.decision, summary: decision.summary })),
       ...(facts.owners?.unavailable ?? []).map((owner) => ({ ownerName: owner.ownerName, decision: "unavailable" as const, summary: "It was not consulted before planning." }))
     ],
-    nothingBlocks: Boolean(approvedByOthers) && !blockers.length && !stops.size,
+    nothingBlocks: Boolean(approvedByOthers) && !blockers.length && !stops.size && planShownInFull,
     risk: gate.reason
   };
   return { gate, ownerNote, facts: { ...facts, advice }, decisions, revisions };

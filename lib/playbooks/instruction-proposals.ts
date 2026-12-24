@@ -55,7 +55,7 @@ export function isRecurring(proposal: Pick<InstructionProposal, "occurrences" | 
  */
 function currentInstructions(owner: Playbook, path: string): string | undefined {
   const git = (args: string[]) => {
-    const result = runGit({ projectId: owner.projectId, cwd: sharedCheckoutPath(owner.projectId), args: ["--no-replace-objects", "--literal-pathspecs", ...args], mode: "real" });
+    const result = runGit({ projectId: owner.projectId, cwd: sharedCheckoutPath(owner.projectId), args: ["--no-replace-objects", "--literal-pathspecs", ...args], timeoutMs: 30_000, mode: "real" });
     return result.ok ? result.value.stdout : undefined;
   };
   try {
@@ -118,8 +118,8 @@ function queueIfRecurring(owner: Playbook, proposal: InstructionProposal): Instr
     title: problems.length ? `Make room for new builder instructions in ${path}` : `Add a builder instruction (${proposal.id}) to ${path}`,
     proposedChange: (problems.length
       ? [
-          `The ${owner.name} keeps correcting the same thing, but the new rule does not fit in ${path}: ${problems.join(" ")}`,
-          "Make room by merging or shortening the existing rules, then add the new line below with its text unchanged. Keep the paths in each rule's `[when: ...]` and what each rule is for; do not drop a rule's meaning or widen what it allows. A removed or reworded rule needs a person in the usual instruction review.",
+          `The ${owner.name} keeps correcting the same thing, but ${path} with the new rule added would break its format or size limits: ${problems.join(" ")}`,
+          "Fix the lines named above, or make room by merging or shortening the existing rules, then add the new line below with its text unchanged. Keep the paths in each rule's `[when: ...]` and what each rule is for; do not drop a rule's meaning or widen what it allows. A removed or reworded rule needs a person in the usual instruction review.",
           "",
           overlapping.length
             ? `Rules that may overlap with the new one, by line of the file on ${INTEGRATION_BRANCH} or the accepted version (found by shared words only, so check them): line ${overlapping.join(", line ")}.`

@@ -918,6 +918,9 @@ export async function concludeFinishedTurn(
         !timedOutThisTurn &&
         !profile.unreadable &&
         !profile.unmet.length &&
+        !asksForPerson(turn.lastText ?? "") &&
+        // Absent when the owners did not judge the commit the checks ran on.
+        Boolean(reviewed.reviewedCommit) &&
         review.status === "approved" &&
         review.decisions.every((decision) => !decision.unseen?.length),
       risk: reason

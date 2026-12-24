@@ -67,8 +67,11 @@ export function DecisionPanel({
                     <p className="mt-2 font-medium text-text">{item.decision?.question}</p>
                     <p className="mt-2 whitespace-pre-line text-muted">{item.detail.slice((item.decision?.question ?? "").length).trim()}</p>
                     <p className="mt-2 text-[10px] uppercase tracking-wider text-muted">Asked because: {describeRule(item.decision?.ruleId ?? "")}</p>
-                    <p className="mt-3 text-[10px] uppercase tracking-wider text-muted">Advice</p>
-                    <p className="mt-1 whitespace-pre-line text-muted">{shownAdvice(item)}</p>
+                    {/* Boxed, so text quoted above (agent or owner words) cannot pass for the app's advice. */}
+                    <div className="mt-3 border border-muted/60 p-3">
+                      <p className="text-[10px] uppercase tracking-wider text-muted">Advice</p>
+                      <p className="mt-1 whitespace-pre-line text-muted">{shownAdvice(item)}</p>
+                    </div>
                     <div className="mt-3 space-y-2">
                       {item.decision?.options.map((option) => (
                         <form key={option.id} action={answerDecisionAction} className="flex flex-wrap items-center gap-2">
