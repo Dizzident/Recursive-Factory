@@ -9,6 +9,7 @@ vi.mock("@/lib/claude/one-shot", async (importOriginal) => ({
 }));
 
 import { dispatchProject, holdTasksForBudget } from "@/lib/autonomy/dispatcher";
+import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { REASON_TEXT } from "@/lib/dispatch/cadence";
 import { writeDispatcherStatus } from "@/lib/dispatch/status";
 import { buildDispatcherSummary } from "@/lib/dispatch/summary";
@@ -58,6 +59,23 @@ describe("a plan that times out", () => {
     expect(held).toMatchObject({ status: "queued", dispatchAttempts: 1, holdReason: "failure" });
     expect(held.holdUntil).toBeDefined();
     expect(held.planTimeoutHoldUntil).toBe(held.holdUntil);
+  });
+
+  it("is planned again after each hold, until the failure limit asks a person", async () => {
+    const queued = task("Tidy lib/a.ts");
+    const planRunner = failingPlanner("timeout");
+    const max = loadPolicy(PROJECT).rules.escalation.maxFailures;
+    expect(max).toBeGreaterThan(1);
+
+    for (let attempt = 1; attempt <= max; attempt += 1) {
+      await dispatchProject(PROJECT, { planRunner, startAgent });
+      expect(planRunner).toHaveBeenCalledTimes(attempt);
+      patchImprovementTask(queued.id, { holdUntil: new Date(Date.now() - 1000).toISOString() });
+    }
+
+    expect(await dispatchProject(PROJECT, { planRunner, startAgent })).toMatchObject({ status: "asked" });
+    expect(planRunner).toHaveBeenCalledTimes(max);
+    expect(getImprovementTask(queued.id)).toMatchObject({ dispatchState: "blocked", dispatchAttempts: max });
   });
 
   it("says so in the dispatcher's reason and on the project page", async () => {
