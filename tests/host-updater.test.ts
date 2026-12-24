@@ -417,7 +417,9 @@ describe("what it refuses outright, writing no report", () => {
     ["a line that is not KEY=VALUE", "echo hi\n"],
     ["a command in a value", "BRANCH=$(touch PWNED)\n"],
     ["a relative path", "STATE_DIR=state\n"],
-    ["a branch with ..", "BRANCH=main..x\n"]
+    ["a branch with ..", "BRANCH=main..x\n"],
+    ["a compose project name that is none", "COMPOSE_PROJECT=Bad.Name\n"],
+    ["a factory project id that is a pattern", "FACTORY_PROJECT_ID=.*\n"]
   ])("the config has %s", (_name, extra) => {
     write("updater.conf", `${readFileSync(config(), "utf8")}${extra}`);
     refused();
@@ -458,7 +460,8 @@ describe("what git and the app's answer cannot do", () => {
 
   it("does not take in an answer of any size", () => {
     record(deployedSha);
-    write("state.json", "x".repeat(100_000));
+    // Valid in form, so only the size limit can refuse it: without one this pass reports "busy".
+    write("state.json", `${stateLine({ busy: Array(1000).fill("plan_job") })}\n`);
     expect(run().status).not.toBe(0);
     expect(report()).toMatchObject({ outcome: "check_failed" });
   });
