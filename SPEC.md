@@ -199,7 +199,7 @@ Represents a single interaction cycle (prompt -> execution -> reflection).
 * `userId`: FK User (initiator).
 * `agentId`: FK Agent (used for the session).
 * `type`: Enum (`user_driven`, `self_reflective`, `improvement`, `security`, `bug_fix`).
-* `status`: Enum (`pending_input`, `refining`, `approved`, `executing`, `completed`, `failed`).
+* `status`: Enum (`refining`, `approved`, `executing`, `completed`, `failed`).
 * `initialPrompt`: Text of the user's starting request.
 * `plan`: Text/JSON of the agreed plan.
 * `reflectionData`: Text output of the "What went well" analysis.
@@ -401,7 +401,7 @@ High-level overview of system status and recent activity.
 
 * Welcome message with User's name.
 * "Active Projects" summary count.
-* "Running Sessions" list with status (Executing, Pending).
+* "Running Sessions" list of executing sessions, with status (Executing, or Stalled when no agent process is running).
 * "Recent Investigations" list.
 * Quick link to "Create New Project".
 
