@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { FeedbackSlot } from "@/components/feedback-slot";
 import { getAgentHostHealth } from "@/lib/agent-host/update";
 import { requireRole } from "@/lib/auth";
 import { requireSessionUser } from "@/lib/auth";
@@ -453,6 +454,8 @@ export default async function AdminPage({
           </form>
         </div>
       ) : null}
+
+      <FeedbackSlot subjectType="page" subjectId="/admin" pagePath="/admin" />
 
       {params.modal === "inviteUserModal" ? (
         <Dialog

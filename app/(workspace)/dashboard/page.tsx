@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { FeedbackSlot } from "@/components/feedback-slot";
 import { LiveWorkflows } from "@/app/components/workflows/live-workflows";
 import { AttentionPanel } from "@/components/attention-panel";
 import { DecisionPanel } from "@/components/decision-panel";
@@ -225,6 +226,8 @@ export default async function DashboardPage({
           <p className="mt-2 text-sm text-muted">No investigations yet. Run one from the Investigation view.</p>
         )}
       </div>
+
+      <FeedbackSlot subjectType="page" subjectId="/dashboard" pagePath="/dashboard" />
     </section>
   );
 }

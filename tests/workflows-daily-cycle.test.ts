@@ -51,7 +51,7 @@ describe("the daily cycle", () => {
     expect(run.status).toBe("completed");
     expect(run.states.cost_monitor).toMatchObject({ status: "skipped", skip: "unavailable" });
     expect(run.states.feedback_triage.outcome).toBe("failed");
-    expect(run.states.team_manager.status).toBe("skipped");
+    expect(run.states.team_manager).toMatchObject({ status: "done", outcome: "pass" });
     expect(seen).toHaveLength(6);
     const [reviewer, digest] = seen.slice(-2);
     expect(reviewer.prompt).toContain("Grade today's runs first");

@@ -1,4 +1,4 @@
-# 0036. Security's verdict, not the word match, sends a weakening to a person
+# 0037. Security's verdict, not the word match, sends a weakening to a person
 
 - Status: accepted
 - Date: 2026-12-24
@@ -17,6 +17,6 @@ Any added line in a security document with a word such as "allow" or "skip" aske
 
 ## Consequences
 
-- A wrong or steered verdict lets a weakening through without a person (threat-model gap 62).
+- A wrong or steered verdict lets a weakening through without a person (threat-model gap 63).
 - A Security approval of a changed security document without a verdict now asks, also when no word matched.
 - More changes are protected files, so more finished work asks a person for that reason.

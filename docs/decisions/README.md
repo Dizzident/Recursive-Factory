@@ -45,5 +45,6 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0033-attention-repeats.md` | Repeats in the attention inbox fold on an identical title and keep the earlier text |
 | `0034-developer-profile.md` | A per-project developer profile limits languages and adds rules; it only adds strictness, and only administrators loosen it |
 | `0035-host-updater-report-only.md` | The script on the server only reports whether a newer version waits; a person still merges and deploys |
-| `0036-security-verdict-on-weakenings.md` | The word match on security documents is a hint; Security's verdict per file sends a weakening to a person |
-| `0037-acceptance-carries-forward.md` | A person's acceptance counts for a later commit of the session only when it is the accepted work merged with rf/integration, apart from tests and renumbering, and Security finds nothing newly weakened |
+| `0036-team-manager.md` | A Team Manager finds stuck work; its own runs act only through a capped, closed list; it also owns the change delivery and incident workflows |
+| `0037-security-verdict-on-weakenings.md` | The word match on security documents is a hint; Security's verdict per file sends a weakening to a person |
+| `0038-acceptance-carries-forward.md` | A person's acceptance counts for a later commit of the session only when it is the accepted work merged with rf/integration, apart from tests and renumbering, and Security finds nothing newly weakened |

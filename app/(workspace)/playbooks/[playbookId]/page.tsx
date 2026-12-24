@@ -26,7 +26,7 @@ import { errorSentences } from "@/lib/error-messages";
 import { LIST_SPECS, parseListParams } from "@/lib/list-query";
 import { managerScope } from "@/lib/list-scope";
 import { GRADE_CRITERION_LABELS } from "@/lib/playbooks/grading";
-import { compareProposalOutcome } from "@/lib/playbooks/proposals";
+import { checkProposalOutcome } from "@/lib/playbooks/proposals";
 import { computeRunSignals, describeSignals } from "@/lib/playbooks/signals";
 import { GRADE_CRITERIA } from "@/lib/types";
 import { canAccessPlaybookProject } from "@/lib/playbooks/access";
@@ -242,7 +242,11 @@ export default async function PlaybookDetailPage({
                 <p className="text-xs">{selected.grade.justification}</p>
               </div>
             ) : (
-              <p className="mt-3 text-xs text-muted">Not graded yet. The Playbook Reviewer grades finished runs daily; you can set or override the grade here.</p>
+              <p className="mt-3 text-xs text-muted">
+                {selected.noModelCall
+                  ? "Not graded. The Playbook Reviewer skips runs that did not use the model. You can set a grade here."
+                  : "Not graded yet. The Playbook Reviewer grades finished runs daily; you can set or override the grade here."}
+              </p>
             )}
             {finishedSelected ? (
               <form action={gradeRunAction} className="mt-4 space-y-2 border-t border-neutral-900 pt-3">
@@ -314,7 +318,7 @@ export default async function PlaybookDetailPage({
           <ul className="space-y-3">
             {proposals.map((proposal) => (
               <li key={proposal.id}>
-                <ProposalCard proposal={proposal} outcome={compareProposalOutcome(proposal, (run) => computeRunSignals(run, playbook))} />
+                <ProposalCard proposal={proposal} outcome={checkProposalOutcome(proposal, (run) => computeRunSignals(run, playbook))} />
               </li>
             ))}
           </ul>

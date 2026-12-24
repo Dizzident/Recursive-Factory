@@ -1,3 +1,4 @@
+import { FeedbackSlot } from "@/components/feedback-slot";
 import { WorkflowHistoryLink } from "@/components/workflow-history-link";
 import { requireRole } from "@/lib/auth";
 import { requireSessionUser } from "@/lib/auth";
@@ -20,7 +21,7 @@ import {
   listTasksMergedInto,
   pageImprovementTasks
 } from "@/lib/mock-db";
-import { compareProposalOutcome } from "@/lib/playbooks/proposals";
+import { checkProposalOutcome } from "@/lib/playbooks/proposals";
 import { computeRunSignals } from "@/lib/playbooks/signals";
 import type { ImprovementTask } from "@/lib/types";
 import { approvePlaybookProposalAction, rejectPlaybookProposalAction, updateTaskStatusAction } from "./actions";
@@ -196,6 +197,8 @@ export default async function ImprovementPipelinePage({
           )}
         </div>
       </div>
+
+      <FeedbackSlot subjectType="page" subjectId="/improvement-pipeline" pagePath="/improvement-pipeline" />
     </section>
   );
 }
@@ -266,7 +269,7 @@ function PlaybookUpdateDetail({ task }: { task: ImprovementTask }) {
       <p className="text-xs text-muted">
         Playbook <a href={`/playbooks/${playbook.id}#proposals`} className="text-accent">{playbook.name}</a>. Nothing changes until a human approves: approving creates a new playbook version authored by this proposal.
       </p>
-      <ProposalCard proposal={proposal} outcome={compareProposalOutcome(proposal, (run) => computeRunSignals(run, playbook))} />
+      <ProposalCard proposal={proposal} outcome={checkProposalOutcome(proposal, (run) => computeRunSignals(run, playbook))} />
       {proposal.status === "pending" ? (
         <div className="space-y-2">
           <form action={approvePlaybookProposalAction}>

@@ -43,6 +43,7 @@ import {
   DEFAULT_PLAN_LANE_SIZE,
   normalizeLimit
 } from "@/lib/parallel/limits";
+import { TEAM_MANAGER_KEYS, TEAM_MANAGER_TEMPLATE_KEY } from "@/lib/team-manager/gates";
 import { FACTORY_ONLY_OWNER_TEMPLATE_KEYS, OWNER_TEMPLATES, QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { detectOwnershipOverlap, matchesAny, MAX_PATTERNS, parsePatterns } from "@/lib/playbooks/ownership";
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
@@ -139,7 +140,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "26";
+export const CURRENT_DATA_SCHEMA_VERSION = "27";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -548,6 +549,8 @@ export const ciStateKey = (projectId: string) => `ci_state:${projectId}`;
 
 /** Metadata key of a project's recorded test results (lib/playbooks/test-reruns.ts); deleted with the project. */
 export const testRerunsKey = (projectId: string) => `test_reruns:${projectId}`;
+/** The Team Manager's record of one project (lib/team-manager/store.ts). */
+export const teamManagerStateKey = (projectId: string) => `team_manager_state:${projectId}`;
 
 /** Metadata key of the commit the app's last integration merge left rf/integration at (lib/autonomy/acceptance-carry.ts). */
 export const integrationHeadKey = (projectId: string) => `integration_head:${projectId}`;
@@ -1864,6 +1867,48 @@ function applyUpgradeToV26(): void {
   }
 }
 
+/**
+ * v27: the daily cycle's "Team Manager pass" slot becomes a step that runs the Team Manager playbook. Only a saved step
+ * that is still the shipped slot is changed, as a new workflow version; a project without the playbook skips it when the
+ * cycle runs, and a run in progress keeps its own copy of the steps. The step is written out here, not taken from the
+ * templates. New optional fields (`outcomeCheck`, `noModelCall`, a report's `policy`) need no rewrite. Safe to run
+ * twice and on an empty database.
+ */
+function applyUpgradeToV27(): void {
+  for (const definition of listRecords<WorkflowDefinition>("workflow_definition")) {
+    if (definition.templateKey !== "daily-cycle") continue;
+    let changed = false;
+    const steps = definition.steps.map((step): StepDefinition => {
+      const shipped =
+        step.id === "team_manager" &&
+        step.uses === "slot" &&
+        step.kind === "owner" &&
+        step.name === "Team Manager pass" &&
+        step.role === "Team Manager" &&
+        step.slot === "The Team Manager is added by its own work." &&
+        !step.needs.length;
+      if (!shipped) return step;
+      changed = true;
+      return { id: "team_manager", name: "Team Manager pass", role: "Team Manager", kind: "playbook", uses: "playbook", params: { templateKey: "team-manager-owner" }, needs: [] };
+    });
+    if (!changed) continue;
+    const timestamp = new Date().toISOString();
+    const updated: WorkflowDefinition = { ...definition, steps, version: definition.version + 1, updatedAt: timestamp };
+    putWorkflowRecord("workflow_definition", updated);
+    putWorkflowRecord<WorkflowVersion>("workflow_version", {
+      id: `${updated.id}@${updated.version}`,
+      workflowId: updated.id,
+      projectId: updated.projectId,
+      number: updated.version,
+      definition: updated,
+      author: "system",
+      note: "The Team Manager pass now runs the Team Manager.",
+      createdAt: timestamp
+    });
+    logger.info("saved daily cycle updated for the Team Manager", { projectId: definition.projectId, workflowId: definition.id, version: updated.version });
+  }
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -1971,6 +2016,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 25) {
     applyUpgradeToV26();
+    return;
+  }
+  if (fromVersion === 26) {
+    applyUpgradeToV27();
     return;
   }
 
@@ -2745,8 +2794,9 @@ function rollbackProjectCreation(projectId: string): void {
   deletePlaybookDataForProject(projectId);
   deleteDerivedRecordsForProject(projectId);
   deleteMetadata(testRerunsKey(projectId));
-  for (const { templateKey } of OWNER_TEMPLATES) {
-    deleteMetadata(ownerTemplateMarker(projectId, templateKey));
+  deleteMetadata(teamManagerStateKey(projectId));
+  for (const key of OWNER_TEMPLATES.flatMap((template) => ownerTemplateKeys(template.templateKey))) {
+    deleteMetadata(ownerTemplateMarker(projectId, key));
   }
   // Last: the deletes above count as changes.
   deleteChangeCounters(projectId);
@@ -3142,11 +3192,12 @@ export async function deleteProjectWithOptions(input: {
       deleteRecord(TYPE_PROJECT_SETTINGS, input.projectId);
       deletePlaybookDataForProject(input.projectId);
       // A project recreated with the same name reuses the id; a marker left behind would keep its owners from being installed.
-      for (const { templateKey } of OWNER_TEMPLATES) {
-        deleteMetadata(ownerTemplateMarker(input.projectId, templateKey));
+      for (const key of OWNER_TEMPLATES.flatMap((template) => ownerTemplateKeys(template.templateKey))) {
+        deleteMetadata(ownerTemplateMarker(input.projectId, key));
       }
       deleteMetadata(ciStateKey(input.projectId));
       deleteMetadata(testRerunsKey(input.projectId));
+      deleteMetadata(teamManagerStateKey(input.projectId));
       deleteDerivedRecordsForProject(input.projectId);
       deleteRepositoriesForProject(input.projectId);
       deleteRecord(TYPE_PROJECT, input.projectId);
@@ -5140,10 +5191,15 @@ function ownerTemplateMarker(projectId: string, templateKey: string): string {
   return `owner_template_installed:${projectId}:${templateKey}`;
 }
 
+/** Every key one template has been installed under. */
+function ownerTemplateKeys(templateKey: string): string[] {
+  return TEAM_MANAGER_KEYS.has(templateKey) ? [...TEAM_MANAGER_KEYS] : [templateKey];
+}
+
 /**
  * Installs the owner playbooks (Architect, Security, UX Designer and, in the factory's own project only, Quality
- * Manager) for a project, once per template: new projects get them enabled, existing projects with schedules disabled
- * (still consultable), except that the UX Designer's and the Quality Manager's schedules are on in the factory's own
+ * Manager) and, there too, the Team Manager (not an owner) for a project, once per template: new projects get them enabled, existing projects with schedules disabled
+ * (still consultable), except that the UX Designer's, the Quality Manager's and the Team Manager's schedules are on in the factory's own
  * project. Never overwrites an edited playbook, resurrects a
  * deleted one, or creates one whose owned paths overlap another playbook's (that template is skipped and logged).
  */
@@ -5163,17 +5219,19 @@ export function installOwnerTemplatesForProject(projectId: string, options: { en
       continue;
     }
     const marker = ownerTemplateMarker(projectId, template.templateKey);
-    if (getMetadata(marker)) {
+    const keys = ownerTemplateKeys(template.templateKey);
+    if (keys.some((key) => getMetadata(ownerTemplateMarker(projectId, key)))) {
       continue;
     }
     const { templateKey, ...fields } = template;
-    const id = projectId === TEMPLATE_PROJECT_ID ? `pb-${templateKey}` : `pb-${templateKey}-${projectId.replace(/^p-/, "")}`;
-    if (getPlaybook(id)) {
+    const playbookId = (key: string) => (projectId === TEMPLATE_PROJECT_ID ? `pb-${key}` : `pb-${key}-${projectId.replace(/^p-/, "")}`);
+    const id = playbookId(templateKey);
+    if (keys.some((key) => getPlaybook(playbookId(key)))) {
       setMetadata(marker, new Date().toISOString());
       continue;
     }
     // Asked for by the project's owner; only at first install, so switching it off later stays.
-    const enabled = options.enableSchedules || (projectId === TEMPLATE_PROJECT_ID && (templateKey === UX_DESIGNER_TEMPLATE_KEY || templateKey === QUALITY_MANAGER_TEMPLATE_KEY));
+    const enabled = options.enableSchedules || (projectId === TEMPLATE_PROJECT_ID && (templateKey === UX_DESIGNER_TEMPLATE_KEY || templateKey === QUALITY_MANAGER_TEMPLATE_KEY || templateKey === TEAM_MANAGER_TEMPLATE_KEY));
     const result = createPlaybook({ ...fields, enabled, projectId, agentId }, { id, templateKey });
     setMetadata(marker, new Date().toISOString());
     if (result.ok) {

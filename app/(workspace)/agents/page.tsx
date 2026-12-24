@@ -1,4 +1,5 @@
 
+import { FeedbackSlot } from "@/components/feedback-slot";
 import { Dialog } from "@/components/dialog";
 import { requireRole } from "@/lib/auth";
 import { getAgentById, listAgents, listAgentVersionNotes } from "@/lib/mock-db";
@@ -144,6 +145,8 @@ export default async function AgentsPage({
           )}
         </div>
       </div>
+
+      <FeedbackSlot subjectType="page" subjectId="/agents" pagePath="/agents" />
 
       {params.modal === "createAgentModal" ? (
         <Dialog

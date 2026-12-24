@@ -35,7 +35,7 @@ Outcomes are `pass`, `request_changes`, `escalate`, `failed`.
 
 Ordered messages per run: who (role), verdict, summary, hand-back reasons, evidence links, the owner's notes and the final report. It is a shared record, not one long Claude conversation: each step is its own run and reads the messages written before it started, redacted and capped at 8,000 characters (hand-back reasons are kept first). The run page shows it as a timeline; sessions, dispatched tasks and decisions link to it.
 
-The **workflow owner** is the first of the definition's owner roles the project has (Change delivery: Team Manager, else Architect). Its notes at joins and its final report are written by the app from step outcomes, without a Claude call. It spends a call only for the retry-limit choice.
+The **workflow owner** is the first of the definition's owner roles the project has (Change delivery: Team Manager, else Architect). Its notes at joins and its final report are written by the app from step outcomes, without a Claude call. It spends a call only for the retry-limit choice, and asks a person instead when the budget, the failure limit or the usage limit does not allow one. The Team Manager counts as an owner role whether its own schedule is on or off.
 
 The final report stays on the run and in the audit list. The Daily Orchestrator sees it only through what its collectors already read; there is no separate delivery of the report to it yet.
 
@@ -49,8 +49,8 @@ Only **Change delivery** and **Daily cycle** are on by default. The others are o
 
 | Workflow | Owner | Steps | Limits of this version |
 |---|---|---|---|
-| Change delivery | Team Manager (Architect for now) | plan → design/plan review → approval → developer → checks → Architect ‖ Security ‖ UX ‖ Quality ‖ other owners → acceptance → integrate → report | |
-| Daily cycle (06:00 UTC) | Daily Orchestrator | Log Monitor ‖ Cost Monitor ‖ Deployment Check ‖ Security audit ‖ Feedback Triage ‖ Team Manager → Playbook Reviewer → digest | Team Manager is a slot |
+| Change delivery | Team Manager, else Architect | plan → design/plan review → approval → developer → checks → Architect ‖ Security ‖ UX ‖ Quality ‖ other owners → acceptance → integrate → report | |
+| Daily cycle (06:00 UTC) | Daily Orchestrator | Log Monitor ‖ Cost Monitor ‖ Deployment Check ‖ Security audit ‖ Feedback Triage ‖ Team Manager → Playbook Reviewer → digest | The Team Manager step is skipped where the project has none or it is switched off (`PLAYBOOKS.md`) |
 | Release | Quality Manager, else Architect | QA journeys → Architect ‖ Security ‖ Quality Manager review → ask to merge → ask to deploy → Deployment Check → report or roll back | No preview or journey suite (slot); the Quality Manager checks the owned journeys from code and tests only. A person merges; the operator deploys and rolls back |
 | Incident | Team Manager, else Architect | triage → Security → urgent fix task → wait for delivery → policy proposal → write-up | Policy proposal is a slot |
 | Feedback to work | Architect | Triage → Architect consult → dispatch → report | Areas and priority come from triage's tasks |

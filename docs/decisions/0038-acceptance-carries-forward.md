@@ -1,4 +1,4 @@
-# 0037. A person's acceptance carries forward to a later commit, only under conditions
+# 0038. A person's acceptance carries forward to a later commit, only under conditions
 
 - Status: accepted
 - Date: 2026-12-24
@@ -28,4 +28,4 @@ It is not recorded as a person's acceptance of the new commit, so the review of 
 - A merge conflict, or `rf/integration` moved by anything but the app, asks, as does a second session taking the same number where the merge conflicts.
 - Acceptances given only in chat, and decisions stored before this one (no commit recorded), are never carried.
 - Without a Security owner's review of the work, nothing is carried.
-- A model judges what changed, and the repository can be written during the check (threat-model gap 63).
+- A model judges what changed, and the repository can be written during the check (threat-model gap 64).
