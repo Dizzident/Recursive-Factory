@@ -483,6 +483,7 @@ export function buildExecutionPrompt(
     "- Do not change the repository's git config or hooks.",
     "- Before each commit, run the project's typecheck and tests. If the project has none, or they fail, say so. Chain them to the commit with `&&` (for example `npm run typecheck && npm test > <log> 2>&1 && git commit ...`), and never separate a check from the commit with `;` or by only printing its exit code.",
     "- Leave no temporary files or other artifacts behind. Report the full path of any you cannot remove.",
+    "- Put scratch files and test logs in a new folder made with `mktemp -d`, never at a fixed or guessed path, and report the full path of anything left in it.",
     `- These are denied in this session: ${resolveDisallowedTools(disallowedTools).map(deniedName).join(", ")}. Do not work around a denial, for example with another command or script that does the same.`,
     "- Before starting, check `git status`, the current branch and `git log` for work that already matches the plan. If it is there and the tests pass, report it as done instead of repeating it (the task may have been re-submitted).",
     "- Before changing code, check with a search the facts the task or plan depends on, such as file names, symbols, test helpers and version numbers. Report each mismatch in your final report and carry on, unless a mismatch needs a human decision; then stop and ask.",

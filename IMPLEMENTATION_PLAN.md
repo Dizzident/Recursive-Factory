@@ -932,3 +932,8 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-805 (s-1420): CI watch and a job log that answers 404
 
 - [ ] it-805, person: not built. Stopping the retry is a weakening that no person has accepted; CI watch still retries. To build it, a person records an acceptance, then it is planned again.
+
+## Application update it-668 (s-1415): temp files that sessions cannot delete
+
+- [x] it-668, prompt rule: the execution prompt says to put scratch files and test logs in a `mktemp -d` folder and report what is left (`buildExecutionPrompt`)
+- [ ] it-668, person: cleanup not built. A private `TMPDIR` per conversation under `/run/rft` that the app removes after the session ends is two weakenings that no person has accepted. To build it, a person records an acceptance, then it is planned again.
