@@ -21,7 +21,7 @@ Recursive Factory is a web app (Next.js, React, TypeScript, SQLite) in which peo
 | `agent-host` | `node dist/agent-host.js`, bundled from `scripts/agent-host.mjs` at image build (same image) | owns the Claude CLI processes of execution sessions; control socket only, no TCP port | no database, no app secrets |
 | `test` | `npm run docker:test` | rebuilds the `test` image (with dev dependencies, which the image of the other two leaves out) and runs the test suite on its own data volume | test data only |
 
-Both long-lived containers run as root and switch to a project user to spawn project processes. They share the code, data, homes, run and log volumes (`docker-compose.yml`). The app talks to the host over the Unix socket `agent-host.sock` (JSON lines, `lib/agent-host/protocol.ts`).
+Both long-lived containers run as root and switch to a project user to spawn project processes. They share the code, data, homes, run and log volumes (`docker-compose.yml`). The app talks to the host over the Unix socket `agent-host.sock` (JSON lines, `lib/agent-host/protocol.ts`). The two are on separate Docker networks (`app` on `default`, `agent-host` on `agents`), which reduces and does not close the path from agents to the app (`../security/threat-model.md`, Known gap 57).
 
 The app's port is published on the host's loopback by default; `RF_HOST_BIND` opens it to another address (`docker-compose.yml`, `../decisions/0027-published-port-on-loopback.md`).
 

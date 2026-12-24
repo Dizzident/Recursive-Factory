@@ -937,3 +937,7 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-778: a red run whose failed jobs have no steps and GitHub's "not started" note is labelled "CI did not run" next to the red state, and the older failure behind it is still reported; red state and task queueing unchanged (`lib/ci-watch/`, `tests/ci-watch*.test.*`)
 - [ ] it-778, for a person: after deploy, check against real GitHub the step list of a never-started job, the annotation endpoint for its job id, and the token permission it needs
 
+## Application update it-806 (s-1417): the agent host on its own network
+
+- [x] it-806: `agent-host` is on its own Docker network and both deploy scripts run `scripts/check-agent-host-network.sh` (`tests/agent-host-network.test.ts`); the path to the app is reduced and still open (threat model Known gap 57)
+- [ ] it-806, person: run `bash scripts/deploy-agent-host.sh`, then `bash scripts/deploy-web.sh`, confirm every network check line passes, and record the result in threat-model Known gap 57 and the security change log
