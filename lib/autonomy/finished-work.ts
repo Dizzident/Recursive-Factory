@@ -471,7 +471,8 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
         options: acceptOptions(),
         ruleId: "session_acceptance",
         link,
-        action: { type: "accept_work", sessionId }
+        action: { type: "accept_work", sessionId },
+        basis: { reason: `The work still does not include other accepted work it conflicted with, after the agent was asked to merge it.` }
       });
       return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
     }
@@ -492,7 +493,8 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
       options: acceptOptions(),
       ruleId: "session_acceptance",
       link,
-      action: { type: "accept_work", sessionId }
+      action: { type: "accept_work", sessionId },
+      basis: { reason: "The app could not inspect the project's files, so it cannot vouch for the work." }
     });
     return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
   }
@@ -690,6 +692,7 @@ export async function concludeFinishedTurn(
   };
   /** Set when a person accepted an earlier commit and this turn would ask again: whether that acceptance carries over. */
   let carry: { accepted?: string; why?: string; comparison: Comparison } | undefined;
+  const ownerAdvice = (review.status === "none" ? [] : review.decisions).map(({ ownerName, decision, summary }) => ({ ownerName, decision, summary }));
   const askForDecision = async (reason: string, ruleId: string, more: string): Promise<FinishedWorkResult> => {
     const reviewed = await record();
     // Why an earlier acceptance does not count, with only what changed since it; without a comparison, the usual text too.
@@ -703,7 +706,9 @@ export async function concludeFinishedTurn(
       options: acceptOptions(),
       ruleId,
       link,
-      action: { ...acceptAction, ...reviewed }
+      action: { ...acceptAction, ...reviewed },
+      // Every caller asks because something other than the policy holds the work: no answer is suggested.
+      basis: { owners: ownerAdvice, reason }
     });
     log.info("finished work needs a decision (owner review)", { decisionId: item.id, created, rule: ruleId });
     return { action: "asked", sessionId, decisionId: item.id, created, inspection };
@@ -902,7 +907,26 @@ export async function concludeFinishedTurn(
     ruleId: gate.ruleId,
     link,
     severity: checksFailed(inspection) ? "warning" : "info",
-    action: { type: "accept_work", sessionId, ...reviewed }
+    action: { type: "accept_work", sessionId, ...reviewed },
+    basis: {
+      owners: ownerAdvice,
+      // Only when the policy alone asks: the work passed, every owner saw all of it, and nothing else holds it.
+      nothingBlocks:
+        gate.ruleId === "session_acceptance" &&
+        policy.rules.sessionAcceptance === "ask" &&
+        Boolean(actor) &&
+        isReviewable(inspection) &&
+        inspection.changedFiles !== undefined &&
+        !timedOutThisTurn &&
+        !profile.unreadable &&
+        !profile.unmet.length &&
+        !asksForPerson(turn.lastText ?? "") &&
+        // Absent when the owners did not judge the commit the checks ran on.
+        Boolean(reviewed.reviewedCommit) &&
+        review.status === "approved" &&
+        review.decisions.every((decision) => !decision.unseen?.length),
+      reason
+    }
   });
   log.info("finished work needs a decision", { decisionId: item.id, created, rule: gate.ruleId });
   return { action: "asked", sessionId, decisionId: item.id, created, gate, inspection };

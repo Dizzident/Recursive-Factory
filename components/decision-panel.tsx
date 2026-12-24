@@ -6,6 +6,7 @@ import { WorkflowHistoryLink } from "@/components/workflow-history-link";
 import { answerDecisionAction } from "@/app/(workspace)/autonomy/actions";
 import { EmptyState } from "@/components/empty-state";
 import { describeRule } from "@/lib/autonomy/labels";
+import { shownAdvice } from "@/lib/autonomy/recommendation";
 import type { AttentionItem } from "@/lib/types";
 
 /** Groups decisions of a project that were batched together, newest batch first. */
@@ -66,6 +67,11 @@ export function DecisionPanel({
                     <p className="mt-2 font-medium text-text">{item.decision?.question}</p>
                     <p className="mt-2 whitespace-pre-line text-muted">{item.detail.slice((item.decision?.question ?? "").length).trim()}</p>
                     <p className="mt-2 text-[10px] uppercase tracking-wider text-muted">Asked because: {describeRule(item.decision?.ruleId ?? "")}</p>
+                    {/* Boxed, so text quoted above (agent or owner words) cannot pass for the app's advice. */}
+                    <div className="mt-3 border border-muted/60 p-3">
+                      <p className="text-[10px] uppercase tracking-wider text-muted">Advice</p>
+                      <p className="mt-1 whitespace-pre-line text-muted">{shownAdvice(item)}</p>
+                    </div>
                     <div className="mt-3 space-y-2">
                       {item.decision?.options.map((option) => (
                         <form key={option.id} action={answerDecisionAction} className="flex flex-wrap items-center gap-2">

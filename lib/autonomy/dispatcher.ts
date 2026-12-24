@@ -1,5 +1,8 @@
 import { AUTOPILOT_ACTOR, recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
+import { namesWeakening } from "@/lib/autonomy/hard-stops";
+import { assessedRisk } from "@/lib/autonomy/recommendation";
+import type { AdviceBasis } from "@/lib/autonomy/recommendation";
 import { findPriorWork } from "@/lib/autonomy/prior-work";
 import { triageQueue } from "@/lib/autonomy/queue-triage";
 import { createIntentJudge, describeIntentFinding } from "@/lib/autonomy/policy-intent";
@@ -43,6 +46,7 @@ import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
 import { isPlanJobActive } from "@/lib/plan-job";
+import { MAX_MATERIAL_CHARS } from "@/lib/playbooks/owner-run";
 import { areasFromPaths, cappedAreas, changedPathsFromPlanText, firstConflict, firstOverlap, isExclusive, MAX_BATCH_AREAS, predictAreas, SHAREABLE_AREAS, sharesArea } from "@/lib/dispatch/areas";
 import type { ReasonCode } from "@/lib/dispatch/cadence";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
@@ -465,7 +469,8 @@ function askBatchSpend(projectId: string, tasks: ImprovementTask[], spend: GateO
       { id: "reject", label: "Not now", description: "Leave the tasks in the queue." }
     ],
     ruleId: spend.ruleId,
-    action: { type: "dispatch_tasks", taskIds: ids }
+    action: { type: "dispatch_tasks", taskIds: ids },
+    basis: { reason: spend.reason }
   });
   return { status: "asked", decisionIds: [item.id], code: "spend_limit" };
 }
@@ -505,6 +510,8 @@ export interface PlanFacts {
   changedPaths?: string[];
   /** What the owners contributed before the first plan was written. */
   owners?: PlanningOwners;
+  /** Set by the owner review: what the advice on the plan question rests on. */
+  advice?: AdviceBasis;
 }
 
 export interface PlanningOwners extends PlanConsult {
@@ -718,8 +725,16 @@ function judgePlannedWeakening(projectId: string, facts: PlanFacts, decisions: r
 }
 
 /** What keeps a plan from starting on its own, whatever the policy says and whoever approved it. */
-function planBlockers(projectId: string, facts: PlanFacts, tasks: readonly ImprovementTask[], sensitive: boolean, weakens: readonly string[] = facts.owners?.weakens ?? []): string[] {
+function planBlockers(
+  projectId: string,
+  facts: PlanFacts,
+  tasks: readonly ImprovementTask[],
+  sensitive: boolean,
+  weakens: readonly string[] = facts.owners?.weakens ?? [],
+  named: boolean = namesWeakening(facts.planText)
+): string[] {
   const blockers: string[] = [];
+  if (named) blockers.push("It says it weakens a check, or offers to, and only a person can accept that.");
   // A part of a split plan that had to ask still asks, whoever approves it now.
   blockers.push(...new Set(tasks.flatMap((task) => task.askPlanApproval?.reasons ?? [])));
   if (facts.owners?.unavailable.length) blockers.push(describeUnavailableOwners(facts.owners.unavailable));
@@ -789,6 +804,8 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   let sensitive = false;
   let protectedFiles = false;
   let gateCode = false;
+  // Like a hard stop: a revision that drops the words does not clear it.
+  let named = false;
   const judge = intentJudge(sessionId, deps);
   const notes = new Set<string>();
   const assess = async () => {
@@ -799,6 +816,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     // A plan that lists a protected file (policy engine, host safety list, workflow rules) changes it: owners never clear that.
     protectedFiles ||= diffHardStopPaths(paths).length > 0;
     gateCode ||= changesGateCode(paths);
+    named ||= namesWeakening(facts.planText);
     return withNotes(decidePlanApproval(policy.rules, risk, { hardStops: [...stops] }), notes);
   };
   let gate = await assess();
@@ -812,10 +830,12 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   // The plan version the last review judged, and whether Security was shown all it was asked about.
   let reviewed: PlanFacts | undefined;
   let questionCut = false;
+  let questionChars = 0;
   while (sensitive || objectors.size || flagged()) {
     const question = facts.owners?.documents?.length ? weakeningQuestion(facts.owners.documents) : undefined;
     reviewed = facts;
     questionCut = Boolean(question?.cut);
+    questionChars = redactText(question?.text ?? "").length;
     const review = await reviewPlanWithOwners(
       {
         securityMaterial: question?.text,
@@ -895,7 +915,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
 
   const lastReview = last && last.status !== "none" && reviewed === facts ? last.decisions : [];
   const weakening = judgePlannedWeakening(projectId, facts, lastReview, questionCut);
-  const blockers = planBlockers(projectId, facts, tasks, sensitive, weakening.weakens);
+  const blockers = planBlockers(projectId, facts, tasks, sensitive, weakening.weakens, named);
   if (last?.status === "needs_user" && !last.reasons) blockers.push("An owner escalated the plan or could not review it.");
   const lastDecisions = last && last.status !== "none" ? last.decisions : [];
   const ownerMissing =
@@ -942,7 +962,18 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   } else if (gate.outcome === "ask" && stops.size && policy.rules.planApproval !== "ask" && last?.status === "approved") {
     gate = clearStopsOnPlan(projectId, sessionId, gate, [...stops], last.decisions, protectedFiles, gateCode);
   }
-  return { gate, ownerNote, facts, decisions, revisions, concerns };
+  // Past this the owners were shown a cut plan (`reviewPlanWithOwners`); counting short only withholds a suggestion.
+  const planShownInFull = !questionCut && redactText(facts.planText).length + questionChars <= MAX_MATERIAL_CHARS - 1000;
+  const advice: AdviceBasis = {
+    owners: [
+      ...lastReview.map((decision) => ({ ownerName: decision.ownerName, decision: decision.decision, summary: decision.summary })),
+      ...(facts.owners?.unavailable ?? []).map((owner) => ({ ownerName: owner.ownerName, decision: "unavailable" as const, summary: "It was not consulted before planning." }))
+    ],
+    nothingBlocks: Boolean(approvedByOthers) && !blockers.length && !stops.size && planShownInFull,
+    reason: gate.reason,
+    risk: assessedRisk(risk!.reasons)
+  };
+  return { gate, ownerNote, facts: { ...facts, advice }, decisions, revisions, concerns };
 }
 
 /** Owners who must review a plan: Security for security documents; Security and the Architect for a stop they may clear. */
@@ -1291,7 +1322,8 @@ export function askForPlanApproval(sessionId: string, review: Pick<PlanReviewPha
     ],
     ruleId: review.gate.ruleId,
     link: `/projects/${projectId}/sessions/${sessionId}`,
-    action: { type: "approve_plan", sessionId }
+    action: { type: "approve_plan", sessionId },
+    basis: review.facts.advice ?? { reason: review.gate.reason }
   });
   recordAutopilotEvent({
     projectId,
@@ -1590,7 +1622,8 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
           { id: "reject", label: "Drop the task", description: "Do not work on this task." }
         ],
         ruleId: "escalation",
-        action: { type: "dispatch_tasks", taskIds: [task.id] }
+        action: { type: "dispatch_tasks", taskIds: [task.id] },
+        basis: { reason: "Work on this improvement failed too often for the app to try again on its own." }
       });
       decisionIds.push(item.id);
       continue;
@@ -1753,7 +1786,8 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
         { id: "reject", label: "Not these", description: "Never ask about these tasks again." }
       ],
       ruleId: gate.ruleId,
-      action: { type: "dispatch_tasks", taskIds: ids }
+      action: { type: "dispatch_tasks", taskIds: ids },
+      basis: { reason: gate.reason }
     });
     decisionIds.push(item.id);
   }
