@@ -987,3 +987,7 @@ The word check refuses some rules the request lists ("logs through getLogger", "
 ## Application update it-636 (s-1425): owner reviewers and redaction markers
 
 - [x] it-636: finished-work reviews say that a "[REDACTED]" marker is the redactor's output, and escalate instead of sending work back for one (fail-closed form; the looser wording is not accepted by a person and not built)
+
+## Application update it-835 (s-1432): rejecting a plan and cancelling a run say what they end
+
+- [x] it-835: "Reject" on a session it closes ("Reject and Close Session") and "Cancel Run" on a workflow run are danger buttons with a waiting label and a sentence saying what stops
