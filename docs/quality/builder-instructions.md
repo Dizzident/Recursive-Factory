@@ -1,2 +1,3 @@
 # Quality Manager instructions for planners and builders
 - [when: tests/**] Write real-git tests so they also run as root (give the fixtures to the project's user), and skip as root only tests that stand in for root-only commands. (why: CI runs as root, so a group skipped there gives no protection; it-751 already had to undo this once.)
+- [when: always] For every new refusal or cleanup step, add a test that reaches that step itself, not an earlier check that gives the same answer, and see it fail with the step removed. (why: A second safety check hidden behind a first one with the same message can be removed without any test failing.)
