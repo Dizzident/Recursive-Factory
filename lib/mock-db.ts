@@ -6047,7 +6047,7 @@ export function patchSession(
 
 export function patchImprovementTask(
   taskId: string,
-  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart">>
+  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "planTimeoutHoldUntil" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart">>
 ): ImprovementTask | undefined {
   const task = getImprovementTask(taskId);
   if (!task) {

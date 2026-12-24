@@ -1029,3 +1029,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 > L7 (would be kept as it is): - [when: always] When a plan offers a weakening only "if accepted", build only its fail-closed form and record the weakening as not accepted, unless the plan cites a person's acceptance that is recorded in the repository or the decision log. (why: an unaccepted offer must not read as an approval.)
 >
 > L8 (would be reworded): - [when: docs/security/change-log.md, docs/security/policy.md] A change-log line for a new stored-credential call cites the repository file and line showing no widening, or says weakening in part; for a new word match, says words check and names its threat-model gap. It and policy.md cite only the repository. (why: owners can verify these documents only against repository sources, so an outside one cannot be checked.)
+
+## Planning timeouts (it-859, s-1463)
+
+- [x] it-859: the planner passes its own limits at today's values (180 s, 15 turns) and logs a successful plan's duration
+- [x] it-859: a batch held after a planning timeout says so (dispatcher reason and project page)
+- [ ] it-859: longer planning limits and a new immediate retry inside the planning run are NOT built and not accepted by any person (task it-861); a held batch is still planned again by a later pass, as before
+- [ ] it-859, person: review the reporting-only edit of `lib/autonomy/dispatcher.ts`

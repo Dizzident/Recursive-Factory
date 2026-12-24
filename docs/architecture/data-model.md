@@ -29,6 +29,8 @@ One file: `RF_DB_PATH` (default `<data root>/recursive-factory.sqlite`); tests u
 
 A decision request is an `attention_item` of kind `decision`.
 
+An `improvement_task` may hold `planTimeoutHoldUntil`: it equals `holdUntil` while the hold follows a planning timeout. It is optional, so there is no upgrade step, and it is on the task, so project deletion needs no separate cleanup.
+
 An item a playbook raised again (`../decisions/0033-attention-repeats.md`) may hold `seenCount`, `lastSeenAt`, `seenRunIds` (the last 20), `textUpdatedAt`, `versionCount` and `history`: at most 10 earlier wordings, each with title, detail and recommendation together at most 2,000 characters, redacted. `history` and `seenRunIds` are removed when the item is acknowledged, dismissed or answered. `sourceRunId` is the newest run, so run quality signals credit the item to that run and do not read `seenRunIds`.
 
 A `session` may hold `planJob` (a queued, running or failed manual plan proposal, `lib/plan-job.ts`; removed when a plan is saved), `dependencyInstall` (outcome, duration and time of the last `npm ci` the app ran in its worktree) and `integrationState.retried` (a person retried its integration). Both are optional, so there is no upgrade step.
