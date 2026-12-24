@@ -190,88 +190,95 @@ export async function GET(request: Request) {
   }
   const reserving = current?.status === "approved" && !isSlotReserved(appSessionId);
   if (reserving) reserveSlot(appSessionId);
-  const releaseReserved = () => {
-    if (reserving) releaseSlot(appSessionId);
-  };
-
-  const runtimeSession = ensureRuntimeSession({
-    userId: user.id,
-    projectId,
-    appSessionId,
-    tabId,
-    storagePath: settings.runtimeDataRoot,
-    cwd: workingDirectory,
-    auth: auth.info,
-    createManager: ({ runtimeSessionId, snapshotDir }) => new HostSessionLink({ runtimeSessionId, appSessionId, projectId, snapshotDir })
-  });
-  const runtimeSessionId = runtimeSession.runtimeSessionId;
-
-  updateSessionClaudeRuntime({
-    sessionId: appSessionId,
-    runtimeSessionId,
-    authMode: runtimeSession.auth.mode
-  });
-
-  attachRuntimeRecorder({ manager: runtimeSession.manager, runtimeSessionId, appSessionId, projectId });
-
-  // The conversation lives in the agent host: attach to its process (a restart of this server did not touch it), or
-  // start one. A paused conversation (host update) stays paused and is resumed by the host's update flow.
-  // One list for the prompt that names the denied commands and for the CLI that denies them.
-  const disallowedTools = resolveDisallowedTools();
-  const startingSession = getSessionById(appSessionId) ?? appSession;
-  const drift = detectPlanDrift(startingSession, runtimeSession.claudeSessionId);
-  const initialPrompt = initialExecutionPrompt(startingSession, runtimeSession.claudeSessionId, disallowedTools, drift);
-  let mode: "attached" | "started" | "paused";
-  try {
-    mode = await runtimeSession.manager.attachOrStart({
-      appSessionId,
+  // Every way out of the start, a thrown error included, gives the held slot back: a slot left held would count the
+  // plan as running until the app restarts.
+  const startConversation = async () => {
+    const runtimeSession = ensureRuntimeSession({
+      userId: user.id,
       projectId,
+      appSessionId,
+      tabId,
+      storagePath: settings.runtimeDataRoot,
       cwd: workingDirectory,
-      snapshotDir: runtimeSession.snapshotDir,
-      env: credentialEnvOnly(auth.env),
-      options: {
-        maxTurns: EXECUTION_MAX_TURNS,
-        permissionMode: settings.sessionPermissionMode,
-        disallowedTools,
-        resumeSessionId: runtimeSession.claudeSessionId || appSession.claudeSessionId
-      },
-      message: initialPrompt || undefined,
-      messageKind: initialPrompt ? "execution" : "continuation"
+      auth: auth.info,
+      createManager: ({ runtimeSessionId, snapshotDir }) => new HostSessionLink({ runtimeSessionId, appSessionId, projectId, snapshotDir })
     });
-    noteHostReachable();
-  } catch (error) {
-    releaseReserved();
-    const unreachable = error instanceof HostUnreachable || error instanceof ProtocolMismatch;
-    if (unreachable) {
-      noteHostUnreachable();
-    }
-    const message = error instanceof Error ? error.message : "The agent host could not start the conversation.";
-    scopedRequestLogger.error("agent host request failed", { runtimeSessionId, error: serializeError(error), unreachable });
-    logRequestEnd(logger, requestLog, 200, { userId: user.id, streamEvent: unreachable ? "agent_host_unreachable" : "agent_host_error" });
-    // Not fatal for the conversation (nothing is lost): the browser keeps its place and reconnects on its own.
-    return buildSingleEventStream({
-      runtimeSessionId,
-      appSessionId,
-      projectId,
-      event: {
-        type: "error",
-        message,
-        fatal: !unreachable,
-        code: error instanceof ProtocolMismatch ? "agent_host_protocol_mismatch" : unreachable ? "agent_host_unreachable" : undefined,
-        auth: runtimeSession.auth
-      },
-      final: !unreachable
-    }, unreachable);
-  }
+    const runtimeSessionId = runtimeSession.runtimeSessionId;
 
-  if (mode === "started") {
-    markRuntimeSessionStarted(runtimeSessionId);
-    if (appSession.status !== "completed" && appSession.status !== "failed") {
-      transitionSession(appSessionId, "executing");
+    updateSessionClaudeRuntime({
+      sessionId: appSessionId,
+      runtimeSessionId,
+      authMode: runtimeSession.auth.mode
+    });
+
+    attachRuntimeRecorder({ manager: runtimeSession.manager, runtimeSessionId, appSessionId, projectId });
+
+    // The conversation lives in the agent host: attach to its process (a restart of this server did not touch it), or
+    // start one. A paused conversation (host update) stays paused and is resumed by the host's update flow.
+    // One list for the prompt that names the denied commands and for the CLI that denies them.
+    const disallowedTools = resolveDisallowedTools();
+    const startingSession = getSessionById(appSessionId) ?? appSession;
+    const drift = detectPlanDrift(startingSession, runtimeSession.claudeSessionId);
+    const initialPrompt = initialExecutionPrompt(startingSession, runtimeSession.claudeSessionId, disallowedTools, drift);
+    let mode: "attached" | "started" | "paused";
+    try {
+      mode = await runtimeSession.manager.attachOrStart({
+        appSessionId,
+        projectId,
+        cwd: workingDirectory,
+        snapshotDir: runtimeSession.snapshotDir,
+        env: credentialEnvOnly(auth.env),
+        options: {
+          maxTurns: EXECUTION_MAX_TURNS,
+          permissionMode: settings.sessionPermissionMode,
+          disallowedTools,
+          resumeSessionId: runtimeSession.claudeSessionId || appSession.claudeSessionId
+        },
+        message: initialPrompt || undefined,
+        messageKind: initialPrompt ? "execution" : "continuation"
+      });
+      noteHostReachable();
+    } catch (error) {
+      const unreachable = error instanceof HostUnreachable || error instanceof ProtocolMismatch;
+      if (unreachable) {
+        noteHostUnreachable();
+      }
+      const message = error instanceof Error ? error.message : "The agent host could not start the conversation.";
+      scopedRequestLogger.error("agent host request failed", { runtimeSessionId, error: serializeError(error), unreachable });
+      logRequestEnd(logger, requestLog, 200, { userId: user.id, streamEvent: unreachable ? "agent_host_unreachable" : "agent_host_error" });
+      // Not fatal for the conversation (nothing is lost): the browser keeps its place and reconnects on its own.
+      return { failed: buildSingleEventStream({
+        runtimeSessionId,
+        appSessionId,
+        projectId,
+        event: {
+          type: "error",
+          message,
+          fatal: !unreachable,
+          code: error instanceof ProtocolMismatch ? "agent_host_protocol_mismatch" : unreachable ? "agent_host_unreachable" : undefined,
+          auth: runtimeSession.auth
+        },
+        final: !unreachable
+      }, unreachable) };
     }
-    if (initialPrompt) queueOwnerBootstrapTasks(projectId, startingSession.worktreePath);
+
+    if (mode === "started") {
+      markRuntimeSessionStarted(runtimeSessionId);
+      if (appSession.status !== "completed" && appSession.status !== "failed") {
+        transitionSession(appSessionId, "executing");
+      }
+      if (initialPrompt) queueOwnerBootstrapTasks(projectId, startingSession.worktreePath);
+    }
+    return { runtimeSession, runtimeSessionId };
+  };
+  let conversation: Awaited<ReturnType<typeof startConversation>>;
+  try {
+    conversation = await startConversation();
+  } finally {
+    if (reserving) releaseSlot(appSessionId);
   }
-  releaseReserved();
+  if (conversation.failed) return conversation.failed;
+  const { runtimeSession, runtimeSessionId } = conversation;
 
   // Latest events only: the host says how long the log is, and what the header needs from the part left out.
   let history: ClaudeSseFrame["history"];

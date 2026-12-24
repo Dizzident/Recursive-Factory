@@ -5028,9 +5028,11 @@ function deleteAutonomyDataForProject(projectId: string, sessionIds: Set<string>
       .map((task) => task.id)
   ]);
   for (const counter of listRecords<AutopilotCounter>(TYPE_AUTOPILOT_COUNTER)) {
-    // Keys are "failures:<kind>:<refId>" (lib/autonomy/guards.ts).
-    const [prefix, , refId] = counter.key.split(":");
-    if (prefix === "failures" && refIds.has(refId)) {
+    // Keys are "failures:<kind>:<refId>" (lib/autonomy/guards.ts), "release-asked:<sessionId>" and "requeued:<taskId>"
+    // (lib/autonomy/dispatcher.ts).
+    const [prefix, second, third] = counter.key.split(":");
+    const refId = prefix === "failures" ? third : prefix === "release-asked" || prefix === "requeued" ? second : undefined;
+    if (refId && refIds.has(refId)) {
       deleteRecord(TYPE_AUTOPILOT_COUNTER, counter.key);
     }
   }

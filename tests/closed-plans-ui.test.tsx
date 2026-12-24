@@ -46,6 +46,11 @@ vi.mock("@/lib/claude/auth-resolver", async (original) => ({
   })
 }));
 
+vi.mock("@/lib/plan-drift", async (original) => {
+  const actual = await original<typeof import("@/lib/plan-drift")>();
+  return { ...actual, detectPlanDrift: vi.fn(actual.detectPlanDrift) };
+});
+
 // The conversation start itself: records whether the session's slot is held while it runs.
 vi.mock("@/lib/agent-host/session-link", async (original) => ({
   ...(await original<typeof import("@/lib/agent-host/session-link")>()),
@@ -84,6 +89,7 @@ import { runDataUpgrades, getDataSchemaVersionForTests, CURRENT_DATA_SCHEMA_VERS
 import { buildParallelSummary } from "@/lib/parallel/summary";
 import { collectSessions } from "@/lib/playbooks/collectors/sessions";
 import { isSlotReserved } from "@/lib/parallel/capacity";
+import { detectPlanDrift } from "@/lib/plan-drift";
 import { computeSessionSuccessRate } from "@/lib/session-metrics";
 import { CLOSED_SENTENCES } from "@/lib/session-status";
 import { acceptance, approval, checks, develop } from "@/lib/workflows/steps/delivery";
@@ -186,6 +192,18 @@ describe("restart refusals", () => {
     const response = await openStream(new Request(`http://localhost/api/claude/stream?projectId=${PROJECT}&sessionId=${session.id}&tabId=t`));
     await response.text();
     expect(during.heldAtStart).toBe(true);
+    expect(isSlotReserved(session.id)).toBe(false);
+  });
+
+  it("gives the slot back when a later step of the start throws", async () => {
+    during.auth = undefined;
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Waiting plan" });
+    setSessionPlan(session.id, "Steps");
+    vi.mocked(detectPlanDrift).mockImplementationOnce(() => {
+      expect(isSlotReserved(session.id)).toBe(true);
+      throw new Error("drift check failed");
+    });
+    await expect(openStream(new Request(`http://localhost/api/claude/stream?projectId=${PROJECT}&sessionId=${session.id}&tabId=t`))).rejects.toThrow("drift check failed");
     expect(isSlotReserved(session.id)).toBe(false);
   });
 

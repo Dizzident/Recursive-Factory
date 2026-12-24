@@ -32,11 +32,14 @@ import {
   listPlaybooks,
   patchImprovementTask,
   patchSession,
+  recordAgentTurn,
+  updateSessionClaudeRuntime,
   setSessionPlan,
   transitionSessionStatus,
   listAutopilotAudit
 } from "@/lib/mock-db";
 import { CLOSED_SENTENCES } from "@/lib/session-status";
+import { releaseSlot, reserveSlot } from "@/lib/parallel/capacity";
 import { deliveryRunsFor } from "@/lib/workflows/delivery";
 import { PROJECT, clearBusyProject, clearQueuedTasks, setPolicy } from "./autonomy-helpers";
 
@@ -182,6 +185,22 @@ describe("splitting an oversized plan", () => {
   const facts = (changedPaths: string[] = BIG): PlanFacts => ({ planText: "Work", newRepositories: 0, filesToModify: 1, changedPaths });
   const AUTO = { outcome: "auto" as const, ruleId: "plan_approval", reason: "Routine." };
   const HARD = { outcome: "ask" as const, ruleId: "hard_stop:payments", reason: "It touches payments." };
+
+  it.each<[string, (sessionId: string) => void]>([
+    ["has an agent turn", (id) => void recordAgentTurn(id, { state: "idle" })],
+    ["has a conversation", (id) => void updateSessionClaudeRuntime({ sessionId: id, runtimeSessionId: "rt-1" })],
+    ["is starting, with its slot reserved", (id) => reserveSlot(id)]
+  ])("leaves an approved plan that %s", (_label, start) => {
+    const { session, tasks } = plannedSession();
+    start(session.id);
+    try {
+      expect(getSessionById(session.id)!.status).toBe("approved");
+      expect(splitOversizedPlan(session.id, { gate: AUTO, facts: facts() })).toBe(false);
+      expect(getImprovementTask(tasks[0].id)!.dispatchSessionId).toBe(session.id);
+    } finally {
+      releaseSlot(session.id);
+    }
+  });
 
   it.each([
     ["a hard stop", HARD],

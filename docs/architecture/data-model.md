@@ -69,6 +69,8 @@ Tables are created by `initializeSchema()` with `CREATE TABLE IF NOT EXISTS`, ex
 
 `check_timeout:<session>` is written the moment a finished-work check is stopped at its time limit (`inspectCheckout`, `lib/autonomy/finished-work.ts`). While it names the session's current turn, `concludeFinishedTurn` does not accept that turn's work on its own. The next check leaves it in place: a later turn has another end time, so it does not match, and a later timeout overwrites it. It is deleted only with the project.
 
+`autopilot_counter` records are keyed by the thing counted, not by project. Project deletion removes `failures:<kind>:<id>`, `release-asked:<session>` (how often a "Let it give way?" question for that plan was withdrawn or left unused, `../decisions/0040-waiting-plans-give-way-on-yes.md`) and `requeued:<task>` (how often a closed plan put the task back in the queue).
+
 ### Deleted projects
 
 `deleteProjectWithOptions` writes `project_cleanup:<project>` (the derived user name, uid and gid, the home, code and log paths, whether the code is to be removed, and the finished steps) in the transaction that deletes the project's rows. `createProject` never gives out an id that has such a record. The record goes when the cleanup finishes, except when the code folder was kept: then it stays for good (`../decisions/0028-durable-project-cleanup.md`). The runtime session rows (`claude_runtime_sessions`, `claude_permission_requests`) and their log folders are deleted by the cleanup, not by that transaction.
@@ -86,7 +88,7 @@ A `github_authorization` record is one user's connection to one account or organ
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"28"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"29"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version with each step. Each step runs in an immediate transaction, which holds the write lock, and re-reads the version under it, so processes opening the same database at once (the build's page-data workers, the app and the agent host) apply each step once.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.

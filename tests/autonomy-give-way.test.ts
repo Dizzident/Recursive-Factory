@@ -33,11 +33,16 @@ vi.mock("@/lib/parallel/capacity", async (importOriginal) => {
 import { RELEASE_UNCHANGED_OUTCOME } from "@/lib/autonomy/continuations";
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { BACKFILLS_PER_WAITING_PLAN, dispatchProject, getWaitingBatches, GIVE_WAY_AFTER_MS, OWNER_REPLAN_HOLD_MS, REJECTION_HOLD_MS, releaseRejectedSession, releaseWaitingPlan, startOrQueueSession, onSessionFailed } from "@/lib/autonomy/dispatcher";
-import { failureCount } from "@/lib/autonomy/guards";
+import { failureCount, recordFailure } from "@/lib/autonomy/guards";
+import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { pauseDispatch, resumeDispatch } from "@/lib/dispatch/pause";
 import {
+  createDecisionItem,
   createImprovementTaskFromPlaybook,
+  createProject,
+  deleteProjectWithOptions,
+  getAutopilotCounter,
   createSession,
   inviteUser,
   getImprovementTask,
@@ -51,6 +56,7 @@ import {
   setSessionPlan,
   transitionSessionStatus
 } from "@/lib/mock-db";
+import { releaseSlot, reserveSlot } from "@/lib/parallel/capacity";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession } from "./autonomy-helpers";
 
 const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "rs-1", alreadyRunning: false }));
@@ -146,6 +152,46 @@ describe("asking whether a waiting plan should give way", () => {
     expect(questions()).toHaveLength(0);
   });
 
+  it.each<[string, (urgentId: string) => void]>([
+    ["is on hold", (id) => patchImprovementTask(id, { holdUntil: new Date(Date.now() + 60 * 60_000).toISOString() })],
+    ["has used up its dispatch attempts", (id) => patchImprovementTask(id, { dispatchAttempts: loadPolicy(PROJECT).rules.escalation.maxFailures })],
+    ["has failed too often", (id) => { for (let n = 0; n < loadPolicy(PROJECT).rules.escalation.maxFailures; n += 1) recordFailure("task", id); }],
+    ["needs a person before it can start", (id) => patchImprovementTask(id, { askBeforeStart: { reason: "Ask first.", categories: [] } })]
+  ])("neither asks nor releases when the urgent work %s", async (_label, block) => {
+    const { session } = waitingPlan();
+    block(task(95, "Change lib/logging/logger.ts").id);
+    await pass();
+    expect(questions()).toHaveLength(0);
+    expect(await releaseWaitingPlan(PROJECT, session.id, "u-admin")).toBe(false);
+    expect(getSessionById(session.id)).toMatchObject({ status: "approved", autoStart: true });
+  });
+
+  it.each<[string, (sessionId: string) => void]>([
+    ["is starting, with its slot reserved", (id) => reserveSlot(id)],
+    ["waits for a person", (id) => {
+      createDecisionItem({
+        projectId: PROJECT,
+        title: "Approve a plan",
+        detail: "d",
+        recommendation: undefined,
+        severity: "warning",
+        decision: { question: "q", options: [], ruleId: "plan_approval", dedupeKey: `plan:${id}`, batchId: "b", action: { type: "approve_plan", sessionId: id } }
+      });
+    }]
+  ])("refuses to release a plan that %s", async (_label, hold) => {
+    const { session, task: owned } = waitingPlan();
+    task(95, "Change lib/logging/logger.ts");
+    hold(session.id);
+    const before = getSessionById(session.id);
+    try {
+      expect(await releaseWaitingPlan(PROJECT, session.id, "u-admin")).toBe(false);
+      expect(getSessionById(session.id)).toEqual(before);
+      expect(getImprovementTask(owned.id)!.dispatchSessionId).toBe(session.id);
+    } finally {
+      releaseSlot(session.id);
+    }
+  });
+
   it("asks even when no planning slot is free", async () => {
     setProjectMaxParallelSessions(PROJECT, 1);
     waitingPlan();
@@ -156,7 +202,7 @@ describe("asking whether a waiting plan should give way", () => {
 
   it("says that a person approved the plan, and still only asks", async () => {
     const { session } = waitingPlan();
-    const { createDecisionItem, answerDecisionItem } = await import("@/lib/mock-db");
+    const { answerDecisionItem } = await import("@/lib/mock-db");
     const approval = createDecisionItem({
       projectId: PROJECT,
       title: "Approve a plan",
@@ -354,5 +400,20 @@ describe("answering", () => {
     expect(await startOrQueueSession(session.id, { startAgent })).toBe("failed");
     expect(startAgent).not.toHaveBeenCalled();
     expect(await startAgentInBackground({ sessionId: session.id })).toEqual({ ok: false, reason: "The app closed this plan before it started, so no agent is started for it." });
+  });
+});
+
+describe("deleting a project", () => {
+  it("removes the counters of released plans, and leaves other projects'", async () => {
+    const project = createProject({ name: "Gone", description: "d", githubOrg: "recursive-factory", createdByUserId: "u-admin" });
+    const session = createSession({ projectId: project.id, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "p" });
+    const owned = createImprovementTaskFromPlaybook({ projectId: project.id, runId: "gone", title: "t", detail: "d", recommendation: "r", triageKept: true })!;
+    const keys = [`release-asked:${session.id}`, `requeued:${owned.id}`];
+    for (const key of [...keys, "release-asked:s-elsewhere", "requeued:it-elsewhere"]) incrementAutopilotCounter(key);
+    expect(keys.map(getAutopilotCounter)).toEqual([1, 1]);
+    expect((await deleteProjectWithOptions({ projectId: project.id, actorUserId: "u-admin", projectNameConfirmation: "Gone", deleteRepositories: false })).ok).toBe(true);
+    expect(keys.map(getAutopilotCounter)).toEqual([0, 0]);
+    expect(getAutopilotCounter("release-asked:s-elsewhere")).toBe(1);
+    expect(getAutopilotCounter("requeued:it-elsewhere")).toBe(1);
   });
 });
