@@ -1,4 +1,4 @@
-# 0041. Agents are removed
+# 0042. Agents are removed
 
 - **Status:** accepted
 - **Date:** 2026-12-24

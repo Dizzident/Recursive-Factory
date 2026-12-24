@@ -128,7 +128,7 @@ Known broken on this page: "View Full Log" (admin, power user) links to a server
 
 ## 6. Agent management (removed)
 
-The project owner removed agents on 2026-12-23 (`docs/decisions/0041-agents-removed.md`). There is no `/agents` page, so 6.1.1 to 6.1.6 are not implemented. Tests of what replaced it: `agent-removal.test.ts`.
+The project owner removed agents on 2026-12-23 (`docs/decisions/0042-agents-removed.md`). There is no `/agents` page, so 6.1.1 to 6.1.6 are not implemented. Tests of what replaced it: `agent-removal.test.ts`.
 
 ## Screens outside the six journeys
 

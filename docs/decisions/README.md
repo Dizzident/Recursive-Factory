@@ -50,4 +50,5 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0038-security-verdict-on-weakenings.md` | The word match on security documents is a hint; Security's verdict per file sends a weakening to a person |
 | `0039-acceptance-carries-forward.md` | A person's acceptance counts for a later commit of the session only when it is the accepted work merged with rf/integration, apart from tests and renumbering, and Security finds nothing newly weakened |
 | `0040-waiting-plans-give-way-on-yes.md` | A plan that waits to start gives way to more urgent work only on a person's yes; batches are capped at 10 code areas and oversized plans are split without losing a pending question |
-| `0041-agents-removed.md` | Agents are removed: two fixed instruction sentences replace their prompts, and the refusals that needed an agent are kept |
+| `0041-named-weakening-asks-a-person.md` | A plan that writes `Weakening to accept:` goes to a person even when every owner approves; only that wording is matched |
+| `0042-agents-removed.md` | Agents are removed: two fixed instruction sentences replace their prompts, and the refusals that needed an agent are kept |

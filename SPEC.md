@@ -48,7 +48,7 @@
 
 - 3.1.1. User navigates to a specific Project.
 - 3.1.2. User clicks "Start New Session".
-- 3.1.3. No agent is chosen. The project owner removed agents on 2026-12-23; Claude gets fixed base instructions, playbooks and workflows hold the jobs, the owner playbooks hold the rules and the developer profile holds the developer's limits (`docs/decisions/0041-agents-removed.md`).
+- 3.1.3. No agent is chosen. The project owner removed agents on 2026-12-23; Claude gets fixed base instructions, playbooks and workflows hold the jobs, the owner playbooks hold the rules and the developer profile holds the developer's limits (`docs/decisions/0042-agents-removed.md`).
 - 3.1.4. User enters a freeform prompt describing the desired outcome (e.g., "Add a user authentication service").
 - 3.1.5. System acknowledges the prompt and begins the refinement phase.
 
