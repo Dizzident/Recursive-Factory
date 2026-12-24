@@ -19,7 +19,7 @@ import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { runDecisionContinuation } from "@/lib/autonomy/continuations";
 import { OWNER_TEMPLATES, QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { runIntegration, enqueueIntegration } from "@/lib/integration";
-import {
+import { checkTimeoutKey,
   answerDecisionItem,
   carriedDigestKey,
   createPlaybook,
@@ -282,6 +282,16 @@ describe("an acceptance carries forward", () => {
     expect(describeRule("carried_acceptance")).toBe("Your earlier acceptance was carried forward");
     // Not a person's acceptance of this commit: the review of the merge still runs as usual.
     expect(getSessionById(session.id)!.reviewRecord?.personAccepted).toBeFalsy();
+  });
+
+  it("but not for a turn whose check timed out: the owner's question is asked as usual", async () => {
+    const { session } = await accepted();
+    commit({ "tests/a.test.ts": "it();\n" });
+    // Noted before a restart, for the turn the next call evaluates.
+    writeMetadataValue(checkTimeoutKey(session.id), new Date(Date.UTC(2030, 0, 1, 0, 0, turns + 1)).toISOString());
+    const detail = await expectAsked(session, "An earlier check of this turn timed out");
+    // The reason shown first is the owner's own, not the one for work that would otherwise be accepted.
+    expect(detail).not.toContain("A check of this work timed out before");
   });
 
   it("after a clean merge of rf/integration", async () => {

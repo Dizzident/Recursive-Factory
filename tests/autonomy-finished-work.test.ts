@@ -384,13 +384,13 @@ describe("lint on finished work (it-593)", () => {
   });
 
   it.each([
-    ["fails", { lint: 1 }, "a.ts 1:1 error no-undef"],
-    ["times out", { lintTimesOut: true }, "Timed out after 5 minutes."]
-  ])("sends work back when lint %s", async (_name, state, output) => {
+    ["fails", { lint: 1 }, "The lint check failed.", "a.ts 1:1 error no-undef"],
+    ["times out", { lintTimesOut: true }, "The lint check timed out.", "Timed out after 5 minutes."]
+  ])("sends work back when lint %s", async (_name, state, reason, output) => {
     const session = executingSession();
     const startAgent = restarted();
     const result = await evaluateFinishedSession(session.id, { runner: fakeRunner(state).runner, hasScript, startAgent: startAgent as never });
-    expect(result).toMatchObject({ action: "unfinished_handed_back", reasons: ["The lint check failed."] });
+    expect(result).toMatchObject({ action: "unfinished_handed_back", reasons: [reason] });
     expect(JSON.stringify(startAgent.mock.calls)).toContain(output);
   });
 

@@ -140,7 +140,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "27";
+export const CURRENT_DATA_SCHEMA_VERSION = "28";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -549,6 +549,8 @@ export const ciStateKey = (projectId: string) => `ci_state:${projectId}`;
 
 /** Metadata key of a project's recorded test results (lib/playbooks/test-reruns.ts); deleted with the project. */
 export const testRerunsKey = (projectId: string) => `test_reruns:${projectId}`;
+/** Holds the end time of the session's last turn whose finished-work check timed out. */
+export const checkTimeoutKey = (sessionId: string) => `check_timeout:${sessionId}`;
 /** The Team Manager's record of one project (lib/team-manager/store.ts). */
 export const teamManagerStateKey = (projectId: string) => `team_manager_state:${projectId}`;
 
@@ -1909,6 +1911,15 @@ function applyUpgradeToV27(): void {
   }
 }
 
+/**
+ * v28: the `check_timeout:<session>` metadata records, a new key, so there is nothing to rewrite. Older code would not
+ * read them and could accept a turn whose check timed out, so it must not run on the database. Safe to run twice and on
+ * an empty database.
+ */
+function applyUpgradeToV28(): void {
+  // Nothing to rewrite.
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -2020,6 +2031,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 26) {
     applyUpgradeToV27();
+    return;
+  }
+  if (fromVersion === 27) {
+    applyUpgradeToV28();
     return;
   }
 
@@ -3175,6 +3190,7 @@ export async function deleteProjectWithOptions(input: {
 
       for (const session of sessions) {
         deleteRecord(TYPE_SESSION, session.id);
+        deleteMetadata(checkTimeoutKey(session.id));
       }
 
       if (parentRepository) {
