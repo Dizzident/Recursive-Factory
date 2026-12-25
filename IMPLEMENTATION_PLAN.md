@@ -1132,6 +1132,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-880: closed on the fail-closed path. No wording rule was added and no existing rule reworded; the word check and its double ask stay. The proposed weakening is recorded as not accepted (`docs/security/change-log.md`) and the unchecked claim as threat-model gap 71 (documents only; no code or test changed)
 
+## it-564: quoted blocker phrases in an agent's final message (s-1491, 2026-12-25)
+
+- [x] it-564 (fail-closed): tests lock in that a quoted blocker phrase still asks a person, at each of the four reads of the final message (`tests/autonomy-quoted-blockers.test.ts`); no detection change, and the record says so (`docs/security/change-log.md`)
+- [ ] it-564 (the quote exception): **not accepted by any person and not built**; it is the project owner's decision
 ## it-901: "integration duplicate numbers" (s-1511, 2026-12-25)
 
 - [x] it-901: tests only, no production code changed. The message is the duplicate-number check from it-720 (`integrateOne` in `lib/integration.ts`) handing a branch back; agents choose the numbers, the app allocates none. Two sessions integrated in one window end with different gap and decision-record numbers. The suggested next number is not reserved: two branches can be told the same one, and the later is handed back once more (`tests/integration-branch.test.ts`)
