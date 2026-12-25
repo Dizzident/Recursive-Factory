@@ -1081,3 +1081,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-866: fix every case of a reviewer's rule (s-1494, 2026-12-24)
 
 - [x] it-866: the owners' send-back and the `changes_requested` hand-back ask the builder to name the rule behind each point, fix and test its other cases in its own change and list what it searched (prompt text only; `tests/review-send-back-rule.test.ts`)
+
+## it-880: change-log lines that say a change weakens nothing (s-1486, 2026-12-25)
+
+- [x] it-880: closed on the fail-closed path. No wording rule was added and no existing rule reworded; the word check and its double ask stay. The proposed weakening is recorded as not accepted (`docs/security/change-log.md`) and the unchecked claim as threat-model gap 70 (documents only; no code or test changed)
