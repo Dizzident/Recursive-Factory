@@ -286,6 +286,36 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("asks to never report work done with uncommitted changes, without committing sensitive files", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "Never report work done with uncommitted changes.",
+      "Commit them after the checks, or revert your own changes and say why.",
+      "If nothing needed changing, say so and make no edits.",
+      "Never commit scratch output, leftovers or anything that may hold sensitive data to meet this rule: leave it, name it in your report and say a person must handle it.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
+  it("asks for file:line on every unchanged, kept or not-built claim", () => {
+    expect(sessionSection()).toContain(
+      "Every claim that something is unchanged, kept or not built, in a change-log line, a document or a report, cites `file:line` on the final commit.",
+    );
+  });
+
+  it("asks planners to split off person-only steps without clearing any hard stop", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "Planners: put any step that needs a person's acceptance in its own task, or in its own plan step with a fail-closed option, so the other steps can be built without waiting for it.",
+      "Splitting a plan changes only how work is split: it does not clear, defer or skip any hard stop.",
+      "A split task or step that needs a person, or that touches a credential, deletion, access or policy, still goes to a person as its own plan would.",
+      "Splitting does not let owners accept the other steps while a person's step is pending.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("names every command that sessions deny by default", () => {
     const denied = sessionSection()
       .split("\n")
