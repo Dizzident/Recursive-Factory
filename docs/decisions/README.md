@@ -54,3 +54,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0042-agents-removed.md` | Agents are removed: two fixed instruction sentences replace their prompts, and the refusals that needed an agent are kept |
 | `0043-design-first.md` | A design-first task gets a design session that writes a decision record with slices; once merged, each slice becomes its own task |
 | `0044-decision-rules-first-slice.md` | Decision rules are stored and matched but answer nothing; the only choices are reject and always ask |
+| `0045-what-owner-reviewers-read.md` | Owners read the session's live folder for finished work only while it is clean at the judged commit; otherwise a person is asked |
