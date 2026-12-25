@@ -646,13 +646,12 @@ describe("a plan review that saw a cut plan", () => {
     expect(decisions()[0].detail).toContain(CUT_LINE);
   });
 
-  it("does not list an earlier objector as still asking once it approved a cut plan", async () => {
+  it("keeps an earlier objector asking when it approves only a cut revision", async () => {
     owners();
     const plan = drafts(WHOLE, CUT);
     await dispatch({ Architect: [CHANGES, APPROVE] }, plan);
     expect(decisions()[0].detail).toContain(CUT_LINE);
-    expect(decisions()[0].detail).not.toContain("Still asking for changes");
-    expect(decisions()[0].detail).not.toContain("Architect: Keep per-project users");
+    expect(decisions()[0].detail).toContain("Still asking for changes: Architect.");
   });
 
   it("asks that owner again about a revision that drops its area, and counts only its verdict on a whole plan", async () => {
@@ -805,6 +804,34 @@ describe("splitting a plan that was only partly seen", () => {
     const result = await launchBatch(PROJECT, [getImprovementTask(tasks[0].id)!], { planRunner: drafts(WHOLE).planRunner, startAgent, owner: { oneShot: claude().oneShot } });
     expect(result).toMatchObject({ plan: "asked" });
     expect(asksAbout((result as { sessionId: string }).sessionId)!.detail).toContain("had to ask");
+  });
+
+  const EARLIER = "Architect: Keep per-project users";
+
+  it("gives every part the requests of an owner that then approved only a cut revision", async () => {
+    owners();
+    const tasks = batchTasks(1);
+    const session = dispatched(tasks);
+    const facts: PlanFacts = { planText: "Do the work", newRepositories: 0, filesToModify: 50, changedPaths: BIG };
+    const revised = drafts({ steps: [LONG_STEP], changedPaths: BIG, filesToModify: 50 });
+    const review = await reviewBatchPlan(PROJECT, session.id, facts, { planRunner: revised.planRunner, owner: { oneShot: byOwner({ Architect: [CHANGES, APPROVE] }).oneShot } });
+    expect(review.revisions).toBe(1);
+    expect(splitOversizedPlan(session.id, review)).toBe(true);
+    for (const { id } of tasks) expect(getImprovementTask(id)!.askPlanApproval!.concerns).toContain(EARLIER);
+  });
+
+  it("gives them to every part, and to the next plan, when another owner gets the plan sent back", async () => {
+    owners();
+    const tasks = batchTasks(1);
+    const session = dispatched(tasks);
+    // Both ask on the whole plan; the Architect then approves cut revisions while Security still asks.
+    const facts: PlanFacts = { planText: "Edit app/things/actions.ts", newRepositories: 0, filesToModify: 50, changedPaths: BIG };
+    const revised = drafts({ steps: ["Edit app/things/actions.ts", LONG_STEP], changedPaths: BIG, filesToModify: 50 });
+    const security = { ...CHANGES, reasons: ["Keep the check"] };
+    const review = await reviewBatchPlan(PROJECT, session.id, facts, { planRunner: revised.planRunner, owner: { oneShot: byOwner({ Architect: [CHANGES, APPROVE], Security: [security] }).oneShot } });
+    expect(review.replan).toContain(EARLIER);
+    planSentBackTasksAlone(session.id, review);
+    for (const { id } of tasks) expect(getImprovementTask(id)!.askPlanApproval!.concerns).toContain(EARLIER);
   });
 
   it("carries a cut approval as a cut approval when the plan is sent back", async () => {

@@ -983,16 +983,14 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   // asking for a person, not for another plan.
   const changesAsked = lastDecisions.some((decision) => decision.decision === "request_changes");
   // Escalations and possible weakening first, so a cap on stored notes never drops them.
-  // An earlier objector that approved a cut plan reviews again, but no longer asks for changes.
-  const approvedCut = new Set(lastDecisions.filter((decision) => decision.convertedApproval).map((decision) => decision.ownerId));
-  const asking = [...objectors.values()].filter((objection) => !approvedCut.has(objection.ownerId));
   const concerns = [
     ...lastDecisions
       .filter((decision) => decision.decision === "escalate")
       .map((decision) => `${decision.ownerName} (asked for a person): ${decision.summary}${decision.recommendation ? ` Recommendation: ${decision.recommendation}` : ""}`),
     ...(last?.status === "needs_user" ? [`The owners' recommendation: ${last.recommendation}`] : []),
     ...(weakening.weakens.length ? [`It would weaken a security policy, or may: ${weakening.weakens.join(" | ")}.`] : []),
-    ...asking.flatMap((objection) => objection.reasons.map((reason) => `${objection.ownerName}: ${reason}`))
+    // An approval of a cut plan is none: its owner is still here, with its requests.
+    ...[...objectors.values()].flatMap((objection) => objection.reasons.map((reason) => `${objection.ownerName}: ${reason}`))
   ];
   if (objectors.size && changesAsked && !overBudget && !ownerMissing && policy.rules.planApproval !== "ask" && tasks.every((task) => (task.ownerReplans ?? 0) < MAX_OWNER_REPLANS)) {
     // An owner still asks for changes after the revisions ran out: plan again later with every owner's concerns instead of
@@ -1009,7 +1007,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   recordClearedWeakening({ projectId, sessionId, where: "Plan", cleared: weakening.cleared });
   const unsettled = [
     ...(overBudget ? [`The plan was not revised as the owners asked. ${overBudget}`] : []),
-    ...(asking.length ? [`Still asking for changes: ${asking.map((objection) => objection.ownerName).join(", ")}.`] : [])
+    ...(objectors.size ? [`Still asking for changes: ${[...objectors.values()].map((objection) => objection.ownerName).join(", ")}.`] : [])
   ];
   blockers.push(...unsettled);
   // The UX Designer's approval never stands in for asking a person: neither alone on a plan, nor for its own documents.

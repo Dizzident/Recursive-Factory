@@ -1160,6 +1160,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-849: a plan review that saw a cut plan never counts as approval, also for parts split from the plan
 - [x] it-849: a finished-work review that did not see all of its area says so in its summary
 - [x] it-849: documents, change log and threat model
+- [x] it-849 (sent back): an owner's earlier requests stay with split parts when it then approves only a cut plan
 - [ ] it-849 (wider consult input): **not accepted by any person and not built**
 ## it-910: change-log file lists name the session's own commits (s-1515, 2026-12-25)
 
