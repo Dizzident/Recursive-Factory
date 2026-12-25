@@ -1125,6 +1125,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-818 slice 1a: stored decision rules (reject and always ask only), deterministic matching and limits, create and revoke checks; nothing calls it and nothing answers (decision 0044, `tests/decision-rules.test.ts`)
 - [ ] it-818 slice 1b, not built: the answers on the decision card, the rules list with Revoke (paged and capped, decision 0017) and the dashboard view
 - [ ] it-818 slice 1c, not built: any answering path. It first needs a person's recorded acceptance, then pause, budget, usage-limit, agent-host backoff and session-slot checks and a shared test that a rule is not a person
+## it-885: record the s-1477 overlap weakening (s-1500, 2026-12-25)
+
+- [x] it-885: the three overlap effects of s-1477 are recorded as threat-model gap 75 and one change-log line, as not accepted by a person; a person must decide (documents only; no code or test changed)
 ## it-880: change-log lines that say a change weakens nothing (s-1486, 2026-12-25)
 
 - [x] it-880: closed on the fail-closed path. No wording rule was added and no existing rule reworded; the word check and its double ask stay. The proposed weakening is recorded as not accepted (`docs/security/change-log.md`) and the unchecked claim as threat-model gap 71 (documents only; no code or test changed)
