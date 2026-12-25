@@ -23,14 +23,11 @@ import { emitWorkflowSignal } from "@/lib/workflows/signals";
 
 const logger = getLogger("action.session-runner");
 
-type SettableStatus = Exclude<Session["status"], "pending_input">;
-
 /**
  * Status changes the runner UI offers. "approved" is only reachable through plan generation,
  * so plan approval cannot be skipped by posting a status directly.
  */
-const ALLOWED_TRANSITIONS: Record<Session["status"], readonly SettableStatus[]> = {
-  pending_input: [],
+const ALLOWED_TRANSITIONS: Record<Session["status"], readonly Session["status"][]> = {
   refining: [],
   approved: ["executing", "refining"],
   executing: ["completed", "failed"],
@@ -59,7 +56,7 @@ export async function proposePlanAction(formData: FormData) {
       if (!project || !session || session.projectId !== projectId) {
         notFound();
       }
-      if (session.status !== "refining" && session.status !== "pending_input") {
+      if (session.status !== "refining") {
         setMeta({ rejected: "invalid_status", sessionStatus: session.status });
         redirect(basePath);
       }
@@ -96,7 +93,7 @@ export async function setStatusAction(formData: FormData) {
       }
 
       const allowed = ALLOWED_TRANSITIONS[session.status];
-      if (!allowed.includes(status as SettableStatus)) {
+      if (!allowed.includes(status as Session["status"])) {
         setMeta({ rejected: "invalid_transition", sessionStatus: session.status });
         redirect(basePath);
       }
@@ -108,7 +105,7 @@ export async function setStatusAction(formData: FormData) {
         setMeta({ releasedRejectedPlan: true });
         redirect(basePath);
       }
-      transitionSession(sessionId, status as SettableStatus, { errorSummary, actorUserId: user.id });
+      transitionSession(sessionId, status as Session["status"], { errorSummary, actorUserId: user.id });
       redirect(basePath);
     }
   );

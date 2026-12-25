@@ -60,7 +60,7 @@ export function activeSessions(projectId: string, exceptSessionId?: string): Ses
 
 /** A planned autopilot session that has not started. */
 function plannedNotStarted(session: Session): boolean {
-  return Boolean(session.dispatchedTaskIds?.length) && (session.status === "approved" || session.status === "refining" || session.status === "pending_input");
+  return Boolean(session.dispatchedTaskIds?.length) && (session.status === "approved" || session.status === "refining");
 }
 
 /** Its plan waits for a person's decision. */
