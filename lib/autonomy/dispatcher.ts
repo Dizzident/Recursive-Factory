@@ -55,7 +55,7 @@ import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { PAUSED_WAIT_REASON, isDispatchPaused } from "@/lib/dispatch/pause";
 import { isProjectLocked, withProjectLock } from "@/lib/dispatch/lock";
 import { backoffMs, clearStartFailure, noteStartFailure, startNotBefore } from "@/lib/dispatch/start-backoff";
-import { noteUsageLimit, usageLimitedUntil } from "@/lib/dispatch/usage-limit";
+import { noteUsageLimit, usageLimitUnreadable, usageLimitedUntil } from "@/lib/dispatch/usage-limit";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   createAttentionItem,
@@ -552,6 +552,19 @@ function lookUpPriorWork(projectId: string, tasks: ImprovementTask[], checkout: 
   }
 }
 
+/**
+ * Whether a timed-out first plan may be run once more, read when the retry would start: no retry while new work is
+ * paused, under a usage limit or over budget (unless a person allowed the spend for every task). The budget counts every
+ * batch of the project being planned, as the dispatch pass does. It cannot see the timed-out run's cost: none is recorded.
+ */
+function mayRetryPlan(projectId: string, taskIds: string[]): boolean {
+  if (isDispatchPaused(projectId) || usageLimitedUntil() || usageLimitUnreadable()) return false;
+  if (taskIds.every((id) => getImprovementTask(id)?.spendApprovedAt)) return true;
+  const planning = [...batchesBeingPlanned].filter((batch) => batch.projectId === projectId).length;
+  const spend = checkSpend(loadPolicy(projectId).rules, projectId, estimateSessionCostUsd(projectId) * Math.max(1, planning));
+  return spend.outcome !== "ask";
+}
+
 /** Writes one plan. The first one consults the owners; a revision reuses what they said then. */
 function makePlan(
   projectId: string,
@@ -594,7 +607,8 @@ function makePlan(
           rejectedPlan: revision?.rejectedPlan,
           ownerAdvice: revision ? revision.ownerAdvice : owners?.advice,
           agentId: revision?.agentId,
-          checkout
+          checkout,
+          mayRetry: revision ? undefined : () => mayRetryPlan(projectId, tasks.map((task) => task.id))
         },
         deps.planRunner
       );
