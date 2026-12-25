@@ -1103,11 +1103,32 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-861: one immediate retry of a timed-out dispatched first plan, only if the pause, usage-limit and budget checks still allow it (accepted by the project owner on 2026-12-24)
 - [ ] it-861, person: review the edit of `lib/autonomy/dispatcher.ts` (`mayRetryPlan`)
 
+## it-545: record the security change log for human-accepted work (s-1480, 2026-12-25)
+
+- [x] Save the Security owner's review facts with the finished-work question (`securityReview`).
+- [x] On "Accept the work", queue a record task in fixed wording that asks before it starts; owner-approved only when Security approved the accepted commit and the branch has not moved.
+- [x] Redact Security's summary on the automatic path; recognise unapproved record tasks only while open.
+- [x] Tests (`tests/security-change-log-accepted.test.ts`) and documents.
+## it-845: unreadable CI job logs (s-1488, 2026-12-25)
+
+- [x] it-845: an unreadable job log is warned with the job id and a filtered error name and code, and counted as an `unknown` result (`tests/ci-watch-github.test.ts`, `tests/ci-watch.test.ts`)
+- [x] it-845: docs (`flows.md`, change log, Known gap)
+- [ ] it-845, person: after deployment, check that the `ci job log unreadable` lines carry `jobId`, `errorName` and `errorCode`, and that the project page still shows CI status for the branch
 ## it-896: design first for large changes (operator, 2026-12-25)
 
 - [x] it-896: a design-first task is planned alone and its session writes only a decision record with `## Slices`; once merged, each dispatcher pass queues one task per slice from the record the merge added (`lib/autonomy/design-first.ts`, `decisions/0043-design-first.md`, `tests/design-first.test.ts`)
 - [ ] it-896 follow-up: the planner marks an oversized plan as design first by itself
 - [ ] it-896 follow-up: owners' non-blocking comments on a design are copied into its slice tasks
+
+## it-818: decision rules (s-1499, 2026-12-25)
+
+- [x] it-818 slice 1a: stored decision rules (reject and always ask only), deterministic matching and limits, create and revoke checks; nothing calls it and nothing answers (decision 0044, `tests/decision-rules.test.ts`)
+- [ ] it-818 slice 1b, not built: the answers on the decision card, the rules list with Revoke (paged and capped, decision 0017) and the dashboard view
+- [ ] it-818 slice 1c, not built: any answering path. It first needs a person's recorded acceptance, then pause, budget, usage-limit, agent-host backoff and session-slot checks and a shared test that a rule is not a person
 ## it-880: change-log lines that say a change weakens nothing (s-1486, 2026-12-25)
 
 - [x] it-880: closed on the fail-closed path. No wording rule was added and no existing rule reworded; the word check and its double ask stay. The proposed weakening is recorded as not accepted (`docs/security/change-log.md`) and the unchecked claim as threat-model gap 71 (documents only; no code or test changed)
+
+## it-886: change-log evidence names its commit (s-1508, 2026-12-25)
+
+- [x] it-886: only the commit-naming sentence was added to the change-log rule in `AGENTS.md`. The repeated redoing of evidence each time `rf/integration` moves is not stopped: the part that would stop it was not built, and no person has accepted it (`docs/security/change-log.md`).

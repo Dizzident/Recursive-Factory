@@ -92,6 +92,150 @@ describe("job log download", () => {
   });
 });
 
+const thrown = (props: Record<string, unknown>) => Object.assign(new Error("thrown text"), props);
+
+/** Answers the log request by throwing, as a failed fetch does. */
+function throwOnLogs(github: FakeGithub, error: unknown): void {
+  github.override = (url) => {
+    if (url.pathname.endsWith("/logs")) throw error;
+    return undefined;
+  };
+}
+
+type Download = Awaited<ReturnType<typeof downloadGithubJobLog>>;
+const failure = (result: Download) => {
+  if (result.ok) throw new Error("expected a failed download");
+  return result;
+};
+
+/** A failed download carries no error object, message or stack, and neither the signed address nor the token. */
+function expectLabelOnly(result: Download): void {
+  for (const key of ["error", "message", "stack"]) expect(result).not.toHaveProperty(key);
+  expect(JSON.stringify(result)).not.toContain(SIGNATURE);
+  expect(JSON.stringify(result)).not.toContain(repo.accessToken);
+  expect(JSON.stringify(result)).not.toContain("thrown text");
+}
+
+describe("job log failure labels", () => {
+  it("names the status of a refused log address", async () => {
+    const github = fake();
+    github.override = () => new Response("{}", { status: 404 });
+    const result = await download();
+    expect(result).toEqual({ ok: false, reason: "GitHub responded with status 404.", errorName: "LogAddressStatus", errorCode: "404" });
+    expectLabelOnly(result);
+  });
+
+  it("names a refused redirect", async () => {
+    const github = fake();
+    redirectTo(github, `https://evil.example.com/7?sig=${SIGNATURE}`);
+    const result = await download();
+    expect(result).toEqual({ ok: false, reason: "The log redirect does not point to an allowed GitHub host.", errorName: "LogRedirectRefused" });
+    expectLabelOnly(result);
+  });
+
+  it("refuses the redirect when the host lookup throws, names the error and requests nothing more", async () => {
+    const github = fake();
+    const result = await download({
+      resolveHost: async () => {
+        throw Object.assign(new Error(`thrown text ${SIGNATURE} ${repo.accessToken}`), { code: "ENOTFOUND" });
+      }
+    });
+    expect(result).toEqual({ ok: false, reason: "The log redirect does not point to an allowed GitHub host.", errorName: "Error", errorCode: "ENOTFOUND" });
+    expectLabelOnly(result);
+    expect(github.requests).toHaveLength(1);
+    expect(github.requests.some((request) => request.url.includes(SIGNATURE))).toBe(false);
+  });
+
+  it("names the status of a refused download", async () => {
+    const github = fake();
+    github.override = (url) => (url.hostname === LOG_HOST ? new Response("no", { status: 500 }) : undefined);
+    const result = await download();
+    expect(result).toEqual({ ok: false, reason: "The log download responded with status 500.", errorName: "LogDownloadStatus", errorCode: "500" });
+    expectLabelOnly(result);
+  });
+
+  it.each(["over the limit", "without a body"])("names a log %s", async (which) => {
+    const github = fake();
+    if (which === "without a body") github.override = (url) => (url.hostname === LOG_HOST ? new Response(null) : undefined);
+    const result = await download(which === "over the limit" ? { maxBytes: 5 } : {});
+    expect(result).toEqual({ ok: false, reason: "The log is empty or over the size limit.", errorName: "LogUnusable" });
+    expectLabelOnly(result);
+  });
+
+  it.each([
+    ["a failed fetch with its cause's code", Object.assign(new TypeError(`thrown text ${SIGNATURE} ${repo.accessToken}`), { cause: { code: "ECONNRESET" } }), "TypeError", "ECONNRESET"],
+    ["a timeout with its numeric code", new DOMException("thrown text", "TimeoutError"), "TimeoutError", "23"]
+  ])("names %s", async (_name, error, errorName, errorCode) => {
+    const github = fake();
+    throwOnLogs(github, error);
+    const result = await download();
+    expect(result).toEqual({ ok: false, reason: "The log download failed.", errorName, errorCode });
+    expectLabelOnly(result);
+  });
+
+  it.each(["name", "code", "cause"])("never throws for an error whose %s cannot be read", async (key) => {
+    const hostile = Object.defineProperty({}, key, {
+      get: () => {
+        throw new Error(`thrown text ${SIGNATURE}`);
+      }
+    });
+    const github = fake();
+    throwOnLogs(github, hostile);
+    await expect(download()).resolves.toStrictEqual({ ok: false, reason: "The log download failed.", errorName: "UnknownError" });
+    github.override = () => undefined;
+    await expect(
+      download({
+        resolveHost: async () => {
+          throw hostile;
+        }
+      })
+    ).resolves.toStrictEqual({ ok: false, reason: "The log redirect does not point to an allowed GitHub host.", errorName: "UnknownError" });
+  });
+
+  it.each<[string, unknown]>([
+    ["a newline inside", "ab\ncd"],
+    ["a trailing newline", "abcd\n"],
+    ["a space", "ab cd"],
+    ["a Bearer prefix", "Bearer abcd"],
+    ["a Kelvin sign", "ab\u212Acd"],
+    ["a Cyrillic letter", "ab\u0430cd"],
+    ["an ANSI escape", "\u001b[31mabcd"],
+    ["40 characters", "a".repeat(40)],
+    ["41 characters", "a".repeat(41)],
+    ["nothing", ""],
+    ["NaN", Number.NaN],
+    ["Infinity", Number.POSITIVE_INFINITY],
+    ["an object that reads as allowed text", { toString: () => "allowed" }]
+  ])("drops a name or code with %s", async (_name, value) => {
+    const github = fake();
+    for (const [props, expected] of [
+      [{ name: value }, { errorName: "UnknownError" }],
+      [{ code: value }, { errorName: "Error" }],
+      [{ cause: { code: value } }, { errorName: "Error" }]
+    ]) {
+      throwOnLogs(github, thrown(props));
+      // toStrictEqual: a dropped code is left out, not set to undefined.
+      expect(failure(await download())).toStrictEqual({ ok: false, reason: "The log download failed.", ...expected });
+    }
+  });
+
+  it.each<[string, unknown, string]>([
+    ["39 characters", "a".repeat(39), "a".repeat(39)],
+    ["a positive number", 5, "5"],
+    ["a negative number", -1, "-1"]
+  ])("keeps a name or code of %s", async (_name, value, text) => {
+    const github = fake();
+    for (const [props, expected] of [
+      [{ name: value }, { errorName: text }],
+      [{ code: value }, { errorName: "Error", errorCode: text }],
+      [{ cause: { code: value } }, { errorName: "Error", errorCode: text }]
+    ] as const) {
+      throwOnLogs(github, thrown(props));
+      expect(failure(await download())).toStrictEqual({ ok: false, reason: "The log download failed.", ...expected });
+    }
+  });
+});
+
 describe("job list and notes", () => {
   it("counts each job's steps, only when GitHub sends them", async () => {
     const github = fake();

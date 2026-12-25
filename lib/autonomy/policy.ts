@@ -420,6 +420,7 @@ export const GATE_CODE_FILES: readonly string[] = [
   "lib/autonomy/finished-work.ts",
   "lib/developer-profile.ts",
   "lib/autonomy/decisions.ts",
+  "lib/autonomy/decision-rules.ts",
   "lib/playbooks/owner-review.ts",
   "lib/playbooks/owner-run.ts",
   "lib/playbooks/builder-instructions.ts",

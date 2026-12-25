@@ -60,6 +60,8 @@ export interface CiWatchResult {
   projects: number;
   queued: number;
   noted: number;
+  /** Red runs left unreported in this pass because a job log could not be read. */
+  unknown: number;
 }
 
 interface Pass {
@@ -69,6 +71,7 @@ interface Pass {
   logBytes: number;
   queued: number;
   noted: number;
+  unknown: number;
   resolveHost?: ResolveHost;
   /** Job lists by run id and notes by job id, so that each is read once in a pass. */
   jobs: Map<number, JobList>;
@@ -169,11 +172,14 @@ async function notStartedNote(repo: Repo, pass: Pass, jobs: GithubWorkflowJob[])
   return first;
 }
 
-/** Reads what failed and queues or notes a task. False when it could not be read and must be tried again. */
-async function reportFailure(repo: Repo, pass: Pass, branch: string, run: GithubWorkflowRunSummary): Promise<boolean> {
+/** `retry` and `unknown` (a job log that cannot be read) leave the run unreported, to be tried again. */
+type Report = "done" | "retry" | "unknown";
+
+/** Reads what failed and queues or notes a task. */
+async function reportFailure(repo: Repo, pass: Pass, branch: string, run: GithubWorkflowRunSummary): Promise<Report> {
   const context = { requestId: pass.requestId, projectId: repo.projectId, branch, runId: run.id };
   const listed = await readJobs(repo, pass, branch, run.id);
-  if (!listed) return false;
+  if (!listed) return "retry";
   const failed = failedJobs(listed.jobs);
   // A job without steps ran nothing and has no log: asking for one must not hold the report back.
   const logged = new Set(failed.slice(0, MAX_LOGS_PER_RUN).filter((job) => job.stepCount !== 0));
@@ -194,16 +200,27 @@ async function reportFailure(repo: Repo, pass: Pass, branch: string, run: Github
       resolveHost: pass.resolveHost
     });
     if (!log.ok) {
-      logger.warn("ci job log unreadable", { ...context, reason: log.reason, rateLimited: Boolean(log.rateLimited) });
-      if (log.rateLimited) throw new StopProject("rate_limited");
-      return false;
+      logger.warn("ci job log unreadable", {
+        ...context,
+        jobId: job.id,
+        result: "unknown",
+        errorName: log.errorName,
+        errorCode: log.errorCode,
+        reason: log.reason,
+        rateLimited: Boolean(log.rateLimited)
+      });
+      if (log.rateLimited) {
+        pass.unknown += 1;
+        throw new StopProject("rate_limited");
+      }
+      return "unknown";
     }
     pass.logBytes += log.bytes;
     jobs.push({ name: job.name, failedSteps: job.failedSteps, log: log.text, truncated: log.bytes > LOG_TAIL_BYTES });
   }
 
   // The project may have been deleted while GitHub was answering.
-  if (!getProjectById(repo.projectId)) return false;
+  if (!getProjectById(repo.projectId)) return "retry";
   const excerpt = buildCiExcerpt({ workflow: run.name, conclusion: run.conclusion!, jobs });
   const key = failureKey(branch, excerpt.failing);
   const url = ciRunUrl(repo.owner, repo.name, run.id);
@@ -214,10 +231,10 @@ async function reportFailure(repo: Repo, pass: Pass, branch: string, run: Github
   if (existing?.mergedIntoTaskId) existing = getImprovementTask(existing.mergedIntoTaskId) ?? existing;
   if (existing && isOpen(existing)) {
     if (addNote(existing, `the same failures at commit ${run.headSha}: ${url}`)) pass.noted += 1;
-    return true;
+    return "done";
   }
   // A deployed or rejected task answers for the runs that came before it was closed.
-  if (existing && Date.parse(run.createdAt) <= Date.parse(existing.updatedAt)) return true;
+  if (existing && Date.parse(run.createdAt) <= Date.parse(existing.updatedAt)) return "done";
   const task = createImprovementTaskFromPlaybook({
     projectId: repo.projectId,
     title: `Fix failing CI on ${branch} (${key.slice(0, 8)})`,
@@ -239,7 +256,7 @@ async function reportFailure(repo: Repo, pass: Pass, branch: string, run: Github
     pass.queued += 1;
     logger.info("ci fix task queued", { ...context, taskId: task.id });
   }
-  return true;
+  return "done";
 }
 
 async function watchBranch(repo: Repo, pass: Pass, branch: string): Promise<void> {
@@ -275,7 +292,9 @@ async function watchBranch(repo: Repo, pass: Pass, branch: string): Promise<void
   const ownKey = (run: GithubWorkflowRunSummary) => `${commitKey(run)}:notrun:${run.id}:${run.attempt}`;
   const isReported = (run: GithubWorkflowRunSummary) => entry.reported.includes(commitKey(run)) || entry.reported.includes(ownKey(run));
   const report = async (run: GithubWorkflowRunSummary) => {
-    if (!(await reportFailure(repo, pass, branch, run)) || !getProjectById(repo.projectId)) return;
+    const outcome = await reportFailure(repo, pass, branch, run);
+    if (outcome === "unknown") pass.unknown += 1;
+    if (outcome !== "done" || !getProjectById(repo.projectId)) return;
     const listed = pass.jobs.get(run.id);
     entry.reported = [...entry.reported, listed && startedNothing(listed) ? ownKey(run) : commitKey(run)];
     writeCiBranch(repo.projectId, branch, entry);
@@ -355,6 +374,7 @@ export async function runCiWatch(deps: CiWatchDeps = {}): Promise<CiWatchResult>
     logBytes: 0,
     queued: 0,
     noted: 0,
+    unknown: 0,
     resolveHost: deps.resolveHost,
     jobs: new Map(),
     notes: new Map(),
@@ -391,7 +411,7 @@ export async function runCiWatch(deps: CiWatchDeps = {}): Promise<CiWatchResult>
       else logger.error("ci watch failed for a project", { requestId: pass.requestId, projectId, ...serializeError(error) });
     }
   }
-  const result = { projects, queued: pass.queued, noted: pass.noted };
+  const result = { projects, queued: pass.queued, noted: pass.noted, unknown: pass.unknown };
   logger.info("ci watch pass", { requestId: pass.requestId, ...result });
   return result;
 }
