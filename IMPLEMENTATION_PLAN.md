@@ -1183,6 +1183,15 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-899: Instruction tasks ask for the change-log line and keep whole reasons (s-1506, 2026-12-25)
 
 - [x] it-899: a proposed rule's reason is cut only after a whole sentence (or a clause, for non-Security rules) or held with a notice, and instruction tasks ask for the security change-log line when the rule concerns Security (`tests/builder-instructions.test.ts`).
+## it-715: screenshots of the main pages for reviews (s-1552, 2026-12-25)
+
+- [x] it-715: a switch fixed to off (`lib/screenshots/switch.ts`) and a test of repository text; no renderer
+- [x] it-715: decision record 0047, with W1-W4 recorded as accepted by the project owner and not built, the overview row and the change-log line
+- [ ] it-715 follow-up (a): sandbox and renderer container (**needs a person's approval before it starts**)
+- [ ] it-715 follow-up (b): per-job test credentials, cleared by Security (**needs a person's approval before it starts**)
+- [ ] it-715 follow-up (c): review hook and picture input, after a person confirms with one real call that the CLI accepts images (**needs a person's approval before it starts**)
+- [ ] it-715 follow-up (d): the rest of the renderer, only where it needs none of W1-W4 (**needs a person's approval before it starts**)
+
 ## it-855: rules page, delegation, named delegate and project-owner mark (s-1544, 2026-12-25)
 
 - [ ] it-855 (read-only rules page): not built
@@ -1197,3 +1206,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-703: the related-work section of planner, build and follow-up prompts adds two advice sentences: name a partly overlapping session and the shared paths; the list is no reason to reduce any safeguard (`lib/related-work.ts`, `tests/related-work.test.ts`; not tried with a real model)
 - [ ] it-703 (other sessions' task descriptions in the prompt): not built; not accepted
 - [ ] it-703 (asking the plan to drop or narrow covered parts): not built; not accepted
+## Application update it-699 (s-1562)
+
+- [x] it-699: the `--no-renames` fix was already present in both changed-file readers; only the regression test `tests/protected-file-rename.test.ts` was added
