@@ -1231,3 +1231,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-967: re-take line citations to moved files (s-1587, 2026-12-25)
 
 - [x] it-967: `AGENTS.md:110` asks builders to re-take current line citations to a file whose lines their change moved (written only; `tests/agents-instructions.test.ts:378-389`)
+## Application update it-918 (s-1533)
+
+- [x] it-918: first-use refusal without SESSION_SECRET in production is tested; a start-time refusal is not delivered.
+## it-960: duplicate disk attention items (s-1584, 2026-12-25)
+
+- [x] it-960: added a regression test that the app's disk alert keeps one open item at 85, 95 and 96 percent (`tests/maintenance.test.ts`); the disk-alert prompt rule was not built, so playbooks can still raise duplicate disk items
