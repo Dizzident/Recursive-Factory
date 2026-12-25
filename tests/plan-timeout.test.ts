@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
@@ -8,14 +8,29 @@ vi.mock("@/lib/claude/one-shot", async (importOriginal) => ({
   runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" }))
 }));
 
-import { dispatchProject, holdTasksForBudget } from "@/lib/autonomy/dispatcher";
+import { dispatchProject, holdTasksForBudget, launchBatch, waitForPlanningForTests } from "@/lib/autonomy/dispatcher";
+import { failureCount } from "@/lib/autonomy/guards";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
+import { setBackgroundJobCapsProvider, waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
+import { runClaudeOneShot } from "@/lib/claude/one-shot";
+import { pauseDispatch } from "@/lib/dispatch/pause";
+import { noteUsageLimit } from "@/lib/dispatch/usage-limit";
 import { REASON_TEXT } from "@/lib/dispatch/cadence";
 import { writeDispatcherStatus } from "@/lib/dispatch/status";
 import { buildDispatcherSummary } from "@/lib/dispatch/summary";
-import { createImprovementTaskFromPlaybook, getImprovementTask, patchImprovementTask } from "@/lib/mock-db";
-import type { ClaudeOneShotFailureCode } from "@/lib/claude/one-shot";
-import { PROJECT, clearBusyProject, clearQueuedTasks } from "./autonomy-helpers";
+import {
+  createImprovementTaskFromPlaybook,
+  createSession,
+  getImprovementTask,
+  getSessionById,
+  installOwnerTemplatesForProject,
+  patchImprovementTask,
+  recordClaudeUsage,
+  setProjectMaxParallelSessions
+} from "@/lib/mock-db";
+import type { ClaudeOneShotFailureCode, ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
+import { queuePlanJob } from "@/lib/plan-job";
+import { PROJECT, clearBusyProject, clearQueuedTasks, setPolicy } from "./autonomy-helpers";
 
 const TIMEOUT_TEXT = "Planning timed out for queued work.";
 
@@ -27,6 +42,18 @@ function task(title: string) {
 
 function failingPlanner(code: ClaudeOneShotFailureCode, reason = "Claude did not respond within 180 seconds.") {
   return vi.fn(async () => ({ ok: false as const, code, reason }));
+}
+
+const timeout = { ok: false as const, code: "timeout" as const, reason: "Claude did not respond within 600 seconds." };
+const planned = {
+  ok: true as const,
+  text: JSON.stringify({ summary: "Do it", steps: ["Do the work"], newRepositories: [], filesToModify: 1, changedPaths: ["lib/project-user-runtime.ts"], testSuites: 1, assumptions: [] })
+};
+
+/** Answers each call with the next reply, and the last reply from then on. */
+function replies(...results: ClaudeOneShotResult[]) {
+  let call = 0;
+  return vi.fn(async (_input: ClaudeOneShotInput) => results[Math.min(call++, results.length - 1)]);
 }
 
 const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "rs-1", alreadyRunning: false }));
@@ -51,12 +78,13 @@ beforeEach(() => {
 });
 
 describe("a plan that times out", () => {
-  it("runs the planner once, holds the batch, counts one attempt and marks the hold", async () => {
+  it("runs the planner twice, holds the batch, counts one attempt and marks the hold", async () => {
     const { planRunner, failed, held } = await failThenLook("timeout");
 
     expect(failed).toMatchObject({ status: "failed", code: "failures" });
-    expect(planRunner).toHaveBeenCalledTimes(1);
+    expect(planRunner).toHaveBeenCalledTimes(2);
     expect(held).toMatchObject({ status: "queued", dispatchAttempts: 1, holdReason: "failure" });
+    expect(failureCount("task", held.id)).toBe(1);
     expect(held.holdUntil).toBeDefined();
     expect(held.planTimeoutHoldUntil).toBe(held.holdUntil);
   });
@@ -69,12 +97,12 @@ describe("a plan that times out", () => {
 
     for (let attempt = 1; attempt <= max; attempt += 1) {
       await dispatchProject(PROJECT, { planRunner, startAgent });
-      expect(planRunner).toHaveBeenCalledTimes(attempt);
+      expect(planRunner).toHaveBeenCalledTimes(attempt * 2);
       patchImprovementTask(queued.id, { holdUntil: new Date(Date.now() - 1000).toISOString() });
     }
 
     expect(await dispatchProject(PROJECT, { planRunner, startAgent })).toMatchObject({ status: "asked" });
-    expect(planRunner).toHaveBeenCalledTimes(max);
+    expect(planRunner).toHaveBeenCalledTimes(max * 2);
     expect(getImprovementTask(queued.id)).toMatchObject({ dispatchState: "blocked", dispatchAttempts: max });
   });
 
@@ -126,5 +154,126 @@ describe("a plan that fails for another reason", () => {
     expect(held.planTimeoutHoldUntil).toBeUndefined();
     expect(waiting).toEqual({ status: "waiting", reason: "the queued tasks are on hold", code: "failures", until: held.holdUntil });
     expect(buildDispatcherSummary(PROJECT).reason).toBe(REASON_TEXT.failures);
+  });
+});
+
+describe("the one retry of a timed-out first plan", () => {
+  afterEach(async () => {
+    setBackgroundJobCapsProvider(undefined);
+    await waitForBackgroundJobsForTests();
+  });
+
+  it("creates the session with no hold when the retry succeeds", async () => {
+    const queued = task("Tidy lib/a.ts");
+    const planRunner = replies(timeout, planned);
+    await dispatchProject(PROJECT, { planRunner, startAgent });
+
+    expect(planRunner).toHaveBeenCalledTimes(2);
+    const after = getImprovementTask(queued.id)!;
+    expect(after.status).toBe("testing");
+    expect(after.holdUntil).toBeUndefined();
+    expect(after.dispatchAttempts ?? 0).toBe(0);
+    expect(getSessionById(after.dispatchSessionId!)).toBeDefined();
+  });
+
+  it("holds without the timeout text when the retry fails another way", async () => {
+    const queued = task("Tidy lib/a.ts");
+    const planRunner = replies(timeout, { ok: false, code: "process_error", reason: "Claude CLI failed to run." });
+    await dispatchProject(PROJECT, { planRunner, startAgent });
+
+    expect(planRunner).toHaveBeenCalledTimes(2);
+    expect(getImprovementTask(queued.id)).toMatchObject({ dispatchAttempts: 1, holdReason: "failure" });
+    expect(getImprovementTask(queued.id)!.planTimeoutHoldUntil).toBeUndefined();
+  });
+
+  it("does not retry a failure that is not a timeout", async () => {
+    const { planRunner } = await failThenLook("process_error");
+    expect(planRunner).toHaveBeenCalledTimes(1);
+  });
+
+  // Each condition arises during the first run, after the dispatcher's earlier checks have passed.
+  it.each([
+    { name: "the budget is used up", arise: () => void recordClaudeUsage({ projectId: PROJECT, source: "plan", costUsd: 100_000 }) },
+    { name: "the subscription is at its usage limit", arise: () => void noteUsageLimit("Claude usage limit reached") },
+    { name: "new work is paused", arise: () => void pauseDispatch(PROJECT, "Cleaning up") }
+  ])("is not made when $name, and the batch is held as after one timeout", async ({ arise }) => {
+    const queued = task("Tidy lib/a.ts");
+    const planRunner = vi.fn(async () => {
+      arise();
+      return timeout;
+    });
+    await dispatchProject(PROJECT, { planRunner, startAgent });
+
+    expect(planRunner).toHaveBeenCalledTimes(1);
+    const held = getImprovementTask(queued.id)!;
+    expect(held).toMatchObject({ status: "queued", dispatchAttempts: 1, holdReason: "failure" });
+    expect(held.planTimeoutHoldUntil).toBe(held.holdUntil);
+    expect(failureCount("task", queued.id)).toBe(1);
+  });
+
+  it("is made over budget when a person allowed the spend for every task", async () => {
+    const queued = task("Tidy lib/a.ts");
+    patchImprovementTask(queued.id, { spendApprovedAt: new Date().toISOString() });
+    const planRunner = vi.fn(async () => {
+      recordClaudeUsage({ projectId: PROJECT, source: "plan", costUsd: 100_000 });
+      return timeout;
+    });
+    await dispatchProject(PROJECT, { planRunner, startAgent });
+
+    expect(planRunner).toHaveBeenCalledTimes(2);
+  });
+
+  // A new project's session estimate is $2. Both batches are still being planned when the budget check runs.
+  it.each([
+    { name: "one estimate but not two", room: 3, calls: 2 },
+    { name: "both", room: 5, calls: 4 }
+  ])("counts every batch being planned: room for $name", async ({ room, calls }) => {
+    setPolicy("balanced", { spend: { dailyUsd: 100, monthlyUsd: 1000 } });
+    setProjectMaxParallelSessions(PROJECT, 2);
+    setBackgroundJobCapsProvider(() => ({ general: 1, plan: 2 }));
+    task("Tidy lib/aaa/one.ts");
+    task("Tidy lib/bbb/two.ts");
+    let started = 0;
+    let bothStarted: () => void;
+    const both = new Promise<void>((resolve) => (bothStarted = resolve));
+    const planRunner = vi.fn(async () => {
+      started += 1;
+      if (started === 2) {
+        recordClaudeUsage({ projectId: PROJECT, source: "plan", costUsd: 100 - room });
+        bothStarted();
+      }
+      await both;
+      return timeout;
+    });
+    await dispatchProject(PROJECT, { planRunner, startAgent }, { outsideLock: true });
+    await waitForPlanningForTests();
+
+    expect(planRunner).toHaveBeenCalledTimes(calls);
+  });
+
+  it("is not made for a revision", async () => {
+    installOwnerTemplatesForProject(PROJECT, { enableSchedules: false });
+    setPolicy("balanced");
+    const oneShot = async (input: ClaudeOneShotInput): Promise<ClaudeOneShotResult> => {
+      const consult = (input.jsonSchema as { required?: string[] }).required?.includes("answer");
+      return { ok: true, text: JSON.stringify(consult ? { answer: "Keep it small.", sources: [], confidence: "high" } : { decision: "request_changes", summary: "No.", reasons: ["Keep per-project users"] }) };
+    };
+    const planRunner = replies(planned, timeout);
+    await launchBatch(PROJECT, [task("Change the sandbox in lib/project-user-runtime.ts")], { planRunner, startAgent, owner: { oneShot } });
+
+    // The first plan and one revision, which timed out and was not run again.
+    expect(planRunner).toHaveBeenCalledTimes(2);
+  });
+
+  it("is not made for a manual plan", async () => {
+    const runner = vi.mocked(runClaudeOneShot);
+    runner.mockClear();
+    runner.mockImplementation(async (input) => (input.usageSource === "plan" ? timeout : { ok: false, code: "claude_error", reason: "no consult" }));
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Tidy lib/a.ts" });
+    queuePlanJob({ sessionId: session.id, requesterId: "u-admin", refinement: "", requestId: "req-1" });
+    await waitForBackgroundJobsForTests();
+    await vi.waitFor(() => expect(getSessionById(session.id)!.planJob?.state).toBe("failed"));
+
+    expect(runner.mock.calls.filter(([input]) => input.usageSource === "plan")).toHaveLength(1);
   });
 });

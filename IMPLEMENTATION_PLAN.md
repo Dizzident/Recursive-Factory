@@ -1099,8 +1099,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## Planning limits and retry (it-861, s-1481)
 
 - [x] it-861: every planner run logs its duration, including a timed-out, failed, thrown or unparseable one
-- [ ] it-861: planner limits of 600 s and 30 turns are not built in this change; a decision record of 2026-12-24 19:02 UTC records an acceptance entered by Claude; not in force until a change builds them and the checks in the approval's conditions are met
-- [ ] it-861: one immediate retry of a timed-out dispatched first plan is not built in this change; a decision record of 2026-12-24 19:02 UTC records an acceptance entered by Claude; not in force until a change builds it and the checks in the approval's conditions are met
+- [x] it-861: planner limits of 600 s and 30 turns (accepted by the project owner on 2026-12-24)
+- [x] it-861: one immediate retry of a timed-out dispatched first plan, only if the pause, usage-limit and budget checks still allow it (accepted by the project owner on 2026-12-24)
+- [ ] it-861, person: review the edit of `lib/autonomy/dispatcher.ts` (`mayRetryPlan`)
 
 ## it-896: design first for large changes (operator, 2026-12-25)
 

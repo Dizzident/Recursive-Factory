@@ -22,9 +22,9 @@ import type { PlanSummary, PriorWorkReference, Session, SessionContext } from "@
 
 const logger = getLogger("claude.session-plan");
 
-/** The planner's own run limits, the same values as the one-shot defaults (docs/architecture/flows.md, "Planning"). */
-export const PLAN_TIMEOUT_MS = 180_000;
-export const PLAN_MAX_TURNS = 15;
+/** The planner's own run limits, above the one-shot defaults: large plans need them (docs/architecture/flows.md, "Planning"). */
+export const PLAN_TIMEOUT_MS = 600_000;
+export const PLAN_MAX_TURNS = 30;
 
 const MAX_STEPS = 30;
 const MAX_LIST_ITEMS = 10;
@@ -66,6 +66,8 @@ export interface SessionPlanInput {
   sessionId?: string;
   /** The read-only copy of the code the session will start from (lib/plan-checkout.ts). */
   checkout?: { cwd: string; baseBranch: string; baseCommit?: string };
+  /** Asked after a timed-out run: true runs the planner once more. Without it there is no retry. */
+  mayRetry?: () => boolean;
 }
 
 export type SessionPlanResult =
@@ -413,18 +415,19 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     excludeBrief: input.rejectedPlan?.trim() ? input.prompt : undefined,
     baseBranch: input.checkout?.baseBranch
   });
-  const startedAt = Date.now();
+  const context = { requestId: input.requestId, projectId: input.projectId, sessionId: input.sessionId };
+  let startedAt = Date.now();
+  let attempt = 0;
   const timing = () => ({
-    requestId: input.requestId,
-    projectId: input.projectId,
-    sessionId: input.sessionId,
+    ...context,
     durationMs: Date.now() - startedAt,
     timeoutMs: PLAN_TIMEOUT_MS,
-    maxTurns: PLAN_MAX_TURNS
+    maxTurns: PLAN_MAX_TURNS,
+    attempt
   });
   // The code only: a failure's reason and the reply can carry CLI output.
   const logFailed = (failureCode: string) => logger.warn("plan failed", { ...timing(), failureCode });
-  const result = await runner({
+  const request: ClaudeOneShotInput = {
     projectId: input.projectId,
     timeoutMs: PLAN_TIMEOUT_MS,
     maxTurns: PLAN_MAX_TURNS,
@@ -436,13 +439,33 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     systemPrompt: baseInstructions({ agentId: input.agentId }),
     requestId: input.requestId,
     sessionId: input.sessionId
-  }).catch((error: unknown) => {
-    logFailed("runner_threw");
-    throw error;
-  });
+  };
+  const run = async () => {
+    startedAt = Date.now();
+    attempt += 1;
+    const reply = await runner(request).catch((error: unknown) => {
+      logFailed("runner_threw");
+      throw error;
+    });
+    if (!reply.ok) logFailed(reply.code);
+    return reply;
+  };
+  // A check that cannot be made refuses the retry.
+  const mayRetry = () => {
+    try {
+      return input.mayRetry?.() === true;
+    } catch (error) {
+      logger.warn("plan retry check failed", { ...context, error: serializeError(error) });
+      return false;
+    }
+  };
+
+  let result = await run();
+  if (!result.ok && result.code === "timeout" && mayRetry()) {
+    result = await run();
+  }
 
   if (!result.ok) {
-    logFailed(result.code);
     return { ok: false, reason: result.reason, authUnavailable: result.code === "auth_unavailable", ...(result.code === "timeout" ? { timedOut: true } : {}) };
   }
 

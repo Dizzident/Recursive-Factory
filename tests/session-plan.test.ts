@@ -42,7 +42,7 @@ const acceptanceSentence =
 const failClosedSentence = "When no person has accepted it, the builder takes the stricter fail-closed option and records the weakening as not accepted.";
 
 describe("the planner's run limits", () => {
-  it("allows 15 turns and times out at 180 seconds through the real one-shot runner", async () => {
+  it("allows 30 turns and times out at 600 seconds through the real one-shot runner", async () => {
     vi.useFakeTimers();
     try {
       const child = Object.assign(new EventEmitter(), {
@@ -61,14 +61,14 @@ describe("the planner's run limits", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(spawnImpl).toHaveBeenCalledTimes(1);
       const args = spawnImpl.mock.calls[0][1];
-      expect(args[args.indexOf("--max-turns") + 1]).toBe("15");
+      expect(args[args.indexOf("--max-turns") + 1]).toBe("30");
 
-      await vi.advanceTimersByTimeAsync(179_999);
+      await vi.advanceTimersByTimeAsync(599_999);
       expect(settled).not.toHaveBeenCalled();
       expect(child.kill).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(1);
-      await expect(pending).resolves.toMatchObject({ ok: false, reason: "Claude did not respond within 180 seconds." });
+      await expect(pending).resolves.toMatchObject({ ok: false, reason: "Claude did not respond within 600 seconds." });
       expect(child.kill).toHaveBeenCalledWith("SIGTERM");
     } finally {
       vi.useRealTimers();
@@ -82,8 +82,8 @@ describe("what the planner asks of its runner and reports", () => {
   it("passes its own limits", async () => {
     const runner = vi.fn(success);
     await generateSessionPlan(baseInput, runner);
-    expect([PLAN_TIMEOUT_MS, PLAN_MAX_TURNS]).toEqual([180_000, 15]);
-    expect(runner).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ timeoutMs: 180_000, maxTurns: 15 }));
+    expect([PLAN_TIMEOUT_MS, PLAN_MAX_TURNS]).toEqual([600_000, 30]);
+    expect(runner).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ timeoutMs: 600_000, maxTurns: 30 }));
   });
 
   it("marks only the runner's timeout code, not a message that reads like one", async () => {
@@ -105,8 +105,9 @@ describe("what the planner asks of its runner and reports", () => {
         projectId: baseInput.projectId,
         sessionId: "s-9",
         durationMs: 4200,
-        timeoutMs: 180_000,
-        maxTurns: 15
+        timeoutMs: 600_000,
+        maxTurns: 30,
+        attempt: 1
       });
     } finally {
       vi.useRealTimers();
@@ -135,14 +136,73 @@ describe("what the planner asks of its runner and reports", () => {
         projectId: baseInput.projectId,
         sessionId: "s-9",
         durationMs: 4200,
-        timeoutMs: 180_000,
-        maxTurns: 15,
+        timeoutMs: 600_000,
+        maxTurns: 30,
+        attempt: 1,
         failureCode
       });
     } finally {
       vi.useRealTimers();
       warn.mockRestore();
     }
+  });
+
+  const timedOut = { ok: false as const, code: "timeout" as const, reason: "Claude did not respond within 600 seconds." };
+  const timedOutResult = { ok: false, reason: timedOut.reason, authUnavailable: false, timedOut: true };
+
+  it("does not retry a timeout when the caller gives no retry check", async () => {
+    const runner = vi.fn(async () => timedOut);
+    expect(await generateSessionPlan(baseInput, runner)).toEqual(timedOutResult);
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { name: "refuses", mayRetry: () => false },
+    {
+      name: "throws",
+      mayRetry: (): boolean => {
+        throw new Error("cannot read the budget");
+      }
+    }
+  ])("does not retry when the retry check $name", async ({ mayRetry }) => {
+    const runner = vi.fn(async () => timedOut);
+    expect(await generateSessionPlan({ ...baseInput, mayRetry }, runner)).toEqual(timedOutResult);
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs a retry check that throws", async () => {
+    const warn = vi.spyOn(Object.getPrototypeOf(getLogger("test")) as ReturnType<typeof getLogger>, "warn");
+    try {
+      const mayRetry = (): boolean => {
+        throw new Error("cannot read the budget");
+      };
+      await generateSessionPlan({ ...baseInput, mayRetry }, async () => timedOut);
+      expect(warn).toHaveBeenCalledWith("plan retry check failed", expect.objectContaining({ error: expect.objectContaining({ message: "cannot read the budget" }) }));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("retries a timeout once and never twice, numbering each run in the log", async () => {
+    const warn = vi.spyOn(Object.getPrototypeOf(getLogger("test")) as ReturnType<typeof getLogger>, "warn");
+    try {
+      const runner = vi.fn(async () => timedOut);
+      const mayRetry = vi.fn(() => true);
+      expect(await generateSessionPlan({ ...baseInput, mayRetry }, runner)).toEqual(timedOutResult);
+      expect(runner).toHaveBeenCalledTimes(2);
+      expect(mayRetry).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls.filter(([message]) => message === "plan failed").map(([, context]) => (context as { attempt: number }).attempt)).toEqual([1, 2]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("does not ask to retry a failure that is not a timeout", async () => {
+    const runner = vi.fn(async () => ({ ok: false as const, code: "process_error" as const, reason: "x" }));
+    const mayRetry = vi.fn(() => true);
+    await generateSessionPlan({ ...baseInput, mayRetry }, runner);
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(mayRetry).not.toHaveBeenCalled();
   });
 
   it("leaves a one-shot caller without overrides on the defaults", async () => {
