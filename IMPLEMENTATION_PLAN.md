@@ -1218,9 +1218,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 ## it-892: reuse of the finished-work review at a merge (s-1510, 2026-12-25)
 
-- [x] it-892 (shadow mode): a merge review logs whether the finished-work review could have been reused; nothing is skipped (`lib/integration-review.ts`, `tests/integration-review-shadow.test.ts`, `docs/decisions/0048-finished-review-reuse-shadow-mode.md`)
-- [ ] it-892 (reusing the review on a moved base): not built; not accepted
-- [ ] it-892 (an earlier acceptance covering protected files): not built; not accepted
+- [x] it-892 (shadow mode): a merge review logs whether the finished-work review could have been reused; nothing is skipped (`lib/integration-review.ts:137-139`, `tests/integration-review-shadow.test.ts`, `docs/decisions/0048-finished-review-reuse-shadow-mode.md`)
+- [ ] it-892 (reusing the review on a moved base): not built; not accepted (`lib/integration-review.ts:137-139`)
+- [ ] it-892 (an earlier acceptance covering protected files): not built; not accepted (`lib/integration-review.ts:134`, `:158`)
 ## Application update it-950 (s-1572)
 
 - [x] it-950: fail-closed form only: no builder rule was changed and the new rule was not added (shortening not accepted by any person); added a format test for the Architect's instruction file
