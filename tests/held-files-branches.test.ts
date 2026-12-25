@@ -89,7 +89,7 @@ function onMain(files: Record<string, string | null>) {
 
 /** An accepted-to-be session with its own worktree on its own branch. */
 function sessionWithWork(files: Record<string, string | null>) {
-  const session = createSession({ projectId: PROJECT, userId: ADMIN.id, agentId: "a-fullstack", initialPrompt: "Add caching" });
+  const session = createSession({ projectId: PROJECT, userId: ADMIN.id, initialPrompt: "Add caching" });
   const branch = `rf/session-${session.id}`;
   const worktree = join(codeRoot, PROJECT, "worktrees", session.id);
   git(shared(), "worktree", "add", "-q", "-b", branch, worktree, `origin/${parent().defaultBranch}`);

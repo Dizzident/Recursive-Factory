@@ -1,10 +1,12 @@
+import { SETUP_RECORD_MESSAGE } from "@/lib/setup-record";
+import { baseInstructions } from "@/lib/developer-profile";
 import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   createPlaybookRun,
-  getAgentById,
+  hasUsableSetupRecord,
   getCurrentPlaybookVersionNumber,
   getPlaybook,
   getPlaybookRun,
@@ -173,9 +175,8 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
 
   try {
     const project = getProjectById(playbook.projectId);
-    const agent = getAgentById(playbook.agentId);
-    if (!project || !agent) {
-      fail("failed", !project ? "The project no longer exists." : "The playbook's agent no longer exists.");
+    if (!project || !hasUsableSetupRecord(playbook.projectId, playbook.agentId, "exists")) {
+      fail("failed", !project ? "The project no longer exists." : SETUP_RECORD_MESSAGE);
       return;
     }
 
@@ -221,7 +222,7 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
       projectId: playbook.projectId,
       cwd: codeRoot,
       prompt,
-      systemPrompt: buildPlaybookSystemPrompt(agent.systemPrompt, playbook),
+      systemPrompt: buildPlaybookSystemPrompt(baseInstructions(playbook), playbook),
       jsonSchema: reportSchemaFor(playbook),
       maxTurns: playbook.budget.maxTurns,
       maxBudgetUsd: playbook.budget.maxBudgetUsd,

@@ -3,13 +3,14 @@
  * backlog, and store a report. Findings are written by code; a model call only words causes and suggests backlog
  * changes, and runs only when what is stuck (or the reviewer's latest report) changed.
  */
+import { baseInstructions } from "@/lib/developer-profile";
 import { checkSpend } from "@/lib/autonomy/guards";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { noteUsageLimit, usageLimitedUntil } from "@/lib/dispatch/usage-limit";
 import { getLogger } from "@/lib/logging/logger";
-import { getAgentById, getImprovementTask, listOpenImprovementTasksForProject } from "@/lib/mock-db";
+import { getImprovementTask, listOpenImprovementTasksForProject } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
 import { ADVICE_SCHEMA, buildPromptParts, fingerprintOf, latestReviewerRun, parseAdvice, SUGGESTION_SENTENCES } from "@/lib/team-manager/advise";
 import type { Advice } from "@/lib/team-manager/advise";
@@ -102,7 +103,6 @@ export async function executeTeamManagerRun(input: TeamManagerRunInput): Promise
     skipped = "Model advice was skipped: the call failed twice for what is stuck now.";
   } else if ((findings.length || reviewerRunId) && fingerprint !== state.fingerprint) {
     const parts = await buildPromptParts({ project, playbook, findings, now, logDir: input.deps?.logDir });
-    const agent = getAgentById(playbook.agentId);
     // Checked right before the call: a scheduled run passes no other gate.
     const spend = checkSpend(loadPolicy(project.id).rules, project.id, playbook.budget.maxBudgetUsd, now);
     if (spend.outcome === "ask") {
@@ -113,7 +113,7 @@ export async function executeTeamManagerRun(input: TeamManagerRunInput): Promise
       call = await (input.oneShot ?? runClaudeOneShot)({
         projectId: project.id,
         prompt: renderTemplate(playbook.promptTemplate, { ...parts, project_name: project.name, now: now.toISOString() }),
-        systemPrompt: [agent?.systemPrompt.trim(), playbook.instructions.trim(), "Respond with the structured answer only, as defined by the output schema."].filter(Boolean).join("\n\n"),
+        systemPrompt: [baseInstructions(playbook), playbook.instructions.trim(), "Respond with the structured answer only, as defined by the output schema."].filter(Boolean).join("\n\n"),
         jsonSchema: ADVICE_SCHEMA,
         noTools: true,
         maxTurns: playbook.budget.maxTurns,

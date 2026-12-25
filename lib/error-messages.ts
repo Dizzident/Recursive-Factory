@@ -4,6 +4,7 @@
  * Actions put codes in the address and those pages show the sentence for each code. The `error` value itself is never
  * shown: an unrecognised one gets one fixed fallback. No server imports: this module only maps text to text.
  */
+import { SETUP_RECORD_MESSAGE } from "@/lib/setup-record";
 import { MAX_PATTERNS } from "@/lib/playbooks/ownership";
 import { PLAYBOOK_LIMITS } from "@/lib/playbooks/validation";
 
@@ -70,7 +71,7 @@ const ENTRIES: readonly Entry[] = [
   { code: "model_invalid", match: /^Model may only contain /, sentence: "Model has characters that are not allowed. Use letters, digits and . _ : - [ ]." },
   // validatePlaybookReferences (lib/mock-db.ts)
   { code: "project_missing", match: "Project does not exist.", sentence: "Project does not exist. Choose another project." },
-  { code: "agent_unavailable", match: "Agent does not exist or is inactive.", sentence: "Agent is not available. Choose an active agent." },
+  { code: "setup_record_missing", match: SETUP_RECORD_MESSAGE, sentence: SETUP_RECORD_MESSAGE },
   {
     code: "owned_overlap",
     match: /^"[\s\S]*" overlaps [\s\S]* already owns\. Only one playbook may own a path\.$/,
@@ -104,6 +105,7 @@ const ENTRIES: readonly Entry[] = [
   // Codes the actions put in the address themselves.
   { code: "not_found", match: "Playbook not found.", sentence: "Playbook not found. Open the playbook list and choose another." },
   { code: "invalid_update", sentence: "Unable to apply task update. Reload the page and try again." },
+  { code: "task_state_refused", sentence: "This task can no longer be changed that way. Reload the page to see its current state." },
   { code: "use_proposal_actions", sentence: "Playbook updates are approved or rejected through their proposal. Use the buttons in the task detail." }
 ];
 

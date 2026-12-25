@@ -63,7 +63,7 @@ function advanceMain(file: string) {
 const select = (requestedBase?: string) => resolveSessionBase({ projectId: PROJECT, sharedRepoPath: shared(), defaultBranch: main(), requestedBase, mode: "real" });
 
 function session(prompt = "Do the work") {
-  return createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: prompt }).id;
+  return createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: prompt }).id;
 }
 
 const workspace = (sessionId: string) => prepareSessionWorkspace(sessionId, { mode: "real", skipInstall: true });

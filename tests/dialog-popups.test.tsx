@@ -23,7 +23,6 @@ vi.mock("@/lib/auth", () => {
 vi.mock("@/lib/agent-host/paused", () => ({ listPausedConversations: async () => [] }));
 
 import AdminPage from "@/app/(workspace)/admin/page";
-import AgentsPage from "@/app/(workspace)/agents/page";
 import ProjectOverviewPage from "@/app/(workspace)/projects/[projectId]/page";
 import ProjectsPage from "@/app/(workspace)/projects/page";
 import { PermissionDialog } from "@/app/components/permission-dialog";
@@ -209,12 +208,6 @@ it.each([
     "/admin?tab=userManagement",
     () => AdminPage({ searchParams: Promise.resolve({ modal: "editUserRoleModal", editUserId: "u-power" }) })
   ],
-  ["Create Agent", "/agents", () => AgentsPage({ searchParams: Promise.resolve({ modal: "createAgentModal" }) })],
-  [
-    "Save Version Note",
-    "/agents?agentId=a-security",
-    () => AgentsPage({ searchParams: Promise.resolve({ modal: "saveVersionNoteModal", agentId: "a-security" }) })
-  ]
 ])("the %s pop-up is named by its title and closes to %s on Escape", async (heading, closeHref, page) => {
   const found = dialogsIn(await page());
   expect(found).toHaveLength(1);

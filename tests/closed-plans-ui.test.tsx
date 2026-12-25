@@ -100,7 +100,7 @@ const params = Promise.resolve({ projectId: PROJECT });
 const query = (value: Record<string, string> = {}) => Promise.resolve(value);
 
 function closedSession(reason: NonNullable<Session["closedReason"]> = "gave_way") {
-  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Closed plan" });
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Closed plan" });
   setSessionPlan(session.id, "Steps:\n1. Work");
   transitionSessionStatus(session.id, "failed", { errorSummary: "x", skipReflection: true });
   patchSession(session.id, { closedReason: reason });
@@ -177,7 +177,7 @@ describe("restart refusals", () => {
   });
 
   it("refuses a stream when the plan is closed while it is being prepared", async () => {
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Waiting plan" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Waiting plan" });
     setSessionPlan(session.id, "Steps");
     during.auth = () => patchSession(session.id, { closedReason: "gave_way" });
     const response = await openStream(new Request(`http://localhost/api/claude/stream?projectId=${PROJECT}&sessionId=${session.id}&tabId=t`));
@@ -187,7 +187,7 @@ describe("restart refusals", () => {
 
   it("holds a waiting plan's slot while its conversation starts, so it is not released underneath", async () => {
     during.auth = undefined;
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Waiting plan" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Waiting plan" });
     setSessionPlan(session.id, "Steps");
     const response = await openStream(new Request(`http://localhost/api/claude/stream?projectId=${PROJECT}&sessionId=${session.id}&tabId=t`));
     await response.text();
@@ -197,7 +197,7 @@ describe("restart refusals", () => {
 
   it("gives the slot back when a later step of the start throws", async () => {
     during.auth = undefined;
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Waiting plan" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Waiting plan" });
     setSessionPlan(session.id, "Steps");
     vi.mocked(detectPlanDrift).mockImplementationOnce(() => {
       expect(isSlotReserved(session.id)).toBe(true);
@@ -262,7 +262,7 @@ describe("the waiting list names what holds a batch back", () => {
     return renderToStaticMarkup(<ParallelSessionsPanel projectId={PROJECT} summary={buildParallelSummary(PROJECT)} />);
   };
   const planned = () => {
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Improvement: the holder" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Improvement: the holder" });
     setSessionPlan(session.id, "Steps");
     return session.id;
   };
@@ -298,7 +298,7 @@ describe("the pipeline's note", () => {
 
 describe("the give-way question", () => {
   function question() {
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "x" });
     return requestDecision({
       projectId: PROJECT,
       dedupeKey: `release:${session.id}:0`,

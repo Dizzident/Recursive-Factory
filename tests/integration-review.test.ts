@@ -116,7 +116,7 @@ let queued = 0;
 
 /** An accepted session on `branch`, queued for integration. */
 function queue(branch: string, record?: Partial<SessionReviewRecord>) {
-  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: `Work on ${branch}` });
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: `Work on ${branch}` });
   setSessionPlan(session.id, "Steps:\n1. Do it");
   patchSession(session.id, { branchName: branch });
   transitionSessionStatus(session.id, "completed");

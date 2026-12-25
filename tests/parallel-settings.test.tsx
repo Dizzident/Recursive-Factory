@@ -278,11 +278,11 @@ describe("project page panel", () => {
       if (session.status === "executing") transitionSessionStatus(session.id, "completed");
     }
     setProjectMaxParallelSessions(projectId, 2);
-    const running = createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Add caching" });
+    const running = createSession({ projectId, userId: "u-admin", initialPrompt: "Add caching" });
     setSessionPlan(running.id, "Steps:\n1. Do it");
     transitionSessionStatus(running.id, "executing");
     patchSession(running.id, { areas: ["lib/cache"], branchName: "rf/session-x" });
-    const waiting = createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Change the cache too" });
+    const waiting = createSession({ projectId, userId: "u-admin", initialPrompt: "Change the cache too" });
     setSessionPlan(waiting.id, "Steps:\n1. Do it");
     patchSession(waiting.id, { autoStart: true, waitReason: "Waiting for the other: both change lib/cache." });
     writeMetadataValue(`dispatch_waiting:${projectId}`, JSON.stringify([{ taskIds: ["it-9"], title: "Fix retries", areas: ["lib/x"], reason: "No free session slot." }]));

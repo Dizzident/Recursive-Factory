@@ -202,7 +202,7 @@ describe("data collectors", () => {
   });
 
   it("compares what reflection cost with what became of the tasks reflections filed", () => {
-    const session = createSession({ projectId: "p-recursive-core", userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+    const session = createSession({ projectId: "p-recursive-core", userId: "u-admin", initialPrompt: "x" });
     const filed = recordSessionReflection(
       session.id,
       "r",
@@ -367,7 +367,6 @@ describe("runCollectors", () => {
     const session = createSession({
       projectId: "p-recursive-core",
       userId: "u-power",
-      agentId: "a-fullstack",
       initialPrompt: "Fix lib/a.ts per https://example.test/docs (v2.14.3, 290dbd1); ask dev@example.test"
     });
     transitionSessionStatus(session.id, "executing");
@@ -395,7 +394,7 @@ describe("sessions collector: plans closed without work", () => {
   /** A project with one completed session, so the success rate shows whether anything else was counted. */
   function projectWithCompletedSession() {
     const factory = makeFactoryProject();
-    const add = () => createSession({ projectId: factory.id, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+    const add = () => createSession({ projectId: factory.id, userId: "u-admin", initialPrompt: "x" });
     transitionSessionStatus(add().id, "completed", { skipReflection: true });
     const dispatched = () => {
       const session = add();

@@ -182,7 +182,7 @@ describe("splitting an oversized plan", () => {
   /** An approved, not started session with two tasks, for calling the split directly. */
   function plannedSession(taskCount = 2) {
     const tasks = two().slice(0, taskCount);
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Improvements" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Improvements" });
     setSessionPlan(session.id, "Steps:\n1. Work");
     patchSession(session.id, { dispatchedTaskIds: tasks.map((entry) => entry.id), type: "improvement" });
     for (const { id } of tasks) patchImprovementTask(id, { status: "testing", dispatchSessionId: session.id });
@@ -306,7 +306,7 @@ describe("splitting after the owners' review", () => {
   ])("still asks after the owners approve, when %s asked about the larger plan", async (label, ruleId) => {
     const planned = async (carried: boolean) => {
       const owned = task("Change lib/mock-db.ts");
-      const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Improvement" });
+      const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Improvement" });
       setSessionPlan(session.id, "Work");
       patchSession(session.id, { dispatchedTaskIds: [owned.id], type: "improvement" });
       patchImprovementTask(owned.id, {
@@ -336,7 +336,7 @@ describe("splitting after the owners' review", () => {
   it("only marks a sent-back task to go alone when nothing would have asked, or nothing is split", () => {
     const planned = (count: number) => {
       const tasks = two().slice(0, count);
-      const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Improvements" });
+      const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Improvements" });
       for (const { id } of tasks) patchImprovementTask(id, { status: "testing", dispatchSessionId: session.id });
       patchSession(session.id, { dispatchedTaskIds: tasks.map((entry) => entry.id) });
       return { sessionId: session.id, tasks };

@@ -12,7 +12,6 @@ import { FeedbackSlot, isRecent } from "@/components/feedback-slot";
 import { GradeBadge, PlaybookVersionHistory, ProposalCard } from "@/components/playbook-loop-panels";
 import {
   getPlaybook,
-  listAgents,
   listAllProjects,
   getScopedPlaybookRun,
   pageInstructionProposals,
@@ -405,7 +404,6 @@ export default async function PlaybookDetailPage({
           action={updatePlaybookAction}
           playbook={playbook}
           projects={projects}
-          agents={listAgents().filter((agent) => agent.isActive || agent.id === playbook.agentId)}
           submitLabel="Save changes"
         />
         <form action={deletePlaybookAction} className="mt-6 border-t border-neutral-900 pt-4">

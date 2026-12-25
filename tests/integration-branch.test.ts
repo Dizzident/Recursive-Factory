@@ -120,7 +120,7 @@ function branchWith(repo: string, branch: string, file: string, content: string)
 }
 
 function acceptedSession(branch: string) {
-  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: `Work on ${branch}` });
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: `Work on ${branch}` });
   setSessionPlan(session.id, "Steps:\n1. Do it");
   patchSession(session.id, { branchName: branch });
   transitionSessionStatus(session.id, "completed");
@@ -180,13 +180,13 @@ describe("when integration applies", () => {
     expect(getSessionById(single)?.integrationState).toBeUndefined();
 
     setProjectMaxParallelSessions(PROJECT, 2);
-    const noBranch = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "legacy" });
+    const noBranch = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "legacy" });
     expect(enqueueIntegration(noBranch.id)).toBe(false);
     expect(enqueueIntegration(acceptedSession("rf/session-y"))).toBe(true);
   });
 
   it("queues a session when it is accepted", () => {
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Work" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Work" });
     setSessionPlan(session.id, "Steps:\n1. x");
     patchSession(session.id, { branchName: "rf/session-z" });
     transitionSession(session.id, "completed");

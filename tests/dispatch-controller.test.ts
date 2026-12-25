@@ -59,7 +59,7 @@ afterEach(() => {
 });
 
 function executing() {
-  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "x" });
   setSessionPlan(session.id, "Steps:\n1. x");
   transitionSessionStatus(session.id, "executing");
   return session.id;

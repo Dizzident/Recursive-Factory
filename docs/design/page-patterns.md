@@ -20,7 +20,7 @@ Title and one-line subtitle, primary action on the right, a success or error mes
 
 ## List and detail
 
-A list beside the selected item, in a `lg:grid-cols-*` grid: [pipeline](<../../app/(workspace)/improvement-pipeline/page.tsx>) (ImprovementPipelineQueueScreen), [agents](<../../app/(workspace)/agents/page.tsx>) (AgentManagementScreen), [docs](<../../app/(workspace)/projects/[projectId]/docs/page.tsx>) (DocumentationWikiScreen). The selection is in the URL.
+A list beside the selected item, in a `lg:grid-cols-*` grid: [pipeline](<../../app/(workspace)/improvement-pipeline/page.tsx>) (ImprovementPipelineQueueScreen), [docs](<../../app/(workspace)/projects/[projectId]/docs/page.tsx>) (DocumentationWikiScreen). The selection is in the URL. The code differs from the mockups on purpose since agents were removed: AgentManagementScreen has no page, and the screens that show an agent name or picker show none.
 
 ## Detail pages
 

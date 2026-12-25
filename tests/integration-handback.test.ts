@@ -300,7 +300,7 @@ describe.skipIf(process.getuid?.() === 0)("the three senders, with real git", ()
       git(repo, "checkout", "-q", "-b", `rf/session-${name}`, main);
       commitFile(repo, "shared.txt", `${name}\n`);
       git(repo, "checkout", "-q", main);
-      const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: name });
+      const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: name });
       setSessionPlan(session.id, "Steps:\n1. Do it");
       patchSession(session.id, { branchName: `rf/session-${name}` });
       transitionSessionStatus(session.id, "completed");

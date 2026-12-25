@@ -76,7 +76,7 @@ function waitingPlan(options: { hours?: number; priority?: number; areas?: strin
   const running = executingSession({ idle: false });
   patchSession(running.id, { areas: ["lib/scheduler"] });
   const owned = options.owned ?? task(options.priority ?? 50);
-  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Improvement: the waiting plan" });
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Improvement: the waiting plan" });
   setSessionPlan(session.id, "Steps:\n1. Work");
   patchImprovementTask(owned.id, { status: "testing", dispatchSessionId: session.id });
   const hours = options.hours ?? 3;
@@ -430,7 +430,7 @@ describe("answering", () => {
 describe("deleting a project", () => {
   it("removes the counters of released plans, and leaves other projects'", async () => {
     const project = createProject({ name: "Gone", description: "d", githubOrg: "recursive-factory", createdByUserId: "u-admin" });
-    const session = createSession({ projectId: project.id, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "p" });
+    const session = createSession({ projectId: project.id, userId: "u-admin", initialPrompt: "p" });
     const owned = createImprovementTaskFromPlaybook({ projectId: project.id, runId: "gone", title: "t", detail: "d", recommendation: "r", triageKept: true })!;
     const keys = [`release-asked:${session.id}`, `requeued:${owned.id}`];
     for (const key of [...keys, "release-asked:s-elsewhere", "requeued:it-elsewhere"]) incrementAutopilotCounter(key);

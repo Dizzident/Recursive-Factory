@@ -1,3 +1,5 @@
+import { SETUP_RECORD_MESSAGE } from "@/lib/setup-record";
+import { baseInstructions } from "@/lib/developer-profile";
 import { checkEscalation, checkSpend, clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
@@ -8,7 +10,7 @@ import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   createDocumentationTask,
   createPlaybookRun,
-  getAgentById,
+  hasUsableSetupRecord,
   getCurrentPlaybookVersionNumber,
   getPlaybook,
   getPlaybookRun,
@@ -410,9 +412,8 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
   };
   try {
     const project = getProjectById(playbook.projectId);
-    const agent = getAgentById(playbook.agentId);
-    if (!project || !agent) {
-      return finishFailed(!project ? "The project no longer exists." : "The playbook's agent no longer exists.", !project ? "missing_project" : "missing_agent");
+    if (!project || !hasUsableSetupRecord(playbook.projectId, playbook.agentId, "exists")) {
+      return finishFailed(!project ? "The project no longer exists." : SETUP_RECORD_MESSAGE, !project ? "missing_project" : "missing_setup_record");
     }
     // The owner's documents are always loaded first and on their own: nothing else runs before them.
     const codeRoot = deps.repoRoot ?? ownerCodeRoot(playbook.projectId, record.sessionId);
@@ -431,7 +432,7 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
       projectId: playbook.projectId,
       cwd: codeRoot,
       prompt,
-      systemPrompt: buildOwnerSystemPrompt(agent.systemPrompt, playbook, record.kind),
+      systemPrompt: buildOwnerSystemPrompt(baseInstructions(playbook), playbook, record.kind),
       jsonSchema: isJointKind(record.kind) ? jointSchema(record.kind) : record.kind === "consult" ? CONSULT_SCHEMA : needsEvidence ? QUALITY_VERDICT_SCHEMA : VERDICT_SCHEMA,
       maxTurns: playbook.budget.maxTurns,
       maxBudgetUsd: isJointKind(record.kind) ? JOINT_BUDGET_USD[record.kind] : playbook.budget.maxBudgetUsd,

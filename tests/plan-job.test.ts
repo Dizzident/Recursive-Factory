@@ -49,7 +49,7 @@ beforeEach(() => {
   vi.mocked(preparePlanCheckout).mockReset().mockReturnValue({ ok: true, cwd: "/nowhere", baseBranch: "main", release });
 });
 
-const session = () => createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Plan me" }).id;
+const session = () => createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Plan me" }).id;
 const queue = (sessionId: string, requesterId = "u-standard") => queuePlanJob({ sessionId, requesterId, refinement: "keep it small", requestId: "r" });
 const job = (sessionId: string) => getSessionById(sessionId)?.planJob;
 
@@ -100,6 +100,8 @@ describe("a manual plan job", () => {
     free();
     await waitForBackgroundJobsForTests();
     expect(generateSessionPlan).toHaveBeenCalledTimes(1);
+    // A new session stores no agent; the planner then takes the full stack sentence.
+    expect(vi.mocked(generateSessionPlan).mock.calls[0]![0].agentId).toBeUndefined();
     expect(getSessionById(id)).toMatchObject({ status: "approved", refinement: "keep it small", planCommit: "d".repeat(40) });
     expect(job(id)).toBeUndefined();
     expect(release).toHaveBeenCalledTimes(1);
@@ -207,7 +209,7 @@ describe("a manual plan job", () => {
   });
 
   it("cannot be queued by someone outside the project", async () => {
-    const id = createSession({ projectId: "p-security-audit", userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Theirs" }).id;
+    const id = createSession({ projectId: "p-security-audit", userId: "u-admin", initialPrompt: "Theirs" }).id;
     expect(await loginWithInternalOAuth("dev", "dev")).toBeTruthy();
     expect(await submit("p-security-audit", id)).toContain("project_access_denied");
     expect(await submit(PROJECT, id)).toContain("404");

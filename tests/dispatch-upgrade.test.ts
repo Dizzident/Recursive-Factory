@@ -6,7 +6,7 @@ import { createSession, getSessionById, patchImprovementTask, patchSession, crea
 const PROJECT = "p-recursive-core";
 
 function dispatched(taskId: string) {
-  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Improve" });
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Improve" });
   patchSession(session.id, { dispatchedTaskIds: [taskId] });
   return session.id;
 }
@@ -18,7 +18,7 @@ describe("data upgrade v11", () => {
     const planned = task("still planned");
     const alive = dispatched(planned.id);
     patchImprovementTask(planned.id, { status: "testing", dispatchSessionId: alive });
-    const manual = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Mine" }).id;
+    const manual = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Mine" }).id;
     getDb().prepare("UPDATE metadata SET value = '10' WHERE key = 'data_schema_version'").run();
 
     runDataUpgrades();

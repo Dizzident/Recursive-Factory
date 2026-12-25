@@ -447,7 +447,7 @@ describe("the operation list", () => {
       const waiting = idle();
       setProjectMaxParallelSessions(FACTORY, 4);
       globalCap(1);
-      const elsewhere = createSession({ projectId: "p-recursive-core", userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Other work" });
+      const elsewhere = createSession({ projectId: "p-recursive-core", userId: "u-admin", initialPrompt: "Other work" });
       transitionSessionStatus(elsewhere.id, "executing");
       expect(await runOperation({ operation: "nudge", targetId: waiting.id }, ctx())).toEqual(full);
       expect(start).not.toHaveBeenCalled();
