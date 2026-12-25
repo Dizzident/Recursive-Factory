@@ -166,6 +166,16 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("asks to decide from the full new input and stored values before text is cut or replaced", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "When code decides something from text (Security relevance, a hard stop, redaction, which rule applies) and also shortens, cleans or overwrites that text, decide on the full new input and the stored values first, and keep the verdict.",
+      "Before finishing, list every input the decision reads and every place that cuts or replaces one, including records written by older code, and add a test for each where the deciding word is in the part cut or replaced.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("asks for bypass tests on any change to authorization, approval or review gating", () => {
     const section = sessionSection();
     for (const rule of [

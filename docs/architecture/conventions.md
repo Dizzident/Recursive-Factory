@@ -27,6 +27,7 @@ Owner: Architect. The rules a change must follow. "Enforced by" names what catch
 | A review send-back asks the builder to fix every case of the broken rule in its own change and list what was searched | **written only** (the owners' send-back and the `changes_requested` hand-back ask for it, `REVIEW_RULE_INSTRUCTION` in `lib/integration-state.ts`; `tests/review-send-back-rule.test.ts` and other tests check only the words sent, and there is no check known that the builder follows them) |
 | No command waits on stdin with nothing feeding it; multi-step scripts run with `< /dev/null`; each step of a long loop has its own `timeout` | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
 | Before the first change to `lib/autonomy/dispatcher.ts`, commit any work so far and merge `rf/integration`, if it exists (never rebase) | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
+| Code that decides something from text it also shortens, cleans or overwrites decides on the full new input and the stored values first and keeps the verdict; each input read and each cutting or replacing place, older records included, is listed and tested with the deciding word in the part lost | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
 
 ## Data
 
