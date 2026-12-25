@@ -92,6 +92,8 @@ A `github_authorization` record is one user's connection to one account or organ
 | `runtime-sessions/<id>/` (`events.ndjson`, `stdin.ndjson`, `stdout.ndjson`, meta) | agent host and app | conversation logs, folders 0700, files 0600 (`lib/claude/runtime-session-log.ts`). `events.idx` is a root-only sidecar (0600 in the 0700 session folder) holding byte offsets only (`lib/claude/event-log-index.ts`) |
 | `agent-host/state.json` | agent host | conversation states and the pause set |
 
+A `session` may hold `reflectionRuns` (every reflection run started: requested `model`, `startedAt`, `failed`; entries are added or marked failed, never removed) and a `claude_usage` record may hold `model`. Both are optional, so there is no upgrade step or version bump: no stored record is rewritten, and older code, which does not read them, behaves as before and keeps them when it copies a session. Both are fields on records project deletion already handles.
+
 ## Data schema version and upgrades
 
 The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"32"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.

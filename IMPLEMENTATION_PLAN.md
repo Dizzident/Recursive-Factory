@@ -1142,3 +1142,8 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-886: change-log evidence names its commit (s-1508, 2026-12-25)
 
 - [x] it-886: only the commit-naming sentence was added to the change-log rule in `AGENTS.md`. The repeated redoing of evidence each time `rf/integration` moves is not stopped: the part that would stop it was not built, and no person has accepted it (`docs/security/change-log.md`).
+
+## it-915: trial a cheaper reflection model (s-1521, 2026-12-25)
+
+- [x] it-915: each reflection run records its requested model on the session (every run is kept, a retry included) and on the usage record; the `costs` collector splits reflection cost and outcomes by model.
+- [ ] it-915 (the trial): not run. `docker-compose.yml` does not pass `RF_REFLECTION_MODEL` to the app, and that weakening is not accepted by any person.
