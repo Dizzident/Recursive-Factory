@@ -32,7 +32,7 @@ Consults never block, and are never blocked by, the playbook's own scheduled run
 
 ## Review: owners gate changes in their area
 
-When finished work (finished-work detection, after its checks pass) changes files under an owner's `ownedPaths` or `reviewPaths`, each matching owner reviews the diff, in parallel, with its documents as context (steps of the change delivery workflow, `docs/WORKFLOWS.md`). **All of them must approve**, and their reasons go back to the developer together, one line per request under the owner's name (nothing is merged: `lib/playbooks/owner-review.ts:360-361`). When one owner asks for changes and another escalates or cannot review, finished work and a merge are not sent back: a person is asked (`lib/autonomy/finished-work.ts:768-774`, `lib/integration-review.ts:122-124`). Verdicts:
+When finished work (finished-work detection, after its checks pass) changes files under an owner's `ownedPaths` or `reviewPaths`, each matching owner reviews the diff, in parallel, with its documents as context (steps of the change delivery workflow, `docs/WORKFLOWS.md`). **All of them must approve**, and their reasons go back to the developer together, one line per request under the owner's name (nothing is merged: `lib/playbooks/owner-review.ts:364-365`). When one owner asks for changes and another escalates or cannot review, finished work and a merge are not sent back: a person is asked (`lib/autonomy/finished-work.ts:768-774`, `lib/integration-review.ts:122-124`). Verdicts:
 
 - `approve`;
 - `request_changes` with reasons: the work goes back to its session like an integration conflict hand-back (`startAgentInBackground` with a message), not to the user; capped by the policy's failure limit, then a decision;
