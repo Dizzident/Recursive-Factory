@@ -14,9 +14,10 @@
  *
  * The exception reverses that for a few files whose concurrent edits kept being redone: the threat model, the decision
  * records with their index (numbered entries) and each owner's `builder-instructions.md` (the instruction gate accepts
- * one change at a time). A plan that lists one as a file to change gets a `serial:` area beside the ordinary one, so
- * such sessions run one at a time: more waiting and less parallel work. Only listed files count, never a mention in the
- * text (docs/decisions/0037).
+ * one change at a time). A plan that lists one as a file to change gets a `serial:` area beside the ordinary one. An
+ * instruction file's sessions run one at a time; the threat model's and the decision records' take up to three sessions
+ * at once (`SHAREABLE_AREAS`), because nearly every plan adds a gap or a record and one at a time left a single session
+ * running (docs/decisions/0049). Only listed files count, never a mention in the text (docs/decisions/0037).
  *
  * A plan that lists the whole `tests/` folder says only that it adds or changes some tests; as one area it collided with
  * every session that names any test file. Named test files still collide.
@@ -171,7 +172,10 @@ function related(a: string, b: string): boolean {
  */
 export const SHAREABLE_AREAS: ReadonlyMap<string, number> = new Map([
   ["lib/mock-db", 2],
-  ["lib/types", 2]
+  ["lib/types", 2],
+  // Mostly new entries at the end; integration hands back a doubled number or a conflict (docs/decisions/0049).
+  [`${SERIAL_AREA_PREFIX}docs/security/threat-model.md`, 3],
+  [`${SERIAL_AREA_PREFIX}docs/decisions`, 3]
 ]);
 
 /** How many code areas one batch or one plan may cover (docs/ and tests/ do not count). */

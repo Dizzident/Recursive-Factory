@@ -246,7 +246,7 @@ describe("large shared files", () => {
   const types = areasFromPaths(["lib/types.ts"]);
 
   it("lets two sessions change lib/mock-db.ts or lib/types.ts, and makes a third wait", () => {
-    expect([...SHAREABLE_AREAS.keys()].sort()).toEqual(["lib/mock-db", "lib/types"]);
+    expect([...SHAREABLE_AREAS.keys()].sort()).toEqual(["lib/mock-db", "lib/types", "serial:docs/decisions", "serial:docs/security/threat-model.md"]);
     expect(firstConflict([...db, ...types], [db])).toBeUndefined();
     expect(firstConflict([...db, ...types], [types, db])).toBeUndefined();
     expect(firstConflict([...db, "lib/aaa"], [[...db, "lib/bbb"], ["lib/ccc"]])).toBeUndefined();
@@ -347,15 +347,25 @@ describe("documents whose sessions run one at a time", () => {
     setProjectMaxParallelSessions(PROJECT, 4);
   });
 
+  it.each([["docs/security/builder-instructions.md", "docs/security/builder-instructions.md", "docs/security/builder-instructions.md"]])(
+    "a plan changing %s waits for a session changing %s",
+    (mine, theirs, named) => {
+      const other = running([theirs, "lib/aaa.ts"]);
+      expect(startBlocker(planned([mine, "lib/bbb.ts"]))).toBe(`Waiting for ${other.id}: both change ${named}.`);
+    }
+  );
+
   it.each([
-    ["docs/security/threat-model.md", "docs/security/threat-model.md", "docs/security/threat-model.md"],
-    ["docs/decisions/0040-a.md", "docs/decisions/0041-b.md", "docs/decisions"],
-    ["docs/decisions/0040-a.md", "docs/decisions/README.md", "docs/decisions"],
-    ["docs/decisions/", "docs/decisions/0041-b.md", "docs/decisions"],
-    ["docs/security/builder-instructions.md", "docs/security/builder-instructions.md", "docs/security/builder-instructions.md"]
-  ])("a plan changing %s waits for a session changing %s", (mine, theirs, named) => {
-    const other = running([theirs, "lib/aaa.ts"]);
-    expect(startBlocker(planned([mine, "lib/bbb.ts"]))).toBe(`Waiting for ${other.id}: both change ${named}.`);
+    ["docs/security/threat-model.md", "docs/security/threat-model.md", "serial:docs/security/threat-model.md"],
+    ["docs/decisions/0040-a.md", "docs/decisions/0041-b.md", "serial:docs/decisions"],
+    ["docs/decisions/0040-a.md", "docs/decisions/README.md", "serial:docs/decisions"],
+    ["docs/decisions/", "docs/decisions/0041-b.md", "serial:docs/decisions"]
+  ])("a plan changing %s runs beside two sessions changing %s and waits when three do (docs/decisions/0049)", (mine, theirs, named) => {
+    running([theirs, "lib/aaa.ts"]);
+    running([theirs, "lib/ccc.ts"]);
+    expect(startBlocker(planned([mine, "lib/bbb.ts"]))).toBeUndefined();
+    const third = running([theirs, "lib/ddd.ts"]);
+    expect(startBlocker(planned([mine, "lib/bbb.ts"]))).toBe(`Waiting for ${third.id}: both change ${named} (at most 3 sessions at once).`);
   });
 
   it.each([
@@ -365,6 +375,22 @@ describe("documents whose sessions run one at a time", () => {
   ])("a plan changing %s runs beside a session changing %s", (mine, theirs) => {
     running([theirs, "lib/aaa.ts"]);
     expect(startBlocker(planned([mine, "lib/bbb.ts"]))).toBeUndefined();
+  });
+
+  it("lets three sessions change the threat model or the decision records, and makes a fourth wait", () => {
+    const threat = areasFromPaths(["docs/security/threat-model.md"]);
+    const record = areasFromPaths(["docs/decisions/0099-example.md", "docs/decisions/README.md"]);
+    expect(threat).toContain("serial:docs/security/threat-model.md");
+    expect(record).toContain("serial:docs/decisions");
+    expect(firstConflict([...threat, "lib/aaa"], [[...threat, "lib/bbb"], [...threat, "lib/ccc"]])).toBeUndefined();
+    expect(firstConflict(threat, [threat, ["lib/x"], threat, threat])).toEqual({ index: 3, overlap: "serial:docs/security/threat-model.md" });
+    expect(firstConflict([...record, ...threat], [record, record])).toBeUndefined();
+    expect(firstConflict(record, [record, record, [...record, "lib/bbb"]])).toEqual({ index: 2, overlap: "serial:docs/decisions" });
+  });
+
+  it("still runs one session at a time per builder-instructions file", () => {
+    const rules = areasFromPaths(["docs/security/builder-instructions.md"]);
+    expect(firstConflict(rules, [rules])).toEqual({ index: 0, overlap: "docs/security/builder-instructions.md" });
   });
 
   it("does not queue on a mention in the brief or the plan text", () => {

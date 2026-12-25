@@ -57,3 +57,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0045-what-owner-reviewers-read.md` | Owners read the session's live folder for finished work only while it is clean at the judged commit; otherwise a person is asked |
 | `0046-marked-reversals-and-commit-match.md` | A request marked as reversing an earlier one goes to a person; finished work is accepted on its own only when every reviewing owner saw the checked commit; nothing is merged or narrowed |
 | `0047-review-screenshots-not-built.md` | Review screenshots are not built yet: only a switch fixed to off; four weakenings are accepted for later tasks, which each need a person's approval |
+| `0049-numbered-documents-three-at-once.md` | Up to three sessions at once may change the threat model or the decision records; instruction files still take one at a time |
