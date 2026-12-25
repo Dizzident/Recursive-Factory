@@ -1106,3 +1106,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-896: a design-first task is planned alone and its session writes only a decision record with `## Slices`; once merged, each dispatcher pass queues one task per slice from the record the merge added (`lib/autonomy/design-first.ts`, `decisions/0043-design-first.md`, `tests/design-first.test.ts`)
 - [ ] it-896 follow-up: the planner marks an oversized plan as design first by itself
 - [ ] it-896 follow-up: owners' non-blocking comments on a design are copied into its slice tasks
+## it-880: change-log lines that say a change weakens nothing (s-1486, 2026-12-25)
+
+- [x] it-880: closed on the fail-closed path. No wording rule was added and no existing rule reworded; the word check and its double ask stay. The proposed weakening is recorded as not accepted (`docs/security/change-log.md`) and the unchecked claim as threat-model gap 71 (documents only; no code or test changed)
