@@ -1081,3 +1081,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-866: fix every case of a reviewer's rule (s-1494, 2026-12-24)
 
 - [x] it-866: the owners' send-back and the `changes_requested` hand-back ask the builder to name the rule behind each point, fix and test its other cases in its own change and list what it searched (prompt text only; `tests/review-send-back-rule.test.ts`)
+
+## Planning limits and retry (it-861, s-1481)
+
+- [x] it-861: every planner run logs its duration, including a timed-out, failed, thrown or unparseable one
+- [ ] it-861: planner limits of 600 s and 30 turns are NOT built and not accepted: the recorded approval of the plan was entered by Claude, which the plan does not count as a person's
+- [ ] it-861: one immediate retry of a timed-out dispatched first plan is NOT built and not accepted, for the same reason

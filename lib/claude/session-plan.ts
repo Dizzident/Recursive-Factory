@@ -412,6 +412,16 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     baseBranch: input.checkout?.baseBranch
   });
   const startedAt = Date.now();
+  const timing = () => ({
+    requestId: input.requestId,
+    projectId: input.projectId,
+    sessionId: input.sessionId,
+    durationMs: Date.now() - startedAt,
+    timeoutMs: PLAN_TIMEOUT_MS,
+    maxTurns: PLAN_MAX_TURNS
+  });
+  // The code only: a failure's reason and the reply can carry CLI output.
+  const logFailed = (failureCode: string) => logger.warn("plan failed", { ...timing(), failureCode });
   const result = await runner({
     projectId: input.projectId,
     timeoutMs: PLAN_TIMEOUT_MS,
@@ -424,15 +434,19 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     systemPrompt: input.agent?.systemPrompt,
     requestId: input.requestId,
     sessionId: input.sessionId
+  }).catch((error: unknown) => {
+    logFailed("runner_threw");
+    throw error;
   });
 
   if (!result.ok) {
+    logFailed(result.code);
     return { ok: false, reason: result.reason, authUnavailable: result.code === "auth_unavailable", ...(result.code === "timeout" ? { timedOut: true } : {}) };
   }
-  const durationMs = Date.now() - startedAt;
 
   const plan = parsePlanResponse(result.text);
   if (!plan) {
+    logFailed("invalid_plan");
     return {
       ok: false,
       reason: "Claude responded, but not with a plan in the expected format. Try proposing the plan again.",
@@ -444,14 +458,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     plan.assumptions.push(...missingScriptNotes(plan.steps, packageScripts.scripts));
   }
 
-  logger.info("plan made", {
-    requestId: input.requestId,
-    projectId: input.projectId,
-    sessionId: input.sessionId,
-    durationMs,
-    timeoutMs: PLAN_TIMEOUT_MS,
-    maxTurns: PLAN_MAX_TURNS
-  });
+  logger.info("plan made", timing());
   return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan), planCommit: input.checkout?.baseCommit };
 }
 

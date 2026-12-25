@@ -113,6 +113,37 @@ describe("what the planner asks of its runner and reports", () => {
     }
   });
 
+  it.each([
+    { name: "a runner timeout", failureCode: "timeout", reply: { ok: false as const, code: "timeout" as const, reason: "CLI output: not for the log" } },
+    { name: "another runner failure", failureCode: "process_error", reply: { ok: false as const, code: "process_error" as const, reason: "CLI output: not for the log" } },
+    { name: "an unparseable reply", failureCode: "invalid_plan", reply: { ok: true as const, text: "CLI output: not for the log" } },
+    { name: "a runner that throws", failureCode: "runner_threw", reply: new Error("CLI output: not for the log") }
+  ])("logs how long $name took, without the reason or reply text", async ({ failureCode, reply }) => {
+    const warn = vi.spyOn(Object.getPrototypeOf(getLogger("test")) as ReturnType<typeof getLogger>, "warn");
+    vi.useFakeTimers();
+    try {
+      const pending = generateSessionPlan({ ...baseInput, sessionId: "s-9", requestId: "req-9" }, async () => {
+        vi.advanceTimersByTime(4200);
+        if (reply instanceof Error) throw reply;
+        return reply;
+      });
+      if (reply instanceof Error) await expect(pending).rejects.toBe(reply);
+      else await expect(pending).resolves.toMatchObject({ ok: false });
+      expect(warn).toHaveBeenCalledExactlyOnceWith("plan failed", {
+        requestId: "req-9",
+        projectId: baseInput.projectId,
+        sessionId: "s-9",
+        durationMs: 4200,
+        timeoutMs: 180_000,
+        maxTurns: 15,
+        failureCode
+      });
+    } finally {
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
   it("leaves a one-shot caller without overrides on the defaults", async () => {
     vi.useFakeTimers();
     try {
