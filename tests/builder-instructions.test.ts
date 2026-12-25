@@ -1068,6 +1068,21 @@ describe("the feedback loop", () => {
       expect(only()).toMatchObject({ why, status: "open" });
     });
 
+    it("does not take a clause cut after an earlier report's reason concerned Security", () => {
+      const { architect } = owners();
+      correct(architect.id, { rule: PLAIN, why: `The password stays ${tail}.` });
+      correct(architect.id, { rule: PLAIN, why: `Readers skim; ${tail}.` }, "s-2");
+      expect(only().status).toBe("open");
+      expect(filed()).toEqual([0, 0]);
+    });
+
+    it("takes a clause cut from a later report of a rule that does not concern Security", () => {
+      const { architect } = owners();
+      correct(architect.id, { rule: PLAIN, why: `Names matter ${tail}.` });
+      correct(architect.id, { rule: PLAIN, why: `Readers skim; ${tail}.` }, "s-2");
+      expect(only()).toMatchObject({ why: "Readers skim.", status: "queued" });
+    });
+
     it.each(["open", "queued"] as const)("leaves a fitting or already queued reason alone (%s)", (status) => {
       const { architect } = owners();
       hit(architect.id, "s-1", undefined, { rule: PLAIN });
@@ -1142,6 +1157,63 @@ describe("the feedback loop", () => {
       const { architect } = owners();
       correct(architect.id, { rule: "Never log a secret." });
       asksNothing();
+    });
+
+    it.each([
+      ["at once", false],
+      ["when a later report without a reason queues it", true]
+    ])("is still asked when the Security words are in the part cut from the reason: %s", (_name, later) => {
+      const { architect } = owners();
+      keepsChangeLog();
+      const why = `Names matter. The password is read from here ${tail}.`;
+      if (later) {
+        hit(architect.id, "s-1", undefined, { rule: PLAIN, why });
+        hit(architect.id, "s-2", undefined, { rule: PLAIN, why: undefined });
+      } else {
+        correct(architect.id, { rule: PLAIN, why });
+      }
+      expect(only().why).toBe("Names matter.");
+      asks(ARCH_FILE);
+    });
+
+    it("is not asked of a repeated rule that does not concern Security", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      hit(architect.id, "s-1", undefined, { rule: PLAIN, why: "Readers skim." });
+      hit(architect.id, "s-2", undefined, { rule: PLAIN, why: "Readers skim." });
+      asksNothing();
+    });
+
+    it("is asked for a record stored without the verdict whose reason concerns Security", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      hit(architect.id, "s-1", undefined, { rule: PLAIN, why: "Readers skim." });
+      saveInstructionProposal({ ...only(), why: "The password is read from here.", concernsSecurity: undefined });
+      hit(architect.id, "s-2", undefined, { rule: PLAIN, why: undefined });
+      asks(ARCH_FILE);
+    });
+
+    it("is still asked when only a later report's reason concerns Security", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      hit(architect.id, "s-1", undefined, { rule: PLAIN, why: "Readers skim." });
+      hit(architect.id, "s-2", undefined, { rule: PLAIN, why: "The password is read from here." });
+      expect(only().why).toBe("Readers skim.");
+      asks(ARCH_FILE);
+    });
+
+    it("is asked of the Security owner's rule in a file of another name, with no change log", () => {
+      const { security } = owners();
+      const { id, createdAt, updatedAt, templateKey, projectId, ...editable } = getPlaybook(security.id)!;
+      expect(updatePlaybook(id, { ...editable, ownedPaths: ["docs/guard/**"] })?.ok).toBe(true);
+      correct(id, { rule: PLAIN, why: "Readers skim." });
+      asks("docs/guard/builder-instructions.md");
+    });
+
+    it("is asked of any owner's rule in the Security instructions file, with no change log", () => {
+      const keeper = makePlaybook({ projectId: PROJECT, name: "Keeper", owner: true, ownedPaths: ["docs/security/**"] });
+      correct(keeper.id, { rule: PLAIN, why: "Readers skim." });
+      asks(SEC_FILE);
     });
 
     it.each([

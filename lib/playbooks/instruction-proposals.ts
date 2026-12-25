@@ -283,7 +283,7 @@ function hasChangeLog(owner: Playbook): boolean {
   }
 }
 
-function queueIfRecurring(owner: Playbook, proposal: InstructionProposal, seenWhen = ""): InstructionProposal {
+function queueIfRecurring(owner: Playbook, proposal: InstructionProposal): InstructionProposal {
   const path = instructionsPath(owner);
   if (proposal.status !== "open" || proposal.taskId || !path || !isRecurring(proposal)) return proposal;
   if (unfitWhy(proposal.why)) {
@@ -300,7 +300,7 @@ function queueIfRecurring(owner: Playbook, proposal: InstructionProposal, seenWh
   const logged =
     owner.templateKey === SECURITY_TEMPLATE.templateKey ||
     path === SECURITY_FILE ||
-    ((problems.length > 0 || concernsSecurity(owner, path, proposal.rule, [proposal.when, seenWhen], proposal.why)) && hasChangeLog(owner));
+    ((problems.length > 0 || proposal.concernsSecurity || concernsSecurity(owner, path, proposal.rule, [proposal.when], proposal.why)) && hasChangeLog(owner));
   const finish = logged
     ? [
         BUILDER_RULE_CHANGE_LOG,
@@ -363,13 +363,12 @@ export function recordInstructionCorrection(
     let proposal: InstructionProposal;
     if (existing) {
       // Only an open proposal's unfit reason is replaced, and only by one that fits.
-      const better =
-        given && existing.status === "open" && unfitWhy(existing.why)
-          ? fitWhy(given, !concernsSecurity(owner, path, `${existing.rule}\n${rule}`, [existing.when, seenWhen], given))
-          : undefined;
+      const concerns = existing.concernsSecurity || concernsSecurity(owner, path, `${existing.rule} ${rule}`, [existing.when, seenWhen], given);
+      const better = given && existing.status === "open" && unfitWhy(existing.why) ? fitWhy(given, !concerns) : undefined;
       proposal = saveInstructionProposal({
         ...existing,
         ...(better ? { why: better } : {}),
+        concernsSecurity: concerns || undefined,
         occurrences: [...existing.occurrences, seen].slice(-MAX_OCCURRENCES),
         markedRecurring: existing.markedRecurring || input.recurring || undefined,
         updatedAt: occurrence.at
@@ -377,7 +376,8 @@ export function recordInstructionCorrection(
     } else {
       const reason = given || "the owner asked for this change in review";
       const when = clean(input.when ?? "", 120) || "area";
-      const fitted = fitWhy(reason, !concernsSecurity(owner, path, rule, [seenWhen], reason));
+      const concerns = concernsSecurity(owner, path, rule, [seenWhen], reason);
+      const fitted = fitWhy(reason, !concerns);
       // A reason that does not fit is kept whole and holds the task; it must not decide whether `when` is usable.
       const why = fitted ?? reason;
       const usable = parseInstructions(proposalLine({ rule, when, why: fitted ?? "x" })).errors.length === 0;
@@ -387,6 +387,7 @@ export function recordInstructionCorrection(
         rule,
         when: usable ? when : "area",
         why,
+        concernsSecurity: concerns || undefined,
         occurrences: [seen],
         status: "open",
         markedRecurring: input.recurring || undefined,
@@ -394,7 +395,7 @@ export function recordInstructionCorrection(
         updatedAt: occurrence.at
       });
     }
-    return queueIfRecurring(owner, proposal, seenWhen);
+    return queueIfRecurring(owner, proposal);
   } catch (error) {
     logger.error("could not record an instruction proposal", { projectId: owner.projectId, playbookId: owner.id, error: serializeError(error) });
     return undefined;
