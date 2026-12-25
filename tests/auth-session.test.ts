@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const cookieStore = new Map<string, string>();
 
@@ -18,7 +18,7 @@ vi.mock("next/headers", () => ({
   }))
 }));
 
-import { getSessionUser, loginWithInternalOAuth, signOut } from "@/lib/auth";
+import { getSessionUser, loginWithInternalOAuth, signOut, signSessionPayload } from "@/lib/auth";
 
 const SESSION_COOKIE = "rf_session";
 const SESSION_VERSION = 1;
@@ -82,6 +82,47 @@ describe("signed auth session cookies", () => {
 
     await signOut();
     expect(cookieStore.get(SESSION_COOKIE)).toBeUndefined();
+    expect(await getSessionUser()).toBeNull();
+  });
+});
+
+describe("production first use without SESSION_SECRET", () => {
+  const REQUIRED = "SESSION_SECRET is required in production.";
+  // vi.stubEnv with undefined removes the variable and vi.unstubAllEnvs restores it.
+  const WITHOUT_SECRET = [
+    ["unset", undefined],
+    ["whitespace only", "   "]
+  ] as const;
+
+  beforeEach(() => {
+    cookieStore.clear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each(WITHOUT_SECRET)("refuses sign-in on first use when the secret is %s", async (_label, secret) => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SESSION_SECRET", secret);
+
+    await expect(loginWithInternalOAuth("admin", "admin")).rejects.toThrow(REQUIRED);
+    expect(cookieStore.size).toBe(0);
+  });
+
+  it.each(WITHOUT_SECRET)("refuses cookie checking on first use when the secret is %s", async (_label, secret) => {
+    // Control: outside production, a cookie signed by the development fallback is accepted.
+    vi.stubEnv("NODE_ENV", "test");
+    vi.stubEnv("SESSION_SECRET", "");
+    cookieStore.set(SESSION_COOKIE, signSessionPayload({ userId: "u-admin", exp: Date.now() + 60_000, v: SESSION_VERSION }));
+    expect((await getSessionUser())?.id).toBe("u-admin");
+
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SESSION_SECRET", secret);
+    await expect(getSessionUser()).rejects.toThrow(REQUIRED);
+
+    // With a secret configured, the fallback-signed cookie is not accepted.
+    vi.stubEnv("SESSION_SECRET", "test-session-secret");
     expect(await getSessionUser()).toBeNull();
   });
 });
