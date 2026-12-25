@@ -5486,6 +5486,8 @@ export function createDocumentationTask(input: {
   docChange: NonNullable<ImprovementTask["docChange"]>;
   labels?: string[];
   ownerApproved?: boolean;
+  /** Stored in the same write as the task, so the dispatcher never sees it without. */
+  askBeforeStart?: ImprovementTask["askBeforeStart"];
 }): ImprovementTask | undefined {
   const title = input.title.trim().slice(0, 200);
   if (listOpenImprovementTasksForProject(input.projectId).some((task) => task.type === "documentation_update" && task.description.trim().toLowerCase() === title.toLowerCase())) {
@@ -5505,6 +5507,7 @@ export function createDocumentationTask(input: {
     ownerPlaybookId: input.ownerPlaybookId,
     docChange: input.docChange,
     labels: input.labels,
+    ...(input.askBeforeStart ? { askBeforeStart: input.askBeforeStart } : {}),
     status: "queued",
     autoVerified: false,
     createdAt: timestamp,

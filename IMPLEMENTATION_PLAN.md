@@ -1096,6 +1096,12 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-866: the owners' send-back and the `changes_requested` hand-back ask the builder to name the rule behind each point, fix and test its other cases in its own change and list what it searched (prompt text only; `tests/review-send-back-rule.test.ts`)
 
+## it-545: record the security change log for human-accepted work (s-1480, 2026-12-25)
+
+- [x] Save the Security owner's review facts with the finished-work question (`securityReview`).
+- [x] On "Accept the work", queue a record task in fixed wording that asks before it starts; owner-approved only when Security approved the accepted commit and the branch has not moved.
+- [x] Redact Security's summary on the automatic path; recognise unapproved record tasks only while open.
+- [x] Tests (`tests/security-change-log-accepted.test.ts`) and documents.
 ## it-896: design first for large changes (operator, 2026-12-25)
 
 - [x] it-896: a design-first task is planned alone and its session writes only a decision record with `## Slices`; once merged, each dispatcher pass queues one task per slice from the record the merge added (`lib/autonomy/design-first.ts`, `decisions/0043-design-first.md`, `tests/design-first.test.ts`)
