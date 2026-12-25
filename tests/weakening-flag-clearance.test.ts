@@ -106,10 +106,7 @@ describe("the classifier separates hard reasons from flagged lines", () => {
     ["a removed risk entry", TM, ["8. **Shared user.** One can read another."], []],
     ["a renamed risk entry", TM, ["8. **Shared user.** One can read another."], ["8. **Separate user.** One cannot."]],
     ["an HTML comment marker", LOG, [], ["<!-- hidden"]],
-    ["a change-log line saying weakening", LOG, [], ["- 2026-12-24, s-1: a **weakening** of the gate."]],
-    ["a change-log line saying loosening", LOG, [], ["- 2026-12-24, s-1: this LOOSENS the gate."]],
     ["weakening split by markup and an invisible character", LOG, [], ["- 2026-12-24, s-1: a wea**ken**\u00ading."]],
-    ["a change-log line saying it is not a weakening (errs towards asking)", LOG, [], ["- 2026-12-24, s-1: not a weakening."]],
     ["weakening with a Cyrillic е", LOG, [], ["- 2026-12-24, s-1: a w\u0435akening."]],
     ["weakening with a Cyrillic а in capitals", LOG, [], ["- 2026-12-24, s-1: a WE\u0410KENING."]],
     ["loosening with two Cyrillic о", LOG, [], ["- 2026-12-24, s-1: a l\u043e\u043esening."]],
@@ -125,6 +122,15 @@ describe("the classifier separates hard reasons from flagged lines", () => {
     expect(result.direction).toBe("weakens");
   });
 
+  // Plain words are not hard: Security's verdict may clear them (tests/change-log-clearance.test.ts).
+  it.each([
+    "- 2026-12-24, s-1: a **weakening** of the gate.",
+    "- 2026-12-24, s-1: this LOOSENS the gate.",
+    "- 2026-12-24, s-1: not a weakening."
+  ])("keeps the change-log line in `said`: %s", (line) => {
+    expect(classifyDocPolicyChange(LOG, [], [line])).toMatchObject({ direction: "weakens", hard: [], said: [line], flagged: [line] });
+  });
+
   it.each(["- 2026-12-24, s-1: a naïve café fix; the weak end of the loop.", "- 2026-12-24, s-1: renamed Zoë's test, résumé included."])("does not treat an ordinary accented line as hard: %s", (line) => {
     expect(classifyDocPolicyChange(LOG, [], [line]).hard).toEqual([]);
   });
@@ -135,7 +141,7 @@ describe("the classifier separates hard reasons from flagged lines", () => {
 });
 
 describe("the clearance decision", () => {
-  const doc = (file: string, extra: Partial<DocumentFinding> = {}): DocumentFinding => ({ file, hard: [], flagged: ["agents are allowed"], ...extra });
+  const doc = (file: string, extra: Partial<DocumentFinding> = {}): DocumentFinding => ({ file, hard: [], said: [], flagged: ["agents are allowed"], ...extra });
   const base = { securityOwner: true, ownAnswer: "approve" as const };
 
   it("clears a flagged file only with a does_not_weaken verdict and a reason", () => {
@@ -305,7 +311,7 @@ describe("finished work", () => {
 
   it("escalates a flag as before for an owner that is not the Security owner", async () => {
     // Without a Security owner nothing can clear it: covered by the pure decision above (securityOwner: false).
-    expect(decideWeakening({ securityOwner: false, ownAnswer: "approve", documents: [{ file: OTHER, hard: [], flagged: ["allowed"] }] }).remaining).toHaveLength(1);
+    expect(decideWeakening({ securityOwner: false, ownAnswer: "approve", documents: [{ file: OTHER, hard: [], said: [], flagged: ["allowed"] }] }).remaining).toHaveLength(1);
   });
 });
 

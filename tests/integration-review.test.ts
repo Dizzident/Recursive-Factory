@@ -242,6 +242,24 @@ describe("the review of a merge, with real git", () => {
     expect(git(integrationPath(), "symbolic-ref", "HEAD")).toBe("refs/heads/rf/integration");
   });
 
+  it.each([
+    ["clears a change-log line that loosens nothing when Security says so", { changeLog: "none_or_not_built" }, "merged"],
+    ["holds it when Security does not say what the line is", {}, "awaiting_review"]
+  ])("%s", async (_name, answer, status) => {
+    const repo = setupRepo();
+    const log = "docs/security/change-log.md";
+    write(repo, log, "# Security change log\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "change log");
+    git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, "HEAD");
+    branchWith("rf/session-a", { [log]: "# Security change log\n- 2026-12-25, s-a: neither loosens nor tightens.\n" });
+    const id = queue("rf/session-a");
+    const fake = owners({ ...APPROVE, weakeningVerdicts: [{ file: log, verdict: "does_not_weaken", reason: "Nothing is loosened.", ...answer }] });
+    await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } });
+    expect(fake.seen[0].prompt).toContain("changeLog");
+    expect(state(id).status).toBe(status);
+  });
+
   it("is not held to the session's folder: the reviewers read the integration worktree", async () => {
     setupRepo();
     branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });

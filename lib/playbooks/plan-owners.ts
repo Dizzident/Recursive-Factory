@@ -299,6 +299,7 @@ export function plannedSecurityChanges(projectId: string, tasks: readonly Improv
       documents.push({
         file: path,
         hard: result.hard.map((reason) => redactText(reason)),
+        said: result.said.map((line) => redactText(line)),
         flagged: result.flagged.map((line) => redactText(line)),
         reasons,
         planned: { removed: planned.removed.map((line) => redactText(line)), added: planned.added.map((line) => redactText(line)) },
