@@ -1085,6 +1085,11 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-824: `AGENTS.md` asks, before work is reported done, for a named test that reaches each new refusal or check and fails in a throwaway copy with only that check removed, or for the check to be listed as untested (prompt text only; `tests/agents-instructions.test.ts` checks the wording is there)
 - [x] it-868 (s-1478): an instruction proposal becomes a task only when the owner's committed `builder-instructions.md` has room for the line; a full file gets it-853's consolidation task, an unreadable one is held with a notice (`tests/builder-instructions.test.ts`)
 - [x] it-870 (s-1477): a delivery start on tasks a live run is still planning ends as cancelled and names that run, instead of failing and counting a failed plan (`lib/workflows/planning-claims.ts`, `tests/workflows-delivery.test.ts`)
+
+## it-821: the host updater runs git as the checkout's owner (s-1479, 2026-12-24)
+
+- [x] it-821: `scripts/host-updater.sh` runs git as the deploy checkout's non-root owner, without the `safe.directory` override, and refuses a root-owned checkout (`tests/host-updater.test.ts`)
+- [ ] it-821 (operator): reinstall the script on the server and check one real pass there (the owner can read everything and `git status` prints no warnings); not run from a session
 - [x] it-628 (s-1485): the unused session status `pending_input` is removed (data schema 30 moves existing rows to `refining`); the dashboard counts and lists executing sessions only (`tests/pending-input-upgrade.test.ts`, `tests/session-status.test.tsx`)
 
 ## it-866: fix every case of a reviewer's rule (s-1494, 2026-12-24)
