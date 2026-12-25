@@ -156,6 +156,32 @@ describe("flagging already-fixed tasks", () => {
     });
   });
 
+  const addRule = (id: string) => `Add a builder instruction (${id}) to docs/security/builder-instructions.md`;
+  const queuedRule = (id: string) =>
+    createDocumentationTask({
+      projectId: PROJECT,
+      ownerPlaybookId: "pb-s",
+      runId: `instructions:${id}`,
+      title: addRule(id),
+      proposedChange: "Add the rule.",
+      docChange: { files: [{ path: "docs/security/builder-instructions.md" }], reason: `Recurring correction (${id})` }
+    })!;
+
+  it("does not take the task that built the instruction mechanism as a fix for a proposal", () => {
+    deployedFix(COMMIT_A, "Add a builder instruction mechanism so owners can add rules to docs/security/builder-instructions.md");
+    queuedRule("ip-10");
+    queuedRule("ip-5");
+    expect(triageQueue(PROJECT, ancestor(false)).suspected).toEqual([]);
+  });
+
+  it("flags only the proposal a deployed task names", () => {
+    const fixId = deployedFix(COMMIT_A, addRule("ip-10"));
+    const same = queuedRule("ip-10");
+    const other = queuedRule("ip-11");
+    expect(triageQueue(PROJECT, ancestor(false)).suspected).toEqual([{ taskId: same.id, fixedByTaskId: fixId }]);
+    expect(get(other.id).suspectedFixedByTaskId).toBeUndefined();
+  });
+
   it("flags a queued instruction task when a deployed task names the same proposal", () => {
     const title = "Add a builder instruction (ip-10) to docs/security/builder-instructions.md";
     const fixId = deployedFix(COMMIT_A, title);

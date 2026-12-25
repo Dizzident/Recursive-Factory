@@ -43,6 +43,25 @@ describe("descriptions that mention ip-", () => {
     expect(descriptionOverlap(b, a)).toBe(score);
   });
 
+  const addRule = (id: string) => `Add a builder instruction (${id}) to docs/security/builder-instructions.md`;
+  const MECHANISM = "Add a builder instruction mechanism so owners can add rules to docs/security/builder-instructions.md";
+
+  it.each([
+    ["two different proposals", addRule("ip-10"), addRule("ip-11")],
+    ["a number that starts another", addRule("ip-1"), addRule("ip-10")],
+    ["an upper-case id", addRule("IP-10"), addRule("ip-11")],
+    ["an id on one side only", addRule("ip-10"), MECHANISM],
+    ["different proposals sharing a task id", `${addRule("ip-10")} for it-5`, `${addRule("ip-11")} for it-5`],
+    ["the same proposal with different session ids", `${addRule("ip-10")} from s-1`, `${addRule("ip-10")} from s-2`]
+  ])("never matches %s", (_case, a, b) => {
+    expect(descriptionOverlap(a, b)).toBe(0);
+    expect(descriptionOverlap(b, a)).toBe(0);
+  });
+
+  it("still matches when one of several named proposals is shared", () => {
+    expect(descriptionOverlap(`${addRule("ip-10")} with ip-11`, addRule("ip-10"))).toBeGreaterThanOrEqual(DUPLICATE_OVERLAP);
+  });
+
   it("scores titles without ids by their words", () => {
     expect(descriptionOverlap("Show the waiting reason on the session page", "Show the waiting reason on the project list")).toBe(0.6);
   });
