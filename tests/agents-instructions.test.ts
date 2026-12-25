@@ -72,6 +72,20 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("asks a change-log line to name the commit its evidence came from, without excusing later evidence", () => {
+    const section = sessionSection();
+    expect(section).toContain(
+      "When a change-log line cites test or diff evidence, it names the one commit it was taken from, after a merge of `rf/integration`.",
+    );
+    // Not accepted by a person (it-886): saying later moves need no new evidence, or forbidding a step that repeats it.
+    const noNewEvidence = /later (move|merge)[^.]*\b(not|no|never)\b[^.]*\bevidence\b/i;
+    const noRepeatStep = /\b(not|no|never)\b[^.]*\bstep\b[^.]*\brepeats?\b[^.]*\bevidence\b/i;
+    expect("A later move of `rf/integration` does not require new evidence or an edit to the line.").toMatch(noNewEvidence);
+    expect("Plans must not add a step that repeats the evidence after each further merge.").toMatch(noRepeatStep);
+    expect(section).not.toMatch(noNewEvidence);
+    expect(section).not.toMatch(noRepeatStep);
+  });
+
   it("counts a Security builder instruction as a change Security reviews, in the words the planner and consult use", () => {
     expect(sessionSection()).toContain(BUILDER_RULE_CHANGE_LOG);
   });

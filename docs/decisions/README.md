@@ -53,3 +53,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0041-named-weakening-asks-a-person.md` | A plan that writes `Weakening to accept:` goes to a person even when every owner approves; only that wording is matched |
 | `0042-agents-removed.md` | Agents are removed: two fixed instruction sentences replace their prompts, and the refusals that needed an agent are kept |
 | `0043-design-first.md` | A design-first task gets a design session that writes a decision record with slices; once merged, each slice becomes its own task |
+| `0044-decision-rules-first-slice.md` | Decision rules are stored and matched but answer nothing; the only choices are reject and always ask |

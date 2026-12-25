@@ -1,3 +1,6 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import winston from "winston";
 
@@ -20,8 +23,12 @@ import {
   updateImprovementTaskStatus,
   writeMetadataValue
 } from "@/lib/mock-db";
+import { buildParallelSummary } from "@/lib/parallel/summary";
+import { collectAppLogs } from "@/lib/playbooks/collectors/app-logs";
+import type { CollectorContext } from "@/lib/playbooks/collectors/types";
 import { UNTRUSTED_MARKER } from "@/lib/untrusted-text";
 import { FakeGithub, publicHost, SHA_A, SHA_B, NOT_STARTED, SIGNATURE, vitestLog, vitestReport } from "./ci-watch-fake";
+import { makeTempDir } from "./temp";
 
 const PROJECT = "p-recursive-core";
 const TOKEN = `ghp_${"Z9".repeat(18)}`;
@@ -199,6 +206,69 @@ describe("CI watch", () => {
     github.logs.set(10, log);
     await watch();
     expect(ciTasks()).toHaveLength(1);
+  });
+
+  const warnings = () => logged.map((line) => JSON.parse(line) as Record<string, unknown>).filter((entry) => entry.message === "ci job log unreadable");
+  const THROWN = `thrown-text-marker ${TOKEN}`;
+
+  /** The log request throws an error whose message must reach no log line. */
+  function throwOnLog(): void {
+    github.override = (url) => {
+      if (url.pathname.endsWith("/logs")) throw Object.assign(new TypeError(THROWN), { code: "ECONNRESET" });
+      return undefined;
+    };
+  }
+
+  it("warns with the job id and error label, and none of the thrown text", async () => {
+    github.fail(repo, INTEGRATION, { id: 1 }, vitestLog(["one"]));
+    throwOnLog();
+    await watch();
+
+    const [warning, ...others] = warnings();
+    expect(others).toEqual([]);
+    expect(warning).toMatchObject({
+      level: "warn",
+      projectId: PROJECT,
+      runId: 1,
+      jobId: 10,
+      result: "unknown",
+      errorName: "TypeError",
+      errorCode: "ECONNRESET",
+      reason: "The log download failed.",
+      rateLimited: false
+    });
+    for (const field of ["error", "error.message", "errorMessage", "stack"]) expect(warning).not.toHaveProperty([field]);
+    expect(logged.join("\n")).not.toContain("thrown-text-marker");
+    expect(logged.join("\n")).not.toContain(TOKEN);
+  });
+
+  it.each([
+    ["an unreadable log", throwOnLog],
+    ["a rate-limited log read", () => void (github.override = (url) => (url.pathname.endsWith("/logs") ? new Response("{}", { status: 429 }) : undefined))]
+  ])("still reports the branch red for %s, counts it as unknown and retries", async (_name, breakIt) => {
+    github.fail(repo, INTEGRATION, { id: 1 }, vitestLog(["one"]));
+    breakIt();
+    await expect(watch()).resolves.toMatchObject({ queued: 0, unknown: 1 });
+    expect(readCiState(PROJECT)[INTEGRATION]).toMatchObject({ conclusion: "failure", runId: 1, reported: [] });
+    expect(buildParallelSummary(PROJECT).ci.find((entry) => entry.branch === INTEGRATION)).toMatchObject({ passed: false });
+    expect(logged.some((line) => line.includes('"ci watch pass"') && line.includes('"unknown":1'))).toBe(true);
+
+    github.override = () => undefined;
+    await expect(watch()).resolves.toMatchObject({ queued: 1, unknown: 0 });
+  });
+
+  it("gives the app-log summary neither the error label nor the thrown text", async () => {
+    github.fail(repo, INTEGRATION, { id: 1 }, vitestLog(["one"]));
+    throwOnLog();
+    await watch();
+    const [warning] = warnings();
+    const now = new Date();
+    const dir = makeTempDir("rf-ci-logs-");
+    writeFileSync(join(dir, `app-${now.toISOString().slice(0, 10)}.log`), `${JSON.stringify({ ...warning, timestamp: now.toISOString() })}\n`);
+
+    const output = await collectAppLogs({ project: { id: PROJECT }, playbook: { windowHours: 24 }, now } as unknown as CollectorContext, dir);
+    expect(output).toContain("ci job log unreadable");
+    for (const hidden of ["TypeError", "ECONNRESET", "thrown-text-marker", TOKEN]) expect(output).not.toContain(hidden);
   });
 
   it("keeps the last known result when the runs cannot be read", async () => {
