@@ -24,10 +24,14 @@ One file: `RF_DB_PATH` (default `<data root>/recursive-factory.sqlite`); tests u
 | Work | `agent` and `agent_version_note` (unused since agents were removed, except the id and active and draft flags that `hasUsableSetupRecord` reads; `../decisions/0042-agents-removed.md`), `session`, `session_touchpoint`, `improvement_task`, `investigation`, `documentation_node`, `feedback`, `feedback_prompt_state` |
 | Repositories | `service_repository`, `parent_repository`, `repository_generated_file`, `git_derived_commit`, `github_authorization`, `github_org`, `github_remote_repo` |
 | Playbooks | `playbook`, `playbook_run`, `playbook_version`, `playbook_proposal`, `reference_example`, `instruction_proposal`, `attention_item`, `claude_usage` |
-| Autopilot | `intervention_policy`, `autopilot_audit`, `autopilot_counter` |
+| Autopilot | `intervention_policy`, `autopilot_audit`, `autopilot_counter`, `decision_rule` |
 | Workflows | `workflow_definition`, `workflow_version`, `workflow_run`, `workflow_message`, `owners_chat_message` (a project's owners' chat; deleted with it) |
 
 A decision request is an `attention_item` of kind `decision`.
+
+A `decision_rule` record (`dr-<n>`; `../decisions/0044-decision-rules-first-slice.md`) holds `projectId`, `choice` (`reject` or `always_ask`), `actionType`, `ruleId` (the `DecisionRecord.ruleId` it covers), sorted `reasonCodes`, optional `requireAllOwnersApproved`, `createdByUserId`, `createdAt` and, once revoked, `revokedAt`, `revokedReason` (`person` or `project_deleted`) and, for a person's revoke, `revokedByUserId`. It holds ids and codes only. Nothing answers a question from it. Project deletion keeps the records and marks every active one revoked with reason `project_deleted`, in the deleting transaction, also when the code folder is kept. A later project of the same name can reuse the id: those rules never match and a list of rules must not show them.
+
+A decision may hold `reasonCodes` and `ownersAllApproved`. Both are optional and **no code writes them**: a missing value means unknown and never satisfies a rule's condition.
 
 An `improvement_task` may hold `planTimeoutHoldUntil`: it equals `holdUntil` while the hold follows a planning timeout. It is optional, so there is no upgrade step, and it is on the task, so project deletion needs no separate cleanup.
 
@@ -42,6 +46,8 @@ Builder instructions (`../decisions/0020-owner-builder-instructions.md`): a play
 A review run's `verdict` and a finished-work owner decision may hold `weakeningVerdicts` (file, verdict, redacted reason), and a delivery run's saved plan facts may hold `owners.unknown` and `owners.documents` (the redacted lines of planned security document changes; `../decisions/0038-security-verdict-on-weakenings.md`). All are optional, so there is no upgrade step; plan facts saved without them keep every weakening finding. Those plan facts may also hold `advice` (the owners' verdicts and summaries, whether nothing else blocks, why the person is asked and the assessed risk; `lib/autonomy/recommendation.ts`, `reviewBatchPlan` in `lib/autonomy/dispatcher.ts`), and a decision's attention item stores the advice text in `recommendation` (every question except a tool permission; absent when building it failed). Both are optional, so there is no upgrade step, and they need no cleanup of their own: they live on the run and the item, which are deleted with the project. The stored `recommendation` is passed through `redactText`; `advice` on the run is not redacted again (owner summaries were redacted when the verdict was read, the reason and risk are stored as the app wrote them).
 
 An `accept_work` action may also hold `reviewedCommit`, `base` and `weakenings`: the commit both checked and reviewed; the `rf/integration` tip at that time, only when it equalled the metadata value `integration_head:<project>` (the commit the app's last integration merge left the branch at); and the files the question showed as weakening a security policy, or possibly. A finished-work owner decision may hold `security` (Security's own answer, whether all was shown, the weakened files and its answer about what changed since an acceptance), and a review verdict `sinceAcceptance`. All are optional, so there is no upgrade step; an acceptance without `reviewedCommit` is never carried. The metadata keys `integration_head:<project>` and `carried_acceptance_digest:<project>` (the carried acceptances a daily digest has listed) are deleted with the project (`../decisions/0039-acceptance-carries-forward.md`).
+
+An `accept_work` action may also hold `securityReview`: per Security-owner review, the owner and run ids, Security's own answer, the final decision, redacted file names (all, weakened, seen only by the code rule) and whether it was not shown all, already logged or sensitive; no owner's or diff text. It is read when a person accepts, to queue the change-log record (`flows.md`, finished work). No data schema version bump: the field is optional, and older code ignores it and records nothing, as before. No extra cleanup: it is deleted with its decision item, and deleting a project deletes those.
 
 A `developer_profile` record (id: the project id; `../decisions/0034-developer-profile.md`) holds `version`, `languages` (name, patterns, rules) and `unmatched`. Each save adds a `developer_profile_version` (`<project>@<n>`: content, note, author, `loosened`). Both are deleted with the project, with the metadata key `developer_profile_digest:<project>` (the newest loosenings a daily digest has listed).
 
@@ -88,7 +94,7 @@ A `github_authorization` record is one user's connection to one account or organ
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"31"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"32"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version with each step. Each step runs in an immediate transaction, which holds the write lock, and re-reads the version under it, so processes opening the same database at once (the build's page-data workers, the app and the agent host) apply each step once.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -128,6 +134,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"31"`) in `lib/mock-db.
 | 29 | plans the app closes before they start: optional `closedReason` and `waitingSince` on sessions; `askPlanApproval`, `planAlone`, `gaveWayAt`, `requeuedAfter` and the hold reason `gave_way` on improvement tasks; the `release_plan` decision action (no stored record changes). Bumped so older code, which would restart or miscount a closed session and drop a carried question, does not run on the database |
 | 30 | the session status `pending_input` is removed (only the seed data set it): existing rows become `refining`, keeping `updatedAt`. Older code would read them as an ordinary `refining` session; bumped because the step rewrites stored records |
 | 31 | agents removed: new sessions and playbooks carry no `agentId` (no stored record changes; agent records and version notes are left unused, not deleted). Bumped so older code, which expects an agent on every record, does not run on the database |
+| 32 | the `decision_rule` record type and the optional decision fields `reasonCodes` and `ownersAllApproved`; no stored record changes. Bumped so older code, which would not revoke a deleted project's rules, does not run on the database |
 
 ## Id allocation
 

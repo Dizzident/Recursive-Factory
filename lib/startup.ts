@@ -57,7 +57,7 @@ export function ensureApplicationRuntimeStarted(): void {
     isEnabled: () => true,
     run: async () => {
       const result = await runCiWatch();
-      return { status: "success", output: `projects ${result.projects}, tasks queued ${result.queued}, notes ${result.noted}` };
+      return { status: "success", output: `projects ${result.projects}, tasks queued ${result.queued}, notes ${result.noted}, unknown ${result.unknown}` };
     }
   });
   // Disk space: alerts at 85% and removes node_modules of finished worktrees. Not awaited: deletions take minutes,
