@@ -615,6 +615,14 @@ describe("a plan review that saw a cut plan", () => {
     expect(decision.recommendation).toContain("- Architect saw only part of the work: Partial review: the plan was cut. Fine.");
   });
 
+  it("starts nothing when the plan review throws", async () => {
+    owners();
+    forced.review = { then: (_done: unknown, fail: (error: Error) => void) => fail(new Error("the review broke")) };
+    startAgent.mockClear();
+    await expect(dispatch({}, drafts(CUT))).rejects.toThrow("the review broke");
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
   it("approves the same plan when it is whole", async () => {
     owners();
     expect((await dispatch({}, drafts(WHOLE))).result).toMatchObject({ plan: "approved" });
