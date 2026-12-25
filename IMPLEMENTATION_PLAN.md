@@ -1176,3 +1176,12 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-944: One final rf/integration merge and check (s-1547, 2026-12-25)
 
 - [x] it-944: worktree builders are asked to do the final `rf/integration` merge and check once per request, not to chase a moving branch, except for work the app sent back to update (`tests/session-plan.test.ts`).
+
+## it-855: rules page, delegation, named delegate and project-owner mark (s-1544, 2026-12-25)
+
+- [ ] it-855 (read-only rules page): not built
+- [ ] it-855 (card answers that create rules): not built
+- [ ] it-855 (delegation recorded as rules, it-850 item 7): not built
+- [ ] it-855 (button that withdraws a rule): not built
+- [ ] it-855 (A: a named delegate): not built; not accepted; fail-closed only
+- [ ] it-855 (B: a project-owner mark on finished-work answers): not built; not accepted; fail-closed only
