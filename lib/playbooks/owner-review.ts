@@ -720,7 +720,7 @@ const MAX_INDEX_LIST_BYTES = 32 * 1024 * 1024;
  * user. Anything that cannot be read is "no", as is a warning from `git status` (a folder it cannot open is left out of
  * its list) and an index entry marked to be skipped or assumed unchanged. `--work-tree` keeps a `core.worktree` setting
  * from pointing the check at another folder; no commit-graph, which can name another tree for a commit. Ignored files and submodule folders are not fully looked at, and the
- * repository's config can hide a change (docs/security/threat-model.md, gap 76).
+ * repository's config can hide a change (docs/security/threat-model.md, gap 78).
  */
 async function folderIsAt(projectId: string, cwd: string, commit: string): Promise<boolean> {
   const git = (args: string[], maxStdoutBytes?: number): Promise<AsyncRunResult & { overflowed?: boolean }> =>
