@@ -24,10 +24,14 @@ One file: `RF_DB_PATH` (default `<data root>/recursive-factory.sqlite`); tests u
 | Work | `agent` and `agent_version_note` (unused since agents were removed, except the id and active and draft flags that `hasUsableSetupRecord` reads; `../decisions/0042-agents-removed.md`), `session`, `session_touchpoint`, `improvement_task`, `investigation`, `documentation_node`, `feedback`, `feedback_prompt_state` |
 | Repositories | `service_repository`, `parent_repository`, `repository_generated_file`, `git_derived_commit`, `github_authorization`, `github_org`, `github_remote_repo` |
 | Playbooks | `playbook`, `playbook_run`, `playbook_version`, `playbook_proposal`, `reference_example`, `instruction_proposal`, `attention_item`, `claude_usage` |
-| Autopilot | `intervention_policy`, `autopilot_audit`, `autopilot_counter` |
+| Autopilot | `intervention_policy`, `autopilot_audit`, `autopilot_counter`, `decision_rule` |
 | Workflows | `workflow_definition`, `workflow_version`, `workflow_run`, `workflow_message`, `owners_chat_message` (a project's owners' chat; deleted with it) |
 
 A decision request is an `attention_item` of kind `decision`.
+
+A `decision_rule` record (`dr-<n>`; `../decisions/0044-decision-rules-first-slice.md`) holds `projectId`, `choice` (`reject` or `always_ask`), `actionType`, `ruleId` (the `DecisionRecord.ruleId` it covers), sorted `reasonCodes`, optional `requireAllOwnersApproved`, `createdByUserId`, `createdAt` and, once revoked, `revokedAt`, `revokedReason` (`person` or `project_deleted`) and, for a person's revoke, `revokedByUserId`. It holds ids and codes only. Nothing answers a question from it. Project deletion keeps the records and marks every active one revoked with reason `project_deleted`, in the deleting transaction, also when the code folder is kept. A later project of the same name can reuse the id: those rules never match and a list of rules must not show them.
+
+A decision may hold `reasonCodes` and `ownersAllApproved`. Both are optional and **no code writes them**: a missing value means unknown and never satisfies a rule's condition.
 
 An `improvement_task` may hold `planTimeoutHoldUntil`: it equals `holdUntil` while the hold follows a planning timeout. It is optional, so there is no upgrade step, and it is on the task, so project deletion needs no separate cleanup.
 
@@ -88,7 +92,7 @@ A `github_authorization` record is one user's connection to one account or organ
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"31"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"32"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version with each step. Each step runs in an immediate transaction, which holds the write lock, and re-reads the version under it, so processes opening the same database at once (the build's page-data workers, the app and the agent host) apply each step once.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -128,6 +132,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"31"`) in `lib/mock-db.
 | 29 | plans the app closes before they start: optional `closedReason` and `waitingSince` on sessions; `askPlanApproval`, `planAlone`, `gaveWayAt`, `requeuedAfter` and the hold reason `gave_way` on improvement tasks; the `release_plan` decision action (no stored record changes). Bumped so older code, which would restart or miscount a closed session and drop a carried question, does not run on the database |
 | 30 | the session status `pending_input` is removed (only the seed data set it): existing rows become `refining`, keeping `updatedAt`. Older code would read them as an ordinary `refining` session; bumped because the step rewrites stored records |
 | 31 | agents removed: new sessions and playbooks carry no `agentId` (no stored record changes; agent records and version notes are left unused, not deleted). Bumped so older code, which expects an agent on every record, does not run on the database |
+| 32 | the `decision_rule` record type and the optional decision fields `reasonCodes` and `ownersAllApproved`; no stored record changes. Bumped so older code, which would not revoke a deleted project's rules, does not run on the database |
 
 ## Id allocation
 

@@ -79,6 +79,7 @@ import type {
   AgentTurnState,
   AutopilotAuditEntry,
   DecisionRecord,
+  DecisionRule,
   ImprovementTask,
   InterventionPolicy,
   Investigation,
@@ -138,9 +139,10 @@ const TYPE_FEEDBACK = "feedback";
 const TYPE_INTERVENTION_POLICY = "intervention_policy";
 const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
+const TYPE_DECISION_RULE = "decision_rule";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "31";
+export const CURRENT_DATA_SCHEMA_VERSION = "32";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1908,6 +1910,15 @@ function applyUpgradeToV31(): void {
   // Nothing to rewrite.
 }
 
+/**
+ * v32: the record type `decision_rule` and the optional decision fields `reasonCodes` and `ownersAllApproved`. No stored
+ * record changes. Older code would not revoke a project's rules when it deletes the project, so it must not run on the
+ * database. Safe to run twice and on an empty database.
+ */
+function applyUpgradeToV32(): void {
+  // Nothing to rewrite.
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -2035,6 +2046,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 30) {
     applyUpgradeToV31();
+    return;
+  }
+  if (fromVersion === 31) {
+    applyUpgradeToV32();
     return;
   }
 
@@ -3159,6 +3174,10 @@ export async function deleteProjectWithOptions(input: {
       const parentRepository = getParentRepositoryByProjectId(input.projectId);
       // Read the ids before anything is deleted: failure counters are keyed by them, not by project.
       deleteAutonomyDataForProject(input.projectId, sessionIds);
+      // Rules are kept, revoked: a later project of the same name reuses the id and must not inherit them.
+      for (const rule of listActiveDecisionRules(input.projectId)) {
+        revokeDecisionRule(rule.id, { revokedReason: "project_deleted" });
+      }
 
       for (const task of listRecords<ImprovementTask>(TYPE_IMPROVEMENT_TASK)) {
         if (sessionIds.has(task.sourceSessionId)) {
@@ -5864,6 +5883,33 @@ export function resetAutopilotCounter(key: string): void {
   if (getRecord(TYPE_AUTOPILOT_COUNTER, key)) {
     deleteRecord(TYPE_AUTOPILOT_COUNTER, key);
   }
+}
+
+// --- Decision rules: storage only; who may create or revoke one is lib/autonomy/decision-rules.ts ---
+
+export function createDecisionRule(input: Omit<DecisionRule, "id" | "createdAt" | "revokedAt" | "revokedByUserId" | "revokedReason">): DecisionRule {
+  const rule: DecisionRule = { ...input, id: nextSequentialId(TYPE_DECISION_RULE, "dr-", 0), createdAt: new Date().toISOString() };
+  upsertRecord(TYPE_DECISION_RULE, rule.id, rule);
+  return rule;
+}
+
+export function getDecisionRule(id: string): DecisionRule | undefined {
+  return getRecord<DecisionRule>(TYPE_DECISION_RULE, id);
+}
+
+export function listActiveDecisionRules(projectId: string): DecisionRule[] {
+  return listRecords<DecisionRule>(TYPE_DECISION_RULE).filter((rule) => rule.projectId === projectId && !rule.revokedAt);
+}
+
+/** A rule already revoked keeps who revoked it and when. */
+export function revokeDecisionRule(id: string, revocation: { revokedReason: NonNullable<DecisionRule["revokedReason"]>; revokedByUserId?: string }): DecisionRule | undefined {
+  const rule = getDecisionRule(id);
+  if (!rule || rule.revokedAt) {
+    return rule;
+  }
+  const revoked: DecisionRule = { ...rule, ...revocation, revokedAt: new Date().toISOString() };
+  upsertRecord(TYPE_DECISION_RULE, id, revoked);
+  return revoked;
 }
 
 /** Open or answered decision with this key (a question is never asked twice). */
