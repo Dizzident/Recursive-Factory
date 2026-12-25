@@ -1219,3 +1219,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## Application update it-950 (s-1572)
 
 - [x] it-950: fail-closed form only: no builder rule was changed and the new rule was not added (shortening not accepted by any person); added a format test for the Architect's instruction file
+
+## Application update it-890 (s-1520)
+
+- [x] it-890: design only, `docs/decisions/0048-release-manager.md` (proposed) with seven slices; nothing is built and no loosening is accepted by any person

@@ -118,6 +118,10 @@ When a new conversation starts, the app (not an owner) queues one documentation 
 - When the queue is empty, `rf/integration` is pushed (no force) and reported as ready. A person merges it. First the app checks that the integration worktree is on `rf/integration` and that the branch is at the commit of the last merge that passed; if not, or if that cannot be read, nothing is pushed and an attention item is raised. The push names the branch and that commit, and is refused if the branch is at another commit when it is copied for sending (a filtered push sends a commit made from it). This covers the integration run's push, not a session's push of a branch with that name (`../security/threat-model.md`, gap 56). This does not stop a later merge from starting at a branch something else moved (`../security/threat-model.md`, gap 24).
 - Before the next merge, `rf/integration` is reset to the default branch when it holds nothing the default branch lacks, squash merges included (`holdsNothingNew`; rule and limits in `../PARALLEL_SESSIONS.md`).
 
+## Release Manager (designed, not built)
+
+`../decisions/0048-release-manager.md` (proposed). Nothing below runs today, and the rules of the other sections stand. An owner that is off until an administrator switches it on would run every 20 minutes without a model call: report deploy windows; answer a few routine questions under its own actor, never as a person; re-run a merge review once when only an unavailable owner run held it; and fast-forward the default branch to the last passed merge once CI passed on that exact commit. Each duty that loosens a gate waits behind its own switch fixed off in code.
+
 ## Decision rules
 
 `lib/autonomy/decision-rules.ts` (`../decisions/0044-decision-rules-first-slice.md`). **Nothing calls it**: no route, action, script or other module creates, revokes or matches a rule, and no question is answered from one.
