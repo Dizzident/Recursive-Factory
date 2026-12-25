@@ -378,13 +378,10 @@ describe("AGENTS.md session rules", () => {
   it("asks to re-take line citations to a file whose lines the change moved", () => {
     const section = sessionSection();
     for (const rule of [
-      "When your change adds or removes lines in a file",
-      "after the final merge of `rf/integration` and before the final commit",
-      "search the tracked files",
-      "Search by the bare file name",
-      "the ranges (`:N-M`) and short `:N` references",
-      "Leave earlier dated change-log lines as they are",
-      "the line your own change adds is not one of them",
+      "When your change adds or removes lines in a file, then after the final merge of `rf/integration` and before the final commit, search the tracked files (`docs/`, `IMPLEMENTATION_PLAN.md` and code comments included) for line citations of that file.",
+      "Search by the bare file name, which also matches the full path; check that each hit means your file, since names repeat across folders, and read the ranges (`:N-M`) and short `:N` references that follow it.",
+      "Re-take the numbers of each moved citation in a current rule, description or code comment, including decision records and Known gaps that describe today's code, changing the numbers only.",
+      "Leave earlier dated change-log lines as they are, although their numbers go stale and nothing checks them; the line your own change adds is not one of them.",
       "In `IMPLEMENTATION_PLAN.md`, change only your own task's lines and report other stale citations.",
     ]) {
       expect(section).toContain(rule);
