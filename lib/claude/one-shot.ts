@@ -50,6 +50,8 @@ export interface ClaudeOneShotInput {
   usageRefId?: string;
   requestId?: string;
   sessionId?: string;
+  /** `claude --no-session-persistence`: the CLI is told not to save the session, so it cannot be resumed. */
+  noSessionPersistence?: boolean;
 }
 
 export type ClaudeOneShotFailureCode = "auth_unavailable" | "timeout" | "process_error" | "claude_error" | "invalid_output";
@@ -115,7 +117,7 @@ async function resolveProjectRuntime(projectId: string): Promise<ClaudeOneShotRu
 export function buildOneShotArgs(
   input: Pick<
     ClaudeOneShotInput,
-    "noTools" | "systemPrompt" | "maxTurns" | "resumeSessionId" | "forkSession" | "jsonSchema" | "maxBudgetUsd" | "model" | "effort"
+    "noTools" | "systemPrompt" | "maxTurns" | "resumeSessionId" | "forkSession" | "jsonSchema" | "maxBudgetUsd" | "model" | "effort" | "noSessionPersistence"
   >
 ): string[] {
   const args = [
@@ -142,6 +144,9 @@ export function buildOneShotArgs(
   }
   if (input.effort) {
     args.push("--effort", input.effort);
+  }
+  if (input.noSessionPersistence) {
+    args.push("--no-session-persistence");
   }
   if (input.resumeSessionId?.trim()) {
     args.push("--resume", input.resumeSessionId.trim());

@@ -32,7 +32,7 @@ vi.mock("@/lib/playbooks/text", async (original) => {
 
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
-import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
+import { buildOneShotArgs, type ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { createPlaybook, getSessionById, listAttentionItems, listAutopilotAudit, listPlaybookRunsForProject, listPlaybooks } from "@/lib/mock-db";
 import { combineOwnerDecisions, ownerMatches, reviewChangeAsOwner, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import type { ChangeSet, OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
@@ -295,6 +295,20 @@ describe("the raw text read for the mark", () => {
       listAutopilotAudit(PROJECT),
       seen.map((input) => [input.prompt, input.systemPrompt])
     ]);
+
+  it("is in no CLI session transcript: every owner run tells the CLI not to keep one", async () => {
+    owners();
+    const seen: ClaudeOneShotInput[] = [];
+    await reviewPlanWithOwners({ projectId: PROJECT, sessionId: "s-x", planText: "Edit lib/project-user-runtime.ts", brief: "", riskReasons: [] }, { oneShot: claude({}, seen) });
+    const session = executingSession();
+    const files = ["lib/project-user-runtime.ts", "lib/util.ts"];
+    const planRuns = seen.length;
+    for (const match of ownerMatches(PROJECT, files)) await reviewChangeAsOwner(session.id, match, await changeOf(files)(), { oneShot: claude({}, seen) });
+    // Both kinds of review ran.
+    expect(planRuns).toBeGreaterThan(0);
+    expect(seen.length).toBeGreaterThan(planRuns);
+    for (const input of seen) expect(buildOneShotArgs(input)).toContain("--no-session-persistence");
+  });
 
   it("reaches no log, run record, decision, audit entry, session or later prompt", async () => {
     const seen: ClaudeOneShotInput[] = [];
