@@ -329,7 +329,8 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
             source: input.usageSource ?? "other",
             costUsd: result.costUsd,
             usage: result.usage,
-            refId: input.usageRefId
+            refId: input.usageRefId,
+            model: input.model?.trim() || undefined
           });
         } catch (error) {
           logger.warn("usage record failed", { ...context, error: serializeError(error) });

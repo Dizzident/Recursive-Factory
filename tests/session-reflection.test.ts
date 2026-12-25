@@ -290,6 +290,82 @@ describe("runSessionReflection", () => {
     }
   });
 
+  it("records the model of a successful, a failed and a timed-out run, and keeps it through later status changes", async () => {
+    vi.stubEnv("RF_REFLECTION_MODEL", "haiku");
+    try {
+      const succeeded = endedSession();
+      await runSessionReflection(succeeded, runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) }));
+      expect(getSessionById(succeeded)!.reflectionRuns).toEqual([{ model: "haiku", startedAt: expect.any(String) }]);
+      transitionSessionStatus(succeeded, "executing");
+      transitionSessionStatus(succeeded, "completed");
+      expect(getSessionById(succeeded)!.reflectionRuns).toHaveLength(1);
+
+      for (const failure of [
+        { ok: false, code: "claude_error", reason: "spend limit" },
+        { ok: false, code: "timeout", stopReason: "timeout", reason: "too slow" },
+        { ok: true, text: "no json here" }
+      ] satisfies ClaudeOneShotResult[]) {
+        const sessionId = endedSession();
+        await runSessionReflection(sessionId, runnerReturning(failure));
+        expect(getSessionById(sessionId)!.reflectionRuns).toEqual([{ model: "haiku", startedAt: expect.any(String), failed: true }]);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps the earlier failed run when a person retries, whether the retry succeeds or fails", async () => {
+    const sessionId = endedSession();
+    await runSessionReflection(sessionId, runnerReturning({ ok: false, code: "timeout", reason: "too slow" }));
+    const first = getSessionById(sessionId)!.reflectionRuns![0]!;
+
+    updateSessionReflectionStatus(sessionId, "pending", undefined, { requestedByPerson: true });
+    await runSessionReflection(sessionId, runnerReturning({ ok: false, code: "claude_error", reason: "again" }));
+    vi.stubEnv("RF_REFLECTION_MODEL", "haiku");
+    try {
+      updateSessionReflectionStatus(sessionId, "pending", undefined, { requestedByPerson: true });
+      await runSessionReflection(sessionId, runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) }));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(getSessionById(sessionId)!.reflectionRuns).toEqual([
+      first,
+      { model: "sonnet", startedAt: expect.any(String), failed: true },
+      { model: "haiku", startedAt: expect.any(String) }
+    ]);
+  });
+
+  it("keeps a failure from before runs were recorded when it is retried", async () => {
+    const sessionId = endedSession();
+    updateSessionReflectionStatus(sessionId, "failed", "old failure");
+    const failedAt = getSessionById(sessionId)!.updatedAt;
+    updateSessionReflectionStatus(sessionId, "pending", undefined, { requestedByPerson: true });
+    await runSessionReflection(sessionId, runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) }));
+
+    expect(getSessionById(sessionId)!.reflectionRuns).toEqual([
+      { startedAt: failedAt, failed: true },
+      { model: "sonnet", startedAt: expect.any(String) }
+    ]);
+  });
+
+  it("records no run for a skipped reflection, and sonnet for an empty model setting", async () => {
+    const skipped = endedSession();
+    recordClaudeUsage({ projectId: "p-recursive-core", source: "session", costUsd: 0.1, refId: skipped });
+    await runSessionReflection(skipped, runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) }));
+    expect(getSessionById(skipped)!.reflectionStatus).toBe("skipped");
+    expect(getSessionById(skipped)!.reflectionRuns).toBeUndefined();
+
+    vi.stubEnv("RF_REFLECTION_MODEL", "  ");
+    try {
+      const sessionId = endedSession();
+      await runSessionReflection(sessionId, runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) }));
+      expect(getSessionById(sessionId)!.reflectionRuns![0]!.model).toBe("sonnet");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("skips a completed session with little recorded work, and no other", async () => {
     const run = async (status: "completed" | "failed", costUsd?: number) => {
       const sessionId = endedSession(status);
@@ -325,7 +401,7 @@ describe("runSessionReflection", () => {
   it("after a restart queues pending reflections and marks interrupted ones failed", async () => {
     const pending = endedSession();
     const interrupted = endedSession();
-    updateSessionReflectionStatus(interrupted, "running");
+    updateSessionReflectionStatus(interrupted, "running", undefined, { model: "sonnet" });
     vi.spyOn(backgroundJobs, "processBootTimeIso").mockReturnValue("2999-01-01T00:00:00.000Z");
     const enqueue = vi.spyOn(backgroundJobs, "enqueueBackgroundJob").mockReturnValue(true);
     try {
@@ -334,6 +410,7 @@ describe("runSessionReflection", () => {
       expect(keys).toContain(`reflection:${pending}`);
       expect(keys).not.toContain(`reflection:${interrupted}`);
       expect(getSessionById(interrupted)).toMatchObject({ reflectionStatus: "failed", reflectionError: expect.stringContaining("interrupted") });
+      expect(getSessionById(interrupted)!.reflectionRuns).toEqual([{ model: "sonnet", startedAt: expect.any(String), failed: true }]);
     } finally {
       vi.restoreAllMocks();
     }

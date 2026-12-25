@@ -124,7 +124,7 @@ describe("one-shot usage and stop reasons", () => {
   it("books the spend in the cost ledger, even for failed runs", async () => {
     const child = createFakeChild();
     const pending = runClaudeOneShot(
-      { projectId: "p-recursive-core", prompt: "x", usageSource: "plan", usageRefId: "s-1" },
+      { projectId: "p-recursive-core", prompt: "x", usageSource: "plan", usageRefId: "s-1", model: "haiku" },
       { spawnImpl: () => child as never, resolveRuntime: runtime() }
     );
     await vi.waitFor(() => expect(child.listenerCount("close")).toBeGreaterThan(0));
@@ -134,7 +134,7 @@ describe("one-shot usage and stop reasons", () => {
 
     const usage = listClaudeUsage("p-recursive-core", "2000-01-01T00:00:00.000Z");
     expect(usage).toHaveLength(1);
-    expect(usage[0]).toMatchObject({ source: "plan", refId: "s-1", costUsd: 0.3 });
+    expect(usage[0]).toMatchObject({ source: "plan", refId: "s-1", costUsd: 0.3, model: "haiku" });
   });
 });
 

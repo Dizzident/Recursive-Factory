@@ -1,27 +1,74 @@
-import { improvementTaskProjectId, listClaudeUsage, listImprovementTasks, listPlaybookRunsForProject, listPlaybooks } from "@/lib/mock-db";
+import { listClaudeUsage, listImprovementTasks, listPlaybookRunsForProject, listPlaybooks, listAllSessions } from "@/lib/mock-db";
 import { capText } from "@/lib/playbooks/text";
 import { COLLECTOR_MAX_CHARS } from "./types";
 import type { CollectorContext } from "./types";
+import type { ClaudeUsageRecord, ImprovementTask } from "@/lib/types";
 
 const usd = (value: number) => `$${value.toFixed(4)}`;
 
+const UNRECORDED_MODEL = "model not recorded";
+
 /**
- * What reflection cost in the window against what became of the tasks it filed in the same window. A recent task has had
- * little time to be deployed, so read short windows with care.
+ * What reflection cost in the window against what became of the tasks it filed in the same window, in total and per
+ * model. A recent task has had little time to be deployed, so read short windows with care.
  */
-function reflectionValue(projectId: string, since: string, runs: number, spend: number): string[] {
-  const tasks = listImprovementTasks("all").filter(
-    (task) => task.createdAt >= since && !task.sourceSessionId.startsWith("playbook-run:") && improvementTaskProjectId(task) === projectId
-  );
-  const deployed = tasks.filter((task) => task.status === "deployed").length;
-  const rejected = tasks.filter((task) => task.status === "rejected");
-  const merged = rejected.filter((task) => task.mergedIntoTaskId).length;
-  const fixed = rejected.filter((task) => task.closedAsFixedByTaskId).length;
+function reflectionValue(projectId: string, since: string, usage: ClaudeUsageRecord[]): string[] {
+  const sessions = new Map(listAllSessions().map((session) => [session.id, session]));
+  // Only a reflection files a task from a session, apart from design slices; playbook and CI tasks name no session.
+  const tasks = listImprovementTasks("all")
+    .filter((task) => task.createdAt >= since)
+    .filter((task) => sessions.has(task.sourceSessionId))
+    .filter((task) => !task.design)
+    .filter((task) => sessions.get(task.sourceSessionId)!.projectId === projectId);
+  const rows = new Map<string, { runs: number; spend: number; failed: number; tasks: ImprovementTask[] }>();
+  const row = (model: string | undefined) => {
+    const name = model ?? UNRECORDED_MODEL;
+    const entry = rows.get(name) ?? { runs: 0, spend: 0, failed: 0, tasks: [] };
+    rows.set(name, entry);
+    return entry;
+  };
+  for (const record of usage) {
+    const entry = row(record.model);
+    entry.runs += 1;
+    entry.spend += record.costUsd;
+  }
+  for (const session of [...sessions.values()].filter((candidate) => candidate.projectId === projectId)) {
+    for (const run of session.reflectionRuns ?? []) {
+      if (run.failed && run.startedAt >= since) row(run.model).failed += 1;
+    }
+  }
+  // Only the last run of a session can have filed tasks: a retry follows a failure, which files none.
+  for (const task of tasks) row(sessions.get(task.sourceSessionId)!.reflectionRuns?.at(-1)?.model).tasks.push(task);
+
+  const outcomes = (filed: ImprovementTask[]) => {
+    const deployed = filed.filter((task) => task.status === "deployed").length;
+    const rejected = filed.filter((task) => task.status === "rejected");
+    const merged = rejected.filter((task) => task.mergedIntoTaskId).length;
+    const fixed = rejected.filter((task) => task.closedAsFixedByTaskId).length;
+    return { deployed, rejected: rejected.length - merged - fixed, merged, fixed, open: filed.length - deployed - rejected.length };
+  };
+  const filedText = (filed: ImprovementTask[]) => {
+    const n = outcomes(filed);
+    return `tasks filed: ${filed.length} (deployed ${n.deployed}, rejected ${n.rejected}, merged as duplicates ${n.merged}, closed as already fixed ${n.fixed}, open ${n.open})`;
+  };
+  const perDeployed = (spend: number, filed: ImprovementTask[]) => {
+    const { deployed } = outcomes(filed);
+    return deployed ? usd(spend / deployed) : "n/a (none deployed)";
+  };
+  const rate = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : "n/a");
+  const spend = usage.reduce((total, record) => total + record.costUsd, 0);
+
   return [
     "Reflection cost against value:",
-    `  - runs: ${runs}, spend: ${usd(spend)}`,
-    `  - tasks filed: ${tasks.length} (deployed ${deployed}, rejected ${rejected.length - merged - fixed}, merged as duplicates ${merged}, closed as already fixed ${fixed}, open ${tasks.length - deployed - rejected.length})`,
-    `  - spend per deployed task: ${deployed ? usd(spend / deployed) : "n/a (none deployed)"}`
+    `  - runs: ${usage.length}, spend: ${usd(spend)}`,
+    `  - ${filedText(tasks)}`,
+    `  - spend per deployed task: ${perDeployed(spend, tasks)}`,
+    ...[...rows.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([model, entry]) => {
+        const n = outcomes(entry.tasks);
+        return `  - ${model}: runs ${entry.runs}, spend ${usd(entry.spend)}, failed runs ${entry.failed}, ${filedText(entry.tasks)}, deployed rate ${rate(n.deployed, entry.tasks.length)}, rejected rate ${rate(n.rejected, entry.tasks.length)}, spend per run ${entry.runs ? usd(entry.spend / entry.runs) : "n/a"}, spend per deployed task ${perDeployed(entry.spend, entry.tasks)}`;
+      })
   ];
 }
 
@@ -62,13 +109,13 @@ export function collectCosts(context: CollectorContext): string {
     ...[...bySource.entries()].sort((a, b) => b[1] - a[1]).map(([source, cost]) => `  - ${source}: ${usd(cost)}`),
     "By day (UTC):",
     ...[...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([day, cost]) => `  - ${day}: ${usd(cost)}`),
+    ...reflectionValue(context.project.id, since, usage.filter((record) => record.source === "reflection")),
     "By playbook:",
     ...(perPlaybook.size
       ? [...perPlaybook.entries()]
           .sort((a, b) => b[1].cost - a[1].cost)
           .map(([id, entry]) => `  - ${names.get(id) ?? id}: ${usd(entry.cost)} over ${entry.runs} runs${entry.budgetStops ? `, ${entry.budgetStops} stopped by budget` : ""}`)
-      : ["  - none"]),
-    ...reflectionValue(context.project.id, since, usage.filter((record) => record.source === "reflection").length, bySource.get("reflection") ?? 0)
+      : ["  - none"])
   ];
   return capText(lines.join("\n"), COLLECTOR_MAX_CHARS, "cost summary");
 }
