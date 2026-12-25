@@ -635,6 +635,83 @@ describe("duplicate threat-model gap and decision-record numbers, with real git"
     expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: b, result: "merged" }]);
   });
 
+  const DIFF_COMMAND = "git diff -U0 --no-ext-diff --no-textconv --text rf/integration...HEAD";
+  const REFERENCE = "zebra-reference-notes.md";
+
+  it("gives the old and new gap number and a command that lists only the branch's own added lines", async () => {
+    const repo = setupNumberRepo();
+    change(repo, "rf/session-a", () => {
+      write(repo, THREATS, threats(...BASE_GAPS, gap(3, "From a")));
+      write(repo, "from-a.md", "A refers to gap 3.\n");
+    });
+    change(repo, "rf/session-b", () => {
+      write(repo, THREATS, threats(...BASE_GAPS, gap(3, "From b")));
+      write(repo, REFERENCE, "B refers to gap 3.\n");
+    });
+    const tip = git(repo, "rev-parse", "rf/session-b");
+    const b = acceptedSession("rf/session-b");
+    // Asserts that rf/integration did not move.
+    const head = await expectHandedBack(acceptedSession("rf/session-a"), b);
+    expect(git(repo, "rev-parse", "rf/integration")).toBe(head);
+    expect(git(repo, "rev-parse", "rf/session-b")).toBe(tip);
+
+    expect(sentMessage()).toContain("old -> new: 3 -> 4.");
+    expect(sentMessage()).not.toContain(REFERENCE);
+    const command = /`(git diff [^`]+)`/.exec(sentMessage())![1];
+    expect(command).toBe(DIFF_COMMAND);
+
+    const addedByCommand = () =>
+      git(repo, ...command.split(" ").slice(1))
+        .split("\n")
+        .filter((line) => line.startsWith("+") && !line.startsWith("+++"));
+    const own = [`+${gap(3, "From b")}`, "+B refers to gap 3."];
+    git(repo, "checkout", "-q", "rf/session-b");
+    expect(addedByCommand().sort()).toEqual([...own].sort());
+
+    expect(() => git(repo, "merge", "-q", "rf/integration", "-m", "update")).toThrow();
+    write(repo, THREATS, threats(...BASE_GAPS, gap(3, "From a"), gap(3, "From b")));
+    commitAll(repo, "keep both");
+    expect(addedByCommand().sort()).toEqual([...own].sort());
+    git(repo, "checkout", "-q", defaultBranch());
+  });
+
+  it("gives a pair for each of two clashing gaps", async () => {
+    const repo = setupNumberRepo();
+    for (const name of ["a", "b"]) {
+      change(repo, `rf/session-${name}`, () => write(repo, THREATS, threats(...BASE_GAPS, gap(3, `From ${name}`), gap(4, `More from ${name}`))));
+    }
+    const b = acceptedSession("rf/session-b");
+    await expectHandedBack(acceptedSession("rf/session-a"), b);
+    expect(sentMessage()).toContain("old -> new: 3 -> 5, 4 -> 6.");
+  });
+
+  it("adds no known-gap guidance when only decision records clash", async () => {
+    const repo = setupNumberRepo();
+    change(repo, "rf/session-a", () => write(repo, "docs/decisions/0002-from-a.md", "# A\n"));
+    change(repo, "rf/session-b", () => write(repo, "docs/decisions/0002-from-b.md", "# B\n"));
+    const b = acceptedSession("rf/session-b");
+    await expectHandedBack(acceptedSession("rf/session-a"), b);
+    expect(sentMessage()).toContain("Duplicate numbers");
+    expect(sentMessage()).not.toContain("old -> new");
+    expect(sentMessage()).not.toContain("git diff -U0");
+  });
+
+  it("keeps the gap guidance in the attention item when the retries are used up", async () => {
+    const repo = setupNumberRepo();
+    for (const name of ["a", "b"]) {
+      change(repo, `rf/session-${name}`, () => write(repo, THREATS, threats(...BASE_GAPS, gap(3, `From ${name}`))));
+    }
+    const a = acceptedSession("rf/session-a");
+    const b = acceptedSession("rf/session-b");
+    expect(await integrate(a)).toEqual([{ sessionId: a, result: "merged" }]);
+    enqueueIntegration(b);
+    patchSession(b, { integrationState: { ...getSessionById(b)!.integrationState!, attempts: MAX_INTEGRATION_RETRIES } });
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([expect.objectContaining({ sessionId: b, result: "escalated" })]);
+    const [item] = listAttentionItems({ status: "open" }).filter((entry) => entry.title.includes(b));
+    expect(item.detail).toContain("old -> new: 3 -> 4.");
+    expect(item.detail).toContain(DIFF_COMMAND);
+  });
+
   /** Enqueues the sessions in this order, with queue times a second apart. */
   function enqueueInOrder(...sessionIds: string[]) {
     sessionIds.forEach((id, index) => {
