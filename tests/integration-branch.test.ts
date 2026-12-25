@@ -635,6 +635,94 @@ describe("duplicate threat-model gap and decision-record numbers, with real git"
     expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: b, result: "merged" }]);
   });
 
+  /** Enqueues the sessions in this order, with queue times a second apart. */
+  function enqueueInOrder(...sessionIds: string[]) {
+    sessionIds.forEach((id, index) => {
+      enqueueIntegration(id);
+      patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, queuedAt: `2030-01-01T00:00:0${index + 1}.000Z` } });
+    });
+  }
+
+  /** On `branch`: merges rf/integration, which conflicts in the threat model, resolves it with `edit` and commits. */
+  function updateBranch(repo: string, branch: string, edit: () => void) {
+    git(repo, "checkout", "-q", branch);
+    expect(() => git(repo, "merge", "-q", "rf/integration", "-m", "update")).toThrow();
+    edit();
+    commitAll(repo, "renumber");
+    git(repo, "checkout", "-q", defaultBranch());
+  }
+
+  async function completeAgain(sessionId: string) {
+    transitionSession(sessionId, "completed");
+    return runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+  }
+
+  const storedMessage = (sessionId: string) => getSessionById(sessionId)!.integrationState!.message!;
+  const gapsOnIntegration = (repo: string) => git(repo, "show", `rf/integration:${THREATS}`).split("## Known gaps")[1].trim().split("\n");
+
+  it("gives two sessions integrated in one window different gap and record numbers", async () => {
+    const repo = setupNumberRepo();
+    for (const name of ["a", "b"]) {
+      change(repo, `rf/session-${name}`, () => {
+        write(repo, THREATS, threats(...BASE_GAPS, gap(3, `From ${name}`)));
+        write(repo, `docs/decisions/0002-from-${name}.md`, `# ${name}\n`);
+      });
+    }
+    const a = acceptedSession("rf/session-a");
+    const b = acceptedSession("rf/session-b");
+    enqueueInOrder(a, b);
+
+    // The second start comes while the first run is under way, and leaves the queue to it.
+    const first = runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    const second = runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(await second).toEqual([]);
+    expect(await first).toEqual([{ sessionId: a, result: "merged" }, expect.objectContaining({ sessionId: b, result: "conflict" })]);
+    expect(storedMessage(b)).toContain("known gaps numbered 3 (take 4)");
+    expect(storedMessage(b)).toContain("decision records numbered 0002 (take 0003)");
+
+    updateBranch(repo, "rf/session-b", () => {
+      write(repo, THREATS, threats(...BASE_GAPS, gap(3, "From a"), gap(4, "From b")));
+      git(repo, "mv", "docs/decisions/0002-from-b.md", "docs/decisions/0003-from-b.md");
+    });
+    expect(await completeAgain(b)).toEqual([{ sessionId: b, result: "merged" }]);
+    expect(gapsOnIntegration(repo)).toEqual([...BASE_GAPS, gap(3, "From a"), gap(4, "From b")]);
+    expect(git(repo, "ls-tree", "--name-only", "rf/integration", "--", "docs/decisions/").split("\n")).toEqual([
+      "docs/decisions/0001-first.md",
+      "docs/decisions/0002-from-a.md",
+      "docs/decisions/0003-from-b.md"
+    ]);
+  });
+
+  it("tells two sessions the same next number, and hands the later one back again once it is taken", async () => {
+    const repo = setupNumberRepo();
+    for (const name of ["a", "b", "c"]) {
+      change(repo, `rf/session-${name}`, () => write(repo, THREATS, threats(...BASE_GAPS, gap(3, `From ${name}`))));
+    }
+    const a = acceptedSession("rf/session-a");
+    const b = acceptedSession("rf/session-b");
+    const c = acceptedSession("rf/session-c");
+    enqueueInOrder(a, b, c);
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([
+      { sessionId: a, result: "merged" },
+      expect.objectContaining({ sessionId: b, result: "conflict" }),
+      expect.objectContaining({ sessionId: c, result: "conflict" })
+    ]);
+    expect(storedMessage(b)).toContain("known gaps numbered 3 (take 4)");
+    expect(storedMessage(c)).toContain("known gaps numbered 3 (take 4)");
+
+    // Both follow the message while rf/integration holds only a's gap, so both take 4.
+    for (const name of ["b", "c"]) {
+      updateBranch(repo, `rf/session-${name}`, () => write(repo, THREATS, threats(...BASE_GAPS, gap(3, "From a"), gap(4, `From ${name}`))));
+    }
+    expect(await completeAgain(b)).toEqual([{ sessionId: b, result: "merged" }]);
+    expect(await completeAgain(c)).toEqual([expect.objectContaining({ sessionId: c, result: "conflict" })]);
+    expect(storedMessage(c)).toContain("known gaps numbered 4 (take 5)");
+
+    updateBranch(repo, "rf/session-c", () => write(repo, THREATS, threats(...BASE_GAPS, gap(3, "From a"), gap(4, "From b"), gap(5, "From c"))));
+    expect(await completeAgain(c)).toEqual([{ sessionId: c, result: "merged" }]);
+    expect(gapsOnIntegration(repo)).toEqual([...BASE_GAPS, gap(3, "From a"), gap(4, "From b"), gap(5, "From c")]);
+  });
+
   it.each([
     ["the text before a colon", "Updater: the report", "Updater: the mount"],
     ["a file name", "scripts/host-updater.sh reads too much", "scripts/host-updater.sh writes too much"]
