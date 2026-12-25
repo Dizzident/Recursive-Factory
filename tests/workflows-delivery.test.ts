@@ -27,11 +27,11 @@ import { getDefinition, listRuns, saveDefinition, updateRun } from "@/lib/workfl
 import { listThread } from "@/lib/workflows/thread";
 import { noteAgentTurnEnded } from "@/lib/autonomy/turns";
 import { previousRound } from "@/lib/workflows/steps/delivery";
-import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 import { approve, changes, installOwners, ownerVerdicts } from "./workflows-helpers";
 
 const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
-const change = (...files: string[]) => async (): Promise<ChangeSet> => ({ files, diffs: {} });
+const change = (...files: string[]) => async (): Promise<ChangeSet> => ({ files, diffs: {}, judged: JUDGED });
 const plan = (extra: Record<string, unknown> = {}) => async () =>
   ({ ok: true, text: JSON.stringify({ summary: "Do it", steps: ["Edit lib/a.ts"], newRepositories: [], filesToModify: 2, testSuites: 1, assumptions: [], ...extra }) }) as never;
 const task = (title: string) => createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: `r-${title.length}`, title, detail: "d", recommendation: title })!;
@@ -153,7 +153,7 @@ describe("change delivery as a workflow", () => {
     }
     const seen: ClaudeOneShotInput[] = [];
     const diffs = { "Dockerfile": "+OWN-DIFF-LINE" };
-    await evaluateFinishedSession(session.id, { ...deps(ownerVerdicts({ architect: approve, security: approve }, seen)), owner: { change: async () => ({ files: ["Dockerfile"], diffs }), oneShot: ownerVerdicts({ security: approve }, seen) as never, repoRoot: "/nonexistent" } });
+    await evaluateFinishedSession(session.id, { ...deps(ownerVerdicts({ architect: approve, security: approve }, seen)), owner: { change: async () => ({ files: ["Dockerfile"], diffs, judged: JUDGED }), oneShot: ownerVerdicts({ security: approve }, seen) as never, repoRoot: "/nonexistent" } });
     const prompt = seen[0].prompt;
     for (const expected of ["ROUND-THREE", "REPLY-TO-ROUND-THREE", "OWN-DIFF-LINE", "The reply is a claim, not proof"]) expect(prompt).toContain(expected);
     expect(prompt.slice(0, prompt.indexOf("Changed files on the session"))).not.toContain("ROUND-ONE ");
@@ -218,7 +218,8 @@ describe("change delivery as a workflow", () => {
   const packageChange = (before: string, after: string, lines: string[]) => async (): Promise<ChangeSet> => ({
     files: ["package.json"],
     diffs: { "package.json": [`@@ -1,${lines.filter((l) => l[0] !== "+").length} +1,${lines.filter((l) => l[0] !== "-").length} @@`, ...lines].join("\n") },
-    packageJson: { before, after }
+    packageJson: { before, after },
+    judged: JUDGED
   });
   const bump = packageChange(version("1.0.0"), version("1.1.0"), ['-    "next": "1.0.0"', '+    "next": "1.1.0"']);
   const added = packageChange(version("1.0.0"), version("1.0.0").replace('"1.0.0"', '"1.0.0",\n    "evil": "1.0.0"'), ['-    "next": "1.0.0"', '+    "next": "1.0.0",', '+    "evil": "1.0.0"']);
@@ -551,5 +552,114 @@ describe("a delivery start that overlaps a live one", () => {
     };
     await expect(launchBatch(PROJECT, [work], { planRunner: plan(), startAgent: startAgent as never }, { onSessionCreated })).rejects.toThrow("boom");
     expect(await start([work], plan())).toMatchObject({ status: "dispatched" });
+  });
+});
+
+describe("the owners' reviews must all have judged the checked commit", () => {
+  const NEW = "b".repeat(40);
+  const verdicts = () => ownerVerdicts({ architect: approve, security: approve });
+  const at = (commit: string) => ({
+    ...deps(verdicts(), ["lib/mock-db.ts"]),
+    runner: fakeRunner({ commit }).runner,
+    owner: { change: async (): Promise<ChangeSet> => ({ files: ["lib/mock-db.ts"], diffs: { "lib/mock-db.ts": "+const a = 1;" }, judged: { ...JUDGED, commit } }), oneShot: verdicts() as never, repoRoot: "/nonexistent" }
+  });
+  type Stored = { decisions: Array<{ judgedCommit?: string }>; judged?: { commit: string } };
+
+  /** A first pass that accepts, then the process stops before the acceptance was recorded as done. */
+  async function reviewed() {
+    installOwners();
+    setPolicy("balanced");
+    const session = executingSession();
+    expect(await evaluateFinishedSession(session.id, at(JUDGED.commit))).toMatchObject({ action: "accepted" });
+    return session;
+  }
+
+  /** The same turn again, with the stored reviews changed, or the named steps still to run. */
+  async function restart(session: { id: string }, commit: string, edit: (states: Record<string, { data?: unknown }>) => void = () => undefined, redo: string[] = []) {
+    transitionSessionStatus(session.id, "executing");
+    updateRun(deliveryRunsFor(session.id)[0].id, (run) => {
+      run.status = "running";
+      run.states.acceptance = { status: "running", attempts: 1, rounds: 0 };
+      for (const id of redo) run.states[id] = { status: "waiting", attempts: 0, rounds: 0 };
+      edit(run.states as Record<string, { data?: unknown }>);
+    });
+    return evaluateFinishedSession(session.id, at(commit));
+  }
+
+  const asked = () => listAttentionItems({ status: "open" })[0];
+  const OTHER = "cannot tell that every owner reviewed the commit";
+  const strip = (states: Record<string, { data?: unknown }>) => delete (states.security_review.data as Stored).decisions[0].judgedCommit;
+
+  it("accepts after a restart when nothing changed", async () => {
+    const session = await reviewed();
+    expect(await restart(session, JUDGED.commit)).toMatchObject({ action: "accepted" });
+  });
+
+  it("asks when two owner steps judged different commits", async () => {
+    const session = await reviewed();
+    const result = await restart(session, JUDGED.commit, (states) => {
+      const data = states.security_review.data as Stored;
+      data.decisions.forEach((decision) => (decision.judgedCommit = NEW));
+      data.judged!.commit = NEW;
+    });
+    expect(result).toMatchObject({ action: "asked" });
+    expect(asked().detail).toContain(OTHER);
+  });
+
+  it("asks when HEAD moved between one owner step and the next over a restart", async () => {
+    const session = await reviewed();
+    expect(await restart(session, NEW, undefined, ["security_review"])).toMatchObject({ action: "asked" });
+    expect(asked().detail).toContain(OTHER);
+  });
+
+  it("asks when HEAD moved under reviews kept from before a restart", async () => {
+    const session = await reviewed();
+    expect(await restart(session, NEW)).toMatchObject({ action: "asked" });
+    expect(asked().detail).toContain(OTHER);
+  });
+
+  it("asks and records no owner approval when a stored review names no commit", async () => {
+    const session = await reviewed();
+    expect(await restart(session, JUDGED.commit, strip)).toMatchObject({ action: "asked" });
+    expect(asked().detail).toContain(OTHER);
+    expect(getSessionById(session.id)!.reviewRecord).toMatchObject({ commit: JUDGED.commit, ownersApproved: false });
+  });
+
+  it.each([
+    ["suggests accepting where every review names the commit", () => undefined, false],
+    ["suggests nothing where a stored review names no commit", strip, true]
+  ] as const)("when the policy asks anyway, %s", async (_case, edit, none) => {
+    const session = await reviewed();
+    setPolicy("guided");
+    expect(await restart(session, JUDGED.commit, edit)).toMatchObject({ action: "asked" });
+    expect(asked().recommendation?.includes("No suggested answer")).toBe(none);
+    setPolicy("balanced");
+  });
+});
+
+describe("requests of several owners in a workflow run", () => {
+  const escalation = () => ({ decision: "escalate" as const, summary: "ESCALATION-TEXT" });
+
+  it.each([
+    ["escalates", escalation],
+    ["is unavailable", undefined]
+  ])("asks a person, and sends nothing back, when one owner step asks for changes and another %s", async (_case, architect) => {
+    installOwners();
+    const session = executingSession();
+    const result = await evaluateFinishedSession(session.id, deps(ownerVerdicts({ architect, security: () => changes("Use the helper.") }), ["lib/mock-db.ts"]));
+    expect(result).toMatchObject({ action: "asked" });
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(listThread(deliveryRunsFor(session.id)[0].id).filter((message) => message.kind === "handback")).toEqual([]);
+  });
+
+  it("asks a person about a marked reversal: the owner step escalates and nothing is sent back", async () => {
+    installOwners();
+    const session = executingSession();
+    const reversal = () => changes("Reverses an earlier request: undo the rename.");
+    const result = await evaluateFinishedSession(session.id, deps(ownerVerdicts({ architect: approve, security: reversal }), ["lib/mock-db.ts"]));
+    expect(result).toMatchObject({ action: "asked" });
+    expect(statuses(session.id)).toMatchObject({ security_review: "escalate" });
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(listAttentionItems({ status: "open" })[0].detail).toContain("marked a request that reverses");
   });
 });

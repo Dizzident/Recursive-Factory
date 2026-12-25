@@ -39,7 +39,7 @@ import {
 import { changeLogLineFor, closeRecordedSecurityTasks, recordSecurityChanges } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
-import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
 
 const answerDecision: typeof decisions.answerDecision = (input) => decisions.answerDecision(input);
@@ -427,7 +427,7 @@ describe("before a queued record task is dispatched", () => {
       hasScript: () => true,
       gitMode: "real",
       owner: {
-        change: async () => ({ files: ["Dockerfile"], diffs: { Dockerfile: "+RUN echo hi" } }),
+        change: async () => ({ files: ["Dockerfile"], diffs: { Dockerfile: "+RUN echo hi" }, judged: JUDGED }),
         oneShot: async () => ({ ok: true as const, text: JSON.stringify({ decision: "approve", summary: "Fine." }), costUsd: 0 }),
         repoRoot: "/nonexistent"
       }
