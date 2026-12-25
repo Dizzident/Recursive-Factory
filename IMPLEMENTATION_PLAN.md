@@ -1159,4 +1159,4 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 ## it-933: known-gap clashes in the hand-back message (s-1540, 2026-12-25)
 
-- [ ] it-933: the duplicate-number hand-back gives each old-to-new known-gap number and a command that lists the branch's own added lines. The app renumbers and writes nothing.
+- [x] it-933: the duplicate-number hand-back gives each old-to-new known-gap number and a command that lists the branch's own added lines. The app renumbers and writes nothing.
