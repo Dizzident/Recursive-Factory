@@ -1183,3 +1183,11 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-899: Instruction tasks ask for the change-log line and keep whole reasons (s-1506, 2026-12-25)
 
 - [x] it-899: a proposed rule's reason is cut only after a whole sentence (or a clause, for non-Security rules) or held with a notice, and instruction tasks ask for the security change-log line when the rule concerns Security (`tests/builder-instructions.test.ts`).
+## it-855: rules page, delegation, named delegate and project-owner mark (s-1544, 2026-12-25)
+
+- [ ] it-855 (read-only rules page): not built
+- [ ] it-855 (card answers that create rules): not built
+- [ ] it-855 (delegation recorded as rules, it-850 item 7): not built
+- [ ] it-855 (button that withdraws a rule): not built
+- [ ] it-855 (A: a named delegate): not built; not accepted; fail-closed only
+- [ ] it-855 (B: a project-owner mark on finished-work answers): not built; not accepted; fail-closed only
