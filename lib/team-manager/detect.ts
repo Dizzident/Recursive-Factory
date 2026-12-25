@@ -190,7 +190,7 @@ function sessionFindings(projectId: string, sessions: Session[], now: Date): Fin
       );
     }
     const job = session.planJob;
-    if (job?.state === "failed" && (session.status === "refining" || session.status === "pending_input")) {
+    if (job?.state === "failed" && session.status === "refining") {
       found.push(
         finding({
           ...base,

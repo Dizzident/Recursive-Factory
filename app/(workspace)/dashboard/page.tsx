@@ -48,7 +48,7 @@ export default async function DashboardPage({
     stalledCount += executing.items.filter((session) => !hasLiveRuntimeForAppSession(session.id)).length;
     cursor = executing.nextCursor;
   } while (cursor);
-  const runningCount = countSessions(scope, { statuses: ["executing", "pending_input"] });
+  const runningCount = countSessions(scope, { status: "executing" });
   const liveCount = runningCount - stalledCount;
   const plansAwaitingApproval = countSessions(scope, { status: "approved" });
   const queuedImprovements = countImprovementTasks(pipelineScope(user), { status: "queued" });

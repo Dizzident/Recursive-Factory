@@ -1081,3 +1081,4 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-821: `scripts/host-updater.sh` runs git as the deploy checkout's non-root owner, without the `safe.directory` override, and refuses a root-owned checkout (`tests/host-updater.test.ts`)
 - [ ] it-821 (operator): reinstall the script on the server and check one real pass there (the owner can read everything and `git status` prints no warnings); not run from a session
+- [x] it-628 (s-1485): the unused session status `pending_input` is removed (data schema 30 moves existing rows to `refining`); the dashboard counts and lists executing sessions only (`tests/pending-input-upgrade.test.ts`, `tests/session-status.test.tsx`)

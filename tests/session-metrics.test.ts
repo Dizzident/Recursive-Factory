@@ -2,13 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import { computeSessionSuccessRate, formatSessionSuccessRate } from "../lib/session-metrics";
 
-const s = (...statuses: Array<"pending_input" | "refining" | "approved" | "executing" | "completed" | "failed">) =>
+const s = (...statuses: Array<"refining" | "approved" | "executing" | "completed" | "failed">) =>
   statuses.map((status) => ({ status }));
 
 describe("session success rate", () => {
   it("is null / dash with no sessions or none finished", () => {
     expect(computeSessionSuccessRate([])).toBeNull();
-    expect(computeSessionSuccessRate(s("pending_input", "executing"))).toBeNull();
+    expect(computeSessionSuccessRate(s("refining", "executing"))).toBeNull();
     expect(formatSessionSuccessRate(null)).toBe("—");
   });
 
