@@ -1071,6 +1071,15 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] it-632, it-816, person (project owner): to have them built, have them planned again and approve that plan yourself in the app, with a note accepting both weakenings. Carry over the conditions of the 2026-12-24 note: no second removal of a folder while one is running, and at least 10 minutes before a failed removal is tried again
 - [x] it-862 (s-1465): the sessions collector counts plans closed without work apart from sessions that failed while working, and leaves them out of its success rate (`tests/playbooks-collectors.test.ts`; the project page's success rate tile is unchanged)
 
+## it-831: pipeline actions by task state (s-1457, 2026-12-24)
+
+- [x] it-831: Approve, Reject and Requeue are shown and accepted only in the task states that allow them (`lib/improvement-actions.ts`, `tests/improvement-actions.test.tsx`)
+
+## it-779: agents removed (s-1457, 2026-12-24)
+
+- [x] it-779: the Agents page, pickers and stored prompts are removed; fixed base instructions replace them, the refusals are kept, schema 31, and the Autonomy page has "Pause new work" / "Resume" (`tests/agent-removal.test.ts`, `tests/dispatch-pause-action.test.tsx`)
+- [x] it-779, reflection's base instruction: built; acceptance as recorded in `docs/security/change-log.md` (approval of 2026-12-24 14:59 UTC; `tests/session-reflection.test.ts`)
+- [ ] it-779, person (project owner): Security asks that it-779 is not marked deployed while items (3) and (5) of its change-log line (the refusals and the `/agents` rule, both kept) are not built, until they are built or a person accepts leaving them out
 ## it-824: a test that reaches each new refusal (s-1476, 2026-12-24)
 
 - [x] it-824: `AGENTS.md` asks, before work is reported done, for a named test that reaches each new refusal or check and fails in a throwaway copy with only that check removed, or for the check to be listed as untested (prompt text only; `tests/agents-instructions.test.ts` checks the wording is there)
@@ -1088,3 +1097,8 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] On "Accept the work", queue a record task in fixed wording that asks before it starts; owner-approved only when Security approved the accepted commit and the branch has not moved.
 - [x] Redact Security's summary on the automatic path; recognise unapproved record tasks only while open.
 - [x] Tests (`tests/security-change-log-accepted.test.ts`) and documents.
+## it-896: design first for large changes (operator, 2026-12-25)
+
+- [x] it-896: a design-first task is planned alone and its session writes only a decision record with `## Slices`; once merged, each dispatcher pass queues one task per slice from the record the merge added (`lib/autonomy/design-first.ts`, `decisions/0043-design-first.md`, `tests/design-first.test.ts`)
+- [ ] it-896 follow-up: the planner marks an oversized plan as design first by itself
+- [ ] it-896 follow-up: owners' non-blocking comments on a design are copied into its slice tasks

@@ -1,4 +1,6 @@
+import { SETUP_RECORD_MESSAGE } from "@/lib/setup-record";
 import { AUTOPILOT_ACTOR, recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { createDesignSlices, designBriefLines, isDesignFirst, sliceBriefLines } from "@/lib/autonomy/design-first";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { namesWeakening } from "@/lib/autonomy/hard-stops";
 import { assessedRisk } from "@/lib/autonomy/recommendation";
@@ -59,7 +61,6 @@ import {
   createAttentionItem,
   createSession,
   findDecisionByKey,
-  getAgentById,
   getAutopilotCounter,
   getImprovementTask,
   getPlaybookProposal,
@@ -67,7 +68,7 @@ import {
   getSessionById,
   improvementTaskProjectId,
   incrementAutopilotCounter,
-  listAgents,
+  hasUsableSetupRecord,
   listAttentionItems,
   listImprovementTasks,
   listSessionsForProject,
@@ -172,13 +173,13 @@ export function groupTasks(tasks: ImprovementTask[], maxBatch: number = MAX_BATC
   const batches: TaskBatch[] = [];
   for (const task of ranked) {
     const areas = batchAreas([task]);
-    const batch = task.planAlone || isExclusive(areas)
+    const batch = task.planAlone || isDesignFirst(task) || isExclusive(areas)
       ? undefined
       : batches.find(
           (candidate) =>
             candidate.type === task.type &&
             candidate.tasks.length < maxBatch &&
-            !candidate.tasks.some((other) => other.planAlone || Boolean(other.gaveWayAt) !== Boolean(task.gaveWayAt)) &&
+            !candidate.tasks.some((other) => other.planAlone || isDesignFirst(other) || Boolean(other.gaveWayAt) !== Boolean(task.gaveWayAt)) &&
             !isExclusive(candidate.areas) &&
             sharesArea(candidate.areas, areas) &&
             cappedAreas(batchAreas([...candidate.tasks, task])).length <= MAX_BATCH_AREAS
@@ -214,6 +215,8 @@ export function buildSessionBrief(tasks: ImprovementTask[]): string {
   tasks.forEach((task, index) => {
     lines.push("", `## ${index + 1}. ${task.description}`, `Task ${task.id} (${task.type.replace("_", " ")}), from ${task.sourceSessionId}`);
     lines.push("", "Proposed change:", task.proposedChange.trim() || task.description);
+    if (isDesignFirst(task)) lines.push(...designBriefLines());
+    if (task.design) lines.push(...sliceBriefLines(task.design));
     if (task.reflectionText.trim()) {
       lines.push("", "Why (from the source reflection):", task.reflectionText.trim());
     }
@@ -230,14 +233,6 @@ export function buildSessionBrief(tasks: ImprovementTask[]): string {
     }
   });
   return lines.join("\n");
-}
-
-/** The agent the autopilot uses: the factory's own agent for the factory project, otherwise the first active one. */
-export function defaultAgentFor(project: Pick<Project, "id">): string | undefined {
-  if (project.id === TEMPLATE_PROJECT_ID && getAgentById(TEMPLATE_AGENT_ID)?.isActive) {
-    return TEMPLATE_AGENT_ID;
-  }
-  return listAgents().find((agent) => agent.isActive && !agent.draft)?.id;
 }
 
 /** Parts of the code a session is predicted to touch: what it was recorded with, else its brief and plan. */
@@ -488,9 +483,11 @@ export async function launchBatch(
 ): Promise<DispatchResult> {
   const project = getProjectById(projectId);
   const actor = autopilotActorUserId(projectId);
-  const agentId = project ? defaultAgentFor(project) : undefined;
-  if (!project || !actor || !agentId) {
-    return { status: "failed", reason: "The project has no user or agent for the autopilot to work as.", taskIds: tasks.map((task) => task.id) };
+  if (!project || !actor) {
+    return { status: "failed", reason: "The project has no user for the autopilot to work as.", taskIds: tasks.map((task) => task.id) };
+  }
+  if (!hasUsableSetupRecord(projectId)) {
+    return { status: "failed", reason: SETUP_RECORD_MESSAGE, taskIds: tasks.map((task) => task.id) };
   }
   if (!tasks.every((task) => task.spendApprovedAt)) {
     const spend = checkSpend(loadPolicy(projectId).rules, projectId, estimateSessionCostUsd(projectId));
@@ -561,11 +558,10 @@ function makePlan(
   tasks: ImprovementTask[],
   brief: string,
   deps: DispatchDeps,
-  revision?: { refinement: string; rejectedPlan: string; ownerAdvice?: string; priorWork?: PriorWorkReference[] }
+  revision?: { refinement: string; rejectedPlan: string; ownerAdvice?: string; priorWork?: PriorWorkReference[]; agentId?: string }
 ): Promise<MadePlan> {
   const project = getProjectById(projectId)!;
   const actor = autopilotActorUserId(projectId)!;
-  const agentId = defaultAgentFor(project)!;
   const failed = (reason: string): MadePlan => ({ result: { ok: false, reason, authUnavailable: false } });
   // Plans run in their own lane of the background job queue, so they never wait behind long playbook runs.
   return runInPlanLane(`plan:${projectId}:${tasks.map((task) => task.id).join(",")}`, projectId, async (): Promise<MadePlan> => {
@@ -597,7 +593,7 @@ function makePlan(
           refinement: revision?.refinement ?? "",
           rejectedPlan: revision?.rejectedPlan,
           ownerAdvice: revision ? revision.ownerAdvice : owners?.advice,
-          agent: getAgentById(agentId),
+          agentId: revision?.agentId,
           checkout
         },
         deps.planRunner
@@ -633,7 +629,6 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
   const taskIds = tasks.map((task) => task.id);
   const actor = autopilotActorUserId(projectId)!;
   const allowedOverBudget = tasks.every((task) => task.spendApprovedAt);
-  const agentId = defaultAgentFor(getProjectById(projectId)!)!;
   const brief = buildSessionBrief(tasks);
   const { result: planResult, owners, priorWork } = await makePlan(projectId, tasks, brief, deps);
   if (!planResult.ok) {
@@ -656,7 +651,7 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
     return { ok: false, result: { status: "failed", reason: planResult.reason, taskIds, code: limit ? "usage_limit" : "failures", until: limit?.until.toISOString() } };
   }
 
-  const session: Session = createSession({ projectId, userId: actor, agentId, initialPrompt: brief });
+  const session: Session = createSession({ projectId, userId: actor, initialPrompt: brief });
   setSessionPlan(session.id, planResult.planText, { summary: planResult.summary, refinement: "", planCommit: planResult.planCommit });
   patchSession(session.id, { type: "improvement", dispatchedTaskIds: taskIds, areas: planAreas(brief, planResult), priorWork: priorWork?.length ? priorWork : undefined });
   recordPriorWork(projectId, session.id, priorWork ?? []);
@@ -886,7 +881,8 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
       ].join("\n"),
       rejectedPlan: facts.planText,
       ownerAdvice: facts.owners?.advice,
-      priorWork: session.priorWork
+      priorWork: session.priorWork,
+      agentId: session.agentId
     });
     if (!revised.ok) {
       logger.warn("could not revise a plan after owner review", context);
@@ -1572,6 +1568,12 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     syncGiveWayQuestions(projectId, []);
     recordWaitingBatches(projectId, []);
     return { status: "waiting", reason: "new work is paused for this project", code: "paused" };
+  }
+  try {
+    // Merged designs become slice tasks before the queue is read, so a slice can be planned in this pass.
+    createDesignSlices(projectId, { mode: deps.gitMode });
+  } catch (error) {
+    logger.error("queueing design slices failed", { projectId, error: serializeError(error) });
   }
   try {
     triageQueue(projectId, { gitMode: deps.gitMode });

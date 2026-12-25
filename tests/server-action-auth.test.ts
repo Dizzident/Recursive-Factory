@@ -43,7 +43,6 @@ vi.mock("@/lib/mock-db", async (importOriginal) => {
 });
 
 import { deactivateUserAction, drainAgentHostAction, editUserRoleAction, inviteUserAction, resumeAgentHostAction, saveSettingsAction } from "@/app/(workspace)/admin/actions";
-import { createAgentAction, runTestSuiteAction } from "@/app/(workspace)/agents/actions";
 import { answerDecisionAction } from "@/app/(workspace)/autonomy/actions";
 import { updateTaskStatusAction } from "@/app/(workspace)/improvement-pipeline/actions";
 import { startInvestigationAction } from "@/app/(workspace)/investigations/actions";
@@ -73,7 +72,6 @@ import {
   getSystemSettings,
   initializeProjectWithGithub,
   listInvestigations,
-  listAgents,
   listImprovementTasks,
   listUsers,
   setSessionPlan,
@@ -195,17 +193,9 @@ describe("admin actions", () => {
   });
 });
 
-describe("agent and improvement pipeline actions", () => {
+describe("improvement pipeline actions", () => {
   it("reject standard users", async () => {
-    const agentCount = listAgents().length;
     await signInAs("dev");
-    await expectRedirect(
-      createAgentAction(form({ name: "Rogue", description: "x", systemPrompt: "x", tools: "Bash" })),
-      "/dashboard"
-    );
-    await expectRedirect(runTestSuiteAction(form({ agentId: "a-fullstack" })), "/dashboard");
-    expect(listAgents()).toHaveLength(agentCount);
-
     const task = listImprovementTasks("all")[0];
     await expectRedirect(updateTaskStatusAction(form({ taskId: task.id, status: "deployed" })), "/dashboard");
     expect(listImprovementTasks("all").find((candidate) => candidate.id === task.id)?.status).toBe(task.status);
@@ -325,7 +315,6 @@ describe("session actions", () => {
     const foreignSession = createSession({
       projectId: "p-security-audit",
       userId: "u-admin",
-      agentId: "a-fullstack",
       initialPrompt: "Secret work"
     });
     await signInAs("dev");
@@ -336,7 +325,6 @@ describe("session actions", () => {
         form({
           projectId: "p-recursive-core",
           userId: "u-admin",
-          agentId: "a-fullstack",
           prompt: "Build it",
           linkedSessionIds: [foreignSession.id]
         })
@@ -356,13 +344,12 @@ describe("session actions", () => {
     const session = createSession({
       projectId: "p-security-audit",
       userId: "u-admin",
-      agentId: "a-fullstack",
       initialPrompt: "Audit"
     });
     await signInAs("dev");
 
     await expectRedirect(
-      startSessionAction(form({ projectId: "p-security-audit", agentId: "a-fullstack", prompt: "x" })),
+      startSessionAction(form({ projectId: "p-security-audit", prompt: "x" })),
       "/projects"
     );
     await expectRedirect(proposePlanAction(form({ projectId: "p-security-audit", sessionId: session.id, refinement: "x" })), "/projects");
@@ -373,7 +360,6 @@ describe("session actions", () => {
     const session = createSession({
       projectId: "p-recursive-core",
       userId: "u-standard",
-      agentId: "a-fullstack",
       initialPrompt: "Skip the plan"
     });
     await signInAs("dev");
@@ -390,7 +376,6 @@ describe("session actions", () => {
     const foreign = createSession({
       projectId: "p-security-audit",
       userId: "u-admin",
-      agentId: "a-fullstack",
       initialPrompt: "Other project"
     });
     setSessionPlan(foreign.id, "Steps:\n1. Do it");
@@ -424,7 +409,7 @@ describe("investigation and reflection actions", () => {
   });
 
   it("only retry failed reflections, and only for project members", async () => {
-    const session = createSession({ projectId: "p-security-audit", userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+    const session = createSession({ projectId: "p-security-audit", userId: "u-admin", initialPrompt: "x" });
     setSessionPlan(session.id, "1. Do it");
     transitionSessionStatus(session.id, "completed");
     updateSessionReflectionStatus(session.id, "failed", "Not signed in");

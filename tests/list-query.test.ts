@@ -18,7 +18,7 @@ const CORE = "p-recursive-core";
 const admin = () => memberScope(listUsers().find((user) => user.username === "admin")!);
 
 function newSession(initialPrompt: string, createdAt?: string) {
-  const session = createSession({ projectId: CORE, userId: "u-admin", agentId: "a-fullstack", initialPrompt });
+  const session = createSession({ projectId: CORE, userId: "u-admin", initialPrompt });
   if (createdAt) {
     getDb().prepare("UPDATE records SET created_at = ?, json = json_set(json, '$.createdAt', ?) WHERE type = 'session' AND id = ?").run(createdAt, createdAt, session.id);
   }

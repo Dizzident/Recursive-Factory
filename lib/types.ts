@@ -76,7 +76,8 @@ export interface Session {
   id: string;
   projectId: string;
   userId: string;
-  agentId: string;
+  /** Stored by records from before agents were removed; new records carry none. */
+  agentId?: string;
   type: "user_driven" | "self_reflective" | "improvement" | "security" | "bug_fix";
   status: "refining" | "approved" | "executing" | "completed" | "failed";
   initialPrompt: string;
@@ -260,14 +261,6 @@ export interface Agent {
   isActive: boolean;
   draft: boolean;
   updatedAt: string;
-}
-
-export interface AgentVersionNote {
-  id: string;
-  agentId: string;
-  version: string;
-  note: string;
-  createdAt: string;
 }
 
 export interface ServiceRepository {
@@ -456,6 +449,15 @@ export interface ImprovementTask {
   askPlanApproval?: AskPlanApproval;
   /** Never batched with other tasks: it was split out of a plan that changed too many areas. */
   planAlone?: boolean;
+  /**
+   * Design first (lib/autonomy/design-first.ts): the session writes a design record with slices instead of code; when
+   * that record is merged, each slice becomes its own task. Also set by the label "design-first".
+   */
+  designFirst?: boolean;
+  /** For a slice task: the merged design record it builds part of. */
+  design?: { record: string; fromTaskId: string; slice: number; title: string };
+  /** For a design-first task whose design was merged: the slice tasks created from it, or why none were. */
+  designSlices?: { taskIds: string[]; record?: string; problem?: string; at: string };
   /** When a waiting plan for this task made way for more urgent work. */
   gaveWayAt?: string;
   /** Why the task is waiting in the queue again; cleared when it is planned. */
@@ -609,7 +611,8 @@ export interface Playbook {
   projectId: string;
   enabled: boolean;
   trigger: PlaybookTrigger;
-  agentId: string;
+  /** As on Session: new records carry none. */
+  agentId?: string;
   /** Playbook-specific instructions appended after the agent's system prompt. */
   instructions: string;
   /** Prompt with {{variables}}; collector output is available as {{collector_id}} plus {{now}}, {{project_name}}, {{window_hours}}, {{input}}. */

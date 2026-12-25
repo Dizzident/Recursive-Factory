@@ -44,7 +44,7 @@ async function signInAs(account: "admin" | "power" | "dev") {
 }
 
 function session(state?: Partial<IntegrationState>, projectId = PROJECT) {
-  const created = createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Work" });
+  const created = createSession({ projectId, userId: "u-admin", initialPrompt: "Work" });
   setSessionPlan(created.id, "Steps:\n1. Do it");
   patchSession(created.id, { branchName: `rf/session-${created.id}` });
   if (state) {

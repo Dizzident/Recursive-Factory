@@ -1,0 +1,238 @@
+import { execFileSync } from "node:child_process";
+import { chownSync, lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { buildSessionBrief, groupTasks } from "@/lib/autonomy/dispatcher";
+import { createDesignSlices, isDesignFirst, parseSlices, readAddedDesignRecords, type ReadDesignRecords } from "@/lib/autonomy/design-first";
+import { createImprovementTaskFromPlaybook, getImprovementTask, listAttentionItems, listImprovementTasks, patchImprovementTask, patchSession } from "@/lib/mock-db";
+import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
+import type { ImprovementTask } from "@/lib/types";
+import { PROJECT, clearQueuedTasks, executingSession } from "./autonomy-helpers";
+import { makePassableTempDir, removeTempDirs } from "./temp";
+
+const MERGED = "a".repeat(40);
+
+const RECORD = [
+  "# 0043. Release Manager",
+  "",
+  "**Context.** Written for it-1.",
+  "",
+  "## Slices",
+  "",
+  "### Slice 1: Detect stalls",
+  "Add lib/release/stalls.ts and its tests.",
+  "",
+  "### Slice 2 - Act on them",
+  "Wire it into the dispatcher.",
+  "",
+  "## Consequences",
+  "### Slice 3: not a slice, outside the section",
+  "Ignored."
+].join("\n");
+
+function task(overrides: Partial<ImprovementTask> = {}): ImprovementTask {
+  return {
+    id: "it-x",
+    sourceSessionId: "s-0",
+    projectId: PROJECT,
+    type: "application_update",
+    description: "Build the Release Manager",
+    reflectionText: "",
+    proposedChange: "Design and build it.",
+    status: "queued",
+    autoVerified: false,
+    createdAt: "2026-12-25T00:00:00.000Z",
+    updatedAt: "2026-12-25T00:00:00.000Z",
+    ...overrides
+  } as ImprovementTask;
+}
+
+/** A design-first task whose session was accepted, and optionally merged. */
+function acceptedDesign(options: { merged?: boolean; label?: boolean } = {}) {
+  const made = createImprovementTaskFromPlaybook({
+    projectId: PROJECT,
+    sourceSessionId: "s-origin",
+    title: `Build the Release Manager ${Math.random()}`,
+    detail: "why",
+    recommendation: "how",
+    priority: 90,
+    labels: options.label ? ["design-first", "release"] : ["release"]
+  })!;
+  if (!options.label) patchImprovementTask(made.id, { designFirst: true });
+  const session = executingSession();
+  patchImprovementTask(made.id, { status: "deployed", dispatchSessionId: session.id });
+  if (options.merged !== false) patchSession(session.id, { integrationState: mergedState() });
+  return { task: getImprovementTask(made.id)!, session };
+}
+
+const mergedState = () => ({ status: "merged" as const, mergedCommit: MERGED, attempts: 1, queuedAt: "2026-12-25T00:00:00.000Z", updatedAt: "2026-12-25T00:00:00.000Z" });
+
+const reader = (files: Array<{ path: string; content: string }> | undefined): ReadDesignRecords & { calls: string[] } => {
+  const calls: string[] = [];
+  const read = ((input: { mergedCommit: string }) => {
+    calls.push(input.mergedCommit);
+    return files;
+  }) as unknown as ReadDesignRecords & { calls: string[] };
+  read.calls = calls;
+  return read;
+};
+
+beforeEach(() => {
+  clearQueuedTasks();
+});
+
+afterEach(() => {
+  removeTempDirs();
+});
+
+describe("parseSlices", () => {
+  it("reads the numbered slices under the Slices heading only, in order", () => {
+    expect(parseSlices(RECORD)).toEqual([
+      { number: 1, title: "Detect stalls", body: "Add lib/release/stalls.ts and its tests." },
+      { number: 2, title: "Act on them", body: "Wire it into the dispatcher." }
+    ]);
+  });
+
+  it("finds nothing without the section, and skips a slice with no body", () => {
+    expect(parseSlices("# Record\n\n### Slice 1: Lost\nText\n")).toEqual([]);
+    expect(parseSlices("## Slices\n### Slice 1: Empty\n\n### Slice 2: Full\nDo it\n")).toEqual([{ number: 1, title: "Full", body: "Do it" }]);
+  });
+});
+
+describe("isDesignFirst", () => {
+  it("is set by the flag or the label, never for a slice", () => {
+    expect(isDesignFirst(task({ designFirst: true }))).toBe(true);
+    expect(isDesignFirst(task({ labels: ["design-first"] }))).toBe(true);
+    expect(isDesignFirst(task())).toBe(false);
+    expect(isDesignFirst(task({ designFirst: true, design: { record: "docs/decisions/0043-x.md", fromTaskId: "it-1", slice: 1, title: "A" } }))).toBe(false);
+  });
+});
+
+describe("the brief and batching", () => {
+  it("asks a design-first session for a record with slices and no code", () => {
+    const brief = buildSessionBrief([task({ designFirst: true })]);
+    expect(brief).toContain("DESIGN FIRST");
+    expect(brief).toContain("change no code, tests or scripts");
+    expect(brief).toContain('"## Slices"');
+  });
+
+  it("tells a slice session which design it builds, and that its plan is still reviewed", () => {
+    const brief = buildSessionBrief([task({ design: { record: "docs/decisions/0043-x.md", fromTaskId: "it-1", slice: 2, title: "Act" } })]);
+    expect(brief).toContain("slice 2");
+    expect(brief).toContain("docs/decisions/0043-x.md");
+    expect(brief).toContain("a problem that blocks it still goes back as usual");
+    expect(brief).not.toContain("DESIGN FIRST");
+  });
+
+  it("never batches a design-first task with other work", () => {
+    const tasks = [task({ id: "it-a", description: "Change lib/autonomy/a.ts", designFirst: true }), task({ id: "it-b", description: "Change lib/autonomy/b.ts" })];
+    expect(groupTasks(tasks).map((batch) => batch.tasks.map((entry) => entry.id))).toEqual([["it-a"], ["it-b"]]);
+  });
+});
+
+describe("createDesignSlices", () => {
+  it("queues one task per slice once the design is merged, in build order, and only once", () => {
+    const { task: design, session } = acceptedDesign();
+    const read = reader([{ path: "docs/decisions/0043-release-manager.md", content: RECORD }]);
+    const created = createDesignSlices(PROJECT, { read });
+    expect(read.calls).toEqual([MERGED]);
+    expect(created).toHaveLength(2);
+    const slices = created.map((id) => getImprovementTask(id)!);
+    expect(slices.map((slice) => slice.design)).toEqual([
+      { record: "docs/decisions/0043-release-manager.md", fromTaskId: design.id, slice: 1, title: "Detect stalls" },
+      { record: "docs/decisions/0043-release-manager.md", fromTaskId: design.id, slice: 2, title: "Act on them" }
+    ]);
+    expect(slices.every((slice) => slice.status === "queued" && slice.planAlone && slice.sourceSessionId === session.id)).toBe(true);
+    expect(slices[0].priority! > slices[1].priority!).toBe(true);
+    expect(slices[0].labels).toEqual(["release", "design-slice"]);
+    expect(slices.every((slice) => !isDesignFirst(slice))).toBe(true);
+    expect(getImprovementTask(design.id)!.designSlices).toMatchObject({ taskIds: created, record: "docs/decisions/0043-release-manager.md" });
+
+    expect(createDesignSlices(PROJECT, { read })).toEqual([]);
+    expect(read.calls).toHaveLength(1);
+  });
+
+  it("does not create a slice twice when the task was not marked after a crash", () => {
+    const { task: design } = acceptedDesign({ label: true });
+    const read = reader([{ path: "docs/decisions/0043-release-manager.md", content: RECORD }]);
+    const first = createDesignSlices(PROJECT, { read });
+    // Finished slices are no longer open, so only the review key stops a second copy.
+    for (const id of first) patchImprovementTask(id, { status: "deployed" });
+    patchImprovementTask(design.id, { designSlices: undefined });
+    createDesignSlices(PROJECT, { read });
+    expect(listImprovementTasks().filter((entry) => entry.design?.fromTaskId === design.id).map((entry) => entry.id).sort()).toEqual([...first].sort());
+  });
+
+  it("waits while the design is accepted but not merged, and retries when git cannot read it", () => {
+    const { task: design, session } = acceptedDesign({ merged: false });
+    const read = reader(undefined);
+    expect(createDesignSlices(PROJECT, { read })).toEqual([]);
+    expect(read.calls).toEqual([]);
+    patchSession(session.id, { integrationState: mergedState() });
+    expect(createDesignSlices(PROJECT, { read })).toEqual([]);
+    expect(read.calls).toEqual([MERGED]);
+    expect(getImprovementTask(design.id)!.designSlices).toBeUndefined();
+  });
+
+  it("records the problem and tells a person when the merged record has no slices", () => {
+    const { task: design } = acceptedDesign();
+    createDesignSlices(PROJECT, { read: reader([{ path: "docs/decisions/0043-x.md", content: "# Record\n\nNo slices here.\n" }]) });
+    expect(getImprovementTask(design.id)!.designSlices?.problem).toContain("docs/decisions/0043-x.md");
+    expect(listAttentionItems({ projectIds: [PROJECT] }).some((item) => item.title === `Design for ${design.id} was merged without slices`)).toBe(true);
+  });
+
+  it("leaves ordinary deployed tasks alone", () => {
+    const made = createImprovementTaskFromPlaybook({ projectId: PROJECT, sourceSessionId: "s-o", title: `Plain ${Math.random()}`, detail: "d", recommendation: "r" })!;
+    const session = executingSession();
+    patchImprovementTask(made.id, { status: "deployed", dispatchSessionId: session.id });
+    patchSession(session.id, { integrationState: mergedState() });
+    const read = reader([{ path: "docs/decisions/0043-x.md", content: RECORD }]);
+    expect(createDesignSlices(PROJECT, { read })).toEqual([]);
+    expect(read.calls).toEqual([]);
+  });
+});
+
+describe("readAddedDesignRecords", () => {
+  let repo = "";
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "safe.directory=*", "-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd: repo, encoding: "utf8" }).trim();
+  const write = (path: string, content: string) => {
+    mkdirSync(dirname(join(repo, path)), { recursive: true });
+    writeFileSync(join(repo, path), content);
+  };
+  /** As root (CI), the app runs git as the project's user, who must own the test repository. */
+  const handOver = (path: string) => {
+    if (process.getuid?.() !== 0) return;
+    const { uid, gid } = ensureProjectUnixIdentity(PROJECT);
+    chownSync(path, uid!, gid!);
+    if (lstatSync(path).isDirectory()) for (const name of readdirSync(path)) handOver(join(path, name));
+  };
+
+  it("reads only the decision records the merge added, from the merge commit", () => {
+    const root = makePassableTempDir("rf-design-");
+    repo = join(root, "repo");
+    mkdirSync(repo);
+    execFileSync("git", ["init", "-q", "-b", "main", repo]);
+    write("docs/decisions/0001-old.md", "# Old\n## Slices\n### Slice 1: Old\nOld\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "base");
+    git("checkout", "-q", "-b", "design");
+    write("docs/decisions/0043-new.md", RECORD);
+    write("docs/decisions/0001-old.md", "# Old, changed\n");
+    write("docs/decisions/sub/0044-nested.md", RECORD);
+    write("lib/x.ts", "export {};\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "design");
+    git("checkout", "-q", "main");
+    git("merge", "-q", "--no-ff", "-m", "Integrate", "design");
+    const merged = git("rev-parse", "HEAD");
+    handOver(root);
+    expect(readAddedDesignRecords({ projectId: PROJECT, mergedCommit: merged, mode: "real", cwd: repo })).toEqual([{ path: "docs/decisions/0043-new.md", content: RECORD }]);
+    // Only a full commit id reaches git: a ref name or an option would be read as one.
+    for (const commit of ["HEAD", "main", "--all", merged.toUpperCase()]) {
+      expect(readAddedDesignRecords({ projectId: PROJECT, mergedCommit: commit, mode: "real", cwd: repo })).toBeUndefined();
+    }
+    expect(readAddedDesignRecords({ projectId: PROJECT, mergedCommit: "b".repeat(40), mode: "real", cwd: repo })).toBeUndefined();
+  });
+});

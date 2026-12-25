@@ -69,7 +69,7 @@ function fakeChild() {
 }
 
 function newSession(prompt = "Add a toggle") {
-  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: prompt });
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: prompt });
   setSessionPlan(session.id, "Steps:\n1. Add it");
   return session;
 }

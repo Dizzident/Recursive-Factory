@@ -10,7 +10,7 @@ import { requireProjectAccess } from "@/lib/access-control";
 import { filterNames, LIST_SPECS, parseListParams } from "@/lib/list-query";
 import { requireSessionUser } from "@/lib/auth";
 import { memberScope } from "@/lib/list-scope";
-import { countSessions, getAgentById, getProjectById, isProjectInitializationRequired, listAgents, pageSessions } from "@/lib/mock-db";
+import { countSessions, getProjectById, isProjectInitializationRequired, pageSessions } from "@/lib/mock-db";
 import { CLOSED_LABEL, sessionStatusLabel } from "@/lib/session-status";
 import { applyFiltersAction } from "./actions";
 
@@ -21,7 +21,7 @@ export default async function ProjectSessionsPage({
   searchParams
 }: {
   params: Promise<{ projectId: string }>;
-  searchParams: Promise<{ status?: string; agentId?: string; type?: string; from?: string; to?: string; q?: string; cursor?: string; limit?: string }>;
+  searchParams: Promise<{ status?: string; type?: string; from?: string; to?: string; q?: string; cursor?: string; limit?: string }>;
 }) {
   const { projectId } = await params;
   await requireProjectAccess(projectId);
@@ -31,7 +31,6 @@ export default async function ProjectSessionsPage({
     notFound();
   }
   const paramsQuery: RawParams = await searchParams;
-  const allAgents = listAgents();
   const requiresInitialization = isProjectInitializationRequired(projectId);
   // The project is the route's, never a URL filter.
   const { filters, page: request } = parseListParams("sessions", paramsQuery);
@@ -80,7 +79,6 @@ export default async function ProjectSessionsPage({
             hidden={{ projectId }}
             selects={[
               { name: "status", label: "Status", options: [...STATUS_FILTER_VALUES.map((status) => ({ value: status, label: sessionStatusLabel(status) })), { value: "closed", label: CLOSED_LABEL }] },
-              { name: "agentId", label: "Agent", options: allAgents.map((agent) => ({ value: agent.id, label: agent.name })) },
               { name: "type", label: "Type", options: LIST_SPECS.sessions.types }
             ]}
           />
@@ -97,7 +95,6 @@ export default async function ProjectSessionsPage({
                 <thead>
                   <tr className="border-b border-accent/30 text-muted">
                     <th className="px-2 py-2 font-medium">Session ID</th>
-                    <th className="px-2 py-2 font-medium">Agent</th>
                     <th className="px-2 py-2 font-medium">Type</th>
                     <th className="px-2 py-2 font-medium">Status</th>
                     <th className="px-2 py-2 font-medium">Start Time</th>
@@ -107,7 +104,6 @@ export default async function ProjectSessionsPage({
                 </thead>
                 <tbody>
                   {page.items.map((session) => {
-                    const agent = getAgentById(session.agentId);
                     const endTime = session.status === "completed" || session.status === "failed" ? session.updatedAt : "In progress";
                     return (
                       <tr key={session.id} className="border-b border-neutral-900">
@@ -116,7 +112,6 @@ export default async function ProjectSessionsPage({
                             {session.id}
                           </Link>
                         </td>
-                        <td className="px-2 py-3">{agent?.name ?? "Unknown Agent"}</td>
                         <td className="px-2 py-3">{session.type}</td>
                         <td className="px-2 py-3">
                           <SessionStatusBadge status={session.status} closedReason={session.closedReason} />
