@@ -33,7 +33,6 @@ import SessionRunnerPage from "@/app/(workspace)/projects/[projectId]/sessions/[
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { createAttentionItem, createProject, createSession, patchSession, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
-import type { IntegrationState } from "@/lib/types";
 import { ensureDeliveryRun } from "@/lib/workflows/delivery";
 import { updateRun } from "@/lib/workflows/store";
 import type { RunStatus, StepState, WorkflowRun } from "@/lib/workflows/types";
@@ -119,17 +118,6 @@ describe("the step line", () => {
     expect(await header()).toContain("Architect review, Security review: in progress.");
   });
 
-  it("finds the open question about a held merge among its rounds", async () => {
-    transitionSessionStatus(sessionId, "completed");
-    patchSession(sessionId, { integrationState: { status: "awaiting_review", heldTree: "abc", attempts: 0 } as IntegrationState });
-    at([step("integrate")]);
-    ask(`integration_review:${sessionId}:abc`);
-    withdrawDecision(PROJECT, `integration_review:${sessionId}:abc`);
-    expect(await header()).toContain("Integrate: the question is closed");
-    ask(`integration_review:${sessionId}:abc:1`);
-    expect(await header()).toContain("Integrate: waiting for an answer.");
-  });
-
   it("says a closed question is closed, and before the step counts as sent back", async () => {
     const id = ask("q:closed");
     withdrawDecision(PROJECT, "q:closed");
@@ -171,6 +159,16 @@ describe("the step line", () => {
     expect(text).not.toContain("in progress");
   });
 
+  it("shows an open question before saying a failed session has no step in progress", async () => {
+    at([step("approval", asked(ask("q:failed")))]);
+    transitionSessionStatus(sessionId, "failed");
+    const text = await header();
+    expect(text).toContain("Plan approval: waiting for an answer. The question is on the Dashboard.");
+    expect(text).not.toContain("the session failed");
+    withdrawDecision(PROJECT, "q:failed");
+    expect(await header()).toContain("No step in progress: the session failed.");
+  });
+
   it("says when there is no run", async () => {
     const other = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Fresh" });
     expect(await page(other.id)).toContain("No workflow step recorded.");
@@ -178,7 +176,7 @@ describe("the step line", () => {
 
   it("says when the run cannot be read", async () => {
     updateRun(run.id, (fresh) => void (fresh.states = {}));
-    expect(await header()).toContain("The workflow step could not be read.");
+    expect(await header()).toContain("The workflow step could not be read. Reload the page to try again.");
   });
 
   it("redacts and cuts a step name", async () => {

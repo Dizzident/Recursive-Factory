@@ -9,7 +9,7 @@ const agentStart = vi.hoisted(() => vi.fn(async (input: { sessionId: string; mes
 vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: agentStart }));
 
 import { runDecisionContinuation } from "@/lib/autonomy/continuations";
-import { answerDecision } from "@/lib/autonomy/decisions";
+import { answerDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
@@ -19,6 +19,9 @@ import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/i
 import { PUSH_BRANCH_MOVED } from "@/lib/git-network";
 import { pushSessionBranch } from "@/lib/git-runtime";
 import { getLogger } from "@/lib/logging/logger";
+import { sessionStepSentence } from "@/lib/session-step";
+import { ensureDeliveryRun } from "@/lib/workflows/delivery";
+import { updateRun } from "@/lib/workflows/store";
 import type { IntegrationDeps } from "@/lib/integration";
 import { autopilotActorUserId } from "@/lib/autonomy/policy-store";
 import { diffHardStopPaths, reviewFinishedWork } from "@/lib/playbooks/owner-review";
@@ -470,6 +473,29 @@ describe("the review of a merge, with real git", () => {
     await run(deps);
     expect(state(id).status).toBe("awaiting_review");
     expect(openReviews()).toHaveLength(1);
+  });
+
+  it("has the session header find the question about a held merge, in every round", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [PROTECTED]: "export const t = 2;\n" });
+    const id = queue("rf/session-a");
+    const deps = { runner: checks().runner, owner: { oneShot: owners().oneShot } };
+    await run(deps);
+    updateRun(ensureDeliveryRun(getSessionById(id)!).id, (fresh) => {
+      fresh.states.integrate = { status: "running", attempts: 1, rounds: 0 };
+    });
+    const header = () => sessionStepSentence(getSessionById(id)!);
+    const waiting = "Integrate: waiting for an answer. The question is on the Dashboard.";
+    expect(header()).toBe(waiting);
+
+    await answerDecision({ itemId: openReviews()[0].id, user: { id: "u-admin", role: "admin" }, optionId: "keep_out" });
+    enqueueIntegration(id, { resetAttempts: true });
+    await run(deps);
+    // The same result held again: a second question, beside the answered first one.
+    expect(header()).toBe(waiting);
+
+    withdrawDecision(PROJECT, openReviews()[0].decision!.dedupeKey);
+    expect(header()).toBe("Integrate: the question is closed; the workflow has not moved on yet.");
   });
 
   /** A branch whose merge an owner escalated; `again` retries it with owners who now approve. */

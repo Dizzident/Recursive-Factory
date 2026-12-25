@@ -54,20 +54,22 @@ function sentBack(run: WorkflowRun, step: StepDefinition): boolean {
 function sentence(session: Session): string | undefined {
   // The page already says why a closed plan never ran.
   if (session.closedReason) return undefined;
-  if (session.status === "failed") return "No step in progress: the session failed.";
   const runs = deliveryRunsFor(session.id);
   const run = runs.find((entry) => ACTIVE_RUN.includes(entry.status)) ?? runs.at(-1);
-  if (!run) return "No workflow step recorded.";
-  if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") return ENDED_RUN[run.status];
+  // Said only when no step has an open question: the question comes first.
+  const failed = session.status === "failed" ? "No step in progress: the session failed." : undefined;
+  if (!run) return failed ?? "No workflow step recorded.";
+  if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") return failed ?? ENDED_RUN[run.status];
 
   const running = run.steps.filter((step) => run.states[step.id].status === "running");
-  if (!running.length) return "No step is running.";
+  if (!running.length) return failed ?? "No step is running.";
   const names = (steps: StepDefinition[]) => steps.map((step) => oneLine(step.name, 80)).join(", ");
   const questions = running.map((step) => ({ step, question: stepQuestion(session, run, step) }));
   const asking = questions.filter((entry) => entry.question === "open").map((entry) => entry.step);
   if (asking.length) {
     return `${names(asking)}: waiting for an answer. ${asking.length === 1 ? "The question is" : "The questions are"} on the Dashboard.`;
   }
+  if (failed) return failed;
   const answered = questions.filter((entry) => entry.question === "closed").map((entry) => entry.step);
   if (answered.length) return `${names(answered)}: the question is closed; the workflow has not moved on yet.`;
   const returned = running.filter((step) => sentBack(run, step));
@@ -80,6 +82,6 @@ export function sessionStepSentence(session: Session): string | undefined {
     return sentence(session);
   } catch (error) {
     logger.error("reading the session's workflow step failed", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
-    return "The workflow step could not be read.";
+    return "The workflow step could not be read. Reload the page to try again.";
   }
 }
