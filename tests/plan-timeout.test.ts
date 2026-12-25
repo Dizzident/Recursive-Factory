@@ -226,6 +226,23 @@ describe("the one retry of a timed-out first plan", () => {
     expect(planRunner).toHaveBeenCalledTimes(2);
   });
 
+  it("is not made over budget when the spend was allowed for only one task of the batch", async () => {
+    const allowed = task("Tidy lib/aaa/one.ts");
+    const other = task("Tidy lib/aaa/one.ts again");
+    patchImprovementTask(allowed.id, { spendApprovedAt: new Date().toISOString() });
+    const planRunner = vi.fn(async () => {
+      recordClaudeUsage({ projectId: PROJECT, source: "plan", costUsd: 100_000 });
+      return timeout;
+    });
+    await dispatchProject(PROJECT, { planRunner, startAgent });
+
+    expect(planRunner).toHaveBeenCalledTimes(1);
+    // Both were in the one batch that was planned, and both are held.
+    for (const id of [allowed.id, other.id]) {
+      expect(getImprovementTask(id)).toMatchObject({ status: "queued", dispatchAttempts: 1, holdReason: "failure" });
+    }
+  });
+
   // A new project's session estimate is $2. Both batches are still being planned when the budget check runs.
   it.each([
     { name: "one estimate but not two", room: 3, calls: 2 },

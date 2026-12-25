@@ -1101,7 +1101,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-861: every planner run logs its duration, including a timed-out, failed, thrown or unparseable one
 - [x] it-861: planner limits of 600 s and 30 turns (accepted by the project owner on 2026-12-24)
 - [x] it-861: one immediate retry of a timed-out dispatched first plan, only if the pause, usage-limit and budget checks still allow it (accepted by the project owner on 2026-12-24)
-- [ ] it-861, person: review the edit of `lib/autonomy/dispatcher.ts` (`mayRetryPlan`)
+- [x] it-861, person: review the edit of `lib/autonomy/dispatcher.ts` (`mayRetryPlan`); accepted by the project owner on 2026-12-25
 
 ## it-545: record the security change log for human-accepted work (s-1480, 2026-12-25)
 
