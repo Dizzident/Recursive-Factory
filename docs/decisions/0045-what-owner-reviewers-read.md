@@ -8,7 +8,7 @@
 **Decision.** For finished work (`reviewChangeAsOwner`, `lib/playbooks/owner-review.ts`, called without a folder of the caller's own):
 
 - The run is started in the session's working directory only when, as the project user, HEAD is the judged commit and `git status` shows nothing, checked before and after the run. The reviewer is told the commit.
-- Otherwise no other folder is used: the owner is `unavailable`, so a person is asked. An approval of a folder that changed during the run is not counted.
+- Otherwise no other folder is used: the owner is `unavailable`, so a person is asked. After every run the folder is checked again. If it did not pass, an approval or a change request is not counted (the owner is `unavailable`), no chat concern or instruction proposal is kept from the answer, and nothing any owner asked for is sent back: a person is asked and reads the requests there.
 - The review of a merge into `rf/integration` names its own folder and is unchanged.
 
 **Not built.** A throwaway copy of the judged commit per review, with instruction files and owner documents at the accepted version (`code/<projectId>/review-checkouts/`), was proposed. It is a weakening in part: a new folder every process of the project user can reach and write, without submodule contents. No person has accepted it.

@@ -1134,4 +1134,4 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 ## it-599: owner reviewers read the judged tree (s-1501, 2026-12-25)
 
-- [x] it-599: a finished-work owner review runs in the session's folder only when it is at the judged commit and clean, before and after the run; otherwise a person is asked (`docs/decisions/0045-what-owner-reviewers-read.md`). The throwaway copy per review was not accepted and not built.
+- [x] it-599: a finished-work owner review runs in the session's folder only when it is at the judged commit and clean, before and after every run; otherwise a person is asked and nothing is sent back (`docs/decisions/0045-what-owner-reviewers-read.md`). The throwaway copy per review was not accepted and not built.

@@ -114,6 +114,8 @@ export interface OwnerDecisionSummary {
    * the changed files looked (see the unreadable-files question in lib/autonomy/finished-work.ts).
    */
   reviewsEverything?: boolean;
+  /** Set when the folder this owner reads for finished work did not pass its check: a person is asked, and nothing is sent back. */
+  folderUnverified?: boolean;
   /** Plan reviews: the owner's finding on each hard stop the question listed. */
   hardStops?: HardStopFinding[];
 }
@@ -352,7 +354,8 @@ function recordDecision(projectId: string, sessionId: string | undefined, owner:
 
 export function combineOwnerDecisions(decisions: OwnerDecisionSummary[]): OwnerGateResult {
   const changes = decisions.filter((d) => d.decision === "request_changes");
-  if (changes.length) {
+  const unverified = decisions.some((d) => d.folderUnverified);
+  if (changes.length && !unverified) {
     return { status: "changes_requested", decisions, reasons: changes.flatMap((d) => (d.reasons ?? [d.summary]).map((reason) => `${d.ownerName}: ${reason}`)) };
   }
   const escalated = decisions.filter((d) => d.decision === "escalate" || d.decision === "unavailable");
@@ -360,7 +363,11 @@ export function combineOwnerDecisions(decisions: OwnerDecisionSummary[]): OwnerG
     return {
       status: "escalate",
       decisions,
-      summary: escalated.map((d) => `${d.ownerName}: ${d.summary}`).join("\n"),
+      summary: [
+        ...escalated.map((d) => `${d.ownerName}: ${d.summary}`),
+        // Only with an unverified folder: what other owners asked for is not sent back, so the person reads it here.
+        ...changes.map((d) => `${d.ownerName} asked for changes: ${(d.reasons ?? [d.summary]).join("; ")}`)
+      ].join("\n"),
       recommendation: escalated.map((d) => d.recommendation).filter(Boolean).join("\n") || "Look at the change and decide."
     };
   }
@@ -735,7 +742,8 @@ async function folderIsAt(projectId: string, cwd: string, commit: string): Promi
 /**
  * One owner's review of a change. A caller that names no folder (`deps.repoRoot`) is reviewing finished work: the owner
  * reads the session's working directory, only while it is at the judged commit and clean, checked before and after the
- * run. Otherwise no other folder is read and the owner is "unavailable", so a person is asked.
+ * run. Otherwise no other folder is read and a person is asked: an approval or a change request is not counted (the
+ * owner is "unavailable"), and nothing any owner asked for is sent back.
  */
 export async function reviewChangeAsOwner(sessionId: string, match: OwnerMatch, change: ChangeSet, deps: OwnerGateDeps = {}, notes = "", previous?: PreviousRound): Promise<OwnerDecisionSummary> {
   const session = getSessionById(sessionId)!;
@@ -797,8 +805,12 @@ export async function reviewChangeAsOwner(sessionId: string, match: OwnerMatch, 
     ownerId: match.playbook.id,
     ownerName: match.playbook.name,
     decision: "unavailable",
+    folderUnverified: true,
     summary: `The ${match.playbook.name} could not review this: the session's working directory is not at the commit being judged with nothing uncommitted or untracked, or that could not be told.`
   };
+  // One check after the run, asked for by the run itself before it keeps anything from its verdict, and used again below.
+  let checkedAfter: Promise<boolean> | undefined;
+  const stillAtCommit = () => (checkedAfter ??= liveIsAtCommit());
   const decision = !readable ? notReviewed : await reviewByOwner(
     match.playbook as Playbook,
     {
@@ -809,12 +821,19 @@ export async function reviewChangeAsOwner(sessionId: string, match: OwnerMatch, 
       sessionId,
       files
     },
-    live === undefined ? deps : { ...deps, repoRoot: live }
+    live === undefined ? deps : { ...deps, repoRoot: live, verdictCounts: stillAtCommit }
   );
   // Before `approved` is read: an approval of a folder that changed keeps no instructions and clears no weakening.
-  if (live !== undefined && decision.decision === "approve" && !(await liveIsAtCommit())) {
-    decision.decision = "unavailable";
-    decision.summary = `The ${match.playbook.name} approved, but the session's working directory changed during the review, so the approval is not counted. ${decision.summary}`;
+  if (live !== undefined && readable && !(await stillAtCommit())) {
+    decision.folderUnverified = true;
+    const changed = "but the session's working directory changed during the review";
+    if (decision.decision === "approve") {
+      decision.summary = `The ${match.playbook.name} approved, ${changed}, so the approval is not counted. ${decision.summary}`;
+      decision.decision = "unavailable";
+    } else if (decision.decision === "request_changes") {
+      decision.summary = `The ${match.playbook.name} asked for changes, ${changed}, so nothing was sent back. Its requests: ${(decision.reasons ?? []).join("; ")} ${decision.summary}`;
+      decision.decision = "unavailable";
+    }
   }
   decision.files = files;
   if (unseen.length) decision.unseen = unseen;

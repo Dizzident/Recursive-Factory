@@ -29,9 +29,9 @@ vi.mock("@/lib/project-user-runtime", async (original) => {
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
-import { getSessionById, installOwnerTemplatesForProject, listAutopilotAudit, listPlaybooks, patchSession } from "@/lib/mock-db";
-import { ownerMatches, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
-import type { ChangeSet, OwnerGateDeps } from "@/lib/playbooks/owner-review";
+import { getSessionById, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listInstructionProposals, listOwnersChatMessages, listPlaybooks, patchSession } from "@/lib/mock-db";
+import { combineOwnerDecisions, ownerMatches, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
+import type { ChangeSet, OwnerDecisionSummary, OwnerGateDeps } from "@/lib/playbooks/owner-review";
 import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
@@ -272,10 +272,45 @@ describe("the folder an owner reads for finished work", () => {
     expect(decision.security?.ownAnswer).toBe("unavailable");
   });
 
-  it("keeps a change request when the folder changes during the run", async () => {
+  it("does not count a change request when the folder changes during the run, and keeps it readable", async () => {
     const at = setup();
     const { decision } = await review(at, reviewer(CHANGES, () => write(at.folder, "extra.ts", "x")));
-    expect(decision).toMatchObject({ decision: "request_changes", reasons: ["Add the missing check."] });
+    expect(decision).toMatchObject({ decision: "unavailable", folderUnverified: true, summary: expect.stringContaining("Add the missing check.") });
+    expect(combineOwnerDecisions([decision]).status).toBe("escalate");
+  });
+
+  const otherOwners: Array<[string, (at: Setup) => Promise<OwnerDecisionSummary>]> = [
+    ["was not at the commit", async (at) => { write(at.folder, "extra.ts", "x"); return (await review(at)).decision; }],
+    ["changed during an approval", async (at) => (await review(at, reviewer(APPROVE, () => write(at.folder, "extra.ts", "x")))).decision],
+    [
+      "changed during a question for a person",
+      async (at) => (await review(at, reviewer({ decision: "escalate", summary: "Look.", recommendation: "Look." }, () => write(at.folder, "extra.ts", "x")))).decision
+    ]
+  ];
+
+  it.each(otherOwners)("sends back nothing another owner asked for when a folder %s", async (_name, other) => {
+    const at = setup();
+    const asked = (await review(at, reviewer(CHANGES))).decision;
+    expect(combineOwnerDecisions([asked]).status).toBe("changes_requested");
+    const result = combineOwnerDecisions([asked, await other(at)]);
+    expect(result).toMatchObject({ status: "escalate", summary: expect.stringContaining("Add the missing check.") });
+  });
+
+  it("keeps no chat concern or instruction proposal from a folder that changed", async () => {
+    const verdict = { ...CHANGES, ownersChat: "Look at the other area.", instructionProposal: { rule: "Write one short record.", why: "It helps." } };
+    const kept = async (alter: boolean) => {
+      const at = setup();
+      const count = () => ({
+        chat: listOwnersChatMessages(PROJECT).length,
+        proposals: listInstructionProposals({ projectId: PROJECT }).reduce((total, proposal) => total + proposal.occurrences.length, 0)
+      });
+      const before = count();
+      await review(at, reviewer(verdict, () => alter && write(at.folder, "extra.ts", "x")));
+      const after = count();
+      return { chat: after.chat - before.chat, proposals: after.proposals - before.proposals };
+    };
+    expect(await kept(true)).toEqual({ chat: 0, proposals: 0 });
+    expect(await kept(false)).toEqual({ chat: 1, proposals: 1 });
   });
 
   it("clears no weakening flag with an approval of a folder that changed", async () => {
@@ -339,6 +374,22 @@ describe("the delivery workflow's owner review reads the same folder", () => {
     expect(result.action).toBe("accepted");
     expect(seen.length).toBeGreaterThan(0);
     for (const input of seen) expect(input.cwd).toBe(at.folder);
+  });
+
+  it("asks a person and sends nothing back when the folder changes during a change request", async () => {
+    const at = setup();
+    const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
+    const fake = reviewer(CHANGES, () => write(at.folder, "extra.ts", "x"));
+    const result = await evaluateFinishedSession(at.session.id, {
+      runner: fakeRunner().runner,
+      hasScript: () => true,
+      startAgent: startAgent as never,
+      owner: { ...fake.deps, change: async () => changeOf(at) }
+    });
+    expect(result.action).not.toBe("owner_changes_requested");
+    expect(startAgent).not.toHaveBeenCalled();
+    const asked = listAttentionItems({ status: "open" }).find((item) => item.decision?.action.type === "accept_work" && item.decision.action.sessionId === at.session.id);
+    expect(asked?.detail).toContain("Add the missing check.");
   });
 
   it("starts no one-shot and asks a person when the folder is not at the judged commit", async () => {
