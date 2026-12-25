@@ -290,12 +290,15 @@ describe("AGENTS.md session rules", () => {
     const section = sessionSection();
     for (const rule of [
       "Never report work done with uncommitted changes.",
-      "Commit them after the checks, or revert your own changes and say why.",
+      "Commit them after the checks.",
+      "Do not revert or discard changes to meet this rule: if you cannot commit them, do not report the work done; leave them, name them in your report and say why.",
       "If nothing needed changing, say so and make no edits.",
       "Never commit scratch output, leftovers or anything that may hold sensitive data to meet this rule: leave it, name it in your report and say a person must handle it.",
     ]) {
       expect(section).toContain(rule);
     }
+    // Discarding uncommitted work was offered once and not accepted by a person (it-894).
+    expect(section).not.toContain("revert your own changes");
   });
 
   it("asks for file:line on every unchanged, kept or not-built claim", () => {

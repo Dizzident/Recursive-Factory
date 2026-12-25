@@ -1107,4 +1107,4 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 ## it-894: three `AGENTS.md` rules against the common send-backs (s-1503, 2026-12-25)
 
-- [x] it-894: `AGENTS.md` session rules say not to report work done with uncommitted changes, to cite `file:line` for every unchanged, kept or not-built claim, and to put a person-only step in its own task or fail-closed step so the others can be built without waiting (not "and accepted"). Written rules only; `tests/agents-instructions.test.ts` checks only their wording, and no hard stop is changed.
+- [x] it-894: `AGENTS.md` session rules say not to report work done with uncommitted changes, to cite `file:line` for every unchanged, kept or not-built claim, and to put a person-only step in its own task or fail-closed step so the others can be built without waiting (not "and accepted"). Written rules only; `tests/agents-instructions.test.ts` checks only their wording, and no hard stop is changed. The requested "or revert it" was not built: it discards work, and no person accepted it.
