@@ -88,6 +88,7 @@ push      { "v":1, "id":"<subscribe id>", "push":"event", "offset":12, "at":"…
 | `subscribe` | replay the log from `fromOffset`, then push live events and state changes on the same connection |
 | `unsubscribe` | end a subscription |
 | `drain` / `undrain` | refuse new work and pause everything / cancel that |
+| `remove_temp` | delete the temp folders of a conversation that is not running or paused: runtime session id and project id, never a path |
 
 Errors have a `code` (`not_found`, `already_running`, `not_running`, `draining`, `execution_prompt_refused`,
 `pause_failed`, `invalid_request`, `protocol_mismatch`, …); the client maps them to `HostRequestError`.
@@ -134,6 +135,26 @@ log's length from `status`, subscribes from there and first sends a `history` fr
 total cost, auth mode label) on a heartbeat. "Load earlier messages" reconnects with a window 1000 events larger.
 Without `tail` the replay starts at 0. The route's sign-in, project and session ownership checks come before any of
 this. Replayed `exit` events are informational: only the frame with `final: true` ends the stream.
+
+## Private temp folders
+
+`lib/agent-host/temp-folders.ts`; decision `decisions/0052-private-temp-folders.md`. Each conversation's process gets
+`TMPDIR` set to its own folder, `/run/rft/<32 random hex>` (mode 0700, the project's user). `/run/rft` is 0711 and the
+host's own (root): project users pass through it and cannot list or change it. No compose volume is mounted at `/run`,
+so the folders are in the agent host container's own layer and the web app cannot see them (read from
+`docker-compose.yml`, not checked on a server). If the root is not as described, the record cannot be saved or the folder
+cannot be made, the conversation starts without `TMPDIR` and the host logs a warning.
+
+The host records each folder in `state.json` before making it, and reuses it when the conversation starts or resumes
+again. After each reconcile pass with a reachable host that is not draining, the app (`temp-cleanup.ts`) sends
+`remove_temp` for a conversation the host reports `exited` whose app session is completed or failed, or has had no row
+for 10 minutes of uninterrupted reads. `status` lists the recorded folders by ids (`tempFolders`); a host without the
+feature lists none, so an older host is never asked. The host refuses an unknown conversation, another project and a
+running or paused conversation; it removes in the background, one removal per folder at a time, as the project's user,
+and removes only the emptied folder itself. After a failure it waits 10 minutes.
+
+After the host update, the operator checks that `/run/rft` in the agent host container is `drwx--x--x root` and that a
+finished session's folder disappears.
 
 ## Socket security
 

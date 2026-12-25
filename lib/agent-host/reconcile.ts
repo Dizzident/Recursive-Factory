@@ -7,6 +7,7 @@ import { clearResuming, findStalePausedAlerts, markResuming, raisePausedAlerts }
 import type { HostView } from "@/lib/agent-host/paused";
 import { credentialEnvOnly } from "@/lib/agent-host/session-link";
 import { isLiveState } from "@/lib/agent-host/protocol";
+import { cleanUpTempFolders } from "@/lib/agent-host/temp-cleanup";
 import type { HostInfo, HostSessionInfo } from "@/lib/agent-host/protocol";
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import { getRuntimeSessionById, listHostOwnedRuntimeSessions, updateRuntimeSession } from "@/lib/claude/runtime-session-repo";
@@ -154,6 +155,8 @@ async function runReconcile(deps: ReconcileDeps): Promise<ReconcileResult> {
     }
   }
   checkPausedAlerts(status, result.resumed, deps.now);
+  // Only reached with a reachable host that is not draining; never fails the pass.
+  await cleanUpTempFolders(client, status, deps.now);
   return result;
 }
 

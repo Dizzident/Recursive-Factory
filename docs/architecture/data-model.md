@@ -90,7 +90,7 @@ A `github_authorization` record is one user's connection to one account or organ
 | Path under the data root | Writer | Content |
 |---|---|---|
 | `runtime-sessions/<id>/` (`events.ndjson`, `stdin.ndjson`, `stdout.ndjson`, meta) | agent host and app | conversation logs, folders 0700, files 0600 (`lib/claude/runtime-session-log.ts`). `events.idx` is a root-only sidecar (0600 in the 0700 session folder) holding byte offsets only (`lib/claude/event-log-index.ts`) |
-| `agent-host/state.json` | agent host | conversation states and the pause set |
+| `agent-host/state.json` | agent host | conversation states and the pause set; optionally `tempFolders`, the private temp folders made and not yet removed (name, conversation, app session and project ids, uid, gid, time of a failed removal; `../decisions/0052-private-temp-folders.md`) |
 
 A `session` may hold `reflectionRuns` (every reflection run started: requested `model`, `startedAt`, `failed`; entries are added or marked failed, never removed) and a `claude_usage` record may hold `model`. Both are optional, so there is no upgrade step or version bump (`lib/mock-db.ts:146` stays `32`): no stored record is rewritten, and older code, which does not read them, behaves as before and keeps them when it copies a session (the `...session` spread, `lib/mock-db.ts:4059` and `:4087`). Both are fields on records project deletion already handles.
 

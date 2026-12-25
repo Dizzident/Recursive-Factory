@@ -90,7 +90,8 @@ describe("the bundled agent host entry point (dist/agent-host.js) runs with plai
   afterAll(() => bundle?.remove());
 
   it("starts, answers hello with its version and protocol, keeps the socket private, and stops on SIGTERM", async () => {
-    const dir = makeTempDir("entry-", bundle.dir);
+    // Not inside the bundle's folder, and a short prefix: an agent session's TMPDIR is long and a socket path is limited.
+    const dir = makeTempDir("e-");
     const socketPath = join(dir, "run", "agent-host.sock");
     const child = spawn(
       process.execPath,
