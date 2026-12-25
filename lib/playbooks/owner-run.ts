@@ -44,6 +44,8 @@ export const MAX_MATERIAL_CHARS = 40_000;
 /** One change an owner asks for. It reaches the plan or the session, so a normal note passes whole. */
 export const MAX_REASON_CHARS = 2000;
 const MAX_REASONS = 12;
+/** The words a reviewer is asked to begin a request with when it reverses an earlier one (owner-review.ts). */
+export const REVERSAL_MARK = "Reverses an earlier request";
 
 export interface OwnerRunDeps {
   oneShot?: (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
@@ -214,6 +216,26 @@ const str = (value: unknown, max: number) => (typeof value === "string" ? redact
 /** Like `str`, for sentences people and agents act on: a cut is made between sentences and is visible. */
 const prose = (value: unknown, max: number) => (typeof value === "string" ? truncateAtSentence(redactText(value.trim()), max) : "");
 
+/** Compatibility forms folded, case dropped, and every space, punctuation mark, symbol and invisible character removed. */
+const squash = (value: string) => value.normalize("NFKC").replace(/[\s\p{P}\p{S}\p{Cf}\p{Default_Ignorable_Code_Point}]+/gu, "").toLowerCase();
+
+/**
+ * Whether a change request holds `REVERSAL_MARK`, anywhere in any reason or finding field. It reads what the model sent,
+ * before redaction, the cuts, the count limits and dropping findings without evidence, so none of them can lose the mark.
+ * The check reads that raw text in memory only: the app never logs or stores it, nor puts it into a prompt or file (the
+ * Claude CLI that produced it keeps its own transcript of the run). `fallback` is the summary where it is what gets
+ * sent back. Look-alike letters of other alphabets are not matched (threat model).
+ */
+function marksReversal(obj: Record<string, unknown>, fallback?: unknown): boolean {
+  const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+  const findings = list(obj.findings).flatMap((entry) => {
+    const item = (entry ?? {}) as Record<string, unknown>;
+    return [item.input, item.problem, item.fix];
+  });
+  const mark = squash(REVERSAL_MARK);
+  return [...list(obj.reasons), ...findings, fallback].some((text) => typeof text === "string" && squash(text).includes(mark));
+}
+
 export function parseConsultAnswer(raw: string, owner: Pick<Playbook, "ownedPaths">): { answer?: ConsultAnswer; rejectedPaths: string[] } {
   const obj = parseJson(raw);
   const answerText = obj ? prose(obj.answer, 8000) : "";
@@ -256,7 +278,8 @@ export function parseVerdict(raw: string): OwnerVerdict | undefined {
     const all = (Array.isArray(obj.reasons) ? obj.reasons : []).map((reason) => prose(reason, MAX_REASON_CHARS)).filter(Boolean);
     const reasons = all.length > MAX_REASONS ? [...all.slice(0, MAX_REASONS), `…[${all.length - MAX_REASONS} more reasons omitted]`] : all;
     const instructionProposal = parseInstructionProposal(obj.instructionProposal);
-    return withStops({ decision: "request_changes" as const, summary, reasons: reasons.length ? reasons : [summary], ...(instructionProposal ? { instructionProposal } : {}) });
+    const reversal = marksReversal(obj, reasons.length ? undefined : obj.summary);
+    return withStops({ decision: "request_changes" as const, summary, reasons: reasons.length ? reasons : [summary], ...(instructionProposal ? { instructionProposal } : {}), ...(reversal ? { reversal } : {}) });
   }
   if (obj.decision === "escalate") return withStops({ decision: "escalate" as const, summary, recommendation: prose(obj.recommendation, 1000) || "Review the change and decide." });
   return undefined;
@@ -313,7 +336,8 @@ export function parseQualityVerdict(raw: string): { verdict: OwnerVerdict & { ow
   }
   const reasons = kept.length > MAX_REASONS ? [...kept.slice(0, MAX_REASONS), `…[${kept.length - MAX_REASONS} more findings omitted]`] : kept;
   const instructionProposal = parseInstructionProposal(obj.instructionProposal);
-  return { verdict: { decision: "request_changes", summary, reasons, ...(instructionProposal ? { instructionProposal } : {}), ...chat }, dropped };
+  const reversal = marksReversal(obj);
+  return { verdict: { decision: "request_changes", summary, reasons, ...(instructionProposal ? { instructionProposal } : {}), ...(reversal ? { reversal } : {}), ...chat }, dropped };
 }
 
 export function ownerLabelsFor(playbook: Pick<Playbook, "templateKey">): string[] | undefined {

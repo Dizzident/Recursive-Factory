@@ -32,7 +32,7 @@ import { requestDecision } from "@/lib/autonomy/decisions";
 import { answerDecisionItem, setSessionPlan } from "@/lib/mock-db";
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { makeTempDir } from "./temp";
-import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 import { REVIEW_RULE_INSTRUCTION } from "@/lib/integration-state";
 
 const hasScript = () => true;
@@ -61,7 +61,7 @@ function verdictsBy(map: { Architect?: Verdict; Security?: Verdict }, seen: Clau
   };
 }
 
-const change = (files: string[], diffs: Record<string, string> = {}) => async (): Promise<ChangeSet> => ({ files, diffs });
+const change = (files: string[], diffs: Record<string, string> = {}) => async (): Promise<ChangeSet> => ({ files, diffs, judged: JUDGED });
 const APPROVE = { decision: "approve", summary: "Fits the design." };
 /** An approval that also gives Security's verdict that the change to each file weakens nothing. */
 const approveClearing = (...files: string[]) => ({ ...APPROVE, weakeningVerdicts: files.map((file) => ({ file, verdict: "does_not_weaken", reason: "It only records." })) });
@@ -1287,7 +1287,7 @@ const accept = (sessionId: string, files: string[], diffs: Record<string, string
     runner: fakeRunner().runner,
     hasScript,
     startAgent: (async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false })) as never,
-    owner: { change: async () => ({ files, diffs, ...extra }), oneShot: verdictsBy(verdicts, seen), repoRoot: "/nonexistent" }
+    owner: { change: async () => ({ files, diffs, judged: JUDGED, ...extra }), oneShot: verdictsBy(verdicts, seen), repoRoot: "/nonexistent" }
   });
 const reviewers = (seen: ClaudeOneShotInput[]) => seen.map(whoIs).sort();
 

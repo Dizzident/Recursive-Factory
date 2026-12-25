@@ -223,7 +223,7 @@ describe("the developer profile on finished work", () => {
     const session = executingSession();
     const startAgent = restarted();
     const fake = runner({ files: ["tool.py"] });
-    const approved = { status: "approved", decisions: [{ ownerId: "o", ownerName: "Architect", decision: "approve", summary: "fine" }] } as OwnerGateResult;
+    const approved = { status: "approved", decisions: [{ ownerId: "o", ownerName: "Architect", decision: "approve", summary: "fine", judgedCommit: SHA }] } as OwnerGateResult;
     const actions: string[] = [];
     for (let round = 0; round < MAX_UNFINISHED_HANDBACKS + 2; round += 1) {
       const endedAt = new Date(Date.now() + round * 1000).toISOString();

@@ -19,7 +19,7 @@ import { classifyDiffPolicyChange, classifyDocPolicyChange } from "@/lib/playboo
 import { VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
 import { decideWeakening } from "@/lib/playbooks/weakening-clearance";
 import type { DocumentFinding } from "@/lib/playbooks/weakening-clearance";
-import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
 
 const LOG = "docs/security/change-log.md";
@@ -72,7 +72,7 @@ async function finish(diffs: Record<string, string>, security: Verdict | "down",
   const result = await evaluateFinishedSession(session.id, {
     runner: fakeRunner().runner,
     hasScript,
-    owner: { change: async () => ({ files: Object.keys(diffs), diffs, ...extra }), oneShot: verdicts(security, seen), repoRoot: "/nonexistent" }
+    owner: { change: async () => ({ files: Object.keys(diffs), diffs, judged: JUDGED, ...extra }), oneShot: verdicts(security, seen), repoRoot: "/nonexistent" }
   });
   const detail = listAttentionItems({ status: "open" }).find((item) => item.decision?.action.type === "accept_work" && item.decision.action.sessionId === session.id)?.detail ?? "";
   return { session, result, detail };

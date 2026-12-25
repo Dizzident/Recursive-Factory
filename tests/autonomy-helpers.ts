@@ -22,6 +22,10 @@ export function executingSession(options: { prompt?: string; idle?: boolean; las
   return session;
 }
 
+/** The commit the fake checkout is at, and what a faked change that the owners judged reports for it. */
+export const FAKE_COMMIT = "a".repeat(40);
+export const JUDGED = { commit: FAKE_COMMIT, tree: "c".repeat(40), from: "d".repeat(40) };
+
 export interface CheckoutState {
   branch?: string;
   ahead?: number;
@@ -35,6 +39,8 @@ export interface CheckoutState {
   testsTimeOut?: boolean;
   /** Answer of `git rev-parse HEAD`, where a test needs a full commit id. */
   head?: string;
+  /** The commit the checkout is at when the inspection begins (`HEAD^{commit}`); `FAKE_COMMIT` by default, `null` for none. */
+  commit?: string | null;
   throwOn?: string;
   /** Exit status of `git merge-base --is-ancestor rf/integration HEAD` (0: the branch contains the integration branch). */
   containsIntegration?: number;
@@ -55,6 +61,7 @@ export function fakeRunner(state: CheckoutState = {}): { runner: CheckoutRunner;
     if (line.startsWith("git rev-parse --path-format")) return ok("/repo/.git\n");
     if (line === "git rev-parse --is-shallow-repository") return ok("false\n");
     if (line.includes(" ls-files ")) return ok();
+    if (line === "git --no-replace-objects rev-parse --verify HEAD^{commit}") return ok(state.commit === null ? "" : `${state.commit ?? FAKE_COMMIT}\n`);
     if (line === "git rev-parse HEAD" && state.head) return ok(`${state.head}\n`);
     if (line.startsWith("git rev-parse")) return ok(`${state.branch ?? "rf/session-x"}\n`);
     if (line.startsWith("git rev-list")) return ok(`${state.ahead ?? 2}\n`);

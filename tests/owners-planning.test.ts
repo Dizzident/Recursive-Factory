@@ -21,6 +21,7 @@ import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-s
 import {
   createDocumentationTask,
   createImprovementTaskFromPlaybook,
+  getImprovementTask,
   createSession,
   getSystemSettings,
   installOwnerTemplatesForProject,
@@ -400,5 +401,32 @@ describe("the gate when the workflow has no owner review step", () => {
     expect((await gatePlanWithoutReview(session.id, { ...facts, owners: { advice: "", weakens: [], unavailable: [{ ownerId: "o", ownerName: "Security", why: "failed" }] } })).outcome).toBe("ask");
     expect((await gatePlanWithoutReview(session.id, { ...facts, changedPaths: ["lib/autonomy/policy.ts"] }))).toMatchObject({ outcome: "ask", ruleId: "hard_stop:policy_change" });
     expect((await gatePlanWithoutReview(session.id, { ...facts, changedPaths: ["docs/security/policy.md"] })).outcome).toBe("ask");
+  });
+});
+
+describe("a plan review with a marked reversal", () => {
+  const REVERSAL = { decision: "request_changes", summary: "No.", reasons: ["Reverses an earlier request: share one user again."] };
+
+  it.each([
+    ["alone", undefined],
+    ["with another owner's escalation", { decision: "escalate", summary: "A person must choose.", recommendation: "Pick one." }]
+  ])("asks a person and queues no new plan, %s", async (_case, architect) => {
+    owners();
+    setPolicy("balanced");
+    const oneShot = async (input: ClaudeOneShotInput) => {
+      if (isConsult(input)) return { ok: true as const, text: JSON.stringify({ answer: "Fine.", sources: [], confidence: "high" }) };
+      const verdict = whoIs(input) === "Security" ? REVERSAL : (architect ?? { decision: "approve", summary: "Fine." });
+      return { ok: true as const, text: JSON.stringify(verdict) };
+    };
+    const { prompts, planRunner } = planner(["lib/project-user-runtime.ts", "lib/scheduler.ts"]);
+    const task = codeTask("Change the sandbox in lib/project-user-runtime.ts and lib/scheduler.ts");
+    const result = await launchBatch(PROJECT, [task], { planRunner, startAgent, owner: { oneShot } });
+    expect(result).toMatchObject({ plan: "asked" });
+    // Revisions and replans were still available: neither was used.
+    expect(prompts).toHaveLength(1);
+    expect(getImprovementTask(task.id)).not.toMatchObject({ ownerReplans: expect.any(Number) });
+    const [decision] = decisions();
+    expect(decision.detail).toContain("Security marked a request that reverses");
+    expect(decision.detail.includes("An owner escalated the plan or could not review it.")).toBe(Boolean(architect));
   });
 });
