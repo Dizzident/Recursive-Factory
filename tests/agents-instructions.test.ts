@@ -86,6 +86,18 @@ describe("AGENTS.md session rules", () => {
     expect(section).not.toMatch(noRepeatStep);
   });
 
+  it("asks a change-log file list to name the session's own commits, not the integration base", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "A list of changed files is the exception: it does not cite the `rf/integration` base commit.",
+      "Measure it from the session's own non-merge commits (`git show --stat <commit>`)",
+      "and from what the session changed by hand in its merge commits (`git show --remerge-diff --stat <merge>`), naming each such commit.",
+      "The commit that adds the line cannot contain its own hash, so write 'the commit that adds this line' and measure it before committing with `git diff --cached --stat`.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("counts a Security builder instruction as a change Security reviews, in the words the planner and consult use", () => {
     expect(sessionSection()).toContain(BUILDER_RULE_CHANGE_LOG);
   });

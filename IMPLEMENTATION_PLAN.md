@@ -1131,3 +1131,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-886: change-log evidence names its commit (s-1508, 2026-12-25)
 
 - [x] it-886: only the commit-naming sentence was added to the change-log rule in `AGENTS.md`. The repeated redoing of evidence each time `rf/integration` moves is not stopped: the part that would stop it was not built, and no person has accepted it (`docs/security/change-log.md`).
+
+## it-910: change-log file lists name the session's own commits (s-1515, 2026-12-25)
+
+- [x] it-910: the file-list rule was built in `AGENTS.md` and as a Quality Manager builder rule, with hand changes in merge commits included. It loosens the it-886 one-commit rule in part; the project owner accepted this on 2026-12-25 (`docs/security/change-log.md`). The builder rule is not in force until the instruction gate accepts it.
