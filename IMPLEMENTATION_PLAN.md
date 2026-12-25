@@ -1228,3 +1228,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-967: re-take line citations to moved files (s-1587, 2026-12-25)
 
 - [x] it-967: `AGENTS.md:110` asks builders to re-take current line citations to a file whose lines their change moved (written only; `tests/agents-instructions.test.ts:378-389`)
+## Application update it-918 (s-1533)
+
+- [x] it-918: first-use refusal without SESSION_SECRET in production is tested; a start-time refusal is not delivered.
