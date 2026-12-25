@@ -5429,6 +5429,11 @@ export function createImprovementTaskFromPlaybook(input: {
   askBeforeStart?: ImprovementTask["askBeforeStart"];
   /** A task with this key already exists: it is returned, whatever its status, and nothing is created. */
   reviewKey?: string;
+  /** Where the task came from when no playbook run raised it, for example the design session of a slice task. */
+  sourceSessionId?: string;
+  /** For a slice of a merged design (lib/autonomy/design-first.ts), stored in the same write as the task. */
+  design?: ImprovementTask["design"];
+  planAlone?: boolean;
 }): ImprovementTask | undefined {
   if (input.reviewKey) {
     const made = listRecords<ImprovementTask>(TYPE_IMPROVEMENT_TASK).find((task) => task.reviewKey === input.reviewKey);
@@ -5442,7 +5447,7 @@ export function createImprovementTaskFromPlaybook(input: {
   const timestamp = new Date().toISOString();
   const task: ImprovementTask = {
     id: nextImprovementTaskId(),
-    sourceSessionId: input.runId ? `playbook-run:${input.runId}` : CI_WATCH_SOURCE,
+    sourceSessionId: input.runId ? `playbook-run:${input.runId}` : input.sourceSessionId ?? CI_WATCH_SOURCE,
     ...(input.runId ? { sourcePlaybookRunId: input.runId } : {}),
     projectId: input.projectId,
     type: "application_update",
@@ -5455,6 +5460,8 @@ export function createImprovementTaskFromPlaybook(input: {
     ...(input.triageKept ? { triageKept: true } : {}),
     ...(input.askBeforeStart ? { askBeforeStart: input.askBeforeStart } : {}),
     ...(input.reviewKey ? { reviewKey: input.reviewKey } : {}),
+    ...(input.design ? { design: input.design } : {}),
+    ...(input.planAlone ? { planAlone: true } : {}),
     status: "queued",
     autoVerified: false,
     createdAt: timestamp,
@@ -5987,7 +5994,7 @@ function addAskPlanApproval(current: ImprovementTask["askPlanApproval"], added: 
 
 export function patchImprovementTask(
   taskId: string,
-  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "planTimeoutHoldUntil" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart" | "askPlanApproval" | "planAlone" | "gaveWayAt" | "requeuedAfter">>
+  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "planTimeoutHoldUntil" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart" | "askPlanApproval" | "planAlone" | "gaveWayAt" | "requeuedAfter" | "designFirst" | "designSlices">>
 ): ImprovementTask | undefined {
   const task = getImprovementTask(taskId);
   if (!task) {

@@ -52,3 +52,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0040-waiting-plans-give-way-on-yes.md` | A plan that waits to start gives way to more urgent work only on a person's yes; batches are capped at 10 code areas and oversized plans are split without losing a pending question |
 | `0041-named-weakening-asks-a-person.md` | A plan that writes `Weakening to accept:` goes to a person even when every owner approves; only that wording is matched |
 | `0042-agents-removed.md` | Agents are removed: two fixed instruction sentences replace their prompts, and the refusals that needed an agent are kept |
+| `0043-design-first.md` | A design-first task gets a design session that writes a decision record with slices; once merged, each slice becomes its own task |
