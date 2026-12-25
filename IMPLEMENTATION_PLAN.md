@@ -1104,3 +1104,8 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-880: change-log lines that say a change weakens nothing (s-1486, 2026-12-25)
 
 - [x] it-880: closed on the fail-closed path. No wording rule was added and no existing rule reworded; the word check and its double ask stay. The proposed weakening is recorded as not accepted (`docs/security/change-log.md`) and the unchecked claim as threat-model gap 71 (documents only; no code or test changed)
+
+## it-564: quoted blocker phrases in an agent's final message (s-1491, 2026-12-25)
+
+- [x] it-564 (fail-closed): tests lock in that a quoted blocker phrase still asks a person, at each of the four reads of the final message (`tests/autonomy-quoted-blockers.test.ts`); no detection change, and the record says so (`docs/security/change-log.md`)
+- [ ] it-564 (the quote exception): **not accepted by any person and not built**; it is the project owner's decision
