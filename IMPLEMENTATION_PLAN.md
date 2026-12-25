@@ -1104,4 +1104,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 ## it-885: record the s-1477 overlap weakening (s-1500, 2026-12-25)
 
-- [x] it-885: the three overlap effects of s-1477 are recorded as threat-model gap 71 and one change-log line, as not accepted by a person; a person must decide (documents only; no code or test changed)
+- [x] it-885: the three overlap effects of s-1477 are recorded as threat-model gap 72 and one change-log line, as not accepted by a person; a person must decide (documents only; no code or test changed)
+## it-880: change-log lines that say a change weakens nothing (s-1486, 2026-12-25)
+
+- [x] it-880: closed on the fail-closed path. No wording rule was added and no existing rule reworded; the word check and its double ask stay. The proposed weakening is recorded as not accepted (`docs/security/change-log.md`) and the unchecked claim as threat-model gap 71 (documents only; no code or test changed)
