@@ -29,7 +29,8 @@ import {
   recordSessionReflection,
   transitionSessionStatus,
   updatePlaybookRun,
-  updateSessionClaudeRuntime
+  updateSessionClaudeRuntime,
+  updateSessionReflectionStatus
 } from "@/lib/mock-db";
 import { startTestHost } from "./agent-host-harness";
 import { makeFactoryProject, makePlaybook } from "./playbooks-helpers";
@@ -221,6 +222,67 @@ describe("data collectors", () => {
     expect(output).toContain("runs: 2, spend: $0.6000");
     expect(output).toContain("tasks filed: 5 (deployed 1, rejected 1, merged as duplicates 1, closed as already fixed 1, open 1)");
     expect(output).toContain("spend per deployed task: $0.6000");
+  });
+
+  it("splits reflection cost, runs, failures and tasks by model", () => {
+    const reflected = (model: string | undefined, descriptions: string[], projectId = "p-recursive-core") => {
+      const session = createSession({ projectId, userId: "u-admin", initialPrompt: "x" });
+      if (model) updateSessionReflectionStatus(session.id, "running", undefined, { model });
+      const tasks = recordSessionReflection(session.id, "r", descriptions.map((description) => ({ type: "application_update" as const, description, proposedChange: "c" })))!.tasks;
+      return { session, tasks };
+    };
+    const spend = (costUsd: number, model?: string, projectId = "p-recursive-core") => recordClaudeUsage({ projectId, source: "reflection", costUsd, model });
+    const sonnet = reflected("sonnet", ["S shipped", "S rejected", "S duplicate", "S fixed"]);
+    patchImprovementTask(sonnet.tasks[0].id, { status: "deployed" });
+    patchImprovementTask(sonnet.tasks[1].id, { status: "rejected" });
+    patchImprovementTask(sonnet.tasks[2].id, { status: "rejected", mergedIntoTaskId: sonnet.tasks[0].id });
+    patchImprovementTask(sonnet.tasks[3].id, { status: "rejected", closedAsFixedByTaskId: sonnet.tasks[0].id });
+    patchImprovementTask(reflected("haiku", ["H shipped", "H open"]).tasks[0].id, { status: "deployed" });
+    reflected(undefined, ["Old open"]);
+    spend(0.8, "sonnet");
+    spend(0.2, "haiku");
+    spend(0.3);
+
+    // A timed-out run records no spend; it stays counted after a retry on another model succeeds.
+    const retried = createSession({ projectId: "p-recursive-core", userId: "u-admin", initialPrompt: "x" });
+    updateSessionReflectionStatus(retried.id, "running", undefined, { model: "haiku" });
+    updateSessionReflectionStatus(retried.id, "failed", "timed out");
+    updateSessionReflectionStatus(retried.id, "pending");
+    updateSessionReflectionStatus(retried.id, "running", undefined, { model: "sonnet" });
+    recordSessionReflection(retried.id, "r", []);
+
+    // A run that failed before the window is not counted.
+    const early = createSession({ projectId: "p-recursive-core", userId: "u-admin", initialPrompt: "x" });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() - 2 * 3_600_000);
+      updateSessionReflectionStatus(early.id, "running", undefined, { model: "sonnet" });
+      updateSessionReflectionStatus(early.id, "failed", "old");
+    } finally {
+      vi.useRealTimers();
+    }
+    // Not reflection output: a design slice, a CI watch task, and a task whose session does not exist.
+    createImprovementTaskFromPlaybook({ projectId: "p-recursive-core", sourceSessionId: sonnet.session.id, design: { record: "d.md", fromTaskId: "it-1", slice: 1, title: "t" }, title: "Slice", detail: "d", recommendation: "r" });
+    createImprovementTaskFromPlaybook({ projectId: "p-recursive-core", title: "CI is red", detail: "d", recommendation: "r" });
+    createImprovementTaskFromPlaybook({ projectId: "p-recursive-core", sourceSessionId: "s-gone", title: "Gone", detail: "d", recommendation: "r" });
+    // Another project's data.
+    const other = reflected("opus", ["Elsewhere"], "p-security-audit");
+    updateSessionReflectionStatus(other.session.id, "running", undefined, { model: "opus" });
+    updateSessionReflectionStatus(other.session.id, "failed", "no");
+    spend(9, "opus", "p-security-audit");
+
+    const output = collectCosts({ ...context(1), now: new Date(Date.now() + 1000) });
+    expect(output).toContain("runs: 3, spend: $1.3000");
+    expect(output).toContain("tasks filed: 7 (deployed 2, rejected 1, merged as duplicates 1, closed as already fixed 1, open 2)");
+    expect(output).toContain(
+      "- sonnet: runs 1, spend $0.8000, failed runs 0, tasks filed: 4 (deployed 1, rejected 1, merged as duplicates 1, closed as already fixed 1, open 0), deployed rate 25%, rejected rate 25%, spend per run $0.8000, spend per deployed task $0.8000"
+    );
+    expect(output).toContain(
+      "- haiku: runs 1, spend $0.2000, failed runs 1, tasks filed: 2 (deployed 1, rejected 0, merged as duplicates 0, closed as already fixed 0, open 1), deployed rate 50%, rejected rate 0%, spend per run $0.2000, spend per deployed task $0.2000"
+    );
+    expect(output).toContain("- model not recorded: runs 1, spend $0.3000, failed runs 0, tasks filed: 1 (deployed 0,");
+    expect(output).not.toContain("opus");
+    expect(output.indexOf("Reflection cost against value")).toBeLessThan(output.indexOf("By playbook:"));
   });
 
   it("lists open improvement tasks oldest first with age, including legacy session tasks", () => {

@@ -224,9 +224,9 @@ const squash = (value: string) => value.normalize("NFKC").replace(/[\s\p{P}\p{S}
 /**
  * Whether a change request holds `REVERSAL_MARK`, anywhere in any reason or finding field. It reads what the model sent,
  * before redaction, the cuts, the count limits and dropping findings without evidence, so none of them can lose the mark.
- * The check reads that raw text in memory only: the app never logs or stores it, nor puts it into a prompt or file, and owner
- * runs tell the Claude CLI not to keep a session transcript. `fallback` is the summary where it is what gets
- * sent back. Look-alike letters of other alphabets are not matched (threat model).
+ * This function only reads and returns a boolean; where the raw text can end up otherwise is in the threat model (the gap
+ * on marked reversals). Owner runs tell the Claude CLI not to keep a session transcript. `fallback` is the summary where
+ * it is what gets sent back. Look-alike letters of other alphabets are not matched (threat model).
  */
 function marksReversal(obj: Record<string, unknown>, fallback?: unknown): boolean {
   const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);

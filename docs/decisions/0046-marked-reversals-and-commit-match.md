@@ -10,7 +10,7 @@ Amends 0005 (owner review by area) and 0016 (cheaper owner review rounds).
 **Decision.**
 
 - A change request holding the words "reverses an earlier request" goes to a person. It is not sent back, and a plan is not revised or planned again with it.
-- The words are read from what the model sent, before redaction, cuts and count limits. That text is read in memory only.
+- The words are read from what the model sent, before redaction, cuts and count limits. The check itself keeps none of that text.
 - Finished work that owners reviewed is accepted on its own only when every one of them was shown the commit the checks ran on.
 
 **Not built.**
@@ -20,4 +20,4 @@ Amends 0005 (owner review by area) and 0016 (cheaper owner review rounds).
 - Narrowing a re-review to earlier points and new changes. Reviewers would ask for less. A re-review keeps the whole change.
 - Finding contradictions that no reviewer marked. It would take a paid model call that could drop a point.
 
-**Consequences.** A person is asked more often: for a marked reversal, a quoted mark included, and when the reviews and the checks were not about one commit. Limits: `../security/threat-model.md`, Known gaps.
+**Consequences.** A person is asked more often: for a marked reversal, a quoted mark included, and when the reviews and the checks were not about one commit. Limits, including where a marked request can still go back: `../security/threat-model.md`, Known gaps.

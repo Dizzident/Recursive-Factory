@@ -54,6 +54,7 @@ import type {
   AttentionVersion,
   ChangeVersion,
   ClaudeUsageRecord,
+  ReflectionRun,
   ClaudeUsageSource,
   ClaudeTokenUsage,
   Feedback,
@@ -4026,20 +4027,38 @@ export interface ReflectionImprovementInput {
   proposedChange: string;
 }
 
+/** The session's reflection runs after a status change: entries are added or marked failed, never dropped. */
+function reflectionRunsAfter(session: Session, status: NonNullable<Session["reflectionStatus"]>, model?: string): ReflectionRun[] | undefined {
+  let runs = session.reflectionRuns;
+  // A failure from before runs were recorded would be lost by a retry; its last update stands in for its start.
+  if (!runs && session.reflectionStatus === "failed" && status !== "failed") {
+    runs = [{ startedAt: session.updatedAt, failed: true }];
+  }
+  if (status === "running" && model) {
+    return [...(runs ?? []), { model, startedAt: new Date().toISOString() }];
+  }
+  if (status === "failed" && session.reflectionStatus === "running" && runs?.length) {
+    return [...runs.slice(0, -1), { ...runs[runs.length - 1]!, failed: true }];
+  }
+  return runs;
+}
+
 /** Marks the session-end reflection hook's progress (pending -> running -> completed/failed). */
 export function updateSessionReflectionStatus(
   sessionId: string,
   status: NonNullable<Session["reflectionStatus"]>,
   error?: string,
-  options: { requestedByPerson?: boolean } = {}
+  options: { requestedByPerson?: boolean; model?: string } = {}
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
     return undefined;
   }
+  const runs = reflectionRunsAfter(session, status, options.model);
   const updated: Session = {
     ...session,
     ...(options.requestedByPerson ? { reflectionRequestedByPerson: true } : {}),
+    ...(runs ? { reflectionRuns: runs } : {}),
     reflectionStatus: status,
     // Why it failed, or why it was skipped.
     reflectionError: status === "failed" ? error || "Reflection failed." : status === "skipped" ? error : undefined,
@@ -5546,6 +5565,7 @@ export function recordClaudeUsage(input: {
   costUsd: number;
   usage?: ClaudeTokenUsage;
   refId?: string;
+  model?: string;
 }): ClaudeUsageRecord {
   const timestamp = new Date().toISOString();
   const existing = input.id ? getRecord<ClaudeUsageRecord>(TYPE_CLAUDE_USAGE, input.id) : undefined;
@@ -5556,6 +5576,7 @@ export function recordClaudeUsage(input: {
     costUsd: input.costUsd,
     usage: input.usage,
     refId: input.refId,
+    model: input.model,
     // Updated entries (cumulative session spend) stay on the day they began.
     createdAt: existing?.createdAt ?? timestamp,
     updatedAt: timestamp
