@@ -1194,3 +1194,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-703: the related-work section of planner, build and follow-up prompts adds two advice sentences: name a partly overlapping session and the shared paths; the list is no reason to reduce any safeguard (`lib/related-work.ts`, `tests/related-work.test.ts`; not tried with a real model)
 - [ ] it-703 (other sessions' task descriptions in the prompt): not built; not accepted
 - [ ] it-703 (asking the plan to drop or narrow covered parts): not built; not accepted
+## Application update it-699 (s-1562)
+
+- [x] it-699: the `--no-renames` fix was already present in both changed-file readers; only the regression test `tests/protected-file-rename.test.ts` was added
