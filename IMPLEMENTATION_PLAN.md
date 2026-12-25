@@ -1189,3 +1189,11 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] it-715 follow-up (c): review hook and picture input, after a person confirms with one real call that the CLI accepts images (**needs a person's approval before it starts**)
 - [ ] it-715 follow-up (d): the rest of the renderer, only where it needs none of W1-W4 (**needs a person's approval before it starts**)
 
+## it-855: rules page, delegation, named delegate and project-owner mark (s-1544, 2026-12-25)
+
+- [ ] it-855 (read-only rules page): not built
+- [ ] it-855 (card answers that create rules): not built
+- [ ] it-855 (delegation recorded as rules, it-850 item 7): not built
+- [ ] it-855 (button that withdraws a rule): not built
+- [ ] it-855 (A: a named delegate): not built; not accepted; fail-closed only
+- [ ] it-855 (B: a project-owner mark on finished-work answers): not built; not accepted; fail-closed only
