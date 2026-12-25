@@ -161,7 +161,7 @@ beforeEach(() => {
   const session = createSession({ projectId: secret, userId: "u-nobody", initialPrompt: `${MARK} session` });
   patch("session", session.id, { status: "approved" });
   const running = createSession({ projectId: secret, userId: "u-nobody", initialPrompt: `${MARK} running` });
-  patch("session", running.id, { status: "pending_input" });
+  patch("session", running.id, { status: "executing" });
   appendAutopilotAudit({ projectId: secret, actor: "autopilot", ruleId: "r", kind: "automatic", summary: `${MARK} audit`, outcome: "done" });
   postOwnersChat({ projectId: secret, authorType: "owner", authorName: "Architect", text: `${MARK} chat` });
 
@@ -556,7 +556,7 @@ describe("nothing is silently lost on the screens", () => {
   it("the dashboard says how many running sessions its list leaves out, and the new-session page that its picker is capped", async () => {
     for (let index = 0; index < 52; index += 1) {
       const session = createSession({ projectId: CORE, userId: "u-admin", initialPrompt: `busy ${index}` });
-      patch("session", session.id, { status: "pending_input" });
+      patch("session", session.id, { status: "executing" });
     }
     await signIn("dev");
     const dashboard = await renderPage(DashboardPage({ searchParams: none() }));

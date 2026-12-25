@@ -79,7 +79,7 @@ export interface Session {
   /** Stored by records from before agents were removed; new records carry none. */
   agentId?: string;
   type: "user_driven" | "self_reflective" | "improvement" | "security" | "bug_fix";
-  status: "pending_input" | "refining" | "approved" | "executing" | "completed" | "failed";
+  status: "refining" | "approved" | "executing" | "completed" | "failed";
   initialPrompt: string;
   plan: string;
   planSummary?: PlanSummary;

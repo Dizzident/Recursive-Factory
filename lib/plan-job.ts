@@ -42,7 +42,7 @@ export function isPlanJobActive(session: Pick<Session, "planJob">): boolean {
   return session.planJob?.state === "queued" || session.planJob?.state === "running";
 }
 
-const planningStatus = (session: Session) => session.status === "refining" || session.status === "pending_input";
+const planningStatus = (session: Session) => session.status === "refining";
 
 /**
  * Queues a plan for a session the caller has already checked (access, project, status). A second request while one is

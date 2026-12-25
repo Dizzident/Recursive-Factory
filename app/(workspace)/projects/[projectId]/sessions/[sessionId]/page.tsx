@@ -165,7 +165,7 @@ export default async function SessionRunnerPage({
           </div>
         ) : null}
 
-        {(session.status === "refining" || session.status === "pending_input") && (
+        {session.status === "refining" && (
           <div className="space-y-5">
             <div className="space-y-3 text-sm">
               <div className="border border-accentAlt bg-black p-3">

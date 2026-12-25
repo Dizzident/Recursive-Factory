@@ -27,7 +27,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function other(options: { title?: string; files?: string[]; status?: Exclude<Session["status"], "pending_input">; projectId?: string } = {}): Session {
+function other(options: { title?: string; files?: string[]; status?: Session["status"]; projectId?: string } = {}): Session {
   const session = createSession({
     projectId: options.projectId ?? PROJECT,
     userId: "u-admin",

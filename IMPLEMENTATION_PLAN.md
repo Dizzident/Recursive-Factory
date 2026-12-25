@@ -1077,7 +1077,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 ## it-779: agents removed (s-1457, 2026-12-24)
 
-- [x] it-779: the Agents page, pickers and stored prompts are removed; fixed base instructions replace them, the refusals are kept, schema 30, and the Autonomy page has "Pause new work" / "Resume" (`tests/agent-removal.test.ts`, `tests/dispatch-pause-action.test.tsx`)
+- [x] it-779: the Agents page, pickers and stored prompts are removed; fixed base instructions replace them, the refusals are kept, schema 31, and the Autonomy page has "Pause new work" / "Resume" (`tests/agent-removal.test.ts`, `tests/dispatch-pause-action.test.tsx`)
 - [x] it-779, reflection's base instruction: built; acceptance as recorded in `docs/security/change-log.md` (approval of 2026-12-24 14:59 UTC; `tests/session-reflection.test.ts`)
 - [ ] it-779, person (project owner): Security asks that it-779 is not marked deployed while items (3) and (5) of its change-log line (the refusals and the `/agents` rule, both kept) are not built, until they are built or a person accepts leaving them out
 ## it-824: a test that reaches each new refusal (s-1476, 2026-12-24)
@@ -1085,3 +1085,4 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-824: `AGENTS.md` asks, before work is reported done, for a named test that reaches each new refusal or check and fails in a throwaway copy with only that check removed, or for the check to be listed as untested (prompt text only; `tests/agents-instructions.test.ts` checks the wording is there)
 - [x] it-868 (s-1478): an instruction proposal becomes a task only when the owner's committed `builder-instructions.md` has room for the line; a full file gets it-853's consolidation task, an unreadable one is held with a notice (`tests/builder-instructions.test.ts`)
 - [x] it-870 (s-1477): a delivery start on tasks a live run is still planning ends as cancelled and names that run, instead of failing and counting a failed plan (`lib/workflows/planning-claims.ts`, `tests/workflows-delivery.test.ts`)
+- [x] it-628 (s-1485): the unused session status `pending_input` is removed (data schema 30 moves existing rows to `refining`); the dashboard counts and lists executing sessions only (`tests/pending-input-upgrade.test.ts`, `tests/session-status.test.tsx`)

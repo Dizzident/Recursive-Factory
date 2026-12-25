@@ -186,7 +186,7 @@ function retryPlan(request: OperationRequest, ctx: OperationContext): OperationR
   const session = ownSession(request.targetId, ctx);
   if (session) {
     const job = session.planJob;
-    if (job?.state !== "failed" || (session.status !== "refining" && session.status !== "pending_input")) return refuse("Its plan has not failed.");
+    if (job?.state !== "failed" || session.status !== "refining") return refuse("Its plan has not failed.");
     if (!hasAccess(job.requesterId, ctx.projectId)) return refuse("The person who asked for the plan no longer has access to the project.");
     if (decisionAbout(ctx.projectId, { sessionId: session.id })) return refuse("A decision about it waits for a person.");
     const blocked = mayStartWork(ctx);
