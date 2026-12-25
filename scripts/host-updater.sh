@@ -14,8 +14,9 @@
 # checkout or status folder is unsafe, or another run holds the lock, no report is written.
 # git here reads the deploy checkout with its own configuration (hooks and fsmonitor off), so it runs as the checkout's
 # owner, who must not be root: no supplementary groups, no new privileges, no controlling terminal and none of the
-# caller's open files or working folder. A root-owned checkout is refused and the owner is read once. Only the owner and
-# root should be able to write the checkout; the write-bit check does not cover the files inside or access control lists.
+# caller's open files, working folder or session keyring. A root-owned checkout is refused and the owner is read once.
+# The owner need not be the operator's account. Only the operator and root should be able to write the checkout; the
+# write-bit check does not cover the files inside or access control lists.
 set -euo pipefail
 umask 077
 FIXED_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -126,14 +127,17 @@ run() { # <seconds> <command...>
   clean HOME="$STATE_DIR/home" DOCKER_CONFIG="$STATE_DIR/docker" timeout --kill-after=10 "$seconds" "$@" 2>/dev/null
 }
 # git runs as the checkout's owner (read below), who cannot enter the state folder. setsid takes away root's terminal,
-# ahead of timeout so that a timeout still ends git's whole process group.
+# ahead of timeout so that a timeout still ends git's whole process group. keyctl gives it a new, empty session keyring
+# (a switch of user keeps the old one), joined while still root; without it no git is started.
 git_checkout() {
-  local command=(clean HOME=/dev/null setsid --wait timeout --kill-after=10 60
-    setpriv --reuid="$owner_uid" --regid="$owner_gid" --clear-groups --no-new-privs
+  local command=(clean HOME=/dev/null setsid --wait timeout --kill-after=10 60 keyctl session -)
+  # status only warns about what it cannot read and still succeeds, so its warnings are part of its answer. keyctl's own
+  # message about the new keyring is not: stderr is joined to the output only after it.
+  if [[ "$1" == status ]]; then command+=(sh -c 'exec "$@" 2>&1' sh); fi
+  command+=(setpriv --reuid="$owner_uid" --regid="$owner_gid" --clear-groups --no-new-privs
     git -c core.hooksPath=/dev/null -c core.fsmonitor=false
     --no-replace-objects --no-optional-locks -C "$DEPLOY_CHECKOUT" "$@")
-  # status only warns about what it cannot read and still succeeds, so its warnings are part of its answer.
-  if [[ "$1" == status ]]; then "${command[@]}" 2>&1; else "${command[@]}" 2>/dev/null; fi
+  "${command[@]}" 2>/dev/null
 }
 compose() { # <seconds> <args...>
   local seconds="$1"

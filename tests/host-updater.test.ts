@@ -3,6 +3,8 @@
  * answers from files, `curl` must never be called, and `git` records the call and runs the real git, so ancestry and
  * missing commits behave as they do on a server. git runs as the checkout's owner: as root the checkout is another
  * user's and the real setpriv switches to it; as anyone else a fake records setpriv's arguments and runs the command.
+ * keyctl is always a fake, which marks what it starts: a container's seccomp filter may refuse the kernel's keyrings, so
+ * no test here shows that a real new session keyring hides the caller's keys.
  */
 import { spawnSync, type StdioOptions } from "node:child_process";
 import { chmodSync, chownSync, closeSync, existsSync, lchownSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -168,12 +170,15 @@ env >> "$d/env.log"
 env | sed 's/^/git env /' >> "$d/ids.log"
 ls -l /proc/$$/fd | sed 's/^/git fd /' >> "$d/ids.log"
 echo "git cwd=$(pwd -P)" >> "$d/ids.log"
+echo "git keyring=\${FAKE_KEYRING:-callers}" >> "$d/ids.log"
 echo "git uid=$(id -u) gid=$(id -g) groups=$(id -G) nnp=$(awk '/^NoNewPrivs:/ {print $2}' /proc/self/status) sid=$(cut -d' ' -f6 /proc/$$/stat)" >> "$d/ids.log"
 if [ -f "$d/git.fail" ] && echo "$*" | grep -qF -f "$d/git.fail"; then exit 128; fi
 exec '${realGit}' "$@"
 `,
     0o755
   );
+  // Stands in for \`keyctl session - <command...>\`, which prints the new keyring's number on stderr and runs the command.
+  write("bin/keyctl", `#!/bin/sh\necho "$*" >> '${at("keyctl.log")}'\n[ "$1 $2" = "session -" ] || exit 64\nshift 2\necho "Joined session keyring: 1" >&2\nFAKE_KEYRING=new exec "$@"\n`, 0o755);
   write("bin/getent", `#!/bin/sh\n[ "$1" = passwd ] && grep "^[^:]*:[^:]*:$2:" '${at("passwd")}'\n`, 0o755);
   if (!isRoot) {
     write("bin/setpriv", `#!/bin/sh\necho "$*" >> '${at("setpriv.log")}'\nwhile [ "\${1#--}" != "$1" ]; do shift; done\nexec "$@"\n`, 0o755);
@@ -645,6 +650,28 @@ describe("how it runs", () => {
     expect(env("git").filter((line) => line.startsWith("DOCKER_CONFIG="))).toEqual([]);
     expect(env("docker")).toContain(`HOME=${stateDir}/home`);
     expect(env("docker")).toContain(`DOCKER_CONFIG=${stateDir}/docker`);
+  });
+
+  it("gives every git call a new session keyring, joined before it switches to the owner", () => {
+    commit("lib/other.ts", "x\n");
+    pass({ status: "ready", head: deployedSha });
+    const seen = lines("ids.log").filter((line) => line.startsWith("git keyring="));
+    expect(seen.length).toBe(lines("git.log").length);
+    expect(new Set(seen)).toEqual(new Set(["git keyring=new"]));
+    // keyctl starts setpriv, not the other way round: the owner's process never holds the caller's keyring.
+    const joins = lines("keyctl.log");
+    expect(joins.length).toBe(seen.length);
+    for (const call of joins) expect(call).toMatch(/^session - (sh -c exec "\$@" 2>&1 sh )?setpriv --reuid=/);
+  });
+
+  it("starts no git when it cannot join a new session keyring", () => {
+    record(deployedSha);
+    appSays();
+    write("bin/keyctl", "#!/bin/sh\nexit 1\n", 0o755);
+    write("git.log", "", 0o644);
+    expect(run().status).not.toBe(0);
+    expect(report()).toMatchObject({ outcome: "check_failed" });
+    expect(lines("git.log")).toEqual([]);
   });
 
   it("hands git no file the caller left open, and not the caller's folder", () => {
