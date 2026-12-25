@@ -1096,6 +1096,13 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-866: the owners' send-back and the `changes_requested` hand-back ask the builder to name the rule behind each point, fix and test its other cases in its own change and list what it searched (prompt text only; `tests/review-send-back-rule.test.ts`)
 
+## Planning limits and retry (it-861, s-1481)
+
+- [x] it-861: every planner run logs its duration, including a timed-out, failed, thrown or unparseable one
+- [x] it-861: planner limits of 600 s and 30 turns (accepted by the project owner on 2026-12-24)
+- [x] it-861: one immediate retry of a timed-out dispatched first plan, only if the pause, usage-limit and budget checks still allow it (accepted by the project owner on 2026-12-24)
+- [x] it-861, person: review the edit of `lib/autonomy/dispatcher.ts` (`mayRetryPlan`); accepted by the project owner on 2026-12-25
+
 ## it-545: record the security change log for human-accepted work (s-1480, 2026-12-25)
 
 - [x] Save the Security owner's review facts with the finished-work question (`securityReview`).
