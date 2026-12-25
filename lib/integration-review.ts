@@ -2,6 +2,9 @@
  * The review of a merge before rf/integration moves to it (lib/integration.ts): owners review the exact change the merge
  * would make, and a change to a protected file asks a person. This file holds the rules for when that review is skipped;
  * a change to it needs a person (`diffHardStopPaths`).
+ *
+ * Shadow mode: before the owners are asked, the app logs whether the finished-work review could have been reused
+ * (`reuseObstacles`). It skips nothing: the owners are still asked, and the answer has no effect on the result.
  */
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSessionById, patchSession } from "@/lib/mock-db";
@@ -28,6 +31,32 @@ const logger = getLogger("integration.review");
 const MAX_NAMED_FILES = 15;
 const MAX_SUMMARY_CHARS = 4000;
 
+/** Why the finished-work review could not have been reused: the only text the shadow check reports. */
+const OBSTACLE = {
+  heldBefore: "work was held before",
+  noRecord: "no record of the finished-work review",
+  unreadable: "unreadable",
+  unread: "the app could not read all of the merge",
+  parents: "the merge is not of the base and the reviewed commit",
+  tree: "the reviewed commit does not have the reviewed tree",
+  mergeBase: "the merge base is not the one the review was measured from",
+  conflict: "a conflict was resolved in the merge",
+  change: "the merged change differs from the reviewed one",
+  notApproved: "the owners did not approve the finished work",
+  otherOwners: "an owner of this merge did not approve the finished work",
+  baseRuleFile: "the base changed a rule file",
+  baseProtected: "the base changed a protected file",
+  baseOwnerArea: "the base changed an owner's area",
+  protectedFile: "the merge changes a protected file"
+} as const;
+
+type Obstacle = (typeof OBSTACLE)[keyof typeof OBSTACLE];
+
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const RAW_ENTRY = /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) ([ADMT])$/;
+/** Documents and instruction or attribute files, wherever they lie. */
+const RULE_FILE = /^docs\/|(^|\/)(AGENTS\.md|CLAUDE\.md|\.gitattributes)$/i;
+
 export type MergeReview =
   | { verdict: "pass" }
   | { verdict: "changes"; reasons: string[] }
@@ -43,6 +72,8 @@ export interface MergeReviewInput {
   /** The merge commit and its tree. */
   merged: string;
   tree: string;
+  /** The files of the merge whose conflicts the app resolved by keeping both sides. */
+  keptBoth: readonly string[];
   /** One hardened git command in `path`. */
   git: (args: string[]) => AsyncRunResult;
   owner?: OwnerRunDeps;
@@ -103,6 +134,8 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
     return protectedNote ? hold(protectedNote) : { verdict: "pass" };
   }
 
+  logReuseShadow(input, { record, heldBefore, change, matches, protectedFiles });
+
   const decisions = await askOwners(input, change, matches);
   const combined = combineOwnerDecisions(decisions);
   logger.info("integration review finished", { ...context, owners: decisions.map((decision) => `${decision.ownerName}:${decision.decision}`) });
@@ -132,6 +165,108 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
     return hold(`${notes.join("\n")}${words}`.trim(), [...notes, ...concerns]);
   }
   return { verdict: "pass" };
+}
+
+interface ReuseCheck {
+  record: SessionReviewRecord | undefined;
+  heldBefore: boolean;
+  change: ChangeSet;
+  matches: OwnerMatch[];
+  protectedFiles: string[];
+}
+
+/** One log line and nothing else. Neither git output nor a file name, object id or error message goes into it. */
+function logReuseShadow(input: MergeReviewInput, check: ReuseCheck): void {
+  const context = { projectId: input.session.projectId, sessionId: input.session.id };
+  const message = "integration review reuse checked (log only, the owners are asked)";
+  try {
+    const reasons = reuseObstacles(input, check);
+    logger.info(message, { ...context, wouldReuse: reasons.length === 0, reasons });
+  } catch (error) {
+    // Not `serializeError`: an error's message and stack can carry path names.
+    const { name, code } = (error ?? {}) as { name?: unknown; code?: unknown };
+    // Plain values only: an object here could carry anything.
+    const plain = (value: unknown) => (typeof value === "string" || typeof value === "number" ? value : undefined);
+    logger.info(message, { ...context, wouldReuse: false, reasons: ["could not be checked"], errorName: plain(name), errorCode: plain(code) });
+  }
+}
+
+/**
+ * What stands against reusing the finished-work review for this merge; empty when nothing does. The review judged
+ * `record.from..record.commit`; it could be reused only for the very same change, on a base that moved in no way that
+ * bears on it. Every failed condition is listed, up to the first thing that cannot be read.
+ */
+function reuseObstacles(input: MergeReviewInput, { record, heldBefore, change, matches, protectedFiles }: ReuseCheck): Obstacle[] {
+  if (heldBefore) return [OBSTACLE.heldBefore];
+  if (!record?.commit || !record.tree || !record.from) return [OBSTACLE.noRecord];
+  const { before, merged, git } = input;
+  const { commit, tree, from } = record;
+  const found: Obstacle[] = [];
+  const unreadable = () => [...found, OBSTACLE.unreadable];
+  if (![commit, tree, from, before, merged].every((id) => OBJECT_ID.test(id))) return unreadable();
+
+  const read = (args: string[]) => {
+    const result = git(["--no-replace-objects", ...args]);
+    return result.status === 0 ? result.stdout.trim() : "";
+  };
+  const parents = read(["rev-list", "--parents", "-n", "1", merged]).split(" ");
+  if (parents[0] !== merged) return unreadable();
+  if (parents.length !== 3 || parents[1] !== before || parents[2] !== commit) found.push(OBSTACLE.parents);
+  const commitTree = read(["rev-parse", "--verify", `${commit}^{tree}`]);
+  if (!OBJECT_ID.test(commitTree)) return unreadable();
+  if (commitTree !== tree) found.push(OBSTACLE.tree);
+  const bases = read(["merge-base", "--all", before, commit]).split("\n");
+  if (!bases.every((base) => OBJECT_ID.test(base))) return unreadable();
+  if (bases.length !== 1 || bases[0] !== from) found.push(OBSTACLE.mergeBase);
+  if (input.keptBoth.length) found.push(OBSTACLE.conflict);
+
+  const reviewed = listChange(git, from, commit);
+  const merging = listChange(git, before, merged);
+  if (!reviewed || !merging) return unreadable();
+  const lines = (change: ChangedPath[]) => JSON.stringify(change.map((entry) => entry.line).sort());
+  if (lines(reviewed) !== lines(merging)) found.push(OBSTACLE.change);
+  // Today such a merge is held whatever the owners say.
+  if (change.files.some((file) => change.diffs[file] === undefined || change.incomplete?.includes(file))) found.push(OBSTACLE.unread);
+
+  if (!record.ownersApproved) found.push(OBSTACLE.notApproved);
+  if (!matches.every((match) => record.ownerIds.includes(match.playbook.id))) found.push(OBSTACLE.otherOwners);
+
+  // A base that did not move has no change of its own, which `listChange` would call unreadable.
+  const base = from === before ? [] : listChange(git, from, before);
+  if (!base) return unreadable();
+  const baseFiles = base.map((entry) => entry.path);
+  if (baseFiles.some((file) => RULE_FILE.test(file))) found.push(OBSTACLE.baseRuleFile);
+  if (diffHardStopPaths(baseFiles).length) found.push(OBSTACLE.baseProtected);
+  // Not the owner who reviews everything: any change at all is in its area.
+  const areas = ownerMatches(input.session.projectId, baseFiles).filter((match) => (match.playbook as { templateKey?: string }).templateKey !== QUALITY_MANAGER_TEMPLATE_KEY);
+  if (areas.length) found.push(OBSTACLE.baseOwnerArea);
+  if (protectedFiles.length) found.push(OBSTACLE.protectedFile);
+  return found;
+}
+
+interface ChangedPath {
+  path: string;
+  /** Old and new mode, old and new blob, status and path: all of what one entry changes. */
+  line: string;
+}
+
+/**
+ * The change between two commits, path by path, mode and blob. `undefined`: it could not be read, which includes an empty
+ * list, a cut or malformed one, and a name that is not valid UTF-8 (two such names could read as one).
+ */
+function listChange(git: MergeReviewInput["git"], from: string, to: string): ChangedPath[] | undefined {
+  const result = git(["--no-replace-objects", "diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none", from, to]);
+  if (result.status !== 0 || !result.stdout.endsWith("\0") || result.stdout.includes("\uFFFD")) return undefined;
+  const fields = result.stdout.slice(0, -1).split("\0");
+  const change: ChangedPath[] = [];
+  // An odd number of fields leaves the last entry without a path.
+  for (let index = 0; index < fields.length; index += 2) {
+    const entry = RAW_ENTRY.exec(fields[index]);
+    const path = fields[index + 1];
+    if (!entry || !path || !OBJECT_ID.test(entry[3]) || !OBJECT_ID.test(entry[4])) return undefined;
+    change.push({ path, line: `${fields[index]}\0${path}` });
+  }
+  return change;
 }
 
 async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: OwnerMatch[]): Promise<OwnerDecisionSummary[]> {
