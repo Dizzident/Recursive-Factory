@@ -1176,3 +1176,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-944: One final rf/integration merge and check (s-1547, 2026-12-25)
 
 - [x] it-944: worktree builders are asked to do the final `rf/integration` merge and check once per request, not to chase a moving branch, except for work the app sent back to update (`tests/session-plan.test.ts`).
+
+## it-926: Session page says what the session is doing (s-1538, 2026-12-25)
+
+- [x] it-926: the session header names the workflow step, its state and an open question (accepted by the project owner, 2026-12-25); live log tool results sit inside their call; run titles are redacted before they are cut (`tests/session-header.test.tsx`, `tests/claude-chat-tool-rows.test.tsx`, `tests/run-title-redaction.test.ts`).
+- [ ] it-926 W1, commands, file paths and search patterns in live log row summaries: **not accepted by any person and not built**
+- [ ] it-926 W2, time a step has run in the session header: **not accepted by any person and not built**
+- [ ] it-926 W3, task titles or run title in the session header: **not accepted by any person and not built**

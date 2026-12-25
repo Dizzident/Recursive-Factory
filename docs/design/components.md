@@ -56,6 +56,10 @@ A dimmed full-screen layer with a centred `rf-panel`, a title and Cancel or Clos
 
 [DecisionPanel](../../components/decision-panel.tsx) is the only place the app asks the user for something; it has a `warning` border, the question, the reason, a boxed "Advice" section (so quoted agent or owner words cannot pass for the app's advice) and one form per option. [AttentionPanel](../../components/attention-panel.tsx) lists information with Acknowledge and Dismiss. No mockup for either.
 
+## Live log tool rows
+
+[ToolCallDisplay](../../app/components/tool-call-display.tsx): a closed `details` with a `neutral-700` border and muted text (no mockup; SessionRunnerScreen shows a terminal). The summary is one truncating line with the tool's name only: no command or path. Opened, it shows the input, then "Output". While a call has no output its summary and body say "Waiting for output"; once its turn or process has ended they say "No output recorded". An output with nothing in it reads "Empty output.", and one whose call is not loaded is its own row headed "Output".
+
 ## Empty, loading and error states
 
 - Empty: [EmptyState](../../components/empty-state.tsx), dashed border, title and one sentence (ImprovementPipelineQueueScreen, InvestigationViewScreen). The sessions list shows it in place of the table, with separate text for no sessions and for a filter that matches none ([sessions page](<../../app/(workspace)/projects/[projectId]/sessions/page.tsx>); no mockup). Short lists often use a muted line instead.

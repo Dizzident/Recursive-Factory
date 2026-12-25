@@ -26,7 +26,7 @@ A list beside the selected item, in a `lg:grid-cols-*` grid: [pipeline](<../../a
 
 A header panel (badges, title, description, actions), then stat cards, then sections (ProjectOverviewScreen, ServiceRepositoryDetailScreen). Deletion sits in a "Danger Zone" at the bottom or in settings (no mockup).
 
-The [session runner](<../../app/(workspace)/projects/[projectId]/sessions/[sessionId]/page.tsx>) is one column; SessionRunnerScreen is full height with a side panel.
+The [session runner](<../../app/(workspace)/projects/[projectId]/sessions/[sessionId]/page.tsx>) is one column; SessionRunnerScreen is full height with a side panel. Its header panel has the "Session" heading (`accentAlt`, the size and weight of the run page's), the session id, and one plain sentence naming the workflow step and its state ([session-step.ts](../../lib/session-step.ts); no times or titles; none for a closed plan). An open question takes precedence over "in progress" and "sent back". No mockup for the sentence. It is as of the last page render.
 
 ## Forms
 
