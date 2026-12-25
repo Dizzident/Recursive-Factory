@@ -547,6 +547,7 @@ export function buildExecutionPrompt(
     ...(session.worktreePath
       ? [
           `- Before reporting the work done, if the ${INTEGRATION_BRANCH} branch exists, bring it into yours with \`git merge ${INTEGRATION_BRANCH}\` (a merge, never a rebase). Resolve any conflict keeping what both sides intended, with particular care for data schema and migration files, then re-run the typecheck and tests.`,
+          `- Do that merge and check once for each request that ends in a report, after your last edit; fixing what the merge or the checks broke is part of it and calls for no new merge. Note \`git rev-parse ${INTEGRATION_BRANCH}\` right before merging. If ${INTEGRATION_BRANCH} moves while the checks run, do not merge again unless the app sends you back; report the ${INTEGRATION_BRANCH} commit you merged and checked, also when the merge said it was already up to date. Work the app sent back to update must contain the current ${INTEGRATION_BRANCH} when you report, so there merge and check again if it moved. This limits only this final merge, not earlier merges the project's instructions ask for.`,
           `- A later request to merge ${INTEGRATION_BRANCH} is a task of its own: it must end with a completion report, even if the merge changed the agent instruction files.`
         ]
       : []),

@@ -416,6 +416,15 @@ describe("buildExecutionPrompt integration merge rule", () => {
     }
     expect(buildExecutionPrompt({ initialPrompt: "Do it", plan: "" })).not.toContain("git merge rf/integration");
   });
+
+  it("asks a worktree session to do the final merge and check once, except for work the app sent back", () => {
+    const rule =
+      "- Do that merge and check once for each request that ends in a report, after your last edit; fixing what the merge or the checks broke is part of it and calls for no new merge. Note `git rev-parse rf/integration` right before merging. If rf/integration moves while the checks run, do not merge again unless the app sends you back; report the rf/integration commit you merged and checked, also when the merge said it was already up to date. Work the app sent back to update must contain the current rf/integration when you report, so there merge and check again if it moved. This limits only this final merge, not earlier merges the project's instructions ask for.";
+    for (const plan of ["Steps:\n1. Do it", ""]) {
+      expect(buildExecutionPrompt({ initialPrompt: "Do it", plan, worktreePath: "/w" }).split("\n")).toContain(rule);
+      expect(buildExecutionPrompt({ initialPrompt: "Do it", plan })).not.toContain("Do that merge and check once");
+    }
+  });
 });
 
 describe("buildExecutionPrompt working rules", () => {
