@@ -850,7 +850,8 @@ export interface HardStopFinding {
 
 export type OwnerVerdict = (
   | { decision: "approve"; summary: string }
-  | { decision: "request_changes"; summary: string; reasons: string[]; instructionProposal?: InstructionProposalInput }
+  /** `reversal`: the parser found the words that mark a request reversing an earlier one (lib/playbooks/owner-run.ts). */
+  | { decision: "request_changes"; summary: string; reasons: string[]; instructionProposal?: InstructionProposalInput; reversal?: boolean }
   | { decision: "escalate"; summary: string; recommendation: string }
 ) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string }>; /** Security's answer on what changed since a person accepted an earlier commit. */ sinceAcceptance?: { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string }; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string };
 

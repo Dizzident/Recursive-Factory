@@ -1145,6 +1145,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-886: change-log evidence names its commit (s-1508, 2026-12-25)
 
 - [x] it-886: only the commit-naming sentence was added to the change-log rule in `AGENTS.md`. The repeated redoing of evidence each time `rf/integration` moves is not stopped: the part that would stop it was not built, and no person has accepted it (`docs/security/change-log.md`).
+- [x] it-600 (s-1484): a change request marked as reversing an earlier one asks a person (finished work, workflow, merge, plan); nothing is merged
+- [x] it-600 (s-1484): finished work is accepted on its own only when every reviewing owner was shown the checked commit
+- [x] it-600 (s-1484): tests, flows.md, OWNERS.md, data-model.md, decision 0046, threat-model gaps and change-log line
 
 ## it-915: trial a cheaper reflection model (s-1521, 2026-12-25)
 

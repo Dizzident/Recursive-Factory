@@ -46,6 +46,7 @@ import {
 } from "@/lib/mock-db";
 import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
 import { askOwner } from "@/lib/playbooks/consult";
+import { reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import { MAX_QUESTION_CHARS } from "@/lib/playbooks/owner-run";
 import { listPersonPlanApprovals } from "@/lib/playbooks/plan-decisions";
 import { consultPlanOwners, describeUnavailableOwners, isSensitivePath, needsPlanningConsult } from "@/lib/playbooks/plan-owners";
@@ -414,6 +415,51 @@ describe("the gate when the workflow has no owner review step", () => {
     expect((await gatePlanWithoutReview(session.id, { ...facts, owners: { advice: "", weakens: [], unavailable: [{ ownerId: "o", ownerName: "Security", why: "failed" }] } })).outcome).toBe("ask");
     expect((await gatePlanWithoutReview(session.id, { ...facts, changedPaths: ["lib/autonomy/policy.ts"] }))).toMatchObject({ outcome: "ask", ruleId: "hard_stop:policy_change" });
     expect((await gatePlanWithoutReview(session.id, { ...facts, changedPaths: ["docs/security/policy.md"] })).outcome).toBe("ask");
+  });
+});
+
+describe("a plan review with a marked reversal", () => {
+  const REVERSAL = { decision: "request_changes", summary: "No.", reasons: ["Reverses an earlier request: share one user again, with key sk-ant-abcdefghijklmnopqrstuvwx."] };
+
+  it.each([
+    ["alone", undefined],
+    ["with another owner's escalation", { decision: "escalate", summary: "A person must choose.", recommendation: "Pick one." }]
+  ])("asks a person and queues no new plan, %s", async (_case, architect) => {
+    owners();
+    setPolicy("balanced");
+    const oneShot = async (input: ClaudeOneShotInput) => {
+      if (isConsult(input)) return { ok: true as const, text: JSON.stringify({ answer: "Fine.", sources: [], confidence: "high" }) };
+      const verdict = whoIs(input) === "Security" ? REVERSAL : (architect ?? { decision: "approve", summary: "Fine." });
+      return { ok: true as const, text: JSON.stringify(verdict) };
+    };
+    const { prompts, planRunner } = planner(["lib/project-user-runtime.ts", "lib/scheduler.ts"]);
+    const task = codeTask("Change the sandbox in lib/project-user-runtime.ts and lib/scheduler.ts");
+    const result = await launchBatch(PROJECT, [task], { planRunner, startAgent, owner: { oneShot } });
+    expect(result).toMatchObject({ plan: "asked" });
+    // Revisions and replans were still available: neither was used.
+    expect(prompts).toHaveLength(1);
+    expect(getImprovementTask(task.id)).not.toMatchObject({ ownerReplans: expect.any(Number) });
+    const [decision] = decisions();
+    expect(decision.detail).toContain("Security marked a request that reverses");
+    expect(decision.detail.includes("An owner escalated the plan or could not review it.")).toBe(Boolean(architect));
+    // The request is shown redacted: the raw text is in neither the question nor anything else of the item.
+    expect(decision.decision?.question).toBeTruthy();
+    expect(JSON.stringify(decision)).toContain("with key [REDACTED]");
+    expect(JSON.stringify(decision)).not.toContain("sk-ant-abcdef");
+  });
+
+  // Without the mark this plan is revised: an approval of a cut plan leaves requested changes to be sent back.
+  it("does not revise a cut plan with a marked request, though only the app's conversions block", async () => {
+    owners();
+    const review = await reviewPlanWithOwners(
+      { projectId: PROJECT, sessionId: "s-x", planText: `Edit lib/project-user-runtime.ts. ${"A step of the plan. ".repeat(4000)}`, brief: "", riskReasons: ["it touches data migrations"] },
+      { oneShot: async (input: ClaudeOneShotInput) => ({ ok: true as const, text: JSON.stringify(whoIs(input) === "Security" ? REVERSAL : { decision: "approve", summary: "Fine." }) }) }
+    );
+    if (review.status !== "needs_user") throw new Error(review.status);
+    expect(review.decisions.map((decision) => decision.decision).sort()).toEqual(["escalate", "request_changes"]);
+    expect(review.decisions.some((decision) => decision.convertedApproval)).toBe(true);
+    expect(review.reasons).toBeUndefined();
+    expect(review.summary).toContain("Security marked a request that reverses");
   });
 });
 

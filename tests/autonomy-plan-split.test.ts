@@ -285,6 +285,18 @@ describe("splitting after the owners' review", () => {
     expect(startAgent).not.toHaveBeenCalled();
   }
 
+  it("does not split or plan again when an owner marked a reversal: a person decides", async () => {
+    const tasks = two();
+    const plan = planner({ filesToModify: 40 });
+    await run({ decision: "request_changes", summary: "No.", reasons: ["Reverses an earlier request: undo it."] }, plan);
+    await run(APPROVE, plan);
+    expect(plan.prompts).toHaveLength(1);
+    expect(listAutopilotAudit(PROJECT).some((entry) => entry.summary.startsWith("Split the plan of"))).toBe(false);
+    for (const { id } of tasks) expect(getImprovementTask(id)!.planAlone).toBeUndefined();
+    expect(questions()).toHaveLength(1);
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
   it("keeps an owner's escalation and recommendation with every part", async () => {
     const tasks = two();
     await run({ decision: "escalate", summary: "A person must choose the schema.", recommendation: "Pick the small one." });
