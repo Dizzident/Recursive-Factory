@@ -55,6 +55,7 @@ import {
   listInstructionProposals,
   listPlaybooks,
   runDataUpgrades,
+  saveInstructionProposal,
   setPlaybookBuilderInstructions,
   updatePlaybook
 } from "@/lib/mock-db";
@@ -71,7 +72,9 @@ import {
   ruleApplies,
   supervisedSteps
 } from "@/lib/playbooks/builder-instructions";
+import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
 import { redactText } from "@/lib/playbooks/text";
+import { MAX_WHY_CHARS, QUALITY_VERDICT_SCHEMA, VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
 import { ruleLineTopics } from "@/lib/playbooks/instruction-gate";
 import { recordInstructionCorrection } from "@/lib/playbooks/instruction-proposals";
 import { diffHardStopPaths, readSessionChange, reviewFinishedWork } from "@/lib/playbooks/owner-review";
@@ -545,7 +548,7 @@ describe("the feedback loop", () => {
     hit(security.id, "s-3", "2026-12-29T00:00:00.000Z");
     hit(security.id, "s-4", "2026-12-29T00:00:00.000Z");
     expect(tasks()).toHaveLength(1);
-    expect(tasks()[0]).toMatchObject({ ownerApproved: true, ownerPlaybookId: security.id, docChange: { files: [{ path: SEC_FILE }] } });
+    expect(tasks()[0]).toMatchObject({ ownerApproved: true, ownerPlaybookId: security.id, docChange: { files: [{ path: SEC_FILE }, { path: "docs/security/change-log.md" }] } });
     expect(tasks()[0].proposedChange).toContain("- [when: always] Add a change-log line with every dependency change. (why: Security sent it back)");
     expect(listInstructionProposals({ ownerPlaybookId: security.id })).toMatchObject([{ status: "queued", taskId: tasks()[0].id }]);
   });
@@ -852,7 +855,7 @@ describe("the feedback loop", () => {
       onIntegration(content);
       recur(security.id);
       expect(tasks()).toHaveLength(0);
-      expect(consolidations()).toMatchObject([{ description: `Make room for new builder instructions in ${SEC_FILE}`, ownerPlaybookId: security.id, docChange: { files: [{ path: SEC_FILE }] } }]);
+      expect(consolidations()).toMatchObject([{ description: `Make room for new builder instructions in ${SEC_FILE}`, ownerPlaybookId: security.id, docChange: { files: [{ path: SEC_FILE }, { path: "docs/security/change-log.md" }] } }]);
       const change = consolidations()[0].proposedChange;
       expect(change).toContain(ADDED);
       expect(change).toContain(`${MAX_OWNER_CHARS} characters`);
@@ -881,6 +884,396 @@ describe("the feedback loop", () => {
       const open = listInstructionProposals({ ownerPlaybookId: security.id }).filter((entry) => entry.status === "open");
       expect(open).toHaveLength(1);
       expect(open[0].taskId).toBeUndefined();
+    });
+  });
+
+  const tail = `and then ${"more words ".repeat(20)}follow`;
+  const PLAIN = "Keep names short and plain.";
+  const reasonNotices = () => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => / is held: its reason is too long$/.test(item.title));
+  const only = () => listInstructionProposals()[0];
+  /** One correction the owner marks as recurring, so it is queued or held at once. */
+  const correct = (ownerId: string, extra: object, sessionId = "s-1") => hit(ownerId, sessionId, undefined, { recurring: true, ...extra });
+
+  describe("the reason of a proposed rule", () => {
+    it("tells owners the limit in the schema, without one that would void a verdict", () => {
+      const why = VERDICT_SCHEMA.properties.instructionProposal.properties.why;
+      expect(why.description).toContain(`one complete sentence of at most ${MAX_WHY_CHARS} characters`);
+      expect(why).not.toHaveProperty("maxLength");
+      expect(MAX_WHY_CHARS).toBe(140);
+      expect(QUALITY_VERDICT_SCHEMA.properties.instructionProposal).toBe(VERDICT_SCHEMA.properties.instructionProposal);
+    });
+
+    it("keeps one that fits as it is", () => {
+      const { architect } = owners();
+      const why = "a".repeat(MAX_WHY_CHARS);
+      correct(architect.id, { rule: PLAIN, why });
+      expect(only()).toMatchObject({ why, status: "queued" });
+    });
+
+    it("cuts a Security rule's long one after its last whole sentence that fits", () => {
+      const { security } = owners();
+      correct(security.id, { why: `The line is how a person finds it. Reviewers read it! The rest ${tail}.` });
+      expect(only().why).toBe("The line is how a person finds it. Reviewers read it!");
+      expect(tasks()[0].proposedChange).toContain("(why: The line is how a person finds it. Reviewers read it!)");
+      expect(tasks()[0].proposedChange).not.toContain("\u2026");
+    });
+
+    it.each([
+      ["the Security owner's", "security", {}],
+      ["another owner's, by its words", "architect", { rule: "Never log a secret." }],
+      ["another owner's, by the gate's words only", "architect", { rule: "Never delete a saved row." }],
+      ["another owner's, by a term the gate's words lack", "architect", { rule: "Keep the CSRF check on every form." }],
+      ["another owner's, by its paths", "architect", { rule: PLAIN, when: "lib/auth/**" }],
+      ["another owner's, by a path `when` cannot hold", "architect", { rule: PLAIN, when: "package.json" }],
+      ["another owner's, by a glob with no fixed folder", "architect", { rule: PLAIN, when: "**/*.ts" }]
+    ] as const)("holds a Security rule with only a clause that fits (%s), with one notice", (_name, who, extra) => {
+      const id = owners()[who].id;
+      const why = `Old code must not start; ${tail}.`;
+      correct(id, { ...extra, why });
+      correct(id, { ...extra, why }, "s-2");
+      expect(filed()).toEqual([0, 0]);
+      expect(only()).toMatchObject({ status: "open", why });
+      expect(reasonNotices()).toMatchObject([{ title: `Instruction proposal ${only().id} is held: its reason is too long` }]);
+      expect(reasonNotices()[0].detail).not.toContain("Old code");
+      expect(proposalLogs[0]).toEqual(["instruction task held", { projectId: PROJECT, playbookId: id, proposalId: only().id, reason: "why_too_long" }]);
+      expect(JSON.stringify(proposalLogs)).not.toContain("Old code");
+    });
+
+    it("holds the Security owner's rule in a file of another name", () => {
+      const { security } = owners();
+      const { id, createdAt, updatedAt, templateKey, projectId, ...editable } = getPlaybook(security.id)!;
+      expect(updatePlaybook(id, { ...editable, ownedPaths: ["docs/guard/**"] })?.ok).toBe(true);
+      correct(id, { rule: PLAIN, why: `Old code must not start; ${tail}.` });
+      expect(only().status).toBe("open");
+    });
+
+    it("holds any owner's rule that goes into the Security instructions file", () => {
+      const keeper = makePlaybook({ projectId: PROJECT, name: "Keeper", owner: true, ownedPaths: ["docs/security/**"] });
+      correct(keeper.id, { rule: PLAIN, why: `Old code must not start; ${tail}.` });
+      expect(only().status).toBe("open");
+      correct(keeper.id, { rule: "Number the rows.", why: "Readers skim." });
+      expect(tasks()[0].docChange!.files.map((entry) => entry.path)).toEqual([SEC_FILE, "docs/security/change-log.md"]);
+    });
+
+    it("holds a rule whose reason names something Security reviews, and asks for the line when it fits", () => {
+      const { architect } = owners();
+      correct(architect.id, { rule: PLAIN, why: `A cached password stays; ${tail}.` });
+      expect(only().status).toBe("open");
+      onIntegration("# Security change log\n", "docs/security/change-log.md");
+      correct(architect.id, { rule: "Number the rows.", why: "A cached password stays." });
+      expect(tasks()[0].docChange!.files).toHaveLength(2);
+    });
+
+    it("reads the paths the project's own Security owner watches", () => {
+      const { architect, security } = owners();
+      const { id, createdAt, updatedAt, templateKey, projectId, ...editable } = getPlaybook(security.id)!;
+      expect(updatePlaybook(id, { ...editable, reviewPaths: ["lib/zzz/**"] })?.ok).toBe(true);
+      correct(architect.id, { rule: PLAIN, when: "lib/zzz/**", why: `Old code must not start; ${tail}.` });
+      expect(only().status).toBe("open");
+    });
+
+    it.each([";", " -", " --", " \u2013", " \u2014"])("cuts another rule's long one before the last `%s` that fits", (mark) => {
+      const { architect } = owners();
+      correct(architect.id, { rule: PLAIN, why: `Long names hide intent${mark} readers skim them${mark} ${tail}.` });
+      expect(only()).toMatchObject({ why: `Long names hide intent${mark} readers skim them.`, status: "queued" });
+    });
+
+    it("never cuts at a comma, and holds when nothing fits", () => {
+      const { architect } = owners();
+      const why = `Long names hide intent, readers skim them, ${tail}.`;
+      correct(architect.id, { rule: PLAIN, why });
+      expect(filed()).toEqual([0, 0]);
+      expect(only()).toMatchObject({ why, status: "open" });
+      expect(reasonNotices()).toHaveLength(1);
+    });
+
+    it.each(["approx.", "incl.", "sec.", "Mr.", "v.", "list: 1.", ". . ."])("does not end a sentence or clause at `%s`", (mark) => {
+      const { architect } = owners();
+      correct(architect.id, { rule: PLAIN, why: `Names matter. Readers skim ${mark} The planner ${tail}.` });
+      expect(only().why).toBe("Names matter.");
+    });
+
+    it("never keeps a reason that ends in a spaced ellipsis", () => {
+      const { architect } = owners();
+      correct(architect.id, { rule: PLAIN, why: "Readers skim them . . ." });
+      expect(only().status).toBe("open");
+    });
+
+    it("does not take the semicolon of an entity for the end of a clause", () => {
+      const { architect } = owners();
+      correct(architect.id, { rule: PLAIN, why: `Values &amp; names drift, ${tail}.` });
+      expect(only().status).toBe("open");
+    });
+
+    it("takes a quote after `=` as open", () => {
+      const { security } = owners();
+      correct(security.id, { why: `Names matter. Pass --mode='see it. Then' ${tail}` });
+      expect(only().why).toBe("Names matter.");
+    });
+
+    it.each(["e.g.", "i.e.", "etc.", "vs.", "cf.", "E.g.", "...", "\u2026"])("does not end a sentence at `%s`", (mark) => {
+      const { security } = owners();
+      correct(security.id, { why: `Names matter. Readers skim ${mark} The planner ${tail}.` });
+      expect(only().why).toBe("Names matter.");
+    });
+
+    it("does not end a sentence before a lower-case word", () => {
+      const { security } = owners();
+      correct(security.id, { why: `Names matter. Readers wait ca. five minutes ${tail}.` });
+      expect(only().why).toBe("Names matter.");
+    });
+
+    it.each([
+      ["a bracket", "(see it. Then) go"],
+      ["a square bracket", "[see it. Then] go"],
+      ["a quote", '"see it. Then" go'],
+      ["a curly quote", "\u201csee it. Then\u201d go"],
+      ["a single quote", "'see it. Then' go"],
+      ["a curly single quote", "\u2018see it. Then\u2019 go"],
+      ["a backtick", "`see it. Then` go"]
+    ])("does not cut inside %s", (_name, inside) => {
+      const { security } = owners();
+      correct(security.id, { why: `The owners' table isn't long. Readers ${inside} ${tail}` });
+      expect(only().why).toBe("The owners' table isn't long.");
+    });
+
+    it("keeps `when` usable beside a long reason", () => {
+      const { architect } = owners();
+      correct(architect.id, { rule: `Keep ${"names ".repeat(44)}short.`, when: "lib/dispatch/**", why: "word ".repeat(119) });
+      expect(only()).toMatchObject({ when: "lib/dispatch/**", status: "open" });
+    });
+
+    it.each([
+      ["cut with an ellipsis by the old code", "Names matter because\u2026"],
+      ["cut with three dots", "Names matter because..."],
+      ["too long", `Names matter ${tail}`]
+    ])("replaces a held reason %s once one that fits arrives, and queues it", (_name, stored) => {
+      const { architect } = owners();
+      hit(architect.id, "s-1", undefined, { rule: PLAIN });
+      saveInstructionProposal({ ...only(), why: stored });
+      hit(architect.id, "s-2", undefined, { rule: PLAIN, why: `Still too long ${tail}` });
+      expect(only()).toMatchObject({ why: stored, status: "open" });
+      expect(filed()).toEqual([0, 0]);
+      expect(reasonNotices()).toHaveLength(1);
+      hit(architect.id, "s-3", undefined, { rule: PLAIN, why: "Readers skim." });
+      expect(only()).toMatchObject({ why: "Readers skim.", status: "queued" });
+      expect(filed()).toEqual(APPEND);
+    });
+
+    it("does not replace a held Security reason with a clause cut", () => {
+      const { security } = owners();
+      const why = `Names matter ${tail}`;
+      correct(security.id, { why });
+      correct(security.id, { why: `Readers skim; ${tail}` }, "s-2");
+      expect(only()).toMatchObject({ why, status: "open" });
+    });
+
+    it("does not take a clause cut after an earlier report's reason concerned Security", () => {
+      const { architect } = owners();
+      correct(architect.id, { rule: PLAIN, why: `The password stays ${tail}.` });
+      correct(architect.id, { rule: PLAIN, why: `Readers skim; ${tail}.` }, "s-2");
+      expect(only().status).toBe("open");
+      expect(filed()).toEqual([0, 0]);
+    });
+
+    it("takes a clause cut from a later report of a rule that does not concern Security", () => {
+      const { architect } = owners();
+      correct(architect.id, { rule: PLAIN, why: `Names matter ${tail}.` });
+      correct(architect.id, { rule: PLAIN, why: `Readers skim; ${tail}.` }, "s-2");
+      expect(only()).toMatchObject({ why: "Readers skim.", status: "queued" });
+    });
+
+    it.each(["open", "queued"] as const)("leaves a fitting or already queued reason alone (%s)", (status) => {
+      const { architect } = owners();
+      hit(architect.id, "s-1", undefined, { rule: PLAIN });
+      const stored = status === "open" ? "Readers skim." : "Cut\u2026";
+      saveInstructionProposal({ ...only(), why: stored, status });
+      hit(architect.id, "s-1", undefined, { rule: PLAIN, why: "Another reason." });
+      expect(only().why).toBe(stored);
+    });
+  });
+
+  describe("the change-log line an instruction task asks for", () => {
+    const LOG = "docs/security/change-log.md";
+    const keepsChangeLog = () => onIntegration("# Security change log\n", LOG);
+    const task = () => [...tasks(), ...consolidations()][0];
+    const changed = () => task().docChange!.files.map((entry) => entry.path);
+    const asks = (path: string) => {
+      expect(changed()).toEqual([path, LOG]);
+      expect(task().proposedChange).toContain(BUILDER_RULE_CHANGE_LOG);
+      expect(task().proposedChange).toContain("`- YYYY-MM-DD, <session id>: what changed; why it is acceptable`");
+      expect(task().proposedChange).toContain("`rf/session-<id>`");
+      expect(task().proposedChange).toContain(`Change only \`${path}\` and \`${LOG}\`.`);
+      expect(task().proposedChange).not.toContain("Change only that file");
+    };
+    const asksNothing = () => {
+      expect(changed()).toEqual([ARCH_FILE]);
+      expect(task().proposedChange).not.toContain(LOG);
+      expect(task().proposedChange).toContain("Change only that file.");
+    };
+
+    it("is asked of a Security rule, with or without a change log yet", () => {
+      const { security } = owners();
+      correct(security.id, { rule: PLAIN });
+      asks(SEC_FILE);
+    });
+
+    it("is asked of a Security consolidation", () => {
+      const { security } = owners();
+      onIntegration(full);
+      correct(security.id, {});
+      expect(consolidations()).toHaveLength(1);
+      asks(SEC_FILE);
+    });
+
+    it.each([
+      ["its words", { rule: "Never log a secret." }],
+      ["its paths", { rule: PLAIN, when: "lib/auth/**" }],
+      ["a path `when` cannot hold", { rule: PLAIN, when: "package.json" }]
+    ])("is asked of another owner's rule that concerns Security by %s", (_name, extra) => {
+      const { architect } = owners();
+      keepsChangeLog();
+      correct(architect.id, extra);
+      asks(ARCH_FILE);
+    });
+
+    it("is asked of another owner's consolidation, which may reword any rule", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      onIntegration(file(...rulesOf(MAX_OWNER_CHARS)), ARCH_FILE);
+      correct(architect.id, { rule: PLAIN, why: "Readers skim." });
+      expect(consolidations()).toHaveLength(1);
+      asks(ARCH_FILE);
+    });
+
+    it("is not asked of a rule that does not concern Security", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      correct(architect.id, { rule: PLAIN, when: "lib/dispatch/**", why: "Readers skim." });
+      asksNothing();
+    });
+
+    it("is not asked of another owner's rule in a project without a change log", () => {
+      const { architect } = owners();
+      correct(architect.id, { rule: "Never log a secret." });
+      asksNothing();
+    });
+
+    it.each([
+      ["at once", false],
+      ["when a later report without a reason queues it", true]
+    ])("is still asked when the Security words are in the part cut from the reason: %s", (_name, later) => {
+      const { architect } = owners();
+      keepsChangeLog();
+      const why = `Names matter. The password is read from here ${tail}.`;
+      if (later) {
+        hit(architect.id, "s-1", undefined, { rule: PLAIN, why });
+        hit(architect.id, "s-2", undefined, { rule: PLAIN, why: undefined });
+      } else {
+        correct(architect.id, { rule: PLAIN, why });
+      }
+      expect(only().why).toBe("Names matter.");
+      asks(ARCH_FILE);
+    });
+
+    it("is not asked of a repeated rule that does not concern Security", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      hit(architect.id, "s-1", undefined, { rule: PLAIN, why: "Readers skim." });
+      hit(architect.id, "s-2", undefined, { rule: PLAIN, why: "Readers skim." });
+      asksNothing();
+    });
+
+    it("is asked for a record stored without the verdict whose reason concerns Security", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      hit(architect.id, "s-1", undefined, { rule: PLAIN, why: "Readers skim." });
+      saveInstructionProposal({ ...only(), why: "The password is read from here.", concernsSecurity: undefined });
+      hit(architect.id, "s-2", undefined, { rule: PLAIN, why: undefined });
+      asks(ARCH_FILE);
+    });
+
+    /** A record of the old code: no verdict, and a reason cut with an ellipsis that names something Security reviews. */
+    const storedByOldCode = (ownerId: string) => {
+      hit(ownerId, "s-1", undefined, { rule: PLAIN, why: "Readers skim." });
+      saveInstructionProposal({ ...only(), why: "The password is read from\u2026", concernsSecurity: undefined });
+    };
+
+    it("takes no clause cut for an old record whose stored reason concerns Security", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      storedByOldCode(architect.id);
+      hit(architect.id, "s-2", undefined, { rule: PLAIN, why: `Readers skim; ${tail}.` });
+      expect(only()).toMatchObject({ why: "The password is read from\u2026", status: "open", concernsSecurity: true });
+      expect(filed()).toEqual([0, 0]);
+    });
+
+    it("is asked when a short neutral reason replaces an old record's reason that concerns Security", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      storedByOldCode(architect.id);
+      hit(architect.id, "s-2", undefined, { rule: PLAIN, why: "Readers skim." });
+      expect(only()).toMatchObject({ why: "Readers skim.", concernsSecurity: true });
+      asks(ARCH_FILE);
+    });
+
+    it("is asked when the Security words are in the part cut from the rule", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      correct(architect.id, { rule: `Keep ${"names ".repeat(50)}short, and never print the password.`, why: "Readers skim." });
+      expect(only().rule).not.toContain("password");
+      asks(ARCH_FILE);
+    });
+
+    it("is asked when the Security words are in the part cut from a later report's rule", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      hit(architect.id, "s-1", undefined, { rule: PLAIN, why: "Readers skim." });
+      hit(architect.id, "s-2", undefined, { sameAs: only().id, rule: `Keep ${"names ".repeat(50)}short, and never print the password.`, why: "Readers skim." });
+      asks(ARCH_FILE);
+    });
+
+    it("is still asked when only a later report's reason concerns Security", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      hit(architect.id, "s-1", undefined, { rule: PLAIN, why: "Readers skim." });
+      hit(architect.id, "s-2", undefined, { rule: PLAIN, why: "The password is read from here." });
+      expect(only().why).toBe("Readers skim.");
+      asks(ARCH_FILE);
+    });
+
+    it("is asked of the Security owner's rule in a file of another name, with no change log", () => {
+      const { security } = owners();
+      const { id, createdAt, updatedAt, templateKey, projectId, ...editable } = getPlaybook(security.id)!;
+      expect(updatePlaybook(id, { ...editable, ownedPaths: ["docs/guard/**"] })?.ok).toBe(true);
+      correct(id, { rule: PLAIN, why: "Readers skim." });
+      asks("docs/guard/builder-instructions.md");
+    });
+
+    it("is asked of any owner's rule in the Security instructions file, with no change log", () => {
+      const keeper = makePlaybook({ projectId: PROJECT, name: "Keeper", owner: true, ownedPaths: ["docs/security/**"] });
+      correct(keeper.id, { rule: PLAIN, why: "Readers skim." });
+      asks(SEC_FILE);
+    });
+
+    it.each([
+      [
+        "it is a link",
+        () => {
+          git("checkout", "-q", "rf/integration");
+          git("update-index", "--add", "--cacheinfo", `120000,${store("elsewhere")},${LOG}`);
+          git("commit", "-q", "-m", "link");
+          handOver();
+        }
+      ],
+      ["git fails", () => void (gitFault.on = (args) => (args.at(-1) === LOG ? "fail" : undefined))],
+      ["git throws", () => void (gitFault.on = (args) => (args.at(-1) === LOG ? "throw" : undefined))]
+    ])("is asked when the change log cannot be read: %s", (_name, breakIt) => {
+      const { architect } = owners();
+      breakIt();
+      correct(architect.id, { rule: "Never log a secret." });
+      asks(ARCH_FILE);
+      expect(notices()).toEqual([]);
     });
   });
 

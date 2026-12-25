@@ -707,6 +707,8 @@ export interface InstructionProposal {
   occurrences: InstructionOccurrence[];
   status: "open" | "queued" | "applied";
   markedRecurring?: boolean;
+  /** A report concerned something Security reviews, judged on its reason before any cut. Never unset. */
+  concernsSecurity?: boolean;
   taskId?: string;
   createdAt: string;
   updatedAt: string;

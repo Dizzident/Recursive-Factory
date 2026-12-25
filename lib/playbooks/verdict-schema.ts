@@ -1,6 +1,9 @@
 /** The structured output of an owner's review. On its own so the schema smoke check can load it without the app's data. */
 import { HARD_STOPS } from "@/lib/autonomy/policy";
 
+/** The longest reason a proposed rule may keep (lib/playbooks/instruction-proposals.ts). Not a `maxLength`: a long one must not void a verdict. */
+export const MAX_WHY_CHARS = 140;
+
 export const VERDICT_SCHEMA = {
   type: "object",
   properties: {
@@ -14,7 +17,7 @@ export const VERDICT_SCHEMA = {
       properties: {
         rule: { type: "string", description: "One imperative sentence." },
         when: { type: "string", description: "`always`, `area` (your own paths) or comma-separated path globs." },
-        why: { type: "string" },
+        why: { type: "string", description: `Why the rule exists: one complete sentence of at most ${MAX_WHY_CHARS} characters.` },
         sameAs: { type: "string", description: "Id of one of your open proposals when this is the same kind of correction." },
         recurring: { type: "boolean", description: "You know this correction keeps coming up." }
       },
