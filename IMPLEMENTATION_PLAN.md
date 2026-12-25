@@ -1240,8 +1240,8 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 ## it-928: a repeated disk notice updates the open one (s-1568, 2026-12-25)
 
-- [ ] it-928 (keys): the app's disk alert passes a key to `createAttentionItem` and updates one open item per filesystem in place
-- [ ] it-928 (panel): a changed wording shows "Was: … / Now: …"
-- [ ] it-928 (quiet period): a person-closed disk item quiets only the volumes it names, at its severity or lower
+- [x] it-928 (keys): the app's disk alert passes a key to `createAttentionItem` and updates one open item per filesystem in place
+- [x] it-928 (panel): a changed wording shows "Was: … / Now: …"
+- [x] it-928 (quiet period): a person-closed disk item quiets only the volumes it names, at its severity or lower
 - [ ] it-928 (playbook key matching): not built; not accepted
-- [ ] it-928 (docs): decision record, architecture text, known gap and security change-log line
+- [x] it-928 (docs): decision record, architecture text, known gap and security change-log line
