@@ -1180,6 +1180,15 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-944: worktree builders are asked to do the final `rf/integration` merge and check once per request, not to chase a moving branch, except for work the app sent back to update (`tests/session-plan.test.ts`).
 
+## it-715: screenshots of the main pages for reviews (s-1552, 2026-12-25)
+
+- [x] it-715: a switch fixed to off (`lib/screenshots/switch.ts`) and a test of repository text; no renderer
+- [x] it-715: decision record 0047, with W1-W4 recorded as accepted by the project owner and not built, the overview row and the change-log line
+- [ ] it-715 follow-up (a): sandbox and renderer container (**needs a person's approval before it starts**)
+- [ ] it-715 follow-up (b): per-job test credentials, cleared by Security (**needs a person's approval before it starts**)
+- [ ] it-715 follow-up (c): review hook and picture input, after a person confirms with one real call that the CLI accepts images (**needs a person's approval before it starts**)
+- [ ] it-715 follow-up (d): the rest of the renderer, only where it needs none of W1-W4 (**needs a person's approval before it starts**)
+
 ## it-855: rules page, delegation, named delegate and project-owner mark (s-1544, 2026-12-25)
 
 - [ ] it-855 (read-only rules page): not built
