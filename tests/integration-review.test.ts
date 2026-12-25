@@ -618,6 +618,8 @@ describe("the review of a merge, with real git", () => {
       ["it asks for changes and an area owner escalates", plain, { quality: qualityChanges, security: escalate("AREA-ESCALATION") }, ["QUALITY-FINDING", "AREA-ESCALATION"]],
       ["it escalates and an area owner asks for changes", plain, { quality: escalate("QUALITY-ESCALATION"), security: areaChanges }, ["QUALITY-ESCALATION", "AREA-CHANGE"]],
       ["it is unavailable and an area owner asks for changes", plain, { quality: undefined, security: areaChanges }, ["Quality Manager:", "AREA-CHANGE"]],
+      ["an area owner asks for changes and another escalates", { "lib/mock-db.ts": "export const db = 2;\n" }, { quality: approve, architect: escalate("AREA-ESCALATION"), security: areaChanges }, ["AREA-ESCALATION", "AREA-CHANGE"]],
+      ["an area owner asks for changes and another is unavailable", { "lib/mock-db.ts": "export const db = 2;\n" }, { quality: approve, architect: undefined, security: areaChanges }, ["Architect:", "AREA-CHANGE"]],
       ["it asks for changes to a merge of a protected file", { [PROTECTED]: "export const t = 2;\n" }, { quality: qualityChanges }, ["QUALITY-FINDING", "protected files"]],
       ["it asks for changes and content cannot be read", { [AUTH]: "export const a = 2; // \u0000\n" }, { quality: qualityChanges }, ["QUALITY-FINDING", "could not read all"]]
     ])("holds the merge for a person when %s", async (_name, files, verdicts, concerns) => {
@@ -628,11 +630,8 @@ describe("the review of a merge, with real git", () => {
       for (const concern of concerns) expect(state(id).reviewRequests!.join("\n")).toContain(concern);
     });
 
-    it.each<[string, Verdicts]>([
-      ["only it asks for changes and nothing needs a person", { quality: qualityChanges }],
-      ["an area owner asks for changes as well as another's escalation", { quality: approve, architect: escalate("AREA-ESCALATION"), security: areaChanges }]
-    ])("still sends the work back when %s", async (_name, verdicts) => {
-      const { outcome } = await review(plain, verdicts);
+    it("still sends the work back when only it asks for changes and nothing needs a person", async () => {
+      const { outcome } = await review(plain, { quality: qualityChanges });
       expect(outcome).toMatchObject([{ result: "changes_requested" }]);
       expect(agentStart).toHaveBeenCalledTimes(1);
     });
@@ -1062,12 +1061,13 @@ describe("requests of several owners at a merge, with real git", () => {
 
   const request = (reason: string) => ({ decision: "request_changes", summary: "No.", reasons: [reason] });
 
-  it("sends the requests back without another owner's escalation", async () => {
+  it("holds the requests for a person when another owner escalates", async () => {
     const id = merge();
     const owner = both({ ...ESCALATE, summary: "ESCALATION-TEXT" }, request("Use the helper."));
-    expect(await run({ runner: checks().runner, owner })).toMatchObject([{ result: "changes_requested" }]);
-    expect(state(id).reviewRequests).toEqual(["Security: Use the helper."]);
-    expect(agentStart.mock.calls[0][0].message).not.toContain("ESCALATION-TEXT");
+    expect(await run({ runner: checks().runner, owner })).toMatchObject([{ result: "held" }]);
+    expect(agentStart).not.toHaveBeenCalled();
+    expect(openReviews()[0].detail).toContain("ESCALATION-TEXT");
+    expect(state(id).reviewRequests!.join("\n")).toContain("Use the helper.");
   });
 
   it("holds a marked reversal for a person, says who marked it, and sends nothing back by itself", async () => {
@@ -1083,7 +1083,11 @@ describe("requests of several owners at a merge, with real git", () => {
     // The item checked for the raw text below carries the question a person is asked.
     expect(item.decision?.question).toBeTruthy();
     // What a send-back would carry: the app's note and the requests, as the app's own send-back would have.
-    expect(state(id).reviewRequests).toEqual([expect.stringContaining("Security marked a request that reverses"), "Security: Reverses an earlier request: keep the key [REDACTED] where it was."]);
+    expect(state(id).reviewRequests).toEqual([
+      expect.stringContaining("Security marked a request that reverses"),
+      "Architect: ESCALATION-TEXT",
+      "Security: Reverses an earlier request: keep the key [REDACTED] where it was."
+    ]);
     expect(JSON.stringify([item, state(id), listAutopilotAudit(PROJECT, 500)])).not.toContain("sk-ant-abcdef");
   });
 

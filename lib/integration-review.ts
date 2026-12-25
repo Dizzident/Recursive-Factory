@@ -6,7 +6,6 @@
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSessionById, patchSession } from "@/lib/mock-db";
 import {
-  changeRequestLines,
   combineOwnerDecisions,
   describeOwnerDecisions,
   diffHardStopPaths,
@@ -117,26 +116,17 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   const unreadNote = unread.length ? `The app could not read all of the merge: ${unread.slice(0, MAX_NAMED_FILES).join(", ")}${unread.length > MAX_NAMED_FILES ? `, and ${unread.length - MAX_NAMED_FILES} more` : ""}.` : "";
   const personNeeded = Boolean(protectedNote || unreadNote);
   const reversed = reversalNote(decisions);
-  // Whether the requests would go back to the agent by themselves, a marked reversal apart.
-  let sendsBack = false;
-  if (decisions.some((decision) => decision.decision === "request_changes")) {
-    // The rule of finished work (lib/autonomy/finished-work.ts): the Quality Manager takes every change, so its send-back
-    // must not put off a question a person would be asked without it, nor its own escalation behind another's request.
-    const escalators = decisions.filter((decision) => decision.decision === "escalate" || decision.decision === "unavailable");
-    const onlyQuality = decisions.every((decision) => decision.decision !== "request_changes" || decision.reviewsEverything);
-    const holds = escalators.some((decision) => decision.reviewsEverything) || (onlyQuality && (escalators.length > 0 || personNeeded));
-    sendsBack = !holds;
-  }
-  if (sendsBack && combined.status === "changes_requested") return { verdict: "changes", reasons: combined.reasons.map(clean) };
+  // The rule of finished work (lib/autonomy/finished-work.ts): a send-back carries requests only, so it does not go past
+  // another owner's "ask a person" or missing review; and the Quality Manager, which takes every change, must not put off
+  // a question a person would be asked without it.
+  const escalated = decisions.some((decision) => decision.decision === "escalate" || decision.decision === "unavailable");
+  const onlyQuality = decisions.every((decision) => decision.decision !== "request_changes" || decision.reviewsEverything);
+  if (combined.status === "changes_requested" && !escalated && !(onlyQuality && personNeeded)) return { verdict: "changes", reasons: combined.reasons.map(clean) };
   if (combined.status !== "approved" || personNeeded) {
     const words = describeOwnerDecisions(decisions);
-    // Held only for a reversal: a send-back by the person carries the requests, as the app's own would have, and not
-    // another owner's escalation.
-    const concerns = sendsBack
-      ? changeRequestLines(decisions)
-      : decisions
-          .filter((decision) => decision.decision !== "approve")
-          .flatMap((decision) => (decision.decision === "request_changes" ? (decision.reasons ?? [decision.summary]) : [decision.summary]).map((concern) => `${decision.ownerName}: ${concern}`));
+    const concerns = decisions
+      .filter((decision) => decision.decision !== "approve")
+      .flatMap((decision) => (decision.decision === "request_changes" ? (decision.reasons ?? [decision.summary]) : [decision.summary]).map((concern) => `${decision.ownerName}: ${concern}`));
     // The app's own notes first, so the summary's cut keeps them.
     const notes = [reversed, protectedNote, unreadNote].filter(Boolean);
     return hold(`${notes.join("\n")}${words}`.trim(), [...notes, ...concerns]);

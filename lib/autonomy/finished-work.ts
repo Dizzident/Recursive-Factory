@@ -759,13 +759,19 @@ export async function concludeFinishedTurn(
       ownerHardStop = diffHardStopPaths(review.files ?? []).length > 0;
     }
     if (review.status === "changes_requested") {
-      // The Quality Manager takes every change, so its send-back must not put off or swallow a question the app would
-      // ask without it, nor its own "ask a person" (a change request with no evidence) behind another owner's.
+      // A send-back carries requests only, so another owner's "ask a person", or a review that did not run, would reach
+      // nobody: a person is asked instead.
       const escalators = review.decisions.filter((decision) => decision.decision === "escalate" || decision.decision === "unavailable");
+      // The Quality Manager takes every change, so its send-back must not put off a question the app would ask without it.
       const onlyQuality = review.decisions.every((decision) => decision.decision !== "request_changes" || decision.reviewsEverything);
       const reasons = `${review.reasons.join("\n")}${ownerNote}`;
-      if (escalators.some((decision) => decision.reviewsEverything) || (onlyQuality && escalators.length)) {
-        return askForDecision(escalators.map((decision) => `${decision.ownerName}: ${decision.summary}`).join("\n"), "owner_review", reasons);
+      if (escalators.length) {
+        const asked = escalators.map((decision) => `${decision.ownerName}: ${decision.summary}`).join("\n");
+        if (mayTouchProtected) {
+          const why = inspection.changedFiles === undefined ? UNREADABLE_FILES : PROTECTED_FILE;
+          return askForDecision(why, "hard_stop:policy_change", `${asked}\n${reasons}`);
+        }
+        return askForDecision(asked, "owner_review", reasons);
       }
       if (onlyQuality) {
         if (ownerHardStop || diffHardStopPaths(inspection.changedFiles ?? []).length > 0) return askForDecision(PROTECTED_FILE, "hard_stop:policy_change", reasons);

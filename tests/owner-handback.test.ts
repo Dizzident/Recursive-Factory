@@ -260,10 +260,27 @@ describe("a marked reversal goes to a person", () => {
     expect(open()[0].detail).toContain("Quality Manager marked a request that reverses");
   });
 
-  it("does not add another owner's escalation to the requests sent back without a mark", async () => {
-    const { result } = await finish({ verdicts: { Architect: escalate("ESCALATION-TEXT"), Security: changes("Use the helper.") }, files: ["lib/mock-db.ts"] });
-    expect(result).toMatchObject({ action: "owner_changes_requested", reasons: ["Security: Use the helper."] });
-    expect((startAgent.mock.calls[0] as unknown as [{ message: string }])[0].message).not.toContain("ESCALATION-TEXT");
+  // A verdict that is not one of the three leaves the review "unavailable".
+  const OTHER_VERDICTS: [string, Verdict, string][] = [
+    ["escalates", escalate("ESCALATION-TEXT"), "ESCALATION-TEXT"],
+    ["is unavailable", { decision: "nonsense" }, "Architect"]
+  ];
+
+  it.each(OTHER_VERDICTS)("asks a person, and sends nothing back, when one owner asks for changes and another %s", async (_case, architect, shown) => {
+    const { session, result } = await finish({ verdicts: { Architect: architect, Security: changes("Use the helper.") }, files: ["lib/mock-db.ts"] });
+    expect(result.action).toBe("asked");
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(getSessionById(session.id)?.status).toBe("executing");
+    expect(open()[0].decision?.ruleId).toBe("owner_review");
+    expect(open()[0].detail).toContain(shown);
+    expect(open()[0].detail).toContain("Use the helper.");
+  });
+
+  it.each(OTHER_VERDICTS)("keeps it a protected-file question when one owner asks for changes and another %s", async (_case, architect) => {
+    const { result } = await finish({ verdicts: { Architect: architect, Security: changes("Use the helper.") }, files: ["lib/autonomy/policy.ts", "lib/mock-db.ts"] });
+    expect(result.action).toBe("asked");
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(open()[0].decision?.ruleId).toBe("hard_stop:policy_change");
   });
 
   const planInput = { projectId: PROJECT, sessionId: "s-x", planText: "Edit lib/project-user-runtime.ts and add a column", brief: "", riskReasons: ["it touches data migrations"] };

@@ -640,14 +640,16 @@ describe("the owners' reviews must all have judged the checked commit", () => {
 describe("requests of several owners in a workflow run", () => {
   const escalation = () => ({ decision: "escalate" as const, summary: "ESCALATION-TEXT" });
 
-  it("sends back the requests without another owner's escalation", async () => {
+  it.each([
+    ["escalates", escalation],
+    ["is unavailable", undefined]
+  ])("asks a person, and sends nothing back, when one owner step asks for changes and another %s", async (_case, architect) => {
     installOwners();
     const session = executingSession();
-    const result = await evaluateFinishedSession(session.id, deps(ownerVerdicts({ architect: escalation, security: () => changes("Use the helper.") }), ["lib/mock-db.ts"]));
-    expect(result).toMatchObject({ action: "owner_changes_requested", reasons: ["Security: Use the helper."] });
-    expect(JSON.stringify(startAgent.mock.calls)).not.toContain("ESCALATION-TEXT");
-    const handback = listThread(deliveryRunsFor(session.id)[0].id).find((message) => message.kind === "handback")!;
-    expect(handback.reasons).toEqual(["Security: Use the helper."]);
+    const result = await evaluateFinishedSession(session.id, deps(ownerVerdicts({ architect, security: () => changes("Use the helper.") }), ["lib/mock-db.ts"]));
+    expect(result).toMatchObject({ action: "asked" });
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(listThread(deliveryRunsFor(session.id)[0].id).filter((message) => message.kind === "handback")).toEqual([]);
   });
 
   it("asks a person about a marked reversal: the owner step escalates and nothing is sent back", async () => {
