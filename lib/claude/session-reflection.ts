@@ -336,7 +336,8 @@ export async function runSessionReflection(sessionId: string, runner: OneShotRun
     return;
   }
 
-  updateSessionReflectionStatus(sessionId, "running");
+  const model = reflectionModel();
+  updateSessionReflectionStatus(sessionId, "running", undefined, { model });
   const resumeSessionId = session.claudeSessionId?.trim() || undefined;
   const checkout = integrationSnapshot(session.projectId, deps.gitMode);
 
@@ -350,7 +351,7 @@ export async function runSessionReflection(sessionId: string, runner: OneShotRun
     jsonSchema: REFLECTION_SCHEMA,
     usageSource: "reflection",
     usageRefId: sessionId,
-    model: reflectionModel(),
+    model,
     maxBudgetUsd: reflectionMaxBudgetUsd(),
     maxTurns: 10,
     timeoutMs: 240_000

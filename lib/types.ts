@@ -72,6 +72,13 @@ export interface ProjectMember {
   userId: string;
 }
 
+export interface ReflectionRun {
+  /** The requested alias or id; absent for a failure from before runs were recorded. */
+  model?: string;
+  startedAt: string;
+  failed?: true;
+}
+
 export interface Session {
   id: string;
   projectId: string;
@@ -90,6 +97,8 @@ export interface Session {
   reflectionError?: string;
   /** A person asked for this reflection (a retry), so the backlog limit does not skip it. */
   reflectionRequestedByPerson?: boolean;
+  /** Every reflection run started, oldest first. A retry adds one; none is removed. The last one made any result. */
+  reflectionRuns?: ReflectionRun[];
   /** Outcome of pushing the session's branch to GitHub when it was completed. */
   branchPush?: SessionBranchPushRecord;
   claudeRuntimeSessionId?: string;
@@ -1176,6 +1185,8 @@ export interface ClaudeUsageRecord {
   id: string;
   projectId: string;
   source: ClaudeUsageSource;
+  /** The model alias or id the run was asked for, where the caller passed one. */
+  model?: string;
   costUsd: number;
   usage?: ClaudeTokenUsage;
   refId?: string;
