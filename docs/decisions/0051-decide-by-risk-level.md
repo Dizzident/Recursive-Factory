@@ -35,7 +35,7 @@ Trivial acceptance runs only after the weakening check and the hard stops of pol
 
 The host safety list holds rules, not a list of files. So the set is this fixed list, spelled out in the level code. A change to any of them asks a person.
 
-- Every path `diffHardStopPaths` returns (`lib/playbooks/owner-review.ts:147-162`): `GATE_CODE_FILES` (`lib/autonomy/policy.ts:416-437`), `docs/security/policy.md`, `docs/security/host-safety-list.md`, `lib/autonomy/policy-store.ts`, `lib/autonomy/policy-intent.ts`, `lib/autonomy/hard-stops.ts`, `lib/autonomy/dispatcher.ts`, `lib/playbooks/owner-review.ts`, `lib/playbooks/builder-instructions.ts`, `lib/playbooks/instruction-gate.ts`, `lib/workflows/templates.ts`, `lib/workflows/loosening.ts`, `lib/integration-review.ts`, `screens/**` and any `.gitattributes`.
+- Every path `diffHardStopPaths` returns (`lib/playbooks/owner-review.ts:148-163`): `GATE_CODE_FILES` (`lib/autonomy/policy.ts:416-437`), `docs/security/policy.md`, `docs/security/host-safety-list.md`, `lib/autonomy/policy-store.ts`, `lib/autonomy/policy-intent.ts`, `lib/autonomy/hard-stops.ts`, `lib/autonomy/dispatcher.ts`, `lib/playbooks/owner-review.ts`, `lib/playbooks/builder-instructions.ts`, `lib/playbooks/instruction-gate.ts`, `lib/workflows/templates.ts`, `lib/workflows/loosening.ts`, `lib/integration-review.ts`, `screens/**` and any `.gitattributes`.
 - Session deny rules `lib/claude/claude-session.ts`, and any `.claude/settings*.json` (the repository has none today).
 - Project users `lib/project-user-runtime.ts`.
 - `scripts/container-entrypoint.sh` and `docker-compose.yml`.
@@ -167,7 +167,7 @@ Not fully closed; each slice adds its own to `../security/threat-model.md`:
 
 ### Slice 1: Level model, recorded and not enforced
 
-Changes: new `lib/autonomy/risk-level.ts` computes the app's floor with a reason per rule, reusing `diffHardStopPaths`, `changesGateCode` and `classifyDiffPolicyChange`, and holds the protected set. It is added to `GATE_CODE_FILES`, to Security's `reviewPaths` and to `SECURITY_CODE_FILES` (`lib/playbooks/owner-review.ts:307`). The three gates compute and store the level on the session. No outcome changes, also when the computation throws (stored as unknown). The level is stored and not logged, and not put through `recordAutopilotEvent`; if a level field is logged, that is a logging change that asks a person.
+Changes: new `lib/autonomy/risk-level.ts` computes the app's floor with a reason per rule, reusing `diffHardStopPaths`, `changesGateCode` and `classifyDiffPolicyChange`, and holds the protected set. It is added to `GATE_CODE_FILES`, to Security's `reviewPaths` and to `SECURITY_CODE_FILES` (`lib/playbooks/owner-review.ts:308`). The three gates compute and store the level on the session. No outcome changes, also when the computation throws (stored as unknown). The level is stored and not logged, and not put through `recordAutopilotEvent`; if a level field is logged, that is a logging change that asks a person.
 
 Files: `lib/autonomy/risk-level.ts`, `lib/autonomy/policy.ts`, `lib/playbooks/owner-review.ts`, `lib/playbooks/owner-templates.ts`, `lib/autonomy/dispatcher.ts`, `lib/autonomy/finished-work.ts`, `lib/integration-review.ts`, `lib/types.ts`, `tests/risk-level.test.ts`, `docs/security/policy.md`, `docs/security/threat-model.md`, `docs/security/change-log.md`, `docs/architecture/flows.md`, `IMPLEMENTATION_PLAN.md`.
 

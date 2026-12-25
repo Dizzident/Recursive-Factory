@@ -512,3 +512,28 @@ describe("the plan stage still asks", () => {
     expect(clearedEvents()).toEqual([]);
   });
 });
+
+/** The deciding word, or the cited id, is in the part that was cut or hidden. Each must ask. */
+describe("text that was cut or hidden before the decision", () => {
+  it("asks when git cut the change log before the line that says so", async () => {
+    const { decision } = await expectAsks(newSession(), { [LOG]: diffOf(LOG, "- s-1: tests only.", "- s-1: an unfinished li") }, approve(nothing()), { incomplete: [LOG] });
+    expect(decision.decision).toBe("escalate");
+  });
+
+  it("asks when redaction hides the word", async () => {
+    await expectAsks(newSession(), { [LOG]: diffOf(LOG, "- password=loosens-the-sign-in-check, and nothing is loosened.") }, approve(nothing()));
+  });
+
+  it("asks when the reason was cut before the id", async () => {
+    const session = newSession();
+    const id = decide(session);
+    const reason = `${"It was looked at. ".repeat(60)}A person accepted it in ${id}.`;
+    await expectAsks(session, { [LOG]: diffOf(LOG, NAMED) }, approve(accepted(id, { reason })));
+  });
+
+  it("asks about plan facts saved before the lines had their own field", () => {
+    const hard = ["adds a change-log line that says it weakens or loosens something (x)"];
+    const older = { file: LOG, hard, flagged: [NEITHER], reasons: hard } as unknown as DocumentFinding;
+    expect(decideWeakening({ securityOwner: true, ownAnswer: "approve", documents: [older], verdicts: [nothing()] as never, citable: new Set() }).remaining).toHaveLength(1);
+  });
+});
