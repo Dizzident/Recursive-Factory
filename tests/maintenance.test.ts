@@ -328,6 +328,22 @@ describe("disk alert", () => {
     expect(items()).toHaveLength(1);
   });
 
+  it("keeps one open item across 85, 95 and 96 percent, updating its severity and detail", () => {
+    let firstId: string | undefined;
+    for (const [percent, severity] of [[85, "warning"], [95, "critical"], [96, "critical"]] as const) {
+      expect(checkDiskUsage(full(percent))).toBe("raised");
+      const open = items();
+      expect(open).toHaveLength(1);
+      firstId ??= open[0].id;
+      expect(open[0]).toMatchObject({
+        id: firstId,
+        status: "open",
+        severity,
+        detail: `data: ${percent}% used, code: ${percent}% used, logs: ${percent}% used`
+      });
+    }
+  });
+
   it("does not repeat an unchanged alert, or raise again within a day of a person resolving it", () => {
     checkDiskUsage(full(90));
     expect(checkDiskUsage(full(90))).toBe("quiet");
