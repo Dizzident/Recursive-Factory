@@ -120,7 +120,7 @@ When a new conversation starts, the app (not an owner) queues one documentation 
 
 ## Release Manager (designed, not built)
 
-`../decisions/0049-release-manager.md` (proposed). Nothing below runs today, and the rules of the other sections stand. An owner that is off until an administrator switches it on would run every 20 minutes without a model call: report deploy windows; answer a few routine questions under its own actor, never as a person; re-run a merge review once when only an unavailable owner run held it; and fast-forward the default branch to the last passed merge once CI passed on that exact commit. Each duty that loosens a gate waits behind its own switch fixed off in code.
+`../decisions/0049-release-manager.md` (proposed). Nothing below runs today, and the rules of the other sections stand. An owner that is off until an administrator switches it on would run every 20 minutes without a model call: report deploy windows; answer a few routine questions under its own actor, never as a person; re-run a merge review once when only an unavailable owner run held it; and fast-forward the default branch to the last passed merge once CI passed on that exact commit. Each loosening waits behind its own switch, a constant fixed off in code.
 
 ## Decision rules
 
