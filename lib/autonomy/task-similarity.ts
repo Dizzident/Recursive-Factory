@@ -29,6 +29,12 @@ export function descriptionOverlap(a: string, b: string): number {
   const leftIds = ids(a);
   const rightIds = ids(b);
   if ((leftIds.size || rightIds.size) && ![...leftIds].some((id) => rightIds.has(id))) return 0;
+  // Each instruction proposal (ip-N) adds a different rule, so it is checked on its own: a shared task or session id
+  // must not make two proposals match. Digits only, so "ip-based" or "ip-10-0-0-1" are not read as ids.
+  const proposals = (text: string) => new Set(text.toLowerCase().match(/\bip-\d+(?![\w-])/g) ?? []);
+  const leftProposals = proposals(a);
+  const rightProposals = proposals(b);
+  if ((leftProposals.size || rightProposals.size) && ![...leftProposals].some((id) => rightProposals.has(id))) return 0;
   const left = descriptionWords(a);
   const right = descriptionWords(b);
   const smaller = left.size <= right.size ? left : right;
