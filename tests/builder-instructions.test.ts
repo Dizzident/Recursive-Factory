@@ -941,3 +941,12 @@ describe("the security owner's instruction file in this repository", () => {
     expect(redactText(content)).toBe(content);
   });
 });
+
+describe("the quality manager's instruction file in this repository", () => {
+  it("parses within the size limits and holds nothing the redactor would change", () => {
+    const content = readFileSync(join(process.cwd(), "docs/quality/builder-instructions.md"), "utf8");
+
+    expect(parseInstructions(content).errors).toEqual([]);
+    expect(redactText(content)).toBe(content);
+  });
+});
