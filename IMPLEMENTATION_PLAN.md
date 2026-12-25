@@ -1228,3 +1228,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## Application update it-890 (s-1520)
 
 - [x] it-890: design only, `docs/decisions/0049-release-manager.md` (proposed) with seven slices; nothing is built and no loosening is accepted by any person
+## it-967: re-take line citations to moved files (s-1587, 2026-12-25)
+
+- [x] it-967: `AGENTS.md:110` asks builders to re-take current line citations to a file whose lines their change moved (written only; `tests/agents-instructions.test.ts:378-389`)
