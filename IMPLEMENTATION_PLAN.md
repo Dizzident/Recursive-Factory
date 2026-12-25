@@ -1077,3 +1077,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-868 (s-1478): an instruction proposal becomes a task only when the owner's committed `builder-instructions.md` has room for the line; a full file gets it-853's consolidation task, an unreadable one is held with a notice (`tests/builder-instructions.test.ts`)
 - [x] it-870 (s-1477): a delivery start on tasks a live run is still planning ends as cancelled and names that run, instead of failing and counting a failed plan (`lib/workflows/planning-claims.ts`, `tests/workflows-delivery.test.ts`)
 - [x] it-628 (s-1485): the unused session status `pending_input` is removed (data schema 30 moves existing rows to `refining`); the dashboard counts and lists executing sessions only (`tests/pending-input-upgrade.test.ts`, `tests/session-status.test.tsx`)
+
+## it-866: fix every case of a reviewer's rule (s-1494, 2026-12-24)
+
+- [x] it-866: the owners' send-back and the `changes_requested` hand-back ask the builder to name the rule behind each point, fix and test its other cases in its own change and list what it searched (prompt text only; `tests/review-send-back-rule.test.ts`)
