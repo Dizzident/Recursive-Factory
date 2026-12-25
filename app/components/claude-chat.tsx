@@ -78,7 +78,14 @@ export function ClaudeChat({ projectId, appSessionId }: { projectId: string; app
         ) : null}
         {messages.map((message) =>
           message.role === "tool" ? (
-            <ToolCallDisplay key={message.id} toolName={message.toolName || "Tool"} payload={message.text} />
+            <ToolCallDisplay
+              key={message.id}
+              toolName={message.toolName || "Tool"}
+              payload={message.text}
+              output={message.output}
+              turnEnded={message.turnEnded}
+              outputOnly={message.outputOnly}
+            />
           ) : (
             <MessageBubble key={message.id} message={message} />
           )

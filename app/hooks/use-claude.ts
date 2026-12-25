@@ -10,7 +10,31 @@ export interface ClaudeChatMessage {
   role: "assistant" | "user" | "tool" | "system";
   text: string;
   toolName?: string;
+  /** Tool rows: the call a result answers, its output once it arrived, and whether its turn is over. */
+  toolUseId?: string;
+  output?: string;
+  turnEnded?: boolean;
+  /** A result whose call is not shown: the row is the output itself. */
+  outputOnly?: boolean;
 }
+
+function toolOutputText(content: unknown): string {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (content === undefined || content === null || (Array.isArray(content) && content.length === 0)) {
+    return "";
+  }
+  return JSON.stringify(content, null, 2) ?? "";
+}
+
+/** Nothing more can arrive for the calls still open: their turn or process is over. */
+function endOpenCalls(messages: ClaudeChatMessage[]): ClaudeChatMessage[] {
+  return messages.map((message) => (message.role === "tool" && !message.outputOnly && message.output === undefined ? { ...message, turnEnded: true } : message));
+}
+
+/** Notices after which the process of an open call is gone. "interrupted" is not one: the turn's result follows. */
+const PROCESS_ENDED_NOTICES: ReadonlySet<string> = new Set(["stopped", "paused", "host_restarted", "resumed"]);
 
 interface UseClaudeInput {
   projectId: string;
@@ -159,7 +183,9 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
       }
 
       if (event.type === "notice") {
-        setMessages((prev) => [...prev, { id: nextMessageId(), role: "system", text: event.message }]);
+        const notice: ClaudeChatMessage = { id: nextMessageId(), role: "system", text: event.message };
+        const ends = PROCESS_ENDED_NOTICES.has(event.code);
+        setMessages((prev) => [...(ends ? endOpenCalls(prev) : prev), notice]);
         return;
       }
 
@@ -183,7 +209,8 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
             id: nextMessageId(),
             role: "tool",
             text: JSON.stringify(event.input, null, 2),
-            toolName: event.name
+            toolName: event.name,
+            toolUseId: event.toolUseId
           }
         ]);
         return;
@@ -191,15 +218,15 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
 
       if (event.type === "tool_result") {
         setPendingPermission((current) => (current && current.toolUseId === event.toolUseId ? null : current));
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: nextMessageId(),
-            role: "tool",
-            text: typeof event.content === "string" ? event.content : JSON.stringify(event.content, null, 2),
-            toolName: "Result"
+        const output = toolOutputText(event.content);
+        const orphanId = nextMessageId();
+        setMessages((prev) => {
+          const call = event.toolUseId ? prev.find((message) => message.toolUseId === event.toolUseId && message.output === undefined) : undefined;
+          if (!call) {
+            return [...prev, { id: orphanId, role: "tool", text: output, toolName: "Output", outputOnly: true }];
           }
-        ]);
+          return prev.map((message) => (message === call ? { ...message, output } : message));
+        });
         return;
       }
 
@@ -213,6 +240,7 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
       }
 
       if (event.type === "result") {
+        setMessages(endOpenCalls);
         setPendingPermission(null);
         if (typeof event.result === "string" && event.result.trim()) {
           setMessages((prev) => [...prev, { id: nextMessageId(), role: "assistant", text: event.result as string }]);
@@ -228,6 +256,9 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
       }
 
       if (event.type === "error") {
+        if (event.fatal) {
+          setMessages(endOpenCalls);
+        }
         setError(event.message);
         if (event.auth) {
           setAuthMode(event.auth.mode);
@@ -254,10 +285,13 @@ export function useClaude(input: UseClaudeInput): UseClaudeReturn {
         return;
       }
 
-      if (event.type === "exit" && isFinal) {
-        terminalEventReceivedRef.current = true;
-        setIsStreaming(false);
-        source.close();
+      if (event.type === "exit") {
+        setMessages(endOpenCalls);
+        if (isFinal) {
+          terminalEventReceivedRef.current = true;
+          setIsStreaming(false);
+          source.close();
+        }
       }
     };
 

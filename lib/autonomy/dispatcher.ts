@@ -431,7 +431,9 @@ export type DispatchResult = (
 };
 
 export function titleOfBatch(tasks: ImprovementTask[]): string {
-  return tasks.length === 1 ? tasks[0].description.slice(0, 80) : `${tasks[0].description.slice(0, 60)} (+${tasks.length - 1} more)`;
+  // Redacted before it is cut: a secret cut in half is no longer recognised.
+  const description = redactText(tasks[0].description);
+  return tasks.length === 1 ? description.slice(0, 80) : `${description.slice(0, 60)} (+${tasks.length - 1} more)`;
 }
 
 const askedStartKey = (taskId: string) => `ask-start:${taskId}`;

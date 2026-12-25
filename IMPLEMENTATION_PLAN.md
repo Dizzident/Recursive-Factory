@@ -1189,6 +1189,12 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] it-715 follow-up (c): review hook and picture input, after a person confirms with one real call that the CLI accepts images (**needs a person's approval before it starts**)
 - [ ] it-715 follow-up (d): the rest of the renderer, only where it needs none of W1-W4 (**needs a person's approval before it starts**)
 
+## it-926: Session page says what the session is doing (s-1538, 2026-12-25)
+
+- [x] it-926: the session header names the workflow step, its state and an open question (accepted by the project owner, 2026-12-25); live log tool results sit inside their call; run titles are redacted before they are cut (`tests/session-header.test.tsx`, `tests/claude-chat-tool-rows.test.tsx`, `tests/run-title-redaction.test.ts`).
+- [ ] it-926 W1, commands, file paths and search patterns in live log row summaries: **not accepted by any person and not built**
+- [ ] it-926 W2, time a step has run in the session header: **not accepted by any person and not built**
+- [ ] it-926 W3, task titles or run title in the session header: **not accepted by any person and not built**
 ## it-855: rules page, delegation, named delegate and project-owner mark (s-1544, 2026-12-25)
 
 - [ ] it-855 (read-only rules page): not built

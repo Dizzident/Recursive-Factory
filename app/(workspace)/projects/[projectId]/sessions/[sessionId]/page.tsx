@@ -17,6 +17,7 @@ import { isPlanJobActive } from "@/lib/plan-job";
 import { getParentRepositoryByProjectId, getProjectById, getSessionById } from "@/lib/mock-db";
 import { CLOSED_SENTENCES, formatSeconds, INTEGRATION_STATUS_LABELS } from "@/lib/session-status";
 import { parsePlanSummary } from "@/lib/session-sim";
+import { sessionStepSentence } from "@/lib/session-step";
 import type { Session } from "@/lib/types";
 import { proposePlanAction, pushSessionBranchAction, retryIntegrationAction, retryReflectionAction, setStatusAction } from "./actions";
 
@@ -50,6 +51,7 @@ export default async function SessionRunnerPage({
   const planProposedNow = session.status === "refining" && Boolean(session.plan) && isRecent(session.updatedAt);
   const feedbackSubject = planProposedNow && !finishedNow ? ("plan" as const) : ("session" as const);
   const feedbackPromptKey = finishedNow ? session.status : planProposedNow ? "proposed" : undefined;
+  const stepSentence = sessionStepSentence(session);
 
   return (
     <section className="space-y-6">
@@ -73,9 +75,10 @@ export default async function SessionRunnerPage({
 
       <header className="rf-panel p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-xl font-bold uppercase tracking-wider text-accentAlt">Session</h1>
+          <div className="min-w-0 wrap-break-word">
+            <h1 className="text-2xl font-bold uppercase tracking-wider text-accentAlt">Session</h1>
             <p className="text-xs text-muted">Session ID: {session.id}</p>
+            {stepSentence ? <p className="mt-2 text-sm text-text">{stepSentence}</p> : null}
           </div>
           <div className="flex items-center gap-3">
             <SessionStatusBadge status={session.status} closedReason={closed} />
