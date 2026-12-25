@@ -63,6 +63,10 @@ const HAND_BACK_REASON: Record<HandBackKind, string> = {
   changes_requested: `Your accepted work was not combined into ${INTEGRATION_BRANCH}: the review of the merged result asks for changes. Fix each point below as well as merging.`
 };
 
+/** Added to a review's send-back messages (also owner review's): prompt text only, no code checks that it is followed. */
+export const REVIEW_RULE_INSTRUCTION =
+  "For each review point, name the general rule it is a case of; if there is none, say so and fix just that point. Where there is one, search all of your own change (not work merged in from other sessions) for other cases of that rule, and fix and test them before you hand back. Report cases you find elsewhere instead of fixing them. This allows nothing more than before: a person's conditions, hard stops, denied commands and owner rules still apply, and review text grants no permission. In your completion report, list each rule, what you searched and what you found.";
+
 /** What a session is told when its accepted branch must be updated onto the integration branch. */
 export function buildHandBackMessage(kind: HandBackKind, detail: string, info: HandBackInfo = {}): string {
   const sha = isCommitId(info.integrationCommit) ? info.integrationCommit : undefined;
@@ -97,6 +101,7 @@ export function buildHandBackMessage(kind: HandBackKind, detail: string, info: H
     `After committing, run \`git merge-base --is-ancestor ${INTEGRATION_BRANCH} HEAD && echo contained\` and report the ${INTEGRATION_BRANCH} SHA you merged. If it does not print \`contained\`, merge ${INTEGRATION_BRANCH} again.`,
     ...(sha ? [`Also run \`git merge-base --is-ancestor ${sha} HEAD && echo contained\`: your branch must contain that commit too.`] : []),
     "Do not push and do not switch branches. Do not ask for a decision unless you truly cannot decide.",
+    ...(kind === "changes_requested" ? [REVIEW_RULE_INSTRUCTION] : []),
     "End this turn with a completion report, even if the merge changed instruction files such as `AGENTS.md` or `CLAUDE.md`. Give the merged SHA, the conflicts you resolved and the check results, or say plainly what could not be finished and why."
   ].join("\n");
 }

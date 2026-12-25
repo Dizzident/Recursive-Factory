@@ -8,7 +8,7 @@ import type { CarryReview, Comparison } from "@/lib/autonomy/acceptance-carry";
 import { recordClearedWeakening } from "@/lib/autonomy/skipped-questions";
 import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
-import { INTEGRATION_BRANCH } from "@/lib/integration-state";
+import { INTEGRATION_BRANCH, REVIEW_RULE_INSTRUCTION } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { MAX_FILE_CHARS, instructionsPath, isInstructionsFile, setInstructionCandidate } from "@/lib/playbooks/builder-instructions";
 import { checkInstructionChange, readInstructionVersions } from "@/lib/playbooks/instruction-gate";
@@ -873,6 +873,7 @@ export function buildOwnerHandBackMessage(reasons: readonly string[]): string {
     ...reasons.map((reason) => `- ${reason}`),
     "",
     "Fix each point in your worktree, update tests, run `npm run typecheck` and `npm test` until they pass, and commit. Read the owner documents named above before you change anything. Do not push and do not switch branches. When you are done, say so; do not ask for a decision unless you truly cannot decide.",
+    REVIEW_RULE_INSTRUCTION,
   ].join("\n");
 }
 
