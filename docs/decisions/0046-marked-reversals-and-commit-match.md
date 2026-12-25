@@ -12,7 +12,7 @@ Amends 0005 (owner review by area) and 0016 (cheaper owner review rounds).
 - A change request holding the words "reverses an earlier request" goes to a person. It is not sent back, and a plan is not revised or planned again with it.
 - The words are read from what the model sent, before redaction, cuts and count limits. The check itself keeps none of that text (`lib/playbooks/owner-run.ts:231-239`).
 - Finished work that owners reviewed is accepted on its own only when every one of them was shown the commit the checks ran on.
-- When one owner asks for changes and another escalates or is unavailable, finished work and a merge ask a person instead of sending the requests back (`lib/autonomy/finished-work.ts:768-774`, `lib/integration-review.ts:122-124`). Before this, the second verdict reached neither a person nor the agent.
+- When one owner asks for changes and another escalates or is unavailable, finished work and a merge ask a person instead of sending the requests back (`lib/autonomy/finished-work.ts:768-774`, `lib/integration-review.ts:155-157`). Before this, the second verdict reached neither a person nor the agent.
 
 **Not built.**
 

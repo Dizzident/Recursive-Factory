@@ -890,6 +890,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
         before,
         merged: mergedCommit,
         tree,
+        keptBoth,
         owner: deps.owner,
         git: (args) => {
           const result = git(args);
