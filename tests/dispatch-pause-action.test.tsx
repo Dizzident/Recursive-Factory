@@ -25,7 +25,7 @@ import { setDispatchPauseAction } from "@/app/(workspace)/projects/[projectId]/a
 import AutonomyPage from "@/app/(workspace)/projects/[projectId]/autonomy/page";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { getDispatchPause, isDispatchPaused, pauseDispatch } from "@/lib/dispatch/pause";
-import { writeMetadataValue } from "@/lib/mock-db";
+import { createProject, writeMetadataValue } from "@/lib/mock-db";
 
 const PROJECT = "p-recursive-core";
 
@@ -81,10 +81,15 @@ describe("pause new work", () => {
     expect(html).toContain("New work is paused");
   });
 
-  it("refuses an administrator who is not a member of the project", async () => {
+  it("refuses an administrator who is not a member of the project, in both directions", async () => {
+    // The project exists, so only the membership check stands between the administrator and its pause.
+    const outside = createProject({ name: "Outside", description: "o", githubOrg: "acme", createdByUserId: "u-nobody" }).id;
     await signIn("admin");
-    expect(await post("pause", "p-elsewhere")).toContain("/projects");
-    expect(isDispatchPaused("p-elsewhere")).toBe(false);
+    expect(await post("pause", outside)).toBe("/projects?error=project_access_denied");
+    expect(isDispatchPaused(outside)).toBe(false);
+    pauseDispatch(outside, "held");
+    expect(await post("resume", outside)).toBe("/projects?error=project_access_denied");
+    expect(isDispatchPaused(outside)).toBe(true);
   });
 
   it("changes nothing for an unknown intent", async () => {

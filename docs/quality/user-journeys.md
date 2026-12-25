@@ -60,7 +60,7 @@ Beyond `SPEC.md`: a new project also has to be initialized at `/projects/[projec
 
 - 3.1.1 Open a project: `/projects/[projectId]`. A non-member is sent to `/projects`; the message shown there is the generic "Fill out all fields…" text, not an access error. Tests: `list-access.test.tsx`, `paused-conversations-pages.test.tsx` (redirect). The message: not covered.
 - 3.1.2 "Start New Session" → `/projects/[projectId]/sessions/new`. An uninitialized project goes to the initialize page. Tests: `session-creator.test.tsx` (linked sessions list), `list-access.test.tsx` (access).
-- 3.1.3 No agent is chosen (removed by the project owner on 2026-12-23). With no usable setup record the page says so and "Start Session" is disabled. Tests: `agent-removal.test.ts` (the action's refusal). The disabled page: not covered.
+- 3.1.3 No agent is chosen (removed by the project owner on 2026-12-23). With no usable setup record the page says so and "Start Session" is disabled. Tests: `agent-removal.test.ts` (the action's refusal), `session-creator.test.tsx` (the message and the disabled button).
 - 3.1.4 Type the prompt; optionally set context and link sessions and repositories. Tests: `server-action-auth.test.ts` (owner is the signed-in user; other projects' links dropped).
 - 3.1.5 "Start Session" → `/projects/[projectId]/sessions/[sessionId]`, in refinement: the prompt and a fixed agent message asking for constraints. Tests: `server-action-auth.test.ts` (session created). The page in this state: `plan-job.test.ts` (in part).
 
