@@ -424,6 +424,28 @@ describe("disk alert", () => {
     expect(shown()).toEqual([["disk/code", "code: 92% used"], ["disk/data", "data: 90% used, code: 90% used"]]);
   });
 
+  it("does not bring a closed alert back through the item left over when two filesystems become one", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-01T10:00:00Z"));
+    checkDiskUsage(volumes(apart, { data: 90, code: 90, logs: 90 }));
+    const one = { data: 1, code: 1, logs: 1 };
+    const merged = volumes(one, { data: 91, code: 91, logs: 91 });
+    vi.setSystemTime(new Date("2026-12-01T11:00:00Z"));
+    checkDiskUsage(merged);
+    const updated = openItems().find((item) => item.detail === "data: 91% used, code: 91% used, logs: 91% used")!;
+    const [leftOver] = openItems().filter((item) => item.id !== updated.id);
+    vi.setSystemTime(new Date("2026-12-01T12:00:00Z"));
+    resolveAttentionItem(updated.id, "dismissed", "u-admin");
+    expect(checkDiskUsage(merged)).toBe("quiet");
+    expect(openItems()).toEqual([leftOver]);
+  });
+
+  it("is not quieted by an item closed without a person", () => {
+    const item = legacy("data: 90% used");
+    getDb().prepare("UPDATE records SET json = ? WHERE type = 'attention_item' AND id = ?").run(JSON.stringify({ ...item, status: "acknowledged" }), item.id);
+    expect(checkDiskUsage(volumes(apart, { data: 90 }))).toBe("raised");
+  });
+
   it("quiets only the filesystem a person closed", () => {
     checkDiskUsage(volumes(apart, { data: 90 }));
     resolveAttentionItem(openItems()[0]!.id, "dismissed", "u-admin");

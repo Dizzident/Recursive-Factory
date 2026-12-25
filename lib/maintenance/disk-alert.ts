@@ -85,7 +85,9 @@ function checkFilesystem(group: Volume[], usage: DiskUsage, now: number): "raise
     now - Date.parse(item.updatedAt) < QUIET_AFTER_RESOLVE_MS &&
     read.every((volume) => names(item.detail, volume.label)) &&
     RANK[item.severity] >= RANK[severity];
-  if (!open && items.some(closedForThis)) {
+  // Also with an open item, if that one was last written before the person closed the other: after two filesystems
+  // become one, the item left over must not bring back what was just closed.
+  if (items.some((item) => closedForThis(item) && (!open || item.updatedAt >= open.updatedAt))) {
     return "quiet";
   }
   createAttentionItem({
@@ -95,7 +97,7 @@ function checkFilesystem(group: Volume[], usage: DiskUsage, now: number): "raise
     detail,
     recommendation: "Free space on the named volume or add capacity. The automatic cleanup removes only node_modules of finished sessions.",
     key: open?.key ?? keys[0],
-    adoptItemId: open && !open.key ? open.id : undefined
+    adoptItemId: open?.id
   });
   return "raised";
 }
