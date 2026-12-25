@@ -1188,3 +1188,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] it-855 (button that withdraws a rule): not built
 - [ ] it-855 (A: a named delegate): not built; not accepted; fail-closed only
 - [ ] it-855 (B: a project-owner mark on finished-work answers): not built; not accepted; fail-closed only
+
+## Application update it-699 (s-1562)
+
+- [x] it-699: the `--no-renames` fix was already present in both changed-file readers; only the regression test `tests/protected-file-rename.test.ts` was added
