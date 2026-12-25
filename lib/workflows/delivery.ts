@@ -85,7 +85,8 @@ export function ensureDeliveryRun(session: Session, trigger: "manual" | "upgrade
   const { run } = startRun({
     definition: deliveryDefinition(session.projectId),
     trigger: { kind: trigger, key: `session:${session.id}:${runs.length + 1}` },
-    title: (session.initialPrompt.split("\n").find((line) => line.trim()) ?? session.id).replace(/^#+\s*/, "").slice(0, 80),
+    // Redacted before it is cut: a secret cut in half is no longer recognised.
+    title: redactText((session.initialPrompt.split("\n").find((line) => line.trim()) ?? session.id).replace(/^#+\s*/, "")).slice(0, 80),
     subject: { sessionId: session.id, taskIds: session.dispatchedTaskIds },
     preset
   });
