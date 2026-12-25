@@ -1206,3 +1206,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## Application update it-699 (s-1562)
 
 - [x] it-699: the `--no-renames` fix was already present in both changed-file readers; only the regression test `tests/protected-file-rename.test.ts` was added
+
+## it-892: reuse of the finished-work review at a merge (s-1510, 2026-12-25)
+
+- [x] it-892 (shadow mode): a merge review logs whether the finished-work review could have been reused; nothing is skipped (`lib/integration-review.ts`, `tests/integration-review-shadow.test.ts`, `docs/decisions/0048-finished-review-reuse-shadow-mode.md`)
+- [ ] it-892 (reusing the review on a moved base): not built; not accepted
+- [ ] it-892 (an earlier acceptance covering protected files): not built; not accepted
