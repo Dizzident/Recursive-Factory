@@ -29,7 +29,7 @@ import type { OwnerDecisionSummary, PlanObjection, PlanReviewResult } from "@/li
 import type { PlannedDocument } from "@/lib/playbooks/plan-owners";
 import { decideWeakening, weakeningQuestion } from "@/lib/playbooks/weakening-clearance";
 import type { WeakeningDecision } from "@/lib/playbooks/weakening-clearance";
-import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, plannedSecurityChanges, securityOwners, uxDesigners } from "@/lib/playbooks/plan-owners";
+import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, ownersToConsult, plannedSecurityChanges, securityOwners, uxDesigners } from "@/lib/playbooks/plan-owners";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import { listPersonPlanApprovals } from "@/lib/playbooks/plan-decisions";
 import type { PlanConsult } from "@/lib/playbooks/plan-owners";
@@ -727,7 +727,8 @@ function judgePlannedWeakening(projectId: string, facts: PlanFacts, decisions: r
   const judged = reviews.map((review) =>
     decideWeakening({ documents, securityOwner: true, ownAnswer: review.decision, verdicts: review.weakeningVerdicts, materialCut })
   );
-  const approved = reviews.every((review) => review.decision === "approve");
+  // A Security review of a cut plan approves nothing: every planned finding stays and none is cleared.
+  const approved = reviews.every((review) => review.decision === "approve" && !review.cutPlan);
   // A plan Security did not approve asks or is revised anyway: only the findings and Security's own doubts are repeated.
   const remaining = judged.flatMap((entry) => entry.remaining).filter((entry) => approved || entry.verdict);
   const weakens = [...(approved ? (facts.owners?.unknown ?? []) : found), ...remaining.map((entry) => `${entry.file} ${entry.why}`)];
@@ -762,7 +763,7 @@ function withBlockers(gate: GateOutcome, blockers: string[]): GateOutcome {
 }
 
 /** The plan gate when the workflow has no owner review step: the same stops apply, without any owner's approval. */
-export async function gatePlanWithoutReview(sessionId: string, facts: PlanFacts, deps: DispatchDeps = {}): Promise<GateOutcome> {
+export async function gatePlanWithoutReview(sessionId: string, facts: PlanFacts, deps: DispatchDeps = {}): Promise<PlanGate> {
   const session = getSessionById(sessionId)!;
   const projectId = session.projectId;
   const rules = loadPolicy(projectId).rules;
@@ -770,16 +771,46 @@ export async function gatePlanWithoutReview(sessionId: string, facts: PlanFacts,
   const paths = plannedPaths(tasks, facts);
   const risk = assessPlanRisk({ newRepositories: facts.newRepositories, filesToModify: facts.filesToModify, text: `${facts.planText}\n${session.initialPrompt}` }, rules.risk);
   const sensitive = paths.some(isSensitivePath);
-  const blockers = planBlockers(projectId, facts, tasks, sensitive);
-  if (sensitive) blockers.push("No owner reviewed this change to security documents or the policy engine.");
+  const unreviewed = sensitive ? ["No owner reviewed this change to security documents or the policy engine."] : [];
   const stops = new Set<HardStopCategory>();
   const notes = new Set<string>();
   await addPlanStops(stops, facts, paths, intentJudge(sessionId, deps), notes);
-  return withBlockers(withNotes(decidePlanApproval(rules, risk, { hardStops: [...stops] }), notes), blockers);
+  const base = withNotes(decidePlanApproval(rules, risk, { hardStops: [...stops] }), notes);
+  const gate = withBlockers(base, [...planBlockers(projectId, facts, tasks, sensitive), ...unreviewed]);
+  const parts = withoutPartialConsult(projectId, facts, tasks);
+  return parts ? { ...gate, forParts: forParts(withBlockers(base, [...planBlockers(projectId, parts, tasks, sensitive), ...unreviewed])) } : gate;
 }
 
+/**
+ * The facts without the partial planning consults that every part of a split would repeat on its own text, so that
+ * sentence is not handed on to the parts (`PlanGate.forParts`). Undefined when there is none. A part that would not
+ * consult that owner (ordinary documentation, or text that does not concern it) keeps the sentence.
+ */
+function withoutPartialConsult(projectId: string, facts: PlanFacts, tasks: readonly ImprovementTask[]): PlanFacts | undefined {
+  const owners = facts.owners;
+  if (!owners?.unavailable.some((owner) => owner.why === "partial")) return undefined;
+  const again = tasks.map((task) => new Set(ownersToConsult(projectId, [task], buildSessionBrief([task]))));
+  const repeated = (owner: PlanConsult["unavailable"][number]) => owner.why === "partial" && again.every((ids) => ids.has(owner.ownerId));
+  if (!owners.unavailable.some(repeated)) return undefined;
+  return { ...facts, owners: { ...owners, unavailable: owners.unavailable.filter((owner) => !repeated(owner)) } };
+}
+
+/** A cut review is said first, so the cap on the reason a split carries never drops it. */
+function withCutFirst(gate: GateOutcome, line: string | undefined): GateOutcome {
+  if (!line) return gate;
+  return gate.outcome === "ask" ? { ...gate, reason: `${line} ${gate.reason}` } : { outcome: "ask", ruleId: "plan_approval", reason: line };
+}
+
+/** Only what a split hands to its parts: nothing starts or approves a plan from it. */
+function forParts(gate: GateOutcome): NonNullable<PlanGate["forParts"]> {
+  return { ask: gate.outcome === "ask", reason: gate.reason };
+}
+
+/** A plan's gate. `forParts` is set only when a planning consult was partial: what a split carries to its parts. */
+export type PlanGate = GateOutcome & { forParts?: { ask: boolean; reason: string } };
+
 export interface PlanReviewPhase {
-  gate: GateOutcome;
+  gate: PlanGate;
   ownerNote: string;
   facts: PlanFacts;
   decisions: OwnerDecisionSummary[];
@@ -830,13 +861,15 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     named ||= namesWeakening(facts.planText);
     return withNotes(decidePlanApproval(policy.rules, risk, { hardStops: [...stops] }), notes);
   };
-  let gate = await assess();
+  let gate: PlanGate = await assess();
   let ownerNote = "";
   let revisions = 0;
   let last: PlanReviewResult | undefined;
   const objectors = new Map<string, PlanObjection>();
   const decisions: OwnerDecisionSummary[] = [];
   let overBudget: string | undefined;
+  // Owners that were shown a cut plan review every later version until they give a verdict on a whole one.
+  const sawCut = new Set<string>();
   const flagged = () => gate.outcome === "ask" && policy.rules.planApproval !== "ask" && (risk.risky || stops.size > 0);
   // The plan version the last review judged, and whether Security was shown all it was asked about.
   let reviewed: PlanFacts | undefined;
@@ -856,7 +889,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
         brief,
         riskReasons: risk!.reasons,
         objectors: [...objectors.values()],
-        requiredOwnerIds: requiredPlanOwners(projectId, sensitive, [...stops]),
+        requiredOwnerIds: [...new Set([...requiredPlanOwners(projectId, sensitive, [...stops]), ...sawCut])],
         hardStops: [...stops]
       },
       deps.owner
@@ -866,6 +899,8 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     decisions.push(...review.decisions);
     ownerNote = describeOwnerDecisions(review.decisions) + (review.status === "needs_user" ? `\n\nOwner recommendation: ${review.recommendation}` : "");
     for (const decision of review.decisions) {
+      if (decision.cutPlan) sawCut.add(decision.ownerId);
+      else if (decision.decision !== "unavailable") sawCut.delete(decision.ownerId);
       if (decision.decision === "approve") objectors.delete(decision.ownerId);
       if (decision.decision === "request_changes") {
         objectors.set(decision.ownerId, { ownerId: decision.ownerId, ownerName: decision.ownerName, reasons: decision.reasons ?? [decision.summary] });
@@ -927,15 +962,26 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
 
   const lastReview = last && last.status !== "none" && reviewed === facts ? last.decisions : [];
   const weakening = judgePlannedWeakening(projectId, facts, lastReview, questionCut);
-  const blockers = planBlockers(projectId, facts, tasks, sensitive, weakening.weakens, named);
   const lastDecisions = last && last.status !== "none" ? last.decisions : [];
+  // What the review adds to the plan's own blockers.
+  const reviewBlockers: string[] = [];
+  const cut = lastDecisions.filter((decision) => decision.cutPlan).map((decision) => decision.ownerName);
+  const cutLine = cut.length ? `Only part of the plan was shown to: ${cut.join(", ")}.` : undefined;
   // A marked reversal is for a person: the plan is not revised or planned again by itself.
   const reversed = lastDecisions.some((decision) => decision.reversal);
-  const escalated = lastDecisions.some((decision) => decision.decision === "escalate" || decision.decision === "unavailable");
-  if (reversed) blockers.push(reversalNote(lastDecisions));
-  if (last?.status === "needs_user" && !last.reasons && (!reversed || escalated)) blockers.push("An owner escalated the plan or could not review it.");
+  if (reversed) reviewBlockers.push(reversalNote(lastDecisions));
+  // An owner's own escalation: an approval the app did not count is said by the line above.
+  const escalated = (decision: OwnerDecisionSummary) => decision.decision === "escalate" && !decision.convertedApproval;
+  if (last?.status === "needs_user" && !last.reasons && last.decisions.some((decision) => escalated(decision) || decision.decision === "unavailable")) {
+    reviewBlockers.push("An owner escalated the plan or could not review it.");
+  }
+  const ownBlockers = (planned: PlanFacts) => planBlockers(projectId, planned, tasks, sensitive, weakening.weakens, named);
+  const blockers = [...ownBlockers(facts), ...reviewBlockers];
+  const gated = (from: GateOutcome, added: string[]) => withCutFirst(withBlockers(from, added), cutLine);
+  const parts = withoutPartialConsult(projectId, facts, tasks);
+  // A partial consult is not a missing owner: requested changes are still sent back.
   const ownerMissing =
-    Boolean(facts.owners?.unavailable.length) ||
+    Boolean(facts.owners?.unavailable.some((owner) => owner.why !== "partial")) ||
     (sensitive && !securityOwners(projectId).length) ||
     lastDecisions.some((decision) => decision.decision === "unavailable");
   // Only a change request on the final version counts: an owner that asked for changes earlier and now escalates is
@@ -948,6 +994,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
       .map((decision) => `${decision.ownerName} (asked for a person): ${decision.summary}${decision.recommendation ? ` Recommendation: ${decision.recommendation}` : ""}`),
     ...(last?.status === "needs_user" ? [`The owners' recommendation: ${last.recommendation}`] : []),
     ...(weakening.weakens.length ? [`It would weaken a security policy, or may: ${weakening.weakens.join(" | ")}.`] : []),
+    // An approval of a cut plan is none: its owner is still here, with its requests.
     ...[...objectors.values()].flatMap((objection) => objection.reasons.map((reason) => `${objection.ownerName}: ${reason}`))
   ];
   if (objectors.size && changesAsked && !reversed && !overBudget && !ownerMissing && policy.rules.planApproval !== "ask" && tasks.every((task) => (task.ownerReplans ?? 0) < MAX_OWNER_REPLANS)) {
@@ -957,35 +1004,54 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     // plan meets every gate again, and after MAX_OWNER_REPLANS sends a person is asked.
     const replan = concerns.filter((note) => !note.startsWith("The owners' recommendation: "));
     // What would have made this plan ask, had it not been sent back: a split of it carries that.
-    const wouldAsk = [...blockers, ...(lastDecisions.some((decision) => decision.decision === "escalate") ? ["An owner escalated the plan."] : [])];
-    return { gate: withBlockers(gate, wouldAsk), ownerNote, facts, decisions, revisions, replan, concerns };
+    const sentBack = lastDecisions.some(escalated) ? ["An owner escalated the plan."] : [];
+    const wouldAsk: PlanGate = gated(gate, [...blockers, ...sentBack]);
+    if (parts) wouldAsk.forParts = forParts(gated(gate, [...ownBlockers(parts), ...reviewBlockers, ...sentBack]));
+    return { gate: wouldAsk, ownerNote, facts, decisions, revisions, replan, concerns };
   }
   recordClearedWeakening({ projectId, sessionId, where: "Plan", cleared: weakening.cleared });
-  if (overBudget) blockers.push(`The plan was not revised as the owners asked. ${overBudget}`);
-  if (objectors.size) blockers.push(`Still asking for changes: ${[...objectors.values()].map((objection) => objection.ownerName).join(", ")}.`);
+  const unsettled = [
+    ...(overBudget ? [`The plan was not revised as the owners asked. ${overBudget}`] : []),
+    ...(objectors.size ? [`Still asking for changes: ${[...objectors.values()].map((objection) => objection.ownerName).join(", ")}.`] : [])
+  ];
+  blockers.push(...unsettled);
   // The UX Designer's approval never stands in for asking a person: neither alone on a plan, nor for its own documents.
   const ux = new Set(uxDesigners(projectId).map((owner) => owner.id));
   const approvedByOthers = last?.status === "approved" && last.decisions.some((decision) => !ux.has(decision.ownerId));
   const documentationOnly = tasks.length > 0 && tasks.every((task) => task.type === "documentation_update" && task.ownerApproved && !ux.has(task.ownerPlaybookId ?? ""));
-  if (blockers.length) {
-    gate = withBlockers(gate, blockers);
-  } else if (gate.outcome === "ask" && !stops.size && policy.rules.planApproval !== "ask") {
+  const base: GateOutcome = gate;
+  let byApproval: GateOutcome | undefined;
+  if (base.outcome === "ask" && !stops.size && policy.rules.planApproval !== "ask") {
     if (approvedByOthers) {
-      gate = { outcome: "auto", ruleId: "plan_approval", reason: "The owners of the affected areas approved this plan, so you were not asked." };
+      byApproval = { outcome: "auto", ruleId: "plan_approval", reason: "The owners of the affected areas approved this plan, so you were not asked." };
     } else if (documentationOnly) {
-      gate = { outcome: "auto", ruleId: "plan_approval", reason: "The owner approved this documentation change." };
+      byApproval = { outcome: "auto", ruleId: "plan_approval", reason: "The owner approved this documentation change." };
     }
+  }
+  if (blockers.length || cutLine) {
+    gate = gated(gate, blockers);
+  } else if (byApproval) {
+    gate = byApproval;
   } else if (gate.outcome === "ask" && stops.size && policy.rules.planApproval !== "ask" && last?.status === "approved") {
     gate = clearStopsOnPlan(projectId, sessionId, gate, [...stops], last.decisions, protectedFiles, gateCode);
+  }
+  if (parts) {
+    // The same decision without the partial consult. No stop is cleared for it, so a stop still asks.
+    const carried = [...ownBlockers(parts), ...reviewBlockers, ...unsettled];
+    gate = { ...gate, forParts: forParts(carried.length || cutLine ? gated(base, carried) : (byApproval ?? base)) };
   }
   // Past this the owners were shown a cut plan (`reviewPlanWithOwners`); counting short only withholds a suggestion.
   const planShownInFull = !questionCut && redactText(facts.planText).length + questionChars <= MAX_MATERIAL_CHARS - 1000;
   const advice: AdviceBasis = {
     owners: [
-      ...lastReview.map((decision) => ({ ownerName: decision.ownerName, decision: decision.decision, summary: decision.summary })),
-      ...(facts.owners?.unavailable ?? []).map((owner) => ({ ownerName: owner.ownerName, decision: "unavailable" as const, summary: "It was not consulted before planning." }))
+      ...lastReview.map((decision) => ({ ownerName: decision.ownerName, decision: decision.decision, summary: decision.summary, ...(decision.cutPlan ? { partial: true } : {}) })),
+      ...(facts.owners?.unavailable ?? []).map((owner) => ({
+        ownerName: owner.ownerName,
+        decision: "unavailable" as const,
+        ...(owner.why === "partial" ? { partial: true, summary: "When consulted before planning, it was not given all of the work." } : { summary: "It was not consulted before planning." })
+      }))
     ],
-    nothingBlocks: Boolean(approvedByOthers) && !blockers.length && !stops.size && planShownInFull,
+    nothingBlocks: Boolean(approvedByOthers) && !blockers.length && !cutLine && !stops.size && planShownInFull,
     reason: gate.reason,
     risk: assessedRisk(risk!.reasons)
   };
@@ -1101,11 +1167,16 @@ function carriedText(text: string): string {
   return truncateAtSentence(redactText(text), 1200);
 }
 
+/** Whether the parts of a split plan must ask. */
+function partsAsk(gate: PlanGate): boolean {
+  return gate.forParts?.ask ?? gate.outcome === "ask";
+}
+
 /** A part of a plan that had to ask keeps why, and what the owners said; no later patch removes it. */
 function carriedQuestion(sessionId: string, ids: readonly string[], review: Pick<PlanReviewPhase, "gate" | "concerns">) {
   return {
     askPlanApproval: {
-      reasons: [carriedText(`The plan of ${sessionId} (tasks ${ids.join(", ")}), which this task was split from, had to ask: ${review.gate.reason}`)],
+      reasons: [carriedText(`The plan of ${sessionId} (tasks ${ids.join(", ")}), which this task was split from, had to ask: ${review.gate.forParts?.reason ?? review.gate.reason}`)],
       concerns: (review.concerns ?? []).map(carriedText)
     }
   };
@@ -1119,7 +1190,7 @@ export function planSentBackTasksAlone(sessionId: string, review: Pick<PlanRevie
   const session = getSessionById(sessionId);
   const tasks = session ? sessionTasks(session) : [];
   const ids = tasks.map((task) => task.id);
-  const asked = tasks.length > 1 && review.gate.outcome === "ask";
+  const asked = tasks.length > 1 && partsAsk(review.gate);
   for (const task of tasks) patchImprovementTask(task.id, { planAlone: true, ...(asked ? carriedQuestion(sessionId, ids, review) : {}) });
 }
 
@@ -1135,7 +1206,7 @@ export function splitOversizedPlan(sessionId: string, review: Pick<PlanReviewPha
   const tasks = sessionTasks(session);
   if (tasks.length < 2 || !planIsOversized(review.facts) || listPersonPlanApprovals(session).length) return false;
   const ids = tasks.map((task) => task.id);
-  const asked = review.gate.outcome === "ask";
+  const asked = partsAsk(review.gate);
   // Written while the tasks are still in the session: if closing fails, the question is already with them.
   for (const task of tasks) {
     patchImprovementTask(task.id, { planAlone: true, ...(asked ? carriedQuestion(sessionId, ids, review) : {}) });

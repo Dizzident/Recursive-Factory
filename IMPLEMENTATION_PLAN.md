@@ -1156,10 +1156,22 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-599: owner reviewers read the judged tree (s-1501, 2026-12-25)
 
 - [x] it-599: a finished-work owner review runs in the session's folder only when it is at the judged commit and clean, before and after every run; otherwise a person is asked and nothing is sent back (`docs/decisions/0045-what-owner-reviewers-read.md`). The throwaway copy per review was not accepted and not built.
+
+## it-849: a partial owner review never counts as full coverage (s-1492, 2026-12-25)
+
+- [x] it-849: a consult that did not get the whole brief is listed as partial and asks a person
+- [x] it-849: a plan review that saw a cut plan never counts as approval, also for parts split from the plan
+- [x] it-849: a finished-work review that did not see all of its area says so in its summary
+- [x] it-849: documents, change log and threat model
+- [x] it-849 (sent back): an owner's earlier requests stay with split parts when it then approves only a cut plan
+- [ ] it-849 (wider consult input): **not accepted by any person and not built**
 ## it-910: change-log file lists name the session's own commits (s-1515, 2026-12-25)
 
 - [x] it-910: the file-list rule was built in `AGENTS.md` and as a Quality Manager builder rule, with hand changes in merge commits included. It loosens the it-886 one-commit rule in part; the project owner accepted this on 2026-12-25 (`docs/security/change-log.md`). The builder rule is not in force until the instruction gate accepts it.
 
+## it-933: known-gap clashes in the hand-back message (s-1540, 2026-12-25)
+
+- [x] it-933: the duplicate-number hand-back gives each old-to-new known-gap number and a command that lists the branch's own added lines. The app renumbers and writes nothing.
 ## it-924: Pending Approvals counts only open questions (s-1539, 2026-12-25)
 
 - [x] it-924: the Dashboard card counts the open questions "Needs your decision" lists for the viewer; queued tasks, plans waiting to start and plans to approve in Sessions are a small line under Running Sessions (`tests/dashboard-pending.test.tsx`).

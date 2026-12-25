@@ -199,7 +199,8 @@ describe("a plan question", () => {
 
   it("suggests nothing for a plan too long for the owners to read in full", async () => {
     const { ask, review } = await askAboutPlan({ decision: "approve", summary: "Fine." }, `Steps:\n1. Do the work.\n${"Keep it small.\n".repeat(4000)}`);
-    expect(review.facts.advice?.owners?.every((entry) => entry.decision === "approve")).toBe(true);
+    // An approval of a plan the owner saw only in part is not counted as one.
+    expect(review.facts.advice?.owners?.every((entry) => entry.decision === "escalate" && entry.partial)).toBe(true);
     expect(review.facts.advice?.nothingBlocks).toBe(false);
     expect(ask().recommendation).not.toContain("Suggested answer:");
   });

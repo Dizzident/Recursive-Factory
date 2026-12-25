@@ -151,6 +151,22 @@ describe("the review material", () => {
   });
 });
 
+describe("a finished-work review that did not see all of its area", () => {
+  const PREFIX = "Partial review (1 file in this owner's area not shown in full).";
+
+  it("says so in its summary, with a count and no file name, and keeps the verdict", async () => {
+    const { decision } = await review({ files: ["Dockerfile"], diffs: { Dockerfile: big("Dockerfile", 150_000) } });
+    expect(decision.decision).toBe("approve");
+    expect(decision.summary).toBe(`${PREFIX} Fine.`);
+    expect(decision.unseen).toEqual(["Dockerfile"]);
+  });
+
+  it("says nothing of the kind when it saw everything", async () => {
+    const { decision } = await review({ files: ["Dockerfile"], diffs: { Dockerfile: diffOf("Dockerfile", ["+a"]) } });
+    expect(decision.summary).toBe("Fine.");
+  });
+});
+
 describe("what the review material says about redaction markers", () => {
   const change = (line: string): ChangeSet => ({ files: ["Dockerfile"], diffs: { Dockerfile: diffOf("Dockerfile", [line]) } });
 
