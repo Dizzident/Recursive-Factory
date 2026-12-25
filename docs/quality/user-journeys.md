@@ -88,7 +88,7 @@ Beyond `SPEC.md`: a new project also has to be initialized at `/projects/[projec
 - 3.4.1 The user presses "Mark Completed" or "Mark Failed", or the autopilot accepts finished work. Tests: `autonomy-finished-work.test.ts`, `session-transitions.test.ts`.
 - 3.4.2 **not implemented**: completing a session writes no documentation. Tests: not covered.
 - 3.4.3 **partial**: `/projects/[projectId]/docs` shows a read-only tree of documentation pages, but only seeded demo data puts pages there; a new project says "No Documentation Nodes". Tests: not covered.
-- 3.4.4 The page shows "Session Completed" (with "Resume Session") or "Session Failed" (with "Retry Session"). A completed session then shows its "GitHub Branch" push result and its integration state. Tests: `session-transitions.test.ts`, `session-branch-push.test.ts`, `session-integration-retry.test.tsx`.
+- 3.4.4 The page shows "Session Completed" (with "Resume Session") or "Session Failed" (with "Retry Session"). A plan closed because it gave way to more urgent work or was split shows why instead, with no way to restart or mark it. A completed session then shows its "GitHub Branch" push result and its integration state. Tests: `session-transitions.test.ts`, `session-branch-push.test.ts`, `session-integration-retry.test.tsx`, `closed-plans-ui.test.tsx`, `autonomy-give-way.test.ts`.
 - 3.4.5 **partial**: "Session Summary" shows the branch with "Review changes on GitHub" and the reflection. There is no summary of changes and no list of documentation updates; "View Generated Documentation" opens the docs page of 3.4.3. Tests: not covered for the summary as a whole.
 
 Known broken on this page: "View Full Log" (admin, power user) links to a server file path that no route serves. Tests: not covered.
