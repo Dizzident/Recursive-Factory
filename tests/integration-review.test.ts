@@ -239,6 +239,17 @@ describe("the review of a merge, with real git", () => {
     expect(git(integrationPath(), "symbolic-ref", "HEAD")).toBe("refs/heads/rf/integration");
   });
 
+  it("is not held to the session's folder: the reviewers read the integration worktree", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+    queue("rf/session-a");
+    const fake = owners();
+    // Real git mode for the reviews too, as in production; the session has no folder at any judged commit.
+    expect(await run({ runner: checks().runner, owner: { oneShot: fake.oneShot, gitMode: "real" } as IntegrationDeps["owner"] })).toMatchObject([{ result: "merged" }]);
+    expect(fake.seen.length).toBeGreaterThan(0);
+    for (const input of fake.seen) expect(input.cwd).toBe(integrationPath());
+  });
+
   it("shows the owners a resolved conflict, not only the branch", async () => {
     setupRepo();
     branchWith("rf/session-a", { "IMPLEMENTATION_PLAN.md": "# Plan\n- [ ] one\n- [ ] from a\n" });

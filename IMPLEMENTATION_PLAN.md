@@ -1147,3 +1147,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-915: each reflection run records its requested model on the session (every run is kept, a retry included) and on the usage record; the `costs` collector splits reflection cost and outcomes by model.
 - [ ] it-915 (the trial): not run. `docker-compose.yml` does not pass `RF_REFLECTION_MODEL` to the app, and that weakening is not accepted by any person.
+## it-599: owner reviewers read the judged tree (s-1501, 2026-12-25)
+
+- [x] it-599: a finished-work owner review runs in the session's folder only when it is at the judged commit and clean, before and after every run; otherwise a person is asked and nothing is sent back (`docs/decisions/0045-what-owner-reviewers-read.md`). The throwaway copy per review was not accepted and not built.
