@@ -10,7 +10,7 @@ vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await orig
 
 import { MAX_DELTA_CHARS, acceptanceCarry, compareWithAcceptance, latestAcceptance, refusalToCarry, stillAt, verifiedIntegrationTip } from "@/lib/autonomy/acceptance-carry";
 import { answerDecision } from "@/lib/autonomy/decisions";
-import { defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
+import { checkFinishedTurn, concludeFinishedTurn, defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
 import { carriedAcceptanceDigestLines, recordCarriedAcceptance } from "@/lib/autonomy/skipped-questions";
@@ -42,6 +42,7 @@ import { checkTimeoutKey,
 } from "@/lib/mock-db";
 import { applyPlaybookReport } from "@/lib/playbooks/output";
 import { parseVerdict } from "@/lib/playbooks/owner-run";
+import { reviewFinishedWork } from "@/lib/playbooks/owner-review";
 import { VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import type { Playbook, PlaybookReport, PlaybookRun, Session } from "@/lib/types";
@@ -327,6 +328,53 @@ describe("an acceptance carries forward", () => {
     // A later run of the same day replaces the item, so it keeps listing it; the next day does not.
     expect(digest(new Date(today.getTime() + 1000))).toContain(commitId.slice(0, 12));
     expect(digest(new Date(today.getTime() + 24 * 60 * 60 * 1000))).not.toContain(commitId.slice(0, 12));
+  });
+});
+
+describe("a carried acceptance and a marked reversal", () => {
+  it("asks, and lists nothing as carried, when an owner marks a request as reversing an earlier one", async () => {
+    const { session } = await accepted({ [SCHEMA]: `${schema(26)}// note\n` });
+    commit({ "tests/a.test.ts": "it();\n" });
+    await expectAsked(session, "marked a request that reverses", { architect: { decision: "request_changes", summary: "No.", reasons: ["Reverses an earlier request: undo it."] } });
+    expect(agentStart).not.toHaveBeenCalled();
+  });
+});
+
+describe("a carried acceptance needs every owner to have judged the checked commit", () => {
+  /** An accepted session with only tests changed since, evaluated to the point of the conclusion. */
+  async function concluded(edit: (decision: { judgedCommit?: string }) => void) {
+    const { session } = await accepted();
+    commit({ "tests/a.test.ts": "it();\n" });
+    turns += 1;
+    const endedAt = new Date(Date.UTC(2030, 0, 1, 0, 0, turns)).toISOString();
+    recordAgentTurn(session.id, { state: "idle", endedAt, subtype: "success", lastText: "All done." });
+    handOver();
+    const deps = { runner, hasScript: () => true, gitMode: "real" as const };
+    const owner = { repoRoot: "/nonexistent", oneShot: async (input: ClaudeOneShotInput) => ({ ok: true as const, text: JSON.stringify(whoIs(input) === "Security" ? unchanged : { decision: "approve", summary: "Fine." }), costUsd: 0.01 }) };
+    const checked = await checkFinishedTurn(session.id, { endedAt, lastText: "All done." }, deps);
+    if (!checked.proceed) throw new Error(checked.result.action);
+    const review = await reviewFinishedWork(session.id, runner, { ...owner, gitMode: "real" });
+    expect(review.status).toBe("escalate");
+    if (review.status !== "none") edit(review.decisions[0]);
+    const result = await concludeFinishedTurn(session.id, { endedAt, lastText: "All done." }, checked.inspection, review, deps);
+    return { session, result };
+  }
+
+  it("carries when they did", async () => {
+    const { result } = await concluded(() => undefined);
+    expect(result.action).toBe("accepted");
+    expect(carried()).toHaveLength(1);
+  });
+
+  it.each([
+    ["no commit", (decision: { judgedCommit?: string }) => void delete decision.judgedCommit],
+    ["another commit", (decision: { judgedCommit?: string }) => void (decision.judgedCommit = "b".repeat(40))]
+  ])("asks, and lists nothing as carried, when a review names %s", async (_case, edit) => {
+    const { session, result } = await concluded(edit);
+    expect(result.action).toBe("asked");
+    expect(openDecision(session)!.detail).toContain("cannot tell that every owner reviewed the commit");
+    expect(getSessionById(session.id)!.status).toBe("executing");
+    expect(carried()).toEqual([]);
   });
 });
 

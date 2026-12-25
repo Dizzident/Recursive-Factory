@@ -361,7 +361,7 @@ describe("the folder an owner reads for finished work", () => {
 describe("the delivery workflow's owner review reads the same folder", () => {
   async function finish(at: Setup, fake = reviewer()) {
     const result = await evaluateFinishedSession(at.session.id, {
-      runner: fakeRunner().runner,
+      runner: fakeRunner({ commit: at.judged.commit }).runner,
       hasScript: () => true,
       owner: { ...fake.deps, change: async () => changeOf(at) }
     });
@@ -381,7 +381,7 @@ describe("the delivery workflow's owner review reads the same folder", () => {
     const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
     const fake = reviewer(CHANGES, () => write(at.folder, "extra.ts", "x"));
     const result = await evaluateFinishedSession(at.session.id, {
-      runner: fakeRunner().runner,
+      runner: fakeRunner({ commit: at.judged.commit }).runner,
       hasScript: () => true,
       startAgent: startAgent as never,
       owner: { ...fake.deps, change: async () => changeOf(at) }

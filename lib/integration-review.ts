@@ -11,6 +11,7 @@ import {
   diffHardStopPaths,
   ownerMatches,
   readCommitChange,
+  reversalNote,
   reviewChangeAsOwner,
   withIntegrationRequests
 } from "@/lib/playbooks/owner-review";
@@ -114,20 +115,21 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   ];
   const unreadNote = unread.length ? `The app could not read all of the merge: ${unread.slice(0, MAX_NAMED_FILES).join(", ")}${unread.length > MAX_NAMED_FILES ? `, and ${unread.length - MAX_NAMED_FILES} more` : ""}.` : "";
   const personNeeded = Boolean(protectedNote || unreadNote);
-  if (combined.status === "changes_requested") {
-    // The rule of finished work (lib/autonomy/finished-work.ts): the Quality Manager takes every change, so its send-back
-    // must not put off a question a person would be asked without it, nor its own escalation behind another's request.
-    const escalators = decisions.filter((decision) => decision.decision === "escalate" || decision.decision === "unavailable");
-    const onlyQuality = decisions.every((decision) => decision.decision !== "request_changes" || decision.reviewsEverything);
-    const holds = escalators.some((decision) => decision.reviewsEverything) || (onlyQuality && (escalators.length > 0 || personNeeded));
-    if (!holds) return { verdict: "changes", reasons: combined.reasons.map(clean) };
-  }
+  const reversed = reversalNote(decisions);
+  // The rule of finished work (lib/autonomy/finished-work.ts): a send-back carries requests only, so it does not go past
+  // another owner's "ask a person" or missing review; and the Quality Manager, which takes every change, must not put off
+  // a question a person would be asked without it.
+  const escalated = decisions.some((decision) => decision.decision === "escalate" || decision.decision === "unavailable");
+  const onlyQuality = decisions.every((decision) => decision.decision !== "request_changes" || decision.reviewsEverything);
+  if (combined.status === "changes_requested" && !escalated && !(onlyQuality && personNeeded)) return { verdict: "changes", reasons: combined.reasons.map(clean) };
   if (combined.status !== "approved" || personNeeded) {
     const words = describeOwnerDecisions(decisions);
     const concerns = decisions
       .filter((decision) => decision.decision !== "approve")
       .flatMap((decision) => (decision.decision === "request_changes" ? (decision.reasons ?? [decision.summary]) : [decision.summary]).map((concern) => `${decision.ownerName}: ${concern}`));
-    return hold(`${[protectedNote, unreadNote].filter(Boolean).join("\n")}${words}`.trim(), [...[protectedNote, unreadNote].filter(Boolean), ...concerns]);
+    // The app's own notes first, so the summary's cut keeps them.
+    const notes = [reversed, protectedNote, unreadNote].filter(Boolean);
+    return hold(`${notes.join("\n")}${words}`.trim(), [...notes, ...concerns]);
   }
   return { verdict: "pass" };
 }

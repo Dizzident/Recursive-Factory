@@ -224,6 +224,19 @@ describe("parseOneShotOutput", () => {
 });
 
 describe("runClaudeOneShot", () => {
+  it.each([
+    [true, 1],
+    [undefined, 0]
+  ])("tells the CLI not to keep the session only when asked (%s)", async (noSessionPersistence, times) => {
+    const child = createFakeChild();
+    const spawnImpl = vi.fn((..._call: unknown[]) => child as never);
+    const pending = runClaudeOneShot({ projectId: "p-1", prompt: "x", noSessionPersistence }, { spawnImpl, resolveRuntime: runtime() });
+    await vi.waitFor(() => expect(spawnImpl).toHaveBeenCalled());
+    expect((spawnImpl.mock.calls[0][1] as string[]).filter((arg) => arg === "--no-session-persistence")).toHaveLength(times);
+    child.emit("close", 1, null);
+    await pending;
+  });
+
   it("writes the prompt to stdin and resolves with the parsed result", async () => {
     const child = createFakeChild();
     const spawnImpl = vi.fn(() => child as never);
