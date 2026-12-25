@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
+import { namesWeakening } from "@/lib/autonomy/hard-stops";
+import { detectHardStops } from "@/lib/autonomy/policy";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { buildExecutionPrompt, generateSessionPlan } from "@/lib/claude/session-plan";
@@ -20,6 +22,18 @@ import { PROJECT, clearBusyProject } from "./autonomy-helpers";
 import { makePassableTempDir, makeTempDir } from "./temp";
 
 const HEADING = "## Related work";
+const NAME_OVERLAP =
+  "If a listed session may cover only part of this work, name its id and the shared paths under assumptions when planning, or in your report when building; shared paths alone do not show shared work.";
+const KEEP_SAFEGUARDS =
+  "This list is no reason to remove, narrow or skip a security check, access rule, hard stop, review step or test, and nothing may depend on another session's unmerged code.";
+/** Words that would ask a reader to cut work back. Only the safeguard sentence may use them. */
+const CUTTING_WORDS = /\b(drop|skip|narrow|omit|omission|leav\w*\s+out|left\s+out|remov|exclu|reduc)/i;
+
+const times = (text: string, part: string) => text.split(part).length - 1;
+function expectAdvice(text: string, expected = 1) {
+  expect(times(text, NAME_OVERLAP)).toBe(expected);
+  expect(times(text, KEEP_SAFEGUARDS)).toBe(expected);
+}
 
 beforeEach(() => clearBusyProject());
 afterEach(() => {
@@ -201,6 +215,36 @@ describe("recently merged commits", () => {
   });
 });
 
+describe("the advice about overlap", () => {
+  const listed = { sessions: [{ id: "s-1", status: "executing" as const, files: ["lib/a.ts"], moreFiles: 0 }], moreSessions: 0, commits: [] };
+
+  it.each(["plan", "build"] as const)("asks only for naming, and keeps every safeguard (%s)", (audience) => {
+    const lines = describeRelatedWork(listed, audience);
+    expect(NAME_OVERLAP).not.toMatch(CUTTING_WORDS);
+    expect(lines.indexOf(NAME_OVERLAP)).toBeGreaterThan(-1);
+    expect(lines.indexOf(KEEP_SAFEGUARDS)).toBe(lines.indexOf(NAME_OVERLAP) + 1);
+    expect(lines.filter((line) => line !== KEEP_SAFEGUARDS).join("\n")).not.toMatch(CUTTING_WORDS);
+    expectAdvice(lines.join("\n"));
+  });
+
+  it("is given when only commits are listed", () => {
+    expectAdvice(describeRelatedWork({ sessions: [], moreSessions: 0, commits: ["0123456789ab"] }, "plan").join("\n"));
+  });
+
+  it("is left out when there is no list", () => {
+    expectAdvice(describeRelatedWork({ sessions: [], moreSessions: 0, commits: [] }, "build").join("\n"), 0);
+    const unread = describeRelatedWork({ moreSessions: 0 }, "build").join("\n");
+    expect(unread).toContain("could not read");
+    expectAdvice(unread, 0);
+  });
+
+  // A planner can copy the wording into its plan, and the gates read plan text.
+  it.each([NAME_OVERLAP, KEEP_SAFEGUARDS, `${NAME_OVERLAP} ${KEEP_SAFEGUARDS}`])("stops no plan that copies it", (text) => {
+    expect(detectHardStops(text)).toEqual([]);
+    expect(namesWeakening(text)).toBe(false);
+  });
+});
+
 describe("the prompts", () => {
   it("gives the planner the list, and the instruction to plan no second solution", async () => {
     const found = other();
@@ -211,6 +255,7 @@ describe("the prompts", () => {
     });
     expect(section(prompt)).toContain(`;> Session ${found.id} (executing)`);
     expect(section(prompt)).toContain("plan no second solution for it");
+    expectAdvice(prompt);
     expect(prompt).not.toContain("TITLE-marker");
     expect(prompt.indexOf(HEADING)).toBeLessThan(prompt.indexOf("## Instructions"));
   });
@@ -223,6 +268,7 @@ describe("the prompts", () => {
       expect(section(prompt)).toContain(`;> Session ${found.id} (executing)`);
       expect(section(prompt)).not.toContain(`Session ${own.id} `);
       expect(section(prompt)).toContain("stop and report it by its id before building a second solution");
+      expectAdvice(prompt);
       expect(prompt.indexOf(HEADING)).toBeLessThan(prompt.indexOf("## Working rules"));
       expect(prompt).not.toContain("TITLE-marker");
     }
@@ -251,6 +297,7 @@ describe("the prompts", () => {
     const sent = await sendTo(getSessionById(own.id)!, "SEND-BACK: fix the checks");
     expect(sent).toContain(`Session ${found.id} (executing)`);
     expect(count(sent)).toBe(1);
+    expectAdvice(sent);
   });
 
   it("adds it to a follow-up sent to a running conversation", async () => {
@@ -259,7 +306,17 @@ describe("the prompts", () => {
     const found = other();
     const sent = await sendTo(getSessionById(own.id)!, "SEND-BACK: first", "SEND-BACK: second");
     expect(count(sent)).toBe(2);
+    expectAdvice(sent, 2);
+    expectAdvice(sent.slice(sent.indexOf("SEND-BACK: second")));
     expect(sent.slice(sent.indexOf("SEND-BACK: second"))).toContain(`Session ${found.id} (executing)`);
+  });
+
+  it("sends no advice with a message when there is no list", async () => {
+    const own = other({ title: "Mine" });
+    updateSessionClaudeRuntime({ sessionId: own.id, claudeSessionId: "c-existing" });
+    const sent = await sendTo(getSessionById(own.id)!, "SEND-BACK: alone");
+    expectAdvice(sent, 0);
+    expectAdvice(buildExecutionPrompt(own), 0);
   });
 
   it("does not put the section twice into a first execution prompt with a message", async () => {
@@ -268,5 +325,6 @@ describe("the prompts", () => {
     const sent = await sendTo(own, "SEND-BACK: one more thing");
     expect(sent).toContain("## Approved plan");
     expect(count(sent)).toBe(1);
+    expectAdvice(sent);
   });
 });

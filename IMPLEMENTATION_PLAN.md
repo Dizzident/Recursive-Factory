@@ -1194,3 +1194,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] it-855 (button that withdraws a rule): not built
 - [ ] it-855 (A: a named delegate): not built; not accepted; fail-closed only
 - [ ] it-855 (B: a project-owner mark on finished-work answers): not built; not accepted; fail-closed only
+
+## it-703: overlap advice with the related-work list (s-1560, 2026-12-25)
+
+- [x] it-703: the related-work section of planner, build and follow-up prompts adds two advice sentences: name a partly overlapping session and the shared paths; the list is no reason to reduce any safeguard (`lib/related-work.ts`, `tests/related-work.test.ts`; not tried with a real model)
+- [ ] it-703 (other sessions' task descriptions in the prompt): not built; not accepted
+- [ ] it-703 (asking the plan to drop or narrow covered parts): not built; not accepted

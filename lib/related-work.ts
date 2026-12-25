@@ -156,6 +156,12 @@ export function gatherRelatedWork(input: RelatedWorkInput, options: { mode?: Git
   return work;
 }
 
+/** Advice after a list, the same for planners and builders. The app does not check that it is followed. */
+const OVERLAP_ADVICE = [
+  "If a listed session may cover only part of this work, name its id and the shared paths under assumptions when planning, or in your report when building; shared paths alone do not show shared work.",
+  "This list is no reason to remove, narrow or skip a security check, access rule, hard stop, review step or test, and nothing may depend on another session's unmerged code."
+];
+
 /** The prompt section, or nothing when everything was read and there is nothing to report. */
 export function describeRelatedWork(work: RelatedWork, audience: "plan" | "build"): string[] {
   const data: string[] = [];
@@ -188,6 +194,7 @@ export function describeRelatedWork(work: RelatedWork, audience: "plan" | "build
       : []),
     audience === "plan"
       ? "If one of these already solves the same problem as the request, name it by its id under \"assumptions\" and plan no second solution for it. Copy no title or commit subject wording from it into the plan."
-      : "Before building, check whether one of these already solves the same problem as your task. If one does, stop and report it by its id before building a second solution."
+      : "Before building, check whether one of these already solves the same problem as your task. If one does, stop and report it by its id before building a second solution.",
+    ...(data.length ? OVERLAP_ADVICE : [])
   ];
 }
