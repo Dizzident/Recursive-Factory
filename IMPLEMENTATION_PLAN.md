@@ -1142,3 +1142,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-886: change-log evidence names its commit (s-1508, 2026-12-25)
 
 - [x] it-886: only the commit-naming sentence was added to the change-log rule in `AGENTS.md`. The repeated redoing of evidence each time `rf/integration` moves is not stopped: the part that would stop it was not built, and no person has accepted it (`docs/security/change-log.md`).
+
+## it-599: owner reviewers read the judged tree (s-1501, 2026-12-25)
+
+- [x] it-599: a finished-work owner review runs in the session's folder only when it is at the judged commit and clean, before and after every run; otherwise a person is asked and nothing is sent back (`docs/decisions/0045-what-owner-reviewers-read.md`). The throwaway copy per review was not accepted and not built.
