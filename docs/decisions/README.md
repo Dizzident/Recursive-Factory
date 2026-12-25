@@ -25,7 +25,7 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0013-reflect-once-on-a-cheaper-model.md` | Reflect at most once, on a cheaper capped model |
 | `0014-second-check-of-set-aside-stops.md` | A second check of set-aside hard stops, which can only add them |
 | `0015-send-back-completion-conditions.md` | Sent-back work must contain the current integration tip; a saved commit only adds a condition |
-| `0016-cheaper-owner-review-rounds.md` | Repeat reviews see the last round (reversals marked, relied-on wording quoted: prompt text; the mark is read since 0045); no design review for version bumps; Security reviews `lib/mock-db.ts` |
+| `0016-cheaper-owner-review-rounds.md` | Repeat reviews see the last round (reversals marked, relied-on wording quoted: prompt text; the mark is read since 0046); no design review for version bumps; Security reviews `lib/mock-db.ts` |
 | `0017-paged-lists-in-sqlite.md` | Lists are filtered, counted and paged in SQLite, with the access scope as an extra filter |
 | `0018-ci-watch.md` | The app reads CI logs unattended and queues fixes; outside text never chooses a branch |
 | `0019-held-back-protected-files.md` | `.github` and CODEOWNERS changes are held back from review pushes for a person to apply |
@@ -54,4 +54,5 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0042-agents-removed.md` | Agents are removed: two fixed instruction sentences replace their prompts, and the refusals that needed an agent are kept |
 | `0043-design-first.md` | A design-first task gets a design session that writes a decision record with slices; once merged, each slice becomes its own task |
 | `0044-decision-rules-first-slice.md` | Decision rules are stored and matched but answer nothing; the only choices are reject and always ask |
-| `0045-marked-reversals-and-commit-match.md` | A request marked as reversing an earlier one goes to a person; finished work is accepted on its own only when every reviewing owner saw the checked commit; nothing is merged or narrowed |
+| `0045-what-owner-reviewers-read.md` | Owners read the session's live folder for finished work only while it is clean at the judged commit; otherwise a person is asked |
+| `0046-marked-reversals-and-commit-match.md` | A request marked as reversing an earlier one goes to a person; finished work is accepted on its own only when every reviewing owner saw the checked commit; nothing is merged or narrowed |

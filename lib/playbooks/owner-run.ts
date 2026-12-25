@@ -56,6 +56,8 @@ export interface OwnerRunDeps {
   judgeRunner?: (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
   /** A consult that must not turn its proposed document change into a task (planning a documentation batch). */
   skipDocumentationTask?: boolean;
+  /** Asked once the verdict is in: when false, no chat concern or instruction proposal is kept from it. */
+  verdictCounts?: () => Promise<boolean>;
 }
 
 export type OwnerRunRefusal = "spend_limit" | "failure_limit";
@@ -533,14 +535,15 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
     });
     materials.delete(runId);
     clearFailures("playbook", playbook.id);
-    if (ownersChat) {
+    const counts = (await deps.verdictCounts?.()) ?? true;
+    if (ownersChat && counts) {
       try {
         postOwnersChat({ projectId: playbook.projectId, runId, runKind: "playbook", key: "concern", authorType: "owner", authorName: playbook.name, playbookId: playbook.id, text: `Cross-area concern: ${ownersChat}`, personInfluenced: fromPersonInfluencedWork(record.sessionId) });
       } catch (error) {
         logger.warn("owners chat post failed", { ...context, error: serializeError(error) });
       }
     }
-    if (verdict.decision === "request_changes" && verdict.instructionProposal && record.sessionId) {
+    if (counts && verdict.decision === "request_changes" && verdict.instructionProposal && record.sessionId) {
       recordInstructionCorrection(playbook, verdict.instructionProposal, {
         sessionId: record.sessionId,
         kind: record.kind === "plan_review" ? "plan" : "work",

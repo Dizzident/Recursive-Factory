@@ -1,4 +1,4 @@
-# 0045. Marked reversals go to a person, and owners must have seen the checked commit
+# 0046. Marked reversals go to a person, and owners must have seen the checked commit
 
 - **Status:** accepted
 - **Date:** 2026-12-25
