@@ -5,8 +5,10 @@ import { requireSessionUser } from "@/lib/auth";
 import { EmptyState } from "@/components/empty-state";
 import { ListFilters, TRANSIENT_PARAMS, type RawParams } from "@/components/list-filters";
 import { ListPager, pageHref } from "@/components/list-pager";
+import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { ProposalCard } from "@/components/playbook-loop-panels";
 import { errorSentences } from "@/lib/error-messages";
+import { allowedTaskActions } from "@/lib/improvement-actions";
 import { LIST_SPECS, parseListParams } from "@/lib/list-query";
 import { pipelineScope } from "@/lib/list-scope";
 import {
@@ -17,6 +19,7 @@ import {
   improvementTaskProjectId,
   getPlaybook,
   getPlaybookProposal,
+  getSessionById,
   listProjectsForUser,
   listTasksMergedInto,
   pageImprovementTasks
@@ -71,6 +74,8 @@ export default async function ImprovementPipelinePage({
   const selectedTask = taskId ? getImprovementTask(taskId) : tasks[0];
   // A CI watch task quotes the project's logs, with its run and commit: only the project's members read those.
   const hideText = selectedTask?.sourceSessionId === CI_WATCH_SOURCE && !scope.memberProjectIds.includes(selectedTask.projectId ?? "");
+  const dispatchSession = selectedTask?.dispatchSessionId ? getSessionById(selectedTask.dispatchSessionId) : undefined;
+  const actions = selectedTask ? allowedTaskActions(selectedTask, Boolean(dispatchSession)) : undefined;
   const listParams: RawParams = Object.fromEntries(Object.entries(params).filter(([name]) => name !== "taskId" && !TRANSIENT_PARAMS.includes(name)));
   const taskHref = (id: string) => `${pageHref("/improvement-pipeline", { ...listParams, filter }, "", text("cursor"))}&taskId=${encodeURIComponent(id)}`;
 
@@ -178,30 +183,39 @@ export default async function ImprovementPipelinePage({
                   </div>
                 </>
               )}
-              <TriageDetail task={selectedTask} />
+              <TriageDetail task={selectedTask} mayRequeue={Boolean(actions?.requeue)} />
               {selectedTask.type === "playbook_update" ? <PlaybookUpdateDetail task={selectedTask} /> : null}
               <div className="flex flex-wrap gap-2">
                 {selectedTask.type === "playbook_update" ? null : selectedTask.autoVerified ? (
                   <p className="border border-success bg-success/10 px-3 py-2 text-xs font-semibold text-success">
                     Auto-Verified Task: moved to deployed automatically.
                   </p>
-                ) : (
+                ) : actions?.decide ? (
                   <>
                     <form action={updateTaskStatusAction}>
                       <input type="hidden" name="taskId" value={selectedTask.id} />
                       <input type="hidden" name="status" value="deployed" />
-                      <button type="submit" className="rf-button-primary">
+                      <PendingSubmitButton pendingLabel="Saving..." className="rf-button-primary">
                         Approve Manual Deployment
-                      </button>
+                      </PendingSubmitButton>
                     </form>
                     <form action={updateTaskStatusAction}>
                       <input type="hidden" name="taskId" value={selectedTask.id} />
                       <input type="hidden" name="status" value="rejected" />
-                      <button type="submit" className="border border-danger px-3 py-2 text-xs font-semibold uppercase tracking-wider text-danger hover:bg-danger hover:text-black">
+                      <PendingSubmitButton pendingLabel="Saving..." className="border border-danger px-3 py-2 text-xs font-semibold uppercase tracking-wider text-danger hover:bg-danger hover:text-black">
                         Reject
-                      </button>
+                      </PendingSubmitButton>
                     </form>
                   </>
+                ) : (
+                  <ClosedState
+                    task={selectedTask}
+                    sessionHref={
+                      dispatchSession && scope.memberProjectIds.includes(dispatchSession.projectId)
+                        ? `/projects/${encodeURIComponent(dispatchSession.projectId)}/sessions/${encodeURIComponent(dispatchSession.id)}`
+                        : undefined
+                    }
+                  />
                 )}
               </div>
             </div>
@@ -214,8 +228,35 @@ export default async function ImprovementPipelinePage({
   );
 }
 
+/** Why the selected task has no Approve or Reject. */
+function ClosedState({ task, sessionHref }: { task: ImprovementTask; sessionHref?: string }) {
+  if ((task.status === "approved" || task.status === "testing") && task.dispatchSessionId) {
+    const sentence = "This task is being worked on in a session. It is decided there.";
+    return (
+      <p className="text-xs text-muted">
+        {sessionHref ? (
+          <a href={sessionHref} className="text-accent">
+            {sentence}
+          </a>
+        ) : (
+          sentence
+        )}
+      </p>
+    );
+  }
+  const sentence =
+    task.status === "queued" && task.dispatchState === "planning"
+      ? "A plan is being written for this task."
+      : task.status === "deployed"
+        ? "This task is already deployed."
+        : task.status === "rejected"
+          ? "This task was rejected."
+          : "This task's state cannot be read, so it cannot be changed here.";
+  return <p className="text-xs text-muted">{sentence}</p>;
+}
+
 /** What queue triage did with a task: its merge and close links (same project only) and any question it is waiting on. */
-function TriageDetail({ task }: { task: ImprovementTask }) {
+function TriageDetail({ task, mayRequeue }: { task: ImprovementTask; mayRequeue: boolean }) {
   const projectId = improvementTaskProjectId(task);
   const inProject = (other: ImprovementTask | undefined) => (other && projectId && improvementTaskProjectId(other) === projectId ? other : undefined);
   const linked = (id: string | undefined) => inProject(id ? getImprovementTask(id) : undefined);
@@ -256,13 +297,13 @@ function TriageDetail({ task }: { task: ImprovementTask }) {
           </ul>
         </div>
       ) : null}
-      {task.mergedIntoTaskId || task.closedAsFixedByTaskId ? (
+      {mayRequeue ? (
         <form action={updateTaskStatusAction}>
           <input type="hidden" name="taskId" value={task.id} />
           <input type="hidden" name="status" value="queued" />
-          <button type="submit" className="rf-button-secondary">
+          <PendingSubmitButton pendingLabel="Saving..." className="rf-button-secondary">
             Requeue
-          </button>
+          </PendingSubmitButton>
         </form>
       ) : null}
     </div>

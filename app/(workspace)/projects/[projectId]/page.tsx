@@ -22,7 +22,6 @@ import {
   listAutopilotAudit,
   listUsers,
   isProjectInitializationRequired,
-  listAgents,
   listDocumentationNodes,
   listRepositoriesForProject,
   countSessions,
@@ -60,7 +59,6 @@ export default async function ProjectOverviewPage({
   const repositories = listRepositoriesForProject(projectId);
   const recentSessions = pageSessions(scope, { projectId }, { limit: 5 }).items;
   const recentDocumentationNodes = listDocumentationNodes(projectId).slice(0, 5);
-  const activeAgentCount = listAgents().filter((agent) => agent.isActive).length;
   const settings = getProjectSettings(projectId);
   const requiresInitialization = isProjectInitializationRequired(projectId);
   const audit = listAutopilotAudit(projectId, 15);
@@ -116,7 +114,7 @@ export default async function ProjectOverviewPage({
           </Link>
         </div>
 
-        <div className="mt-6 grid gap-4 md:grid-cols-4">
+        <div className="mt-6 grid gap-4 md:grid-cols-3">
           <div className="rf-panel p-4">
             <p className="text-[10px] uppercase tracking-wider text-muted">Repositories</p>
             <p className="text-2xl font-semibold">{repositories.length}</p>
@@ -124,10 +122,6 @@ export default async function ProjectOverviewPage({
           <div className="rf-panel p-4">
             <p className="text-[10px] uppercase tracking-wider text-muted">Sessions</p>
             <p className="text-2xl font-semibold">{sessionCount}</p>
-          </div>
-          <div className="rf-panel p-4">
-            <p className="text-[10px] uppercase tracking-wider text-muted">Agents</p>
-            <p className="text-2xl font-semibold text-accent">{activeAgentCount}</p>
           </div>
           <div className="rf-panel p-4">
             <p className="text-[10px] uppercase tracking-wider text-muted">Success Rate</p>

@@ -10,8 +10,8 @@ Playbooks are not part of `SPEC.md`; this document and `IMPLEMENTATION_PLAN.md` 
 ## Concepts
 
 **Playbook** (template): id, name, description, category (`orchestrator | monitoring | devops | improvement | feature | meta`),
-project, enabled, trigger (`cron` with a 5-field UTC expression, or `manual`), agent (its system prompt is used, with the
-playbook's own instructions appended), a prompt template with `{{variables}}`, context collectors, a data window in
+project, enabled, trigger (`cron` with a 5-field UTC expression, or `manual`), instructions (appended to fixed base
+instructions), a prompt template with `{{variables}}`, context collectors, a data window in
 hours, a budget (`maxBudgetUsd`, `maxTurns`, `timeoutMinutes`), optional `model` and `effort`, and an optional free-text
 input (`requiresInput`, exposed as `{{input}}`).
 
@@ -176,7 +176,7 @@ While the project's daily cycle workflow is active it replaces the once-a-day cr
 ## The templates
 
 Seeded once per template for project `p-recursive-factory` (skipped if it does not exist; edits are never overwritten and
-deleted templates are not resurrected), all using agent `a-fullstack`. Only the orchestrator and the Playbook Reviewer are
+deleted templates are not resurrected; nothing is seeded while the stored `a-fullstack` setup record is missing). Only the orchestrator and the Playbook Reviewer are
 enabled; the first six are the original templates, the last two are the self-improvement loop's meta playbooks.
 
 1. **Daily Orchestrator** — orchestrator, `0 7 * * *`, about $1. Reads every collector. Acts as the application's

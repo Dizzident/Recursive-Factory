@@ -277,7 +277,7 @@ describe("the discussion and who wins", () => {
 
 describe("tasks the review may not change", () => {
   it("never lowers or closes a person's task and leaves dispatched tasks alone", async () => {
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "x" });
     const manual = automaticTask("Asked for by a person", { trigger: "manual" });
     const operator = createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: "operator-2026-12-22-x", title: "Filed by the operator", detail: "d", recommendation: "r", priority: 50 })!;
     const reflected = createImprovementTaskFromPlaybook({ projectId: PROJECT, title: "Unknown origin", detail: "d", recommendation: "r", priority: 50 })!;
@@ -500,7 +500,7 @@ describe("asking before a task starts", () => {
 
   it("keeps the review's notes apart from send-back notes", () => {
     const task = automaticTask("Speed up the list page");
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "x" });
     patchImprovementTask(task.id, { ownerNotes: ["Owners' review: raised from 50 to 70. Slow.", "old send-back"] });
     const brief = buildSessionBrief([getImprovementTask(task.id)!]);
     expect(brief).toMatch(/sent an earlier plan for this task back[\s\S]*- old send-back/);
@@ -721,7 +721,7 @@ describe("ways past the rules that must stay shut", () => {
   it("marks a concern raised from work a person's message reached", async () => {
     const task = automaticTask("From the chat");
     patchImprovementTask(task.id, { askBeforeStart: { reason: "r", categories: [], personInfluenced: true } });
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "x" });
     patchSession(session.id, { dispatchedTaskIds: [task.id] });
     const claude = fake({});
     const record = createOwnerRun({ playbookId: owners.architect.id, record: { kind: "review", question: "s", sessionId: session.id, asker: { type: "system" } } })!;

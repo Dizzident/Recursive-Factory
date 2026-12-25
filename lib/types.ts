@@ -76,7 +76,8 @@ export interface Session {
   id: string;
   projectId: string;
   userId: string;
-  agentId: string;
+  /** Stored by records from before agents were removed; new records carry none. */
+  agentId?: string;
   type: "user_driven" | "self_reflective" | "improvement" | "security" | "bug_fix";
   status: "refining" | "approved" | "executing" | "completed" | "failed";
   initialPrompt: string;
@@ -260,14 +261,6 @@ export interface Agent {
   isActive: boolean;
   draft: boolean;
   updatedAt: string;
-}
-
-export interface AgentVersionNote {
-  id: string;
-  agentId: string;
-  version: string;
-  note: string;
-  createdAt: string;
 }
 
 export interface ServiceRepository {
@@ -609,7 +602,8 @@ export interface Playbook {
   projectId: string;
   enabled: boolean;
   trigger: PlaybookTrigger;
-  agentId: string;
+  /** As on Session: new records carry none. */
+  agentId?: string;
   /** Playbook-specific instructions appended after the agent's system prompt. */
   instructions: string;
   /** Prompt with {{variables}}; collector output is available as {{collector_id}} plus {{now}}, {{project_name}}, {{window_hours}}, {{input}}. */

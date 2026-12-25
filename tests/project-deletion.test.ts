@@ -43,7 +43,7 @@ import { makeTempDir } from "./temp";
 /** A project with one of every autonomy record, including a failure counter for each kind of record it can point at. */
 function seedAutonomyData(name: string) {
   const projectId = createProject({ name, description: name, githubOrg: "recursive-factory", createdByUserId: "u-admin" }).id;
-  const sessionId = createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: name }).id;
+  const sessionId = createSession({ projectId, userId: "u-admin", initialPrompt: name }).id;
   const playbook = createPlaybook(playbookInput({ projectId }));
   if (!playbook.ok) {
     throw new Error("playbook not created");
@@ -198,7 +198,6 @@ describe("project deletion", () => {
     createSession({
       projectId: project.id,
       userId: "u-admin",
-      agentId: "a-fullstack",
       initialPrompt: "Should remain after remote delete failure"
     });
 
@@ -376,7 +375,7 @@ describe.skipIf(process.getuid?.() === 0)("worktrees on project deletion", () =>
   /** A project with a shared checkout, one session worktree and the integration worktree. */
   async function seed(name: string) {
     const projectId = createProject({ name, description: "d", githubOrg: "recursive-factory", createdByUserId: "u-admin" }).id;
-    const sessionId = createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: name }).id;
+    const sessionId = createSession({ projectId, userId: "u-admin", initialPrompt: name }).id;
     const { sharedRepoPath } = projectCheckoutPaths(root, projectId);
     mkdirSync(sharedRepoPath, { recursive: true });
     writeDefaultGitIdentity(ensureProjectUnixIdentity(projectId));

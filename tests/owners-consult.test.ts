@@ -164,7 +164,7 @@ describe("the code an owner reads", () => {
     expect(ownerCodeRoot(projectId)).toBe(integration);
     const worktree = tempDir("rf-owner-wt-");
     writeFileSync(join(worktree, ".git"), "gitdir: elsewhere\n");
-    const session = createSession({ projectId: "p-recursive-factory", userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+    const session = createSession({ projectId: "p-recursive-factory", userId: "u-admin", initialPrompt: "x" });
     patchSession(session.id, { worktreePath: worktree });
     expect(ownerCodeRoot(projectId, session.id)).toBe(worktree);
     // A session whose worktree is gone falls back to the integration worktree.

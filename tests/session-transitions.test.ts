@@ -12,7 +12,6 @@ function newSession(prompt: string) {
   return createSession({
     projectId: "p-recursive-core",
     userId: "u-admin",
-    agentId: "a-fullstack",
     initialPrompt: prompt
   });
 }

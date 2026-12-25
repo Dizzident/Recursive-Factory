@@ -8,6 +8,7 @@ vi.mock("@/lib/claude/one-shot", async (importOriginal) => ({
   runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" }))
 }));
 
+import { FULL_STACK_INSTRUCTIONS } from "@/lib/developer-profile";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { dispatchApprovedTasks, allowOverBudget, areaOf, buildSessionBrief, dispatchProject, groupTasks, launchBatch, MAX_BATCH_SIZE, releaseRejectedSession, onSessionAccepted, runDispatcherOnce, startWaitingSessions } from "@/lib/autonomy/dispatcher";
 import { setProjectMaxParallelSessions, recordClaudeUsage, createImprovementTaskFromPlaybook, getImprovementTask, patchImprovementTask, getSessionById, listAttentionItems, listAutopilotAudit, listSessionsForProject } from "@/lib/mock-db";
@@ -72,11 +73,14 @@ describe("grouping queued tasks", () => {
 describe("dispatching to a session", () => {
   it("plans, approves a routine plan and starts the agent; tasks become testing", async () => {
     const queued = task("Tidy lib/a.ts");
-    const result = await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
+    const planRunner = vi.fn(plan());
+    const result = await dispatchProject(PROJECT, { planRunner, startAgent });
     expect(result).toMatchObject({ status: "dispatched", plan: "approved", taskIds: [queued.id] });
+    expect((planRunner.mock.calls[0] as unknown as [{ systemPrompt?: string }])[0].systemPrompt).toBe(FULL_STACK_INSTRUCTIONS);
     expect(startAgent).toHaveBeenCalledTimes(1);
     const sessionId = (result as { sessionId: string }).sessionId;
-    expect(getSessionById(sessionId)).toMatchObject({ projectId: PROJECT, type: "improvement", status: "approved", dispatchedTaskIds: [queued.id], agentId: "a-fullstack" });
+    expect(getSessionById(sessionId)).toMatchObject({ projectId: PROJECT, type: "improvement", status: "approved", dispatchedTaskIds: [queued.id] });
+    expect(getSessionById(sessionId)).not.toHaveProperty("agentId");
     expect(getImprovementTask(queued.id)).toMatchObject({ status: "testing", dispatchSessionId: sessionId });
   });
 

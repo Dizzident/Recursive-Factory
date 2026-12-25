@@ -313,7 +313,7 @@ describe("recovery and the host (section 27)", () => {
 
 describe("schema v9 columns", () => {
   it("existing runtime sessions are not host-owned until the host reports them", async () => {
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "x" });
     setSessionPlan(session.id, "Steps:\n1. x");
     expect(listRuntimeSessionsForAppSession(session.id)).toEqual([]);
     const host = await mockHost();

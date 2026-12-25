@@ -17,6 +17,19 @@ import type {
  * A profile only adds strictness to the finished-work gate; it never lets anything through that would ask without it.
  */
 
+/**
+ * The base instructions Claude is given for planning, reflection, playbook runs, owner runs and the Team Manager. Fixed text, not a
+ * profile field: they are the two sentences the seeded agent records held before agents were removed (decision record
+ * in docs/decisions).
+ */
+export const FULL_STACK_INSTRUCTIONS = "You are a pragmatic full stack engineer. Always produce implementation plan then execute.";
+export const SECURITY_INSTRUCTIONS = "You are a security engineer focused on exploitability and mitigations.";
+
+/** The security sentence for the Security owner and for records that stored the old Security Audit agent. */
+export function baseInstructions(record: { agentId?: string; templateKey?: string } = {}): string {
+  return record.agentId === "a-security" || record.templateKey === "security-owner" ? SECURITY_INSTRUCTIONS : FULL_STACK_INSTRUCTIONS;
+}
+
 export const RULE_MODES: readonly DeveloperRuleMode[] = ["report", "enforce"];
 export const UNMATCHED_MODES: readonly UnmatchedFileMode[] = ["note", "report", "enforce"];
 export const RULE_CHECKS: readonly DeveloperRuleCheck[] = ["typecheck", "test", "lint"];

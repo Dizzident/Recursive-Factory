@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { AutopilotActivity } from "@/components/autopilot-activity";
 import { ListFilters, type RawParams } from "@/components/list-filters";
 import { ListPager } from "@/components/list-pager";
+import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
 import {
@@ -15,11 +16,12 @@ import {
   TASK_DISPATCH_TYPES
 } from "@/lib/autonomy/policy";
 import { canChangePolicy, isPolicyPreset, loadPolicy } from "@/lib/autonomy/policy-store";
+import { getDispatchPause } from "@/lib/dispatch/pause";
 import { LIST_SPECS, parseListParams } from "@/lib/list-query";
 import { memberScope } from "@/lib/list-scope";
 import { getProjectById, getProjectMaxParallelSessions, getSystemSettings, listUsers, pageAuditEntries } from "@/lib/mock-db";
 import { PARALLEL_SESSIONS_NOTE } from "@/lib/parallel/limits";
-import { savePolicyAction, saveParallelSessionsAction } from "./actions";
+import { savePolicyAction, saveParallelSessionsAction, setDispatchPauseAction } from "./actions";
 
 const SELECT = "rf-input";
 
@@ -34,6 +36,7 @@ export default async function AutonomyPage({
     requested?: string;
     error?: string;
     parallelSaved?: string;
+    pauseSaved?: string;
     audit_type?: string;
     audit_from?: string;
     audit_to?: string;
@@ -58,6 +61,7 @@ export default async function AutonomyPage({
   const auditRequest = parseListParams("audit", rawQuery, "audit_");
   const audit = pageAuditEntries(memberScope(user), projectId, auditRequest.filters, auditRequest.page);
   const userNames = new Map(listUsers().map((entry) => [entry.id, entry.username]));
+  const pause = getDispatchPause(projectId);
   const currentLabel = policy.label === "custom" ? "Custom" : PRESET_DESCRIPTIONS[policy.label].name;
 
   return (
@@ -74,7 +78,14 @@ export default async function AutonomyPage({
         </p>
       ) : null}
       {query.parallelSaved ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Parallel sessions saved.</p> : null}
-      {query.error === "parallel_forbidden" ? (
+      {/* The message follows the stored state, so an old address cannot claim a pause that has ended. */}
+      {query.pauseSaved === "pause" && pause ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">New work is paused.</p> : null}
+      {query.pauseSaved === "resume" && !pause ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">New work has resumed.</p> : null}
+      {query.error === "pause_forbidden" || query.error === "invalid_pause" ? (
+        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
+          {query.error === "pause_forbidden" ? "Only an administrator of this project can pause or resume new work." : "The pause was not changed. Reload the page and try again."}
+        </p>
+      ) : query.error === "parallel_forbidden" ? (
         <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Only an administrator or power user of this project can change parallel sessions.</p>
       ) : query.error ? (
         <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">That setting was not valid. Parallel sessions must be a whole number from 1 to 32.</p>
@@ -90,6 +101,30 @@ export default async function AutonomyPage({
           <p className="mt-3 text-xs text-warning">You can look at these settings. Changing them is sent to an administrator for approval.</p>
         ) : null}
       </div>
+
+      <form action={setDispatchPauseAction} className="rf-panel space-y-3 p-5" id="pause">
+        <input type="hidden" name="projectId" value={projectId} />
+        <input type="hidden" name="intent" value={pause ? "resume" : "pause"} />
+        <h2 className="text-lg uppercase tracking-wider text-accent">New work</h2>
+        {pause ? (
+          <p role="status" className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">
+            New work is paused{pause.since ? ` since ${new Date(pause.since).toLocaleString()}` : ""}
+            {pause.byUserId ? ` by ${userNames.get(pause.byUserId) ?? "a removed user"}` : ""}. {pause.reason}
+          </p>
+        ) : (
+          <p className="text-sm text-muted">New work is not paused.</p>
+        )}
+        <p className="max-w-3xl text-sm text-muted">
+          While paused, the app plans no queued tasks and starts no approved session on its own. Work already under way carries on, and playbooks still run.
+        </p>
+        {user.role === "admin" ? (
+          <PendingSubmitButton pendingLabel="Saving..." className={pause ? "rf-button-primary" : "rf-button-secondary"}>
+            {pause ? "Resume" : "Pause new work"}
+          </PendingSubmitButton>
+        ) : (
+          <p className="text-xs text-warning">Only an administrator of this project can change this.</p>
+        )}
+      </form>
 
       <form action={saveParallelSessionsAction} className="rf-panel space-y-3 p-5" id="parallel-sessions">
         <input type="hidden" name="projectId" value={projectId} />

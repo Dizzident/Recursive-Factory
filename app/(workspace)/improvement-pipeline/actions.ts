@@ -7,7 +7,7 @@ import { requireProjectAccess } from "@/lib/access-control";
 import { requireRole } from "@/lib/auth";
 import { errorCodes } from "@/lib/error-messages";
 import { getLogger } from "@/lib/logging/logger";
-import { getImprovementTask, improvementTaskProjectId, getPlaybook, getPlaybookProposal, updateImprovementTaskStatus } from "@/lib/mock-db";
+import { getImprovementTask, improvementTaskProjectId, getPlaybook, getPlaybookProposal, applyPipelineDecision } from "@/lib/mock-db";
 import { canAccessPlaybookProject } from "@/lib/playbooks/access";
 import { approveProposalAndSchedule, rejectProposal } from "@/lib/playbooks/service";
 import type { ImprovementTask } from "@/lib/types";
@@ -43,8 +43,11 @@ export async function updateTaskStatusAction(formData: FormData) {
       redirect(`/improvement-pipeline?taskId=${encodeURIComponent(taskId)}&error=use_proposal_actions`);
     }
 
-    updateImprovementTaskStatus(taskId, status);
     setMeta({ taskId, status });
+    if (!applyPipelineDecision(taskId, status)) {
+      setMeta({ rejected: "task_state_refused" });
+      redirect(`/improvement-pipeline?taskId=${encodeURIComponent(taskId)}&error=task_state_refused`);
+    }
     redirect(`/improvement-pipeline?taskId=${encodeURIComponent(taskId)}&filter=all&toast=task_updated`);
   });
 }

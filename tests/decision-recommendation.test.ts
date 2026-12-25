@@ -105,7 +105,7 @@ let counter = 0;
 function planSession(planText: string) {
   counter += 1;
   const task = createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: `advice-${counter}`, title: `Advice ${counter}`, detail: "d", recommendation: "Tidy the list" })!;
-  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Improve" });
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Improve" });
   setSessionPlan(session.id, planText);
   patchSession(session.id, { dispatchedTaskIds: [task.id] });
   return session;
