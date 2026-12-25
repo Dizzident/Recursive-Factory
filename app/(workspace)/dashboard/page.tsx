@@ -21,6 +21,7 @@ import {
   pageInvestigations,
   pageSessions
 } from "@/lib/mock-db";
+import { isSlotReserved, planWaitsForPerson } from "@/lib/parallel/capacity";
 import { sessionStatusLabel } from "@/lib/session-status";
 import { tokensForRuns } from "@/lib/workflows/view/model";
 import { workflowSnapshot } from "@/lib/workflows/view/snapshot";
@@ -50,12 +51,31 @@ export default async function DashboardPage({
   } while (cursor);
   const runningCount = countSessions(scope, { status: "executing" });
   const liveCount = runningCount - stalledCount;
-  const plansAwaitingApproval = countSessions(scope, { status: "approved" });
-  const queuedImprovements = countImprovementTasks(pipelineScope(user), { status: "queued" });
-  const pendingApprovals = plansAwaitingApproval + queuedImprovements;
+  // Approved plans that need no answer. One with an open plan question is on the card, so in neither group.
+  let waitingToStart = 0;
+  let toApprove = 0;
+  cursor = undefined;
+  do {
+    const approved = pageSessions(scope, { status: "approved" }, { limit: MAX_PAGE_SIZE, cursor });
+    for (const session of approved.items) {
+      if (planWaitsForPerson(session)) continue;
+      if (session.autoStart) waitingToStart += 1;
+      // The autopilot saves its plans as approved before the owners have reviewed them: not ones to approve here.
+      else if (!session.dispatchedTaskIds?.length && !isSlotReserved(session.id)) toApprove += 1;
+    }
+    cursor = approved.nextCursor;
+  } while (cursor);
+  const queuedTasks = countImprovementTasks(pipelineScope(user), { status: "queued" });
+  const otherWork = [
+    queuedTasks ? `${queuedTasks} ${queuedTasks === 1 ? "task" : "tasks"} queued` : "",
+    waitingToStart ? `${waitingToStart} ${waitingToStart === 1 ? "plan" : "plans"} waiting to start` : "",
+    toApprove ? `${toApprove} ${toApprove === 1 ? "plan" : "plans"} to approve in Sessions` : ""
+  ].filter(Boolean).join(" · ");
   const projectNames = new Map(projects.map((project) => [project.id, project.name]));
   const rawQuery: RawParams = params;
   const inbox = attentionScope(user);
+  // The questions "Needs your decision" lists for this viewer, whatever that panel is filtered or paged to.
+  const pendingApprovals = countAttentionItems(inbox, { status: "open", kind: "decision" });
   const panel = (prefix: "dec_" | "att_", kind: "decision" | "info", defaultLimit: number) => {
     const { filters, page: request } = parseListParams("attention", rawQuery, prefix);
     const where = { ...filters, status: "open", kind } as Filters & { kind: "decision" | "info" };
@@ -116,6 +136,7 @@ export default async function DashboardPage({
         <article className="rf-panel rf-clip p-5">
           <h2 className="text-xs uppercase tracking-wider text-muted">Running Sessions</h2>
           <p className="mt-2 text-3xl font-bold text-success">{String(liveCount).padStart(3, "0")}</p>
+          {otherWork ? <p className="mt-1 text-xs text-muted">{otherWork}</p> : null}
         </article>
         <article className="rf-panel rf-clip p-5">
           <h2 className="text-xs uppercase tracking-wider text-muted">Pending Approvals</h2>
