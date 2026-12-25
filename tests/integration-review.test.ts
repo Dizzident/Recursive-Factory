@@ -336,6 +336,7 @@ describe("the review of a merge, with real git", () => {
     expect(getSessionById(id)!.status).toBe("executing");
     expect(agentStart.mock.calls[0][0].message).toContain("Add the missing check.");
     expect(agentStart.mock.calls[0][0].message).toContain("git merge rf/integration");
+    expect(agentStart.mock.calls[0][0].message).toMatch(/other cases of that rule/);
   });
 
   it("stops sending work back after the retry limit", async () => {

@@ -1082,3 +1082,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-821: `scripts/host-updater.sh` runs git as the deploy checkout's non-root owner, without the `safe.directory` override, and refuses a root-owned checkout (`tests/host-updater.test.ts`)
 - [ ] it-821 (operator): reinstall the script on the server and check one real pass there (the owner can read everything and `git status` prints no warnings); not run from a session
 - [x] it-628 (s-1485): the unused session status `pending_input` is removed (data schema 30 moves existing rows to `refining`); the dashboard counts and lists executing sessions only (`tests/pending-input-upgrade.test.ts`, `tests/session-status.test.tsx`)
+
+## it-866: fix every case of a reviewer's rule (s-1494, 2026-12-24)
+
+- [x] it-866: the owners' send-back and the `changes_requested` hand-back ask the builder to name the rule behind each point, fix and test its other cases in its own change and list what it searched (prompt text only; `tests/review-send-back-rule.test.ts`)

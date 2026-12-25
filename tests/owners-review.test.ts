@@ -33,6 +33,7 @@ import { answerDecisionItem, setSessionPlan } from "@/lib/mock-db";
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { makeTempDir } from "./temp";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { REVIEW_RULE_INSTRUCTION } from "@/lib/integration-state";
 
 const hasScript = () => true;
 
@@ -171,9 +172,10 @@ describe("owner review gate on finished work", () => {
     const message = (startAgent.mock.calls[0] as unknown as [{ message: string }])[0].message;
     expect(message).not.toContain("APPROVER-NOTE");
     const lines = message.split("\n");
-    expect(lines).toHaveLength(4);
+    expect(lines).toHaveLength(5);
     expect(lines.slice(1, 3)).toEqual(["- Architect: ONLY-REASON", ""]);
     expect(lines[3]).toMatch(/^Fix each point in your worktree/);
+    expect(lines[4]).toBe(REVIEW_RULE_INSTRUCTION);
   });
 
   it("reviews a finished turn once: while its decision is open, later scans do not run the owners again", async () => {
