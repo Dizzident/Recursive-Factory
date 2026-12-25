@@ -1,4 +1,4 @@
-# 0049. Up to three sessions at once may change the threat model or the decision records
+# 0050. Up to three sessions at once may change the threat model or the decision records
 
 - **Status:** accepted
 - **Date:** 2026-12-25

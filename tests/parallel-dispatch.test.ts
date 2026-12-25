@@ -360,7 +360,7 @@ describe("documents whose sessions run one at a time", () => {
     ["docs/decisions/0040-a.md", "docs/decisions/0041-b.md", "serial:docs/decisions"],
     ["docs/decisions/0040-a.md", "docs/decisions/README.md", "serial:docs/decisions"],
     ["docs/decisions/", "docs/decisions/0041-b.md", "serial:docs/decisions"]
-  ])("a plan changing %s runs beside two sessions changing %s and waits when three do (docs/decisions/0049)", (mine, theirs, named) => {
+  ])("a plan changing %s runs beside two sessions changing %s and waits when three do (docs/decisions/0050)", (mine, theirs, named) => {
     running([theirs, "lib/aaa.ts"]);
     running([theirs, "lib/ccc.ts"]);
     expect(startBlocker(planned([mine, "lib/bbb.ts"]))).toBeUndefined();
