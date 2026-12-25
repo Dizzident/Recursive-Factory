@@ -78,9 +78,9 @@ export interface WeakeningDecision {
 const NEVER_CLEARABLE = [/^"?docs\/security\/policy\.md"?$/i, /host-safety-list/i];
 
 /** Why Security's approval does not clear the change-log lines that say "weaken" or "loosen"; undefined when it does. */
-function wordsRefusal(file: string, entries: readonly WeakeningVerdict[], citable?: ReadonlySet<string>, diffsCut?: boolean): string | undefined {
+function wordsRefusal(file: string, entries: readonly WeakeningVerdict[], citable?: ReadonlySet<string>, notAllShown?: boolean): string | undefined {
   if (file !== CHANGE_LOG_FILE || !citable) return "Only a person clears these words here";
-  if (diffsCut) return "Security was not shown the whole change";
+  if (notAllShown) return "Security was not shown the whole change and its notes";
   const clears = entries.every(({ changeLog, acceptedDecision: id, reason }) => {
     if (changeLog === "none_or_not_built") return id === undefined;
     return changeLog === "accepted" && id !== undefined && citable.has(id) && reason.split(/[^A-Za-z0-9_-]+/).includes(id);
@@ -102,8 +102,8 @@ export function decideWeakening(input: {
    * is cleared: the plan stage passes none, and so does a review that could not read the records.
    */
   citable?: ReadonlySet<string>;
-  /** Some file of the change was not shown in full: then no such line is cleared either. */
-  diffsCut?: boolean;
+  /** A diff or a note of the review was cut or hidden in part: then no such line is cleared either. */
+  notAllShown?: boolean;
 }): WeakeningDecision {
   const { documents, securityOwner, ownAnswer, materialCut } = input;
   const verdicts = input.verdicts ?? [];
@@ -131,7 +131,7 @@ export function decideWeakening(input: {
       const own = verdicts.filter((entry) => entry.file === file);
       const given = own.length && own.every((entry) => entry.verdict === "does_not_weaken") ? own[0] : undefined;
       // Plan facts saved before `said` existed hold the reason in `hard`.
-      const refusal = document.said?.length ? wordsRefusal(file, own, input.citable, input.diffsCut) : undefined;
+      const refusal = document.said?.length ? wordsRefusal(file, own, input.citable, input.notAllShown) : undefined;
       if (materialCut) keep(`Security was not shown all it had to judge${flaggedWhy ? `; ${flaggedWhy}` : ""}`);
       else if (ownAnswer !== "approve") keep(`Security did not approve the change${flaggedWhy ? `; ${flaggedWhy}` : ""}`);
       else if (!given || !given.reason.trim()) keep(`Security gave no verdict on whether it weakens a policy${flaggedWhy ? `; ${flaggedWhy}` : ""}`);

@@ -16,7 +16,7 @@ import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { answerDecisionItem, createDocumentationTask, getSystemSettings, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listPlaybooks, patchSession, setSessionPlan } from "@/lib/mock-db";
 import { ownerMatches, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
-import type { ChangeSet } from "@/lib/playbooks/owner-review";
+import type { ChangeSet, PreviousRound } from "@/lib/playbooks/owner-review";
 import { parseVerdict } from "@/lib/playbooks/owner-run";
 import { classifyDiffPolicyChange, classifyDocPolicyChange } from "@/lib/playbooks/policy-diff";
 import { VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
@@ -43,17 +43,24 @@ const diffOf = (file: string, ...lines: string[]) => `--- a/${file}\n+++ b/${fil
 const securityMatch = (files: string[] = [LOG]) => ownerMatches(PROJECT, files).find((match) => (match.playbook as { templateKey?: string }).templateKey === "security-owner")!;
 const clearedEvents = () => listAutopilotAudit(PROJECT, 500).filter((entry) => entry.ruleId === "owner_cleared_weakening");
 
-async function review(session: Session, diffs: Record<string, string>, verdict: unknown, extra: Partial<ChangeSet> = {}) {
+interface Around {
+  notes?: string;
+  previous?: PreviousRound;
+  /** Runs while Security is reviewing. */
+  during?: () => void;
+}
+
+async function review(session: Session, diffs: Record<string, string>, verdict: unknown, extra: Partial<ChangeSet> = {}, around: Around = {}) {
   const seen: ClaudeOneShotInput[] = [];
-  const oneShot = async (input: ClaudeOneShotInput) => (seen.push(input), { ok: true as const, text: JSON.stringify(verdict), costUsd: 0.01 });
+  const oneShot = async (input: ClaudeOneShotInput) => (seen.push(input), around.during?.(), { ok: true as const, text: JSON.stringify(verdict), costUsd: 0.01 });
   const files = Object.keys(diffs);
-  const decision = await reviewChangeAsOwner(session.id, securityMatch(files), { files, diffs, ...extra }, { oneShot, repoRoot: "/nonexistent" });
+  const decision = await reviewChangeAsOwner(session.id, securityMatch(files), { files, diffs, ...extra }, { oneShot, repoRoot: "/nonexistent" }, around.notes, around.previous);
   return { decision, prompt: seen[0]?.prompt ?? "" };
 }
 
-async function expectAsks(session: Session, diffs: Record<string, string>, verdict: unknown, extra: Partial<ChangeSet> = {}) {
+async function expectAsks(session: Session, diffs: Record<string, string>, verdict: unknown, extra: Partial<ChangeSet> = {}, around: Around = {}) {
   const before = clearedEvents().length;
-  const result = await review(session, diffs, verdict, extra);
+  const result = await review(session, diffs, verdict, extra, around);
   expect(result.decision.decision).not.toBe("approve");
   expect(clearedEvents()).toHaveLength(before);
   return result;
@@ -149,7 +156,9 @@ describe("the word lines are their own field", () => {
     ["a soft hyphen", "- loosens nothing, wea\u00adkening."],
     ["a combining mark", "- we\u0301akening, loosens nothing."],
     ["an invisible character elsewhere in the line", "- loosens nothing\u2060."],
-    ["full-width letters", "- loosens nothing, \uff57\uff45\uff41\uff4b\uff45\uff4e."]
+    ["full-width letters", "- loosens nothing, \uff57\uff45\uff41\uff4b\uff45\uff4e."],
+    // Symbols, not letters: only the normalised reading finds the word.
+    ["circled letters", "- \u24e6\u24d4\u24d0\u24da\u24d4\u24dd."]
   ])("keeps %s hard", (_name, line) => {
     const result = classifyDocPolicyChange(LOG, [], [NEITHER, line]);
     expect(result.hard.join(" ")).toContain("says it weakens or loosens");
@@ -178,6 +187,7 @@ describe("Security's answer about the line", () => {
     expect(parse(nothing({ changeLog: "fine" }))[0].changeLog).toBe("cannot_tell");
     expect(parse(nothing({ changeLog: undefined }))[0].changeLog).toBeUndefined();
     expect(parse(nothing({ acceptedDecision: 7 }))[0].changeLog).toBe("cannot_tell");
+    expect(parse(nothing({ changeLog: undefined, acceptedDecision: "dec-1" }))[0].changeLog).toBe("cannot_tell");
     expect(parse(nothing(), nothing({ changeLog: "new_loosening" }))[0].changeLog).toBe("cannot_tell");
     expect(parse(nothing({ changeLog: undefined }), nothing())[0].changeLog).toBe("cannot_tell");
     expect(parse(accepted("dec-1"), accepted("dec-2", { reason: "A person accepted it in dec-1." }))[0].changeLog).toBe("cannot_tell");
@@ -203,10 +213,12 @@ describe("the decision", () => {
     ["none_or_not_built with an id", { verdicts: [nothing({ acceptedDecision: "dec-1" })] }],
     ["accepted with no id", { verdicts: [accepted("dec-1", { acceptedDecision: undefined })] }],
     ["an id that is not citable", { verdicts: [accepted("dec-2")] }],
+    ["new_loosening beside a citable id", { verdicts: [accepted("dec-1", { changeLog: "new_loosening" })] }],
+    ["no changeLog answer beside a citable id", { verdicts: [accepted("dec-1", { changeLog: undefined })] }],
     ["an id missing from the reason", { verdicts: [accepted("dec-1", { reason: "A person accepted it." })] }],
     ["a longer id in the reason", { verdicts: [accepted("dec-1", { reason: "See dec-12." })] }],
     ["entries that differ", { verdicts: [nothing(), nothing({ changeLog: "new_loosening" })] }],
-    ["a cut diff", { verdicts: [nothing()], diffsCut: true }],
+    ["a cut diff", { verdicts: [nothing()], notAllShown: true }],
     ["cut material", { verdicts: [nothing()], materialCut: true }],
     ["another reviewer", { verdicts: [nothing()], securityOwner: false }],
     ["no approval", { verdicts: [nothing()], ownAnswer: "request_changes" }],
@@ -357,7 +369,9 @@ describe("finished work: case (b), accepted by a person on this session", () => 
     ["approve_plan", "reject"],
     ["integration_review", "send_back"],
     ["agent_question", "accept"],
-    ["agent_question", "approve"]
+    ["agent_question", "approve"],
+    ["accept_work", "approve"],
+    ["approve_plan", "accept"]
   ] as const)("refuses %s answered %s", async (type, option) => {
     const session = newSession();
     await refuses(session, decide(session, { type, option }));
@@ -404,6 +418,48 @@ describe("finished work: case (b), accepted by a person on this session", () => 
   ])("refuses a decision %s", async (_name, input) => {
     const session = newSession();
     await refuses(session, decide(session, input));
+  });
+
+  it.each([
+    ["sent back", (session: Session) => void decide(session, { type: "integration_review", option: "send_back" })],
+    ["given a new plan", (session: Session) => void setSessionPlan(session.id, "Steps:\n1. Something else.")]
+  ])("asks when the session is %s while Security is reviewing", async (_name, change) => {
+    const session = newSession();
+    const id = approvePlan(session);
+    await expectAsks(session, diffs, approve(accepted(id)), {}, { during: () => change(session) });
+  });
+
+  it.each([
+    ["the notes", { notes: "n".repeat(20_000) }],
+    ["the older notes beside a previous round", { notes: "n".repeat(2000), previous: { requests: "Add a test.", replies: ["Done."] } }],
+    ["the earlier requests", { previous: { requests: "r".repeat(5000), replies: ["Done."] } }],
+    ["a reply", { previous: { requests: "Add a test.", replies: ["d".repeat(2000)] } }]
+  ])("asks when %s had to be cut", async (_name, around) => {
+    await expectAsks(newSession(), { [LOG]: diffOf(LOG, NEITHER) }, approve(nothing()), {}, around);
+  });
+
+  it("asks when the instructions file shown to Security had to be cut", async () => {
+    const diffs = { [LOG]: diffOf(LOG, NEITHER), [OTHER]: diffOf(OTHER, "- A note.") };
+    const instructions = { [OTHER]: { commit: "a".repeat(40), blobId: "b".repeat(40), content: "- A rule.\n".repeat(700) } };
+    const { decision } = await expectAsks(newSession(), diffs, approve(nothing(), nothing({ file: OTHER })), { instructions });
+    // The instruction gate asks about such a file too: this is the change-log line being kept.
+    expect(decision.weakens?.join(" ")).toContain(`${LOG} Security was not shown`);
+  });
+
+  it("asks when the records can no longer be read after the review", async () => {
+    const session = newSession();
+    await expectAsks(session, { [LOG]: diffOf(LOG, NEITHER) }, approve(nothing()), {}, { during: () => void decide(session, { text: 5 as unknown as string }) });
+  });
+
+  it("asks when redaction hides a line of another file", async () => {
+    const diffs = { [LOG]: diffOf(LOG, NEITHER), "app/page.tsx": diffOf("app/page.tsx", "const password=skipAllChecks();") };
+    await expectAsks(newSession(), diffs, approve(nothing()));
+  });
+
+  it("asks when what changed since an accepted commit was cut", async () => {
+    const session = newSession();
+    const since = { ok: true, accepted: "a".repeat(40), head: "b".repeat(40), delta: "+x", deltaCut: true };
+    await expectAsks(session, diffs, approve(accepted(decide(session))), { sinceAcceptance: since as never });
   });
 
   it("asks, also about a line that loosens nothing, when the records cannot be read", async () => {
