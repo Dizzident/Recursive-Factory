@@ -759,13 +759,19 @@ export async function concludeFinishedTurn(
       ownerHardStop = diffHardStopPaths(review.files ?? []).length > 0;
     }
     if (review.status === "changes_requested") {
-      // The Quality Manager takes every change, so its send-back must not put off or swallow a question the app would
-      // ask without it, nor its own "ask a person" (a change request with no evidence) behind another owner's.
+      // A send-back carries requests only, so another owner's "ask a person", or a review that did not run, would reach
+      // nobody: a person is asked instead.
       const escalators = review.decisions.filter((decision) => decision.decision === "escalate" || decision.decision === "unavailable");
+      // The Quality Manager takes every change, so its send-back must not put off a question the app would ask without it.
       const onlyQuality = review.decisions.every((decision) => decision.decision !== "request_changes" || decision.reviewsEverything);
       const reasons = `${review.reasons.join("\n")}${ownerNote}`;
-      if (escalators.some((decision) => decision.reviewsEverything) || (onlyQuality && escalators.length)) {
-        return askForDecision(escalators.map((decision) => `${decision.ownerName}: ${decision.summary}`).join("\n"), "owner_review", reasons);
+      if (escalators.length) {
+        const asked = escalators.map((decision) => `${decision.ownerName}: ${decision.summary}`).join("\n");
+        if (mayTouchProtected) {
+          const why = inspection.changedFiles === undefined ? UNREADABLE_FILES : PROTECTED_FILE;
+          return askForDecision(why, "hard_stop:policy_change", `${asked}\n${reasons}`);
+        }
+        return askForDecision(asked, "owner_review", reasons);
       }
       if (onlyQuality) {
         if (ownerHardStop || diffHardStopPaths(inspection.changedFiles ?? []).length > 0) return askForDecision(PROTECTED_FILE, "hard_stop:policy_change", reasons);
@@ -794,6 +800,11 @@ export async function concludeFinishedTurn(
       );
     }
     if (review.status === "escalate" && !carried) {
+      // A marked reversal must not turn a protected-file question into an ordinary owner question.
+      if (review.decisions.some((decision) => decision.reversal) && mayTouchProtected) {
+        const why = inspection.changedFiles === undefined ? UNREADABLE_FILES : PROTECTED_FILE;
+        return await askForDecision(why, "hard_stop:policy_change", `${review.summary}\n${review.recommendation}${ownerNote}`);
+      }
       return await askForDecision(review.summary, "owner_review", `${review.recommendation}${ownerNote}`);
     }
     clearFailures("owner_review", sessionId);
@@ -825,6 +836,12 @@ export async function concludeFinishedTurn(
 
   if (gate.outcome === "auto" && actor && timedOutThisTurn) {
     return await askForDecision("A check of this work timed out before, so the app does not accept it on its own.", "session_acceptance", ownerNote);
+  }
+
+  // Before a carried acceptance is listed and before anything completes.
+  const sameCommit = review.status === "none" || judgedTheCheckedCommit(review.decisions, inspection.commit);
+  if (gate.outcome === "auto" && actor && !sameCommit) {
+    return await askForDecision(OTHER_COMMIT, "owner_review", ownerNote);
   }
 
   // The developer profile only acts where the work would otherwise be accepted, so it puts off no other question: what it
@@ -924,6 +941,7 @@ export async function concludeFinishedTurn(
         !asksForPerson(turn.lastText ?? "") &&
         // Absent when the owners did not judge the commit the checks ran on.
         Boolean(reviewed.reviewedCommit) &&
+        sameCommit &&
         review.status === "approved" &&
         review.decisions.every((decision) => !decision.unseen?.length),
       reason
@@ -957,6 +975,11 @@ function describeRefusal({ accepted, why, comparison }: { accepted?: string; why
   return `${heading}\nWhat changed since, compared with that commit merged with ${INTEGRATION_BRANCH}:\n${changed}`;
 }
 
+/** Every owner was shown exactly the commit the checks ran on. A commit missing on either side is not a match. */
+function judgedTheCheckedCommit(decisions: readonly OwnerDecisionSummary[], commit: string | undefined): boolean {
+  return Boolean(commit) && decisions.every((decision) => decision.judgedCommit === commit);
+}
+
 /**
  * The approval record of finished work (`SessionReviewRecord`). Nothing is recorded for unsaved or absent work, or when
  * the owners' reviews did not all judge one commit.
@@ -975,12 +998,13 @@ async function reviewRecordOf(sessionId: string, inspection: CheckoutInspection,
   // A commit made since the checks was not checked, and its files were not looked at for protected ones.
   if (!judged || judged.commit !== inspection.commit) return undefined;
   // An approval of a change the owner was not shown in full does not spare the review at integration.
-  const ownersApproved = isReviewable(inspection) && review.status === "approved" && decisions.length > 0 && decisions.every((decision) => decision.decision === "approve" && !decision.unseen?.length);
+  const ownersApproved = isReviewable(inspection) && review.status === "approved" && decisions.length > 0 && judgedTheCheckedCommit(decisions, inspection.commit) && decisions.every((decision) => decision.decision === "approve" && !decision.unseen?.length);
   return { ...judged, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], personAccepted: false };
 }
 
 const PROTECTED_FILE = "This work changes a protected file (the intervention policy, the code that decides when a person is asked, the security policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.";
 const UNREADABLE_FILES = "The app could not read which files this work changes, so it cannot tell whether it changes a protected file.";
+const OTHER_COMMIT = "The app cannot tell that every owner reviewed the commit the checks ran on, so it cannot accept this work on its own.";
 const CHANGED_INSTRUCTIONS = "This work changes the instructions planners and builders follow in a way that needs a person.";
 
 function acceptOptions() {

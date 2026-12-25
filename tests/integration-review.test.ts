@@ -618,6 +618,8 @@ describe("the review of a merge, with real git", () => {
       ["it asks for changes and an area owner escalates", plain, { quality: qualityChanges, security: escalate("AREA-ESCALATION") }, ["QUALITY-FINDING", "AREA-ESCALATION"]],
       ["it escalates and an area owner asks for changes", plain, { quality: escalate("QUALITY-ESCALATION"), security: areaChanges }, ["QUALITY-ESCALATION", "AREA-CHANGE"]],
       ["it is unavailable and an area owner asks for changes", plain, { quality: undefined, security: areaChanges }, ["Quality Manager:", "AREA-CHANGE"]],
+      ["an area owner asks for changes and another escalates", { "lib/mock-db.ts": "export const db = 2;\n" }, { quality: approve, architect: escalate("AREA-ESCALATION"), security: areaChanges }, ["AREA-ESCALATION", "AREA-CHANGE"]],
+      ["an area owner asks for changes and another is unavailable", { "lib/mock-db.ts": "export const db = 2;\n" }, { quality: approve, architect: undefined, security: areaChanges }, ["Architect:", "AREA-CHANGE"]],
       ["it asks for changes to a merge of a protected file", { [PROTECTED]: "export const t = 2;\n" }, { quality: qualityChanges }, ["QUALITY-FINDING", "protected files"]],
       ["it asks for changes and content cannot be read", { [AUTH]: "export const a = 2; // \u0000\n" }, { quality: qualityChanges }, ["QUALITY-FINDING", "could not read all"]]
     ])("holds the merge for a person when %s", async (_name, files, verdicts, concerns) => {
@@ -628,11 +630,8 @@ describe("the review of a merge, with real git", () => {
       for (const concern of concerns) expect(state(id).reviewRequests!.join("\n")).toContain(concern);
     });
 
-    it.each<[string, Verdicts]>([
-      ["only it asks for changes and nothing needs a person", { quality: qualityChanges }],
-      ["an area owner asks for changes as well as another's escalation", { quality: approve, architect: escalate("AREA-ESCALATION"), security: areaChanges }]
-    ])("still sends the work back when %s", async (_name, verdicts) => {
-      const { outcome } = await review(plain, verdicts);
+    it("still sends the work back when only it asks for changes and nothing needs a person", async () => {
+      const { outcome } = await review(plain, { quality: qualityChanges });
       expect(outcome).toMatchObject([{ result: "changes_requested" }]);
       expect(agentStart).toHaveBeenCalledTimes(1);
     });
@@ -1041,5 +1040,71 @@ describe("the v24 upgrade", () => {
       runDataUpgrades();
       expect(getDataSchemaVersionForTests()).toBe(CURRENT_DATA_SCHEMA_VERSION);
     }
+  });
+});
+
+describe("requests of several owners at a merge, with real git", () => {
+  const MARKED = "Reverses an earlier request: keep the key sk-ant-abcdefghijklmnopqrstuvwx where it was.";
+  const DB = "lib/mock-db.ts";
+
+  /** `Architect` and `Security` answer for themselves; lib/mock-db.ts takes both. */
+  function both(architect: Record<string, unknown>, security: Record<string, unknown>) {
+    const oneShot = async (input: ClaudeOneShotInput) => ({ ok: true as const, text: JSON.stringify((input.systemPrompt ?? "").includes("docs/security/") ? security : architect), costUsd: 0.01 });
+    return { oneShot };
+  }
+
+  function merge(record?: Partial<SessionReviewRecord>, extra: Record<string, string> = {}) {
+    setupRepo();
+    branchWith("rf/session-a", { [DB]: "export const db = 2;\n", ...extra });
+    return queue("rf/session-a", record);
+  }
+
+  const request = (reason: string) => ({ decision: "request_changes", summary: "No.", reasons: [reason] });
+
+  it("holds the requests for a person when another owner escalates", async () => {
+    const id = merge();
+    const owner = both({ ...ESCALATE, summary: "ESCALATION-TEXT" }, request("Use the helper."));
+    expect(await run({ runner: checks().runner, owner })).toMatchObject([{ result: "held" }]);
+    expect(agentStart).not.toHaveBeenCalled();
+    expect(openReviews()[0].detail).toContain("ESCALATION-TEXT");
+    expect(state(id).reviewRequests!.join("\n")).toContain("Use the helper.");
+  });
+
+  it("holds a marked reversal for a person, says who marked it, and sends nothing back by itself", async () => {
+    const id = merge();
+    const before = git(shared(), "rev-parse", "HEAD");
+    const owner = both({ ...ESCALATE, summary: "ESCALATION-TEXT" }, request(MARKED));
+    expect(await run({ runner: checks().runner, owner })).toMatchObject([{ result: "held" }]);
+    expect(tip()).toBe(before);
+    expect(agentStart).not.toHaveBeenCalled();
+    const [item] = openReviews();
+    expect(item.detail).toContain("Security marked a request that reverses");
+    expect(item.detail).toContain("ESCALATION-TEXT");
+    // The item checked for the raw text below carries the question a person is asked.
+    expect(item.decision?.question).toBeTruthy();
+    // What a send-back would carry: the app's note and the requests, as the app's own send-back would have.
+    expect(state(id).reviewRequests).toEqual([
+      expect.stringContaining("Security marked a request that reverses"),
+      "Architect: ESCALATION-TEXT",
+      "Security: Reverses an earlier request: keep the key [REDACTED] where it was."
+    ]);
+    expect(JSON.stringify([item, state(id), listAutopilotAudit(PROJECT, 500)])).not.toContain("sk-ant-abcdef");
+  });
+
+  it("names a protected file beside a marked reversal", async () => {
+    const id = merge(undefined, { [PROTECTED]: "export const t = 2;\n" });
+    expect(await run({ runner: checks().runner, owner: both(APPROVE, request(MARKED)) })).toMatchObject([{ result: "held" }]);
+    expect(openReviews()[0].detail).toContain("changes protected files");
+    expect(state(id).reviewRequests!.join("\n")).toContain(PROTECTED);
+  });
+
+  it.each([
+    ["approved by the owners", true, "merged"],
+    ["not approved by the owners", false, "held"]
+  ])("keeps the skip condition as it was for a result %s", async (_case, ownersApproved, result) => {
+    setupRepo();
+    branchWith("rf/session-a", { [DB]: "export const db = 2;\n" });
+    queue("rf/session-a", { ownersApproved, ownerIds: ownersApproved ? ownerIds() : [] });
+    expect(await run({ runner: checks().runner, owner: both(APPROVE, request(MARKED)) })).toMatchObject([{ result }]);
   });
 });

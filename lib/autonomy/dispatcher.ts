@@ -24,7 +24,7 @@ import {
   recordFailure,
   withdrawBatchSpendQuestions
 } from "@/lib/autonomy/guards";
-import { closeRecordedSecurityTasks, describeOwnerDecisions, diffHardStopPaths, holdUncheckedRecordTasks, isMockupPath, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
+import { reversalNote, closeRecordedSecurityTasks, describeOwnerDecisions, diffHardStopPaths, holdUncheckedRecordTasks, isMockupPath, reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary, PlanObjection, PlanReviewResult } from "@/lib/playbooks/owner-review";
 import type { PlannedDocument } from "@/lib/playbooks/plan-owners";
 import { decideWeakening, weakeningQuestion } from "@/lib/playbooks/weakening-clearance";
@@ -511,6 +511,8 @@ export interface PlanFacts {
   owners?: PlanningOwners;
   /** Set by the owner review: what the advice on the plan question rests on. */
   advice?: AdviceBasis;
+  /** Set by the owner review when a reviewer marked a reversal: the plan is not split and planned again by itself. */
+  reversal?: boolean;
 }
 
 export interface PlanningOwners extends PlanConsult {
@@ -967,6 +969,9 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
   const reviewBlockers: string[] = [];
   const cut = lastDecisions.filter((decision) => decision.cutPlan).map((decision) => decision.ownerName);
   const cutLine = cut.length ? `Only part of the plan was shown to: ${cut.join(", ")}.` : undefined;
+  // A marked reversal is for a person: the plan is not revised or planned again by itself.
+  const reversed = lastDecisions.some((decision) => decision.reversal);
+  if (reversed) reviewBlockers.push(reversalNote(lastDecisions));
   // An owner's own escalation: an approval the app did not count is said by the line above.
   const escalated = (decision: OwnerDecisionSummary) => decision.decision === "escalate" && !decision.convertedApproval;
   if (last?.status === "needs_user" && !last.reasons && last.decisions.some((decision) => escalated(decision) || decision.decision === "unavailable")) {
@@ -994,7 +999,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     // An approval of a cut plan is none: its owner is still here, with its requests.
     ...[...objectors.values()].flatMap((objection) => objection.reasons.map((reason) => `${objection.ownerName}: ${reason}`))
   ];
-  if (objectors.size && changesAsked && !overBudget && !ownerMissing && policy.rules.planApproval !== "ask" && tasks.every((task) => (task.ownerReplans ?? 0) < MAX_OWNER_REPLANS)) {
+  if (objectors.size && changesAsked && !reversed && !overBudget && !ownerMissing && policy.rules.planApproval !== "ask" && tasks.every((task) => (task.ownerReplans ?? 0) < MAX_OWNER_REPLANS)) {
     // An owner still asks for changes after the revisions ran out: plan again later with every owner's concerns instead of
     // asking a person now, even when a person would also be asked (a hard stop, an escalation, a possible weakening). The
     // person then decides on the final plan, not on one the owners already sent back. Nothing is approved here; the next
@@ -1052,7 +1057,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     reason: gate.reason,
     risk: assessedRisk(risk!.reasons)
   };
-  return { gate, ownerNote, facts: { ...facts, advice }, decisions, revisions, concerns };
+  return { gate, ownerNote, facts: { ...facts, advice, ...(reversed ? { reversal: true } : {}) }, decisions, revisions, concerns };
 }
 
 /** Owners who must review a plan: Security for security documents; Security and the Architect for a stop they may clear. */
@@ -1194,11 +1199,12 @@ export function planSentBackTasksAlone(sessionId: string, review: Pick<PlanRevie
 /**
  * Splits an oversized plan of several tasks before anyone approves it: the session is closed and each task goes back to
  * the queue, with no hold, to be planned alone. A plan that had to ask hands the question to every part first. A plan
- * that has started, or that a person approved, is left as it is; so is a single task, which cannot be split.
+ * that has started, or that a person approved, is left as it is; so is a single task, which cannot be split, and a plan
+ * whose review holds a marked reversal, which a person decides before anything is planned again.
  */
 export function splitOversizedPlan(sessionId: string, review: Pick<PlanReviewPhase, "gate" | "facts" | "concerns">): boolean {
   const session = getSessionById(sessionId);
-  if (!session || session.status !== "approved" || session.agentTurn || session.claudeRuntimeSessionId || isSlotReserved(sessionId)) return false;
+  if (!session || review.facts.reversal || session.status !== "approved" || session.agentTurn || session.claudeRuntimeSessionId || isSlotReserved(sessionId)) return false;
   const tasks = sessionTasks(session);
   if (tasks.length < 2 || !planIsOversized(review.facts) || listPersonPlanApprovals(session).length) return false;
   const ids = tasks.map((task) => task.id);
