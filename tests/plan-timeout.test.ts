@@ -26,7 +26,8 @@ import {
   installOwnerTemplatesForProject,
   patchImprovementTask,
   recordClaudeUsage,
-  setProjectMaxParallelSessions
+  setProjectMaxParallelSessions,
+  writeMetadataValue
 } from "@/lib/mock-db";
 import type { ClaudeOneShotFailureCode, ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { queuePlanJob } from "@/lib/plan-job";
@@ -195,7 +196,9 @@ describe("the one retry of a timed-out first plan", () => {
   it.each([
     { name: "the budget is used up", arise: () => void recordClaudeUsage({ projectId: PROJECT, source: "plan", costUsd: 100_000 }) },
     { name: "the subscription is at its usage limit", arise: () => void noteUsageLimit("Claude usage limit reached") },
-    { name: "new work is paused", arise: () => void pauseDispatch(PROJECT, "Cleaning up") }
+    { name: "new work is paused", arise: () => void pauseDispatch(PROJECT, "Cleaning up") },
+    { name: "the stored pause cannot be read", arise: () => writeMetadataValue(`dispatch_paused:${PROJECT}`, "garbled") },
+    { name: "the stored limit cannot be read", arise: () => writeMetadataValue("dispatch_usage_limit_until", "garbled") }
   ])("is not made when $name, and the batch is held as after one timeout", async ({ arise }) => {
     const queued = task("Tidy lib/a.ts");
     const planRunner = vi.fn(async () => {

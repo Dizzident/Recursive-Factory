@@ -55,7 +55,7 @@ import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { PAUSED_WAIT_REASON, isDispatchPaused } from "@/lib/dispatch/pause";
 import { isProjectLocked, withProjectLock } from "@/lib/dispatch/lock";
 import { backoffMs, clearStartFailure, noteStartFailure, startNotBefore } from "@/lib/dispatch/start-backoff";
-import { noteUsageLimit, usageLimitedUntil } from "@/lib/dispatch/usage-limit";
+import { noteUsageLimit, usageLimitUnreadable, usageLimitedUntil } from "@/lib/dispatch/usage-limit";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   createAttentionItem,
@@ -558,7 +558,7 @@ function lookUpPriorWork(projectId: string, tasks: ImprovementTask[], checkout: 
  * batch of the project being planned, as the dispatch pass does. It cannot see the timed-out run's cost: none is recorded.
  */
 function mayRetryPlan(projectId: string, taskIds: string[]): boolean {
-  if (isDispatchPaused(projectId) || usageLimitedUntil()) return false;
+  if (isDispatchPaused(projectId) || usageLimitedUntil() || usageLimitUnreadable()) return false;
   if (taskIds.every((id) => getImprovementTask(id)?.spendApprovedAt)) return true;
   const planning = [...batchesBeingPlanned].filter((batch) => batch.projectId === projectId).length;
   const spend = checkSpend(loadPolicy(projectId).rules, projectId, estimateSessionCostUsd(projectId) * Math.max(1, planning));

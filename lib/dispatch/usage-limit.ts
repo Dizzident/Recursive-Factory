@@ -55,6 +55,12 @@ export function noteUsageLimit(text: string | undefined, now: Date = new Date())
   return limit;
 }
 
+/** A wait is stored but its end cannot be read: `usageLimitedUntil` then reports none. */
+export function usageLimitUnreadable(): boolean {
+  const stored = readMetadataValue(METADATA_KEY);
+  return Boolean(stored) && Number.isNaN(Date.parse(stored!));
+}
+
 export function usageLimitedUntil(now: Date = new Date()): Date | undefined {
   const stored = readMetadataValue(METADATA_KEY);
   const until = stored ? new Date(stored) : undefined;
