@@ -1101,3 +1101,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-896: a design-first task is planned alone and its session writes only a decision record with `## Slices`; once merged, each dispatcher pass queues one task per slice from the record the merge added (`lib/autonomy/design-first.ts`, `decisions/0043-design-first.md`, `tests/design-first.test.ts`)
 - [ ] it-896 follow-up: the planner marks an oversized plan as design first by itself
 - [ ] it-896 follow-up: owners' non-blocking comments on a design are copied into its slice tasks
+
+## it-885: record the s-1477 overlap weakening (s-1500, 2026-12-25)
+
+- [x] it-885: the three overlap effects of s-1477 are recorded as threat-model gap 71 and one change-log line, as not accepted by a person; a person must decide (documents only; no code or test changed)
