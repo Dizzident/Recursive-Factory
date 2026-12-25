@@ -13,6 +13,8 @@ export interface OwnerAdvice {
   ownerName: string;
   decision: "approve" | "request_changes" | "escalate" | "unavailable";
   summary: string;
+  /** The owner saw only part of the work: said instead of `decision`. */
+  partial?: boolean;
 }
 
 export interface AdviceBasis {
@@ -44,7 +46,8 @@ const line = (text: string, max = MAX_LINE) => truncateAtSentence(redactText(tex
 
 function whyNoSuggestion(owners: readonly OwnerAdvice[], nothingBlocks: boolean | undefined): string | undefined {
   if (!owners.length) return "no owner was asked about this.";
-  if (owners.some((owner) => owner.decision === "unavailable")) return "an owner could not review it.";
+  if (owners.some((owner) => owner.decision === "unavailable" && !owner.partial)) return "an owner could not review it.";
+  if (owners.some((owner) => owner.partial)) return "an owner saw only part of the work.";
   if (owners.some((owner) => owner.decision !== "approve")) return "the owners did not all approve.";
   return nothingBlocks === true ? undefined : "every owner approved, but something else here needs your judgement.";
 }
@@ -59,7 +62,7 @@ export function buildRecommendation(draft: { action: DecisionAction; options: De
     why ? `No suggested answer: ${why}` : `Suggested answer: "${approve!.label}". Every owner who was asked approved.`,
     ...(approve ? [`What approving does: ${line(approve.description)}`] : []),
     `Why you are asked: ${basis.reason?.trim() ? line(basis.reason, 600) : `${line(describeRule(draft.ruleId))}.`}`,
-    ...(owners.length ? ["What the owners said:", ...owners.slice(0, MAX_OWNERS).map((owner) => `- ${line(owner.ownerName, 60)} ${SAID[owner.decision]}: ${line(owner.summary)}`)] : []),
+    ...(owners.length ? ["What the owners said:", ...owners.slice(0, MAX_OWNERS).map((owner) => `- ${line(owner.ownerName, 60)} ${owner.partial ? "saw only part of the work" : SAID[owner.decision]}: ${line(owner.summary)}`)] : []),
     ...(owners.length > MAX_OWNERS ? [`- ${owners.length - MAX_OWNERS} more owners are not listed here.`] : []),
     `Risk: ${basis.risk ? line(basis.risk, 400) : "The app has not assessed it."}`
   ].join("\n");
