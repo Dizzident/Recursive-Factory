@@ -1096,3 +1096,8 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-861: every planner run logs its duration, including a timed-out, failed, thrown or unparseable one
 - [ ] it-861: planner limits of 600 s and 30 turns are NOT built and not accepted: the recorded approval of the plan was entered by Claude, which the plan does not count as a person's
 - [ ] it-861: one immediate retry of a timed-out dispatched first plan is NOT built and not accepted, for the same reason
+## it-896: design first for large changes (operator, 2026-12-25)
+
+- [x] it-896: a design-first task is planned alone and its session writes only a decision record with `## Slices`; once merged, each dispatcher pass queues one task per slice from the record the merge added (`lib/autonomy/design-first.ts`, `decisions/0043-design-first.md`, `tests/design-first.test.ts`)
+- [ ] it-896 follow-up: the planner marks an oversized plan as design first by itself
+- [ ] it-896 follow-up: owners' non-blocking comments on a design are copied into its slice tasks

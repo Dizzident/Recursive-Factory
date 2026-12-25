@@ -1,0 +1,202 @@
+import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { runGit, type GitRuntimeMode } from "@/lib/git-runtime";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import { createAttentionItem, createImprovementTaskFromPlaybook, getImprovementTask, getSessionById, listImprovementTasks, patchImprovementTask } from "@/lib/mock-db";
+import { sharedCheckoutPath } from "@/lib/session-workspace";
+import type { ImprovementTask } from "@/lib/types";
+
+/**
+ * Design first (docs/decisions/0043-design-first.md). A task marked design first is not built in one go: its session writes a
+ * decision record that ends in a list of slices, and changes no code. That session is reviewed like any finished work, so
+ * Security and the Quality Manager review the design once, when it is accepted. Once the record is merged into
+ * rf/integration, each slice becomes its own queued task that names the record, and the builders plan and build the
+ * slices one by one. Nothing here skips or changes a review: each slice's plan and work are reviewed as usual.
+ */
+
+const logger = getLogger("autonomy.design-first");
+
+export const DESIGN_FIRST_LABEL = "design-first";
+export const SLICES_HEADING = "## Slices";
+export const MAX_SLICES = 8;
+const MAX_SLICE_TITLE = 160;
+const MAX_SLICE_BODY = 6000;
+const GIT_TIMEOUT_MS = 30_000;
+/** A decision record a design may be read from: a numbered markdown file directly in docs/decisions. */
+const RECORD_PATH = /^docs\/decisions\/\d{4}-[a-z0-9][a-z0-9-]*\.md$/;
+
+export function isDesignFirst(task: Pick<ImprovementTask, "designFirst" | "labels" | "design">): boolean {
+  // A slice of a design is built, never designed again.
+  return !task.design && (Boolean(task.designFirst) || Boolean(task.labels?.includes(DESIGN_FIRST_LABEL)));
+}
+
+/** What a design-first task's session is asked to do, appended to its part of the brief. */
+export function designBriefLines(): string[] {
+  return [
+    "",
+    "This task is DESIGN FIRST. In this session write the design only; change no code, tests or scripts. Work as the Architect would:",
+    "1. Write one new decision record in docs/decisions/ with the next free number, in the format of docs/decisions/README.md, and add it to that index. State the context, the design, and the alternatives you rejected and why.",
+    `2. End the record with a section headed exactly "${SLICES_HEADING}". Under it put one heading per slice, "### Slice N: <title>", in build order (at most ${MAX_SLICES}). Under each, say what the slice changes, the files it changes (at most 15), and its tests. Each slice must build and pass its tests on top of the slices before it.`,
+    "3. Change docs/architecture/flows.md or another owner's document only where the design changes what it describes.",
+    "When this work is finished, the owners review the design once. Once it is merged, each slice becomes its own task automatically."
+  ];
+}
+
+/** What a slice task's session is told about the design it builds part of. */
+export function sliceBriefLines(design: NonNullable<ImprovementTask["design"]>): string[] {
+  return [
+    "",
+    `This is slice ${design.slice} ("${design.title}") of the design in ${design.record}, from ${design.fromTaskId}. Read the record first and build only this slice, as the design describes it. Earlier slices are merged or queued before it.`,
+    "The owners reviewed and accepted this design when it was merged. Plan reviewers: check that the plan follows the design and is sound; a problem that blocks it still goes back as usual."
+  ];
+}
+
+export interface ParsedSlice {
+  number: number;
+  title: string;
+  body: string;
+}
+
+/** The slices of a design record, in order, or [] when it has no "## Slices" section with "### Slice N: title" headings. */
+export function parseSlices(markdown: string): ParsedSlice[] {
+  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  const start = lines.findIndex((line) => line.trim() === SLICES_HEADING);
+  if (start < 0) return [];
+  const slices: ParsedSlice[] = [];
+  let current: { title: string; body: string[] } | undefined;
+  const close = () => {
+    if (!current) return;
+    const body = current.body.join("\n").trim();
+    if (current.title && body) slices.push({ number: slices.length + 1, title: current.title.slice(0, MAX_SLICE_TITLE), body: body.slice(0, MAX_SLICE_BODY) });
+    current = undefined;
+  };
+  for (const line of lines.slice(start + 1)) {
+    if (/^#{1,2} /.test(line)) break;
+    const heading = /^### Slice \d+\s*[:.\-–—]\s*(.+)$/i.exec(line.trim());
+    if (heading) {
+      close();
+      current = { title: heading[1].trim(), body: [] };
+    } else if (current) {
+      current.body.push(line);
+    }
+  }
+  close();
+  return slices;
+}
+
+export interface DesignRecordFile {
+  path: string;
+  content: string;
+}
+
+export type ReadDesignRecords = (input: { projectId: string; mergedCommit: string; mode?: GitRuntimeMode; cwd?: string }) => DesignRecordFile[] | undefined;
+
+/**
+ * The decision records a merge added, read from the merge commit in the shared checkout's object store (never from a
+ * worktree file). The merge commit is the one the integration step reviewed and tested; its first parent is rf/integration
+ * before the merge. Undefined when git cannot read them.
+ */
+export const readAddedDesignRecords: ReadDesignRecords = ({ projectId, mergedCommit, mode, cwd }) => {
+  if (!/^[0-9a-f]{40}$/.test(mergedCommit)) return undefined;
+  const git = (args: string[]) => runGit({ projectId, cwd: cwd ?? sharedCheckoutPath(projectId), args: ["--no-replace-objects", ...args], timeoutMs: GIT_TIMEOUT_MS, mode });
+  const added = git(["diff-tree", "-r", "--no-renames", "--name-only", "--diff-filter=A", `${mergedCommit}^1`, mergedCommit, "--", "docs/decisions/"]);
+  if (!added.ok) return undefined;
+  const files: DesignRecordFile[] = [];
+  for (const path of added.value.stdout.split("\n").map((line) => line.trim()).filter((line) => RECORD_PATH.test(line))) {
+    const blob = git(["cat-file", "blob", `${mergedCommit}:${path}`]);
+    if (!blob.ok) return undefined;
+    files.push({ path, content: blob.value.stdout });
+  }
+  return files;
+};
+
+/** The record of a design: one with slices, preferring one that names the task. */
+function chooseRecord(files: DesignRecordFile[], taskId: string): { file: DesignRecordFile; slices: ParsedSlice[] } | undefined {
+  const withSlices = files.map((file) => ({ file, slices: parseSlices(file.content) })).filter((entry) => entry.slices.length);
+  return withSlices.find((entry) => new RegExp(`\\b${taskId}\\b`).test(entry.file.content)) ?? withSlices[0];
+}
+
+/**
+ * Turns merged designs into slice tasks. For each design-first task whose session's work was accepted and merged, reads the
+ * records the merge added and queues one task per slice (at most MAX_SLICES, first ones first). Safe to run on every
+ * dispatcher pass: a task is handled once (`designSlices`), and each slice task has a review key, so a retry after a
+ * crash creates nothing twice. Returns the ids of the tasks created.
+ */
+export function createDesignSlices(projectId: string, options: { read?: ReadDesignRecords; mode?: GitRuntimeMode } = {}): string[] {
+  const read = options.read ?? readAddedDesignRecords;
+  const created: string[] = [];
+  const pending = listImprovementTasks("deployed").filter((task) => task.projectId === projectId && isDesignFirst(task) && !task.designSlices && task.dispatchSessionId);
+  for (const task of pending) {
+    const session = getSessionById(task.dispatchSessionId!);
+    const merged = session?.integrationState?.status === "merged" ? session.integrationState.mergedCommit : undefined;
+    if (!merged) continue;
+    let files: DesignRecordFile[] | undefined;
+    try {
+      files = read({ projectId, mergedCommit: merged, mode: options.mode });
+    } catch (error) {
+      logger.error("reading a merged design failed", { projectId, sessionId: session!.id, taskId: task.id, error: serializeError(error) });
+      continue;
+    }
+    if (!files) {
+      logger.warn("a merged design could not be read; will retry", { projectId, sessionId: session!.id, taskId: task.id });
+      continue;
+    }
+    const chosen = chooseRecord(files, task.id);
+    const at = new Date().toISOString();
+    if (!chosen) {
+      const problem = files.length
+        ? `The decision records it added (${files.map((file) => file.path).join(", ")}) have no "${SLICES_HEADING}" section with "### Slice N: <title>" headings.`
+        : "Its merge added no decision record in docs/decisions.";
+      patchImprovementTask(task.id, { designSlices: { taskIds: [], problem, at } });
+      createAttentionItem({
+        projectId,
+        severity: "warning",
+        title: `Design for ${task.id} was merged without slices`,
+        detail: `${task.id} ("${task.description}") was built design first in ${session!.id}. ${problem} No slice tasks were created.`,
+        recommendation: "Add the slices to the record in a follow-up task, or queue the build as ordinary tasks."
+      });
+      recordAutopilotEvent({ projectId, ruleId: "task_dispatch", kind: "automatic", summary: `No slices from the design for ${task.id}`, outcome: problem, refs: { sessionId: session!.id } });
+      continue;
+    }
+    const taskIds: string[] = [];
+    for (const slice of chosen.slices.slice(0, MAX_SLICES)) {
+      const made = createImprovementTaskFromPlaybook({
+        projectId,
+        sourceSessionId: session!.id,
+        title: `${task.description} (slice ${slice.number}: ${slice.title})`.slice(0, 300),
+        detail: `Slice ${slice.number} of the design in ${chosen.file.path}, written for ${task.id} and merged from ${session!.id}.`,
+        recommendation: slice.body,
+        ownerPlaybookId: task.ownerApproved ? task.ownerPlaybookId : undefined,
+        labels: [...new Set([...(task.labels ?? []).filter((label) => label !== DESIGN_FIRST_LABEL), "design-slice"])],
+        // Later slices rank just below earlier ones, so they are planned in build order.
+        priority: (task.priority ?? 50) - (slice.number - 1) / 100,
+        triageKept: true,
+        planAlone: true,
+        reviewKey: `design:${task.id}:${slice.number}`,
+        design: { record: chosen.file.path, fromTaskId: task.id, slice: slice.number, title: slice.title }
+      });
+      if (made) taskIds.push(made.id);
+    }
+    patchImprovementTask(task.id, { designSlices: { taskIds, record: chosen.file.path, at } });
+    created.push(...taskIds);
+    recordAutopilotEvent({
+      projectId,
+      ruleId: "task_dispatch",
+      kind: "automatic",
+      summary: `Queued ${taskIds.length} slice task${taskIds.length === 1 ? "" : "s"} from the design for ${task.id}`,
+      outcome: `${chosen.file.path}: ${taskIds.join(", ")}${chosen.slices.length > MAX_SLICES ? ` (only the first ${MAX_SLICES} of ${chosen.slices.length} slices)` : ""}.`,
+      refs: { sessionId: session!.id }
+    });
+    logger.info("design slices queued", { projectId, sessionId: session!.id, taskId: task.id, record: chosen.file.path, sliceTaskIds: taskIds });
+  }
+  return created;
+}
+
+/** For a task page or status: the design a slice belongs to, or the slices a design produced. */
+export function designSummary(taskId: string): string | undefined {
+  const task = getImprovementTask(taskId);
+  if (!task) return undefined;
+  if (task.design) return `Slice ${task.design.slice} of ${task.design.record} (from ${task.design.fromTaskId})`;
+  if (task.designSlices?.problem) return `Design merged without slices: ${task.designSlices.problem}`;
+  if (task.designSlices) return `Design ${task.designSlices.record} queued ${task.designSlices.taskIds.join(", ")}`;
+  return isDesignFirst(task) ? "Design first" : undefined;
+}

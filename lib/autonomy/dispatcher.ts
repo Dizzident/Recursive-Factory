@@ -1,5 +1,6 @@
 import { SETUP_RECORD_MESSAGE } from "@/lib/setup-record";
 import { AUTOPILOT_ACTOR, recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { createDesignSlices, designBriefLines, isDesignFirst, sliceBriefLines } from "@/lib/autonomy/design-first";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { namesWeakening } from "@/lib/autonomy/hard-stops";
 import { assessedRisk } from "@/lib/autonomy/recommendation";
@@ -172,13 +173,13 @@ export function groupTasks(tasks: ImprovementTask[], maxBatch: number = MAX_BATC
   const batches: TaskBatch[] = [];
   for (const task of ranked) {
     const areas = batchAreas([task]);
-    const batch = task.planAlone || isExclusive(areas)
+    const batch = task.planAlone || isDesignFirst(task) || isExclusive(areas)
       ? undefined
       : batches.find(
           (candidate) =>
             candidate.type === task.type &&
             candidate.tasks.length < maxBatch &&
-            !candidate.tasks.some((other) => other.planAlone || Boolean(other.gaveWayAt) !== Boolean(task.gaveWayAt)) &&
+            !candidate.tasks.some((other) => other.planAlone || isDesignFirst(other) || Boolean(other.gaveWayAt) !== Boolean(task.gaveWayAt)) &&
             !isExclusive(candidate.areas) &&
             sharesArea(candidate.areas, areas) &&
             cappedAreas(batchAreas([...candidate.tasks, task])).length <= MAX_BATCH_AREAS
@@ -214,6 +215,8 @@ export function buildSessionBrief(tasks: ImprovementTask[]): string {
   tasks.forEach((task, index) => {
     lines.push("", `## ${index + 1}. ${task.description}`, `Task ${task.id} (${task.type.replace("_", " ")}), from ${task.sourceSessionId}`);
     lines.push("", "Proposed change:", task.proposedChange.trim() || task.description);
+    if (isDesignFirst(task)) lines.push(...designBriefLines());
+    if (task.design) lines.push(...sliceBriefLines(task.design));
     if (task.reflectionText.trim()) {
       lines.push("", "Why (from the source reflection):", task.reflectionText.trim());
     }
@@ -1565,6 +1568,12 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     syncGiveWayQuestions(projectId, []);
     recordWaitingBatches(projectId, []);
     return { status: "waiting", reason: "new work is paused for this project", code: "paused" };
+  }
+  try {
+    // Merged designs become slice tasks before the queue is read, so a slice can be planned in this pass.
+    createDesignSlices(projectId, { mode: deps.gitMode });
+  } catch (error) {
+    logger.error("queueing design slices failed", { projectId, error: serializeError(error) });
   }
   try {
     triageQueue(projectId, { gitMode: deps.gitMode });
