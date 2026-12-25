@@ -13,4 +13,4 @@
 
 **Not built.** A throwaway copy of the judged commit per review, with instruction files and owner documents at the accepted version (`code/<projectId>/review-checkouts/`), was proposed. It is a weakening in part: a new folder every process of the project user can reach and write, without submodule contents. No person has accepted it.
 
-**Consequences.** A person is asked where a review used to run on another tree. The folder is live and the check has limits (`../security/threat-model.md`, gap 75); the branch's instruction files and owner documents are what the reviewer finds there.
+**Consequences.** A person is asked where a review used to run on another tree. The folder is live and the check has limits (`../security/threat-model.md`, gap 76); the branch's instruction files and owner documents are what the reviewer finds there.
