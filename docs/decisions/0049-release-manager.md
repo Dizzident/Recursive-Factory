@@ -1,4 +1,4 @@
-# 0048. A Release Manager owner does the operator's routine release work
+# 0049. A Release Manager owner does the operator's routine release work
 
 - **Status:** proposed
 - **Date:** 2026-12-25
@@ -11,7 +11,7 @@ A Claude session outside the app does the factory's release work. Its check-ins 
 
 Facts in the code that shape the design:
 
-- The merge review already passes without a question when the merge has the recorded tree and start commit, every matching owner approved it and was shown their area, no protected file is in it and the work was never held (`lib/integration-review.ts:58-60`, `:81-104`). The request's first rule is therefore mostly in place.
+- The merge review already passes without a question when the merge has the recorded tree and start commit, every matching owner approved it and was shown their area, no protected file is in it and the work was never held (`lib/integration-review.ts:89-91`, `:112-135`). The request's first rule is therefore mostly in place.
 - Unfinished work is already handed back to its agent at most `MAX_UNFINISHED_HANDBACKS` (3) times (`lib/autonomy/finished-work.ts:550`, `:724-741`).
 - No owner verdict is stored for a close, give-way or duplicate-notice question.
 - The app pushes `rf/integration` and leaves the default branch to a person (`finishRun`, `lib/integration.ts`; `architecture/overview.md`, rule 5).
@@ -52,7 +52,7 @@ Every answer writes an audit entry with actor `release_manager`, is labelled "Re
 
 The base design is **one re-run of the merge review**, when the only cause of a hold was that an owner run was unavailable. The hold records its cause as a code. The re-run needs all of: the session still completed and `awaiting_review`; its question still open; no `reacceptanceRequired`; `rf/integration` still at the same start commit; the new trial merge has the same tree; and no earlier re-run for this session, tree and start commit. Protected files, hard stops, escalations, requested changes, marked reversals, unread content, mixed causes, "Keep it out" and "Send it back" stay with a person. The owners are asked anew about the exact merge; an earlier approval counts for nothing, as now for work held before. The question stays open until the re-run passes, and is checked again just before `rf/integration` moves, so a person's answer wins.
 
-**Separate loosening, not accepted: the same change after `rf/integration` moved.** The request asks to combine when the merged change set equals what was accepted at finished work. From another start commit that lets an earlier acceptance count for a merge nobody saw. If accepted later, "equals" means the same paths, modes and blob ids from the reviewed base to the reviewed commit as from the start commit to the merge, with one merge base and no app-resolved conflict, and it must still refuse: any earlier hold, an unreadable input, a protected file, a changed rule file or owner area since the review, and an owner of the merge who did not approve. Session s-1510 (it-892) has built these comparisons as a log-only shadow mode that is not on `rf/integration` yet; a later task reuses it and builds no second one.
+**Separate loosening, not accepted: the same change after `rf/integration` moved.** The request asks to combine when the merged change set equals what was accepted at finished work. From another start commit that lets an earlier acceptance count for a merge nobody saw. If accepted later, "equals" means the same paths, modes and blob ids from the reviewed base to the reviewed commit as from the start commit to the merge, with one merge base and no app-resolved conflict, and it must still refuse: any earlier hold, an unreadable input, a protected file, a changed rule file or owner area since the review, and an owner of the merge who did not approve. `0048-finished-review-reuse-shadow-mode.md` (it-892) has these comparisons as a log-only check that skips nothing (`logReuseShadow`, `lib/integration-review.ts`; limits in threat-model gap 86); a later task reuses it and builds no second one.
 
 ### 2. Default-branch fast-forward
 
@@ -140,7 +140,7 @@ Each "not accepted" row is its own choice for the person.
 
 ## Consequences
 
-With every switch off, the Release Manager reports, and only reports. With them on it clears far fewer held merges than the request suggests, because the request's main case already passes and protected work stays with a person; in this repository much release work touches protected files. All seven slices ask a person at their own plan review, because each plan lists a protected file (`planStops` adds a `policy_change` stop, `lib/autonomy/dispatcher.ts:695`, which owners cannot clear, `:1087`). This holds only when the plan lists the exact file (threat-model gap 86). The change that turns the push switch on must also update the texts that say the app does not merge (`lib/integration.ts` `finishRun`, `lib/autonomy/continuations.ts` `record_only`, `lib/autonomy/finished-work.ts` `recordMergeDeployDecisions`, the descriptions in `lib/autonomy/policy.ts`).
+With every switch off, the Release Manager reports, and only reports. With them on it clears far fewer held merges than the request suggests, because the request's main case already passes and protected work stays with a person; in this repository much release work touches protected files. All seven slices ask a person at their own plan review, because each plan lists a protected file (`planStops` adds a `policy_change` stop, `lib/autonomy/dispatcher.ts:695`, which owners cannot clear, `:1087`). This holds only when the plan lists the exact file (threat-model gap 87). The change that turns the push switch on must also update the texts that say the app does not merge (`lib/integration.ts` `finishRun`, `lib/autonomy/continuations.ts` `record_only`, `lib/autonomy/finished-work.ts` `recordMergeDeployDecisions`, the descriptions in `lib/autonomy/policy.ts`).
 
 ## Slices
 
