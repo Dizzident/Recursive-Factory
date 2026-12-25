@@ -1030,7 +1030,26 @@ export interface DecisionOption {
   needsText?: boolean;
 }
 
-/** What answering a decision continues. The payload carries only ids, never secrets. */
+/** A Security owner's review as saved with a finished-work question: facts only, never the owner's or the diff's words. */
+export interface AcceptedSecurityReview {
+  ownerId: string;
+  runId?: string;
+  /** What Security answered, before the app's own checks. */
+  ownAnswer?: "approve" | "request_changes" | "escalate" | "unavailable";
+  decision: "approve" | "request_changes" | "escalate" | "unavailable";
+  /** Redacted file names; `weakened` and `codeRuleFiles` are redacted the same way. */
+  files: string[];
+  weakened: string[];
+  /** Security was not shown all it judged. */
+  notShown?: boolean;
+  /** A review step of this work did not run; which owner it was for cannot be told. */
+  reviewMissing?: boolean;
+  alreadyLogged?: boolean;
+  codeRuleFiles?: string[];
+  sensitiveCode?: boolean;
+}
+
+/** What answering a decision continues. The payload carries ids and app facts (file names redacted), never secrets. */
 export type DecisionAction =
   | { type: "approve_plan"; sessionId: string }
   /** "Let it give way?": close a plan that waits to start and requeue its tasks. */
@@ -1041,7 +1060,8 @@ export type DecisionAction =
    * where the app's last merge left it. `weakenings`: the files the question showed as weakening a security policy, or
    * possibly. An acceptance of it may carry forward (lib/autonomy/acceptance-carry.ts).
    */
-  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[] }
+  /** `securityReview`: the Security owner's reviews of `reviewedCommit`, for the change-log record when a person accepts. */
+  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[] }
   /** The review of a merged change into rf/integration needs a person (lib/integration-review.ts). */
   | { type: "integration_review"; sessionId: string; tree: string }
   | { type: "agent_question"; sessionId: string }
@@ -1060,6 +1080,30 @@ export type DecisionAction =
   | { type: "workflow_step"; runId: string; stepId: string }
   | { type: "workflow_change"; workflowId: string; version: number; patch: Record<string, unknown>; requestedByUserId: string };
 
+/** What a stored decision rule does. There is no choice that accepts or approves. */
+export type DecisionRuleChoice = "reject" | "always_ask";
+
+/**
+ * A person's standing rule about one kind of question (lib/autonomy/decision-rules.ts). Ids and codes only, never text
+ * from a question. Nothing answers a question from it. A revoked rule is kept.
+ */
+export interface DecisionRule {
+  id: string;
+  projectId: string;
+  choice: DecisionRuleChoice;
+  actionType: DecisionAction["type"];
+  /** The `DecisionRecord.ruleId` of the questions it covers, not this rule's id. */
+  ruleId: string;
+  /** Sorted; a question must have exactly this set. */
+  reasonCodes: string[];
+  requireAllOwnersApproved?: boolean;
+  createdByUserId: string;
+  createdAt: string;
+  revokedAt?: string;
+  revokedByUserId?: string;
+  revokedReason?: "person" | "project_deleted";
+}
+
 export interface DecisionRecord {
   question: string;
   options: DecisionOption[];
@@ -1070,6 +1114,10 @@ export interface DecisionRecord {
   /** Decisions of one project and delivery window share a batch so they are shown together. */
   batchId: string;
   action: DecisionAction;
+  /** Why it stopped, where one `ruleId` covers several cases. No code writes it: missing means unknown. */
+  reasonCodes?: string[];
+  /** Whether every owner approved. No code writes it: missing means unknown, never yes. */
+  ownersAllApproved?: boolean;
   answer?: { optionId: string; text?: string; /** Whether `text` was cut before it was stored; absent on older answers. */ textCut?: boolean; answeredByUserId: string; answeredAt: string; outcome?: string };
 }
 

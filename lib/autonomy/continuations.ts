@@ -18,11 +18,15 @@ import { approveProposalAndSchedule, rejectProposal } from "@/lib/playbooks/serv
 import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { handBackBranch } from "@/lib/integration-handback";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import { recordSecurityChanges } from "@/lib/playbooks/owner-review";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
 import { emitWorkflowSignal } from "@/lib/workflows/signals";
 import { applyApprovedWorkflowChange } from "@/lib/workflows/editing";
-import type { AttentionItem, DecisionOption, PolicyOverrides, Session, User } from "@/lib/types";
+import type { AttentionItem, DecisionAction, DecisionOption, PolicyOverrides, Session, User } from "@/lib/types";
+
+const logger = getLogger("autonomy.continuations");
 
 /** The answer changed nothing: the decision panel's action shows a warning instead of thanks. */
 export const RELEASE_UNCHANGED_OUTCOME = "Nothing was changed, because the situation is different now. The plan is still as it was.";
@@ -72,8 +76,11 @@ export async function runDecisionContinuation(
       }
       if (option.id === "accept") {
         // Before the transition, which queues the integration that reads it.
-        markPersonAccepted(session, action.reviewedCommit, deps.gitMode);
+        const branchUnmoved = markPersonAccepted(session, action.reviewedCommit, deps.gitMode);
         transitionSession(action.sessionId, "completed", { actorUserId: user.id });
+        // The key finished-work gave the question of the session's latest turn.
+        const latestTurn = item.decision!.dedupeKey === `accept:${session.id}:${session.agentTurn?.endedAt}`;
+        recordAcceptedSecurityChange(session, action, { branchUnmoved, latestTurn }, deps.gitMode);
         return "Work accepted; the session is completed and its branch was published for review.";
       }
       if (option.id === "keep_going") {
@@ -200,18 +207,44 @@ export async function runDecisionContinuation(
 
 /**
  * A person accepted the finished work: recorded only while the session's branch is still at the commit the decision was
- * raised for, so work added since is reviewed again at integration.
+ * raised for, so work added since is reviewed again at integration. Returns whether the branch is still there; false
+ * when that cannot be told.
  */
-function markPersonAccepted(session: Session, reviewedCommit: string | undefined, mode?: GitRuntimeMode): void {
+function markPersonAccepted(session: Session, reviewedCommit: string | undefined, mode?: GitRuntimeMode): boolean {
+  if (!reviewedCommit) return false;
+  try {
+    const tip = runGit({ mode, projectId: session.projectId, cwd: sharedCheckoutPath(session.projectId), args: ["--no-replace-objects", "rev-parse", "--verify", `refs/heads/${handBackBranch(session)}^{commit}`] });
+    if (!tip.ok || tip.value.stdout.trim() !== reviewedCommit) return false;
+  } catch (error) {
+    logger.warn("could not read the accepted session's branch", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
+    return false;
+  }
   const record = session.reviewRecord;
-  if (!record || !reviewedCommit || record.commit !== reviewedCommit) return;
-  const tip = runGit({ mode, projectId: session.projectId, cwd: sharedCheckoutPath(session.projectId), args: ["--no-replace-objects", "rev-parse", "--verify", `refs/heads/${handBackBranch(session)}^{commit}`] });
-  if (tip.ok && tip.value.stdout.trim() === reviewedCommit) {
+  if (record && record.commit === reviewedCommit) {
     const state = session.integrationState;
     patchSession(session.id, {
       reviewRecord: { ...record, personAccepted: true },
       ...(state?.reacceptanceRequired ? { integrationState: { ...state, reacceptanceRequired: undefined } } : {})
     });
+  }
+  return true;
+}
+
+/** Queues the security change-log record for work a person accepted. A failure never undoes the acceptance. */
+function recordAcceptedSecurityChange(
+  session: Session,
+  action: Extract<DecisionAction, { type: "accept_work" }>,
+  state: { branchUnmoved: boolean; latestTurn: boolean },
+  gitMode?: GitRuntimeMode
+): void {
+  try {
+    if (!action.securityReview?.length || !action.reviewedCommit) return;
+    recordSecurityChanges(session.id, action.securityReview, {
+      gitMode,
+      personAccepted: { date: new Date().toISOString().slice(0, 10), commit: action.reviewedCommit, ...state }
+    });
+  } catch (error) {
+    logger.error("could not record the security change of accepted work", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
   }
 }
 

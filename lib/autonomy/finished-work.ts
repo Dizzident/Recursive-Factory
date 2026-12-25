@@ -14,7 +14,7 @@ import type { ProfileItem } from "@/lib/developer-profile";
 import { buildHandBackMessage, handBackDetail, INTEGRATION_BRANCH, isCommitId, isHandedBack } from "@/lib/integration-state";
 import { handBackBranch, refreshHandBack } from "@/lib/integration-handback";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
-import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, readJudgedChange, recordSecurityChanges } from "@/lib/playbooks/owner-review";
+import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, readJudgedChange, recordSecurityChanges, securityReviewOf } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -28,7 +28,7 @@ import { runAsProjectUserAsync } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import { sessionWorkingDirectory, sharedCheckoutPath } from "@/lib/session-workspace";
 import { transitionSession } from "@/lib/session-lifecycle";
-import type { DeveloperProfileContent, Session, SessionReviewRecord } from "@/lib/types";
+import type { AcceptedSecurityReview, DeveloperProfileContent, Session, SessionReviewRecord } from "@/lib/types";
 import { evaluateDeliveryTurn } from "@/lib/workflows/delivery";
 
 const logger = getLogger("autonomy.finished-work");
@@ -677,7 +677,7 @@ export async function concludeFinishedTurn(
   const timedOutThisTurn = readMetadataValue(checkTimeoutKey(sessionId)) === turn.endedAt;
   let profile = NO_PROFILE;
   /** Stores what was judged, for the integration review; only where this turn's work is not handed back. */
-  const record = async (): Promise<{ reviewedCommit?: string; base?: string; weakenings?: string[] }> => {
+  const record = async (): Promise<{ reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[] }> => {
     const stored = await reviewRecordOf(sessionId, inspection, review, deps);
     patchSession(sessionId, { reviewRecord: stored });
     if (!stored) return {};
@@ -688,7 +688,8 @@ export async function concludeFinishedTurn(
       log.warn("could not read the integration tip for the decision", { error: serializeError(error) });
     }
     const weakenings = [...new Set((review.status === "none" ? [] : review.decisions).flatMap((decision) => decision.security?.weakened ?? []))];
-    return { reviewedCommit: stored.commit, ...(base ? { base } : {}), ...(weakenings.length ? { weakenings } : {}) };
+    const securityReview = securityReviewOf(review.status === "none" ? [] : review.decisions);
+    return { reviewedCommit: stored.commit, ...(base ? { base } : {}), ...(weakenings.length ? { weakenings } : {}), ...(securityReview.length ? { securityReview } : {}) };
   };
   /** Set when a person accepted an earlier commit and this turn would ask again: whether that acceptance carries over. */
   let carry: { accepted?: string; why?: string; comparison: Comparison } | undefined;
