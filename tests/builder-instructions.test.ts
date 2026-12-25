@@ -1193,6 +1193,46 @@ describe("the feedback loop", () => {
       asks(ARCH_FILE);
     });
 
+    /** A record of the old code: no verdict, and a reason cut with an ellipsis that names something Security reviews. */
+    const storedByOldCode = (ownerId: string) => {
+      hit(ownerId, "s-1", undefined, { rule: PLAIN, why: "Readers skim." });
+      saveInstructionProposal({ ...only(), why: "The password is read from\u2026", concernsSecurity: undefined });
+    };
+
+    it("takes no clause cut for an old record whose stored reason concerns Security", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      storedByOldCode(architect.id);
+      hit(architect.id, "s-2", undefined, { rule: PLAIN, why: `Readers skim; ${tail}.` });
+      expect(only()).toMatchObject({ why: "The password is read from\u2026", status: "open", concernsSecurity: true });
+      expect(filed()).toEqual([0, 0]);
+    });
+
+    it("is asked when a short neutral reason replaces an old record's reason that concerns Security", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      storedByOldCode(architect.id);
+      hit(architect.id, "s-2", undefined, { rule: PLAIN, why: "Readers skim." });
+      expect(only()).toMatchObject({ why: "Readers skim.", concernsSecurity: true });
+      asks(ARCH_FILE);
+    });
+
+    it("is asked when the Security words are in the part cut from the rule", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      correct(architect.id, { rule: `Keep ${"names ".repeat(50)}short, and never print the password.`, why: "Readers skim." });
+      expect(only().rule).not.toContain("password");
+      asks(ARCH_FILE);
+    });
+
+    it("is asked when the Security words are in the part cut from a later report's rule", () => {
+      const { architect } = owners();
+      keepsChangeLog();
+      hit(architect.id, "s-1", undefined, { rule: PLAIN, why: "Readers skim." });
+      hit(architect.id, "s-2", undefined, { sameAs: only().id, rule: `Keep ${"names ".repeat(50)}short, and never print the password.`, why: "Readers skim." });
+      asks(ARCH_FILE);
+    });
+
     it("is still asked when only a later report's reason concerns Security", () => {
       const { architect } = owners();
       keepsChangeLog();

@@ -360,10 +360,12 @@ export function recordInstructionCorrection(
     const given = clean(input.why ?? "", Number.POSITIVE_INFINITY);
     const seenWhen = clean(input.when ?? "", Number.POSITIVE_INFINITY);
     const path = instructionsPath(owner) ?? "";
+    // Security is judged on what arrived and what is stored, before either is shortened or replaced.
+    const fullRule = clean(input.rule, Number.POSITIVE_INFINITY);
     let proposal: InstructionProposal;
     if (existing) {
       // Only an open proposal's unfit reason is replaced, and only by one that fits.
-      const concerns = existing.concernsSecurity || concernsSecurity(owner, path, `${existing.rule} ${rule}`, [existing.when, seenWhen], given);
+      const concerns = existing.concernsSecurity || concernsSecurity(owner, path, `${existing.rule} ${fullRule}`, [existing.when, seenWhen], `${existing.why}\n${given}`);
       const better = given && existing.status === "open" && unfitWhy(existing.why) ? fitWhy(given, !concerns) : undefined;
       proposal = saveInstructionProposal({
         ...existing,
@@ -376,7 +378,7 @@ export function recordInstructionCorrection(
     } else {
       const reason = given || "the owner asked for this change in review";
       const when = clean(input.when ?? "", 120) || "area";
-      const concerns = concernsSecurity(owner, path, rule, [seenWhen], reason);
+      const concerns = concernsSecurity(owner, path, fullRule, [seenWhen], reason);
       const fitted = fitWhy(reason, !concerns);
       // A reason that does not fit is kept whole and holds the task; it must not decide whether `when` is usable.
       const why = fitted ?? reason;
