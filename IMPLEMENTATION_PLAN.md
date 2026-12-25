@@ -1146,3 +1146,11 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-599: owner reviewers read the judged tree (s-1501, 2026-12-25)
 
 - [x] it-599: a finished-work owner review runs in the session's folder only when it is at the judged commit and clean, before and after every run; otherwise a person is asked and nothing is sent back (`docs/decisions/0045-what-owner-reviewers-read.md`). The throwaway copy per review was not accepted and not built.
+
+## it-849: a partial owner review never counts as full coverage (s-1492, 2026-12-25)
+
+- [x] it-849: a consult that did not get the whole brief is listed as partial and asks a person
+- [x] it-849: a plan review that saw a cut plan never counts as approval, also for parts split from the plan
+- [x] it-849: a finished-work review that did not see all of its area says so in its summary
+- [x] it-849: documents, change log and threat model
+- [ ] it-849 (wider consult input): **not accepted by any person and not built**
