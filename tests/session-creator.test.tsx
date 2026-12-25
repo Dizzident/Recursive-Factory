@@ -24,6 +24,8 @@ vi.mock("next/link", () => ({
 }));
 
 import NewSessionPage from "@/app/(workspace)/projects/[projectId]/sessions/new/page";
+import { getDb } from "@/lib/db/connection";
+import { SETUP_RECORD_MESSAGE } from "@/lib/setup-record";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { createProject, createSession, listSessionsForProject } from "@/lib/mock-db";
 
@@ -38,7 +40,7 @@ async function linkableIds(projectId: string): Promise<string[]> {
 
 function sessionAt(projectId: string, time: string): string {
   vi.setSystemTime(new Date(time));
-  return createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Link check" }).id;
+  return createSession({ projectId, userId: "u-admin", initialPrompt: "Link check" }).id;
 }
 
 describe("new session: link previous sessions", () => {
@@ -64,5 +66,24 @@ describe("new session: link previous sessions", () => {
     expect(ids.slice(0, 6)).toEqual([day5, day4Later, day4, day3, day2, day1]);
     expect([...ids.slice(6)].sort()).toEqual([...seeded].sort());
     expect(ids).not.toContain(foreign);
+  });
+});
+
+describe("new session: the stored setup record", () => {
+  const html = async () => {
+    const page = await NewSessionPage({ params: Promise.resolve({ projectId: "p-recursive-core" }), searchParams: Promise.resolve({}) });
+    return renderToStaticMarkup(page).replaceAll("&#x27;", "'");
+  };
+
+  it("says what is wrong and disables Start Session without a usable record", async () => {
+    expect(await loginWithInternalOAuth("admin", "admin")).toBeTruthy();
+    const start = /<button[^>]*>Start Session<\/button>/;
+    expect((await html()).match(start)![0]).not.toContain("disabled=");
+    expect(await html()).not.toContain(SETUP_RECORD_MESSAGE);
+
+    getDb().prepare("DELETE FROM records WHERE type = 'agent'").run();
+    const without = await html();
+    expect(without).toContain(SETUP_RECORD_MESSAGE);
+    expect(without.match(start)![0]).toContain('disabled=""');
   });
 });

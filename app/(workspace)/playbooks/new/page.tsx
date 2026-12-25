@@ -3,7 +3,7 @@ import Link from "next/link";
 import { PlaybookForm } from "@/components/playbook-form";
 import { requireRole } from "@/lib/auth";
 import { errorSentences } from "@/lib/error-messages";
-import { listAgents, listAllProjects, listProjectsForUser } from "@/lib/mock-db";
+import { listAllProjects, listProjectsForUser } from "@/lib/mock-db";
 import { createPlaybookAction } from "../actions";
 
 export default async function NewPlaybookPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
@@ -28,7 +28,7 @@ export default async function NewPlaybookPage({ searchParams }: { searchParams: 
         </div>
       ) : null}
       <div className="rf-panel p-6">
-        <PlaybookForm action={createPlaybookAction} projects={projects} agents={listAgents().filter((agent) => agent.isActive)} submitLabel="Create playbook" />
+        <PlaybookForm action={createPlaybookAction} projects={projects} submitLabel="Create playbook" />
       </div>
     </section>
   );

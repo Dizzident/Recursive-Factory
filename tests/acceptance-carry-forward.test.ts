@@ -141,7 +141,7 @@ const runner: CheckoutRunner = async (input) =>
   input.command === "npm" ? { status: 0, stdout: "", stderr: "", timedOut: false } : defaultCheckoutRunner(input);
 
 function newSession(): Session {
-  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Do the work" });
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Do the work" });
   setSessionPlan(session.id, "Steps:\n1. Do it");
   patchSession(session.id, { branchName: BRANCH });
   transitionSessionStatus(session.id, "executing");
@@ -885,7 +885,7 @@ describe("the app's record of rf/integration", () => {
     git("checkout", "-q", "main");
     writeMetadataValue(integrationHeadKey(PROJECT), "");
     setProjectMaxParallelSessions(PROJECT, 2);
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "b" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "b" });
     setSessionPlan(session.id, "Steps:\n1. Do it");
     patchSession(session.id, { branchName: "rf/session-b" });
     transitionSessionStatus(session.id, "completed");

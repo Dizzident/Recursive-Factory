@@ -42,7 +42,6 @@ export function parsePlaybookForm(data: FormData): PlaybookInput {
     projectId: text(data, "projectId"),
     enabled: data.get("enabled") === "on" || data.get("enabled") === "true",
     trigger: kind === "cron" ? { kind, cron: text(data, "cron") } : { kind },
-    agentId: text(data, "agentId"),
     instructions: String(data.get("instructions") ?? ""),
     promptTemplate: String(data.get("promptTemplate") ?? ""),
     collectors: data.getAll("collectors").map(String).filter((id): id is PlaybookCollectorId => (PLAYBOOK_COLLECTOR_IDS as readonly string[]).includes(id)),

@@ -7,8 +7,8 @@ import { runLoggedAction } from "@/lib/actions/run-action";
 import { getLogger } from "@/lib/logging/logger";
 import {
   createSession,
-  getAgentById,
   getProjectById,
+  hasUsableSetupRecord,
   isProjectInitializationRequired,
   listRepositoriesForProject,
   listSessionsForProject
@@ -27,11 +27,13 @@ export async function startSessionAction(formData: FormData) {
     }
 
     const projectPath = `/projects/${encodeURIComponent(projectId)}`;
-    const agentId = String(formData.get("agentId") || "");
     const prompt = String(formData.get("prompt") || "").trim();
-    const agent = agentId ? getAgentById(agentId) : undefined;
 
-    if (!agent?.isActive || !prompt) {
+    if (!hasUsableSetupRecord(projectId)) {
+      setMeta({ rejected: "missing_setup_record" });
+      redirect(`${projectPath}/sessions/new?error=setup_record`);
+    }
+    if (!prompt) {
       redirect(`${projectPath}/sessions/new?error=invalid_input`);
     }
     if (isProjectInitializationRequired(projectId)) {
@@ -53,7 +55,6 @@ export async function startSessionAction(formData: FormData) {
     const session = createSession({
       projectId,
       userId: actor.id,
-      agentId,
       initialPrompt: prompt,
       context: {
         includeParentRepositoryHistory: formData.get("includeParentRepositoryHistory") === "on",
@@ -65,7 +66,7 @@ export async function startSessionAction(formData: FormData) {
       }
     });
 
-    setMeta({ sessionId: session.id, agentId });
+    setMeta({ sessionId: session.id });
     redirect(`${projectPath}/sessions/${encodeURIComponent(session.id)}`);
   });
 }

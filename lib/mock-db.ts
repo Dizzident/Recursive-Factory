@@ -1,6 +1,7 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { dirname, join } from "node:path";
 import { existsSync } from "node:fs";
+import { SETUP_RECORD_MESSAGE } from "@/lib/setup-record";
 import { ALL_PROJECTS, emitDispatchEvent } from "@/lib/dispatch/events";
 import {
   addOrSyncSubmodule,
@@ -49,7 +50,6 @@ import { detectOwnershipOverlap, matchesAny, MAX_PATTERNS, parsePatterns } from 
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type {
   Agent,
-  AgentVersionNote,
   AttentionItem,
   AttentionVersion,
   ChangeVersion,
@@ -99,6 +99,7 @@ import type {
   User,
   UserRole
 } from "@/lib/types";
+import { allowedTaskActions } from "@/lib/improvement-actions";
 
 import { emitWorkflowSignal } from "@/lib/workflows/signals";
 
@@ -110,7 +111,6 @@ const TYPE_USER = "user";
 const TYPE_PROJECT = "project";
 const TYPE_PROJECT_MEMBER = "project_member";
 const TYPE_AGENT = "agent";
-const TYPE_AGENT_VERSION_NOTE = "agent_version_note";
 const TYPE_SESSION = "session";
 const TYPE_IMPROVEMENT_TASK = "improvement_task";
 const TYPE_SERVICE_REPOSITORY = "service_repository";
@@ -140,7 +140,7 @@ const TYPE_AUTOPILOT_AUDIT = "autopilot_audit";
 const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "30";
+export const CURRENT_DATA_SCHEMA_VERSION = "31";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1125,45 +1125,6 @@ function seedIfNeeded(): void {
       isActive: true,
       draft: false,
       updatedAt: now
-    },
-    {
-      id: "a-security",
-      name: "Security Audit Agent",
-      description: "Threat model and vulnerability remediation",
-      systemPrompt: "You are a security engineer focused on exploitability and mitigations.",
-      tools: ["filesystem", "static-analysis"],
-      version: "1.8.2",
-      isActive: true,
-      draft: false,
-      updatedAt: now
-    },
-    {
-      id: "a-bugfix",
-      name: "Bug Fix Agent",
-      description: "Debug and fix regressions",
-      systemPrompt: "You isolate regressions, propose root causes, and ship minimal safe fixes.",
-      tools: ["filesystem", "tests"],
-      version: "1.3.0",
-      isActive: true,
-      draft: false,
-      updatedAt: now
-    }
-  ];
-
-  const agentVersionNotes: AgentVersionNote[] = [
-    {
-      id: "av-1",
-      agentId: "a-fullstack",
-      version: "2.4.1",
-      note: "Improved repository split decision checklist.",
-      createdAt: now
-    },
-    {
-      id: "av-2",
-      agentId: "a-security",
-      version: "1.8.2",
-      note: "Added stricter JWT handling validations.",
-      createdAt: now
     }
   ];
 
@@ -1172,7 +1133,6 @@ function seedIfNeeded(): void {
       id: "s-1201",
       projectId: "p-recursive-core",
       userId: "u-power",
-      agentId: "a-fullstack",
       type: "user_driven",
       status: "executing",
       initialPrompt: "Add user authentication service",
@@ -1185,7 +1145,6 @@ function seedIfNeeded(): void {
       id: "s-1202",
       projectId: "p-security-audit",
       userId: "u-admin",
-      agentId: "a-security",
       type: "security",
       status: "refining",
       initialPrompt: "Audit token handling patterns",
@@ -1369,7 +1328,6 @@ function seedIfNeeded(): void {
   for (const record of projects) upsertRecord(TYPE_PROJECT, record.id, record);
   for (const record of projectMembers) upsertRecord(TYPE_PROJECT_MEMBER, record.id, record);
   for (const record of agents) upsertRecord(TYPE_AGENT, record.id, record);
-  for (const record of agentVersionNotes) upsertRecord(TYPE_AGENT_VERSION_NOTE, record.id, record);
   for (const record of sessions) upsertRecord(TYPE_SESSION, record.id, record);
   for (const record of improvementTasks) upsertRecord(TYPE_IMPROVEMENT_TASK, record.id, record);
   for (const record of serviceRepositories) upsertRecord(TYPE_SERVICE_REPOSITORY, record.id, record);
@@ -1941,6 +1899,15 @@ function applyUpgradeToV30(): void {
   }
 }
 
+/**
+ * v31: agents are removed. Sessions and playbooks written from now on carry no `agentId`; no record is changed or
+ * deleted. Bumped so older code, which needs an agent on every record, refuses the database. Safe to run twice and on
+ * an empty database.
+ */
+function applyUpgradeToV31(): void {
+  // Nothing to rewrite.
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -2064,6 +2031,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 29) {
     applyUpgradeToV30();
+    return;
+  }
+  if (fromVersion === 30) {
+    applyUpgradeToV31();
     return;
   }
 
@@ -2353,10 +2324,8 @@ export function listRecentRunningSessionViews(userId: string): Array<{
   sessionId: string;
   projectId: string;
   projectName: string;
-  agentName: string;
   status: "executing";
 }> {
-  const agentMap = new Map(listAgents().map((agent) => [agent.id, agent.name]));
   const projectMap = new Map(listAllProjects().map((project) => [project.id, project.name]));
 
   const member = listProjectsForUser(userId).map((project) => project.id);
@@ -2366,7 +2335,6 @@ export function listRecentRunningSessionViews(userId: string): Array<{
       sessionId: session.id,
       projectId: session.projectId,
       projectName: projectMap.get(session.projectId) ?? "Unknown Project",
-      agentName: agentMap.get(session.agentId) ?? "Unknown Agent",
       status: session.status
     }));
 }
@@ -3980,121 +3948,27 @@ export function getAgentById(agentId: string): Agent | undefined {
   return getRecord<Agent>(TYPE_AGENT, agentId);
 }
 
-export function listAgentVersionNotes(agentId: string): AgentVersionNote[] {
-  return listRecords<AgentVersionNote>(TYPE_AGENT_VERSION_NOTE)
-    .filter((note) => note.agentId === agentId)
-    .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-}
-
-function bumpPatchVersion(version: string): string {
-  const [majorRaw, minorRaw, patchRaw] = version.split(".");
-  const major = Number(majorRaw) || 1;
-  const minor = Number(minorRaw) || 0;
-  const patch = Number(patchRaw) || 0;
-  return `${major}.${minor}.${patch + 1}`;
-}
-
-export function createAgent(input: {
-  name: string;
-  description: string;
-  systemPrompt: string;
-  tools: string[];
-}): Agent {
-  const timestamp = new Date().toISOString();
-  const slug = input.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || `${Date.now()}`;
-  const agent: Agent = {
-    id: `a-${slug}`,
-    name: input.name,
-    description: input.description,
-    systemPrompt: input.systemPrompt,
-    tools: input.tools,
-    version: "1.0.0",
-    isActive: true,
-    draft: false,
-    updatedAt: timestamp
-  };
-
-  upsertRecord(TYPE_AGENT, agent.id, agent);
-  const noteId = nextSequentialId(TYPE_AGENT_VERSION_NOTE, "av-", 0);
-  upsertRecord(TYPE_AGENT_VERSION_NOTE, noteId, {
-    id: noteId,
-    agentId: agent.id,
-    version: "1.0.0",
-    note: "Initial version created.",
-    createdAt: timestamp
-  } satisfies AgentVersionNote);
-
-  return agent;
-}
-
-export function updateAgentDraft(input: {
-  agentId: string;
-  name: string;
-  description: string;
-  systemPrompt: string;
-  tools: string[];
-}): Agent | undefined {
-  const agent = getAgentById(input.agentId);
-  if (!agent) {
-    return undefined;
+/**
+ * Whether the stored setup record (the old agent record) that starting work needs is there. Agents are removed, but the
+ * refusals that depended on them are kept. A record that stores an `agentId` gets the test its caller always applied
+ * to it; otherwise the old selection rule: an active a-fullstack for the factory project, else any active, non-draft
+ * record. Only the id and the active and draft flags are read.
+ */
+export function hasUsableSetupRecord(projectId: string, storedAgentId?: string, storedTest: "exists" | "active" = "active"): boolean {
+  // Only a missing key counts as "nothing stored": an empty or null id is a broken record and is refused.
+  if (storedAgentId !== undefined) {
+    const stored = getAgentById(storedAgentId);
+    return Boolean(stored && (storedTest === "exists" || stored.isActive));
   }
-
-  const updated: Agent = {
-    ...agent,
-    name: input.name,
-    description: input.description,
-    systemPrompt: input.systemPrompt,
-    tools: input.tools,
-    draft: true,
-    updatedAt: new Date().toISOString()
-  };
-
-  upsertRecord(TYPE_AGENT, agent.id, updated);
-  return updated;
-}
-
-export function saveAgentVersionWithNote(input: { agentId: string; note: string }): Agent | undefined {
-  const agent = getAgentById(input.agentId);
-  if (!agent) {
-    return undefined;
+  if (projectId === TEMPLATE_PROJECT_ID && getAgentById(TEMPLATE_AGENT_ID)?.isActive) {
+    return true;
   }
-
-  const timestamp = new Date().toISOString();
-  const updated: Agent = {
-    ...agent,
-    version: bumpPatchVersion(agent.version),
-    draft: false,
-    updatedAt: timestamp
-  };
-  upsertRecord(TYPE_AGENT, agent.id, updated);
-
-  const noteId = nextSequentialId(TYPE_AGENT_VERSION_NOTE, "av-", 0);
-  upsertRecord(TYPE_AGENT_VERSION_NOTE, noteId, {
-    id: noteId,
-    agentId: updated.id,
-    version: updated.version,
-    note: input.note,
-    createdAt: timestamp
-  } satisfies AgentVersionNote);
-
-  return updated;
-}
-
-export function runAgentValidation(agentId: string): { ok: boolean; message: string } {
-  const agent = getAgentById(agentId);
-  if (!agent) {
-    return { ok: false, message: "Agent not found." };
-  }
-  if (agent.systemPrompt.toLowerCase().includes("ignore all previous instructions")) {
-    return { ok: false, message: "Validation failed: prompt injection pattern detected." };
-  }
-  return { ok: true, message: "Validation passed: security checks and functional tests succeeded." };
+  return listAgents().some((agent) => agent.isActive && !agent.draft);
 }
 
 export function createSession(input: {
   projectId: string;
   userId: string;
-  agentId: string;
   initialPrompt: string;
   context?: Session["context"];
 }): Session {
@@ -4105,7 +3979,6 @@ export function createSession(input: {
     id: sessionId,
     projectId: input.projectId,
     userId: input.userId,
-    agentId: input.agentId,
     type: "user_driven",
     status: "refining",
     initialPrompt: input.initialPrompt,
@@ -4188,7 +4061,6 @@ export function recordSessionReflection(
       sourceSessionId: sessionId,
       type: improvement.type,
       description: improvement.description,
-      targetAgentId: improvement.type === "scaffolding_update" ? session.agentId : undefined,
       reflectionText,
       proposedChange: improvement.proposedChange,
       status: "queued",
@@ -4644,6 +4516,12 @@ export function updateImprovementTaskStatus(
     return undefined;
   }
 
+  const updated = writeImprovementTaskStatus(task, status);
+  announceRequeued(task, updated);
+  return updated;
+}
+
+function writeImprovementTaskStatus(task: ImprovementTask, status: ImprovementTask["status"]): ImprovementTask {
   const updated: ImprovementTask = {
     ...task,
     status,
@@ -4654,10 +4532,28 @@ export function updateImprovementTaskStatus(
     updatedAt: new Date().toISOString()
   };
 
-  upsertRecord(TYPE_IMPROVEMENT_TASK, taskId, updated);
-  withdrawCloseTaskDecisions(taskId);
-  announceRequeued(task, updated);
+  upsertRecord(TYPE_IMPROVEMENT_TASK, task.id, updated);
+  withdrawCloseTaskDecisions(task.id);
   return updated;
+}
+
+/**
+ * A person's Approve (deployed), Reject (rejected) or Requeue (queued) from the pipeline. The task is read again and
+ * written in one immediate transaction, so it cannot change in between. False, and nothing is written, for any other
+ * target and for a state that does not allow the action (`allowedTaskActions`).
+ */
+export function applyPipelineDecision(taskId: string, status: ImprovementTask["status"]): boolean {
+  const change = db().transaction(() => {
+    const before = getImprovementTask(taskId);
+    if (!before) return undefined;
+    const allowed = allowedTaskActions(before, Boolean(before.dispatchSessionId && getSessionById(before.dispatchSessionId)));
+    const ok = status === "deployed" || status === "rejected" ? allowed.decide : status === "queued" && allowed.requeue;
+    return ok ? { before, after: writeImprovementTaskStatus(before, status) } : undefined;
+  }).immediate();
+  if (!change) return false;
+  // After the commit: whoever listens reads the stored task.
+  announceRequeued(change.before, change.after);
+  return true;
 }
 
 function withdrawCloseTaskDecisions(taskId: string): void {
@@ -4844,9 +4740,8 @@ function validatePlaybookReferences(input: PlaybookInput, selfId?: string): stri
   if (!getProjectById(input.projectId)) {
     errors.push("Project does not exist.");
   }
-  const agent = getAgentById(input.agentId);
-  if (!agent || !agent.isActive) {
-    errors.push("Agent does not exist or is inactive.");
+  if (!hasUsableSetupRecord(input.projectId, input.agentId)) {
+    errors.push(SETUP_RECORD_MESSAGE);
   }
   if (input.ownedPaths?.length) {
     const others = listPlaybooks({ projectIds: [input.projectId] });
@@ -4931,7 +4826,8 @@ export function updatePlaybook(
   if (!existing) {
     return undefined;
   }
-  const normalized = normalizePlaybookInput({ ...input, projectId: existing.projectId });
+  // A playbook from before agents were removed keeps what it stored.
+  const normalized = normalizePlaybookInput({ ...input, agentId: input.agentId ?? existing.agentId, projectId: existing.projectId });
   const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized, playbookId)];
   if (errors.length) {
     return { ok: false, errors };
@@ -5210,7 +5106,11 @@ export function listPlaybookSummaries(filter?: { projectIds?: string[] }): Playb
 
 /** Creates the six standard playbooks for the Recursive Factory project, once per template. Never overwrites edits or resurrects deleted ones. */
 export function seedPlaybookTemplates(): number {
-  if (!getProjectById(TEMPLATE_PROJECT_ID) || !getAgentById(TEMPLATE_AGENT_ID)) {
+  if (!getProjectById(TEMPLATE_PROJECT_ID)) {
+    return 0;
+  }
+  if (!hasUsableSetupRecord(TEMPLATE_PROJECT_ID, TEMPLATE_AGENT_ID)) {
+    logger.warn("playbook templates not installed: the stored setup record is missing or switched off", { projectId: TEMPLATE_PROJECT_ID });
     return 0;
   }
   let created = 0;
@@ -5221,7 +5121,7 @@ export function seedPlaybookTemplates(): number {
     }
     const { templateKey, ...fields } = template;
     const result = createPlaybook(
-      { ...fields, projectId: TEMPLATE_PROJECT_ID, agentId: TEMPLATE_AGENT_ID },
+      { ...fields, projectId: TEMPLATE_PROJECT_ID },
       { id: `pb-${templateKey}`, templateKey }
     );
     if (result.ok) {
@@ -5255,10 +5155,9 @@ export function installOwnerTemplatesForProject(projectId: string, options: { en
   if (!project) {
     return 0;
   }
-  const agentId =
-    projectId === TEMPLATE_PROJECT_ID && getAgentById(TEMPLATE_AGENT_ID)?.isActive ? TEMPLATE_AGENT_ID : listAgents().find((agent) => agent.isActive && !agent.draft)?.id;
-  if (!agentId) {
-    return 0; // retried at the next start, once an agent exists
+  if (!hasUsableSetupRecord(projectId)) {
+    logger.warn("owner templates not installed: the stored setup record is missing or switched off", { projectId });
+    return 0; // retried at the next start
   }
   let created = 0;
   for (const template of OWNER_TEMPLATES) {
@@ -5279,7 +5178,7 @@ export function installOwnerTemplatesForProject(projectId: string, options: { en
     }
     // Asked for by the project's owner; only at first install, so switching it off later stays.
     const enabled = options.enableSchedules || (projectId === TEMPLATE_PROJECT_ID && (templateKey === UX_DESIGNER_TEMPLATE_KEY || templateKey === QUALITY_MANAGER_TEMPLATE_KEY || templateKey === TEAM_MANAGER_TEMPLATE_KEY));
-    const result = createPlaybook({ ...fields, enabled, projectId, agentId }, { id, templateKey });
+    const result = createPlaybook({ ...fields, enabled, projectId }, { id, templateKey });
     setMetadata(marker, new Date().toISOString());
     if (result.ok) {
       created += 1;
@@ -6299,7 +6198,6 @@ function sessionSegment(scope: ListScope, filters: SessionListFilters, ordered: 
   if (filters.status === "closed") add(where, `${field("closedReason")} IS NOT NULL`);
   if (filters.status === "failed") add(where, `${field("closedReason")} IS NULL`);
   if (filters.statuses) add(where, `${field("status")} IN (${filters.statuses.map(() => "?").join(", ")})`, ...filters.statuses);
-  whereEquals(where, field("agentId"), filters.agentId);
   whereEquals(where, field("type"), filters.type);
   whereCreated(where, filters);
   whereSearch(where, filters, ["r.id", field("initialPrompt")]);

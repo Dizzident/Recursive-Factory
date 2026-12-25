@@ -5,8 +5,9 @@ import { ProjectSubNav } from "@/components/project-sub-nav";
 import { requireProjectAccess } from "@/lib/access-control";
 import { requireSessionUser } from "@/lib/auth";
 import { memberScope } from "@/lib/list-scope";
-import { getProjectById, isProjectInitializationRequired, listAgents, listServiceRepositories, pageSessions } from "@/lib/mock-db";
+import { getProjectById, hasUsableSetupRecord, isProjectInitializationRequired, listServiceRepositories, pageSessions } from "@/lib/mock-db";
 import { sessionLabel } from "@/lib/session-status";
+import { SETUP_RECORD_MESSAGE } from "@/lib/setup-record";
 import { startSessionAction } from "./actions";
 
 export default async function SessionCreatorPage({
@@ -20,7 +21,7 @@ export default async function SessionCreatorPage({
   await requireProjectAccess(projectId);
   const user = await requireSessionUser();
   const project = getProjectById(projectId);
-  const agents = listAgents().filter((a) => a.isActive);
+  const usable = hasUsableSetupRecord(projectId);
   // The newest sessions can be linked (a capped page). Ids break ties by their number (s-10 is newer than s-9).
   const priorPage = pageSessions(memberScope(user), { projectId }, {});
   const priorSessions = [...priorPage.items].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id, "en", { numeric: true }));
@@ -46,29 +47,21 @@ export default async function SessionCreatorPage({
       <div className="rf-panel p-6">
         <h1 className="text-3xl font-bold uppercase tracking-wider">Initialize New Session</h1>
         <p className="mt-1 text-sm text-muted">
-          Select an agent, provide the desired outcome, and launch refinement mode.
+          Provide the desired outcome and launch refinement mode.
         </p>
 
-        {query.error ? (
+        {!usable ? (
+          <p id="setup-missing" role="alert" className="mt-4 border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
+            {SETUP_RECORD_MESSAGE}
+          </p>
+        ) : query.error ? (
           <p className="mt-4 border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">
-            Select an agent and provide a prompt before starting the session.
+            Provide a prompt before starting the session.
           </p>
         ) : null}
 
         <form action={startSessionAction} className="mt-6 space-y-5">
           <input type="hidden" name="projectId" value={projectId} />
-
-          <label className="block text-xs uppercase tracking-wider text-accent">
-            Agent Selection
-            <select name="agentId" required className="rf-input mt-2">
-              <option value="">Select an agent</option>
-              {agents.map((agent) => (
-                <option key={agent.id} value={agent.id}>
-                  {agent.name} ({agent.version})
-                </option>
-              ))}
-            </select>
-          </label>
 
           <label className="block text-xs uppercase tracking-wider text-accent">
             Initial Prompt
@@ -144,7 +137,7 @@ export default async function SessionCreatorPage({
             <Link href={`/projects/${projectId}`} className="rf-button-secondary">
               Cancel
             </Link>
-            <button type="submit" className="rf-button-primary">
+            <button type="submit" className="rf-button-primary" disabled={!usable} aria-describedby={usable ? undefined : "setup-missing"}>
               Start Session
             </button>
           </div>

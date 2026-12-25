@@ -31,7 +31,6 @@ function other(options: { title?: string; files?: string[]; status?: Session["st
   const session = createSession({
     projectId: options.projectId ?? PROJECT,
     userId: "u-admin",
-    agentId: "a-fullstack",
     initialPrompt: options.title ?? "TITLE-marker merge the logs"
   });
   setSessionPlan(session.id, ["Steps:", "1. Do it", "", "Files it will change:", ...(options.files ?? ["lib/merge-logs.ts"]).map((file) => `- ${file}`)].join("\n"));

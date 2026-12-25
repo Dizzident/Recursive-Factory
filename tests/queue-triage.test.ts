@@ -54,7 +54,7 @@ const get = (id: string) => getImprovementTask(id)!;
 /** A deployed task whose session was integrated at `mergedCommit`. */
 function deployedFix(mergedCommit?: string, title = TITLE) {
   const fix = task(title);
-  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "fix" });
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "fix" });
   const now = new Date().toISOString();
   patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: now, updatedAt: now, mergedCommit } });
   patchImprovementTask(fix.id, { status: "deployed", dispatchSessionId: session.id });
@@ -63,7 +63,7 @@ function deployedFix(mergedCommit?: string, title = TITLE) {
 
 /** A task a session's reflection filed. */
 function reflected(baseCommit: string | undefined, createdAt?: string, title = TITLE) {
-  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "work" });
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "work" });
   patchSession(session.id, { ...(baseCommit ? { baseCommit } : {}) });
   if (createdAt) {
     // Only the creation time matters for the fallback.

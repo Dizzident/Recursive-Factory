@@ -140,8 +140,8 @@ describe("how many sessions run at once", () => {
 
   it("does not let two simultaneous starts take the last slot", async () => {
     setProjectMaxParallelSessions(PROJECT, 1);
-    const a = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Change lib/aaa/x.ts" });
-    const b = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Change lib/bbb/y.ts" });
+    const a = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Change lib/aaa/x.ts" });
+    const b = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Change lib/bbb/y.ts" });
     for (const session of [a, b]) {
       setSessionPlan(session.id, "Steps:\n1. Do it");
     }
@@ -218,7 +218,7 @@ describe("keeping parallel sessions on unrelated areas", () => {
     setProjectMaxParallelSessions(PROJECT, 3);
     const running = executingSession({ idle: false });
     patchSession(running.id, { areas: ["lib/aaa"] });
-    const waiting = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Change lib/aaa/x.ts" });
+    const waiting = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Change lib/aaa/x.ts" });
     setSessionPlan(waiting.id, "Steps:\n1. Do it");
     patchSession(waiting.id, { areas: ["lib/aaa"] });
     expect(await startOrQueueSession(waiting.id, { startAgent })).toBe("waiting");
@@ -235,7 +235,7 @@ describe("keeping parallel sessions on unrelated areas", () => {
     setProjectMaxParallelSessions(PROJECT, 2);
     const running = executingSession({ idle: false });
     patchSession(running.id, { areas: ["lib/aaa"] });
-    const other = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Change lib/bbb/x.ts" });
+    const other = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Change lib/bbb/x.ts" });
     setSessionPlan(other.id, "Steps:\n1. Do it");
     expect(await startOrQueueSession(other.id, { startAgent })).toBe("started");
   });
@@ -288,7 +288,7 @@ describe("large shared files", () => {
     setProjectMaxParallelSessions(PROJECT, 4);
     const first = executingSession({ idle: false });
     patchSession(first.id, { areas: db });
-    const planned = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Change lib/mock-db.ts" });
+    const planned = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Change lib/mock-db.ts" });
     setSessionPlan(planned.id, "Steps:\n1. Do it");
     patchSession(planned.id, { areas: db });
     expect(startBlocker(getSessionById(planned.id)!)).toBeUndefined();
@@ -333,7 +333,7 @@ describe("documentation areas", () => {
 
 describe("documents whose sessions run one at a time", () => {
   const planned = (files: string[], text = "1. Do it", initialPrompt = "Planned") => {
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt });
     setSessionPlan(session.id, `Steps:\n${text}\n\nFiles it will change:\n${files.map((file) => `- ${file}`).join("\n")}`);
     return getSessionById(session.id)!;
   };
@@ -431,14 +431,14 @@ describe("slots held only by working agents", () => {
     expect(sessionCapacity(PROJECT)).toMatchObject({ projectRunning: 1, available: 1 });
     // Its changes are not merged yet, so its areas still keep overlapping work waiting.
     patchSession(finished.id, { areas: ["lib/aaa"] });
-    const waiting = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Change lib/aaa/x.ts" });
+    const waiting = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Change lib/aaa/x.ts" });
     patchSession(waiting.id, { areas: ["lib/aaa"] });
     expect(startBlocker(getSessionById(waiting.id)!)).toContain(`Waiting for ${finished.id}: both change lib/aaa`);
   });
 
   it("closes a planned session whose planning was interrupted, and puts its tasks back without a hold", () => {
     const queued = task("Tidy lib/aaa/one.ts");
-    const orphan = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Tidy lib/aaa/one.ts" });
+    const orphan = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Tidy lib/aaa/one.ts" });
     setSessionPlan(orphan.id, "Steps:\n1. Tidy");
     patchSession(orphan.id, { type: "improvement", dispatchedTaskIds: [queued.id] });
     patchImprovementTask(queued.id, { status: "testing", dispatchSessionId: orphan.id });
@@ -453,11 +453,11 @@ describe("slots held only by working agents", () => {
   });
 
   it("leaves planned sessions alone that have a plan decision or are waiting to start", () => {
-    const withDecision = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "A" });
+    const withDecision = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "A" });
     setSessionPlan(withDecision.id, "Steps:\n1. A");
     patchSession(withDecision.id, { type: "improvement", dispatchedTaskIds: ["it-x1"] });
     requestDecision({ projectId: PROJECT, dedupeKey: `plan:${withDecision.id}`, title: "Approve a plan", question: "?", context: "", options: [{ id: "approve", label: "Approve", description: "" }], ruleId: "plan_approval", link: "/", action: { type: "approve_plan", sessionId: withDecision.id } });
-    const waitingToStart = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "B" });
+    const waitingToStart = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "B" });
     setSessionPlan(waitingToStart.id, "Steps:\n1. B");
     patchSession(waitingToStart.id, { type: "improvement", dispatchedTaskIds: ["it-x2"], autoStart: true });
     expect(releaseInterruptedPlans(PROJECT, new Date(Date.now() + 60 * 60_000))).toEqual([]);
@@ -473,7 +473,7 @@ describe("plans waiting for a person", () => {
   });
 
   const waitingPlan = (n: number) => {
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: `Plan ${n}` });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: `Plan ${n}` });
     setSessionPlan(session.id, `Steps:\n1. ${n}`);
     patchSession(session.id, { type: "improvement", dispatchedTaskIds: [`it-w${n}`] });
     requestDecision({ projectId: PROJECT, dedupeKey: `plan:${session.id}`, title: "Approve a plan", question: "?", context: "", options: [{ id: "approve", label: "Approve", description: "" }], ruleId: "plan_approval", link: "/", action: { type: "approve_plan", sessionId: session.id } });
@@ -486,7 +486,7 @@ describe("plans waiting for a person", () => {
     waitingPlan(2);
     expect(planningSlots(PROJECT)).toBe(before);
     // A planned session without a decision (waiting for a slot or an area) still counts.
-    const planned = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "C" });
+    const planned = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "C" });
     patchSession(planned.id, { type: "improvement", dispatchedTaskIds: ["it-c"] });
     expect(planningSlots(PROJECT)).toBe(before - 1);
   });
@@ -508,7 +508,7 @@ describe("plans waiting for another session's area", () => {
   });
 
   const plannedIn = (areas: string[], n: number) => {
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: `Planned ${n}` });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: `Planned ${n}` });
     patchSession(session.id, { type: "improvement", dispatchedTaskIds: [`it-a${n}`], areas });
     return session;
   };

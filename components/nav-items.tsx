@@ -13,7 +13,6 @@ const items: NavItem[] = [
   { href: "/investigations", label: "Investigations" },
   { href: "/improvement-pipeline", label: "Improvement Pipeline", roles: ["power_user", "admin"] },
   { href: "/playbooks", label: "Playbooks", roles: ["power_user", "admin"] },
-  { href: "/agents", label: "Agents", roles: ["power_user", "admin"] },
   { href: "/admin", label: "Admin", roles: ["admin"] }
 ];
 

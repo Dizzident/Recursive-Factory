@@ -555,7 +555,6 @@ describe("template seeding", () => {
     expect(reviewer).toMatchObject({
       category: "meta",
       enabled: true,
-      agentId: "a-fullstack",
       trigger: { kind: "cron", cron: "30 6 * * *" },
       collectors: ["playbook_review"],
       reviewTargets: { mode: "all" }

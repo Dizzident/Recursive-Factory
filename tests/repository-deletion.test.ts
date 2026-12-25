@@ -232,7 +232,6 @@ describe("repository deletion", () => {
     createSession({
       projectId: project.id,
       userId: "u-admin",
-      agentId: "a-fullstack",
       initialPrompt: "Exercise touchpoint and docs references"
     });
 

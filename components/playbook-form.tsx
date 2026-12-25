@@ -1,7 +1,7 @@
 import { COLLECTOR_DESCRIPTIONS } from "@/lib/playbooks/collectors";
 import { CATEGORY_LABELS, PLAYBOOK_CATEGORIES } from "@/lib/playbooks/form";
 import { PLAYBOOK_COLLECTOR_IDS, PLAYBOOK_EFFORTS } from "@/lib/types";
-import type { Agent, Playbook, Project } from "@/lib/types";
+import type { Playbook, Project } from "@/lib/types";
 
 const DEFAULTS: Pick<Playbook, "category" | "trigger" | "collectors" | "windowHours" | "budget"> = {
   category: "monitoring",
@@ -18,16 +18,14 @@ export function PlaybookForm({
   action,
   playbook,
   projects,
-  agents,
   submitLabel
 }: {
   action: (formData: FormData) => Promise<void>;
   playbook?: Playbook;
   projects: Project[];
-  agents: Agent[];
   submitLabel: string;
 }) {
-  const value = playbook ?? { ...DEFAULTS, projectId: projects[0]?.id ?? "", agentId: agents[0]?.id ?? "", name: "", description: "", instructions: "", promptTemplate: "", enabled: false };
+  const value = playbook ?? { ...DEFAULTS, projectId: projects[0]?.id ?? "", name: "", description: "", instructions: "", promptTemplate: "", enabled: false };
 
   return (
     <form action={action} className="space-y-4">
@@ -63,16 +61,6 @@ export function PlaybookForm({
               ))}
             </select>
           )}
-        </label>
-        <label className={label}>
-          Agent (its system prompt is used)
-          <select name="agentId" defaultValue={value.agentId} className="rf-input mt-2">
-            {agents.map((agent) => (
-              <option key={agent.id} value={agent.id}>
-                {agent.name}
-              </option>
-            ))}
-          </select>
         </label>
       </div>
 
@@ -117,7 +105,7 @@ export function PlaybookForm({
       </fieldset>
 
       <label className={label}>
-        Playbook instructions (appended to the agent&apos;s system prompt)
+        Playbook instructions (appended to the base instructions)
         <textarea name="instructions" rows={6} defaultValue={value.instructions} className="rf-input mt-2" />
       </label>
       <label className={label}>

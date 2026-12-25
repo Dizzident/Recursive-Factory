@@ -2,7 +2,7 @@ import { readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 
 /**
- * A pause of new work for one project, set by an administrator (2026-12-23: the owner paused the factory to finish the
+ * A pause of new work for one project, set on the Autonomy page by an administrator of the project (2026-12-23: the owner paused the factory to finish the
  * branches in progress and clean up the repository). While paused, the dispatcher plans no new batch, starts no
  * approved session and acts on no approved dispatch decision. Work already under way is not touched: a session that is
  * sent back, handed back by the merge step or recovered after a restart resumes as before, so it can finish.

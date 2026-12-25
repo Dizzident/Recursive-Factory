@@ -69,7 +69,7 @@ function handOver() {
 
 /** A finished session with a worktree that has a `.git` file, a lockfile and an installed, untracked node_modules. */
 function finished(options: { status?: "completed" | "failed" | "executing"; tracked?: boolean; userId?: string } = {}) {
-  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Work" });
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Work" });
   const worktree = sessionWorktreePath(codeRoot, PROJECT, session.id);
   const repo = join(codeRoot, PROJECT, "repo");
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "safe.directory=*", ...args], { cwd });
