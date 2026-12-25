@@ -1159,3 +1159,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-910: change-log file lists name the session's own commits (s-1515, 2026-12-25)
 
 - [x] it-910: the file-list rule was built in `AGENTS.md` and as a Quality Manager builder rule, with hand changes in merge commits included. It loosens the it-886 one-commit rule in part; the project owner accepted this on 2026-12-25 (`docs/security/change-log.md`). The builder rule is not in force until the instruction gate accepts it.
+
+## it-924: Pending Approvals counts only open questions (s-1539, 2026-12-25)
+
+- [x] it-924: the Dashboard card counts the open questions "Needs your decision" lists for the viewer; queued tasks, plans waiting to start and plans to approve in Sessions are a small line under Running Sessions (`tests/dashboard-pending.test.tsx`).
