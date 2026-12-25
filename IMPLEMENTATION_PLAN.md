@@ -1160,3 +1160,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-933: known-gap clashes in the hand-back message (s-1540, 2026-12-25)
 
 - [x] it-933: the duplicate-number hand-back gives each old-to-new known-gap number and a command that lists the branch's own added lines. The app renumbers and writes nothing.
+## it-924: Pending Approvals counts only open questions (s-1539, 2026-12-25)
+
+- [x] it-924: the Dashboard card counts the open questions "Needs your decision" lists for the viewer; queued tasks, plans waiting to start and plans to approve in Sessions are a small line under Running Sessions (`tests/dashboard-pending.test.tsx`).
