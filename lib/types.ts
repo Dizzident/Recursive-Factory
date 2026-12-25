@@ -1080,6 +1080,30 @@ export type DecisionAction =
   | { type: "workflow_step"; runId: string; stepId: string }
   | { type: "workflow_change"; workflowId: string; version: number; patch: Record<string, unknown>; requestedByUserId: string };
 
+/** What a stored decision rule does. There is no choice that accepts or approves. */
+export type DecisionRuleChoice = "reject" | "always_ask";
+
+/**
+ * A person's standing rule about one kind of question (lib/autonomy/decision-rules.ts). Ids and codes only, never text
+ * from a question. Nothing answers a question from it. A revoked rule is kept.
+ */
+export interface DecisionRule {
+  id: string;
+  projectId: string;
+  choice: DecisionRuleChoice;
+  actionType: DecisionAction["type"];
+  /** The `DecisionRecord.ruleId` of the questions it covers, not this rule's id. */
+  ruleId: string;
+  /** Sorted; a question must have exactly this set. */
+  reasonCodes: string[];
+  requireAllOwnersApproved?: boolean;
+  createdByUserId: string;
+  createdAt: string;
+  revokedAt?: string;
+  revokedByUserId?: string;
+  revokedReason?: "person" | "project_deleted";
+}
+
 export interface DecisionRecord {
   question: string;
   options: DecisionOption[];
@@ -1090,6 +1114,10 @@ export interface DecisionRecord {
   /** Decisions of one project and delivery window share a batch so they are shown together. */
   batchId: string;
   action: DecisionAction;
+  /** Why it stopped, where one `ruleId` covers several cases. No code writes it: missing means unknown. */
+  reasonCodes?: string[];
+  /** Whether every owner approved. No code writes it: missing means unknown, never yes. */
+  ownersAllApproved?: boolean;
   answer?: { optionId: string; text?: string; /** Whether `text` was cut before it was stored; absent on older answers. */ textCut?: boolean; answeredByUserId: string; answeredAt: string; outcome?: string };
 }
 

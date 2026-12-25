@@ -1107,6 +1107,12 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-896: a design-first task is planned alone and its session writes only a decision record with `## Slices`; once merged, each dispatcher pass queues one task per slice from the record the merge added (`lib/autonomy/design-first.ts`, `decisions/0043-design-first.md`, `tests/design-first.test.ts`)
 - [ ] it-896 follow-up: the planner marks an oversized plan as design first by itself
 - [ ] it-896 follow-up: owners' non-blocking comments on a design are copied into its slice tasks
+
+## it-818: decision rules (s-1499, 2026-12-25)
+
+- [x] it-818 slice 1a: stored decision rules (reject and always ask only), deterministic matching and limits, create and revoke checks; nothing calls it and nothing answers (decision 0044, `tests/decision-rules.test.ts`)
+- [ ] it-818 slice 1b, not built: the answers on the decision card, the rules list with Revoke (paged and capped, decision 0017) and the dashboard view
+- [ ] it-818 slice 1c, not built: any answering path. It first needs a person's recorded acceptance, then pause, budget, usage-limit, agent-host backoff and session-slot checks and a shared test that a rule is not a person
 ## it-880: change-log lines that say a change weakens nothing (s-1486, 2026-12-25)
 
 - [x] it-880: closed on the fail-closed path. No wording rule was added and no existing rule reworded; the word check and its double ask stay. The proposed weakening is recorded as not accepted (`docs/security/change-log.md`) and the unchecked claim as threat-model gap 71 (documents only; no code or test changed)
