@@ -86,6 +86,18 @@ describe("AGENTS.md session rules", () => {
     expect(section).not.toMatch(noRepeatStep);
   });
 
+  it("asks a change-log file list to name the session's own commits, not the integration base", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "A list of changed files is the exception: it does not cite the `rf/integration` base commit.",
+      "Measure it from the session's own non-merge commits (`git show --stat <commit>`)",
+      "and from what the session changed by hand in its merge commits (`git show --remerge-diff --stat <merge>`), naming each such commit.",
+      "The commit that adds the line cannot contain its own hash, so write 'the commit that adds this line' and measure it before committing with `git diff --cached --stat`.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("counts a Security builder instruction as a change Security reviews, in the words the planner and consult use", () => {
     expect(sessionSection()).toContain(BUILDER_RULE_CHANGE_LOG);
   });
@@ -298,6 +310,43 @@ describe("AGENTS.md session rules", () => {
     ]) {
       expect(section).toContain(rule);
     }
+  });
+
+  it("asks to never report work done with uncommitted changes, without committing sensitive files", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "Never report work done with uncommitted changes.",
+      "Commit them after the checks.",
+      "Do not revert or discard changes to meet this rule: if you cannot commit them, do not report the work done; leave them, name them in your report and say why.",
+      "If nothing needed changing, say so and make no edits.",
+      "Never commit scratch output, leftovers or anything that may hold sensitive data to meet this rule: leave it, name it in your report and say a person must handle it.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+    // Discarding uncommitted work was offered once and not accepted by a person (it-894).
+    for (const offer of [/revert your own changes/, /or revert/, /revert (your|it)\b/]) {
+      expect(section).not.toMatch(offer);
+    }
+  });
+
+  it("asks for file:line on every unchanged, kept or not-built claim", () => {
+    expect(sessionSection()).toContain(
+      "Every claim that something is unchanged, kept or not built, in a change-log line, a document or a report, cites `file:line` on the final commit.",
+    );
+  });
+
+  it("asks planners to split off person-only steps without clearing any hard stop", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "Planners: put any step that needs a person's acceptance in its own task, or in its own plan step with a fail-closed option, so the other steps can be built without waiting for it.",
+      "Splitting a plan changes only how work is split: it does not clear, defer or skip any hard stop.",
+      "A split task or step that needs a person, or that touches a credential, deletion, access or policy, still goes to a person as its own plan would.",
+      "Splitting does not let owners accept the other steps while a person's step is pending.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+    // The request's "and accepted" was left out (it-894): splitting must not promise acceptance.
+    expect(section).not.toMatch(/(built|be) and accepted/);
   });
 
   it("names every command that sessions deny by default", () => {
