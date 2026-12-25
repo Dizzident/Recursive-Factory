@@ -28,6 +28,7 @@ Owner: Architect. The rules a change must follow. "Enforced by" names what catch
 | No command waits on stdin with nothing feeding it; multi-step scripts run with `< /dev/null`; each step of a long loop has its own `timeout` | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
 | Before the first change to `lib/autonomy/dispatcher.ts`, commit any work so far and merge `rf/integration`, if it exists (never rebase) | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
 | Code that decides something from text it also shortens, cleans or overwrites decides on the full new input and the stored values first and keeps the verdict; each input read and each cutting or replacing place, older records included, is listed and tested with the deciding word in the part lost | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
+| A change that adds or removes lines in a file re-takes the current line citations to it after the final `rf/integration` merge, leaving earlier dated change-log lines | **written only** (`AGENTS.md`); `tests/agents-instructions.test.ts` checks that the instruction is there, not that it is followed |
 
 ## Data
 

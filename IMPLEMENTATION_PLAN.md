@@ -1228,3 +1228,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-968: decide from text before it is cut or replaced (s-1588, 2026-12-25)
 
 - [x] it-968: `AGENTS.md:95` asks that decisions from text use the full new input and stored values before any cut or replacement (written only; `tests/agents-instructions.test.ts:169-177`)
+## it-967: re-take line citations to moved files (s-1587, 2026-12-25)
+
+- [x] it-967: `AGENTS.md:110` asks builders to re-take current line citations to a file whose lines their change moved (written only; `tests/agents-instructions.test.ts:378-389`)
