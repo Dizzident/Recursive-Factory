@@ -176,9 +176,12 @@ describe("reading the reversal mark", () => {
     expect(flagged(parseVerdict(JSON.stringify({ ...changes("Add a test."), reversal: true })))).toBe(false);
   });
 
-  it("does not match look-alike letters of another alphabet (a listed gap)", () => {
-    // Cyrillic ie for the first e.
-    expect(parsed("R\u0435verses an earlier request: undo.")).toBe(false);
+  it.each([
+    ["look-alike letters of another alphabet", "R\u0435verses an earlier request: undo."],
+    ["an added accent mark", "Reve\u0301rses an earlier request: undo."],
+    ["a control character inside a word", "Rev\u0007erses an earlier request: undo."]
+  ])("does not match %s (a listed gap)", (_case, reason) => {
+    expect(parsed(reason)).toBe(false);
   });
 
   it("reads a summary that is what gets sent back", () => {
@@ -324,6 +327,16 @@ describe("the raw text read for the mark", () => {
     expect(open()[0].detail).toContain("keep the key [REDACTED]");
     expect(JSON.stringify(listPlaybookRunsForProject(PROJECT))).toContain("keep the key [REDACTED]");
     expect(logged.length).toBeGreaterThan(0);
+  });
+
+  it("is absent from the question a person is asked about finished work", async () => {
+    const { result } = await finish({ verdicts: { Security: changes(RAW) }, files: ["lib/project-user-runtime.ts"] });
+    expect(result.action).toBe("asked");
+    const [item] = open();
+    expect(item.decision?.question).toBeTruthy();
+    expect(item.detail).toContain("keep the key [REDACTED]");
+    // The whole item: title, question, detail, recommendation and answers.
+    expect(JSON.stringify(item)).not.toContain(SECRET);
   });
 
   it("is absent from a plan review's summary", async () => {

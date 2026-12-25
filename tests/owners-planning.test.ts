@@ -405,7 +405,7 @@ describe("the gate when the workflow has no owner review step", () => {
 });
 
 describe("a plan review with a marked reversal", () => {
-  const REVERSAL = { decision: "request_changes", summary: "No.", reasons: ["Reverses an earlier request: share one user again."] };
+  const REVERSAL = { decision: "request_changes", summary: "No.", reasons: ["Reverses an earlier request: share one user again, with key sk-ant-abcdefghijklmnopqrstuvwx."] };
 
   it.each([
     ["alone", undefined],
@@ -428,5 +428,9 @@ describe("a plan review with a marked reversal", () => {
     const [decision] = decisions();
     expect(decision.detail).toContain("Security marked a request that reverses");
     expect(decision.detail.includes("An owner escalated the plan or could not review it.")).toBe(Boolean(architect));
+    // The request is shown redacted: the raw text is in neither the question nor anything else of the item.
+    expect(decision.decision?.question).toBeTruthy();
+    expect(JSON.stringify(decision)).toContain("with key [REDACTED]");
+    expect(JSON.stringify(decision)).not.toContain("sk-ant-abcdef");
   });
 });

@@ -1080,6 +1080,8 @@ describe("requests of several owners at a merge, with real git", () => {
     const [item] = openReviews();
     expect(item.detail).toContain("Security marked a request that reverses");
     expect(item.detail).toContain("ESCALATION-TEXT");
+    // The item checked for the raw text below carries the question a person is asked.
+    expect(item.decision?.question).toBeTruthy();
     // What a send-back would carry: the app's note and the requests, as the app's own send-back would have.
     expect(state(id).reviewRequests).toEqual([expect.stringContaining("Security marked a request that reverses"), "Security: Reverses an earlier request: keep the key [REDACTED] where it was."]);
     expect(JSON.stringify([item, state(id), listAutopilotAudit(PROJECT, 500)])).not.toContain("sk-ant-abcdef");
