@@ -1180,6 +1180,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-944: worktree builders are asked to do the final `rf/integration` merge and check once per request, not to chase a moving branch, except for work the app sent back to update (`tests/session-plan.test.ts`).
 
+## it-899: Instruction tasks ask for the change-log line and keep whole reasons (s-1506, 2026-12-25)
+
+- [x] it-899: a proposed rule's reason is cut only after a whole sentence (or a clause, for non-Security rules) or held with a notice, and instruction tasks ask for the security change-log line when the rule concerns Security (`tests/builder-instructions.test.ts`).
 ## it-715: screenshots of the main pages for reviews (s-1552, 2026-12-25)
 
 - [x] it-715: a switch fixed to off (`lib/screenshots/switch.ts`) and a test of repository text; no renderer
@@ -1218,3 +1221,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-892 (shadow mode): a merge review logs whether the finished-work review could have been reused; nothing is skipped (`lib/integration-review.ts`, `tests/integration-review-shadow.test.ts`, `docs/decisions/0048-finished-review-reuse-shadow-mode.md`)
 - [ ] it-892 (reusing the review on a moved base): not built; not accepted
 - [ ] it-892 (an earlier acceptance covering protected files): not built; not accepted
+## Application update it-950 (s-1572)
+
+- [x] it-950: fail-closed form only: no builder rule was changed and the new rule was not added (shortening not accepted by any person); added a format test for the Architect's instruction file
