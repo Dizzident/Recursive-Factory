@@ -47,7 +47,7 @@ async function redirectOf(action: (data: FormData) => Promise<void>, fields: Rec
 }
 
 function dispatchedSession(projectId: string) {
-  const session = createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Improve" });
+  const session = createSession({ projectId, userId: "u-admin", initialPrompt: "Improve" });
   setSessionPlan(session.id, "Steps:\n1. Do it");
   patchSession(session.id, { dispatchedTaskIds: ["it-1"] });
   return session.id;
@@ -65,7 +65,7 @@ describe("rejecting a dispatched plan from the session page", () => {
   });
 
   it("leaves a manually started session on the ordinary path: back to refining, not closed", async () => {
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Mine" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Mine" });
     setSessionPlan(session.id, "Steps:\n1. Do it");
     await signInAs("admin");
     await redirectOf(setStatusAction, { projectId: PROJECT, sessionId: session.id, status: "refining" });
@@ -97,7 +97,7 @@ describe("proposing a plan", () => {
   const checkout = { ok: true as const, cwd: "/tmp/plan", baseBranch: "main", release };
 
   async function propose() {
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Plan me" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Plan me" });
     await signInAs("admin");
     await redirectOf(proposePlanAction, { projectId: PROJECT, sessionId: session.id });
     await waitForBackgroundJobsForTests();
@@ -135,7 +135,7 @@ describe("proposing a plan", () => {
       summary: { createRepos: 0, modifyFiles: 1, runTests: 1 },
       plan: { summary: "", steps: ["Do it"], newRepositories: [], filesToModify: 1, changedPaths: [], testSuites: 1, assumptions: [] }
     });
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Plan me" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Plan me" });
     await signInAs("admin");
     await redirectOf(proposePlanAction, { projectId: PROJECT, sessionId: session.id });
     await waitForBackgroundJobsForTests();
@@ -150,7 +150,7 @@ describe("proposing a plan", () => {
     vi.mocked(generateSessionPlan).mockResolvedValue({ ok: false, reason: "No.", authUnavailable: false });
     const priorWork = [{ taskId: "it-2", ref: "task it-1", excerpt: "Done before" }];
     const withNote = (projectId: string) => {
-      const session = createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Plan me" });
+      const session = createSession({ projectId, userId: "u-admin", initialPrompt: "Plan me" });
       patchSession(session.id, { priorWork });
       return { projectId, sessionId: session.id };
     };

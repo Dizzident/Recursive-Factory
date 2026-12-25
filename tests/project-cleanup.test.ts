@@ -216,7 +216,7 @@ describe("deleting a project", () => {
 
   it.each([
     ["a manual plan", (projectId: string) => {
-      const session = createSession({ projectId, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "x" });
+      const session = createSession({ projectId, userId: "u-admin", initialPrompt: "x" });
       queuePlanJob({ sessionId: session.id, requesterId: "u-admin", refinement: "", requestId: "r" });
     }],
     ["an owner run", (projectId: string) => {

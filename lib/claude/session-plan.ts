@@ -1,3 +1,4 @@
+import { baseInstructions } from "@/lib/developer-profile";
 import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { developerProfileSection, parseProfileContent } from "@/lib/developer-profile";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -17,7 +18,7 @@ import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-s
 import { readPackageScripts } from "@/lib/package-scripts";
 import type { PackageScripts } from "@/lib/package-scripts";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
-import type { Agent, PlanSummary, PriorWorkReference, Session, SessionContext } from "@/lib/types";
+import type { PlanSummary, PriorWorkReference, Session, SessionContext } from "@/lib/types";
 
 const logger = getLogger("claude.session-plan");
 
@@ -51,7 +52,8 @@ export interface SessionPlanInput {
   projectName: string;
   prompt: string;
   refinement: string;
-  agent?: Pick<Agent, "name" | "systemPrompt">;
+  /** Stored by sessions from before agents were removed; it only picks the base instructions. */
+  agentId?: string;
   context?: SessionContext;
   linkedRepositoryNames?: string[];
   linkedSessionPrompts?: Array<{ id: string; prompt: string }>;
@@ -431,7 +433,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     jsonSchema: PLAN_SCHEMA,
     usageSource: "plan",
     usageRefId: input.sessionId,
-    systemPrompt: input.agent?.systemPrompt,
+    systemPrompt: baseInstructions({ agentId: input.agentId }),
     requestId: input.requestId,
     sessionId: input.sessionId
   }).catch((error: unknown) => {

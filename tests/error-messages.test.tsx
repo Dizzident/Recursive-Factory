@@ -46,7 +46,7 @@ import { applyPlaybookConfig, snapshotPlaybook } from "@/lib/playbooks/versions"
 import { makeFactoryProject, makePlaybook, playbookInput } from "./playbooks-helpers";
 
 /** Codes the actions write into the address themselves: no validator message produces them. */
-const ADDRESS_ONLY = ["invalid_update", "use_proposal_actions"];
+const ADDRESS_ONLY = ["invalid_update", "task_state_refused", "use_proposal_actions"];
 
 beforeEach(async () => {
   cookieStore.clear();

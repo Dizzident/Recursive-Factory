@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 
+import { baseInstructions } from "@/lib/developer-profile";
 import { enqueueBackgroundJob, processBootTimeIso } from "@/lib/claude/background-jobs";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
@@ -12,7 +13,6 @@ import { prepareCommitCheckout } from "@/lib/plan-checkout";
 import { findDuplicate } from "@/lib/autonomy/task-similarity";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import {
-  getAgentById,
   getSessionById,
   getSystemSettings,
   listClaudeUsage,
@@ -133,7 +133,7 @@ const RESPONSE_SHAPE = [
   "    }",
   "  ]",
   "}",
-  'Use "scaffolding_update" for changes to the agent\'s prompt/instructions/tools, and "application_update" for code changes to the Recursive Factory application itself.',
+  'Use "scaffolding_update" for changes to how the factory instructs Claude (prompt text and instruction files), and "application_update" for code changes to the Recursive Factory application itself.',
   "Only list improvements that are actionable; an empty array is fine."
 ].join("\n");
 
@@ -286,7 +286,7 @@ export function formatReflectionText(reflection: StructuredReflection): string {
     "",
     ...section(
       "Improvements:",
-      reflection.improvements.map((improvement) => `[${improvement.type === "scaffolding_update" ? "agent prompt" : "application"}] ${improvement.description}`)
+      reflection.improvements.map((improvement) => `[${improvement.type === "scaffolding_update" ? "instructions" : "application"}] ${improvement.description}`)
     )
   ].join("\n");
 }
@@ -337,7 +337,6 @@ export async function runSessionReflection(sessionId: string, runner: OneShotRun
   }
 
   updateSessionReflectionStatus(sessionId, "running");
-  const agent = getAgentById(session.agentId);
   const resumeSessionId = session.claudeSessionId?.trim() || undefined;
   const checkout = integrationSnapshot(session.projectId, deps.gitMode);
 
@@ -345,7 +344,7 @@ export async function runSessionReflection(sessionId: string, runner: OneShotRun
     projectId: session.projectId,
     sessionId,
     prompt: buildReflectionPrompt(session, Boolean(resumeSessionId), openTasks(), checkout?.cwd),
-    systemPrompt: agent?.systemPrompt,
+    systemPrompt: baseInstructions({ agentId: session.agentId }),
     resumeSessionId,
     forkSession: Boolean(resumeSessionId),
     jsonSchema: REFLECTION_SCHEMA,

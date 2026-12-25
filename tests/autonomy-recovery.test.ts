@@ -62,7 +62,7 @@ beforeEach(() => {
 
 describe("starting the agent without a browser", () => {
   it("sends the execution prompt to a session that never had a conversation", async () => {
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Add a toggle" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Add a toggle" });
     setSessionPlan(session.id, "Steps:\n1. Add it");
     const child = fakeChild();
     const spawn = vi.fn(() => child as never);

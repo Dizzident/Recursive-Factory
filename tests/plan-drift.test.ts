@@ -171,7 +171,7 @@ describe("starting the agent", () => {
     clearBusyProject();
     const log = join(makeTempDir("rf-app-"), "claude.log");
     const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), MOCK_CLAUDE_LOG: log, ...(env ?? {}) }) as NodeJS.ProcessEnv });
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Do the work" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Do the work" });
     // Git is mocked in tests, so the comparison cannot run and the whole plan is to be rechecked.
     setSessionPlan(session.id, "Steps:\n1. Do it", { planCommit: "3".repeat(40) });
     const resolveAuth = async () => ({ mode: "api_key" as const, env: { ANTHROPIC_API_KEY: "sk-test" } as unknown as NodeJS.ProcessEnv, info: { mode: "api_key" as const } });

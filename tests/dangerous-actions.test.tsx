@@ -64,7 +64,7 @@ function button(markup: string, label: string) {
 
 describe("rejecting a plan on the session page", () => {
   function approved(dispatchedTaskIds?: string[]) {
-    const created = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Work" });
+    const created = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Work" });
     setSessionPlan(created.id, "Steps:\n1. Do it");
     if (dispatchedTaskIds) patchSession(created.id, { dispatchedTaskIds });
     return created.id;

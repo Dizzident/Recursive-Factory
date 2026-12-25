@@ -3,6 +3,7 @@ import { PassThrough } from "node:stream";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { FULL_STACK_INSTRUCTIONS } from "@/lib/developer-profile";
 import { ClaudeSessionManager } from "@/lib/claude/claude-session";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import {
@@ -274,10 +275,10 @@ describe("formatPlanText", () => {
 describe("generateSessionPlan", () => {
   it("returns plan text and summary from Claude's response", async () => {
     const runner = vi.fn(async () => ({ ok: true as const, text: JSON.stringify(planJson) }));
-    const result = await generateSessionPlan({ ...baseInput, agent: { name: "Fullstack", systemPrompt: "Persona" } }, runner);
+    const result = await generateSessionPlan(baseInput, runner);
 
     expect(result).toMatchObject({ ok: true, summary: { createRepos: 1, modifyFiles: 5, runTests: 2 } });
-    expect(runner).toHaveBeenCalledWith(expect.objectContaining({ projectId: "p-recursive-core", systemPrompt: "Persona" }));
+    expect(runner).toHaveBeenCalledWith(expect.objectContaining({ projectId: "p-recursive-core", systemPrompt: FULL_STACK_INSTRUCTIONS }));
   });
 
   it("flags auth failures so the UI can point to Claude sign-in", async () => {
@@ -518,7 +519,7 @@ describe("changes since the plan was written", () => {
   });
 
   it("stores the commit with its plan: a new plan replaces or clears it", () => {
-    const { id } = createSession({ projectId: "p-recursive-core", userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Plan" });
+    const { id } = createSession({ projectId: "p-recursive-core", userId: "u-admin", initialPrompt: "Plan" });
     setSessionPlan(id, "Steps:\n1. One", { planCommit: from });
     expect(getSessionById(id)?.planCommit).toBe(from);
     setSessionPlan(id, "Steps:\n1. Two", { planCommit: "c".repeat(40) });
@@ -533,7 +534,6 @@ describe("setSessionPlan", () => {
     const session = createSession({
       projectId: "p-recursive-core",
       userId: "u-admin",
-      agentId: "a-fullstack",
       initialPrompt: "Plan persistence"
     });
 

@@ -63,7 +63,7 @@ function conversation(options: { userId?: string; projectId?: string } = {}) {
   count += 1;
   const userId = options.userId ?? OWNER.id;
   const projectId = options.projectId ?? PROJECT;
-  const session = createSession({ projectId, userId, agentId: "a-fullstack", initialPrompt: "Do it" });
+  const session = createSession({ projectId, userId, initialPrompt: "Do it" });
   setSessionPlan(session.id, "Steps:\n1. Do it");
   transitionSessionStatus(session.id, "executing");
   const runtimeSessionId = `rt-perm-${count}`;

@@ -393,7 +393,7 @@ describe("secret-shaped values", () => {
 describe("the gate when the workflow has no owner review step", () => {
   it("still asks for an unavailable owner, a protected file or a security document", async () => {
     owners();
-    const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Improve" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Improve" });
     patchSession(session.id, { dispatchedTaskIds: [] });
     const facts = { planText: "Tidy", newRepositories: 0, filesToModify: 1 };
     expect((await gatePlanWithoutReview(session.id, facts)).outcome).toBe("auto");

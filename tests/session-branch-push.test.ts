@@ -17,7 +17,7 @@ import {
 } from "@/lib/mock-db";
 
 function completedSession() {
-  const session = createSession({ projectId: "p-recursive-core", userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Add caching" });
+  const session = createSession({ projectId: "p-recursive-core", userId: "u-admin", initialPrompt: "Add caching" });
   transitionSessionStatus(session.id, "completed");
   return session.id;
 }

@@ -26,7 +26,7 @@ const task = (title: string) => createImprovementTaskFromPlaybook({ projectId: P
 const pass = (planRunner = plan) => runProjectPass(PROJECT, { deps: { planRunner, startAgent } });
 
 function approved(prompt = "Change lib/z/x.ts") {
-  const session = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: prompt });
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: prompt });
   setSessionPlan(session.id, "Steps:\n1. Do it");
   return session.id;
 }

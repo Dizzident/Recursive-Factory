@@ -56,13 +56,13 @@ afterEach(async () => {
 });
 
 const everyone = ["/dashboard", "/projects", "/investigations"];
-const managers = [...everyone, "/improvement-pipeline", "/playbooks", "/agents"];
+const managers = [...everyone, "/improvement-pipeline", "/playbooks"];
 
 describe("mobile menu", () => {
   it.each([
     ["standard", everyone, 0],
-    ["power_user", managers, 3],
-    ["admin", [...managers, "/admin"], 4]
+    ["power_user", managers, 2],
+    ["admin", [...managers, "/admin"], 3]
   ] as const)("shows a %s their links", async (role, links, tags) => {
     await render(role);
     expect(navLinks()).toEqual(links);

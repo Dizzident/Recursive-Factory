@@ -40,7 +40,7 @@ const facts = (planText: string) => ({ planText, newRepositories: 0, filesToModi
 const risky = (planText: string) => ({ ...facts(planText), filesToModify: 500 });
 
 function session() {
-  const created = createSession({ projectId: PROJECT, userId: "u-admin", agentId: "a-fullstack", initialPrompt: "Improve" });
+  const created = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Improve" });
   setSessionPlan(created.id, "Steps:\n1. Do the work");
   patchSession(created.id, { dispatchedTaskIds: [] });
   return created;
