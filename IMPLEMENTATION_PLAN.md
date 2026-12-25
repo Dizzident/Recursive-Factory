@@ -1132,6 +1132,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-880: closed on the fail-closed path. No wording rule was added and no existing rule reworded; the word check and its double ask stay. The proposed weakening is recorded as not accepted (`docs/security/change-log.md`) and the unchecked claim as threat-model gap 71 (documents only; no code or test changed)
 
+## it-894: three `AGENTS.md` rules against the common send-backs (s-1503, 2026-12-25)
+
+- [x] it-894: `AGENTS.md` session rules say not to report work done with uncommitted changes, to cite `file:line` for every unchanged, kept or not-built claim, and to put a person-only step in its own task or fail-closed step so the others can be built without waiting (not "and accepted"). Written rules only; `tests/agents-instructions.test.ts` checks only their wording, and no hard stop is changed (`lib/autonomy/policy.ts:389-396`). The requested "or revert it" was not built (`AGENTS.md:109`): it discards work, and no person accepted it.
 ## it-564: quoted blocker phrases in an agent's final message (s-1491, 2026-12-25)
 
 - [x] it-564 (fail-closed): tests lock in that a quoted blocker phrase still asks a person, at each of the four reads of the final message (`tests/autonomy-quoted-blockers.test.ts`); no detection change, and the record says so (`docs/security/change-log.md`)
@@ -1146,3 +1149,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-599: owner reviewers read the judged tree (s-1501, 2026-12-25)
 
 - [x] it-599: a finished-work owner review runs in the session's folder only when it is at the judged commit and clean, before and after every run; otherwise a person is asked and nothing is sent back (`docs/decisions/0045-what-owner-reviewers-read.md`). The throwaway copy per review was not accepted and not built.
+## it-910: change-log file lists name the session's own commits (s-1515, 2026-12-25)
+
+- [x] it-910: the file-list rule was built in `AGENTS.md` and as a Quality Manager builder rule, with hand changes in merge commits included. It loosens the it-886 one-commit rule in part; the project owner accepted this on 2026-12-25 (`docs/security/change-log.md`). The builder rule is not in force until the instruction gate accepts it.
