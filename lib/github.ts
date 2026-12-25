@@ -564,22 +564,52 @@ export function isInternalAddress(address: string): boolean {
   return !family || INTERNAL_ADDRESSES.check(address, family === 4 ? "ipv4" : "ipv6");
 }
 
+/**
+ * What may be said about an error beside a reason: its class and code, never its message or stack, which can name the
+ * signed log address. A character pattern, not a judgement: short text of the allowed characters passes it.
+ */
+export interface LogErrorLabel {
+  errorName: string;
+  errorCode?: string;
+}
+
+const ERROR_LABEL = /^[A-Za-z0-9_.:-]{1,39}$/;
+
+function labelPart(value: unknown): string | undefined {
+  if (typeof value !== "string" && !(typeof value === "number" && Number.isFinite(value))) {
+    return undefined;
+  }
+  const text = String(value);
+  return ERROR_LABEL.test(text) ? text : undefined;
+}
+
+function errorLabelOf(error: unknown): LogErrorLabel {
+  try {
+    const { name, code, cause } = Object(error) as { name?: unknown; code?: unknown; cause?: unknown };
+    const errorCode = labelPart(code === undefined ? (Object(cause) as { code?: unknown }).code : code);
+    return { errorName: labelPart(name) ?? "UnknownError", ...(errorCode === undefined ? {} : { errorCode }) };
+  } catch {
+    // A property that throws when read must not break the "never throws" of the callers.
+    return { errorName: "UnknownError" };
+  }
+}
+
 /** The signed log address, when it may be fetched. The name is looked up again by fetch; TLS then has to match it. */
-async function allowedLogUrl(location: string, resolveHost: ResolveHost): Promise<URL | undefined> {
+async function allowedLogUrl(location: string, resolveHost: ResolveHost): Promise<{ url: URL } | { url?: undefined; lookupError?: LogErrorLabel }> {
   let url: URL;
   try {
     url = new URL(location);
   } catch {
-    return undefined;
+    return {};
   }
   if (url.protocol !== "https:" || url.port || url.username || url.password || !LOG_HOSTS.some((host) => host.test(url.hostname))) {
-    return undefined;
+    return {};
   }
   try {
     const addresses = await resolveHost(url.hostname);
-    return addresses.length && !addresses.some(isInternalAddress) ? url : undefined;
-  } catch {
-    return undefined;
+    return addresses.length && !addresses.some(isInternalAddress) ? { url } : {};
+  } catch (error) {
+    return { lookupError: errorLabelOf(error) };
   }
 }
 
@@ -630,7 +660,7 @@ export async function downloadGithubJobLog(input: {
   maxBytes: number;
   tailBytes: number;
   resolveHost?: ResolveHost;
-}): Promise<{ ok: true; text: string; bytes: number } | GithubReadFailure> {
+}): Promise<{ ok: true; text: string; bytes: number } | (GithubReadFailure & LogErrorLabel)> {
   try {
     const redirect = await fetch(actionsUrl(input.owner, input.name, `jobs/${Math.trunc(input.jobId)}/logs`), {
       headers: githubApiHeaders(input.accessToken),
@@ -638,20 +668,21 @@ export async function downloadGithubJobLog(input: {
       signal: AbortSignal.timeout(ACTIONS_TIMEOUT_MS)
     });
     if (redirect.status !== 302) {
-      return statusFailure(redirect.status);
+      return { ...statusFailure(redirect.status), errorName: "LogAddressStatus", errorCode: String(redirect.status) };
     }
-    const url = await allowedLogUrl(redirect.headers.get("location") ?? "", input.resolveHost ?? resolveHostAddresses);
+    const allowed = await allowedLogUrl(redirect.headers.get("location") ?? "", input.resolveHost ?? resolveHostAddresses);
+    const url = allowed.url;
     if (!url) {
-      return { ok: false, reason: "The log redirect does not point to an allowed GitHub host." };
+      return { ok: false, reason: "The log redirect does not point to an allowed GitHub host.", ...(allowed.lookupError ?? { errorName: "LogRedirectRefused" }) };
     }
     const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(ACTIONS_TIMEOUT_MS) });
     if (!response.ok) {
-      return { ok: false, reason: `The log download responded with status ${response.status}.` };
+      return { ok: false, reason: `The log download responded with status ${response.status}.`, errorName: "LogDownloadStatus", errorCode: String(response.status) };
     }
     const tail = await readTail(response, input.maxBytes, input.tailBytes);
-    return tail ? { ok: true, ...tail } : { ok: false, reason: "The log is empty or over the size limit." };
-  } catch {
-    // The error could name the signed address.
-    return { ok: false, reason: "The log download failed." };
+    return tail ? { ok: true, ...tail } : { ok: false, reason: "The log is empty or over the size limit.", errorName: "LogUnusable" };
+  } catch (error) {
+    // The error could name the signed address: only its filtered name and code are kept.
+    return { ok: false, reason: "The log download failed.", ...errorLabelOf(error) };
   }
 }

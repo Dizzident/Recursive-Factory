@@ -1090,3 +1090,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-866: fix every case of a reviewer's rule (s-1494, 2026-12-24)
 
 - [x] it-866: the owners' send-back and the `changes_requested` hand-back ask the builder to name the rule behind each point, fix and test its other cases in its own change and list what it searched (prompt text only; `tests/review-send-back-rule.test.ts`)
+
+## it-845: unreadable CI job logs (s-1488, 2026-12-25)
+
+- [x] it-845: an unreadable job log is warned with the job id and a filtered error name and code, and counted as an `unknown` result (`tests/ci-watch-github.test.ts`, `tests/ci-watch.test.ts`)
+- [x] it-845: docs (`flows.md`, change log, Known gap)
+- [ ] it-845, person: after deployment, check that the `ci job log unreadable` lines carry `jobId`, `errorName` and `errorCode`, and that the project page still shows CI status for the branch
