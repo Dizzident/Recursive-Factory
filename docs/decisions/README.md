@@ -59,3 +59,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0047-review-screenshots-not-built.md` | Review screenshots are not built yet: only a switch fixed to off; four weakenings are accepted for later tasks, which each need a person's approval |
 | `0048-finished-review-reuse-shadow-mode.md` | A merge review logs whether the finished-work review could have been reused; the owners are still asked and nothing is skipped |
 | `0050-numbered-documents-three-at-once.md` | Up to three sessions at once may change the threat model or the decision records; instruction files still take one at a time |
+| `0051-decide-by-risk-level.md` | Proposed: trivial, moderate and serious levels with an app floor that Security can only raise; an intent document a person accepts; nothing is built or accepted yet |
