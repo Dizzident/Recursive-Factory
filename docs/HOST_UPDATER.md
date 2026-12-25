@@ -9,10 +9,13 @@ Run it as root on the server. The **operator** installs it; no session or agent 
 ## Before you install
 
 1. Deploy the web app once with this version (`scripts/deploy-web.sh`). The running app must hold `scripts/host-updater-state.mjs` and mount `./.data/updater-status`.
-2. The server needs `bash`, `git`, `flock`, `timeout` and Docker with the compose plugin installed for the whole system. A plugin that lives only in a user's `~/.docker` is not found, because the script gives docker an empty configuration folder.
+2. The server needs `bash`, `git`, `flock`, `timeout`, `setpriv`, `setsid`, `getent`, `keyctl` (the `keyutils` package on Debian) and Docker with the compose plugin installed for the whole system. A plugin that lives only in a user's `~/.docker` is not found, because the script gives docker an empty configuration folder.
 3. The deploy checkout and its `.git` folder must not be writable by group or others (`chmod go-w <checkout> <checkout>/.git`), and `git status` must be clean.
+4. The deploy checkout must belong to an account that is not root, has a primary group other than group 0 and can reach the checkout's path. git runs as that account, so that account must be able to read everything `git status` looks at.
 
-**Only root and the operator may be able to write the deploy checkout.** The script runs git there as root, and git runs what the checkout's own `.git/config` names (a content filter, for example). The script turns hooks and fsmonitor off and checks the write bits of the two folders; it does not check their owner, the files inside or access control lists.
+**Only the operator's account and root should be able to write the deploy checkout.** git runs there as the checkout's owner, with that account's primary group, no other groups, no new privileges, no controlling terminal and none of the caller's open files, working folder or session keyring, and it runs what the checkout's own `.git/config` names (a content filter, for example). The script turns hooks and fsmonitor off and checks the write bits of the two folders; it does not check the files inside or access control lists.
+
+The script does not check that the owner is the operator's account: any account that is not root and has a primary group other than 0 is accepted, so the operator has to set the owner correctly. A checkout owned by root is refused, and so is an owner with no account or with group 0 as its primary group. A pass cannot check when git cannot read something or prints any warning from `git status`, or when `.git` belongs to another account than the checkout. Files that root left in the checkout (after `sudo git pull`, for example) can cause this: give them back to the owner (`chown -R <owner> <checkout>/.git`, and the same for the files concerned).
 
 ## Install
 
@@ -103,7 +106,7 @@ The log line `busy=…` names why, also for the integration message. The kinds a
 - To see why a step failed, run that step's command by hand: the script discards what commands print. Exit code 124 means the step ran out of time.
 - Report: `<checkout>/.data/updater-status/status.json`, mounted read-only into the app.
 - The script itself never opens `.env`; `docker compose` reads it, as for every compose command.
-- It refuses to run, and writes no report, when the config file, the state folder, the checkout or the status folder can be written by others. The page then shows the last report, and after 45 minutes that nothing has arrived.
+- It refuses to run, and writes no report, when the config file, the state folder, the checkout or the status folder can be written by others, or the checkout's owner is one git may not run as (above). The page then shows the last report, and after 45 minutes that nothing has arrived.
 - If the report cannot be saved (a full disk, say), the pass fails and the log says so.
 
 ## After an update of the updater
