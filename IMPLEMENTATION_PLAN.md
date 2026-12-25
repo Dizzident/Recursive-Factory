@@ -1096,3 +1096,8 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-845: an unreadable job log is warned with the job id and a filtered error name and code, and counted as an `unknown` result (`tests/ci-watch-github.test.ts`, `tests/ci-watch.test.ts`)
 - [x] it-845: docs (`flows.md`, change log, Known gap)
 - [ ] it-845, person: after deployment, check that the `ci job log unreadable` lines carry `jobId`, `errorName` and `errorCode`, and that the project page still shows CI status for the branch
+## it-896: design first for large changes (operator, 2026-12-25)
+
+- [x] it-896: a design-first task is planned alone and its session writes only a decision record with `## Slices`; once merged, each dispatcher pass queues one task per slice from the record the merge added (`lib/autonomy/design-first.ts`, `decisions/0043-design-first.md`, `tests/design-first.test.ts`)
+- [ ] it-896 follow-up: the planner marks an oversized plan as design first by itself
+- [ ] it-896 follow-up: owners' non-blocking comments on a design are copied into its slice tasks
