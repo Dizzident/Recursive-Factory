@@ -82,6 +82,13 @@ export interface HostInfo {
   sessions: { starting: number; running: number; idle: number; paused: number; exited: number };
 }
 
+/** A conversation's private temp folder, by ids only: paths never leave the host. */
+export interface HostTempFolder {
+  runtimeSessionId: string;
+  appSessionId: string;
+  projectId: string;
+}
+
 export type HostErrorCode =
   | "protocol_mismatch"
   | "malformed_frame"
@@ -124,7 +131,8 @@ export type HostRequest =
   | { op: "subscribe"; runtimeSessionId: string; fromOffset?: number }
   | { op: "unsubscribe"; subscriptionId: string }
   | { op: "drain"; timeoutMs?: number }
-  | { op: "undrain" };
+  | { op: "undrain" }
+  | { op: "remove_temp"; runtimeSessionId: string; projectId: string };
 
 export type HostOp = HostRequest["op"];
 export const HOST_OPS: readonly HostOp[] = [
@@ -140,7 +148,8 @@ export const HOST_OPS: readonly HostOp[] = [
   "subscribe",
   "unsubscribe",
   "drain",
-  "undrain"
+  "undrain",
+  "remove_temp"
 ];
 
 export type RequestFrame = { v: number; id: string } & HostRequest;

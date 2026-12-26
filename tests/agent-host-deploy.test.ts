@@ -253,7 +253,8 @@ describe("the bundled agent host", () => {
   });
 
   it("drains, resumes and waits for a running bundled host, as the host deploy does", async () => {
-    const dir = makeTempDir("l-", bundle.dir);
+    // Not inside the bundle's folder, and a short prefix: an agent session's TMPDIR is long and a socket path is limited.
+    const dir = makeTempDir("l-");
     const socketPath = join(dir, "run", "agent-host.sock");
     const env = {
       ...process.env,
