@@ -188,6 +188,8 @@ export interface Session {
   /** Where the session's accepted branch is in the integration flow. */
   integrationState?: IntegrationState;
   reviewRecord?: SessionReviewRecord;
+  /** Owners' questions for a person that went back to the agent with other owners' requests, until a person is asked. */
+  carriedEscalations?: CarriedEscalation[];
   /** The last `npm ci` the app ran in the session's worktree. */
   dependencyInstall?: { outcome: "installed" | "failed"; durationMs: number; at: string };
   context?: SessionContext;
@@ -238,7 +240,38 @@ export interface SessionReviewRecord extends JudgedChange {
   ownerIds: string[];
   /** A person answered "accept" on the finished-work decision while the branch was still at `commit`. */
   personAccepted: boolean;
+  /** This commit is being reviewed again and that review has not been concluded: until then the record spares no owner at the merge. */
+  recheck?: true;
+  /**
+   * It was accepted while this commit was being reviewed again, and that review found nothing the accepted question did not
+   * show: at the merge the acceptance spares the owners only when no protected file is changed.
+   */
+  acceptedDuringRecheck?: true;
 }
+
+/**
+ * What an owner said that a person has not been shown yet: it asked for a person, or could not review, while another
+ * owner's request sent the work back, or it said so (or asked for changes) while a person answered an earlier question
+ * (lib/autonomy/carried-escalations.ts). Written by the server only.
+ */
+export interface CarriedEscalation {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  /**
+   * `unavailable`: the review did not run or did not count. `request`: it asked for changes that nobody was shown. Both are
+   * settled when that owner reviews a later round.
+   */
+  kind: "escalate" | "unavailable" | "request";
+  /** Redacted: what the owner said, with its recommendation. */
+  text: string;
+  /** The commit that review was about, when it could be told. */
+  commit?: string;
+  at: string;
+}
+
+/** One thing an owner said that is not an approval, as a question shows it. */
+export type ReviewPoint = Pick<CarriedEscalation, "ownerId" | "ownerName" | "kind" | "text" | "commit">;
 
 export interface IntegrationState {
   status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "changes_requested" | "awaiting_review" | "escalated";
@@ -283,6 +316,8 @@ export interface IntegrationBranchState {
 }
 
 export interface AgentTurnState {
+  /** New for every turn, and again when an ended session is opened again: what was started for the turn before no longer counts. */
+  id?: string;
   state: "working" | "idle";
   /** When the last turn ended (state "idle"). */
   endedAt?: string;
@@ -916,7 +951,8 @@ export interface HardStopFinding {
 export type OwnerVerdict = (
   | { decision: "approve"; summary: string }
   /** `reversal`: the parser found the words that mark a request reversing an earlier one (lib/playbooks/owner-run.ts). */
-  | { decision: "request_changes"; summary: string; reasons: string[]; instructionProposal?: InstructionProposalInput; reversal?: boolean }
+  /** `moreReasons`: the reasons past the number that is sent back; a person is shown them too. */
+  | { decision: "request_changes"; summary: string; reasons: string[]; moreReasons?: string[]; instructionProposal?: InstructionProposalInput; reversal?: boolean }
   | { decision: "escalate"; summary: string; recommendation: string }
 ) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string; changeLog?: "none_or_not_built" | "accepted" | "new_loosening" | "cannot_tell"; acceptedDecision?: string }>; /** Security's answer on what changed since a person accepted an earlier commit. */ sinceAcceptance?: { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string }; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string };
 
@@ -1136,7 +1172,11 @@ export type DecisionAction =
    * possibly. An acceptance of it may carry forward (lib/autonomy/acceptance-carry.ts).
    */
   /** `securityReview`: the Security owner's reviews of `reviewedCommit`, for the change-log record when a person accepts. */
-  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[] }
+  /**
+   * `escalations`: the ids of the carried escalations this question shows; only an answer to it settles those. `points`:
+   * everything the owners' review behind it left open, all of which its text shows.
+   */
+  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[]; escalations?: string[]; points?: ReviewPoint[]; /** What `escalations` said when the question was asked. */ waiting?: ReviewPoint[]; /** Why it was asked, as far as `points` and `waiting` do not say it (redacted). */ otherReason?: string; /** An answer to another question looked at these points: each was answered or is kept on the session. */ pointsKept?: true }
   /** The review of a merged change into rf/integration needs a person (lib/integration-review.ts). */
   | { type: "integration_review"; sessionId: string; tree: string }
   | { type: "agent_question"; sessionId: string }
@@ -1191,6 +1231,8 @@ export interface DecisionRecord {
   /** Decisions of one project and delivery window share a batch so they are shown together. */
   batchId: string;
   action: DecisionAction;
+  /** The question this one repeats, because the answer to that one could not be carried out. */
+  reopens?: string;
   /** For a question about starting tasks: identifies what each asked for then (lib/autonomy/start-approval.ts). */
   taskTexts?: Record<string, string>;
   /** Why it stopped, where one `ruleId` covers several cases. No code writes it: missing means unknown. */

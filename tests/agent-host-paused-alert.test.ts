@@ -10,6 +10,7 @@ import { PAUSED_ALERT_AFTER_MS, findStalePausedAlerts, listPausedConversations, 
 import type { HostView } from "@/lib/agent-host/paused";
 import { reconcileHost } from "@/lib/agent-host/reconcile";
 import { drainAgentHost } from "@/lib/agent-host/update";
+import { noteAgentWorking } from "@/lib/autonomy/turns";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { getRuntimeSessionById, updateRuntimeSession, upsertRuntimeSessionByComposite } from "@/lib/claude/runtime-session-repo";
 import {
@@ -141,8 +142,12 @@ describe("the paused conversation alert", () => {
     );
     const runtimeSessionId = started.ok ? started.runtimeSessionId : "";
     await waitUntil(() => getSessionById(session.id)?.agentTurn?.state === "idle", 5000, "the turn");
+    await host.client.request({ op: "send", runtimeSessionId, text: "more SLOW:400" });
+    await waitUntil(async () => (await host.client.status(runtimeSessionId)).sessions[0]!.state === "running", 5000, "the turn to run");
     await drainAgentHost({ client: host.client, timeoutMs: 3000 });
-    await waitUntil(() => getRuntimeSessionById(runtimeSessionId)?.hostState === "paused", 5000, "the pause");
+    await waitUntil(() => getRuntimeSessionById(runtimeSessionId)?.hostState === "paused" && getSessionById(session.id)?.agentTurn?.state === "idle", 5000, "the pause");
+    // As when the process was stopped before its turn ended: there is something to resume.
+    noteAgentWorking(session.id);
     const snapshot = getRuntimeSessionById(runtimeSessionId)!.snapshotDir;
     const conversation = readdirSync(snapshot).filter((name) => name.endsWith(".ndjson")).map((name) => readFileSync(join(snapshot, name), "utf8")).join("\n");
     expect(conversation).toContain("DISTINCTIVE-PROMPT-TEXT");

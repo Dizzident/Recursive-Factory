@@ -55,7 +55,7 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0043-design-first.md` | A design-first task gets a design session that writes a decision record with slices; once merged, each slice becomes its own task |
 | `0044-decision-rules-first-slice.md` | Decision rules are stored and matched but answer nothing; the only choices are reject and always ask |
 | `0045-what-owner-reviewers-read.md` | Owners read the session's live folder for finished work only while it is clean at the judged commit; otherwise a person is asked |
-| `0046-marked-reversals-and-commit-match.md` | A request marked as reversing an earlier one goes to a person; finished work is accepted on its own only when every reviewing owner saw the checked commit; nothing is merged or narrowed |
+| `0046-marked-reversals-and-commit-match.md` | A request marked as reversing an earlier one goes to a person; finished work is accepted on its own only when every reviewing owner saw the checked commit; nothing is merged or narrowed; since 2026-12-26 requests go back before another owner's question for a person, which is kept and asked later |
 | `0047-review-screenshots-not-built.md` | Review screenshots are not built yet: only a switch fixed to off; four weakenings are accepted for later tasks, which each need a person's approval |
 | `0048-finished-review-reuse-shadow-mode.md` | A merge review logs whether the finished-work review could have been reused; the owners are still asked and nothing is skipped |
 | `0049-release-manager.md` | Proposed, not built: an opt-in Release Manager owner does routine release work by code; each loosening is fixed off, accepted by nobody |

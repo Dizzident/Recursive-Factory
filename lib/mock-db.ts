@@ -1,4 +1,4 @@
-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { dirname, join } from "node:path";
 import { existsSync } from "node:fs";
 import { SETUP_RECORD_MESSAGE } from "@/lib/setup-record";
@@ -82,6 +82,7 @@ import type {
   GithubAuthorization,
   AgentTurnState,
   AutopilotAuditEntry,
+  DecisionAction,
   DecisionRecord,
   DecisionRule,
   ImprovementTask,
@@ -565,6 +566,8 @@ export const ciStateKey = (projectId: string) => `ci_state:${projectId}`;
 export const testRerunsKey = (projectId: string) => `test_reruns:${projectId}`;
 /** Holds the end time of the session's last turn whose finished-work check timed out. */
 export const checkTimeoutKey = (sessionId: string) => `check_timeout:${sessionId}`;
+/** The owners' last counted reviews of a session's finished work (lib/playbooks/review-reuse.ts); deleted with the project. */
+export const ownerReviewsKey = (sessionId: string) => `owner_reviews:${sessionId}`;
 /** The Team Manager's record of one project (lib/team-manager/store.ts). */
 export const teamManagerStateKey = (projectId: string) => `team_manager_state:${projectId}`;
 
@@ -593,6 +596,15 @@ function setMetadata(key: string, value: string): void {
 
 function deleteMetadata(key: string): void {
   db().prepare("DELETE FROM metadata WHERE key = ?").run(key);
+}
+
+/** The stored reviews of sessions that no longer exist: a deleted project's, and any an older version of the app left behind. */
+function deleteOrphanedOwnerReviews(): void {
+  const prefix = ownerReviewsKey("");
+  // ':' + 1 is ';', so the range is exactly the keys with this prefix.
+  db()
+    .prepare("DELETE FROM metadata WHERE key >= ? AND key < ? AND substr(key, ?) NOT IN (SELECT id FROM records WHERE type = ?)")
+    .run(prefix, `${prefix.slice(0, -1)};`, prefix.length + 1, TYPE_SESSION);
 }
 
 function getMetadata(key: string): string | undefined {
@@ -3324,6 +3336,7 @@ export async function deleteProjectWithOptions(input: {
         deleteRecord(TYPE_SESSION, session.id);
         deleteMetadata(checkTimeoutKey(session.id));
       }
+      deleteOrphanedOwnerReviews();
 
       if (parentRepository) {
         deleteRecord(TYPE_PARENT_REPOSITORY, parentRepository.id);
@@ -4414,6 +4427,8 @@ export function transitionSessionStatus(
     status,
     // Set when the session first fails; a repeat failure keeps what is there, and any other status clears it.
     endReason: status !== "failed" ? undefined : session.status === "failed" ? session.endReason : options?.endReason,
+    // Opened again: a check of its last turn that is still running must not conclude it (lib/autonomy/finished-work.ts).
+    ...(status === "executing" && (session.status === "completed" || session.status === "failed") && session.agentTurn ? { agentTurn: { ...session.agentTurn, id: randomUUID() } } : {}),
     updatedAt: new Date().toISOString()
   };
 
@@ -6236,6 +6251,14 @@ export function setDecisionOutcome(itemId: string, outcome: string): void {
   }
 }
 
+/** Adds the app's own notes to a question about finished work. */
+export function patchAcceptQuestion(itemId: string, patch: Pick<Extract<DecisionAction, { type: "accept_work" }>, "pointsKept">): void {
+  const item = getAttentionItem(itemId);
+  if (item?.decision?.action.type === "accept_work") {
+    upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...item, decision: { ...item.decision, action: { ...item.decision.action, ...patch } } });
+  }
+}
+
 /** Withdraws an open decision whose question no longer applies (the work was handled another way). */
 export function withdrawDecisionItem(itemId: string): void {
   const item = getAttentionItem(itemId);
@@ -6244,12 +6267,12 @@ export function withdrawDecisionItem(itemId: string): void {
   }
 }
 
-export function recordAgentTurn(sessionId: string, turn: Omit<AgentTurnState, "updatedAt">): Session | undefined {
+export function recordAgentTurn(sessionId: string, turn: Omit<AgentTurnState, "updatedAt" | "id">): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
     return undefined;
   }
-  const updated: Session = { ...session, agentTurn: { ...turn, updatedAt: new Date().toISOString() } };
+  const updated: Session = { ...session, agentTurn: { ...turn, id: randomUUID(), updatedAt: new Date().toISOString() } };
   upsertRecord(TYPE_SESSION, sessionId, updated);
   return updated;
 }
@@ -6336,7 +6359,7 @@ export function clearRoleSettingsFailures(projectId: string, role: ModelRole, mo
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "carriedEscalations" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {

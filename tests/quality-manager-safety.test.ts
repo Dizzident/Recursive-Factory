@@ -10,6 +10,7 @@ import { launchBatch } from "@/lib/autonomy/dispatcher";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { createImprovementTaskFromPlaybook, deletePlaybook, getSessionById, installOwnerTemplatesForProject, listAttentionItems, listPlaybooks } from "@/lib/mock-db";
+import { everyReason } from "@/lib/playbooks/owner-review";
 import { parseQualityVerdict } from "@/lib/playbooks/owner-run";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { JUDGED, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy, shownDiffs } from "./autonomy-helpers";
@@ -24,6 +25,14 @@ const verdict = (decision: string, findings?: unknown, extra: Record<string, unk
   parseQualityVerdict(JSON.stringify({ decision, summary: "Reviewed.", findings, ...extra }));
 
 describe("evidence", () => {
+  it.each([[102, 12], [101, 100]])("says how many of %s findings the app did not read", (count, readable) => {
+    const findings = Array.from({ length: count }, (_, at) => (at < readable ? { ...EVIDENCE, line: at + 1 } : at < 100 ? null : EVIDENCE));
+    const result = verdict("request_changes", findings)!.verdict as { reasons: string[]; moreReasons?: string[] };
+    const all = everyReason(result);
+    expect(all).toHaveLength(readable + 1);
+    expect(all.at(-1)).toContain(`${count - 100} more findings were not read`);
+  });
+
   it.each([
     ["no findings field", undefined],
     ["an empty list", []],

@@ -9,7 +9,7 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 
 import { getDb } from "@/lib/db/connection";
 import { HostClient, HostUnreachable, ProtocolMismatch } from "@/lib/agent-host/client";
-import { hostBackoffSnapshot, mayAttemptHostWork, noteHostUnreachable } from "@/lib/agent-host/backoff";
+import { hostBackoffSnapshot, isHostDraining, mayAttemptHostWork, noteHostDraining, noteHostUnreachable } from "@/lib/agent-host/backoff";
 import { reattachHostConversations } from "@/lib/agent-host/links";
 import { PROTOCOL_VERSION } from "@/lib/agent-host/protocol";
 import { reconcileHost } from "@/lib/agent-host/reconcile";
@@ -216,6 +216,75 @@ describe("recovery and the host (section 27)", () => {
     return { host, session, runtimeSessionId };
   }
 
+  /** A conversation the drain paused during a turn the app saw no end of (the CLI was stopped before its result). */
+  async function pausedDuringATurn() {
+    const conversation = await conversationInHost();
+    const { host, session, runtimeSessionId } = conversation;
+    await host.client.request({ op: "send", runtimeSessionId, text: "more work SLOW:400" });
+    await waitUntil(async () => (await host.client.status(runtimeSessionId)).sessions[0]!.state === "running", 5000, "the turn to run");
+    const summary = await drainAgentHost({ client: host.client, timeoutMs: 3000 });
+    await waitUntil(() => getRuntimeSessionById(runtimeSessionId)?.hostState === "paused" && turnText(session.id)?.state === "idle", 5000, "the app to see the pause");
+    noteAgentWorking(session.id);
+    return { ...conversation, summary };
+  }
+
+  it("a drain leaves an idle conversation that waits for a person alone, and reconcile tells it nothing", async () => {
+    const { host, session, runtimeSessionId } = await conversationInHost();
+    const summary = await drainAgentHost({ client: host.client, timeoutMs: 3000 });
+    expect(summary).toMatchObject({ paused: [], failed: [] });
+    expect((await host.client.status(runtimeSessionId)).sessions[0]!.state).toBe("idle");
+    const updated = await host.restart({ hostVersion: "test-2" });
+    const resolveEnv = vi.fn(async () => ({}));
+    expect((await reconcileHost({ client: updated.client, resolveEnv })).resumed).toEqual([]);
+    expect(resolveEnv).not.toHaveBeenCalled();
+    expect(starts()).toHaveLength(1);
+    // Nothing takes it for interrupted work either, and its finished turn is as it was.
+    expect(findInterruptedSessions(later).map((entry) => entry.id)).not.toContain(session.id);
+    expect(turnText(session.id)).toMatchObject({ state: "idle", subtype: "success" });
+    expect(getSessionById(session.id)?.status).toBe("executing");
+  });
+
+  it("does not resume a paused conversation whose turn ended by itself; it is stopped and can go on later", async () => {
+    const { host, session, runtimeSessionId } = await conversationInHost();
+    // As a host from before this rule leaves an idle conversation.
+    await host.client.request({ op: "pause", runtimeSessionId, reason: "drain" });
+    const nextOffset = (await host.client.status(runtimeSessionId)).sessions[0]!.nextOffset;
+    await waitUntil(() => getRuntimeSessionById(runtimeSessionId)!.hostLastOffset === nextOffset, 5000, "the app to see everything");
+    const resolveEnv = vi.fn(async () => ({}));
+    expect((await reconcileHost({ client: host.client, resolveEnv })).resumed).toEqual([]);
+    expect(resolveEnv).not.toHaveBeenCalled();
+    expect((await host.client.status(runtimeSessionId)).sessions[0]!.state).toBe("exited");
+    expect(turnText(session.id)).toMatchObject({ state: "idle", subtype: "success" });
+    expect(await startAgentInBackground({ sessionId: session.id, message: "a person's note" }, deps(host))).toMatchObject({ ok: true });
+    await waitUntil(() => lines().some((entry) => entry.stdin?.startsWith("a person's note")), 5000, "the note at the process");
+  });
+
+  it("resumes a paused conversation when the app has not recorded all of it yet", async () => {
+    const { host, runtimeSessionId } = await conversationInHost();
+    await host.client.request({ op: "pause", runtimeSessionId, reason: "drain" });
+    const nextOffset = (await host.client.status(runtimeSessionId)).sessions[0]!.nextOffset;
+    await waitUntil(() => getRuntimeSessionById(runtimeSessionId)!.hostLastOffset === nextOffset, 5000, "the app to see everything");
+    updateRuntimeSession(runtimeSessionId, { hostLastOffset: nextOffset - 1 });
+    expect((await reconcileHost({ client: host.client, resolveEnv: async () => ({}) })).resumed).toEqual([runtimeSessionId]);
+  });
+
+  it("refuses a message for a paused conversation instead of reporting it sent, and knows that the host is being updated", async () => {
+    const { host, session } = await pausedDuringATurn();
+    try {
+      expect(await startAgentInBackground({ sessionId: session.id, message: "a person's note" }, deps(host))).toMatchObject({ ok: false, reason: expect.stringContaining("is updated") });
+      // Without a message there is nothing to lose: the update resumes it.
+      expect(await startAgentInBackground({ sessionId: session.id }, deps(host))).toMatchObject({ ok: true });
+      noteHostDraining(false);
+      await reconcileHost({ client: host.client, resolveEnv: async () => ({}) });
+      expect(isHostDraining()).toBe(true);
+      await resumeAfterUpdate({ client: host.client, deps: { resolveEnv: async () => ({}) } });
+      expect(isHostDraining()).toBe(false);
+      expect(lines().some((entry) => entry.stdin?.startsWith("a person's note"))).toBe(false);
+    } finally {
+      noteHostDraining(false);
+    }
+  });
+
   it("does not treat a conversation the host runs as interrupted", async () => {
     const { session } = await conversationInHost();
     expect(hasHostOwnedRuntimeForAppSession(session.id)).toBe(true);
@@ -223,9 +292,7 @@ describe("recovery and the host (section 27)", () => {
   });
 
   it("does not resume a conversation the host paused for an update (the update flow does)", async () => {
-    const { host, session, runtimeSessionId } = await conversationInHost();
-    await drainAgentHost({ client: host.client, timeoutMs: 3000 });
-    await waitUntil(() => getRuntimeSessionById(runtimeSessionId)?.hostState === "paused", 5000, "the app to see the pause");
+    const { session, runtimeSessionId } = await pausedDuringATurn();
     expect(getRuntimeSessionById(runtimeSessionId)?.pausedAt).toBeTruthy();
     expect(hasLiveRuntimeForAppSession(session.id)).toBe(false);
     expect(hasHostOwnedRuntimeForAppSession(session.id)).toBe(true);
@@ -250,9 +317,8 @@ describe("recovery and the host (section 27)", () => {
   });
 
   it("drain, host replaced, resume: the conversation continues with --resume and the continuation, once", async () => {
-    const { host, session, runtimeSessionId } = await conversationInHost();
+    const { host, session, runtimeSessionId, summary } = await pausedDuringATurn();
     const claudeSessionId = getRuntimeSessionById(runtimeSessionId)!.claudeSessionId;
-    const summary = await drainAgentHost({ client: host.client, timeoutMs: 3000 });
     expect(summary.paused).toEqual([runtimeSessionId]);
 
     // While the host drains, reconcile does not resume anything.
@@ -272,7 +338,10 @@ describe("recovery and the host (section 27)", () => {
     await waitUntil(() => starts().length === 2, 5000, "the second process");
     const second = starts()[1];
     expect(second.args[second.args.indexOf("--resume") + 1]).toBe(claudeSessionId);
-    const sent = lines().filter((entry) => entry.stdin !== undefined).map((entry) => entry.stdin as string);
+    // The process logs its start before the message it was started with.
+    const messages = () => lines().filter((entry) => entry.stdin !== undefined).map((entry) => entry.stdin as string);
+    await waitUntil(() => messages().length === 3, 5000, "the continuation at the second process");
+    const sent = messages();
     expect(sent.filter((text) => text.includes("Approved plan"))).toHaveLength(1);
     expect(sent[sent.length - 1]).toMatch(/git status/);
     await waitUntil(() => getRuntimeSessionById(runtimeSessionId)?.hostState === "idle", 5000, "the app to see it running again");
@@ -280,8 +349,7 @@ describe("recovery and the host (section 27)", () => {
   });
 
   it("does not resume a conversation whose project was deleted while its login was being read", async () => {
-    const { host, session, runtimeSessionId } = await conversationInHost();
-    await drainAgentHost({ client: host.client, timeoutMs: 3000 });
+    const { host, session, runtimeSessionId } = await pausedDuringATurn();
     const updated = await host.restart({ hostVersion: "test-2" });
     const resolveEnv = vi.fn(async () => {
       getDb().prepare("DELETE FROM records WHERE type = 'project' AND id = ?").run(session.projectId);
@@ -293,16 +361,14 @@ describe("recovery and the host (section 27)", () => {
   });
 
   it("resumeAfterUpdate cancels a drain on a host that was not replaced", async () => {
-    const { host, runtimeSessionId } = await conversationInHost();
-    await drainAgentHost({ client: host.client, timeoutMs: 3000 });
+    const { host, runtimeSessionId } = await pausedDuringATurn();
     const resumed = await resumeAfterUpdate({ client: host.client, deps: { resolveEnv: async () => ({}) } });
     expect(resumed.resumed).toEqual([runtimeSessionId]);
     expect((await host.client.hello()).draining).toBe(false);
   });
 
   it("does not resume a paused conversation whose session was finished meanwhile; it is stopped", async () => {
-    const { host, session, runtimeSessionId } = await conversationInHost();
-    await drainAgentHost({ client: host.client, timeoutMs: 3000 });
+    const { host, session, runtimeSessionId } = await pausedDuringATurn();
     await host.client.request({ op: "undrain" });
     transitionSessionStatus(session.id, "failed", { errorSummary: "gave up" });
     const result = await reconcileHost({ client: host.client, resolveEnv: async () => ({}) });

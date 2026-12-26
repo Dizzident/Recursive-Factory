@@ -92,7 +92,7 @@ push      { "v":1, "id":"<subscribe id>", "push":"event", "offset":12, "at":"…
 | `status` | host info and the state of one or all conversations |
 | `subscribe` | replay the log from `fromOffset`, then push live events and state changes on the same connection |
 | `unsubscribe` | end a subscription |
-| `drain` / `undrain` | refuse new work and pause everything / cancel that |
+| `drain` / `undrain` | refuse new work and pause every conversation with a turn running / cancel that |
 | `remove_temp` | delete the temp folders of a conversation that is not running or paused: runtime session id and project id, never a path |
 
 Errors have a `code` (`not_found`, `already_running`, `not_running`, `draining`, `execution_prompt_refused`,
@@ -220,14 +220,23 @@ execution prompt for a session with no conversation (`initialExecutionPrompt`, c
 
 ### Updating the host (drain)
 
-1. `drain`: the host stops accepting `start`/`resume`, pauses every live conversation at a turn boundary in parallel
-   (reason `drain`), writes the pause set to the state file and answers with what it paused and what failed.
-2. The host container is replaced (new image). Its children were already stopped; the pause set is on the data volume.
+1. `drain`: the host stops accepting `start`/`resume`, pauses every conversation with a turn running at the end of that
+   turn, in parallel (reason `drain`), writes the pause set to the state file and answers with what it paused and what
+   failed. An idle conversation is left alone: its turn is over and it may wait for a person's answer. Once the app knows
+   of the drain it starts no new check of finished work, for at most half an hour (`isHostDraining`,
+   `lib/agent-host/backoff.ts`). It knows at once when it asked for the drain itself, and otherwise from its next pass
+   over the host (every 15 s, later while the host cannot be reached). A check that is running already goes on, and when
+   its work cannot be sent back because the host is away, a person is asked. A message for a paused conversation is
+   refused with a reason, not reported as sent.
+2. The host container is replaced (new image). The paused children were already stopped, idle ones end with the
+   container; the pause set is on the data volume. A later message starts an idle one again with `claude --resume`.
 3. The new host starts **not draining**, loads the state file (paused conversations stay paused; conversations that were
    running when a host crashed become `exited`, reason `host_restarted`).
 4. The app's reconcile loop (`reconcileHost`, every 15 s and before each autopilot scan; or `resume-all` from the deploy
    script) resumes every conversation paused with reason `drain`, once (a pass in flight is shared, the host rejects a
-   second resume), if its session is still executing. A session finished meanwhile is stopped instead of resumed. A
+   second resume), if its session is still executing. A session finished meanwhile is stopped instead of resumed, and so
+   is a conversation whose turn ended by itself with success, once the app has recorded all of it: nothing was
+   interrupted, so it is not told to continue (`finishedItsTurn`, `lib/agent-host/reconcile.ts`). A
    host that is still draining resumes nothing.
 
 If the operator drains and walks away, nothing resumes until the host is replaced or the drain is cancelled

@@ -12,13 +12,33 @@ Amends 0005 (owner review by area) and 0016 (cheaper owner review rounds).
 - A change request holding the words "reverses an earlier request" goes to a person. It is not sent back, and a plan is not revised or planned again with it.
 - The words are read from what the model sent, before redaction, cuts and count limits. The check itself keeps none of that text (`lib/playbooks/owner-run.ts:254-262`).
 - Finished work that owners reviewed is accepted on its own only when every one of them was shown the commit the checks ran on.
-- When one owner asks for changes and another escalates or is unavailable, finished work and a merge ask a person instead of sending the requests back (`lib/autonomy/finished-work.ts:768-774`, `lib/integration-review.ts:155-157`). Before this, the second verdict reached neither a person nor the agent.
+- Replaced on 2026-12-26 (below): when one owner asks for changes and another escalates or is unavailable, finished work and a merge ask a person instead of sending the requests back. Before this, the second verdict reached neither a person nor the agent.
 
 **Not built.**
 
-- Merging identical requests of several owners into one line. It would show later reviewers, the developer and the person fewer lines. No person accepted it; each owner keeps their own line (`lib/playbooks/owner-review.ts:378-379`).
-- Carrying another owner's request for a person into the hand-back. It was not accepted: the hand-back is built from change requests only (`lib/autonomy/finished-work.ts:789`), and such a case now asks a person.
-- Narrowing a re-review to earlier points and new changes. Reviewers would ask for less. A re-review keeps the whole change (`lib/playbooks/owner-review.ts:1082-1103`).
+- Merging identical requests of several owners into one line. It would show later reviewers, the developer and the person fewer lines. No person accepted it; each owner keeps their own line (`lib/playbooks/owner-review.ts:383-384`).
+- Carrying another owner's request for a person into the hand-back. It was not accepted then; it was built on 2026-12-26 (below).
+- Narrowing a re-review to earlier points and new changes. Reviewers would ask for less. A re-review keeps the whole change (`lib/playbooks/owner-review.ts:1094-1115`).
 - Finding contradictions that no reviewer marked. It would take a paid model call that could drop a point; the only detection is the words check (`lib/playbooks/owner-run.ts:254-262`).
+
+**Changed on 2026-12-26** (built by the operator, an AI; no person has accepted it yet). When one owner asks for changes and another escalates or could not review, the requests go back first, unless the change holds a protected file or one that cannot be read: that is asked at once, as before. The other owner's words are stored on the session before the agent starts and go with the requests, marked as a person's to answer (`lib/autonomy/carried-escalations.ts`). What the replaced rule guaranteed, that the second verdict reaches a person, holds in this form: the entry is put to a person with the next question about accepting the work, which is asked instead of an automatic acceptance, at the failure limit, and when the agent cannot be started; it holds the merge of work completed without an answer; and a session that ends without a merge reports it. An entry is removed only by an answer to a question that showed it or, for a review that could not run and for a request, by that owner's next review. The person is asked later than before, and the agent and later reviewers read the other owner's words.
+
+An answer settles only what its question showed. The same commit can be reviewed again while an earlier question is open; what the newer review finds and the answered question did not show, requests for changes included, is stored too and holds the merge, or raises an inbox item where nothing is merged. While such a review runs, or when the app stopped in the middle of it, the merge asks the owners. The same goes for what another open question shows when it is about the same commit, or was asked later about another one; an older question about another commit is replaced by the reviews since, and what it shows is not kept.
+
+Each such question hands its points over once (`pointsKept`); from then on they leave the session as any other entry does, so a point a person answered does not come back from an older question that still stands open. When a question is answered, an older one about the same commit is closed, with an entry in the audit list, if none of its points still waits and its other reason, if it had one (`otherReason`: a protected file, for example), is one an answered question about that commit gave. Otherwise it stays open. When a person accepts work while its commit is being reviewed again and that review finds nothing new, the acceptance spares the owners at the merge, except when the merge changes a protected file or one that the app cannot read: then the owners are asked as if nobody had accepted it, and the merge is held (`acceptedDuringRecheck`).
+
+**Rollback to a version before this change.** That version ignores `carriedEscalations`, what a question says it showed (`escalations`, `waiting`, `points`, `otherReason`, `pointsKept`, `reopens`), `agentTurn.id`, `reviewRecord.recheck` and `reviewRecord.acceptedDuringRecheck`. It can then accept or combine work without asking anybody what an entry says. An entry the merge review stored is the exception in part: `personMustAccept`, which older code reads, makes a person accept that work, without showing the entry. The rows `owner_reviews:<session>` are ignored too, and older code does not delete them with their project; the next deletion of a project by this version removes those whose session is gone. Before rolling back, an operator lists the sessions concerned with this query on the app's database, opened read-only:
+
+```sql
+SELECT id, json_extract(json, '$.projectId') AS project, json_extract(json, '$.status') AS status, json_extract(json, '$.integrationState.status') AS integration
+FROM records
+WHERE type = 'session'
+  AND (json_array_length(json, '$.carriedEscalations') > 0
+    OR ((json_extract(json, '$.reviewRecord.recheck') = 1 OR json_extract(json, '$.reviewRecord.acceptedDuringRecheck') = 1)
+      AND json_extract(json, '$.reviewRecord.personAccepted') = 1))
+ORDER BY id;
+```
+
+A session whose `integration` is `merged` can be left, and so can one whose `status` is `failed` unless somebody means to resume it: its entries are in an inbox item. For the others, answer their open questions, or let their merges be reviewed, before the older version starts. An empty list means that nothing stored here would be ignored.
 
 **Consequences.** A person is asked more often: for a marked reversal, a quoted mark included, and when the reviews and the checks were not about one commit. Limits, including where a marked request can still go back: `../security/threat-model.md`, Known gaps.

@@ -351,12 +351,12 @@ describe("a carried acceptance needs every owner to have judged the checked comm
     handOver();
     const deps = { runner, hasScript: () => true, gitMode: "real" as const };
     const owner = { repoRoot: "/nonexistent", oneShot: async (input: ClaudeOneShotInput) => ({ ok: true as const, text: JSON.stringify(whoIs(input) === "Security" ? unchanged : { decision: "approve", summary: "Fine." }), costUsd: 0.01 }) };
-    const checked = await checkFinishedTurn(session.id, { endedAt, lastText: "All done." }, deps);
+    const checked = await checkFinishedTurn(session.id, { id: getSessionById(session.id)!.agentTurn!.id, endedAt, lastText: "All done." }, deps);
     if (!checked.proceed) throw new Error(checked.result.action);
     const review = await reviewFinishedWork(session.id, runner, { ...owner, gitMode: "real" });
     expect(review.status).toBe("escalate");
     if (review.status !== "none") edit(review.decisions[0]);
-    const result = await concludeFinishedTurn(session.id, { endedAt, lastText: "All done." }, checked.inspection, review, deps);
+    const result = await concludeFinishedTurn(session.id, { id: getSessionById(session.id)!.agentTurn!.id, endedAt, lastText: "All done." }, checked.inspection, review, deps);
     return { session, result };
   }
 
@@ -455,6 +455,8 @@ describe("it asks again, showing what changed since", () => {
     expect(detail).toContain(commitId.slice(0, 12));
     expect(detail).toContain("+export const three = 4;");
     expect(detail).not.toContain("+export const two = 22;");
+    // The answer settles the whole review, so what the owner recommends is there to read too.
+    expect(detail).toContain("Only approve this if you really want the policy relaxed");
   });
 
   it("for a moved unchanged line", async () => {

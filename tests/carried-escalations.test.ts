@@ -1,0 +1,562 @@
+/**
+ * One owner asks for changes and another asks for a person, or could not review: the requests go back first, and a
+ * person is still asked. Nothing that happens to the session in between loses the question (threat-model gap 77).
+ */
+import { readFileSync } from "node:fs";
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+const agentStart = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: agentStart }));
+
+import { carriedEscalations, carryEscalations, carryPoints, linesForAgent } from "@/lib/autonomy/carried-escalations";
+import { answerDecision } from "@/lib/autonomy/decisions";
+import { concludeFinishedTurn, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
+import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
+import { getDb } from "@/lib/db/connection";
+import { getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, listPlaybooks, patchSession, recordAgentTurn, setProjectMaxParallelSessions, transitionSessionStatus } from "@/lib/mock-db";
+import { GATE_CODE_FILES } from "@/lib/autonomy/policy";
+import type { ChangeSet } from "@/lib/playbooks/owner-review";
+import { transitionSession } from "@/lib/session-lifecycle";
+import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy, shownDiffs } from "./autonomy-helpers";
+import { approve, changes, installOwners, ownerVerdicts } from "./workflows-helpers";
+import type { Verdict } from "./workflows-helpers";
+
+const ADMIN = { id: "u-admin", role: "admin" as const };
+const started = { ok: true as const, runtimeSessionId: "r", alreadyRunning: false };
+const refused = { ok: false as const, reason: "the host is away" };
+const escalate = (summary = "ESCALATION-TEXT"): Verdict => ({ decision: "escalate", summary });
+const request = () => changes("Use the helper.");
+
+type Owners = { architect?: () => Verdict; security?: () => Verdict };
+const BOTH: Owners = { architect: () => escalate(), security: request };
+const APPROVED: Owners = { architect: approve, security: approve };
+
+let turns = 0;
+let commit = "a".repeat(40);
+
+/** The agent ends one more turn, and the owners answer. Both owners take lib/mock-db.ts. */
+async function round(sessionId: string, verdicts: Owners, options: { lastText?: string; files?: string[]; unreadable?: boolean; tests?: number; seen?: ClaudeOneShotInput[]; during?: () => Promise<unknown> } = {}) {
+  turns += 1;
+  recordAgentTurn(sessionId, { state: "idle", subtype: "success", endedAt: new Date(Date.UTC(2030, 0, 1, 0, 0, turns)).toISOString(), lastText: options.lastText ?? "Done." });
+  const files = options.files ?? ["lib/mock-db.ts"];
+  const change = async (): Promise<ChangeSet> => ({ files, diffs: shownDiffs(files), judged: { commit, tree: "c".repeat(40), from: "d".repeat(40) } });
+  const verdict = ownerVerdicts(verdicts, options.seen);
+  const oneShot = async (input: ClaudeOneShotInput) => (await options.during?.(), verdict(input));
+  const { runner } = fakeRunner({ commit, tests: options.tests });
+  return evaluateFinishedSession(sessionId, {
+    runner: async (input) => (options.unreadable && input.args.join(" ").includes("diff --name-only") ? { status: 1, stdout: "", stderr: "", timedOut: false } : runner(input)),
+    hasScript: () => true,
+    startAgent: agentStart as never,
+    owner: { change, oneShot: oneShot as never, repoRoot: "/nonexistent" }
+  });
+}
+
+const asked = (result: Awaited<ReturnType<typeof round>>) => {
+  if (result.action !== "asked") throw new Error(`expected a question, got ${result.action}`);
+  return getAttentionItem(result.decisionId)!;
+};
+const questions = () => listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision");
+const notices = (sessionId: string) => listAttentionItems({ status: "open" }).filter((item) => item.title.startsWith(`${sessionId} ended before`));
+const sentMessage = (at: number) => (agentStart.mock.calls[at] as [{ message: string }])[0].message;
+
+beforeEach(() => {
+  clearBusyProject();
+  clearQueuedTasks();
+  // Everything is accepted automatically where nothing else asks.
+  setPolicy("autonomous");
+  installOwners();
+  agentStart.mockReset();
+  agentStart.mockResolvedValue(started);
+  commit = "a".repeat(40);
+});
+
+describe("a request together with a question for a person", () => {
+  it("goes back with both and creates no question", async () => {
+    const session = executingSession();
+    expect(await round(session.id, BOTH)).toMatchObject({ action: "owner_changes_requested" });
+    expect(sentMessage(0)).toContain("Security: Use the helper.");
+    expect(sentMessage(0)).toContain("Architect asked for a person: ESCALATION-TEXT");
+    expect(questions()).toEqual([]);
+  });
+
+  it.each([
+    ["the owner escalates again", BOTH.architect!],
+    ["the owner approves now", approve]
+  ])("asks a person once nothing is requested any more, when %s", async (_case, architect) => {
+    const session = executingSession();
+    await round(session.id, BOTH);
+    const seen: ClaudeOneShotInput[] = [];
+    commit = "b".repeat(40);
+    const item = asked(await round(session.id, { architect, security: approve }, { seen }));
+    expect(item.detail).toContain("Architect asked for a person: ESCALATION-TEXT");
+    expect(item.recommendation).toContain("No suggested answer");
+    expect(getSessionById(session.id)?.status).toBe("executing");
+    // The owners of the next round read it too.
+    expect(seen[0].prompt).toContain("Architect asked for a person: ESCALATION-TEXT");
+  });
+
+  it("still asks after two send-backs, the second without an escalation", async () => {
+    const session = executingSession();
+    await round(session.id, BOTH);
+    commit = "b".repeat(40);
+    expect(await round(session.id, { architect: approve, security: request })).toMatchObject({ action: "owner_changes_requested" });
+    expect(sentMessage(1)).toContain("ESCALATION-TEXT");
+    commit = "e".repeat(40);
+    expect(asked(await round(session.id, APPROVED)).detail).toContain("ESCALATION-TEXT");
+  });
+
+  it.each(["The retention period needs a human decision; I guessed 14 days.", "A person should delete the old export folder."])("asks at once when the agent asked for a person, even in the middle of its report: %s", async (words) => {
+    const session = executingSession();
+    const lastText = `Done.\n\n${words}\n\nAll checks pass.`;
+    const item = asked(await round(session.id, BOTH, { lastText }));
+    expect(agentStart).not.toHaveBeenCalled();
+    expect(item.detail).toContain("ESCALATION-TEXT");
+    expect(item.detail).toContain("Use the helper.");
+  });
+
+  it.each([
+    ["a protected file changed", { files: ["lib/autonomy/policy.ts", "lib/mock-db.ts"] }, "changes a protected file"],
+    ["the changed files cannot be told", { unreadable: true }, "could not read which files"]
+  ])("asks at once when %s", async (_case, options, why) => {
+    const session = executingSession();
+    const item = asked(await round(session.id, BOTH, options));
+    expect(agentStart).not.toHaveBeenCalled();
+    expect(item.decision?.ruleId).toBe("hard_stop:policy_change");
+    for (const text of [why, "ESCALATION-TEXT", "Use the helper."]) expect(item.detail).toContain(text);
+  });
+
+  it("does not suggest accepting it where the policy asks anyway", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    await round(session.id, BOTH);
+    commit = "b".repeat(40);
+    const item = asked(await round(session.id, APPROVED));
+    expect(item.detail).toContain("ESCALATION-TEXT");
+    expect(item.recommendation).toContain("No suggested answer");
+  });
+});
+
+describe("an owner that could not review", () => {
+  const MISSING: Owners = { architect: undefined, security: request };
+
+  it("is run again in the next round, and asks for nothing once it has reviewed", async () => {
+    const session = executingSession();
+    expect(await round(session.id, MISSING)).toMatchObject({ action: "owner_changes_requested" });
+    expect(carriedEscalations(session.id)).toMatchObject([{ ownerName: "Architect", kind: "unavailable" }]);
+    commit = "b".repeat(40);
+    const seen: ClaudeOneShotInput[] = [];
+    expect(await round(session.id, APPROVED, { seen })).toMatchObject({ action: "accepted" });
+    expect(seen).toHaveLength(2);
+    expect(getSessionById(session.id)?.carriedEscalations).toBeUndefined();
+  });
+
+  it("is asked about when it still cannot review", async () => {
+    const session = executingSession();
+    await round(session.id, MISSING);
+    commit = "b".repeat(40);
+    const item = asked(await round(session.id, { architect: undefined, security: approve }));
+    expect(item.detail).toContain("Architect could not review it");
+  });
+
+  it("does not settle another owner's missing review, nor an escalation of its own", async () => {
+    const session = executingSession();
+    await round(session.id, BOTH);
+    patchSession(session.id, { carriedEscalations: [...carriedEscalations(session.id), { id: "esc-x", ownerId: "gone", ownerName: "UX Designer", kind: "unavailable", text: "down", at: "" }] });
+    commit = "b".repeat(40);
+    asked(await round(session.id, APPROVED));
+    expect(carriedEscalations(session.id).map((entry) => entry.ownerName)).toEqual(["Architect", "UX Designer"]);
+  });
+});
+
+describe("what cannot lose the question", () => {
+  it("is stored before the agent starts, so a restart keeps it", async () => {
+    const session = executingSession();
+    agentStart.mockImplementationOnce(async () => {
+      // Read from the database itself, which is all a restarted app has.
+      const row = getDb().prepare("SELECT json FROM records WHERE type = 'session' AND id = ?").get(session.id) as { json: string };
+      expect(row.json).toContain("ESCALATION-TEXT");
+      return started;
+    });
+    await round(session.id, BOTH);
+    expect(agentStart).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["the limit of rounds is reached", () => setPolicy("autonomous", { escalation: { maxFailures: 1 } })],
+    ["the agent cannot be started", () => agentStart.mockResolvedValue(refused)]
+  ])("is asked when %s", async (_case, prepare) => {
+    const session = executingSession();
+    prepare();
+    await round(session.id, BOTH);
+    commit = "b".repeat(40);
+    const item = asked(await round(session.id, { architect: approve, security: request }));
+    expect(item.detail).toContain("Architect asked for a person: ESCALATION-TEXT");
+    expect(item.detail).toContain("Use the helper.");
+  });
+
+  it("is asked with work that stays unfinished", async () => {
+    const session = executingSession();
+    await round(session.id, BOTH);
+    for (let i = 0; i < 3; i += 1) expect(await round(session.id, APPROVED, { tests: 1 })).toMatchObject({ action: "unfinished_handed_back" });
+    expect(asked(await round(session.id, APPROVED, { tests: 1 })).detail).toContain("ESCALATION-TEXT");
+  });
+
+  it.each([["failed"], ["stopped"]] as const)("tells a person when the session is %s first, and asks if the work goes on", async (how) => {
+    const session = executingSession();
+    await round(session.id, BOTH);
+    transitionSession(session.id, "failed", how === "stopped" ? { endReason: "stopped" } : { errorSummary: "boom" });
+    expect(notices(session.id)).toMatchObject([{ detail: expect.stringContaining("Architect asked for a person: ESCALATION-TEXT") }]);
+    transitionSessionStatus(session.id, "executing");
+    commit = "b".repeat(40);
+    expect(asked(await round(session.id, APPROVED)).detail).toContain("ESCALATION-TEXT");
+  });
+
+  it("is told to a person when the session is completed by hand and nothing is combined, and left to the merge otherwise", async () => {
+    for (const parallel of [1, 2]) {
+      setProjectMaxParallelSessions(PROJECT, parallel);
+      const session = executingSession();
+      patchSession(session.id, { branchName: `rf/session-${session.id}` });
+      await round(session.id, BOTH);
+      transitionSession(session.id, "completed", { actorUserId: "u-admin" });
+      expect(notices(session.id)).toHaveLength(parallel === 1 ? 1 : 0);
+      // The review of the merge holds the work while this is there (tests/integration-review.test.ts).
+      expect(carriedEscalations(session.id)).toHaveLength(1);
+      if (parallel === 2) expect(getSessionById(session.id)?.integrationState?.status).toBe("queued");
+    }
+  });
+});
+
+describe("a session that goes on while its finished work is checked", () => {
+  /** `during` runs once, while the owners review. */
+  const roundDuring = (sessionId: string, during: () => unknown, verdicts: Owners) => {
+    let once: Promise<unknown> | undefined;
+    return round(sessionId, verdicts, { during: () => (once ??= Promise.resolve(during())) });
+  };
+
+  it("accepts nothing after a person told the agent to keep going, although that settled the question", async () => {
+    const session = executingSession();
+    await round(session.id, BOTH);
+    commit = "b".repeat(40);
+    const item = asked(await round(session.id, APPROVED));
+    let answered: Promise<unknown> | undefined;
+    agentStart.mockImplementation(async () => (recordAgentTurn(session.id, { state: "working" }), started));
+    const result = await roundDuring(session.id, () => (answered = answerDecision({ itemId: item.id, user: ADMIN, optionId: "keep_going", text: "Change the limit." })), APPROVED);
+    expect(await answered).toMatchObject({ ok: true });
+    expect(result).toMatchObject({ action: "skipped" });
+    expect(getSessionById(session.id)).toMatchObject({ status: "executing", agentTurn: { state: "working" } });
+    // The next turn is judged as usual.
+    commit = "e".repeat(40);
+    expect(await round(session.id, APPROVED)).toMatchObject({ action: "accepted" });
+  });
+
+  it("keeps what an owner left for a person when the turn it reviewed is no longer the last", async () => {
+    const session = executingSession();
+    const later = () => recordAgentTurn(session.id, { state: "idle", subtype: "success", endedAt: "2031-01-01T00:00:00.000Z", lastText: "More." });
+    expect(await roundDuring(session.id, later, { architect: () => escalate(), security: approve })).toMatchObject({ action: "skipped" });
+    expect(questions()).toEqual([]);
+    commit = "b".repeat(40);
+    turns += 100_000_000;
+    expect(asked(await round(session.id, APPROVED)).detail).toContain("ESCALATION-TEXT");
+  });
+
+  it("concludes nothing for the turn before when the session ended and was opened again meanwhile", async () => {
+    const session = executingSession();
+    const before = getSessionById(session.id)!.agentTurn;
+    // As a merge that hands the work back: the last turn still shows until the agent's next one starts.
+    const handBack = () => {
+      transitionSessionStatus(session.id, "completed");
+      transitionSessionStatus(session.id, "executing");
+    };
+    expect(await roundDuring(session.id, handBack, APPROVED)).toMatchObject({ action: "skipped" });
+    expect(getSessionById(session.id)).toMatchObject({ status: "executing", agentTurn: { state: "idle" } });
+    expect(getSessionById(session.id)!.agentTurn!.id).not.toBe(before?.id);
+    expect(questions()).toEqual([]);
+  });
+
+  it("tells a person when the work was completed at another commit and no merge asks again", async () => {
+    setPolicy("guided");
+    setProjectMaxParallelSessions(PROJECT, 1);
+    const session = executingSession();
+    const item = asked(await round(session.id, APPROVED));
+    commit = "b".repeat(40);
+    let answered: Promise<unknown> | undefined;
+    await roundDuring(session.id, () => (answered = answerDecision({ itemId: item.id, user: ADMIN, optionId: "accept" })), { architect: () => escalate(), security: approve });
+    expect(await answered).toMatchObject({ ok: true });
+    expect(getSessionById(session.id)?.status).toBe("completed");
+    expect(notices(session.id)).toMatchObject([{ detail: expect.stringContaining("ESCALATION-TEXT") }]);
+  });
+});
+
+describe("only an answer to a question that showed it settles it", () => {
+  async function waiting() {
+    const session = executingSession();
+    await round(session.id, BOTH);
+    commit = "b".repeat(40);
+    return { id: session.id, item: asked(await round(session.id, APPROVED)) };
+  }
+
+  it.each(["accept", "stop"])("is settled by the answer %s", async (optionId) => {
+    const { id, item } = await waiting();
+    expect(await answerDecision({ itemId: item.id, user: ADMIN, optionId })).toMatchObject({ ok: true });
+    expect(getSessionById(id)).toMatchObject({ status: optionId === "accept" ? "completed" : "failed" });
+    expect(carriedEscalations(id)).toEqual([]);
+    expect(notices(id)).toEqual([]);
+  });
+
+  it("is settled by a note to the agent only when the agent got it", async () => {
+    const { id, item } = await waiting();
+    agentStart.mockResolvedValue(refused);
+    await answerDecision({ itemId: item.id, user: ADMIN, optionId: "keep_going", text: "Keep it." });
+    expect(carriedEscalations(id)).toHaveLength(1);
+    const [again] = questions();
+    agentStart.mockResolvedValue(started);
+    await answerDecision({ itemId: again.id, user: ADMIN, optionId: "keep_going", text: "Keep it." });
+    expect(carriedEscalations(id)).toEqual([]);
+  });
+
+  it("is kept when a person sends the agent on from another question about the same work", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const earlier = asked(await round(session.id, APPROVED));
+    const later = asked(await round(session.id, { architect: () => escalate(), security: approve }));
+    expect(await answerDecision({ itemId: earlier.id, user: ADMIN, optionId: "keep_going", text: "Go on." })).toMatchObject({ ok: true });
+    expect(carriedEscalations(session.id)).toMatchObject([{ ownerName: "Architect", kind: "escalate", text: expect.stringContaining("ESCALATION-TEXT") }]);
+    // The question that shows it settles it, and is not left with less than it said.
+    expect(getAttentionItem(later.id)!.detail).toContain("ESCALATION-TEXT");
+  });
+
+  it("is not asked again for an older question about another commit, which the reviews since replace", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const older = asked(await round(session.id, { architect: () => escalate("OLD-CONCERN"), security: approve }));
+    commit = "b".repeat(40);
+    const newer = asked(await round(session.id, { architect: () => escalate("NEW-CONCERN"), security: approve }));
+    // Told apart by the time they were asked, which the fast fake can make the same.
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.createdAt', '2020-01-01T00:00:00.000Z') WHERE id = ?").run(older.id);
+    expect(await answerDecision({ itemId: newer.id, user: ADMIN, optionId: "keep_going", text: "Go on." })).toMatchObject({ ok: true });
+    expect(carriedEscalations(session.id)).toEqual([]);
+  });
+
+  /** Questions asked at times of their own, the first one first: a fast fake can give them the same time. */
+  const askedInOrder = (...items: Array<{ id: string }>) =>
+    items.forEach((item, at) => getDb().prepare("UPDATE records SET json = json_set(json, '$.createdAt', ?) WHERE id = ?").run(`2020-01-01T00:00:0${at}.000Z`, item.id));
+  const status = (item: { id: string }) => getAttentionItem(item.id)!.status;
+  const closings = () => listAutopilotAudit(PROJECT).filter((entry) => entry.summary.startsWith("Closed an older question"));
+  const accept = (item: { id: string }) => answerDecision({ itemId: item.id, user: ADMIN, optionId: "accept" });
+
+  it("closes an older question about the same commit when nothing in it is open, and says why in the audit list", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const older = asked(await round(session.id, { architect: () => escalate(), security: approve }));
+    const newer = asked(await round(session.id, { architect: () => escalate(), security: approve }));
+    askedInOrder(older, newer);
+    expect(await accept(newer)).toMatchObject({ ok: true });
+    expect(carriedEscalations(session.id)).toEqual([]);
+    expect(status(older)).toBe("dismissed");
+    expect(closings()).toMatchObject([{ kind: "recorded", outcome: expect.stringContaining("nothing the older one shows is still open"), refs: { decisionId: older.id, answeredDecisionId: newer.id } }]);
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ["a point nobody answered", async () => undefined],
+    ["the same words about another commit", async () => void (commit = "b".repeat(40))]
+  ])("leaves an older question open that still shows %s", async (_case, before) => {
+    setPolicy("guided");
+    const session = executingSession();
+    const older = asked(await round(session.id, { architect: () => escalate("STILL-OPEN"), security: approve }));
+    await before();
+    const newer = asked(await round(session.id, commit.startsWith("b") ? { architect: () => escalate("STILL-OPEN"), security: approve } : APPROVED));
+    askedInOrder(older, newer);
+    await accept(newer);
+    expect(status(older)).toBe("open");
+    expect(closings()).toEqual([]);
+  });
+
+  it("leaves an older question open that was asked for a reason the answered one did not give", async () => {
+    const session = executingSession();
+    const older = asked(await round(session.id, APPROVED, { files: ["lib/autonomy/policy.ts"] }));
+    expect(older.decision!.action).toMatchObject({ otherReason: expect.stringContaining("changes a protected file"), points: [] });
+    const newer = asked(await round(session.id, { architect: () => escalate(), security: approve }));
+    askedInOrder(older, newer);
+    await accept(newer);
+    expect(status(older)).toBe("open");
+  });
+
+  it("leaves an older question open in which the agent asked for a person about something else", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const older = asked(await round(session.id, APPROVED, { lastText: "Done.\n\nA person should delete the old export folder.\n\nAll checks pass." }));
+    const newer = asked(await round(session.id, APPROVED, { lastText: "Done.\n\nA person should delete the old report folder.\n\nAll checks pass." }));
+    askedInOrder(older, newer);
+    await accept(newer);
+    expect(status(older)).toBe("open");
+  });
+
+  it("leaves a question open that does not say what it showed: one asked by an older version", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const older = asked(await round(session.id, APPROVED));
+    getDb().prepare("UPDATE records SET json = json_remove(json, '$.decision.action.points') WHERE id = ?").run(older.id);
+    const newer = asked(await round(session.id, APPROVED));
+    askedInOrder(older, newer);
+    await accept(newer);
+    expect(status(older)).toBe("open");
+  });
+
+  it("leaves a question about another commit open, also one asked at the same moment", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const other = asked(await round(session.id, APPROVED));
+    commit = "b".repeat(40);
+    const answered = asked(await round(session.id, APPROVED));
+    for (const item of [other, answered]) askedInOrder(item);
+    await accept(answered);
+    expect(status(other)).toBe("open");
+  });
+
+  it("leaves a newer question open when an older one is answered", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const older = asked(await round(session.id, APPROVED));
+    const newer = asked(await round(session.id, APPROVED));
+    askedInOrder(older, newer);
+    await accept(older);
+    expect(status(newer)).toBe("open");
+  });
+
+  it("counts as answered when the answered question showed it as waiting, and the owner says it again meanwhile", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    await round(session.id, BOTH);
+    // The agent answers without a new commit, so the waiting entry and the newer review are about one commit.
+    const item = asked(await round(session.id, APPROVED));
+    expect(item.decision!.action).toMatchObject({ waiting: [{ kind: "escalate", commit }] });
+    let answered: Promise<unknown> | undefined;
+    await round(session.id, { architect: () => escalate(), security: approve }, { during: async () => void (answered ??= accept(item)) });
+    await answered;
+    expect(getSessionById(session.id)!.status).toBe("completed");
+    expect(carriedEscalations(session.id)).toEqual([]);
+  });
+
+  it("is settled by the very question that showed it, also after another answer had it kept", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const plain = asked(await round(session.id, APPROVED));
+    const shows = asked(await round(session.id, { architect: () => escalate(), security: approve }));
+    await answerDecision({ itemId: plain.id, user: ADMIN, optionId: "keep_going", text: "Go on." });
+    expect(carriedEscalations(session.id)).toHaveLength(1);
+    expect(await accept(shows)).toMatchObject({ ok: true });
+    expect(carriedEscalations(session.id)).toEqual([]);
+  });
+
+  it("is not settled by a note that never reached the agent, whichever question is answered next", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const item = asked(await round(session.id, { architect: () => escalate(), security: approve }));
+    agentStart.mockResolvedValue(refused);
+    await answerDecision({ itemId: item.id, user: ADMIN, optionId: "keep_going", text: "Keep it." });
+    const again = questions().find((entry) => entry.decision!.reopens === item.id)!;
+    agentStart.mockResolvedValue(started);
+    const newer = asked(await round(session.id, APPROVED));
+    askedInOrder(item, again, newer);
+    await accept(newer);
+    expect(carriedEscalations(session.id)).toMatchObject([{ text: expect.stringContaining("ESCALATION-TEXT") }]);
+    expect(status(again)).toBe("open");
+  });
+
+  it("is a new one when an owner says the same about a later commit: an answer to the older question leaves it", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    await round(session.id, BOTH);
+    const older = asked(await round(session.id, APPROVED));
+    commit = "b".repeat(40);
+    await round(session.id, BOTH);
+    expect(carriedEscalations(session.id)).toMatchObject([{ commit }]);
+    await accept(older);
+    expect(carriedEscalations(session.id)).toMatchObject([{ commit }]);
+  });
+
+  it("is kept when an older question is answered while a newer one about another commit is open", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const older = asked(await round(session.id, APPROVED));
+    commit = "b".repeat(40);
+    asked(await round(session.id, { architect: () => escalate("NEW-CONCERN"), security: approve }));
+    expect(await answerDecision({ itemId: older.id, user: ADMIN, optionId: "accept" })).toMatchObject({ ok: true });
+    expect(carriedEscalations(session.id)).toMatchObject([{ text: expect.stringContaining("NEW-CONCERN") }]);
+  });
+
+  it("is kept when the question for the same turn exists already and shows less", async () => {
+    const session = executingSession();
+    const turn = getSessionById(session.id)!.agentTurn!;
+    const passed = { commitsAhead: 2, clean: true, dirtyFiles: [], typecheck: "passed", tests: "passed", lint: "passed", changedFiles: ["lib/util.ts"] } as unknown as Parameters<typeof concludeFinishedTurn>[2];
+    const conclude = (summary: string) => {
+      const decision = { ownerId: "o", ownerName: "Architect", decision: "escalate" as const, summary, recommendation: "Look." };
+      return concludeFinishedTurn(session.id, { id: turn.id, endedAt: turn.endedAt!, lastText: "Done." }, passed, { status: "escalate", decisions: [decision], summary, recommendation: "Look." }, { runner: fakeRunner().runner, startAgent: agentStart as never });
+    };
+    expect(await conclude("SHOWN")).toMatchObject({ action: "asked", created: true });
+    expect(await conclude("SHOWN")).toMatchObject({ action: "asked", created: false });
+    expect(carriedEscalations(session.id)).toEqual([]);
+    expect(await conclude("NOT-SHOWN")).toMatchObject({ action: "asked", created: false });
+    expect(carriedEscalations(session.id)).toMatchObject([{ text: "NOT-SHOWN Recommendation: Look." }]);
+  });
+
+  it("is not settled by an answer to an earlier question that did not show it", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const earlier = asked(await round(session.id, APPROVED));
+    commit = "b".repeat(40);
+    expect(await round(session.id, BOTH)).toMatchObject({ action: "owner_changes_requested" });
+    await answerDecision({ itemId: earlier.id, user: ADMIN, optionId: "accept" });
+    expect(getSessionById(session.id)?.status).toBe("completed");
+    expect(carriedEscalations(session.id)).toHaveLength(1);
+  });
+});
+
+describe("the stored entries", () => {
+  it("drops a request once that owner reviewed a later round, and sends it on without calling it a person's", async () => {
+    const session = executingSession();
+    const said = { ownerId: "", kind: "request" as const, text: "STORED-REQUEST" };
+    const owners = Object.fromEntries(listPlaybooks({ projectIds: [PROJECT] }).map((playbook) => [playbook.name, playbook.id]));
+    carryPoints(session.id, [{ ...said, ownerId: owners.Architect, ownerName: "Architect" }, { ...said, ownerId: "gone", ownerName: "UX Designer" }]);
+    expect(linesForAgent(carriedEscalations(session.id))).toEqual(["Architect asked for changes: STORED-REQUEST", "UX Designer asked for changes: STORED-REQUEST"]);
+    expect(asked(await round(session.id, APPROVED)).detail).toContain("UX Designer asked for changes: STORED-REQUEST");
+    expect(carriedEscalations(session.id).map((entry) => entry.ownerName)).toEqual(["UX Designer"]);
+  });
+
+  it("keeps the same words of one owner once, and hides secrets", () => {
+    const session = executingSession();
+    const said = { ownerId: "o", ownerName: "Architect", decision: "escalate" as const, summary: "Is the key sk-ant-abcdefghijklmnopqrstuvwx still used?" };
+    carryEscalations(session.id, [said, { ...said, decision: "approve", summary: "APPROVAL" }]);
+    carryEscalations(session.id, [said]);
+    const [entry, ...more] = carriedEscalations(session.id);
+    expect(more).toEqual([]);
+    expect(entry.text).toBe("Is the key [REDACTED] still used?");
+  });
+
+  it("are kept whole, however long", () => {
+    const session = executingSession();
+    const summary = `${"Security's own request, in full. ".repeat(600)}LAST-REQUEST`;
+    carryEscalations(session.id, [{ ownerId: "o", ownerName: "Security", decision: "escalate", summary }]);
+    expect(carriedEscalations(session.id)[0].text).toBe(summary);
+  });
+
+  it("can be listed before a rollback with the query in the decision record", () => {
+    const doc = readFileSync("docs/decisions/0046-marked-reversals-and-commit-match.md", "utf8");
+    const sql = /```sql\n([\s\S]*?)```/.exec(doc)![1];
+    const [stored, unfinished, during, clean] = [executingSession(), executingSession(), executingSession(), executingSession()].map((session) => session.id);
+    carryPoints(stored, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "WAITING" }]);
+    const record = { commit, tree: "c".repeat(40), from: "d".repeat(40), ownersApproved: false, ownerIds: [], personAccepted: true };
+    patchSession(unfinished, { reviewRecord: { ...record, recheck: true } });
+    patchSession(during, { reviewRecord: { ...record, acceptedDuringRecheck: true } });
+    patchSession(clean, { reviewRecord: record });
+    const rows = getDb().prepare(sql).all() as Array<{ id: string; project: string; status: string }>;
+    expect(rows.map((row) => row.id)).toEqual([stored, unfinished, during].sort());
+    expect(rows[0]).toMatchObject({ project: PROJECT, status: "executing" });
+  });
+
+  it("are written by protected code", () => {
+    expect(GATE_CODE_FILES).toEqual(expect.arrayContaining(["lib/autonomy/carried-escalations.ts", "lib/playbooks/review-reuse.ts"]));
+  });
+});

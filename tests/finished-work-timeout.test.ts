@@ -79,7 +79,8 @@ describe("a finished-work check that times out", () => {
 
   it("tells a person it timed out, with the report, and warns that it keeps happening", async () => {
     setPolicy("guided", { escalation: { maxFailures: 1 } });
-    const session = executingSession();
+    // A leftover for a person: unfinished work is not sent back.
+    const session = executingSession({ lastText: "Done. There are leftovers in tmp/." });
     const result = await evaluateFinishedSession(session.id, deps({ testsTimeOut: true }).all);
     expect(result.action).toBe("asked");
     const [decision] = decisions();
@@ -194,7 +195,7 @@ describe("a timed-out check whose agent cannot be restarted", () => {
 });
 
 describe("the count of repeated check failures", () => {
-  const check = (id: string, state: CheckoutState) => checkFinishedTurn(id, { endedAt: new Date().toISOString(), lastText: "Done." }, deps(state).all);
+  const check = (id: string, state: CheckoutState) => checkFinishedTurn(id, { id: getSessionById(id)!.agentTurn!.id, endedAt: getSessionById(id)!.agentTurn!.endedAt!, lastText: "Done." }, deps(state).all);
 
   it.each([
     ["type check", { typecheckTimesOut: true }],

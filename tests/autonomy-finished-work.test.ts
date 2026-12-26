@@ -4,8 +4,10 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 
 import { classifyAgentMessage, concludeFinishedTurn, evaluateFinishedSession, inspectCheckout, isReviewable, MAX_UNFINISHED_HANDBACKS, scanFinishedSessions , summarizeCheckOutput } from "@/lib/autonomy/finished-work";
 import { listAutopilotAudit, getSessionById, listAttentionItems, noteAgentWorkingFor } from "./autonomy-db";
+import { isHostDraining, noteHostDraining } from "@/lib/agent-host/backoff";
+import { answerDecision } from "@/lib/autonomy/decisions";
 import { describeAcceptanceProblems } from "@/lib/autonomy/policy";
-import { patchSession, recordAgentTurn, recordClaudeUsage } from "@/lib/mock-db";
+import { getAttentionItem, patchSession, recordAgentTurn, recordClaudeUsage } from "@/lib/mock-db";
 import { deliveryRunsFor } from "@/lib/workflows/delivery";
 import { PROJECT, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 
@@ -102,7 +104,7 @@ describe("applying session_acceptance to finished work", () => {
   });
 
   it.each([
-    ["Guided policy", "guided", "Done.", { dirty: " M lib/a.ts" }],
+    ["the agent asked for a person under a Guided policy", "guided", "Done.\n\nThe retention period needs a human decision; I guessed 14 days.\n\nThe rest works.", { dirty: " M lib/a.ts" }],
     ["the agent asked for a person", "autonomous", "I am blocked and this needs a human decision.", { dirty: " M lib/a.ts" }],
     ["nothing was committed (maybe already done)", "balanced", "Done.", { ahead: 0 }]
   ] as const)("still asks a person about unfinished work when %s", async (_name, preset, lastText, state) => {
@@ -112,6 +114,73 @@ describe("applying session_acceptance to finished work", () => {
     const result = await evaluateFinishedSession(session.id, { runner: fakeRunner(state).runner, hasScript, startAgent: startAgent as never });
     expect(result.action).toBe("asked");
     expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["unsaved files", { dirty: " M lib/a.ts" }],
+    ["failed tests", { tests: 1 }]
+  ])("sends %s back under a Guided policy too, and still asks before anything is accepted", async (_name, state) => {
+    setPolicy("guided");
+    const session = executingSession();
+    const startAgent = restarted();
+    const evaluate = (checkout: object) => evaluateFinishedSession(session.id, { runner: fakeRunner(checkout).runner, hasScript, startAgent: startAgent as never });
+    expect((await evaluate(state)).action).toBe("unfinished_handed_back");
+    recordAgentTurn(session.id, { state: "idle", subtype: "success", endedAt: new Date(Date.now() + 5000).toISOString(), lastText: "Done." });
+    expect((await evaluate({})).action).toBe("asked");
+    expect(startAgent).toHaveBeenCalledTimes(1);
+    expect(getSessionById(session.id)?.status).toBe("executing");
+  });
+
+  it("sends unfinished work back under a Guided policy only within the spend budget, and not past the failure limit", async () => {
+    setPolicy("guided", { escalation: { maxFailures: 1 } });
+    const evaluate = async (id: string) => {
+      const startAgent = restarted();
+      const result = await evaluateFinishedSession(id, { runner: fakeRunner({ tests: 1 }).runner, hasScript, startAgent: startAgent as never });
+      return [result.action, startAgent.mock.calls.length];
+    };
+    const session = executingSession();
+    expect(await evaluate(session.id)).toEqual(["unfinished_handed_back", 1]);
+    recordAgentTurn(session.id, { state: "idle", subtype: "success", endedAt: new Date(Date.now() + 5000).toISOString(), lastText: "Done." });
+    expect(await evaluate(session.id)).toEqual(["asked", 0]);
+    const costly = executingSession();
+    recordClaudeUsage({ projectId: PROJECT, source: "session", refId: "s-cost", costUsd: 100_000 });
+    expect(await evaluate(costly.id)).toEqual(["asked", 0]);
+  });
+
+  it("leaves finished work for later while the agent host is updated, for half an hour at most", async () => {
+    const session = executingSession();
+    const evaluate = () => evaluateFinishedSession(session.id, { runner: fakeRunner().runner, hasScript });
+    try {
+      noteHostDraining(true);
+      // Said again by every pass: the time counts from the first.
+      noteHostDraining(true, Date.now() + 29 * 60_000);
+      expect([isHostDraining(), isHostDraining(Date.now() + 31 * 60_000)]).toEqual([true, false]);
+      expect(await evaluate()).toEqual({ action: "skipped", reason: "the agent host is being updated" });
+      expect(listAttentionItems({ status: "open" })).toEqual([]);
+      noteHostDraining(false);
+      expect(await evaluate()).not.toMatchObject({ action: "skipped" });
+    } finally {
+      noteHostDraining(false);
+    }
+  });
+
+  it("offers \"already done\" for work without commits, and completes the session with it", async () => {
+    const session = executingSession({ lastText: "The task was already done; nothing to change." });
+    const result = await evaluateFinishedSession(session.id, { runner: fakeRunner({ ahead: 0 }).runner, hasScript });
+    if (result.action !== "asked") throw new Error(result.action);
+    const item = getAttentionItem(result.decisionId)!;
+    expect(item.decision!.options.map((option) => [option.id, option.label])).toEqual([["accept", "Already done"], ["keep_going", "Ask the agent to keep going"], ["stop", "Stop this work"]]);
+    // A person still decides: no answer is suggested.
+    expect(item.recommendation).toContain("No suggested answer");
+    expect(await answerDecision({ itemId: item.id, user: { id: "u-admin", role: "admin" }, optionId: "accept" })).toMatchObject({ ok: true });
+    expect(getSessionById(session.id)).toMatchObject({ status: "completed" });
+  });
+
+  it("keeps \"Accept the work\" when something is not saved", async () => {
+    const session = executingSession({ lastText: "Done. A person should delete scratch.log." });
+    const result = await evaluateFinishedSession(session.id, { runner: fakeRunner({ ahead: 0, dirty: "?? scratch.log" }).runner, hasScript });
+    if (result.action !== "asked") throw new Error(result.action);
+    expect(getAttentionItem(result.decisionId)!.decision!.options[0].label).toBe("Accept the work");
   });
 
   it("asks a person after the retry limit instead of sending unfinished work back forever", async () => {
@@ -303,8 +372,9 @@ describe("work sent back to update onto the integration branch", () => {
 
     const passed = { commitsAhead: 2, clean: true, dirtyFiles: [], typecheck: "passed", tests: "passed", lint: "passed", changedFiles: [] } as unknown as Parameters<typeof concludeFinishedTurn>[2];
     const review = { status: "changes_requested", reasons: ["Fix it"], decisions: [], files: [] } as unknown as Parameters<typeof concludeFinishedTurn>[3];
-    const turn = { endedAt: new Date().toISOString(), lastText: "Done." } as Parameters<typeof concludeFinishedTurn>[1];
-    expect(await concludeFinishedTurn(session.id, turn, passed, review, deps)).toMatchObject({ action: "asked" });
+    const turn = { endedAt: new Date(Date.now() + 5000).toISOString(), lastText: "Done." };
+    recordAgentTurn(session.id, { state: "idle", subtype: "success", ...turn });
+    expect(await concludeFinishedTurn(session.id, { id: getSessionById(session.id)!.agentTurn!.id, ...turn }, passed, review, deps)).toMatchObject({ action: "asked" });
     expect(startAgent).not.toHaveBeenCalled();
   });
 

@@ -1,6 +1,7 @@
 import { releaseHostConversations } from "@/lib/agent-host/release";
 import { dropPermissionRequestsForAppSession } from "@/lib/claude/permission-requests";
 import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
+import { reportUnansweredEscalations } from "@/lib/autonomy/carried-escalations";
 import { onSessionAccepted, onSessionFailed } from "@/lib/autonomy/dispatcher";
 import { raiseSessionHeldFiles } from "@/lib/held-files-decision";
 import { pushSessionWork, transitionSessionStatus } from "@/lib/mock-db";
@@ -37,8 +38,11 @@ export function transitionSession(
     cleanupSessionWorktree(sessionId);
   }
   // Accepted work is combined with the other accepted sessions' work, one branch at a time, in rf/integration.
-  if (updated && status === "completed") {
-    enqueueIntegration(sessionId);
+  const queued = Boolean(updated) && status === "completed" && enqueueIntegration(sessionId);
+  // Owners asked for a person and nobody was asked: the review of the merge holds the work for it. Without a merge, and
+  // for a session that failed or was stopped, nothing later asks, so a person is told now.
+  if (updated && (status === "failed" || (status === "completed" && !queued))) {
+    reportUnansweredEscalations(sessionId);
   }
   // Improvement tasks the autopilot dispatched to this session follow its outcome.
   if (updated && status === "completed") {

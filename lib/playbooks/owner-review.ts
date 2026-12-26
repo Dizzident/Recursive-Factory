@@ -61,7 +61,7 @@ export const MAX_REVIEW_PASSES = 4;
 const MAX_NAMED_FILES = 10;
 const SECURITY_DOCUMENT_PATH = /^"?docs\/security\//i;
 /** git's stand-in for content it does not show. Content lines of a diff start with `+`, `-` or a space. */
-const BINARY_DIFF = /^(?:Binary files .* differ|GIT binary patch)$/m;
+export const BINARY_DIFF = /^(?:Binary files .* differ|GIT binary patch)$/m;
 
 export type GitRunner = (input: { projectId: string; cwd: string; command: "git" | "npm"; args: string[]; timeoutMs: number }) => Promise<AsyncRunResult>;
 
@@ -87,6 +87,8 @@ export interface ChangeSet {
   instructions?: Record<string, InstructionVersion>;
   /** The commit that was read, its tree and the commit the diff was measured from; absent when one could not be told. */
   judged?: JudgedChange;
+  /** The commit the base branch was at when the change was measured from it. */
+  baseTip?: string;
   /** Set when a person accepted an earlier commit of the session and it could be compared with this one. */
   sinceAcceptance?: Extract<Comparison, { ok: true }>;
 }
@@ -97,6 +99,8 @@ export interface OwnerDecisionSummary {
   decision: OwnerVerdict["decision"] | "unavailable";
   summary: string;
   reasons?: string[];
+  /** The reasons past the number that is sent back, for a person. */
+  moreReasons?: string[];
   recommendation?: string;
   runId?: string;
   /** The runs of every pass, when the review took more than one. */
@@ -245,7 +249,8 @@ export async function readSessionChange(sessionId: string, runner: GitRunner, mo
     if (!read) return undefined;
     if (!judged) return read;
     const sinceAcceptance = await sinceAcceptanceOf(sessionId, judged.commit, runner, mode);
-    return { ...read, judged, ...(sinceAcceptance ? { sinceAcceptance } : {}) };
+    const baseTip = await objectId(range.git, ["rev-parse", "--verify", `${base}^{commit}`]);
+    return { ...read, judged, ...(baseTip ? { baseTip } : {}), ...(sinceAcceptance ? { sinceAcceptance } : {}) };
   }
   return undefined;
 }
@@ -409,12 +414,18 @@ export function combineOwnerDecisions(decisions: OwnerDecisionSummary[]): OwnerG
       summary: [
         ...escalated.map((d) => `${d.ownerName}: ${d.summary}`),
         // Only with an unverified folder: what other owners asked for is not sent back, so the person reads it here.
-        ...changes.map((d) => `${d.ownerName} asked for changes: ${(d.reasons ?? [d.summary]).join("; ")}`)
+        ...changes.map((d) => `${d.ownerName} asked for changes: ${(d.reasons ? everyReason(d) : [d.summary]).join("; ")}`)
       ].join("\n"),
       recommendation: escalated.map((d) => d.recommendation).filter(Boolean).join("\n") || "Look at the change and decide."
     };
   }
   return { status: "approved", decisions };
+}
+
+/** All requests of a review for a person: where more were made than are sent back, the last kept line only counts the rest. */
+export function everyReason(decision: Pick<OwnerDecisionSummary, "reasons" | "moreReasons">): string[] {
+  const reasons = decision.reasons ?? [];
+  return decision.moreReasons?.length ? [...reasons.slice(0, -1), ...decision.moreReasons] : reasons;
 }
 
 /** Runs one owner's review run and turns it into a summary; a review that could not run is "unavailable" (never an approval). */
@@ -446,6 +457,7 @@ async function reviewByOwner(
     decision: verdict.decision,
     summary: verdict.summary,
     reasons: verdict.decision === "request_changes" ? verdict.reasons : undefined,
+    ...(verdict.decision === "request_changes" && verdict.moreReasons ? { moreReasons: verdict.moreReasons } : {}),
     ...(verdict.decision === "request_changes" && verdict.reversal ? { reversal: true } : {}),
     recommendation: verdict.decision === "escalate" ? verdict.recommendation : undefined,
     ...(verdict.hardStops?.length ? { hardStops: verdict.hardStops } : {}),
@@ -593,7 +605,7 @@ function takesBack(action: DecisionAction, dedupeKey: string, optionId: string):
 }
 
 /** Whether a decision can concern this session, by itself or through its tasks. What cannot be told counts as concerning it. */
-function concernsSession(action: DecisionAction, session: Session): boolean {
+export function concernsSession(action: DecisionAction, session: Session): boolean {
   const tasks = new Set(session.dispatchedTaskIds ?? []);
   switch (action.type) {
     case "dispatch_tasks":
@@ -1135,7 +1147,7 @@ export async function reviewChangeAsOwner(
         result.summary = `The ${match.playbook.name} approved, ${changed}, so the approval is not counted. ${result.summary}`;
         result.decision = "unavailable";
       } else if (result.decision === "request_changes") {
-        result.summary = `The ${match.playbook.name} asked for changes, ${changed}, so nothing was sent back. Its requests: ${(result.reasons ?? []).join("; ")} ${result.summary}`;
+        result.summary = `The ${match.playbook.name} asked for changes, ${changed}, so nothing was sent back. Its requests: ${everyReason(result).join("; ")} ${result.summary}`;
         result.decision = "unavailable";
       }
     }
@@ -1207,7 +1219,7 @@ export async function reviewChangeAsOwner(
   const weakens = remaining.filter((entry) => !unread.includes(entry.file)).map((entry) => `${entry.file} ${entry.why}`);
   const notRead = approved ? unread : [];
   if (weakens.length) {
-    const asked = decision.decision === "request_changes" && decision.reasons?.length ? ` It also asked for changes: ${decision.reasons.join("; ")}` : "";
+    const asked = decision.decision === "request_changes" && decision.reasons?.length ? ` It also asked for changes: ${everyReason(decision).join("; ")}` : "";
     decision.decision = "escalate";
     decision.weakens = weakens;
     decision.summary = `This change weakens a security policy, or may (${weakens.join(" | ")}). ${decision.summary}${asked}`;
@@ -1444,7 +1456,7 @@ export function describeOwnerDecisions(decisions: readonly OwnerDecisionSummary[
   return `\n\nWhat the owners said:\n${decisions
     .map(
       (d) =>
-        `- ${d.ownerName} (${d.decision.replace("_", " ")}): ${d.summary}${d.reasons?.length ? ` Concerns: ${d.reasons.join("; ")}` : ""}${d.recommendation ? ` Recommendation: ${d.recommendation}` : ""}${
+        `- ${d.ownerName} (${d.decision.replace("_", " ")}): ${d.summary}${d.reasons?.length ? ` Concerns: ${everyReason(d).join("; ")}` : ""}${d.recommendation ? ` Recommendation: ${d.recommendation}` : ""}${
           d.hardStops?.length ? ` Hard stops: ${d.hardStops.map((f) => `${f.category} ${f.finding === "acts" ? "is done" : f.finding === "tightens" ? "is done, only stricter" : "only mentioned"} (${f.reason})`).join("; ")}` : ""
         }`
     )

@@ -166,7 +166,7 @@ It uses four persistent volumes:
 Deploying (run by the operator on the server, never by an agent):
 
 - `scripts/deploy-web.sh` recreates only the app container; running agents are not interrupted.
-- `scripts/deploy-agent-host.sh` updates the agent host: pauses every conversation at a turn boundary, recreates the host, resumes them.
+- `scripts/deploy-agent-host.sh` updates the agent host: pauses the conversations with a turn running at its end, recreates the host, resumes them.
   The first time after the host became a bundle, run `deploy-web.sh` before it.
 - `scripts/host-updater.sh`, installed on a timer, reports on the factory's project page whether a newer version waits.
   It only reports and deploys nothing; see `docs/HOST_UPDATER.md`.

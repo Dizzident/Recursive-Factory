@@ -137,7 +137,7 @@ export function reopenQuestion(item: AttentionItem, base: string): AttentionItem
     severity: item.severity,
     link: item.link,
     membersOnly: item.membersOnly,
-    decision: { ...decision, dedupeKey: nextKey }
+    decision: { ...decision, dedupeKey: nextKey, reopens: item.id }
   });
   recordAutopilotEvent({
     projectId: item.projectId,

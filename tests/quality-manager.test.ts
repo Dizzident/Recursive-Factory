@@ -162,13 +162,23 @@ describe("review routing", () => {
 
   it.each([
     ["a protected file changed", ["screens/Dashboard.tsx"], asksForChanges, "hard_stop:policy_change"],
-    ["another owner escalated", ["lib/mock-db.ts"], { ...asksForChanges, security: () => ({ decision: "escalate" as const, summary: "Unsure.", recommendation: "Look." }) }, "owner_review"],
-    ["its change request has no evidence and another owner also asks for changes", ["lib/mock-db.ts"], { ...all, quality: () => changes("no evidence"), architect: () => changes("Add the upgrade step") }, "owner_review"]
+    ["a protected file changed and another owner escalated", ["screens/Dashboard.tsx", "lib/mock-db.ts"], { ...asksForChanges, security: () => ({ decision: "escalate" as const, summary: "Unsure.", recommendation: "Look." }) }, "hard_stop:policy_change"]
   ])("asks a person, and hands nothing back, when %s", async (_name, files, verdicts, ruleId) => {
     const { result } = await finish(files, verdicts);
     expect(result).toMatchObject({ action: "asked" });
     expect(startAgent).not.toHaveBeenCalled();
     expect(listAttentionItems({ status: "open" }).find((item) => item.id === (result as { decisionId: string }).decisionId)?.decision?.ruleId).toBe(ruleId);
+  });
+
+  it.each([
+    ["another owner escalated", { ...asksForChanges, security: () => ({ decision: "escalate" as const, summary: "Unsure.", recommendation: "Look." }) }, "tests/format.test.ts:7", "Security asked for a person: Unsure."],
+    ["its change request has no evidence and another owner also asks for changes", { ...all, quality: () => changes("no evidence"), architect: () => changes("Add the upgrade step") }, "Architect: Add the upgrade step", "Quality Manager asked for a person: "]
+  ])("sends the requests back with what is left for a person when %s", async (_name, verdicts, request, forPerson) => {
+    const { result } = await finish(["lib/mock-db.ts"], verdicts);
+    expect(result).toMatchObject({ action: "owner_changes_requested" });
+    const [{ message }] = startAgent.mock.calls[0] as unknown as [{ message: string }];
+    expect(message).toContain(request);
+    expect(message).toContain(forPerson);
   });
 
   it("asks a person first when the agent asked for one", async () => {
@@ -211,7 +221,7 @@ describe("review routing", () => {
       run: { id: "wr-x", projectId: FACTORY, subject: { sessionId: session.id }, steps, states },
       step: steps.find((step) => step.id === "acceptance")!,
       bag: {
-        turn: { state: "idle", endedAt: new Date().toISOString(), subtype: "success", lastText: "Done." },
+        turn: { id: getSessionById(session.id)!.agentTurn!.id, state: "idle", endedAt: getSessionById(session.id)!.agentTurn!.endedAt!, subtype: "success", lastText: "Done." },
         inspection: { branch: "rf/session-x", defaultBranch: "main", commitsAhead: 1, clean: true, dirtyFiles: [], onDefaultBranch: false, typecheck: "passed", tests: "passed", changedFiles: [] }
       },
       deps: { finishedWork: deps(ownerVerdicts(all), []) }

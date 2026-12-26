@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node
 import { basename, dirname, join, resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { carryEscalations, linesForAgent } from "@/lib/autonomy/carried-escalations";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { checkRetrySpend } from "@/lib/autonomy/guards";
 import { checkTimeoutMessage, defaultCheckoutRunner, summarizeCheckOutput } from "@/lib/autonomy/finished-work";
@@ -11,7 +12,7 @@ import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { findMergeOverrides, pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
-import { reviewMergedChange } from "@/lib/integration-review";
+import { holdForUnanswered, reviewMergedChange } from "@/lib/integration-review";
 import type { MergeReview } from "@/lib/integration-review";
 import { raiseHeldFilesDecision } from "@/lib/held-files-decision";
 import type { GitRuntimeMode, MergeOverrides } from "@/lib/git-runtime";
@@ -875,9 +876,10 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
 
   const head = git(["rev-parse", "HEAD"]);
   const mergedCommit = head.ok ? head.value.stdout.trim() : undefined;
+  let tree = "";
   if (mode !== "mock") {
     const treeRead = git(["rev-parse", "--verify", `${mergedCommit}^{tree}`]);
-    const tree = treeRead.ok ? treeRead.value.stdout.trim() : "";
+    tree = treeRead.ok ? treeRead.value.stdout.trim() : "";
     if (!mergedCommit || !isCommitId(mergedCommit) || !isCommitId(tree)) {
       setState(session, { status: "queued" });
       return { sessionId: session.id, result: "failed", detail: "the merge could not be read" };
@@ -905,8 +907,12 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     }
     if (review.verdict === "changes") {
       restore();
-      const detail = review.reasons.map((reason) => `- ${reason}`).join("\n");
-      return handBack(session, "changes_requested", detail, deps, path, review.reasons[0], review.reasons);
+      const forPerson = linesForAgent(carryEscalations(session.id, review.escalated));
+      // As work that is held: a person accepts it when it returns, and its merge is reviewed again whatever was approved.
+      if (forPerson.length) setState(session, { status: "merging", personMustAccept: true });
+      const requests = [...review.reasons, ...forPerson];
+      const detail = requests.map((request) => `- ${request}`).join("\n");
+      return handBack(session, "changes_requested", detail, deps, path, requests[0], [...review.requests, ...forPerson]);
     }
     if (review.verdict === "hold") {
       restore();
@@ -955,6 +961,13 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     }
   }
 
+  // A review of finished work that ended during this merge can have left something for a person, after what was approved
+  // before had been relied on above. Nothing is awaited between this and the move of the branch.
+  const unanswered = tree ? holdForUnanswered(session) : undefined;
+  if (tree && unanswered) {
+    restore();
+    return holdForPerson(session, tree, unanswered);
+  }
   if (mode !== "mock") {
     // Moves the branch only if it is still where the merge started, and only to the commit that was reviewed and tested.
     const ref = `refs/heads/${INTEGRATION_BRANCH}`;
@@ -1087,6 +1100,8 @@ async function handBack(
   }
   const attempts = (getSessionById(session.id)?.integrationState?.attempts ?? 0) + 1;
   const link = `/projects/${projectId}/sessions/${session.id}`;
+  // A person reads every request; the agent gets the first ones of each owner (`detail`).
+  const forPerson = reviewRequests ? reviewRequests.map((request) => `- ${request}`).join("\n") : detail;
   // Requested changes the agent never got must not be settled by asking the owners again on a retry.
   const notReached = kind === "changes_requested" ? MUST_BE_REACCEPTED : {};
   if (attempts > MAX_INTEGRATION_RETRIES) {
@@ -1096,7 +1111,7 @@ async function handBack(
       projectId,
       severity: "warning",
       title: `Work from ${session.id} cannot be combined with the rest`,
-      detail: `The agent was asked ${MAX_INTEGRATION_RETRIES} times to update its branch onto ${INTEGRATION_BRANCH} and it still ${STILL[kind]}.\n\n${detail}`,
+      detail: `The agent was asked ${MAX_INTEGRATION_RETRIES} times to update its branch onto ${INTEGRATION_BRANCH} and it still ${STILL[kind]}.\n\n${forPerson}`,
       recommendation: "Open the session and look at the branch, or tell the agent how the two changes should fit together.",
       link
     });
@@ -1121,7 +1136,7 @@ async function handBack(
       projectId,
       severity: "warning",
       title: `Work from ${session.id} needs an update but would go over your Claude budget`,
-      detail: `${reason}\n\n${detail}`,
+      detail: `${reason}\n\n${forPerson}`,
       recommendation: "Retry the integration from the session page once the budget allows it.",
       link
     });
@@ -1154,7 +1169,7 @@ async function handBack(
         projectId,
         severity: "warning",
         title: `Work from ${session.id} needs an update but the agent could not be resumed`,
-        detail: `${detail}\n\nThe agent could not be started: ${started.reason}`,
+        detail: `${forPerson}\n\nThe agent could not be started: ${started.reason}`,
         link
       });
       return { sessionId: session.id, result: "escalated", detail: started.reason };

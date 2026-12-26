@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Update the agent host without losing conversations: drain (stop new work, pause every conversation at the end of its
+# Update the agent host without losing conversations: drain (stop new work, pause every running conversation at the end of its
 # turn) -> recreate the host on the new image -> resume everything with `claude --resume`.
 # Run by the operator on the server, never by an agent. See docs/AGENT_HOST.md.
 #   DRAIN_TURN_TIMEOUT   seconds a running turn may take before it is interrupted (default 600)
@@ -33,9 +33,9 @@ fi
 echo "==> Current host"
 ctl status || echo "(host not reachable; continuing: nothing to pause)"
 
-echo "==> Draining: no new work, pausing every conversation at a turn boundary (up to ${DRAIN_TURN_TIMEOUT}s per turn)"
+echo "==> Draining: no new work, pausing every conversation with a turn running at its end (up to ${DRAIN_TURN_TIMEOUT}s per turn)"
 if ! ctl drain "$DRAIN_TURN_TIMEOUT"; then
-  fail "the drain did not pause every conversation (see the output above); the host was NOT replaced"
+  fail "the drain did not pause every running conversation (see the output above); the host was NOT replaced"
 fi
 
 echo "==> Recreating the agent host (the app container is not touched)"
