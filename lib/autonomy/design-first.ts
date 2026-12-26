@@ -1,10 +1,11 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { mergeMayCome } from "@/lib/autonomy/slice-order";
 import { runGit, type GitRuntimeMode } from "@/lib/git-runtime";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { createAttentionItem, createImprovementTaskFromPlaybook, getImprovementTask, getProjectMaxParallelSessions, getSessionById, listImprovementTasks, mergeAskBeforeStart, patchImprovementTask } from "@/lib/mock-db";
 import { askForRisk } from "@/lib/playbooks/output";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
-import type { ImprovementTask, IntegrationState, Session } from "@/lib/types";
+import type { ImprovementTask, Session } from "@/lib/types";
 
 /**
  * Design first (docs/decisions/0043-design-first.md). A task marked design first is not built in one go: its session writes a
@@ -47,7 +48,7 @@ export function designBriefLines(): string[] {
 export function sliceBriefLines(design: NonNullable<ImprovementTask["design"]>): string[] {
   return [
     "",
-    `This is slice ${design.slice} ("${design.title}") of the design in ${design.record}, from ${design.fromTaskId}. Read the record first and build only this slice, as the design describes it. Earlier slices are merged or queued before it.`,
+    `This is slice ${design.slice} ("${design.title}") of the design in ${design.record}, from ${design.fromTaskId}. Read the record first and build only this slice, as the design describes it. Earlier slices are merged.`,
     "The owners reviewed and accepted this design when it was merged. Plan reviewers: check that the plan follows the design and is sound; a problem that blocks it still goes back as usual."
   ];
 }
@@ -142,17 +143,6 @@ function sliceMarks(design: ImprovementTask, text: string): Pick<ImprovementTask
   const { askBeforeStart, askPlanApproval } = design;
   const carried = [askBeforeStart?.reason, ...(askPlanApproval?.reasons ?? []), ...(askPlanApproval?.concerns ?? [])];
   return { askBeforeStart: mergeAskBeforeStart(askBeforeStart, askForRisk([text, ...carried].filter(Boolean).join("\n"))), askPlanApproval };
-}
-
-const SENT_BACK = new Set<string | undefined>(["conflict", "checks_failed", "changes_requested"] satisfies Array<IntegrationState["status"]>);
-
-/**
- * Whether accepted work may still be merged. Work without a state was never queued. Work that was sent back is queued
- * again when it is accepted, but not once the project runs one session at a time. Escalated work has its own question.
- */
-function mergeMayCome(session: Session): boolean {
-  const state = session.integrationState;
-  return state !== undefined && !(SENT_BACK.has(state.status) && getProjectMaxParallelSessions(session.projectId) <= 1);
 }
 
 /**

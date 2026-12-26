@@ -4,7 +4,7 @@
  */
 import { failureCount } from "@/lib/autonomy/guards";
 import { findInterruptedSessions } from "@/lib/autonomy/recovery";
-import { isDispatchPaused } from "@/lib/dispatch/pause";
+import { areNewTasksHeld, isDispatchPaused } from "@/lib/dispatch/pause";
 import { REASON_TEXT } from "@/lib/dispatch/cadence";
 import { readDispatcherStatus } from "@/lib/dispatch/status";
 import { usageLimitedUntil } from "@/lib/dispatch/usage-limit";
@@ -207,11 +207,17 @@ function sessionFindings(projectId: string, sessions: Session[], now: Date): Fin
   return found;
 }
 
-/** The reasons of the last failed planning attempts that named the task, newest first. */
-function planFailures(projectId: string, taskId: string): string[] {
+/**
+ * The last failed planning attempts that named the task, newest first: what the app says of each, and what two with the same
+ * reason have in common. An entry from before `cause` was stored holds the reason itself.
+ */
+function planFailures(projectId: string, taskId: string): Array<{ said: string; cause: string }> {
   return listAutopilotAudit(projectId, AUDIT_SCANNED)
     .filter((entry) => entry.summary.startsWith("Could not plan work for ") && (entry.refs?.taskIds ?? "").split(",").includes(taskId))
-    .map((entry) => oneLine(redactText(entry.outcome), 200));
+    .map((entry) => {
+      const said = oneLine(redactText(entry.outcome), 200);
+      return { said, cause: entry.refs?.cause ?? said };
+    });
 }
 
 function taskFindings(projectId: string, tasks: ImprovementTask[]): Finding[] {
@@ -240,14 +246,14 @@ function taskFindings(projectId: string, tasks: ImprovementTask[]): Finding[] {
     const attempts = task.dispatchAttempts ?? 0;
     const replans = task.ownerReplans ?? 0;
     const reasons = attempts >= PLAN_FAILURES && task.holdReason === "failure" ? planFailures(projectId, task.id) : [];
-    if (reasons.length >= PLAN_FAILURES && reasons[0] === reasons[1]) {
+    if (reasons.length >= PLAN_FAILURES && reasons[0].cause === reasons[1].cause) {
       found.push(
         finding({
           ...base,
           kind: "plan_failing_twice",
           state: `attempts:${attempts}`,
           title: `Planning fails the same way: ${name}`,
-          cause: `The last two plans failed with: ${reasons[0]}`,
+          cause: `The last two plans failed with: ${reasons[0].said}`,
           recommendation: "Fix the cause or rewrite the task; another try alone will fail again.",
           operation: "retry_plan"
         })
@@ -303,7 +309,7 @@ function workflowFindings(projectId: string, now: Date): Finding[] {
 }
 
 /**
- * Work waits, slots are free and the dispatcher has given the same reason for a long time. A pause a person set and a
+ * Work waits, slots are free and the dispatcher has given the same reason for a long time. A pause or hold a person set and a
  * used-up subscription are expected waits.
  */
 function dispatchFinding(
@@ -315,7 +321,7 @@ function dispatchFinding(
   const status = readDispatcherStatus(projectId);
   const waiting = queuedTasksFor(projectId).filter((task) => !isHeld(task, now));
   const running = sessions.filter((session) => session.status === "executing").length;
-  if (!status || !waiting.length || running >= getProjectMaxParallelSessions(projectId) || isDispatchPaused(projectId) || usageLimitedUntil(now)) {
+  if (!status || !waiting.length || running >= getProjectMaxParallelSessions(projectId) || isDispatchPaused(projectId) || areNewTasksHeld(projectId) || usageLimitedUntil(now)) {
     return {};
   }
   const observed = previous?.code === status.code ? previous : { code: status.code, since: now.toISOString() };

@@ -7,6 +7,8 @@ import { ListFilters, TRANSIENT_PARAMS, type RawParams } from "@/components/list
 import { ListPager, pageHref } from "@/components/list-pager";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { ProposalCard } from "@/components/playbook-loop-panels";
+import { waitsForEarlierSlice } from "@/lib/autonomy/slice-order";
+import { getNewTaskHold } from "@/lib/dispatch/pause";
 import { errorSentences } from "@/lib/error-messages";
 import { allowedTaskActions } from "@/lib/improvement-actions";
 import { LIST_SPECS, parseListParams } from "@/lib/list-query";
@@ -77,6 +79,12 @@ export default async function ImprovementPipelinePage({
   const hideText = selectedTask?.sourceSessionId === CI_WATCH_SOURCE && !scope.memberProjectIds.includes(selectedTask.projectId ?? "");
   const dispatchSession = selectedTask?.dispatchSessionId ? getSessionById(selectedTask.dispatchSessionId) : undefined;
   const actions = selectedTask ? allowedTaskActions(selectedTask, Boolean(dispatchSession)) : undefined;
+  const projects = listProjectsForUser(user.id);
+  const held = projects.flatMap((project) => {
+    const hold = getNewTaskHold(project.id);
+    return hold ? [{ project, hold }] : [];
+  });
+  const sliceWait = selectedTask?.status === "queued" && !selectedTask.dispatchSessionId ? waitsForEarlierSlice(selectedTask) : undefined;
   const listParams: RawParams = Object.fromEntries(Object.entries(params).filter(([name]) => name !== "taskId" && !TRANSIENT_PARAMS.includes(name)));
   const taskHref = (id: string) => `${pageHref("/improvement-pipeline", { ...listParams, filter }, "", text("cursor"))}&taskId=${encodeURIComponent(id)}`;
 
@@ -99,6 +107,15 @@ export default async function ImprovementPipelinePage({
           ))}
         </div>
       ) : null}
+
+      {held.map(({ project, hold }) => (
+        <p key={project.id} role="status" className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">
+          New tasks of {project.name} are on hold{hold.since ? ` since ${new Date(hold.since).toLocaleString()}` : ""}: no queued task is started, also one added later.{" "}
+          <a href={`/projects/${encodeURIComponent(project.id)}/autonomy#hold-tasks`} className="text-accent">
+            Autonomy settings
+          </a>
+        </p>
+      ))}
 
       <div className="flex flex-wrap gap-2 border border-accent bg-panel p-2">
         {[
@@ -123,7 +140,7 @@ export default async function ImprovementPipelinePage({
         action="/improvement-pipeline"
         params={listParams}
         selects={[
-          { name: "projectId", label: "Project", options: listProjectsForUser(user.id).map((project) => ({ value: project.id, label: project.name })) },
+          { name: "projectId", label: "Project", options: projects.map((project) => ({ value: project.id, label: project.name })) },
           { name: "type", label: "Type", options: LIST_SPECS.tasks.types.map((type) => ({ value: type, label: TYPE_LABELS[type as ImprovementTask["type"]] })) }
         ]}
       />
@@ -184,6 +201,7 @@ export default async function ImprovementPipelinePage({
                   </div>
                 </>
               )}
+              {sliceWait ? <p className="text-xs text-muted">{sliceWait}</p> : null}
               <TriageDetail task={selectedTask} mayRequeue={Boolean(actions?.requeue)} />
               {selectedTask.type === "playbook_update" ? <PlaybookUpdateDetail task={selectedTask} /> : null}
               <div className="flex flex-wrap gap-2">

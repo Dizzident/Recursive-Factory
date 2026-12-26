@@ -165,7 +165,7 @@ const REVIEWER_OUTPUT = { ...BASE, grades: [GRADE], proposals: [PROPOSAL] };
 const TRIAGE_OUTPUT = { ...BASE, triage: ["fb-smoke-1", "fb-smoke-2"].map((feedbackId) => ({ feedbackId, theme: "t", concerns: "c" })) };
 
 const OWNER_OUTPUTS = [
-  { summary: "s", findings: [{ title: "t", why: "w", evidence: ["lib/a.ts"], priority: 50, size: "small" }], comments: [{ taskId: "it-501", action: "raise", reason: "r" }] },
+  { summary: "s", findings: [{ title: "t", why: "w", evidence: ["lib/a.ts"], severity: "info", priority: 50, size: "small" }], comments: [{ taskId: "it-501", action: "raise", reason: "r" }] },
   { summary: "s", responses: [{ ref: "F1", stance: "object", reason: "r" }] },
   { summary: "s", ranked: [{ ref: "F1", action: "create", reason: "r", priority: 50 }] },
   { decision: "approve", summary: "s", ownersChat: "c" }
@@ -268,6 +268,21 @@ describe("smoke run", () => {
     const bad = { ...OWNER_OUTPUTS[0], comments: [{ taskId: "nope", action: "raise", reason: "r" }] };
     expect(evaluateResult(review, { structured_output: bad })).toMatchObject({ kind: "dropped_entries" });
     expect(evaluateResult(review, { structured_output: OWNER_OUTPUTS[0] })).toBeUndefined();
+  });
+
+  it("answers the owner cases with samples that hold every field their schemas require", () => {
+    type Schema = { type?: string; required?: string[]; properties?: Record<string, Schema>; items?: Schema; enum?: unknown[] };
+    const missing = (schema: Schema, value: unknown, at: string): string[] => {
+      if (schema.type === "array") return (value as unknown[]).flatMap((entry, index) => missing(schema.items ?? {}, entry, `${at}[${index}]`));
+      if (schema.enum && !schema.enum.includes(value)) return [`${at} is ${String(value)}`];
+      if (schema.type !== "object") return [];
+      const fields = value as Record<string, unknown>;
+      return [...(schema.required ?? []).filter((name) => !(name in fields)).map((name) => `${at}.${name}`), ...Object.entries(fields).flatMap(([name, field]) => missing(schema.properties?.[name] ?? {}, field, `${at}.${name}`))];
+    };
+    const cases = buildSmokeCases().filter((smokeCase) => ["owners-joint-review", "owners-joint-reply", "owners-joint-chair"].includes(smokeCase.name));
+    expect(cases).toHaveLength(3);
+    cases.forEach((smokeCase, index) => expect(missing(smokeCase.schema as Schema, OWNER_OUTPUTS[index], smokeCase.name)).toEqual([]));
+    expect(cases[0]!.prompt).toContain('severity "info"');
   });
 
   it("records nothing when a fixture fails the scan", async () => {

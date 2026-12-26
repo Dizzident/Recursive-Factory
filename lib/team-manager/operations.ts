@@ -13,7 +13,7 @@ import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { hasHostOwnedRuntimeForAppSession, hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { withProjectLock } from "@/lib/dispatch/lock";
-import { isDispatchPaused } from "@/lib/dispatch/pause";
+import { NEW_TASKS_HELD_REASON, areNewTasksHeld, isDispatchPaused } from "@/lib/dispatch/pause";
 import { usageLimitedUntil } from "@/lib/dispatch/usage-limit";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
@@ -184,6 +184,8 @@ async function nudge(request: OperationRequest, ctx: OperationContext): Promise<
 }
 
 function retryPlan(request: OperationRequest, ctx: OperationContext): OperationResult {
+  // For a session's plan and a task's alike.
+  if (areNewTasksHeld(ctx.projectId)) return refuse(NEW_TASKS_HELD_REASON);
   const session = ownSession(request.targetId, ctx);
   if (session) {
     const job = session.planJob;

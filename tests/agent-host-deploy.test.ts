@@ -127,7 +127,8 @@ describe("the web deploy checks token isolation", () => {
    * Runs deploy-web.sh with a `docker compose`, a `docker` and a `curl` that only record and fail as told. `network`
    * makes the agent host's probes connect to the app (tests/agent-host-network.test.ts covers the check itself).
    */
-  function deploy(fails: { status?: boolean; isolation?: boolean; network?: boolean }) {
+  function deploy(fails: { status?: boolean; isolation?: boolean; network?: boolean; published?: string; publishedConnects?: boolean }) {
+    const published = fails.published ?? "127.0.0.1:3000";
     const bin = makeTempDir("rf-deploy-");
     const log = join(bin, "compose.log");
     const fake = (name: string, body: string) => {
@@ -143,7 +144,7 @@ describe("the web deploy checks token isolation", () => {
         `  "${CHECK}") exit ${fails.isolation ? 1 : 0};;`,
         '  "ps -q app") echo appid;;',
         '  "ps -q agent-host") echo hostid;;',
-        '  "port app 3000") echo 127.0.0.1:3000;;',
+        `  "port app 3000") echo ${published};;`,
         "esac"
       ].join("\n")
     );
@@ -155,6 +156,7 @@ describe("the web deploy checks token isolation", () => {
         '  *IPAddress*) echo "rf_default 172.18.0.2";;',
         "  *Gateway*) echo 172.19.0.1;;",
         '  run*|*"registry.npmjs.org 443") echo CONNECTED;;',
+        ...(fails.publishedConnects ? [`  exec*"${published.replace(":", " ")}") echo CONNECTED;;`] : []),
         `  exec*) echo ${fails.network ? "CONNECTED" : '"BLOCKED ECONNREFUSED"'};;`,
         "esac"
       ].join("\n")
@@ -178,6 +180,20 @@ describe("the web deploy checks token isolation", () => {
     expect(result.calls.slice(-5)).toEqual([STATUS, CHECK, ...NETWORK]);
     expect(result.out).toContain("Done:");
     expect(result.out).toContain("reduced, not closed");
+  });
+
+  it("passes when the agent host connects only to the address and port the project owner accepted", () => {
+    const result = deploy({ published: "10.67.67.251:3100", publishedConnects: true });
+    expect(result.out).toContain("(10.67.67.251 port 3100): CONNECTED");
+    expect(result.status).toBe(0);
+    expect(result.out).toContain("Done:");
+  });
+
+  it.each(["10.67.67.251:3000", "10.67.67.250:3100"])("fails when the agent host connects to %s", (published) => {
+    const result = deploy({ published, publishedConnects: true });
+    expect(result.status).toBe(1);
+    expect(result.out).toMatch(/^FAIL: agent host cannot reach the published address .*: CONNECTED$/m);
+    expect(result.out).not.toContain("Done:");
   });
 
   it("fails after a failed network check, saying the new app is already live and what to run", () => {

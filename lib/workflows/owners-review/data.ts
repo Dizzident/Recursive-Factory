@@ -1,5 +1,6 @@
 /** What an owners' review run keeps in its step states, and how earlier runs are read back. */
 import type { JointComment, JointFinding, JointOutput, JointReviewOutput, Stance } from "@/lib/playbooks/joint-review";
+import type { FindingLevel, ShownLeftOut } from "@/lib/playbooks/filing-cap";
 import { listRuns } from "@/lib/workflows/store";
 import { OWNERS_REVIEW } from "@/lib/workflows/templates";
 import type { WorkflowRun } from "@/lib/workflows/types";
@@ -51,6 +52,8 @@ export interface ReviewData {
   slice?: { index: number; total: number };
   reviews?: Record<string, OwnerResult>;
   items?: ReviewItem[];
+  /** The left-out findings the owners were shown (lib/playbooks/filing-cap.ts). */
+  leftOut?: ShownLeftOut[];
 }
 
 export interface DiscussData {
@@ -59,9 +62,22 @@ export interface DiscussData {
   discussion?: Discussion;
 }
 
+/** A high or critical finding the review ended without a task for, and who dropped it. A limit never does (`createTask` lists those). */
+export interface DroppedFinding {
+  ref: string;
+  level: FindingLevel;
+  owner: string;
+  /** A clause: "Dropped by the chair, Architect". */
+  by: string;
+  /** Both left out when a person's message reached the run. */
+  title?: string;
+  why?: string;
+}
+
 export interface ReviewOutcome {
   created: string[];
   changed: Array<{ taskId: string; from: number; to: number }>;
+  dropped?: DroppedFinding[];
   /** The ranked list; left out when a person's message reached the run. */
   list?: string[];
 }

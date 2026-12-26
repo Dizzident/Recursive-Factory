@@ -644,8 +644,12 @@ describe("authorization scan locations survive the final redaction (it-1016)", (
   });
 
   it("never prints the source of a flagged handler", async () => {
-    const text = await report("lib/actions/token.ts", unchecked(`const password = "${PLANTED[2]}"; return password;`));
-    expect(findingLines(text)).toHaveLength(1);
-    expect(text).not.toContain(PLANTED[2]);
+    // Plain words that no redaction rule hides, so only the scan itself can keep them out of the report.
+    const markers = ["plantedbodymarker", "plantednextlinemarker"];
+    const source = unchecked(`return "${markers[0]}";\n  // ${markers[1]}\n`);
+    for (const marker of markers) expect(redactText(source), marker).toContain(marker);
+    const text = await report("lib/actions/save.ts", source);
+    for (const marker of markers) expect(text, marker).not.toContain(marker);
+    expect(findingLines(text)).toEqual(["- line 3 of lib/actions/save.ts (save)"]);
   });
 });

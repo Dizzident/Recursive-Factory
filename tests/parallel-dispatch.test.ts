@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
@@ -39,6 +39,8 @@ function setGlobalCap(globalMaxParallelSessions: number) {
   const current = getSystemSettings();
   updateSystemSettings({ storagePath: current.sourceCodeRoot, githubAppSettings: current.githubAppSettings, globalMaxParallelSessions });
 }
+
+afterEach(() => vi.unstubAllEnvs());
 
 beforeEach(() => {
   clearBusyProject();
@@ -194,6 +196,7 @@ describe("keeping parallel sessions on unrelated areas", () => {
   });
 
   it("does not hold work back because tasks mention shared documents", async () => {
+    vi.stubEnv("RF_PROCESS_TASK_PERCENT", "100"); // or the first task would wait for the other two
     setProjectMaxParallelSessions(PROJECT, 3);
     task("Guidance in AGENTS.md", "Add a line to AGENTS.md about scratch files and tick IMPLEMENTATION_PLAN.md");
     task("Tidy lib/aaa/one.ts", "Fix lib/aaa/one.ts; read AGENTS.md first and update IMPLEMENTATION_PLAN.md");

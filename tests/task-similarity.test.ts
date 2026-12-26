@@ -87,9 +87,9 @@ describe("what a reflection may add to the queue", () => {
   });
 
   it("tells the reflection its limit and what is already queued", () => {
-    const prompt = buildReflectionPrompt({ status: "completed", initialPrompt: "x", plan: "y", type: "improvement" }, true, [{ description: "Index the event log for replay" }]);
+    const prompt = buildReflectionPrompt({ status: "completed", initialPrompt: "x", plan: "y", type: "improvement" }, [{ description: "Index the event log for replay" }]);
     expect(prompt).toContain("at most 1 improvement:");
     expect(prompt).toContain("- Index the event log for replay");
-    expect(buildReflectionPrompt({ status: "completed", initialPrompt: "x", plan: "y" }, true)).toContain("at most 3 improvements");
+    expect(buildReflectionPrompt({ status: "completed", initialPrompt: "x", plan: "y" })).toContain("at most 3 improvements");
   });
 });

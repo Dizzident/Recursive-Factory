@@ -512,8 +512,8 @@ export interface ImprovementTask {
    * that record is merged, each slice becomes its own task. Also set by the label "design-first".
    */
   designFirst?: boolean;
-  /** For a slice task: the merged design record it builds part of. */
-  design?: { record: string; fromTaskId: string; slice: number; title: string };
+  /** For a slice task: the merged design record it builds part of, and the earlier slices a person let it go on without. */
+  design?: { record: string; fromTaskId: string; slice: number; title: string; goOnWithout?: SkippedSlice[] };
   /** For a design-first task whose design was accepted: the slice tasks created once it was merged, or why none were. */
   designSlices?: { taskIds: string[]; record?: string; problem?: string; at: string };
   /** When a waiting plan for this task made way for more urgent work. */
@@ -548,6 +548,12 @@ export interface ImprovementTask {
   autoVerified: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+/** An earlier slice of a design that will not be merged, and why: a person's go-ahead covers that state only. */
+export interface SkippedSlice {
+  slice: number;
+  why: string;
 }
 
 export interface AskBeforeStart {
@@ -786,6 +792,8 @@ export type AttentionSeverity = "info" | "warning" | "critical";
 
 export interface PlaybookFinding {
   severity: AttentionSeverity;
+  /** An owner rated it high, or gave no rating that can be read; `severity` then says "warning". */
+  high?: true;
   title: string;
   detail: string;
   recommendation: string;
@@ -1141,6 +1149,8 @@ export type DecisionAction =
   | { type: "apply_proposal"; proposalId: string }
   | { type: "policy_change"; patch: Record<string, unknown>; requestedByUserId: string }
   | { type: "record_only"; topic: "merge" | "deploy"; sessionId?: string }
+  /** Later slices wait for one that will not be merged; carried out by lib/autonomy/slice-order.ts. `taskIds`: the waiting ones. */
+  | { type: "record_only"; topic: "earlier_slice"; sessionId: string; fromTaskId: string; skip: SkippedSlice[]; taskIds: string[] }
   /** Items the owners disagree about that involve a hard stop (lib/workflows/owners-review). */
   | { type: "owners_review_dispute"; runId: string }
   /** A workflow step is waiting for a person (retry limit, merge, deploy, clarification). */

@@ -140,7 +140,7 @@ describe("kept refusals: no usable setup record", () => {
     const task = createImprovementTaskFromPlaybook({ projectId: PROJECT, title: "Tidy", detail: "d", recommendation: "r", triageKept: true })!;
     const planRunner = spyRunner();
     off();
-    expect(await launchBatch(PROJECT, [task], { planRunner })).toEqual({ status: "failed", reason: SETUP_RECORD_MESSAGE, taskIds: [task.id] });
+    expect(await launchBatch(PROJECT, [task], { planRunner })).toEqual({ status: "failed", reason: SETUP_RECORD_MESSAGE, taskIds: [task.id], failure: "setup_record" });
     expect(planRunner).not.toHaveBeenCalled();
   });
 

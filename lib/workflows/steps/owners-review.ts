@@ -10,6 +10,7 @@ import { getPlaybook, listImprovementTasks } from "@/lib/mock-db";
 import { postOwnersChat } from "@/lib/owners-chat";
 import type { ChatPost } from "@/lib/owners-chat";
 import { listConsultableOwners } from "@/lib/playbooks/consult";
+import { markJudged, readLevel } from "@/lib/playbooks/filing-cap";
 import { JOINT_BUDGET_USD, jointBudgetUsd } from "@/lib/playbooks/joint-review";
 import type { JointChairOutput, JointKind, JointReplyOutput, JointResponse } from "@/lib/playbooks/joint-review";
 import { createOwnerRun, executeOwnerRun, guardOwnerRun } from "@/lib/playbooks/owner-run";
@@ -29,6 +30,7 @@ import {
   tookPart
 } from "@/lib/workflows/owners-review/data";
 import type { Discussion, OwnerResult, ReviewItem, ReviewOutcome } from "@/lib/workflows/owners-review/data";
+import { droppedFindings, droppedText, unrankedFindings } from "@/lib/workflows/owners-review/dropped";
 import { collectReviewInputs, queueLines } from "@/lib/workflows/owners-review/inputs";
 import { getRun } from "@/lib/workflows/store";
 import { ACTIVE_RUN } from "@/lib/workflows/types";
@@ -172,8 +174,8 @@ const itemLines = (items: readonly ReviewItem[], owners: readonly Playbook[], ro
 function describeItem(item: ReviewItem, owners: readonly Playbook[]): string {
   const author = owners.find((owner) => owner.id === item.ownerId)?.name ?? item.ownerId;
   if (item.finding) {
-    const { title, why, evidence, priority, size } = item.finding;
-    return `${item.ref} (${author}, new, priority ${priority}, ${size}): ${title}. ${why}${evidence.length ? ` [${evidence.join(", ")}]` : ""}`;
+    const { title, why, evidence, severity, priority, size } = item.finding;
+    return `${item.ref} (${author}, new, ${readLevel(severity)}, priority ${priority}, ${size}): ${title}. ${why}${evidence.length ? ` [${evidence.join(", ")}]` : ""}`;
   }
   const { action, taskId, reason, priority, duplicateOf } = item.comment!;
   return `${item.ref} (${author}): ${action} ${taskId}${priority !== undefined ? ` to ${priority}` : ""}${duplicateOf ? ` (duplicate of ${duplicateOf})` : ""}. ${reason}`;
@@ -199,7 +201,8 @@ export const review: StepHandler = async (context) => {
       owners: owners.map(({ id, name, templateKey }) => ({ id, name, templateKey })),
       personInfluenced: Boolean(before.personInfluenced) || inputs.personInfluenced,
       head: before.head ?? inputs.head,
-      slice: before.slice ?? inputs.slice
+      slice: before.slice ?? inputs.slice,
+      leftOut: before.leftOut ?? inputs.leftOut
     }
   });
   const slice = reviewData(getRun(run.id)!).slice!;
@@ -342,11 +345,17 @@ export const prioritise: StepHandler = async (context) => {
   const owners = ownersOf(context);
   const participants = owners.filter((owner) => tookPart(data.reviews, owner.id) && tookPart(discussData(getRun(run.id)!).replies1, owner.id));
   const nothing = (summary: string, outcome: "pass" | "failed" = "pass") => {
-    post(context, { ...fromApp, key: "applied", text: `${summary} Nothing in the queue was changed.` });
-    return { status: "done" as const, outcome, summary: `${summary} Nothing in the queue was changed.`, data: { outcome: { created: [], changed: [] } satisfies ReviewOutcome } };
+    const dropped = unrankedFindings(items, owners, summary, Boolean(data.personInfluenced));
+    post(context, { ...fromApp, key: "applied", text: [`${summary} Nothing in the queue was changed.`, ...droppedText(dropped)].join("\n") });
+    return { status: "done" as const, outcome, summary: `${summary} Nothing in the queue was changed.`, data: { outcome: { created: [], changed: [], ...(dropped.length ? { dropped } : {}) } satisfies ReviewOutcome } };
   };
+  // Each owner that took part has judged its own findings from before.
+  const judged = () => markJudged(run.projectId, (data.leftOut ?? []).filter((entry) => participants.some((owner) => owner.id === entry.ownerId)));
   if (participants.length < MIN_PARTICIPANTS) return nothing("Fewer than two owners took part, so only their findings were posted.");
-  if (!items.length) return nothing("The owners had no findings or comments.");
+  if (!items.length) {
+    judged();
+    return nothing("The owners had no findings or comments.");
+  }
   const chair = workflowOwner(run.projectId, run.templateKey);
   if (!chair) return nothing("No owner can chair the review.", "failed");
 
@@ -370,6 +379,8 @@ export const prioritise: StepHandler = async (context) => {
   post(context, { ...fromOwner(chair), key: "list", text: `${output.summary}\n${list.join("\n")}` });
 
   const applied = applyEntries({ run: getRun(run.id)!, owners }, entries);
+  if (active(run.id)) judged();
+  const dropped = droppedFindings(entries, owners, chair, Boolean(data.personInfluenced));
   const disputed = entries.filter((entry) => entry.disputed);
   let decisionId = prioritiseData(getRun(run.id)!).decisionId;
   if (disputed.length && active(run.id)) {
@@ -380,18 +391,19 @@ export const prioritise: StepHandler = async (context) => {
   const outcome: ReviewOutcome = {
     created: listImprovementTasks("all").filter((task) => task.reviewKey?.startsWith(`${run.id}:`)).map((task) => task.id),
     changed: prioritiseData(getRun(run.id)!).changed ?? [],
+    ...(dropped.length ? { dropped } : {}),
     ...(data.personInfluenced ? {} : { list: list.slice(0, 30) })
   };
   post(context, {
     ...fromApp,
     key: "applied",
-    text: `${appliedText({ ...applied, created: outcome.created, changed: outcome.changed })}${decisionId ? "\nA disagreement about a safety topic waits for a person." : ""}`,
+    text: `${appliedText({ ...applied, created: outcome.created, changed: outcome.changed })}${decisionId ? "\nA disagreement about a safety topic waits for a person." : ""}${droppedText(dropped).map((line) => `\n${line}`).join("")}`,
     taskIds: [...outcome.created, ...outcome.changed.map((change) => change.taskId)]
   });
   return {
     status: "done",
     outcome: "pass",
-    summary: `${outcome.created.length} task(s) created, ${outcome.changed.length} priority change(s)${decisionId ? ", one disagreement waits for a person" : ""}.`,
+    summary: `${outcome.created.length} task(s) created, ${outcome.changed.length} priority change(s)${dropped.length ? `, ${dropped.length} high or critical finding(s) dropped` : ""}${decisionId ? ", one disagreement waits for a person" : ""}.`,
     ref: decisionId ? { decisionId } : undefined,
     data: { outcome, decisionId }
   };

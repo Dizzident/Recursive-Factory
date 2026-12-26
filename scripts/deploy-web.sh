@@ -35,7 +35,7 @@ ISOLATION_CHECK=(node scripts/check-git-token-isolation.mjs)
 if ! $COMPOSE exec -T app "${ISOLATION_CHECK[@]}"; then
   echo "FAILED: the token isolation check did not pass. The new app is ALREADY LIVE and was not rolled back." >&2
   echo "        Read the FAIL lines above. If isolation is broken, stop the app ($COMPOSE stop app) or roll back," >&2
-  echo "        fix the cause and deploy again." >&2
+  echo "        fix the cause and deploy again. Before rolling back, hold the queue: docs/AGENT_HOST.md, \"Going back to an earlier version\"." >&2
   echo "        To run the check again: $COMPOSE exec -T app ${ISOLATION_CHECK[*]}" >&2
   failed=1
 fi

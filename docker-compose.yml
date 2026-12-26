@@ -35,6 +35,10 @@ services:
       RF_REFLECTION_MAX_BUDGET_USD: ${RF_REFLECTION_MAX_BUDGET_USD:-2}
       # From this many open improvement tasks on, only every other completed session is reflected on.
       RF_REFLECTION_BACKLOG_LIMIT: ${RF_REFLECTION_BACKLOG_LIMIT:-20}
+      # How many tasks the owners' own reviews may add to a project's queue in one day (UTC). High and critical findings are always added.
+      RF_OWNER_TASKS_PER_DAY: ${RF_OWNER_TASKS_PER_DAY:-5}
+      # The most of the tasks started in 24 hours, in percent, that may be work on the factory's own process while other work can start.
+      RF_PROCESS_TASK_PERCENT: ${RF_PROCESS_TASK_PERCENT:-25}
       # Optional deployment-wide Claude login for every project (create with `claude setup-token`, put it in .env).
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
     volumes:

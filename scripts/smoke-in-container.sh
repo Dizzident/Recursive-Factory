@@ -27,7 +27,7 @@ login="${CLAUDE_CODE_OAUTH_TOKEN:-}"
 unset CLAUDE_CODE_OAUTH_TOKEN
 
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  echo "The image $IMAGE is not on this server. Build it first: docker compose build app" >&2
+  echo "The image $IMAGE is not on this server. Build the version to check under its own tag, never recursive-factory:local, which the running app uses: docker build -t recursive-factory:check . && RF_SMOKE_IMAGE=recursive-factory:check bash scripts/smoke-in-container.sh" >&2
   exit 1
 fi
 
