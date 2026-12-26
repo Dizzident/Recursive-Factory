@@ -568,6 +568,12 @@ export const checkTimeoutKey = (sessionId: string) => `check_timeout:${sessionId
 /** The Team Manager's record of one project (lib/team-manager/store.ts). */
 export const teamManagerStateKey = (projectId: string) => `team_manager_state:${projectId}`;
 
+/** Metadata key of a project's "hold new tasks" switch (lib/dispatch/pause.ts); deleted with the project. */
+export const newTaskHoldKey = (projectId: string) => `new_tasks_held:${projectId}`;
+
+/** Metadata key of how many tasks the owners' own reviews filed today (lib/playbooks/filing-cap.ts); deleted with the project. */
+export const ownerTasksFiledKey = (projectId: string) => `owner_tasks_filed:${projectId}`;
+
 /** Metadata key of the commit the app's last integration merge left rf/integration at (lib/autonomy/acceptance-carry.ts). */
 export const integrationHeadKey = (projectId: string) => `integration_head:${projectId}`;
 
@@ -3336,6 +3342,8 @@ export async function deleteProjectWithOptions(input: {
       deleteMetadata(ciStateKey(input.projectId));
       deleteMetadata(testRerunsKey(input.projectId));
       deleteMetadata(teamManagerStateKey(input.projectId));
+      deleteMetadata(newTaskHoldKey(input.projectId));
+      deleteMetadata(ownerTasksFiledKey(input.projectId));
       deleteDerivedRecordsForProject(input.projectId);
       deleteRepositoriesForProject(input.projectId);
       deleteRecord(TYPE_PROJECT, input.projectId);

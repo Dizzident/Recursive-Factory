@@ -4,7 +4,7 @@
  */
 import { failureCount } from "@/lib/autonomy/guards";
 import { findInterruptedSessions } from "@/lib/autonomy/recovery";
-import { isDispatchPaused } from "@/lib/dispatch/pause";
+import { areNewTasksHeld, isDispatchPaused } from "@/lib/dispatch/pause";
 import { REASON_TEXT } from "@/lib/dispatch/cadence";
 import { readDispatcherStatus } from "@/lib/dispatch/status";
 import { usageLimitedUntil } from "@/lib/dispatch/usage-limit";
@@ -303,7 +303,7 @@ function workflowFindings(projectId: string, now: Date): Finding[] {
 }
 
 /**
- * Work waits, slots are free and the dispatcher has given the same reason for a long time. A pause a person set and a
+ * Work waits, slots are free and the dispatcher has given the same reason for a long time. A pause or hold a person set and a
  * used-up subscription are expected waits.
  */
 function dispatchFinding(
@@ -315,7 +315,7 @@ function dispatchFinding(
   const status = readDispatcherStatus(projectId);
   const waiting = queuedTasksFor(projectId).filter((task) => !isHeld(task, now));
   const running = sessions.filter((session) => session.status === "executing").length;
-  if (!status || !waiting.length || running >= getProjectMaxParallelSessions(projectId) || isDispatchPaused(projectId) || usageLimitedUntil(now)) {
+  if (!status || !waiting.length || running >= getProjectMaxParallelSessions(projectId) || isDispatchPaused(projectId) || areNewTasksHeld(projectId) || usageLimitedUntil(now)) {
     return {};
   }
   const observed = previous?.code === status.code ? previous : { code: status.code, since: now.toISOString() };

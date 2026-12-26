@@ -13,7 +13,10 @@ export type ReasonCode =
   | "host_unreachable"
   | "start_failed"
   | "model_refused"
-  | "paused";
+  | "paused"
+  | "tasks_held"
+  | "earlier_slice"
+  | "process_share";
 
 export const MIN_INTERVAL_MS = 3 * 60_000;
 export const MAX_INTERVAL_MS = 60 * 60_000;
@@ -35,7 +38,10 @@ export const REASON_TEXT: Record<ReasonCode, string> = {
   host_unreachable: "The agent host cannot be reached.",
   start_failed: "An approved session could not be started.",
   model_refused: "Claude refused the model that is set. Choose another one under Playbooks, Models and Effort.",
-  paused: "New work is paused for this project; work already under way continues."
+  paused: "New work is paused for this project; work already under way continues.",
+  tasks_held: "New tasks are on hold for this project; approved sessions still start.",
+  earlier_slice: "The queued work waits for an earlier slice of the same design to be merged.",
+  process_share: "The queued work is about the factory's own process, which has had its share of the last 24 hours' work."
 };
 
 export interface CadenceInput {

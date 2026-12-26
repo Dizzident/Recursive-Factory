@@ -1322,3 +1322,12 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-1006: the cost summary says that runs with no recorded model are no baseline, and which models still have open tasks
 - [ ] it-1006, person: compare the reflection models again once the open tasks of the `sonnet` runs are decided
 - [ ] it-1006, separate task (protected file, so a person decides it; not queued by this line): `handBack` in `lib/integration.ts` schedules the reflection when the agent cannot be started
+
+## Hold new tasks, limits on inflow, slice order, reflection summary (operator, 2026-12-26)
+
+- [x] A project switch "Hold new tasks" that every start of a task checks, shown on the Improvement Pipeline page (`lib/dispatch/pause.ts`, `lib/autonomy/dispatcher.ts`; `tests/new-task-hold.test.ts`, `tests/dispatch-pause-action.test.tsx`)
+- [x] The app's own holds never shorten a longer hold of a task (`tests/new-task-hold.test.ts`)
+- [x] it-991: a slice starts only after the slices before it are merged (`lib/autonomy/design-first.ts`; `tests/design-first.test.ts`)
+- [x] Work on the factory's own process is at most 25% of the tasks started in 24 hours (`lib/autonomy/process-share.ts`; `tests/process-share.test.ts`)
+- [x] The owners' own reviews add at most 5 tasks a day (`lib/playbooks/filing-cap.ts`; `tests/quality-manager-daily.test.ts`, `tests/workflows-owners-review.test.ts`)
+- [x] Reflection gets a bounded summary of the session instead of a fork of its conversation; model and spending cap unchanged (`lib/claude/session-reflection.ts`; `tests/session-reflection.test.ts`)

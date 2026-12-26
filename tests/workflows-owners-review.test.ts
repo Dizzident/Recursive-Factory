@@ -138,15 +138,15 @@ const discussDataOf = (run: ReturnType<typeof getRun>) => Object.values((run!.st
 const enable = () => saveDefinition({ ...getDefinition(PROJECT, "owners-review")!, enabled: true }, "u-admin", "on");
 
 let sequence = 0;
-function start(budgetUsd?: number) {
+function start(budgetUsd?: number, kind: "manual" | "cron" = "manual") {
   const definition = getDefinition(PROJECT, "owners-review")!;
-  return startRun({ definition: { ...definition, budgetUsd: budgetUsd ?? definition.budgetUsd }, trigger: { kind: "manual", key: `test:${++sequence}` }, title: "Owners' review" }).run;
+  return startRun({ definition: { ...definition, budgetUsd: budgetUsd ?? definition.budgetUsd }, trigger: { kind, key: `test:${++sequence}` }, title: "Owners' review" }).run;
 }
 
-async function review(script: Script, budgetUsd?: number) {
+async function review(script: Script, budgetUsd?: number, kind?: "manual" | "cron") {
   const claude = fake(script);
   const deps: WorkflowDeps = { owner: { oneShot: claude.oneShot, repoRoot } };
-  const run = start(budgetUsd);
+  const run = start(budgetUsd, kind);
   await advanceRun(run.id, { deps });
   return { run: getRun(run.id)!, calls: claude.calls, deps };
 }
@@ -441,6 +441,17 @@ describe("tasks the review may not change", () => {
     expect(chatText()).toContain("the limit of 8 new tasks");
   });
 
+  it("adds at most five tasks a day on its own, and says what it left out", async () => {
+    const findings = (who: string) => Array.from({ length: 4 }, (_, index) => ({ title: `${who} finding ${index}` }));
+    await review({ review: { architect: { findings: findings("a") } } }, undefined, "cron");
+    expect(created()).toHaveLength(4);
+    await review({ review: { architect: { findings: findings("b") } } }, undefined, "cron");
+    expect(created()).toHaveLength(5);
+    expect(chatText()).toContain("have added their 5 tasks for today");
+    await review({ review: { architect: { findings: findings("c") } } });
+    expect(created()).toHaveLength(9);
+  });
+
   it("does not treat a failed owner as agreement", async () => {
     const task = automaticTask("Old security item", { labels: ["security"] });
     await review({
@@ -655,6 +666,17 @@ describe("a disagreement that involves a hard stop", () => {
     await answerDecision({ itemId: item.id, user: { id: "u-standard", role: "standard" as UserRole }, optionId: "apply" });
     expect(created()).toHaveLength(1);
     expect(created()[0]!.askBeforeStart!.reason).toContain("The owners disagreed");
+  });
+
+  it("does what a person decided although the owners have added their tasks for today", async () => {
+    vi.stubEnv("RF_OWNER_TASKS_PER_DAY", "0");
+    try {
+      await review(script, undefined, "cron");
+      await answerDecision({ itemId: decision().id, user: { id: "u-standard", role: "standard" as UserRole }, optionId: "apply" });
+      expect(created()).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("does not let a person's yes take a run past its 8 new tasks", async () => {

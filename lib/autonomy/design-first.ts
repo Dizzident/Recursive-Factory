@@ -1,7 +1,7 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { runGit, type GitRuntimeMode } from "@/lib/git-runtime";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { createAttentionItem, createImprovementTaskFromPlaybook, getImprovementTask, getProjectMaxParallelSessions, getSessionById, listImprovementTasks, mergeAskBeforeStart, patchImprovementTask } from "@/lib/mock-db";
+import { createAttentionItem, createImprovementTaskFromPlaybook, getImprovementTask, getProjectMaxParallelSessions, getSessionById, improvementTaskProjectId, listImprovementTasks, mergeAskBeforeStart, patchImprovementTask } from "@/lib/mock-db";
 import { askForRisk } from "@/lib/playbooks/output";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
 import type { ImprovementTask, IntegrationState, Session } from "@/lib/types";
@@ -47,7 +47,7 @@ export function designBriefLines(): string[] {
 export function sliceBriefLines(design: NonNullable<ImprovementTask["design"]>): string[] {
   return [
     "",
-    `This is slice ${design.slice} ("${design.title}") of the design in ${design.record}, from ${design.fromTaskId}. Read the record first and build only this slice, as the design describes it. Earlier slices are merged or queued before it.`,
+    `This is slice ${design.slice} ("${design.title}") of the design in ${design.record}, from ${design.fromTaskId}. Read the record first and build only this slice, as the design describes it. Earlier slices are merged.`,
     "The owners reviewed and accepted this design when it was merged. Plan reviewers: check that the plan follows the design and is sound; a problem that blocks it still goes back as usual."
   ];
 }
@@ -263,6 +263,36 @@ export function createDesignSlices(projectId: string, options: { read?: ReadDesi
     logger.info("design slices queued", { projectId, sessionId: session!.id, taskId: task.id, record: chosen.file.path, sliceTaskIds: taskIds });
   }
   return created;
+}
+
+/**
+ * Whether the work of a slice is merged, or a person marked the task deployed without a session. A project that runs one
+ * session at a time has no integration branch, so accepted work counts there.
+ */
+function sliceIsMerged(slice: ImprovementTask): boolean {
+  if (!slice.dispatchSessionId) return slice.status === "deployed";
+  const session = getSessionById(slice.dispatchSessionId);
+  if (session?.integrationState) return session.integrationState.status === "merged";
+  return session?.status === "completed" && getProjectMaxParallelSessions(session.projectId) <= 1;
+}
+
+/**
+ * Why a slice cannot start yet: each slice is built on the ones before it, so all of them must be merged. "deployed" is
+ * not enough, because a task has that status once its work is accepted. A slice whose earlier slice was rejected, or has
+ * no task, keeps waiting: only a person can say whether it still makes sense. Undefined for a first slice and any other task.
+ */
+export function waitsForEarlierSlice(task: ImprovementTask): string | undefined {
+  const { design } = task;
+  if (!design || design.slice <= 1) return undefined;
+  const projectId = improvementTaskProjectId(task);
+  const slices = listImprovementTasks("all").filter((other) => other.design?.fromTaskId === design.fromTaskId && improvementTaskProjectId(other) === projectId);
+  for (let number = 1; number < design.slice; number += 1) {
+    const earlier = slices.filter((other) => other.design!.slice === number);
+    if (earlier.length && earlier.every(sliceIsMerged)) continue;
+    const which = earlier.length ? ` (${earlier.map((other) => other.id).join(", ")})` : ", which has no task";
+    return `Waiting for slice ${number} of the same design${which}: a slice starts only after the slices before it are merged.`;
+  }
+  return undefined;
 }
 
 /** For a task page or status: the design a slice belongs to, or the slices a design produced. */

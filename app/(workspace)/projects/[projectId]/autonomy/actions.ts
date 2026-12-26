@@ -8,7 +8,7 @@ import { requestDecisionAgain } from "@/lib/autonomy/decisions";
 import { parsePolicyForm } from "@/lib/autonomy/form";
 import { applyPolicyChange, canChangePolicy } from "@/lib/autonomy/policy-store";
 import { resolvePolicy } from "@/lib/autonomy/policy";
-import { pauseDispatch, resumeDispatch } from "@/lib/dispatch/pause";
+import { holdNewTasks, pauseDispatch, releaseNewTasks, resumeDispatch } from "@/lib/dispatch/pause";
 import { getLogger } from "@/lib/logging/logger";
 import { getProjectById, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { parseLimitInput } from "@/lib/parallel/limits";
@@ -81,7 +81,12 @@ export async function saveParallelSessionsAction(formData: FormData) {
   });
 }
 
-/** Pause new work, or resume it (lib/dispatch/pause.ts). Administrators of the project only, so nobody else lifts their pause. */
+const PAUSE_INTENTS = ["pause", "resume", "hold", "release"] as const;
+
+/**
+ * Pause new work or resume it, and hold new tasks or release them (lib/dispatch/pause.ts). Administrators of the project
+ * only, so nobody else lifts their pause or hold.
+ */
 export async function setDispatchPauseAction(formData: FormData) {
   const projectId = String(formData.get("projectId") || "");
   const basePath = `/projects/${encodeURIComponent(projectId)}/autonomy`;
@@ -92,15 +97,19 @@ export async function setDispatchPauseAction(formData: FormData) {
       setMeta({ rejected: "forbidden" });
       redirect(`${basePath}?error=pause_forbidden`);
     }
-    const intent = formData.get("intent");
-    if (!getProjectById(projectId) || (intent !== "pause" && intent !== "resume")) {
+    const intent = PAUSE_INTENTS.find((known) => known === formData.get("intent"));
+    if (!getProjectById(projectId) || !intent) {
       setMeta({ rejected: "invalid_pause" });
       redirect(`${basePath}?error=invalid_pause`);
     }
     if (intent === "pause") {
       pauseDispatch(projectId, "Paused from the Autonomy page.", actor.id);
-    } else {
+    } else if (intent === "resume") {
       resumeDispatch(projectId);
+    } else if (intent === "hold") {
+      holdNewTasks(projectId, "Set on the Autonomy page.", actor.id);
+    } else {
+      releaseNewTasks(projectId);
     }
     setMeta({ intent });
     redirect(`${basePath}?pauseSaved=${intent}`);

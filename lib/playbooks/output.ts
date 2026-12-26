@@ -1,3 +1,4 @@
+import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { detectHardStops, HARD_STOPS } from "@/lib/autonomy/policy";
 import { carriedAcceptanceDigestLines, markCarriedAcceptancesListed } from "@/lib/autonomy/skipped-questions";
 import { getLogger } from "@/lib/logging/logger";
@@ -11,6 +12,7 @@ import {
 } from "@/lib/mock-db";
 import { askWords } from "@/lib/playbooks/ask-words";
 import { describeDocChange } from "@/lib/playbooks/doc-change";
+import { countOwnerTask, ownerTasksLeft, ownerTasksPerDay } from "@/lib/playbooks/filing-cap";
 import { normalizeRepoPath } from "@/lib/playbooks/ownership";
 import { OWNER_TASK_LABELS, QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { applyReviewerGrades, reviewTargetsOf } from "@/lib/playbooks/grading";
@@ -145,10 +147,29 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
     // Most severe first, so the cap drops the least severe.
     improvements = cited.sort((a, b) => SEVERITY_PRIORITY[b.severity] - SEVERITY_PRIORITY[a.severity]);
   }
+  // An owner's scheduled review files at most what is left of the project's daily number, the most severe first. What is
+  // left out stays in the stored report, and a critical finding is raised as an attention item instead.
+  const daily = Boolean(playbook.owner) && run.trigger !== "manual";
+  if (daily) improvements = [...improvements].sort((a, b) => SEVERITY_PRIORITY[b.severity] - SEVERITY_PRIORITY[a.severity]);
+  const mayFile = () => !daily || ownerTasksLeft(playbook.projectId, now) > 0;
+  const filed = (task: ImprovementTask | undefined) => {
+    if (!task) return;
+    applied.improvementTasks += 1;
+    if (daily) countOwnerTask(playbook.projectId, now);
+  };
+  let notFiled = 0;
   // The documentation task below counts in the cap too, so it keeps one place.
   const cap = MAX_NEW_TASKS - (playbook.owner && report.proposedDocChange ? 1 : 0);
   for (const finding of improvements) {
     if (quality && applied.improvementTasks >= cap) break;
+    if (!mayFile()) {
+      notFiled += 1;
+      if (finding.severity === "critical") {
+        createAttentionItem({ projectId: playbook.projectId, severity: "critical", title: finding.title, detail: finding.detail, recommendation: finding.recommendation, link, sourceRunId: run.id, sourcePlaybookId: playbook.id });
+        applied.attentionItems += 1;
+      }
+      continue;
+    }
     const task = createImprovementTaskFromPlaybook({
       projectId: playbook.projectId,
       runId: run.id,
@@ -160,13 +181,13 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
       ...(quality || playbook.templateKey === UX_DESIGNER_TEMPLATE_KEY ? { priority: SEVERITY_PRIORITY[finding.severity] } : {}),
       ...(quality ? { askBeforeStart: askForRisk(`${finding.title}\n${finding.detail}\n${finding.recommendation}`) } : {})
     });
-    if (task) {
-      applied.improvementTasks += 1;
-    }
+    filed(task);
   }
 
   // An owner changes its own documents through an owner-approved documentation task (reviewed by the owner afterwards).
-  if (playbook.owner && report.proposedDocChange) {
+  if (playbook.owner && report.proposedDocChange && !mayFile()) {
+    notFiled += 1;
+  } else if (playbook.owner && report.proposedDocChange) {
     const task = createDocumentationTask({
       projectId: playbook.projectId,
       ownerPlaybookId: playbook.id,
@@ -177,9 +198,18 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
       labels: ownerLabels(playbook),
       ...(quality ? { ownerApproved: false } : {})
     });
-    if (task) {
-      applied.improvementTasks += 1;
-    }
+    filed(task);
+  }
+  if (notFiled) {
+    logger.info("owner findings over the daily number of tasks not queued", { projectId: playbook.projectId, playbookId: playbook.id, runId: run.id, notFiled });
+    recordAutopilotEvent({
+      projectId: playbook.projectId,
+      ruleId: "task_dispatch",
+      kind: "automatic",
+      summary: `Did not queue ${notFiled} finding${notFiled === 1 ? "" : "s"} of ${playbook.name}`,
+      outcome: `The owners' own reviews may add ${ownerTasksPerDay()} tasks a day. The findings are in the run's report.`,
+      refs: { runId: run.id }
+    });
   }
 
   // Reviewer output: only playbooks that have the review collector may grade runs or propose changes.

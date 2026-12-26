@@ -13,7 +13,7 @@ import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { hasHostOwnedRuntimeForAppSession, hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { withProjectLock } from "@/lib/dispatch/lock";
-import { isDispatchPaused } from "@/lib/dispatch/pause";
+import { NEW_TASKS_HELD_REASON, areNewTasksHeld, isDispatchPaused } from "@/lib/dispatch/pause";
 import { usageLimitedUntil } from "@/lib/dispatch/usage-limit";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
@@ -199,6 +199,7 @@ function retryPlan(request: OperationRequest, ctx: OperationContext): OperationR
   }
   const task = getImprovementTask(request.targetId);
   if (!task || improvementTaskProjectId(task) !== ctx.projectId) return refuse("The task is not in this project.");
+  if (areNewTasksHeld(ctx.projectId)) return refuse(NEW_TASKS_HELD_REASON);
   if (task.status !== "queued" || task.dispatchState || task.dispatchSessionId || task.holdReason !== "failure" || !isHeld(task, ctx.now)) return refuse("The task is not held after a failed plan.");
   if (checkEscalation(loadPolicy(ctx.projectId).rules, "task", task.id).outcome === "ask") return refuse("It failed too often; a person decides.");
   if (decisionAbout(ctx.projectId, { taskId: task.id })) return refuse("A decision about it waits for a person.");

@@ -30,10 +30,12 @@ Limits:
 - Lessons from clean sessions are lost, and fewer reflections may file fewer useful tasks.
 - Known gap: when a skipped session is handed back and its agent cannot be started, `handBack` (`lib/integration.ts`) puts it back to completed without queuing the reflection. The page then shows "Reflection queued…" until the app restarts (`recoverPendingReflections`) or the session is handed back again and ends normally. The older skip rules already allowed this; this rule makes it more frequent.
 
+**2026-12-26 (operator): a summary instead of a fork.** The reflection no longer resumes a fork of the session's conversation. It gets a summary the app builds from its records, at most 30,000 characters before quoting (`sessionSummary` in `lib/claude/session-reflection.ts`). The operator counted 163 runs in 4.3 days, 138 of them over the 0.50 USD cap, because the first request already carried the whole conversation. Model, cap and turns are unchanged. Limit: what the records do not hold, such as detours inside one turn, is not reflected on.
+
 The model stays `sonnet`. The comparison behind it-1006 does not show that `sonnet` is worse: the model was first stored on 2026-12-25 (it-915), after `sonnet` became the default, so the runs with no recorded model may include `sonnet` runs. The cost summary now says so, and says which models still have open tasks.
 
 ## Consequences
 
 - Work done after the first reflection (a conflict hand-back, a resume after a failure) is not reflected on.
-- A large resumed transcript may hit the cap and show as failed; raise the cap if that is common.
+- Until 2026-12-26 a large resumed transcript could hit the cap and show as failed. The input is now bounded; the turns the run takes are not part of that bound.
 - The cost summary playbooks read compares reflection spend with what became of the tasks it filed.

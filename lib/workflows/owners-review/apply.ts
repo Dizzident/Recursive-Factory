@@ -20,6 +20,7 @@ import {
   patchImprovementTask
 } from "@/lib/mock-db";
 import { postOwnersChat } from "@/lib/owners-chat";
+import { countOwnerTask, ownerTasksLeft, ownerTasksPerDay } from "@/lib/playbooks/filing-cap";
 import { OWNER_TASK_LABELS, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { matchesAny } from "@/lib/playbooks/ownership";
 import type { ChairAction, ChairEntry } from "@/lib/playbooks/joint-review";
@@ -262,6 +263,12 @@ function createTask(context: ApplyContext, entry: Resolved, result: Applied): vo
     result.skipped.push(`${entry.ref}: the limit of ${MAX_NEW_TASKS} new tasks per run is reached`);
     return;
   }
+  // A review a person started, and what a person decided to do, are not limited by the day.
+  const daily = run.trigger.kind !== "manual" && !context.fromDispute;
+  if (daily && ownerTasksLeft(run.projectId) <= 0) {
+    result.skipped.push(`${entry.ref}: the owners' own reviews have added their ${ownerTasksPerDay()} tasks for today`);
+    return;
+  }
   const owner = owners.find((candidate) => candidate.id === entry.ownerId);
   const sourceRunId = reviewData(run).reviews?.[entry.ownerId]?.runId;
   if (!owner || !sourceRunId) return;
@@ -282,8 +289,10 @@ function createTask(context: ApplyContext, entry: Resolved, result: Applied): vo
     // The dispatcher reads only the title and proposed change, so the check covers the detail as well and is stored.
     askBeforeStart: askReasons(context, entry, `${title}\n${proposedChange}\n${detail}`)
   });
-  if (task) result.created.push(task.id);
-  else result.skipped.push(`${entry.ref}: an open task with this title exists`);
+  if (task) {
+    result.created.push(task.id);
+    if (daily) countOwnerTask(run.projectId);
+  } else result.skipped.push(`${entry.ref}: an open task with this title exists`);
 }
 
 function changePriority(context: ApplyContext, entry: Resolved, result: Applied): void {

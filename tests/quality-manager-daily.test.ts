@@ -7,14 +7,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
-import { createPlaybookRun, deleteProjectWithOptions, getProjectById, installOwnerTemplatesForProject, listImprovementTasks, listPlaybooks, patchSession, readMetadataValue, testRerunsKey } from "@/lib/mock-db";
+import { createPlaybookRun, deleteProjectWithOptions, getProjectById, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listImprovementTasks, listPlaybooks, ownerTasksFiledKey, patchSession, readMetadataValue, testRerunsKey, updatePlaybookRun } from "@/lib/mock-db";
 import { collectQualitySignals } from "@/lib/playbooks/collectors/quality-signals";
+import { areNewTasksHeld, holdNewTasks } from "@/lib/dispatch/pause";
+import { DEFAULT_OWNER_TASKS_PER_DAY, ownerTasksPerDay } from "@/lib/playbooks/filing-cap";
 import { applyPlaybookReport, citesFileLine } from "@/lib/playbooks/output";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
 import { executePlaybookRun } from "@/lib/playbooks/runner";
 import { MAX_TEST_RUNS, readTestRuns, recordTestRun, suspectedFlaky } from "@/lib/playbooks/test-reruns";
 import type { PlaybookFinding, PlaybookReport } from "@/lib/types";
-import { executingSession, fakeRunner } from "./autonomy-helpers";
+import { clearQueuedTasks, executingSession, fakeRunner } from "./autonomy-helpers";
 import { makeFactoryProject } from "./playbooks-helpers";
 import { makeTempDir } from "./temp";
 
@@ -43,6 +45,10 @@ describe("evidence in a daily finding", () => {
 });
 
 describe("the daily pass's tasks", () => {
+  // Eight a run is tested here; the daily number has its own tests below.
+  beforeEach(() => void vi.stubEnv("RF_OWNER_TASKS_PER_DAY", "8"));
+  afterEach(() => void vi.unstubAllEnvs());
+
   const finding = (title: string, detail: string, severity: PlaybookFinding["severity"] = "warning"): PlaybookFinding => ({ kind: "improvement", severity, title, detail, recommendation: "Add a test." });
   const apply = (findings: PlaybookFinding[], proposedDocChange?: PlaybookReport["proposedDocChange"]) => {
     const playbook = manager();
@@ -91,6 +97,66 @@ describe("the daily pass's tasks", () => {
   it("does not approve its own documentation task", () => {
     const { tasks } = apply([], { reason: "No strategy yet.", files: [{ path: "docs/quality/test-strategy.md" }] });
     expect(tasks).toMatchObject([{ type: "documentation_update", ownerApproved: false, labels: ["quality"] }]);
+  });
+});
+
+describe("the daily number of tasks from the owners' own reviews", () => {
+  const improvement = (title: string, severity: PlaybookFinding["severity"] = "info"): PlaybookFinding => ({ kind: "improvement", severity, title, detail: "lib/a.ts:1 is wrong.", recommendation: "Fix lib/a.ts." });
+  const owner = (name: string) => listPlaybooks({ projectIds: [FACTORY] }).find((playbook) => playbook.name === name)!;
+  const run = (name: string, findings: PlaybookFinding[], trigger: "schedule" | "event" | "manual" = "schedule", now = new Date("2026-12-26T05:00:00.000Z"), proposedDocChange?: PlaybookReport["proposedDocChange"]) => {
+    const playbook = owner(name);
+    const started = createPlaybookRun({ playbookId: playbook.id, trigger })!;
+    updatePlaybookRun(started.id, { status: "completed" });
+    return applyPlaybookReport(playbook, started, { summary: "s", health: "ok", findings, proposedDocChange }, now);
+  };
+  const titles = () => listImprovementTasks("queued").map((task) => task.description);
+
+  beforeEach(() => clearQueuedTasks());
+  afterEach(() => void vi.unstubAllEnvs());
+
+  it("is shared by the owners and kept over runs, most severe first, and starts again the next day", () => {
+    const first = run("Architect", [improvement("A1"), improvement("A2"), improvement("A3")]);
+    const second = run("Security", [improvement("S1"), improvement("S2"), improvement("S3", "critical"), improvement("S4", "warning")], "event");
+    expect([first.improvementTasks, second.improvementTasks]).toEqual([3, 2]);
+    expect(titles()).toEqual(expect.arrayContaining(["A1", "A2", "A3", "S3", "S4"]));
+    expect(titles()).toHaveLength(DEFAULT_OWNER_TASKS_PER_DAY);
+    expect(run("Security", [improvement("S5")], "schedule", new Date("2026-12-27T00:00:00.000Z")).improvementTasks).toBe(1);
+  });
+
+  it("counts an owner's documentation task, and records what it left out", () => {
+    vi.stubEnv("RF_OWNER_TASKS_PER_DAY", "1");
+    const change = { reason: "Out of date.", files: [{ path: "docs/architecture/flows.md" }] };
+    expect(run("Architect", [improvement("A1"), improvement("A2")], "schedule", undefined, change).improvementTasks).toBe(1);
+    expect(titles()).toEqual(["A1"]);
+    expect(listAutopilotAudit(FACTORY, 5).map((entry) => entry.summary)).toContain("Did not queue 2 findings of Architect");
+    expect(run("Security", [], "schedule", undefined, change).improvementTasks).toBe(0);
+  });
+
+  it("raises a critical finding over the number as an attention item", () => {
+    vi.stubEnv("RF_OWNER_TASKS_PER_DAY", "0");
+    expect(run("Security", [improvement("Leaks a token", "critical"), improvement("Minor")])).toMatchObject({ improvementTasks: 0, attentionItems: 1 });
+    expect(listAttentionItems({ projectIds: [FACTORY], status: "open" }).map((item) => item.title)).toContain("Leaks a token");
+    expect(titles()).toEqual([]);
+  });
+
+  it("neither limits nor counts a review a person started", () => {
+    vi.stubEnv("RF_OWNER_TASKS_PER_DAY", "1");
+    expect(run("Architect", [improvement("M1"), improvement("M2")], "manual").improvementTasks).toBe(2);
+    expect(run("Architect", [improvement("A1")]).improvementTasks).toBe(1);
+  });
+
+  it.each([[undefined, 5], ["", 5], ["0", 0], ["12", 12], ["-1", 5], ["2.5", 5], ["many", 5]])("reads the setting %s as %s", (value, count) => {
+    expect(ownerTasksPerDay({ RF_OWNER_TASKS_PER_DAY: value } as unknown as NodeJS.ProcessEnv)).toBe(count);
+  });
+
+  it("goes with the project, as its hold on new tasks does", async () => {
+    run("Architect", [improvement("A1")]);
+    holdNewTasks(FACTORY, "rework");
+    expect(readMetadataValue(ownerTasksFiledKey(FACTORY))).toBeTruthy();
+    const name = getProjectById(FACTORY)!.name;
+    expect((await deleteProjectWithOptions({ projectId: FACTORY, actorUserId: "u-admin", projectNameConfirmation: name, deleteRepositories: false })).ok).toBe(true);
+    expect(readMetadataValue(ownerTasksFiledKey(FACTORY))).toBeFalsy();
+    expect(areNewTasksHeld(FACTORY)).toBe(false);
   });
 });
 

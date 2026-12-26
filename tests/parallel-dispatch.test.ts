@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
@@ -40,7 +40,10 @@ function setGlobalCap(globalMaxParallelSessions: number) {
   updateSystemSettings({ storagePath: current.sourceCodeRoot, githubAppSettings: current.githubAppSettings, globalMaxParallelSessions });
 }
 
+afterEach(() => vi.unstubAllEnvs());
+
 beforeEach(() => {
+  vi.stubEnv("RF_PROCESS_TASK_PERCENT", "100"); // the share of process work is tested in process-share.test.ts
   clearBusyProject();
   clearQueuedTasks();
   startAgent.mockClear();
