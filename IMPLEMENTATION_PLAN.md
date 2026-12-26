@@ -1266,6 +1266,15 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] Accounts are a person's, the operator's or a delegate's; `u-operator` cannot sign in and answers no question about going over the budget, changing the policy, or giving a playbook a larger budget or a more frequent schedule, and each decision answer and audit entry records the kind of account (data schema 33, `docs/decisions/0053-account-kinds.md`).
 - [ ] Later steps: must-ask answers count only from a person's account, and code that speaks of a person's approval reads the recorded kind (threat-model gap 89).
 
+## The must-ask list, checked by effect (built directly, 2026-12-25)
+
+- [x] Finished work and merges that would do something on `docs/security/must-ask.md` wait for a person's yes; pushes, spending limits, data upgrades and deploys refuse it where it happens (`lib/must-ask/`, `scripts/exposure-guard.mjs`, decision 0057). The operator's yes never counts as a person's at the merge.
+- [x] A playbook schedule that runs more often counts as spending more whatever cron fields it uses.
+- [ ] A spending limit for scheduled playbook runs: not built; the project owner decides (threat-model gap 103).
+- [x] All owners together, Security included, may settle a change that only makes one of six approval rules stricter or changes no decision; each one is on a daily list (`lib/must-ask/settle.ts`).
+- [x] The operator may accept work once after its merge was held; a second hold, a hard stop or the list takes a person (`mayReaccept`, `lib/must-ask/gate.ts`).
+- [ ] Held work that changes protected files combined on the owners' approval alone: not built; the project owner decides.
+- [ ] A real review with the new `placeVerdicts` field in the verdict schemas: not run, a person runs it (`npm run smoke:reviewer-schemas`).
 ## Models and effort per role (built directly, 2026-12-25)
 
 - [x] `/playbooks/models` shows every role with its model and effort and sets the planner's and builder's; only a person can change them, a refused model holds the role with a clear message, and each run records what it used (`tests/role-models.test.tsx`)

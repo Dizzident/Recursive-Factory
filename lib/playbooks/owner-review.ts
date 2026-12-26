@@ -12,6 +12,9 @@ import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { handBackBranch } from "@/lib/integration-handback";
 import { INTEGRATION_BRANCH, REVIEW_RULE_INSTRUCTION } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { MAX_READ_BYTES } from "@/lib/must-ask/read";
+import { settleQuestion, settleText } from "@/lib/must-ask/settle";
+import type { SettleAnswer, SettleQuestion } from "@/lib/must-ask/settle";
 import { MAX_FILE_CHARS, instructionsPath, isInstructionsFile, setInstructionCandidate } from "@/lib/playbooks/builder-instructions";
 import { checkInstructionChange, readInstructionVersions } from "@/lib/playbooks/instruction-gate";
 import type { InstructionVersion } from "@/lib/playbooks/instruction-gate";
@@ -47,7 +50,7 @@ import { MAX_ASYNC_OUTPUT, runAsProjectUserAsync } from "@/lib/project-user-runt
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import { sessionWorkingDirectory, sharedCheckoutPath } from "@/lib/session-workspace";
 import { getRun } from "@/lib/workflows/store";
-import type { AcceptedSecurityReview, ActorKind, DecisionAction, HardStopFinding, ImprovementTask, JudgedChange, OwnerVerdict, Playbook, Session } from "@/lib/types";
+import type { PlaceVerdict, AcceptedSecurityReview, ActorKind, DecisionAction, HardStopFinding, ImprovementTask, JudgedChange, OwnerVerdict, Playbook, Session } from "@/lib/types";
 
 const logger = getLogger("playbooks.owner-review");
 const GIT_TIMEOUT_MS = 60_000;
@@ -63,7 +66,7 @@ const SECURITY_DOCUMENT_PATH = /^"?docs\/security\//i;
 /** git's stand-in for content it does not show. Content lines of a diff start with `+`, `-` or a space. */
 export const BINARY_DIFF = /^(?:Binary files .* differ|GIT binary patch)$/m;
 
-export type GitRunner = (input: { projectId: string; cwd: string; command: "git" | "npm"; args: string[]; timeoutMs: number }) => Promise<AsyncRunResult>;
+export type GitRunner = (input: { projectId: string; cwd: string; command: "git" | "npm"; args: string[]; timeoutMs: number; maxStdoutBytes?: number }) => Promise<AsyncRunResult & { overflowed?: boolean }>;
 
 export interface OwnerGateDeps extends OwnerRunDeps {
   /** Test seam: the changed files and diffs of the session instead of asking git. */
@@ -91,6 +94,8 @@ export interface ChangeSet {
   baseTip?: string;
   /** Set when a person accepted an earlier commit of the session and it could be compared with this one. */
   sinceAcceptance?: Extract<Comparison, { ok: true }>;
+  /** Set when the change alters approval rules the owners may settle (lib/must-ask/settle.ts): each is asked for verdicts. */
+  settle?: SettleQuestion;
 }
 
 export interface OwnerDecisionSummary {
@@ -144,6 +149,10 @@ export interface OwnerDecisionSummary {
   folderUnverified?: boolean;
   /** Plan reviews: the owner's finding on each hard stop the question listed. */
   hardStops?: HardStopFinding[];
+  /** This owner's verdicts on changed approval rules, with the change they are about. */
+  settling?: SettleAnswer;
+  /** The verdicts as given; only `settling` is relied on. */
+  placeVerdicts?: PlaceVerdict[];
 }
 
 export type OwnerGateResult =
@@ -250,7 +259,9 @@ export async function readSessionChange(sessionId: string, runner: GitRunner, mo
     if (!judged) return read;
     const sinceAcceptance = await sinceAcceptanceOf(sessionId, judged.commit, runner, mode);
     const baseTip = await objectId(range.git, ["rev-parse", "--verify", `${base}^{commit}`]);
-    return { ...read, judged, ...(baseTip ? { baseTip } : {}), ...(sinceAcceptance ? { sinceAcceptance } : {}) };
+    const session = getSessionById(sessionId)!;
+    const settle = await settleQuestion(session, (args) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args, timeoutMs: GIT_TIMEOUT_MS, maxStdoutBytes: MAX_READ_BYTES }), { from: judged.from, to: judged.commit });
+    return { ...read, judged, ...(baseTip ? { baseTip } : {}), ...(sinceAcceptance ? { sinceAcceptance } : {}), ...(settle ? { settle } : {}) };
   }
   return undefined;
 }
@@ -463,6 +474,7 @@ async function reviewByOwner(
     ...(verdict.hardStops?.length ? { hardStops: verdict.hardStops } : {}),
     ...(verdict.weakeningVerdicts ? { weakeningVerdicts: verdict.weakeningVerdicts } : {}),
     ...(verdict.sinceAcceptance ? { sinceAcceptance: verdict.sinceAcceptance } : {}),
+    ...(verdict.placeVerdicts ? { placeVerdicts: verdict.placeVerdicts } : {}),
     runId: run.id
   };
 }
@@ -542,6 +554,11 @@ export function ownerMatches(projectId: string, files: string[], skip?: { sessio
     }
     return !skipped;
   });
+}
+
+/** Every owner that has to agree before the owners may settle a change to an approval rule: nobody is left out. */
+export function ownersToSettle(projectId: string, files: string[]): Array<{ id: string; security: boolean }> {
+  return ownerMatches(projectId, files).map(({ playbook }) => ({ id: playbook.id, security: (playbook as Playbook).templateKey === "security-owner" }));
 }
 
 export function hasOwners(projectId: string): boolean {
@@ -925,7 +942,7 @@ function buildPassMaterial(notes: readonly string[], change: ChangeSet, files: r
  * first. Everything is sized here, so the later cap does not cut it again, and whatever is left out is named or counted.
  * `unseen` are the files of the owner's area not shown in full; `forRoom` those of them that only lacked room.
  */
-function buildReviewMaterial(notes: readonly string[], change: ChangeSet, match: Pick<OwnerMatch, "owned" | "watched">): { material: string; unseen: string[]; forRoom: string[]; partial: boolean } {
+function buildReviewMaterial(notes: readonly string[], change: ChangeSet, match: Pick<OwnerMatch, "owned" | "watched">): { material: string; unseen: string[]; forRoom: string[]; partial: boolean; sawAll: boolean } {
   const area = [...match.owned, ...match.watched];
   const groups = [match.owned, match.watched, change.files.filter((file) => !area.includes(file))];
   const files = groups.flat();
@@ -968,7 +985,7 @@ function buildReviewMaterial(notes: readonly string[], change: ChangeSet, match:
 
   const list = [header, ...files.slice(0, listed).map((file) => entry(file, shownAs(file))), ...(unlistedNote ? [unlistedNote] : [])].join("\n");
   const blocks = files.flatMap((file) => out.get(file)?.block ?? []);
-  return { material: redactText([head, list, ...(cutNote ? [cutNote] : []), ...blocks].join(BLOCK_JOIN)), unseen: cut, forRoom: cut.filter((file) => wholeDiffs.has(file)), partial: files.some((file) => shownAs(file) !== "full") };
+  return { material: redactText([head, list, ...(cutNote ? [cutNote] : []), ...blocks].join(BLOCK_JOIN)), unseen: cut, forRoom: cut.filter((file) => wholeDiffs.has(file)), partial: files.some((file) => shownAs(file) !== "full"), sawAll: !unlisted.length && files.every((file) => shownAs(file) === "full") };
 }
 
 /** The list of a checkout's index entries may be long; one cut at this size counts as unreadable. */
@@ -1091,10 +1108,11 @@ export async function reviewChangeAsOwner(
         ? "The working directory you can read is the session's own copy. It may have changed since the checks, so judge the committed diffs below."
         : "Files added by this change exist on the session's branch only: the working directory you can read may not have them, or may have older versions. Judge them from the diffs below; do not report them as missing.";
   // The whole change goes in, not only the matched files: owners reported new helpers as "missing" otherwise.
-  const { material, unseen, forRoom, partial } = buildReviewMaterial(
+  const { material, unseen, forRoom, partial, sawAll } = buildReviewMaterial(
     [
       ...history,
       ...(question ? [question.text] : []),
+      ...(change.settle ? [settleText(change.settle)] : []),
       ...(acceptances ? [acceptances.block] : []),
       ...(since
         ? [
@@ -1239,6 +1257,11 @@ export async function reviewChangeAsOwner(
     decision.decision = "escalate";
     decision.summary = `The owner was not shown all of ${cutShort.join(" and ")}: it was cut short. ${decision.summary}`;
     decision.recommendation = [decision.recommendation, "Read the approval and the change yourself before you decide."].filter(Boolean).join(" ");
+  }
+  if (change.settle) {
+    // A value the redactor hid was not seen either, whichever file it is in. A further pass does not make up for the first one here.
+    const hiddenAnywhere = change.files.some((file) => redactText(change.diffs[file] ?? "") !== change.diffs[file]);
+    decision.settling = { id: change.settle.id, sawAll: sawAll && !hiddenAnywhere && !materialCut && !cutShort.length && !change.incomplete?.length, verdicts: decision.placeVerdicts ?? [] };
   }
   if (approved && uncovered.length) {
     decision.decision = "escalate";

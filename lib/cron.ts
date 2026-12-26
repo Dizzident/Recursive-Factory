@@ -198,3 +198,24 @@ export function nextCronRun(expression: string, after: Date): Date {
   }
   throw new Error("Cron expression has no run time within the next 8 years.");
 }
+
+/** 28 years: every combination of date, weekday and leap day comes up in them. */
+const CALENDAR_YEARS = [2001, 2028] as const;
+
+/** How often an expression runs over the whole calendar, and in its busiest month. Throws for one that is not valid. */
+export function countCronRuns(expression: string): { total: number; busiestMonth: number } {
+  const cron = parseCron(expression);
+  const perDay = cron.minutes.length * cron.hours.length;
+  let [total, busiestMonth] = [0, 0];
+  for (let year: number = CALENDAR_YEARS[0]; year <= CALENDAR_YEARS[1]; year += 1) {
+    for (const month of cron.months) {
+      let runs = 0;
+      for (const date = new Date(Date.UTC(year, month - 1, 1)); date.getUTCMonth() === month - 1; date.setUTCDate(date.getUTCDate() + 1)) {
+        if (dayMatches(cron, date)) runs += perDay;
+      }
+      total += runs;
+      busiestMonth = Math.max(busiestMonth, runs);
+    }
+  }
+  return { total, busiestMonth };
+}

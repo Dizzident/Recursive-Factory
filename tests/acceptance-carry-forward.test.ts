@@ -574,6 +574,14 @@ describe("it asks again, showing what changed since", () => {
     expect(latestAcceptance(session)).toBeUndefined();
   });
 
+  it("when the latest yes is the operator's", async () => {
+    const { session } = await accepted();
+    commit({ [CODE]: "export const changed = 1;\n" });
+    await turn(session);
+    answerDecisionItem(openDecision(session)!.id, { optionId: "accept", answeredByUserId: "u-operator", answeredAt: "2031-01-01T00:00:00.000Z" });
+    expect(latestAcceptance(session)).toBeUndefined();
+  });
+
   it("when the policy asks for every acceptance", async () => {
     const { session } = await accepted();
     commit({ "tests/a.test.ts": "it();\n" });
@@ -628,7 +636,8 @@ describe("work that touches a protected file is never carried", () => {
     commit({ "tests/a.test.ts": "it();\n" });
     expect((await turn(session)).action).toBe("asked");
     // answerDecision reads git in the test mode, so the continuation is run with real git to record the acceptance.
-    const item = openDecision(session)!;
+    const open = openDecision(session)!;
+    const item = answerDecisionItem(open.id, { optionId: "accept", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() })!;
     handOver();
     await runDecisionContinuation(item, item.decision!.options.find((option) => option.id === "accept")!, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
     expect(getSessionById(session.id)!.status).toBe("completed");

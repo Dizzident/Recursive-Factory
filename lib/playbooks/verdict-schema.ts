@@ -48,6 +48,19 @@ export const VERDICT_SCHEMA = {
       },
       required: ["verdict", "reason"]
     },
+    placeVerdicts: {
+      type: "array",
+      description: "Only when the material lists places that decide when a person is asked: one entry per listed place, judged from the code before and after.",
+      items: {
+        type: "object",
+        properties: {
+          place: { type: "string", description: "The place exactly as listed." },
+          verdict: { type: "string", enum: ["stricter", "changes_no_decision", "other"] },
+          reason: { type: "string", description: "Why, quoting the code before and after." }
+        },
+        required: ["place", "verdict", "reason"]
+      }
+    },
     hardStops: {
       type: "array",
       description: "Plan reviews only: one entry per hard stop the question lists, with your finding.",
@@ -91,6 +104,7 @@ export const QUALITY_VERDICT_SCHEMA = {
     },
     recommendation: VERDICT_SCHEMA.properties.recommendation,
     instructionProposal: VERDICT_SCHEMA.properties.instructionProposal,
+    placeVerdicts: VERDICT_SCHEMA.properties.placeVerdicts,
     ownersChat: VERDICT_SCHEMA.properties.ownersChat
   },
   required: ["decision", "summary"]

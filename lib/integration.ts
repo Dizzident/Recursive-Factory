@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { carryEscalations, linesForAgent } from "@/lib/autonomy/carried-escalations";
-import { requestDecision } from "@/lib/autonomy/decisions";
+import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { checkRetrySpend } from "@/lib/autonomy/guards";
 import { checkTimeoutMessage, defaultCheckoutRunner, summarizeCheckOutput } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
@@ -27,8 +27,14 @@ import { cleanFileList, handBackBranch, NO_HANDBACK_INFO, refreshHandBack } from
 import { cleanRepositoryText } from "@/lib/plan-drift";
 import { diffHardStopPaths } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import type { MustAskEffect } from "@/lib/must-ask/effects";
+import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk } from "@/lib/must-ask/gate";
+import { leftForOwner, settledByOwners, settleQuestion } from "@/lib/must-ask/settle";
+import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
+import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { hasPackageScript } from "@/lib/package-scripts";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
+import { ownersToSettle } from "@/lib/playbooks/owner-review";
 import { redactText } from "@/lib/playbooks/text";
 import {
   createAttentionItem,
@@ -146,7 +152,7 @@ export function enqueueIntegration(sessionId: string, options: { resetAttempts?:
   const attempts = options.resetAttempts ? 0 : (session.integrationState?.attempts ?? 0);
   const retried = options.resetAttempts || session.integrationState?.retried;
   const { reviewRequests, personMustAccept, reacceptanceRequired } = session.integrationState ?? {};
-  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now, ...(retried ? { retried: true } : {}), ...(reviewRequests ? { reviewRequests } : {}), ...(personMustAccept ? { personMustAccept } : {}), ...(reacceptanceRequired ? { reacceptanceRequired } : {}) } });
+  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now, ...(retried ? { retried: true } : {}), ...(reviewRequests ? { reviewRequests } : {}), ...(personMustAccept ? { personMustAccept } : {}), ...(reacceptanceRequired ? { reacceptanceRequired } : {}), ...keptHolds(session.integrationState) } });
   refreshBranchState(session.projectId);
   logger.info("session queued for integration", { projectId: session.projectId, sessionId, attempts });
   scheduleIntegration(session.projectId);
@@ -885,10 +891,20 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       setState(session, { status: "queued" });
       return { sessionId: session.id, result: "failed", detail: "the merge could not be read" };
     }
-    let review: MergeReview;
+    // First, because it asks nobody but the owner: a held merge is reviewed once, after the yes. Work a person must accept
+    // again is held by the review itself, without asking the owners.
+    const readMerge = async (args: string[]) => {
+      const result = runGit({ projectId, cwd: path, args: [...TRUE_HISTORY_CONFIG, ...args], mode, maxOutputBytes: MAX_READ_BYTES });
+      return result.ok ? { status: 0, stdout: result.value.stdout } : { status: result.completed?.status ?? 1, stdout: "" };
+    };
+    const mustAsk = await openMustAsk(session, readMerge, { from: before, to: mergedCommit, tree });
+    // The owners may settle some changes to the approval rules, and then on this very merge.
+    const settle = mustAsk.length ? await settleQuestion(session, readMerge, { from: before, to: mergedCommit }) : undefined;
+    let review: MergeReview = { verdict: "pass" };
     try {
-      review = await reviewMergedChange({
+      if (!mustAsk.length || settle || getSessionById(session.id)?.integrationState?.reacceptanceRequired) review = await reviewMergedChange({
         session,
+        settle,
         path,
         before,
         merged: mergedCommit,
@@ -915,10 +931,17 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       const detail = requests.map((request) => `- ${request}`).join("\n");
       return handBack(session, "changes_requested", detail, deps, path, requests[0], [...review.requests, ...forPerson]);
     }
-    if (review.verdict === "hold") {
+    const owners = settle ? ownersToSettle(projectId, settle.files) : [];
+    // What needs the project's owner is asked first, unless the owners settled that part or the work is held anyway.
+    if (review.verdict === "hold" && (!settle || settledByOwners(settle, owners, review.decisions ?? []))) {
       const guarded = protectedInMerge(git, before, mergedCommit);
       restore();
       return holdForPerson(session, tree, review, guarded);
+    }
+    const left = leftForOwner({ session, mustAsk, question: settle, owners, decisions: review.decisions ?? [], where: "Merge" });
+    if (left.length) {
+      restore();
+      return holdForOwner(session, tree, left);
     }
     // The checks run on the merge commit, whatever the review left checked out.
     if (!git(["checkout", "--quiet", "--force", "--detach", mergedCommit]).ok) {
@@ -1042,7 +1065,7 @@ function whatFollows(guarded: string[] | undefined): { text: string; sendBack: s
 function holdForPerson(session: Session, tree: string, review: Extract<MergeReview, { verdict: "hold" }>, guarded: string[] | undefined): IntegrationOutcome {
   const projectId = session.projectId;
   // Marked when it is held, not when a person answers: a session resumed without an answer is held work too.
-  setState(session, { status: "awaiting_review", heldTree: tree, message: review.summary.split("\n")[0].slice(0, 300), reviewRequests: review.concerns, personMustAccept: true, ...NO_HANDBACK_INFO });
+  setState(session, { status: "awaiting_review", heldTree: tree, message: review.summary.split("\n")[0].slice(0, 300), reviewRequests: review.concerns, personMustAccept: true, ...heldAgain(getSessionById(session.id)?.integrationState, review.objectedOwnerIds), ...NO_HANDBACK_INFO });
   refreshBranchState(projectId);
   // The same result can be held again, after "Keep it out" and a retry: an answered question is not an open one.
   const key = `integration_review:${session.id}:${tree}`;
@@ -1078,7 +1101,41 @@ function holdForPerson(session: Session, tree: string, review: Extract<MergeRevi
   return { sessionId: session.id, result: "held" };
 }
 
-/** A person accepts it as finished work before it is combined, and no automatic acceptance stands in for that. */
+/** The merge would do something on the must-ask list nobody said yes to. After a yes it is queued and checked again. */
+function holdForOwner(session: Session, tree: string, mustAsk: MustAskEffect[]): IntegrationOutcome {
+  const projectId = session.projectId;
+  const said = describeMustAsk(mustAsk);
+  setState(session, { status: "awaiting_review", heldTree: tree, message: "Waits for the owner's yes.", reviewRequests: mustAsk.map(({ what }) => `The project's owner decides this, and has not agreed to it: ${what}`), ...heldAgain(getSessionById(session.id)?.integrationState), ...NO_HANDBACK_INFO });
+  refreshBranchState(projectId);
+  const key = `integration_review:${session.id}:${tree}`;
+  for (let round = 0; ; round += 1) {
+    const { item, created } = requestDecision({
+      projectId,
+      dedupeKey: round ? `${key}:${round}` : key,
+      title: `Needs your yes (${MUST_ASK_ITEMS[mustAsk[0].item]}): work from ${session.id}`,
+      question: "Accepted work would do something you asked to decide yourself. Should it be combined with the rest?",
+      context: `${said}\n\nOther work goes on meanwhile.`,
+      options: [
+        { id: "allow", label: "Allow it", description: "This may happen. The work is combined once it passes its review and checks." },
+        { id: "send_back", label: "Send it back", description: "The agent takes this out, and you decide about the finished work again." },
+        { id: "keep_out", label: "Keep it out", description: "Do not combine this work." }
+      ],
+      ruleId: mustAskRule(mustAsk),
+      link: `/projects/${projectId}/sessions/${session.id}`,
+      action: { type: "integration_review", sessionId: session.id, tree },
+      mustAsk
+    });
+    if (created) break;
+    // An open question that shows something else cannot be answered for this.
+    if (item.status === "open" && JSON.stringify(item.decision!.mustAsk) === JSON.stringify(mustAsk)) break;
+    if (item.status === "open") withdrawDecision(projectId, item.decision!.dedupeKey);
+  }
+  logger.info("integration waits for the owner", { projectId, sessionId: session.id, effects: mustAsk.map(({ key: effect }) => effect) });
+  recordAutopilotEvent({ projectId, ruleId: mustAskRule(mustAsk), kind: "blocked", summary: `Did not combine ${session.id} into ${INTEGRATION_BRANCH}`, outcome: said, refs: { sessionId: session.id } });
+  return { sessionId: session.id, result: "held" };
+}
+
+/** It is accepted again as finished work before it is combined (`mayReaccept`: by whom), and no automatic acceptance stands in for that. */
 const MUST_BE_REACCEPTED = { personMustAccept: true, reacceptanceRequired: true } as const;
 
 /** A person's answer about held work. Does nothing when the session or the merge result it was asked about has changed. */
@@ -1087,6 +1144,11 @@ export async function answerIntegrationReview(sessionId: string, tree: string, o
   const state = session?.integrationState;
   if (!session || session.status !== "completed" || state?.status !== "awaiting_review" || state.heldTree !== tree) {
     return "The work is no longer waiting for this answer; nothing to do.";
+  }
+  // The next try looks for the stored yes itself, and the review of the merge still runs.
+  if (optionId === "allow") {
+    setState(session, { status: "awaiting_review", heldTree: undefined, reviewRequests: undefined });
+    return enqueueIntegration(session.id) ? "Allowed; the work is combined once it passes its review and checks." : "Allowed, but the work could not be queued to be combined.";
   }
   // Either answer is remembered: a retry must not combine the work on a new owner answer alone.
   if (optionId !== "send_back") {

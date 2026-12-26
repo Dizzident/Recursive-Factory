@@ -21,6 +21,7 @@ import {
   updateImprovementTaskStatus
 } from "@/lib/mock-db";
 import { approveProposalAndSchedule, rejectProposal } from "@/lib/playbooks/service";
+import { mayReaccept } from "@/lib/must-ask/gate";
 import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { handBackBranch } from "@/lib/integration-handback";
@@ -87,7 +88,7 @@ export async function runDecisionContinuation(
         // Before the transition, which queues the integration that reads it.
         settleShown(action.sessionId, action);
         settleOtherQuestions(item, action.sessionId);
-        const branchUnmoved = markPersonAccepted(session, action.reviewedCommit, deps.gitMode);
+        const branchUnmoved = markAccepted(session, action.reviewedCommit, item.decision!.answer?.answeredByKind, deps.gitMode);
         transitionSession(action.sessionId, "completed", { actorUserId: user.id });
         // The key finished-work gave the question of the session's latest turn.
         const latestTurn = isQuestionKey(item.decision!.dedupeKey, `accept:${session.id}:${session.agentTurn?.endedAt}`);
@@ -216,6 +217,7 @@ export async function runDecisionContinuation(
     case "tool_permission":
       return option.id === "deny" ? denyFromDecision(action) : "Only Deny can be answered here; nothing was sent.";
     case "record_only":
+      if (item.decision!.ruleId === "must_ask:access") return option.id === "allow" ? "Allowed; the next update may go ahead." : "Not allowed; updates stay stopped until the setting is taken back.";
       return `Noted. The app does not ${action.topic === "merge" ? "merge" : "deploy"} yet, so nothing else happened.`;
   }
 }
@@ -247,11 +249,12 @@ async function tellAgent(item: AttentionItem, key: string, sessionId: string, te
 }
 
 /**
- * A person accepted the finished work: recorded only while the session's branch is still at the commit the decision was
- * raised for, so work added since is reviewed again at integration. Returns whether the branch is still there; false
- * when that cannot be told.
+ * The finished work was accepted: recorded only while the session's branch is still at the commit the decision was
+ * raised for, so work added since is reviewed again at integration. Only a person's yes spares the review of the merge;
+ * any other account's is kept apart, and lifts a hold only once (`mayReaccept`). Returns whether the branch is still there;
+ * false when that cannot be told.
  */
-function markPersonAccepted(session: Session, reviewedCommit: string | undefined, mode?: GitRuntimeMode): boolean {
+function markAccepted(session: Session, reviewedCommit: string | undefined, by: ActorKind | undefined, mode?: GitRuntimeMode): boolean {
   if (!reviewedCommit) return false;
   try {
     const tip = runGit({ mode, projectId: session.projectId, cwd: sharedCheckoutPath(session.projectId), args: ["--no-replace-objects", "rev-parse", "--verify", `refs/heads/${handBackBranch(session)}^{commit}`] });
@@ -261,7 +264,16 @@ function markPersonAccepted(session: Session, reviewedCommit: string | undefined
     return false;
   }
   const record = session.reviewRecord;
-  if (record && record.commit === reviewedCommit) {
+  if (record && record.commit === reviewedCommit && by !== "person") {
+    // After a hold it lets the work be merged again only where this account may; `personMustAccept` stays, so the merge
+    // is reviewed anew and an earlier approval counts for nothing.
+    const state = session.integrationState;
+    const lifts = state?.reacceptanceRequired && mayReaccept(session, by);
+    patchSession(session.id, {
+      reviewRecord: { ...record, operatorAccepted: true },
+      ...(lifts ? { integrationState: { ...state, reacceptanceRequired: undefined, operatorReaccepted: true } } : {})
+    });
+  } else if (record && record.commit === reviewedCommit) {
     const state = session.integrationState;
     patchSession(session.id, {
       reviewRecord: { ...record, personAccepted: true },

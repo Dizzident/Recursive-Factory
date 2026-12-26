@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
+import { answerDecision } from "@/lib/autonomy/decisions";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { onDispatchEvent } from "@/lib/dispatch/events";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
@@ -998,10 +999,19 @@ describe("additions to the shared logs, with real git", REAL_GIT, () => {
     for (const line of ["## A", "- [x] A done", "## B", "- [x] B done"]) expect(read(PLAN)).toContain(line);
   });
 
+  /** Says yes, as the administrator, to what the must-ask check held, and lets the queue run again. */
+  async function allowHeld() {
+    const held = listAttentionItems({ status: "open" }).filter((item) => item.decision?.mustAsk);
+    for (const { id } of held) expect(await answerDecision({ itemId: id, user: { id: "u-admin" }, optionId: "allow" })).toMatchObject({ ok: true });
+    return (await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).map(({ result }) => result);
+  }
+
   it("still sends back an edited change log line where git unions the plan file", async () => {
     const edit = (name: string) => [write(CHANGE_LOG, LOG_BASE.replace("old entry", `old entry, ${name}`)), addSection(name)];
     const { results } = await integrateBoth(edit("a"), edit("b"), [unionPlan]);
-    expect(results).toEqual(["merged", "conflict"]);
+    // Rewording an entry of the change log waits for the owner first.
+    expect(results).toEqual(["held", "held"]);
+    expect(await allowHeld()).toEqual(["merged", "conflict"]);
   });
 
   it("still undoes the whole merge when the checks fail afterwards", async () => {
@@ -1033,12 +1043,19 @@ describe("additions to the shared logs, with real git", REAL_GIT, () => {
     ["the content has CRLF", [appended("- a\r\n")], [appended("- b\r\n")]],
     ["the content is not UTF-8", [plan(Buffer.concat([Buffer.from(PLAN_BASE), Buffer.from([0xff, 0x0a])]))], [appended("- b\n")]],
     ["the content has marker-like lines", [appended("- a\n=======\n")], [appended("- b\n")]],
-    ["one side becomes a symlink", [symlink], [appended("- b\n")]],
     ["one side changes the mode", [executable, appended("- a\n")], [appended("- b\n")]],
     ["attributes change how the file is checked out", [appended("- a\n")], [appended("- b\n")], [write(".gitattributes", "*.md ident\n")]],
     ["another file conflicts too", [addEntry("a"), write("shared.txt", "A\n")], [addEntry("b"), write("shared.txt", "B\n")]]
   ])("sends the branch back when %s", async (_name, a, b, base) => {
     const { results, a: first, path } = await integrateBoth(a, b, base);
+    expect(results).toEqual(["merged", "conflict"]);
+    expect(git(path, "status", "--porcelain")).toBe("");
+    expect(git(path, "rev-parse", "HEAD")).toBe(getSessionById(first)?.integrationState?.mergedCommit);
+    expect(startAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends the branch back when it makes a file a symlink that others changed", async () => {
+    const { results, a: first, path } = await integrateBoth([appended("- a\n")], [symlink]);
     expect(results).toEqual(["merged", "conflict"]);
     expect(git(path, "status", "--porcelain")).toBe("");
     expect(git(path, "rev-parse", "HEAD")).toBe(getSessionById(first)?.integrationState?.mergedCommit);

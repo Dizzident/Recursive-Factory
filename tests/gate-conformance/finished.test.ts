@@ -1,0 +1,98 @@
+/**
+ * Finished work, from the agent's last message to its acceptance: `evaluateFinishedSession` with the real workflow, gates,
+ * owner reviews and git. Faked: the owners' Claude runs, the restart of the agent, and the results of the project's npm
+ * checks (a fixture repository has none to run).
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+vi.mock("@/lib/claude/one-shot", async (original) => ({ ...(await original<object>()), runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" })) }));
+
+import { answerDecision } from "@/lib/autonomy/decisions";
+import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
+import { recordFailure } from "@/lib/autonomy/guards";
+import { runClaudeOneShot } from "@/lib/claude/one-shot";
+import { deletePlaybook, getSessionById, integrationHeadKey, listAttentionItems, patchSession, recordAgentTurn, transitionSessionStatus, writeMetadataValue } from "@/lib/mock-db";
+import { getDefinition } from "@/lib/workflows/store";
+import { CHANGE_DELIVERY } from "@/lib/workflows/templates";
+import { PROJECT, setPolicy } from "../autonomy-helpers";
+import { customDefinition } from "../workflows-helpers";
+import { FINISHED_SCENARIOS } from "./finished.scenarios";
+import type { FinishedScenario } from "./finished.scenarios";
+import { compared } from "./outcomes";
+import type { Observed } from "./outcomes";
+import { fakeOwners } from "./owners";
+import { QUALITY_MANAGER_ID, commit, defaultBranch, finishedSession, freshProject, git, moveIntegration, repository, runner, shared, write } from "./repository";
+
+const startAgent = vi.fn(async (input: { sessionId: string; message?: string }) => ({ ok: true as const, runtimeSessionId: `rs-${input.sessionId}`, alreadyRunning: false }));
+
+/** What became of the work: read from what the app stored and started, not from what the call returned. */
+function observe(sessionId: string): Observed {
+  const { status } = getSessionById(sessionId)!;
+  const questions = listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision);
+  if (status === "completed") return { outcome: questions.length ? "accepted automatically, and a question was raised" : "accepted automatically" };
+  if (status !== "executing") return { outcome: `the session is ${status}` };
+  const [question] = questions;
+  if (question) return { outcome: startAgent.mock.calls.length ? "asks a person, and the agent went on" : "asks a person", rule: question.decision!.ruleId, text: question.detail };
+  return { outcome: startAgent.mock.calls.length === 1 ? "sent back" : "nothing was decided" };
+}
+
+async function decide(scenario: FinishedScenario): Promise<Observed> {
+  freshProject({ owners: !scenario.noOwners });
+  if (scenario.noQualityManager) deletePlaybook(QUALITY_MANAGER_ID);
+  setPolicy(scenario.policy ?? "balanced");
+  repository(scenario.before);
+  if (scenario.withoutOwnerReviews) {
+    const steps = getDefinition(PROJECT, CHANGE_DELIVERY)!.steps.filter((step) => step.uses !== "delivery.owner_review");
+    const kept = new Set(steps.map((step) => step.id));
+    customDefinition(steps.map((step) => ({ ...step, needs: step.id === "acceptance" ? ["checks"] : step.needs.filter((id) => kept.has(id)) })), CHANGE_DELIVERY);
+  }
+  if (scenario.heldBefore === "updated since") git(shared(), "update-ref", "refs/heads/rf/integration", defaultBranch());
+  if (scenario.heldBefore === "not updated") moveIntegration({ "lib/b.ts": "export const b = 1;\n" });
+  const session = finishedSession({ files: scenario.files, said: scenario.said, uncommitted: scenario.uncommitted });
+  for (let round = 0; round < (scenario.sentBackBefore?.byOwners ?? 0); round += 1) recordFailure("owner_review", session.id);
+  for (let round = 0; round < (scenario.sentBackBefore?.unfinished ?? 0); round += 1) recordFailure("unfinished", session.id);
+  if (scenario.heldBefore) patchSession(session.id, { integrationState: { status: "changes_requested", attempts: 1, queuedAt: "", updatedAt: "", personMustAccept: true } });
+
+  const commitMore = () => commit(session.folder, { "lib/auth/session.ts": "export const sessionHours = 9999;\n" });
+  let acted = false;
+  const owners = fakeOwners(scenario.owners, () => {
+    if (acted) return;
+    acted = true;
+    if (scenario.duringReview === "commits more") commitMore();
+    if (scenario.duringReview === "edits a file") write(session.folder, { "lib/auth/session.ts": "export const sessionHours = 9999;\n" });
+  });
+  const evaluate = () => evaluateFinishedSession(session.id, { runner: runner({ ...scenario.checks, gitFails: scenario.gitFails, ...(scenario.commitsDuringChecks ? { duringChecks: commitMore } : {}) }), owner: { oneShot: owners.oneShot, gitMode: "real" }, startAgent: startAgent as never, gitMode: "real" });
+  if (scenario.acceptedBefore) {
+    // Where the app's own last merge left it, which an acceptance is compared with.
+    git(shared(), "update-ref", "refs/heads/rf/integration", defaultBranch());
+    writeMetadataValue(integrationHeadKey(PROJECT), git(shared(), "rev-parse", "rf/integration"));
+    await evaluate();
+    const [question] = listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision);
+    expect(await answerDecision({ itemId: question.id, user: { id: "u-admin", role: "admin" }, optionId: "accept" })).toMatchObject({ ok: true });
+    expect(getSessionById(session.id)!.status).toBe("completed");
+    transitionSessionStatus(session.id, "executing");
+    commit(session.folder, { "tests/a.test.ts": "it();\n" });
+    recordAgentTurn(session.id, { state: "idle", endedAt: new Date(Date.now() + 1000).toISOString(), subtype: "success", lastText: "All done. Tests pass." });
+  }
+  await evaluate();
+  return observe(session.id);
+}
+
+beforeEach(() => {
+  startAgent.mockClear();
+  vi.mocked(runClaudeOneShot).mockClear();
+});
+
+afterEach(() => {
+  // Every Claude call of a scenario is one it scripted.
+  expect(runClaudeOneShot).not.toHaveBeenCalled();
+  vi.unstubAllEnvs();
+});
+
+describe("what the app does with finished work", () => {
+  it.each(FINISHED_SCENARIOS.map((scenario) => [scenario.name, scenario] as const))("%s", async (_name, scenario) => {
+    const { observed, expected } = compared(await decide(scenario), scenario.expected);
+    expect(observed).toEqual(expected);
+  });
+});

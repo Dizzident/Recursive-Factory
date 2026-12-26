@@ -8,6 +8,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 COMPOSE="${COMPOSE:-docker compose}"
+# One list for the check and for the start, so what is checked is what is started.
+UP=(up -d --no-deps --force-recreate agent-host)
 DRAIN_TURN_TIMEOUT="${DRAIN_TURN_TIMEOUT:-600}"
 READY_TIMEOUT="${READY_TIMEOUT:-120}"
 AGENT_CTL=(node dist/agent-host-ctl.js)
@@ -19,6 +21,9 @@ fail() {
   echo "       or run: $COMPOSE exec app ${AGENT_CTL[*]} resume-all" >&2
   exit 1
 }
+
+echo "==> Checking that this deploy opens nothing the owner has not approved"
+COMPOSE="$COMPOSE" node scripts/exposure-guard.mjs "${UP[@]}"
 
 echo "==> Building the image"
 $COMPOSE build agent-host
@@ -39,7 +44,7 @@ if ! ctl drain "$DRAIN_TURN_TIMEOUT"; then
 fi
 
 echo "==> Recreating the agent host (the app container is not touched)"
-$COMPOSE up -d --no-deps --force-recreate agent-host || fail "could not recreate the agent host"
+$COMPOSE "${UP[@]}" || fail "could not recreate the agent host"
 
 echo "==> Waiting for the new host (up to ${READY_TIMEOUT}s)"
 ctl wait-ready "$READY_TIMEOUT" || fail "the new agent host is not ready (check: $COMPOSE logs --tail=50 agent-host)"

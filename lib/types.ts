@@ -1,3 +1,4 @@
+import type { MustAskEffect } from "@/lib/must-ask/effects";
 import type { OutcomeComparison } from "@/lib/playbooks/proposals";
 export type UserRole = "standard" | "power_user" | "admin";
 
@@ -249,6 +250,8 @@ export interface SessionReviewRecord extends JudgedChange {
    * show: at the merge the acceptance spares the owners only when no protected file is changed.
    */
   acceptedDuringRecheck?: true;
+  /** The same, by an account that is not a person's (the operator, a delegate). It skips no review; the merge is reviewed under stricter rules. */
+  operatorAccepted?: boolean;
 }
 
 /**
@@ -283,9 +286,15 @@ export interface IntegrationState {
   personMustAccept?: boolean;
   /**
    * A person kept the work out, or it could not be sent back to the agent: it is held, whatever owners answer on a retry,
-   * until a person accepts it as finished work.
+   * until it is accepted again as finished work: by a person, or once by the operator (`mayReaccept`, lib/must-ask/gate.ts).
    */
   reacceptanceRequired?: boolean;
+  /** How often a merge of this session was held; absent on work held before this was counted. Never starts again. */
+  holds?: number;
+  /** The owners who did not approve when it was held: without their yes on the exact merge only a person's acceptance counts. */
+  objectedOwnerIds?: string[];
+  /** The operator accepted the work after a hold, which it may do once in a session. */
+  operatorReaccepted?: boolean;
   /** `awaiting_review`: the merged tree the open decision is about. */
   heldTree?: string;
   /** Merge attempts that were sent back to the session (conflict or failing checks). */
@@ -950,13 +959,21 @@ export interface HardStopFinding {
   reason: string;
 }
 
+/** An owner's judgment of what a change does to one place that decides when a person is asked (lib/must-ask/settle.ts). */
+export interface PlaceVerdict {
+  /** `path#name`, as the app listed it. */
+  place: string;
+  verdict: "stricter" | "changes_no_decision" | "other";
+  reason: string;
+}
+
 export type OwnerVerdict = (
   | { decision: "approve"; summary: string }
   /** `reversal`: the parser found the words that mark a request reversing an earlier one (lib/playbooks/owner-run.ts). */
   /** `moreReasons`: the reasons past the number that is sent back; a person is shown them too. */
   | { decision: "request_changes"; summary: string; reasons: string[]; moreReasons?: string[]; instructionProposal?: InstructionProposalInput; reversal?: boolean }
   | { decision: "escalate"; summary: string; recommendation: string }
-) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string; changeLog?: "none_or_not_built" | "accepted" | "new_loosening" | "cannot_tell"; acceptedDecision?: string }>; /** Security's answer on what changed since a person accepted an earlier commit. */ sinceAcceptance?: { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string }; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string };
+) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string; changeLog?: "none_or_not_built" | "accepted" | "new_loosening" | "cannot_tell"; acceptedDecision?: string }>; /** Security's answer on what changed since a person accepted an earlier commit. */ sinceAcceptance?: { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string }; /** Verdicts on changed approval rules, when the material lists some. */ placeVerdicts?: PlaceVerdict[]; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string };
 
 export interface OwnerRunRecord {
   kind: "consult" | "review" | "plan_review" | "joint_review" | "joint_reply" | "joint_chair";
@@ -1241,6 +1258,8 @@ export interface DecisionRecord {
   reasonCodes?: string[];
   /** Whether every owner approved. No code writes it: missing means unknown, never yes. */
   ownersAllApproved?: boolean;
+  /** What on the owner's must-ask list the work would do (lib/must-ask); only a person's yes lets it happen. */
+  mustAsk?: MustAskEffect[];
   answer?: { optionId: string; text?: string; /** Whether `text` was cut before it was stored; absent on older answers. */ textCut?: boolean; answeredByUserId: string; /** Set by the store from the account, never by the caller; absent on answers from before it was recorded. */ answeredByKind?: ActorKind; answeredAt: string; outcome?: string };
 }
 

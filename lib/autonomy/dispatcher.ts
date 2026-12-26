@@ -53,6 +53,7 @@ import { describePlanCap, generateSessionPlan, PLAN_MAX_BUDGET_USD, planFailureC
 import type { OneShotRunner, PlanCap, SessionPlanResult } from "@/lib/claude/session-plan";
 import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
+import { waitsForOwner } from "@/lib/must-ask/gate";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
 import { isPlanJobActive } from "@/lib/plan-job";
 import { MAX_MATERIAL_CHARS } from "@/lib/playbooks/owner-run";
@@ -290,7 +291,9 @@ export function startBlocker(session: Session): string | undefined {
     return describeCapacityShortfall(capacity);
   }
   const areas = sessionAreas(session);
-  const others = activeSessions(session.projectId, session.id);
+  // Finished work that waits for the owner may wait a day. Only work known to change the same code waits with it, and a
+  // file that several sessions may change at once (SHAREABLE_AREAS) does not count.
+  const others = activeSessions(session.projectId, session.id).filter((other) => !waitsForOwner(other) || sharesArea(areas, sessionAreas(other).filter((area) => !SHAREABLE_AREAS.has(area))));
   const conflict = firstConflict(areas, others.map((other) => sessionAreas(other)));
   if (conflict) {
     const other = others[conflict.index];

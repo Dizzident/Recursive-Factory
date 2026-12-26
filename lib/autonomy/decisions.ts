@@ -21,6 +21,8 @@ import {
   setDecisionOutcome,
   withdrawDecisionItem
 } from "@/lib/mock-db";
+import type { MustAskEffect } from "@/lib/must-ask/effects";
+import { needsPersonToChoose } from "@/lib/must-ask/gate";
 import { MAX_APPROVAL_NOTE_CHARS } from "@/lib/playbooks/plan-decisions";
 import { proposalRaisesCost } from "@/lib/playbooks/proposals";
 import { redactText } from "@/lib/playbooks/text";
@@ -52,6 +54,8 @@ export interface DecisionDraft {
   membersOnly?: boolean;
   /** What the advice shown with the question rests on; without it, no answer is suggested. */
   basis?: AdviceBasis;
+  /** What on the owner's must-ask list a yes would let happen. */
+  mustAsk?: MustAskEffect[];
 }
 
 export const APPROVE_OPTION: DecisionOption = { id: "approve", label: "Approve", description: "Go ahead." };
@@ -91,8 +95,11 @@ export function requestDecision(draft: DecisionDraft): { item: AttentionItem; cr
       options: draft.options,
       ruleId: draft.ruleId,
       dedupeKey: draft.dedupeKey,
-      batchId: batchIdFor(draft.projectId, delivery),
+      // Nothing else waits for what only the owner may decide, so those questions come together, one group a day.
+      // A stopped update is asked about at once.
+      batchId: draft.ruleId.startsWith("must_ask:") && draft.action.type !== "record_only" ? `${batchIdFor(draft.projectId, "digest")}:must-ask` : batchIdFor(draft.projectId, delivery),
       action: draft.action,
+      ...(draft.mustAsk?.length ? { mustAsk: draft.mustAsk } : {}),
       ...(draft.taskTexts ? { taskTexts: draft.taskTexts } : {})
     }
   });
@@ -180,7 +187,8 @@ function decidesSpending(item: AttentionItem): boolean {
  * a workflow change an administrator, a tool permission the conversation's owner (no administrator override).
  * Questions about spending are for people only: the operator's and a delegate's answer is refused whatever its option,
  * and the question stays open. The account is read from the store: a role or kind the caller passes counts for
- * nothing, and an account that is switched off or does not exist answers nothing.
+ * nothing, and an account that is switched off or does not exist answers nothing. Which option lets something on the
+ * must-ask list happen is checked when it is chosen (`answerDecision`): sending such work back is open to all of them.
  */
 export function canAnswerDecision(caller: Answerer, item: AttentionItem): boolean {
   const user = getUserById(caller.id);
@@ -245,6 +253,10 @@ export async function answerDecision(input: {
   const option = item.decision.options.find((candidate) => candidate.id === input.optionId);
   if (!option) {
     return { ok: false, error: "invalid_option" };
+  }
+  const kind = getUserById(input.user.id)?.kind;
+  if (kind !== "person" && needsPersonToChoose(item, option.id, kind)) {
+    return { ok: false, error: "forbidden" };
   }
   if (option.id === "approve" && isOwnRequest(input.user.id, item.decision.action)) {
     return { ok: false, error: "forbidden" };

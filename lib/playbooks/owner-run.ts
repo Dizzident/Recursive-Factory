@@ -35,6 +35,7 @@ import type { JointOutput } from "@/lib/playbooks/joint-review";
 import { postOwnersChat } from "@/lib/owners-chat";
 import { capText, redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import { hasVisibleText, HARD_STOPS } from "@/lib/autonomy/policy";
+import { parsePlaceVerdicts } from "@/lib/must-ask/settle";
 import { QUALITY_VERDICT_SCHEMA, VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
 import type { WeakeningVerdict } from "@/lib/playbooks/weakening-clearance";
 import type { ConsultAnswer, HardStopFinding, InstructionProposalInput, OwnerRunRecord, OwnerVerdict, Playbook, PlaybookCollectorId, PlaybookRun } from "@/lib/types";
@@ -303,7 +304,8 @@ export function parseVerdict(raw: string): OwnerVerdict | undefined {
   const ownersChat = prose(obj.ownersChat, 1000);
   const weakeningVerdicts = parseWeakeningVerdicts(obj.weakeningVerdicts);
   const sinceAcceptance = parseSinceAcceptance(obj.sinceAcceptance);
-  const withStops = <T extends object>(verdict: T) => ({ ...verdict, ...(hardStops ? { hardStops } : {}), ...(weakeningVerdicts ? { weakeningVerdicts } : {}), ...(sinceAcceptance ? { sinceAcceptance } : {}), ...(ownersChat ? { ownersChat } : {}) });
+  const placeVerdicts = parsePlaceVerdicts(obj.placeVerdicts);
+  const withStops = <T extends object>(verdict: T) => ({ ...verdict, ...(hardStops ? { hardStops } : {}), ...(weakeningVerdicts ? { weakeningVerdicts } : {}), ...(sinceAcceptance ? { sinceAcceptance } : {}), ...(placeVerdicts ? { placeVerdicts } : {}), ...(ownersChat ? { ownersChat } : {}) });
   if (obj.decision === "approve") return withStops({ decision: "approve" as const, summary });
   if (obj.decision === "request_changes") {
     const all = (Array.isArray(obj.reasons) ? obj.reasons : []).map((reason) => prose(reason, MAX_REASON_CHARS)).filter(Boolean);
@@ -346,7 +348,8 @@ export function parseQualityVerdict(raw: string): { verdict: OwnerVerdict & { ow
   if (!summary) return undefined;
   const ownersChat = prose(obj.ownersChat, 1000);
   const chat = ownersChat ? { ownersChat } : {};
-  if (obj.decision === "approve") return { verdict: { decision: "approve", summary, ...chat }, dropped: 0 };
+  const placeVerdicts = parsePlaceVerdicts(obj.placeVerdicts);
+  if (obj.decision === "approve") return { verdict: { decision: "approve", summary, ...(placeVerdicts ? { placeVerdicts } : {}), ...chat }, dropped: 0 };
   if (obj.decision === "escalate") {
     return { verdict: { decision: "escalate", summary, recommendation: prose(obj.recommendation, 1000) || "Review the change and decide.", ...chat }, dropped: 0 };
   }

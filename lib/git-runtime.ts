@@ -121,7 +121,7 @@ function isNetworkCommand(args: string[]): boolean {
   return NETWORK_COMMANDS.has(args[0]) || (args[0] === "submodule" && (args[1] === "add" || args[1] === "update"));
 }
 
-function spawnCheckoutGit(projectId: string, cwd: string, args: string[], options: { input?: string; stdoutFd?: number; timeoutMs?: number } = {}) {
+function spawnCheckoutGit(projectId: string, cwd: string, args: string[], options: { input?: string; stdoutFd?: number; timeoutMs?: number; maxOutputBytes?: number } = {}) {
   return runAsProjectUser({
     projectId,
     command: "git",
@@ -166,6 +166,8 @@ export function runGit(input: {
   input?: string;
   /** Kills git after this long, and the call fails. Without it there is no limit. */
   timeoutMs?: number;
+  /** The call fails when git prints more. Without it the limit is 1 MiB. */
+  maxOutputBytes?: number;
   mode?: GitRuntimeMode;
 }): RuntimeResult<{ stdout: string; stderr: string }> | RuntimeFailure {
   return runGitCommand(input);
@@ -267,6 +269,7 @@ function runGitCommand(input: {
   args: string[];
   input?: string;
   timeoutMs?: number;
+  maxOutputBytes?: number;
   mode?: GitRuntimeMode;
 }): RuntimeResult<{ stdout: string; stderr: string }> | RuntimeFailure {
   const mode = resolveMode(input.mode);
@@ -278,7 +281,7 @@ function runGitCommand(input: {
     return { ok: false, error: "git_failure", errorDescription: `"git ${input.args[0]}" cannot run in a checkout.` };
   }
 
-  const processResult = spawnCheckoutGit(input.projectId, input.cwd, input.args, { input: input.input, timeoutMs: input.timeoutMs });
+  const processResult = spawnCheckoutGit(input.projectId, input.cwd, input.args, { input: input.input, timeoutMs: input.timeoutMs, maxOutputBytes: input.maxOutputBytes });
   if (processResult.error || processResult.status !== 0) {
     const stderr = (processResult.stderr || "").trim();
     const stdout = (processResult.stdout || "").trim();
