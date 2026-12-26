@@ -1398,3 +1398,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] The owners settle a loosening Security judges not exploitable when no owner disagrees, recorded and on the day's list (`docs/security/policy.md` section 7)
 - [ ] Person: accept or reject how B8 and B9 are built, and the weakenings named in `docs/security/change-log.md` for 2026-12-26 (operator, B8 and B9)
 - [ ] The updates builder passes `main` as read from GitHub, and moves `main` only to a commit the door allows
+
+## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)
+
+- [x] it-1019: the sessions collector lists executing sessions with no live process whose last turn finished successfully in their own section, longest wait first, with the time since that turn ended (`lib/playbooks/collectors/sessions.ts`; `tests/playbooks-collectors.test.ts`). The stalled count is unchanged since it-1018

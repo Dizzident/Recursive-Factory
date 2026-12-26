@@ -585,7 +585,7 @@ describe("sessions collector: executing sessions without a live process", () => 
   const collect = (factory: ReturnType<typeof makeFactoryProject>, now = later()) =>
     collectSessions({ project: factory, playbook: { id: "pb-x", windowHours: 24 }, now });
 
-  function executing(projectId: string, turn?: { state: "working" | "idle"; subtype?: string }) {
+  function executing(projectId: string, turn?: { state: "working" | "idle"; subtype?: string; endedAt?: string }) {
     const { id } = createSession({ projectId, userId: "u-admin", initialPrompt: "Add a toggle" });
     transitionSessionStatus(id, "executing");
     if (turn) recordAgentTurn(id, turn);
@@ -602,6 +602,11 @@ describe("sessions collector: executing sessions without a live process", () => 
   const listed = (output: string) => [...output.matchAll(/^ {2}- (\S+) since \S+ \[([^\]]+)\]: Add a toggle$/gm)].map((match) => [match[1], match[2]]);
   const others = (held: number, idle: number, quiet: number) =>
     `left alone on purpose (not stalled): held by the agent host (paused for a host update)=${held}, idle after a successful turn=${idle}, went quiet moments ago=${quiet}`;
+  const FINISHED = "Executing sessions with a finished turn and no live Claude process (finished work, not stalled; longest wait first)";
+  /** Id, time and wait of every session listed with a finished turn, in order. */
+  const finished = (output: string) => [...output.matchAll(/^ {2}- (\S+) turn finished at (.+), waiting (.+): Add a toggle$/gm)].map((match) => [match[1], match[2], match[3]]);
+  const success = (endedAt?: string) => ({ state: "idle" as const, subtype: "success", endedAt });
+  const minutesBefore = (now: Date, minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString();
 
   it("labels a session the host paused as held, not stalled", () => {
     const factory = makeFactoryProject();
@@ -613,13 +618,81 @@ describe("sessions collector: executing sessions without a live process", () => 
     expect(listed(output)).toEqual([[id, "held by the agent host"]]);
   });
 
-  it("labels a session idle after a successful turn as idle, not stalled", () => {
+  it("lists a session idle after a successful turn on its own with how long it has waited, not as stalled", () => {
     const factory = makeFactoryProject();
-    const id = executing(factory.id, { state: "idle", subtype: "success" });
-    const output = collect(factory);
+    const now = later();
+    // The session itself was updated 5 minutes before `now`: the wait must come from the end of the turn.
+    const endedAt = minutesBefore(now, 200);
+    const id = executing(factory.id, success(endedAt));
+    const output = collect(factory, now);
     expect(output).toContain(`${STALLED}: 0`);
     expect(output).toContain(others(0, 1, 0));
-    expect(listed(output)).toEqual([[id, "idle after a successful turn"]]);
+    expect(listed(output)).toEqual([]);
+    expect(output).toContain(`${FINISHED}: 1\n  - ${id} turn finished at ${endedAt}, waiting 3h 20m: Add a toggle`);
+  });
+
+  it.each([undefined, "not a date"])("measures the wait from the turn's updatedAt when endedAt is %s", (endedAt) => {
+    const factory = makeFactoryProject();
+    const id = executing(factory.id);
+    const recordedAt = new Date(Date.now() + 3_600_000);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(recordedAt);
+      recordAgentTurn(id, success(endedAt));
+    } finally {
+      vi.useRealTimers();
+    }
+    const output = collect(factory, new Date(recordedAt.getTime() + 7 * 60_000));
+    expect(finished(output)).toEqual([[id, recordedAt.toISOString(), "7m"]]);
+  });
+
+  it("formats waits in minutes, hours and days, never negative, and lists the longest first", () => {
+    const factory = makeFactoryProject();
+    const now = later();
+    const waits: Array<[number, string]> = [[59, "59m"], [3 * 1440 + 125, "3d 2h"], [-10, "0m"], [60, "1h 0m"], [1440, "1d 0h"], [1439, "23h 59m"], [0.5, "0m"]];
+    const ids = new Map(waits.map(([minutes, text]) => [minutes, [executing(factory.id, success(minutesBefore(now, minutes))), text]]));
+    expect(finished(collect(factory, now)).map(([id, , wait]) => [id, wait])).toEqual([3 * 1440 + 125, 1440, 1439, 60, 59, 0.5, -10].map((minutes) => ids.get(minutes)));
+  });
+
+  it("says the waiting time is unknown when no time can be read, and lists that session last", () => {
+    const factory = makeFactoryProject();
+    const now = later();
+    const unknown = executing(factory.id);
+    const real = Date.prototype.toISOString;
+    const spy = vi.spyOn(Date.prototype, "toISOString").mockReturnValue("not a date");
+    try {
+      recordAgentTurn(unknown, success());
+    } finally {
+      spy.mockRestore();
+    }
+    expect(Date.prototype.toISOString).toBe(real);
+    expect(getSessionById(unknown)!.agentTurn!.updatedAt).toBe("not a date");
+    const known = executing(factory.id, success(minutesBefore(now, 1)));
+    const output = collect(factory, now);
+    expect(output).toContain(`${FINISHED}: 2\n  - ${known} turn finished at ${minutesBefore(now, 1)}, waiting 1m: Add a toggle\n  - ${unknown} turn finished at an unknown time, waiting time unknown: Add a toggle`);
+  });
+
+  it("limits the finished sessions on their own, so they never push out an interrupted one", () => {
+    const factory = makeFactoryProject();
+    const now = later();
+    const ids = Array.from({ length: 12 }, (_, i) => executing(factory.id, success(minutesBefore(now, 10 + i))));
+    const interrupted = executing(factory.id, { state: "working" });
+    const output = collect(factory, now);
+    expect(output).toContain(`${FINISHED}: 12`);
+    expect(finished(output).map(([id]) => id)).toEqual([...ids].reverse().slice(0, 10));
+    expect(output.match(/more not shown/g)).toHaveLength(1);
+    expect(output).toContain("  - 2 more not shown");
+    expect(listed(output)).toEqual([[interrupted, "interrupted"]]);
+  });
+
+  it("keeps a session the host holds after a successful turn under held, and shows no finished section", () => {
+    const factory = makeFactoryProject();
+    const id = executing(factory.id, success(new Date().toISOString()));
+    hostRow(factory.id, id, "paused");
+    const output = collect(factory);
+    expect(listed(output)).toEqual([[id, "held by the agent host"]]);
+    expect(output).toContain(others(1, 0, 0));
+    expect(output).not.toContain(FINISHED);
   });
 
   it.each([
@@ -632,6 +705,7 @@ describe("sessions collector: executing sessions without a live process", () => 
     expect(output).toContain(`${STALLED}: 1`);
     expect(output).toContain(others(0, 0, 0));
     expect(listed(output)).toEqual([[id, "interrupted"]]);
+    expect(output).not.toContain(FINISHED);
   });
 
   it("labels a session updated within the grace period as just quiet, not stalled", () => {
@@ -655,14 +729,14 @@ describe("sessions collector: executing sessions without a live process", () => 
 
   it("lists interrupted sessions before others and says how many are not shown", () => {
     const factory = makeFactoryProject();
-    const idle = () => executing(factory.id, { state: "idle", subtype: "success" });
-    // One on each side, so the order the sessions are stored in cannot put it first by itself.
-    for (let i = 0; i < 6; i++) idle();
+    const held = () => hostRow(factory.id, executing(factory.id, { state: "working" }), "paused");
+    // Some on each side, so the order the sessions are stored in cannot put it first by itself.
+    for (let i = 0; i < 6; i++) held();
     const interrupted = executing(factory.id, { state: "working" });
-    for (let i = 0; i < 6; i++) idle();
+    for (let i = 0; i < 6; i++) held();
     const output = collect(factory);
     expect(output).toContain(`${STALLED}: 1`);
-    expect(output).toContain(others(0, 12, 0));
+    expect(output).toContain(others(12, 0, 0));
     expect(listed(output)).toHaveLength(10);
     expect(listed(output)[0]).toEqual([interrupted, "interrupted"]);
     expect(output).toContain("  - 3 more not shown");
@@ -681,13 +755,14 @@ describe("sessions collector: executing sessions without a live process", () => 
 
     // The same sessions seen twice: past the grace period, and within it.
     for (const [now, expected] of [[later(), [failedTurn, working, noTurn]], [new Date(), []]] as Array<[Date, string[]]>) {
-      const labelled = listed(collect(factory, now));
+      const output = collect(factory, now);
+      const labelled = listed(output);
       const interrupted = labelled.filter(([, label]) => label === "interrupted").map(([id]) => id);
       const recovered = findInterruptedSessions(now).filter((session) => session.projectId === factory.id).map((session) => session.id);
       expect([...interrupted].sort()).toEqual([...expected].sort());
       expect(interrupted).toEqual(recovered);
       expect(labelled).toContainEqual([paused, "held by the agent host"]);
-      expect(labelled).toContainEqual([idle, "idle after a successful turn"]);
+      expect(finished(output).map(([id]) => id)).toEqual([idle]);
       expect(labelled.map(([id]) => id)).not.toContain(running);
     }
   });
