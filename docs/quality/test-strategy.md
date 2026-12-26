@@ -33,7 +33,7 @@ Related: [quality rules](quality-rules.md), [flaky tests](flaky-tests.md), [user
 
 ## Leftovers
 
-Every `npm test` fails if something is left in a temp folder of the run, each worker's included (`assertNoLeftovers`, `tests/global-setup.ts`). `scripts/check-test-leftovers.mjs` (`npm run test:leftovers`) adds a private outer `TMPDIR` and passes on only a few environment variables (`VITEST_MAX_WORKERS` is one). Neither sees files written to fixed paths outside `TMPDIR`.
+Every `npm test` fails if something is left in a temp folder of the run, each worker's included (`assertNoLeftovers`, `tests/global-setup.ts`). `scripts/check-test-leftovers.mjs` (`npm run test:leftovers`) adds a private outer `TMPDIR` and passes on only a few environment variables (`VITEST_MAX_WORKERS` is one). Neither sees files written to fixed paths outside `TMPDIR`. `tests/hermetic-env.test.ts` checks that a leftover in a worker's temp folder fails the run.
 
 ## Root and project user
 
