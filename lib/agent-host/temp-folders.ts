@@ -27,7 +27,7 @@ export interface TempRecord {
   failedAt?: string;
 }
 
-export type TempFolderErrorCode = "bad_root" | "bad_name" | "not_a_folder" | "wrong_owner";
+export type TempFolderErrorCode = "bad_root" | "bad_name" | "root_user" | "not_a_folder" | "wrong_owner";
 
 export class TempFolderError extends Error {
   constructor(readonly code: TempFolderErrorCode) {
@@ -116,8 +116,10 @@ function openFolderModes(record: TempRecord, path: string): Promise<void> {
 }
 
 /**
- * Removes one recorded folder. Files are deleted by processes of the project's user; this process removes only the
- * emptied folder. A folder that is already gone counts as removed.
+ * Removes one recorded folder. What is inside is walked and deleted only by processes of the folder's recorded project
+ * user, never by root: a record with root's uid or group, or without either, is refused. This process (root in
+ * production) does one thing itself, a non-recursive `rmdir` of the emptied folder, because no project user can change
+ * the root's entries; for the same reason none can swap that entry. A folder that is already gone counts as removed.
  *
  * The link check covers the folder itself. Links inside it are left alone by chmod's flags and by the remove helper
  * (`fs.rmSync` removes a link, never its target). Another process of the same user can change the content while this
@@ -125,6 +127,8 @@ function openFolderModes(record: TempRecord, path: string): Promise<void> {
  */
 export async function removeTempFolder(root: string, rootOwnerUid: number, record: TempRecord): Promise<void> {
   if (!NAME_PATTERN.test(record.name)) throw new TempFolderError("bad_name");
+  // As root, these ids are what the delete switches to: anything but a plain user's would leave it running as root.
+  if (![record.uid, record.gid].every((id) => Number.isInteger(id) && id > 0)) throw new TempFolderError("root_user");
   prepareTempRoot(root, rootOwnerUid);
   const path = join(root, record.name);
   const stat = lstatOrNull(path);

@@ -150,8 +150,9 @@ again. After each reconcile pass with a reachable host that is not draining, the
 `remove_temp` for a conversation the host reports `exited` whose app session is completed or failed, or has had no row
 for 10 minutes of uninterrupted reads. `status` lists the recorded folders by ids (`tempFolders`); a host without the
 feature lists none, so an older host is never asked. The host refuses an unknown conversation, another project and a
-running or paused conversation; it removes in the background, one removal per folder at a time, as the project's user,
-and removes only the emptied folder itself. After a failure it waits 10 minutes.
+running or paused conversation; it removes in the background, one removal per folder at a time. The contents are deleted
+as the project's user (never uid or gid 0, which is refused); only the emptied folder is removed by the host itself, as
+root, with a non-recursive `rmdir`. After a failure it waits 10 minutes.
 
 After the host update, the operator checks that `/run/rft` in the agent host container is `drwx--x--x root` and that a
 finished session's folder disappears.

@@ -1,5 +1,6 @@
 // Removal of the conversations' temp folders: the host's refusals, the removal as the folder's user, and the app's
 // decision that a session ended. Every root is inside a temp directory of the test; nothing is made under /run.
+import { spawn } from "node:child_process";
 import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -119,6 +120,18 @@ describe("removing one temp folder", () => {
     expect(existsSync(other.path)).toBe(true);
   });
 
+  it.each([
+    ["root as its user", { uid: 0 }],
+    ["root's group", { gid: 0 }],
+    ["no group", { gid: undefined as unknown as number }]
+  ])("deletes nothing for a record with %s", async (_name, patch) => {
+    const { root, record, path } = folder();
+    writeFileSync(join(path, "file"), "x");
+    own(join(path, "file"));
+    await expect(removeTempFolder(root, uid, { ...record, ...patch })).rejects.toThrow("root_user");
+    expect(readdirSync(path)).toEqual(["file"]);
+  });
+
   it("refuses a folder of another user than the recorded one", async () => {
     const { root, record, path } = folder();
     await expect(removeTempFolder(root, uid, { ...record, uid: record.uid + 1 })).rejects.toThrow("wrong_owner");
@@ -126,14 +139,22 @@ describe("removing one temp folder", () => {
   });
 });
 
+/** The mock CLI runs as the tests' own user: it need not reach the repository as the folder's user. */
+const spawnImpl = ((command: string, args: string[], options: Parameters<typeof spawn>[2]) => {
+  const rest = { ...options };
+  delete rest.uid;
+  delete rest.gid;
+  return spawn(command, args, rest);
+}) as never;
+
 let counter = 0;
 /** A conversation the host ran in a root of its own and then stopped, with a file in its temp folder. */
 async function endedConversation(overrides: Parameters<typeof startTestHost>[0] = {}, options: { stop?: boolean; appSessionId?: string } = {}) {
   counter += 1;
   const runtimeSessionId = `rt-clean-${process.pid}-${counter}`;
   const root = join(makePassableTempDir("rf-temp-root-"), "rft");
-  const resolveIdentity = vi.fn(() => ({ uid, gid }));
-  const host = await startTestHost({ tempRoot: root, resolveIdentity, ...overrides });
+  const resolveIdentity = vi.fn(() => ({ ...USER }));
+  const host = await startTestHost({ tempRoot: root, resolveIdentity, spawnImpl, ...overrides });
   await host.client.request({
     op: "start",
     runtimeSessionId,
@@ -148,6 +169,7 @@ async function endedConversation(overrides: Parameters<typeof startTestHost>[0] 
   if (options.stop !== false) await host.client.request({ op: "stop", runtimeSessionId });
   const path = join(root, readdirSync(root)[0]);
   writeFileSync(join(path, "file"), "x");
+  own(join(path, "file"));
   return { host, root, path, runtimeSessionId, resolveIdentity };
 }
 
@@ -195,7 +217,7 @@ describe("agent host: remove_temp", () => {
 
   it("removes only that conversation's folder", async () => {
     const { host, root, runtimeSessionId, path } = await endedConversation();
-    const other = { name: newTempName(), runtimeSessionId: "rt-neighbour", appSessionId: "s-2", projectId: PROJECT, uid, gid };
+    const other = { name: newTempName(), runtimeSessionId: "rt-neighbour", appSessionId: "s-2", projectId: PROJECT, ...USER };
     const neighbour = createTempFolder(root, other);
     const state = JSON.parse(readFileSync(host.statePath, "utf8"));
     state.tempFolders[other.name] = other;
