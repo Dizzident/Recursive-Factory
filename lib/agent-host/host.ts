@@ -23,7 +23,8 @@ import {
   buildOk,
   decodeFrame,
   encodeFrame,
-  isLiveState
+  isLiveState,
+  HOST_FEATURE_MODEL
 } from "@/lib/agent-host/protocol";
 import {
   REMOVAL_RETRY_MS,
@@ -246,6 +247,7 @@ export class AgentHost {
       startedAt: new Date(this.startedAtMs).toISOString(),
       uptimeSec: Math.round((Date.now() - this.startedAtMs) / 1000),
       draining: this.draining,
+      features: [HOST_FEATURE_MODEL],
       sessions: counts
     };
   }
@@ -614,6 +616,8 @@ export class AgentHost {
         disallowedTools: session.options.disallowedTools,
         systemPrompt: session.options.systemPrompt,
         claudeBinary: session.options.claudeBinary,
+        model: session.options.model,
+        effort: session.options.effort,
         resumeSessionId,
         onStdinWrite: (payload) => appendRuntimeStdin(snapshotDir, payload as unknown as Record<string, unknown>),
         onStdoutLine: (line) => appendRuntimeStdout(snapshotDir, line)

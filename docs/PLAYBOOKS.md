@@ -81,6 +81,47 @@ subscription fields are dropped; ids, local paths and user and project names bec
 either file has a line that looks like it holds a secret or an email address (only file and line are reported). A new
 token counter added by a CLI upgrade is refused until it is added to `USAGE_COUNTER_KEYS` and its test.
 
+### Models and effort
+
+`/playbooks/models` ("Models and Effort" on the Playbooks page) shows which model and effort every role of a project runs on. The planner and the builder are set there; every playbook, owners included, on its own page. The choices are in `lib/claude/models.ts`; any other full model id can be typed. "Not set" passes no flag, so Claude Code's own default applies.
+
+- The planner and builder are not playbooks: they have no schedule, prompt or budget to edit and nothing to review, so their setting is on the project (`roleModels`), not on a made-up playbook record that the scheduler and the reviewers would see. New projects start both on Opus 5.6 at high effort, and the Architect and Security too.
+- The planner's setting is read for each plan, revisions included (`generateSessionPlan`). The builder's is read whenever a Claude process of a session starts, whoever starts it (`attachOrStart`, `lib/agent-host/session-link.ts`): a new session, or one resumed or sent back after its process ended. A running session, and one paused for an update of the agent host, keeps what it was started with.
+- Only a person can change a model or effort (`setRoleModel`, `createPlaybook` and `updatePlaybook` in `lib/mock-db.ts`), and a proposal that changes one is never applied automatically (`proposalRaisesSpend`). An edit made in code without naming an author is not refused; its version says "system".
+- When Claude refuses the planner's or builder's model, the run fails with a message that names the setting, an attention item is raised, and that role starts nothing until a person saves the setting again. Nothing is counted against tasks or sessions. A refused session's process is stopped and resumed after the save. A playbook's run fails with the same message, and the usual failure limit applies. The app passes no fallback model. The refusal is recognised by its text (`isModelRefusal`); text that is not recognised is an ordinary failure.
+- The session page and the cost ledger record what each run was started with. If Claude Code reports another model than the one asked for, the session page says so.
+- An agent host from before this setting would drop it unseen, so no session with a model or effort is started on one: sessions wait until the host is updated ([AGENT_HOST.md](AGENT_HOST.md)).
+
+## Replaying an owner's reviews on another model
+
+`scripts/replay-owner-reviews.mjs` (bundled to `dist/replay-owner-reviews.js`) answers "what would this owner have said on
+that model?" before its setting is changed. A person or the operator runs it inside the app container; sessions cannot
+read the app's database, so it stops there. Defaults: the Security owner, `claude-opus-5-6` at high effort, the 50 most
+recent reviews of finished work with every round of s-1395, s-1440, s-1484 and s-1492 among them.
+
+```
+docker compose exec -T app node dist/replay-owner-reviews.js --check      # rebuild only: free, no Claude call
+docker compose exec -T app node dist/replay-owner-reviews.js              # the next 5 reviews (--batch N)
+docker compose exec -T app node dist/replay-owner-reviews.js --report     # the comparison so far
+docker compose exec -T app node dist/replay-owner-reviews.js --delete     # remove this replay's files
+```
+
+- **What it runs**: the app's own review code (`lib/playbooks/review-replay.ts` calls `readSessionChange` and
+  `reviewChangeAsOwner`) on a private database and a private clone without a remote, at the commit that was reviewed.
+  Records written after the review (thread messages, plan approvals, rule proposals) are left out.
+- **What it changes**: the app's ledger gets one row per run with the source `review_replay`; they count towards the
+  project's Claude budget. Nothing else in the app's database or repository is written. The reviewer has the usual
+  read-only tools, plus `--restricted` and `--strict-mcp-config`, which the original runs did not have.
+- **What it spends**: at most `--ceiling-usd` (40) over all batches and `--per-run-usd` (1.50) a run. A run starts only
+  when its whole cap still fits; the CLI checks the cap between turns, so the last run can go slightly over. A run whose
+  cost is not known (a timeout, a stop) counts as its whole cap and has no ledger row.
+- **Stopping**: every batch stops by itself; so do Claude's usage limit and three failed reviews in a row. The same
+  command goes on where it stopped. The selection is frozen at the first run, in `<data>/replays/<name>/`.
+- **What is not exact**: prompts were never stored. The app's prompt text is today's; the reviewed commit is recorded only
+  for the last round of a session and told from commit times otherwise; what a merge review had asked for is rebuilt from
+  the owners' verdicts; the second check of a changed instructions file is not replayed, so that one always needs a
+  person. A review whose rebuilt change has other files than the original's is not replayed.
+
 ### Stop reasons
 
 | CLI / process outcome | Run status |

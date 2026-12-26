@@ -43,8 +43,34 @@ export interface Project {
   initializedByUserId?: string;
   /** How many execution sessions of this project may run at once (each in its own git worktree). Absent = default. */
   maxParallelSessions?: number;
+  /** Model and effort of the project's planner and builder. A role without an entry, or an empty one, passes no flag. */
+  roleModels?: Partial<Record<ModelRole, RoleModelSetting>>;
   createdAt: string;
   updatedAt: string;
+}
+
+/** The roles that run Claude and are not playbooks. */
+export const MODEL_ROLES = ["planner", "builder"] as const;
+export type ModelRole = (typeof MODEL_ROLES)[number];
+
+export interface ModelChoice {
+  /** Alias or full id for `claude --model`. Absent: Claude Code's own default. */
+  model?: string;
+  /** For `claude --effort`. Absent: the model's own default. */
+  effort?: PlaybookEffort;
+}
+
+export interface RoleModelSetting extends ModelChoice {
+  updatedAt?: string;
+  updatedByUserId?: string;
+  /** Claude refused this model: the role starts nothing until a person saves the setting again. */
+  refusedAt?: string;
+}
+
+/** What a run was started with. */
+export interface ModelUse extends ModelChoice {
+  /** The model Claude Code said it uses. */
+  reported?: string;
 }
 
 export interface ParentRepositorySubmodule {
@@ -114,6 +140,10 @@ export interface Session {
   claudeRuntimeSessionId?: string;
   claudeSessionId?: string;
   claudeAuthMode?: "cli_login" | "api_key" | "unavailable";
+  /** What the current plan was written with. Absent on plans from before this was recorded. */
+  planModel?: ModelUse;
+  /** What the agent's latest process was started with: a running process keeps it when the setting changes. */
+  agentModel?: ModelUse;
   /** What the agent is doing, kept across restarts so the autopilot can tell finished work from interrupted work. */
   agentTurn?: AgentTurnState;
   /** Set when the autopilot started this session from queued improvement tasks. */
@@ -356,7 +386,6 @@ export interface DocumentationNode {
 }
 
 export interface SystemSettings {
-  defaultAiModel: string;
   // Backward-compatible alias for sourceCodeRoot.
   storagePath: string;
   sourceCodeRoot: string;
@@ -1197,7 +1226,7 @@ export interface AttentionVersion {
 }
 
 /** One Claude spend event; the costs collector aggregates these by day and source. */
-export type ClaudeUsageSource = "playbook" | "session" | "plan" | "investigation" | "reflection" | "other";
+export type ClaudeUsageSource = "playbook" | "session" | "plan" | "investigation" | "reflection" | "review_replay" | "other";
 
 export interface ClaudeUsageRecord {
   id: string;
@@ -1205,6 +1234,10 @@ export interface ClaudeUsageRecord {
   source: ClaudeUsageSource;
   /** The model alias or id the run was asked for, where the caller passed one. */
   model?: string;
+  /** The effort the run was asked for, where the caller passed one. */
+  effort?: PlaybookEffort;
+  /** Session entries add up over restarts: what earlier processes of the same entry were started with, if that differs. */
+  earlierModels?: ModelChoice[];
   costUsd: number;
   usage?: ClaudeTokenUsage;
   refId?: string;

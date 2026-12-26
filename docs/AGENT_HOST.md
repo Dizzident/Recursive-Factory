@@ -67,6 +67,10 @@ that code reaches the host only after the bundle is rebuilt and the host is rede
 `lib/agent-host/protocol.ts`. JSON lines (one object per line, max 8 MiB) over the Unix socket. Every frame carries
 `v` (the protocol version) and `id`.
 
+`HostInfo.features` lists what a host can do beyond the first version without a new protocol number. `model`: it passes
+`options.model` and `options.effort` to the CLI. The app asks for it before each start; without it, a session that has a
+model or effort set is not started and waits, as if the host were unreachable. Update the host to end the wait.
+
 ```
 request   { "v":1, "id":"…", "op":"send", "runtimeSessionId":"…", "text":"…" }
 response  { "v":1, "id":"…", "ok":true, "result":{…} }  |  { …, "ok":false, "error":{ "code":"not_found", "message":"…", "hostProtocol":1 } }

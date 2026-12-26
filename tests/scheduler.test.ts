@@ -70,7 +70,6 @@ describe("scheduler", () => {
   it("does not run jobs when scheduler is disabled", async () => {
     const settings = getSystemSettings();
     updateSystemSettings({
-      defaultAiModel: settings.defaultAiModel,
       storagePath: settings.sourceCodeRoot,
       sourceCodeRoot: settings.sourceCodeRoot,
       runtimeDataRoot: settings.runtimeDataRoot,
@@ -117,7 +116,6 @@ describe("scheduler", () => {
   it("schedules next run at UTC midnight regardless of display timezone", async () => {
     const settings = getSystemSettings();
     updateSystemSettings({
-      defaultAiModel: settings.defaultAiModel,
       storagePath: settings.sourceCodeRoot,
       sourceCodeRoot: settings.sourceCodeRoot,
       runtimeDataRoot: settings.runtimeDataRoot,

@@ -96,11 +96,13 @@ A `github_authorization` record is one user's connection to one account or organ
 | `runtime-sessions/<id>/` (`events.ndjson`, `stdin.ndjson`, `stdout.ndjson`, meta) | agent host and app | conversation logs, folders 0700, files 0600 (`lib/claude/runtime-session-log.ts`). `events.idx` is a root-only sidecar (0600 in the 0700 session folder) holding byte offsets only (`lib/claude/event-log-index.ts`) |
 | `agent-host/state.json` | agent host | conversation states and the pause set; optionally `tempFolders`, the private temp folders made and not yet removed (name, conversation, app session and project ids, uid, gid, time of a failed removal; `../decisions/0054-private-temp-folders.md`) |
 
-A `session` may hold `reflectionRuns` (every reflection run started: requested `model`, `startedAt`, `failed`; entries are added or marked failed, never removed) and a `claude_usage` record may hold `model`. Both are optional, so they came with no upgrade step or version bump: no stored record is rewritten, and older code, which does not read them, behaves as before and keeps them when it copies a session (the `...session` spread, `lib/mock-db.ts:4120` and `:4148`). Both are fields on records project deletion already handles.
+A `session` may hold `reflectionRuns` (every reflection run started: requested `model`, `startedAt`, `failed`; entries are added or marked failed, never removed) and a `claude_usage` record may hold `model`. Both are optional, so they came with no upgrade step or version bump: no stored record is rewritten, and older code, which does not read them, behaves as before and keeps them when it copies a session (the `...session` spread, `lib/mock-db.ts:4144` and `:4172`). Both are fields on records project deletion already handles.
+
+A `project` holds `roleModels` (`planner`, `builder`: optional `model` and `effort`, who saved it and when, and `refusedAt` while Claude refuses the model; `setRoleModel` and `setRoleModelRefused`, `lib/mock-db.ts`). A `session` may hold `planModel` and `agentModel` (what the current plan was written with, and what the agent's latest process was started with, each with the model Claude Code reported). A `claude_usage` record may hold `effort`, and `earlierModels` when a session's one entry adds up processes started with different settings. A run without a model or effort was started without the flag.
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"33"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"34"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version with each step. Each step runs in an immediate transaction, which holds the write lock, and re-reads the version under it, so processes opening the same database at once (the build's page-data workers, the app and the agent host) apply each step once.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -142,6 +144,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"33"`) in `lib/mock-db.
 | 31 | agents removed: new sessions and playbooks carry no `agentId` (no stored record changes; agent records and version notes are left unused, not deleted). Bumped so older code, which expects an agent on every record, does not run on the database |
 | 32 | the `decision_rule` record type and the optional decision fields `reasonCodes` and `ownersAllApproved`; no stored record changes. Bumped so older code, which would not revoke a deleted project's rules, does not run on the database |
 | 33 | accounts have a `kind` (existing ones become `person`) and the operator's account `u-operator` is added, with membership of `p-recursive-factory` where that project exists; an operator account that exists is left as it is. Optional `answeredByKind` and `actorKind`: no stored answer or audit entry changes. Bumped because the step rewrites stored records, and so that older code, which records no kind, does not run on the database |
+| 34 | every project gets `roleModels`: model and effort of its planner and builder, `claude-opus-5-6` at `high` for a role that has no entry; an entry that exists, an empty one included, is kept, and no playbook changes. Bumped because the step rewrites stored records, and because older code would start both roles without the setting |
 
 ## Id allocation
 
