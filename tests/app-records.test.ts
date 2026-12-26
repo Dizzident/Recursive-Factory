@@ -696,6 +696,40 @@ describe("when the record commit failed and the app stopped before the branch mo
   });
 });
 
+describe("two merges prepared at once, in two processes", REAL_GIT, () => {
+  it("writes a note once: the loser's release does not make the winner's note wait again", () => {
+    const repo = setupRepo();
+    branch(repo, "rf/session-a", (dir) => write(dir, "a.txt", "a\n"));
+    branch(repo, "rf/session-b", (dir) => write(dir, "b.txt", "b\n"));
+    const a = acceptedSession("rf/session-a");
+    const b = acceptedSession("rf/session-b");
+    noteForLog(PROJECT, "s-elsewhere", "A note waiting for the next entry.");
+    const real = recordGit(repo);
+    const base = git(repo, "rev-parse", "HEAD");
+    git(repo, "branch", "rf/integration", base);
+    const mergeOf = (name: string, parent: string) => git(repo, "commit-tree", `${git(repo, "rev-parse", `rf/session-${name}^{tree}`)}`, "-p", parent, "-p", `rf/session-${name}`, "-m", `Integrate ${name}`);
+    const mergeA = mergeOf("a", base);
+    const mergeB = mergeOf("b", base);
+    // Both start from the same rf/integration: each takes the waiting note.
+    const first = startRecords({ projectId: PROJECT, git: real, before: base, mergeCommit: mergeA, session: getSessionById(a)!, facts: { kind: "app", mergeCommit: mergeA } });
+    const second = startRecords({ projectId: PROJECT, git: real, before: base, mergeCommit: mergeB, session: getSessionById(b)!, facts: { kind: "app", mergeCommit: mergeB } });
+    git(repo, "update-ref", "refs/heads/rf/integration", first.target, base);
+    first.settle(true);
+    // The second loses the compare-and-swap.
+    second.settle(false);
+
+    branch(repo, "rf/session-c", (dir) => write(dir, "c.txt", "c\n"), "rf/integration");
+    const c = acceptedSession("rf/session-c");
+    const mergeC = mergeOf("c", first.target);
+    const third = startRecords({ projectId: PROJECT, git: real, before: first.target, mergeCommit: mergeC, session: getSessionById(c)!, facts: { kind: "app", mergeCommit: mergeC } });
+    git(repo, "update-ref", "refs/heads/rf/integration", third.target, first.target);
+    third.settle(true);
+    const log = logAt(repo);
+    expect(log.split("A note waiting for the next entry.").length - 1).toBe(1);
+    expect(listAppLogNotes(PROJECT, { waiting: true })).toEqual([]);
+  });
+});
+
 describe("the log file checked against the records", REAL_GIT, () => {
   it("names an entry that is in the file twice, so a changed copy cannot hide behind an exact one", async () => {
     const repo = setupRepo();

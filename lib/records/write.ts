@@ -52,6 +52,8 @@ export interface PreparedRecords {
   /** Earlier pending entries whose commit never reached rf/integration. */
   notLanded: string[];
   noteIds: string[];
+  /** Notes a landed entry already wrote, with that entry, whose mark another merge took or cleared. */
+  relinked: Array<{ noteId: string; entryId: string }>;
   /** What a person should look at: the log file lost or changed entries, holds others, or could not be read. */
   problems: string[];
   /** Why no record commit was made, when one should have been. */
@@ -240,7 +242,7 @@ export interface RecordInput {
 export function prepareRecords(input: RecordInput): PreparedRecords {
   const { projectId, git, before, mergeCommit, session } = input;
   const at = input.now ?? new Date();
-  const result: PreparedRecords = { entries: [], rewritten: [], landed: [], notLanded: [], noteIds: [], problems: [] };
+  const result: PreparedRecords = { entries: [], rewritten: [], landed: [], notLanded: [], noteIds: [], relinked: [], problems: [] };
   const all = listAppLogEntries(projectId);
   // A pending entry whose record commit rf/integration does not hold never landed: the branch did not move to it.
   const pending = all.filter((entry) => entry.status === "pending");
@@ -261,7 +263,16 @@ export function prepareRecords(input: RecordInput): PreparedRecords {
 
   // Notes for other sessions, in their own entries; this session's go in its entry.
   // Notes of an entry that never landed wait again (startRecords releases them too).
-  const waiting = listAppLogNotes(projectId).filter((note) => !note.entryId || result.notLanded.includes(note.entryId));
+  // A note a landed entry already wrote never waits again, even when a merge that ran beside it (another process) took or
+  // cleared its mark: it is linked back to that entry.
+  const written = new Map<string, string>();
+  for (const entry of landedOrKept) for (const noteId of entry.noteIds ?? []) written.set(noteId, entry.id);
+  const notes = listAppLogNotes(projectId);
+  for (const note of notes) {
+    const by = written.get(note.id);
+    if (by && note.entryId !== by) result.relinked.push({ noteId: note.id, entryId: by });
+  }
+  const waiting = notes.filter((note) => !written.has(note.id) && (!note.entryId || result.notLanded.includes(note.entryId)));
   const mine = waiting.filter((note) => note.sessionId === session.id);
   const others = new Map<string, AppLogNoteRecord[]>();
   for (const note of waiting.filter((entry) => entry.sessionId !== session.id)) others.set(note.sessionId ?? "", [...(others.get(note.sessionId ?? "") ?? []), note]);
@@ -297,6 +308,7 @@ export function prepareRecords(input: RecordInput): PreparedRecords {
   ];
   add({ id, projectId, sessionId: session.id, rendered: renderEntry(buildEntry(id, at, sessionFields(session, input.facts, ownNotes), previous)), mergeCommit });
   result.noteIds.push(...mine.map((note) => note.id));
+  result.entries[result.entries.length - 1].noteIds = [...result.noteIds];
 
   // The indexes the project keeps, from the merge's tree; written only where they change.
   const generated = [...(input.generated ?? []), ...generatedIndexes(git, before, mergeCommit), ...generatedPlan(git, mergeCommit, projectId)].filter((entry) => blobAt(git, mergeCommit, entry.path)?.content !== entry.content);
@@ -373,6 +385,7 @@ export function startRecords(input: RecordInput): StartedRecords {
   }
   // Their notes go to the next entry instead (this merge's, if they are this session's).
   releaseAppLogNotes(input.projectId, prepared.notLanded);
+  for (const { noteId, entryId: by } of prepared.relinked) markAppLogNotes([noteId], by);
   for (const id of prepared.landed) {
     const entry = byId.get(id);
     if (entry) saveAppLogEntry({ ...entry, status: "written" });

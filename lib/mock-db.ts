@@ -7052,6 +7052,8 @@ export interface AppLogEntryRecord {
   mergeCommit?: string;
   recordCommit?: string;
   head?: string;
+  /** The notes this merge's commit writes (all its entries), saved on its own entry: once that landed, they never wait again. */
+  noteIds?: string[];
   createdAt: string;
   updatedAt: string;
 }
