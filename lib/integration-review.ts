@@ -19,6 +19,7 @@ import {
   readCommitChange,
   reversalNote,
   reviewChangeAsOwner,
+  settleWeakeningByOwners,
   withIntegrationRequests
 } from "@/lib/playbooks/owner-review";
 import type { ChangeSet, OwnerDecisionSummary, OwnerMatch } from "@/lib/playbooks/owner-review";
@@ -86,6 +87,8 @@ export interface MergeReviewInput {
   owner?: OwnerRunDeps;
   /** Changed approval rules the owners may settle: then they are asked about this merge whatever was accepted before. */
   settle?: SettleQuestion;
+  /** True only when the merge was read whole and does nothing on the must-ask list that no person answered. */
+  mustAskFree?: boolean;
 }
 
 /** Room for one owner's longest request with the owner's name before it. */
@@ -203,6 +206,7 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   logReuseShadow(input, { record, heldBefore, change, matches, protectedFiles });
 
   const decisions = await askOwners(input, input.settle ? { ...change, settle: input.settle } : change, matches);
+  settleWeakeningByOwners(decisions, { projectId, sessionId: session.id, where: "Merge", commit: input.merged, mustAskFree: input.mustAskFree === true });
   const combined = combineOwnerDecisions(decisions);
   logger.info("integration review finished", { ...context, owners: decisions.map((decision) => `${decision.ownerName}:${decision.decision}`) });
   // An owner told of unread content must escalate; an approval that did not is not relied on.

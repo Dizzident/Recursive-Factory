@@ -918,6 +918,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       if (!atMerge.length || settle || getSessionById(session.id)?.integrationState?.reacceptanceRequired) review = await reviewMergedChange({
         session,
         settle,
+        mustAskFree: mustAsk.length === 0,
         path,
         before,
         merged: mergedCommit,

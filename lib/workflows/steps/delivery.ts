@@ -7,7 +7,7 @@ import { getAttentionItem, getSessionById, listPlaybooks } from "@/lib/mock-db";
 import { CLOSED_SENTENCES } from "@/lib/session-status";
 import { isSlotReserved } from "@/lib/parallel/capacity";
 import { QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
-import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, withIntegrationRequests } from "@/lib/playbooks/owner-review";
+import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, settleWeakeningByOwners, withIntegrationRequests } from "@/lib/playbooks/owner-review";
 import { reviewUnlessUnchanged } from "@/lib/playbooks/review-reuse";
 import type { ChangeSet, OwnerDecisionSummary, OwnerGateResult, PreviousRound } from "@/lib/playbooks/owner-review";
 import { claimPlanning, releasePlanningClaims } from "@/lib/workflows/planning-claims";
@@ -268,7 +268,7 @@ export const ownerReview = guarded(async (context, bag) => {
     outcome: combined.status === "changes_requested" ? "request_changes" : combined.status === "escalate" ? "escalate" : "pass",
     summary: decisions.map((decision) => `${decision.ownerName} ${decision.decision.replace("_", " ")}: ${decision.summary}`).join("\n"),
     reasons: combined.status === "changes_requested" ? combined.reasons : undefined,
-    data: { decisions, files: change.files, judged: change.judged, runIds: decisions.flatMap((decision) => decision.passRunIds ?? decision.runId ?? []) }
+    data: { decisions, files: change.files, judged: change.judged, mustAskFree: change.mustAskFree === true, runIds: decisions.flatMap((decision) => decision.passRunIds ?? decision.runId ?? []) }
   };
 });
 
@@ -291,13 +291,16 @@ export const acceptance = guarded(async (context, bag) => {
   const decisions: OwnerDecisionSummary[] = [];
   const files = new Set<string>();
   let unreadable = false;
+  // Whether every review read a change that does nothing on the must-ask list that no person answered.
+  let mustAskFree = true;
   // What each owner step judged; the reviews only count as approval of one commit when all judged the same.
   const judged: Array<JudgedChange | undefined> = [];
   // Where "*others" stands in for the Quality Manager, a blocked or cancelled one leaves it unasked too.
   const standsIn = !hasOwnReviewStep(context.run.steps, QUALITY_MANAGER_TEMPLATE_KEY) && listPlaybooks({ projectIds: [context.run.projectId] }).some((playbook) => playbook.templateKey === QUALITY_MANAGER_TEMPLATE_KEY);
   for (const review of reviews) {
-    const data = review.state.data as { decisions?: OwnerDecisionSummary[]; files?: string[]; unreadable?: boolean; judged?: JudgedChange } | undefined;
+    const data = review.state.data as { decisions?: OwnerDecisionSummary[]; files?: string[]; unreadable?: boolean; judged?: JudgedChange; mustAskFree?: boolean } | undefined;
     if (data?.decisions?.length) judged.push(data.judged);
+    if (data?.decisions?.length && data.mustAskFree !== true) mustAskFree = false;
     unreadable ||= Boolean(data?.unreadable);
     decisions.push(...(data?.decisions ?? []));
     data?.files?.forEach((file) => files.add(file));
@@ -312,6 +315,10 @@ export const acceptance = guarded(async (context, bag) => {
   // The same order whichever review finished first.
   const order = ownerMatches(run.projectId, [...files]).map((match) => match.playbook.id);
   decisions.sort((a, b) => order.indexOf(a.ownerId) - order.indexOf(b.ownerId));
+  // The owners settle a loosening Security judged not exploitable when none of them disagrees (policy.md section 7), and
+  // only about one commit that every review judged.
+  const one = sameJudged(judged);
+  if (!unreadable) settleWeakeningByOwners(decisions, { projectId: run.projectId, sessionId, where: "Finished work", commit: one?.commit, mustAskFree: mustAskFree && Boolean(one) });
   const review: OwnerGateResult = unreadable
     ? { status: "escalate", decisions: [], summary: "The app could not read what this work changed, so the owners could not review it.", recommendation: "Look at the session's branch yourself." }
     : decisions.length

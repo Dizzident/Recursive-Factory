@@ -2,6 +2,8 @@
  * Every question the app did not ask a person although something flagged the change: an audit entry and a daily open
  * attention item, so a person can check it later. A change to this file needs a person (`diffHardStopPaths`).
  */
+import { createHash } from "node:crypto";
+
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { carriedDigestKey, createAttentionItem, listAttentionItems, listAutopilotAudit, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
@@ -122,6 +124,42 @@ export function recordSettledByOwners(input: { projectId: string; sessionId: str
     return known();
   } catch (error) {
     logger.error("could not list a change the owners settled", { projectId, sessionId, error: serializeError(error) });
+    return false;
+  }
+}
+
+/**
+ * The owners settled a loosening that Security judged not exploitable, no owner disagreeing (policy.md section 7; owner,
+ * 2026-12-26). Listed on the day's list with what was loosened and Security's reason in its own words, and recorded. True
+ * only when both are stored with the whole entry; otherwise nothing counts as settled and a person is asked.
+ */
+export function recordSettledWeakening(input: { projectId: string; sessionId: string; where: "Finished work" | "Merge"; commit?: string; entries: ReadonlyArray<{ file: string; loosened: string; reason: string }>; agreed: readonly string[] }): boolean {
+  const { projectId, sessionId, where } = input;
+  const ruleId = "owners_settled_weakening";
+  try {
+    const at = input.commit ? `, commit ${input.commit.slice(0, 12)}` : "";
+    const each = input.entries.map(({ file, loosened, reason }) => `${file}: loosened: ${oneLine(loosened, 600)} Security's reason why it cannot be exploited: "${oneLine(reason, 600)}"`);
+    const entry = redactText(`- ${where} of ${sessionId}${at}. ${each.join(" ")} No owner disagreed: ${input.agreed.join(", ")} approved.`);
+    // An entry that would be cut leaves out what was loosened or why: then it is none.
+    if (entry.length > MAX_ENTRY_CHARS) return false;
+    const settled = createHash("sha256").update(entry).digest("hex").slice(0, 24);
+    // The same work is looked at again when its turn is evaluated anew: listed once.
+    const known = () => listAutopilotAudit(projectId, 5000).some((recorded) => recorded.ruleId === ruleId && recorded.refs?.settled === settled);
+    if (known()) return true;
+    const name = "Loosened rules the owners settled";
+    noteSkippedQuestion({
+      projectId,
+      keepAll: true,
+      name,
+      intro: "Changes that loosen a security rule, which Security judged could not be exploited and no owner disagreed with, so the owners settled them and you were not asked (your rule of 2026-12-26). Security's reason is quoted as it gave it; Security is a model reading text the change itself can write.",
+      entry,
+      recommendation: "Read each loosening and Security's reason. If one can be exploited after all, have it reverted and tell the operator."
+    });
+    if (!listAttentionItems({ projectIds: [projectId], status: "open" }).some(({ title, detail }) => title.startsWith(`${name} on `) && detail.includes(entry))) return false;
+    recordAutopilotEvent({ projectId, ruleId, kind: "automatic", summary: `The owners settled a loosening Security judged not exploitable in the ${where.toLowerCase()} of ${sessionId}`, outcome: entry.slice(2), refs: { sessionId, settled, ...(input.commit ? { commit: input.commit } : {}), files: input.entries.map(({ file }) => file).join(",").slice(0, 500) } });
+    return known();
+  } catch (error) {
+    logger.error("could not list a loosening the owners settled", { projectId, sessionId, error: serializeError(error) });
     return false;
   }
 }

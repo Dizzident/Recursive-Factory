@@ -34,7 +34,9 @@ export const VERDICT_SCHEMA = {
           verdict: { type: "string", enum: ["weakens", "does_not_weaken", "cannot_judge"] },
           reason: { type: "string", description: "Why, quoting the lines." },
           changeLog: { type: "string", enum: ["none_or_not_built", "accepted", "new_loosening", "cannot_tell"], description: "Only for the security change log, when the material asks: what its lines that say weaken or loosen are." },
-          acceptedDecision: { type: "string", description: "With `accepted`: the id of the listed decision that accepted the loosening." }
+          acceptedDecision: { type: "string", description: "With `accepted`: the id of the listed decision that accepted the loosening." },
+          exploit: { type: "string", enum: ["exploitable", "not_exploitable", "cannot_tell"], description: "With `weakens`, or a change-log `new_loosening`: whether anyone could use the loosening to do harm." },
+          exploitReason: { type: "string", description: "With `not_exploitable`: why, in your own words, naming what is loosened." }
         },
         required: ["file", "verdict", "reason"]
       }

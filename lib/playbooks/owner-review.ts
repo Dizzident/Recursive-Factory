@@ -6,13 +6,14 @@ import { requestDecisionAgain } from "@/lib/autonomy/decisions";
 import { GATE_CODE_FILES } from "@/lib/autonomy/policy";
 import { compareWithAcceptance, latestAcceptance } from "@/lib/autonomy/acceptance-carry";
 import type { CarryReview, Comparison } from "@/lib/autonomy/acceptance-carry";
-import { recordClearedWeakening } from "@/lib/autonomy/skipped-questions";
+import { recordClearedWeakening, recordSettledWeakening } from "@/lib/autonomy/skipped-questions";
 import { HARDENING_ARGS, resolveGitMode, runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { handBackBranch } from "@/lib/integration-handback";
 import { INTEGRATION_BRANCH, REVIEW_RULE_INSTRUCTION } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
+import { openMustAsk } from "@/lib/must-ask/gate";
 import { settleQuestion, settleText } from "@/lib/must-ask/settle";
 import type { SettleAnswer, SettleQuestion } from "@/lib/must-ask/settle";
 import { MAX_FILE_CHARS, instructionsPath, isInstructionsFile, setInstructionCandidate } from "@/lib/playbooks/builder-instructions";
@@ -40,8 +41,8 @@ import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { findOwnersForPaths, isOwnerPlaybook, matchesAny } from "@/lib/playbooks/ownership";
 import { QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { MAX_APPROVAL_NOTE_CHARS, listPersonPlanApprovals } from "@/lib/playbooks/plan-decisions";
-import { classifyDiffPolicyChange, saysWeakening } from "@/lib/playbooks/policy-diff";
-import { decideWeakening, weakeningQuestion } from "@/lib/playbooks/weakening-clearance";
+import { classifyDiffPolicyChange, saysWeakening, splitDiffLines } from "@/lib/playbooks/policy-diff";
+import { decideWeakening, onlyForOwners, weakeningQuestion } from "@/lib/playbooks/weakening-clearance";
 import type { DocumentFinding, WeakeningVerdict } from "@/lib/playbooks/weakening-clearance";
 import { REDACTED } from "@/lib/logging/redaction-patterns";
 import { capText, oneLine, quote, redactText, truncateAtSentence } from "@/lib/playbooks/text";
@@ -96,6 +97,8 @@ export interface ChangeSet {
   sinceAcceptance?: Extract<Comparison, { ok: true }>;
   /** Set when the change alters approval rules the owners may settle (lib/must-ask/settle.ts): each is asked for verdicts. */
   settle?: SettleQuestion;
+  /** True only when the change was read whole and does nothing on the must-ask list that no person answered (lib/must-ask/gate.ts). */
+  mustAskFree?: boolean;
 }
 
 export interface OwnerDecisionSummary {
@@ -153,6 +156,14 @@ export interface OwnerDecisionSummary {
   settling?: SettleAnswer;
   /** The verdicts as given; only `settling` is relied on. */
   placeVerdicts?: PlaceVerdict[];
+  /**
+   * Set on the Security owner's escalation when its only reason is a loosening Security judged not exploitable, in a review
+   * it approved and saw whole (weakening-clearance.ts). The owners may then settle it: `settleWeakeningByOwners`, which is
+   * the only thing that turns this escalation into an approval.
+   */
+  ownersMaySettle?: { entries: Array<{ file: string; loosened: string; reason: string }>; cleared: Array<{ file: string; lines: string[]; reason: string }> };
+  /** Set when the owners settled the loosening this escalation was about (`settleWeakeningByOwners`). */
+  settledWeakening?: true;
 }
 
 export type OwnerGateResult =
@@ -260,8 +271,11 @@ export async function readSessionChange(sessionId: string, runner: GitRunner, mo
     const sinceAcceptance = await sinceAcceptanceOf(sessionId, judged.commit, runner, mode);
     const baseTip = await objectId(range.git, ["rev-parse", "--verify", `${base}^{commit}`]);
     const session = getSessionById(sessionId)!;
-    const settle = await settleQuestion(session, (args) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args, timeoutMs: GIT_TIMEOUT_MS, maxStdoutBytes: MAX_READ_BYTES }), { from: judged.from, to: judged.commit });
-    return { ...read, judged, ...(baseTip ? { baseTip } : {}), ...(sinceAcceptance ? { sinceAcceptance } : {}), ...(settle ? { settle } : {}) };
+    const git = (args: string[]) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args, timeoutMs: GIT_TIMEOUT_MS, maxStdoutBytes: MAX_READ_BYTES });
+    const settle = await settleQuestion(session, git, { from: judged.from, to: judged.commit });
+    // An unread change is an open effect itself (`unread:`), so this is false then.
+    const mustAskFree = (await openMustAsk(session, git, { from: judged.from, to: judged.commit })).length === 0;
+    return { ...read, judged, mustAskFree, ...(baseTip ? { baseTip } : {}), ...(sinceAcceptance ? { sinceAcceptance } : {}), ...(settle ? { settle } : {}) };
   }
   return undefined;
 }
@@ -401,6 +415,50 @@ export function reversalNote(decisions: readonly OwnerDecisionSummary[]): string
   return names.length ? `${names.join(", ")} marked a request that reverses an earlier one, so it is not acted on by itself: a person decides.` : "";
 }
 
+/**
+ * The owners settle a loosening without the project's owner (docs/security/policy.md section 7; owner, in chat on
+ * 2026-12-26: "If Security says a loosened rule can't be exploited and no owner disagrees, the owners settle it. You'd see
+ * it in the daily digest."). Turns the Security owner's escalation into an approval only when all of this holds:
+ * - it is the only escalation marked for the owners (`ownersMaySettle`: Security approved, saw the whole change, judged
+ *   each loosening `not_exploitable` with a reason, in a document the owners may settle; weakening-clearance.ts);
+ * - the change does nothing on the must-ask list that no person answered, and was read whole (`mustAskFree`);
+ * - every other owner asked about the change approved it, was shown all of its area, and none marked anything; and at
+ *   least one of them besides Security was shown each loosened file;
+ * - it is listed on the day's list, with what was loosened and Security's reason, and recorded (`recordSettledWeakening`).
+ * Otherwise every decision stays as it is, and a person is asked. Changes `decisions` in place.
+ */
+export function settleWeakeningByOwners(decisions: OwnerDecisionSummary[], context: { projectId: string; sessionId: string; where: "Finished work" | "Merge"; commit?: string; mustAskFree: boolean }): void {
+  const marked = decisions.filter((decision) => decision.ownersMaySettle);
+  if (!marked.length) return;
+  const [security] = marked;
+  const others = decisions.filter((decision) => decision !== security);
+  const files = security.ownersMaySettle!.entries.map(({ file }) => file);
+  const why = (() => {
+    if (marked.length > 1 || !security.security || security.decision !== "escalate") return "more than one review asked for it";
+    if (!context.mustAskFree) return "the change also does something on the list of what only you decide, or could not be read whole";
+    if (!others.length) return "no other owner looked at the change";
+    const disagree = others.filter((decision) => decision.decision !== "approve" || decision.unseen?.length || decision.weakens?.length || decision.folderUnverified || decision.reversal || decision.sensitiveCode);
+    if (disagree.length) return `${disagree.map((decision) => decision.ownerName).join(", ")} did not approve it without a doubt`;
+    if (!files.every((file) => others.some((decision) => decision.files?.includes(file)))) return "no other owner was shown every loosened file";
+    return undefined;
+  })();
+  if (why) {
+    security.summary = `${security.summary} The owners could not settle the loosening themselves: ${why}.`;
+    return;
+  }
+  const agreed = others.map((decision) => decision.ownerName);
+  if (!recordSettledWeakening({ projectId: context.projectId, sessionId: context.sessionId, where: context.where, commit: context.commit, entries: security.ownersMaySettle!.entries, agreed })) {
+    security.summary = `${security.summary} The owners could not settle the loosening themselves: it could not be put on your daily list.`;
+    return;
+  }
+  recordClearedWeakening({ projectId: context.projectId, sessionId: context.sessionId, where: "Finished work", cleared: security.ownersMaySettle!.cleared });
+  logger.info("the owners settled a loosening Security judged not exploitable", { projectId: context.projectId, sessionId: context.sessionId, files });
+  security.decision = "approve";
+  security.settledWeakening = true;
+  security.summary = `The owners settled a loosening Security judged not exploitable (${files.join(", ")}); it is on your daily list. ${security.summary}`;
+  delete security.recommendation;
+}
+
 export function combineOwnerDecisions(decisions: OwnerDecisionSummary[]): OwnerGateResult {
   const changes = decisions.filter((d) => d.decision === "request_changes");
   const unverified = decisions.some((d) => d.folderUnverified);
@@ -512,6 +570,7 @@ export async function reviewFinishedWork(sessionId: string, runner: GitRunner, d
   for (const match of matches) {
     decisions.push(await reviewChangeAsOwner(sessionId, match, change, deps, "", previous, { coverUnseen: true }));
   }
+  settleWeakeningByOwners(decisions, { projectId, sessionId, where: "Finished work", commit: change.judged?.commit, mustAskFree: change.mustAskFree === true });
   logger.info("owner review finished", { projectId, sessionId, owners: decisions.map((d) => `${d.ownerName}:${d.decision}`) });
   return { ...combineOwnerDecisions(decisions), files: change.files, ...(change.judged ? { judged: change.judged } : {}) } as OwnerGateResult;
 }
@@ -1079,7 +1138,7 @@ export async function reviewChangeAsOwner(
   const documents = (isSecurityOwner ? change.files : match.owned.filter((candidate) => matchesAny(match.playbook.ownedPaths, candidate))).filter((file) => SECURITY_DOCUMENT_PATH.test(file));
   const findings: DocumentFinding[] = documents.map((file) => {
     const result = classifyDiffPolicyChange(file, change.diffs[file] ?? "");
-    return { file, hard: result.hard, said: result.said, flagged: result.flagged, reasons: result.direction === "weakens" ? result.reasons : [] };
+    return { file, hard: result.hard, said: result.said, flagged: result.flagged, reasons: result.direction === "weakens" ? result.reasons : [], removesLines: splitDiffLines(change.diffs[file] ?? "").removed.length > 0 };
   });
   const question = isSecurityOwner && findings.length ? weakeningQuestion(findings) : undefined;
   // Read before the review, so what is citable is what Security was shown.
@@ -1224,6 +1283,7 @@ export async function reviewChangeAsOwner(
     contextWasCut(notes, previous) ||
     (version?.content !== undefined && redactText(version.content).length > MAX_FILE_CHARS);
   const verdict = decideWeakening({
+    ownersMaySettle: true,
     documents: findings.map((finding) => (unread.includes(finding.file) ? { ...finding, problem: "was not read" } : hidden.includes(finding.file) ? { ...finding, problem: "was not shown in full to the reviewer" } : finding)),
     securityOwner: isSecurityOwner,
     ownAnswer,
@@ -1236,7 +1296,9 @@ export async function reviewChangeAsOwner(
   const remaining = approved ? verdict.remaining : verdict.remaining.filter((entry) => entry.verdict);
   const weakens = remaining.filter((entry) => !unread.includes(entry.file)).map((entry) => `${entry.file} ${entry.why}`);
   const notRead = approved ? unread : [];
-  if (weakens.length) {
+  // A loosening the owners may settle still escalates here; whether they all agree is known only with every answer.
+  const forOwners = approved && !notRead.length && onlyForOwners({ remaining });
+  if (weakens.length && !forOwners) {
     const asked = decision.decision === "request_changes" && decision.reasons?.length ? ` It also asked for changes: ${everyReason(decision).join("; ")}` : "";
     decision.decision = "escalate";
     decision.weakens = weakens;
@@ -1277,6 +1339,15 @@ export async function reviewChangeAsOwner(
     };
   }
   await gateInstructions(sessionId, match.playbook as Playbook, change, approved, decision, deps, uncovered);
+  if (forOwners) {
+    // Last, so that nothing else this review found can be settled with it: only an approval that stayed one, with all shown.
+    const settleable = decision.decision === "approve" && !decision.security?.notShown;
+    decision.decision = "escalate";
+    decision.weakens = weakens;
+    decision.summary = `This change weakens a security policy, or may (${weakens.join(" | ")}). ${decision.summary}`;
+    decision.recommendation = "Only approve this if you really want the policy relaxed; otherwise ask for the change to be reverted.";
+    if (settleable) decision.ownersMaySettle = { entries: remaining.map((entry) => ({ file: entry.file, loosened: entry.ownersMay!.loosened, reason: entry.ownersMay!.reason })), cleared: verdict.cleared };
+  }
   // A count only: a file name is the change's own text.
   if (unseen.length && passes.length === 1) decision.summary = `Partial review (${unseen.length} file${unseen.length === 1 ? "" : "s"} in this owner's area not shown in full). ${decision.summary}`;
   recordDecision(projectId, sessionId, match.playbook as Playbook, decision, `session ${sessionId}`);

@@ -87,7 +87,8 @@ describe("the yes an upgrade needs", () => {
     status: "answered",
     createdAt: "2026-01-01T00:00:00.000Z",
     decision: {
-      answer: { optionId: "accept", answeredByKind: more.kind ?? "person" },
+      // A person's answer names its account and time (lib/must-ask/answers.ts).
+      answer: { optionId: "accept", answeredByKind: more.kind ?? "person", answeredByUserId: "u-admin", answeredAt: "2026-12-26T12:00:00.000Z" },
       mustAsk: [{ item: "deletion", key: `upgrade:x#${STEP}`, what: "x", fingerprint: lossesFingerprint(more.step ?? STEP, more.losses ?? ["rows of records"]) }]
     }
   });

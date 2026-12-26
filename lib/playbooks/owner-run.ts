@@ -172,9 +172,10 @@ function parseWeakeningVerdicts(value: unknown): WeakeningVerdict[] | undefined 
     const verdict: WeakeningVerdict["verdict"] = known && (hasReason || item.verdict === "weakens") ? (item.verdict as WeakeningVerdict["verdict"]) : "cannot_judge";
     const reason = hasReason ? prose(item.reason, 600) : "No usable reason was given.";
     const entryWords = parseChangeLogAnswer(item);
+    const exploit = parseExploit(item);
     const earlier = found.get(file);
     if (!earlier) {
-      found.set(file, { file: redactText(file).slice(0, 300), verdict, reason, ...entryWords });
+      found.set(file, { file: redactText(file).slice(0, 300), verdict, reason, ...entryWords, ...exploit });
       continue;
     }
     const merged: WeakeningVerdict = earlier.verdict === verdict ? { ...earlier } : { ...earlier, verdict: "cannot_judge", reason: "Its entries about this file disagree." };
@@ -182,9 +183,25 @@ function parseWeakeningVerdicts(value: unknown): WeakeningVerdict[] | undefined 
       merged.changeLog = "cannot_tell";
       delete merged.acceptedDecision;
     }
+    // Entries that disagree about whether it can be exploited are not sure of it.
+    if (earlier.exploit !== exploit.exploit || earlier.exploitReason !== exploit.exploitReason) {
+      merged.exploit = "cannot_tell";
+      delete merged.exploitReason;
+    }
     found.set(file, merged);
   }
   return [...found.values()];
+}
+
+/**
+ * Whether Security says the loosening can be exploited. Only `not_exploitable` with a visible reason of its own counts;
+ * anything else, a missing or unknown value included, is `cannot_tell`.
+ */
+function parseExploit(item: Record<string, unknown>): Pick<WeakeningVerdict, "exploit" | "exploitReason"> {
+  const { exploit } = item;
+  if (exploit === "exploitable") return { exploit };
+  if (exploit !== "not_exploitable") return exploit === undefined || exploit === null ? {} : { exploit: "cannot_tell" };
+  return hasVisibleText(str(item.exploitReason, 600)) ? { exploit, exploitReason: prose(item.exploitReason, 600) } : { exploit: "cannot_tell" };
 }
 
 /** What an entry says about the change log's "weaken"/"loosen" lines; anything unclear is `cannot_tell`. */
