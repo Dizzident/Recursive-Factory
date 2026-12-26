@@ -4,11 +4,13 @@
  * again. Step summaries and the thread carry counts only; the text is in the members-only owners' chat.
  */
 import { getLogger } from "@/lib/logging/logger";
-import { listImprovementTasks } from "@/lib/mock-db";
+import { checkSpend } from "@/lib/autonomy/guards";
+import { loadPolicy } from "@/lib/autonomy/policy-store";
+import { getPlaybook, listImprovementTasks } from "@/lib/mock-db";
 import { postOwnersChat } from "@/lib/owners-chat";
 import type { ChatPost } from "@/lib/owners-chat";
 import { listConsultableOwners } from "@/lib/playbooks/consult";
-import { JOINT_BUDGET_USD } from "@/lib/playbooks/joint-review";
+import { JOINT_BUDGET_USD, jointBudgetUsd } from "@/lib/playbooks/joint-review";
 import type { JointChairOutput, JointKind, JointReplyOutput, JointResponse } from "@/lib/playbooks/joint-review";
 import { createOwnerRun, executeOwnerRun, guardOwnerRun } from "@/lib/playbooks/owner-run";
 import { truncateAtSentence } from "@/lib/playbooks/text";
@@ -48,7 +50,14 @@ interface CallState {
 
 const active = (runId: string) => ACTIVE_RUN.includes(getRun(runId)!.status);
 
-/** Calls each owner once, in parallel. A call that does not happen or does not answer means "did not take part". */
+const projectSpendCheck = (projectId: string, estimateUsd: number) => checkSpend(loadPolicy(projectId).rules, projectId, estimateUsd);
+
+/**
+ * Calls each owner once. Calls run side by side while the run's and the project's budgets can pay for all of them at their
+ * limits, and for the chair after them; a call that does not fit waits until another one has finished and its real cost is
+ * known. When not even the dearest call fits, nobody is called. A call that does not happen or does not answer means "did
+ * not take part".
+ */
 async function callOwners(context: StepContext, bucket: Bucket, kind: JointKind, calls: readonly Call[]): Promise<Record<string, OwnerResult>> {
   const { run, step, deps, remember } = context;
   const saved = stepData<CallState & Partial<Record<Bucket, Record<string, OwnerResult>>>>(getRun(run.id)!, step.id);
@@ -56,35 +65,88 @@ async function callOwners(context: StepContext, bucket: Bucket, kind: JointKind,
   const pending = { ...saved.pending };
   const runIds = [...(saved.runIds ?? [])];
   const save = () => remember({ data: { [bucket]: { ...results }, pending: { ...pending }, runIds: [...runIds] } });
-  const cap = JOINT_BUDGET_USD[kind];
+  const chairUsd = kind === "joint_chair" ? 0 : JOINT_BUDGET_USD.joint_chair;
+  const keyOf = (owner: Playbook) => `${bucket}:${owner.id}`;
+  const skip = (owner: Playbook, status: OwnerResult["status"]) => {
+    results[owner.id] = { status, runId: pending[keyOf(owner)] };
+    save();
+    logger.warn("owner did not take part", { projectId: run.projectId, runId: run.id, playbookId: owner.id, call: bucket, status });
+  };
+  // The limits of the calls under way, whose cost is not recorded yet.
   let reserved = 0;
+  const fits = (cap: number) => {
+    const estimate = reserved + cap + chairUsd;
+    return runCostUsd(getRun(run.id)!) + estimate <= run.budgetUsd && projectSpendCheck(run.projectId, estimate).outcome !== "ask";
+  };
 
-  await Promise.all(
-    calls.map(async ({ owner, question, material }) => {
-      if (results[owner.id]) return;
-      const key = `${bucket}:${owner.id}`;
-      const skip = (status: OwnerResult["status"]) => {
-        results[owner.id] = { status, runId: pending[key] };
-        save();
-        logger.warn("owner did not take part", { projectId: run.projectId, runId: run.id, playbookId: owner.id, call: bucket, status });
-      };
-      // A call that was under way when the app stopped is not paid for a second time.
-      if (pending[key]) return skip("interrupted");
-      if (!active(run.id)) return;
-      if (runCostUsd(getRun(run.id)!) + reserved + cap > run.budgetUsd) return skip("budget");
-      if (guardOwnerRun({ ...owner, budget: { ...owner.budget, maxBudgetUsd: reserved + cap } })) return skip("refused");
-      const record = createOwnerRun({ playbookId: owner.id, record: { kind, asker: { type: "system" }, question }, material });
-      if (!record) return skip("failed");
-      reserved += cap;
-      pending[key] = record.id;
-      runIds.push(record.id);
+  const open: Call[] = [];
+  for (const call of calls) {
+    if (results[call.owner.id]) continue;
+    // A call that was under way when the app stopped is not paid for a second time.
+    if (pending[keyOf(call.owner)]) skip(call.owner, "interrupted");
+    else open.push(call);
+  }
+  // The dearest first: when that one cannot be paid for, the round is not begun with only some of the owners.
+  open.sort((a, b) => jointBudgetUsd(kind, b.owner) - jointBudgetUsd(kind, a.owner));
+  const begun = Object.values(results).some((result) => result.runId);
+  const running = new Set<Promise<void>>();
+
+  for (const [index, { owner: listed, question, material }] of open.entries()) {
+    // Read again after a wait: the call is made with the limit the owner has by then.
+    let owner = getPlaybook(listed.id);
+    while (owner && active(run.id) && !fits(jointBudgetUsd(kind, owner)) && running.size) {
+      await Promise.race(running);
+      owner = getPlaybook(listed.id);
+    }
+    if (!active(run.id)) break;
+    if (!owner) {
+      skip(listed, "failed");
+      continue;
+    }
+    const cap = jointBudgetUsd(kind, owner);
+    if (!fits(cap)) {
+      if (index === 0 && !begun) {
+        for (const call of open) skip(call.owner, "budget");
+        break;
+      }
+      skip(owner, "budget");
+      continue;
+    }
+    if (guardOwnerRun({ ...owner, budget: { ...owner.budget, maxBudgetUsd: reserved + cap + chairUsd } })) {
+      skip(owner, "refused");
+      continue;
+    }
+    const record = createOwnerRun({ playbookId: owner.id, record: { kind, asker: { type: "system" }, question }, material });
+    if (!record) {
+      skip(owner, "failed");
+      continue;
+    }
+    reserved += cap;
+    pending[keyOf(owner)] = record.id;
+    runIds.push(record.id);
+    save();
+    const call = executeOwnerRun(record.id, deps.owner).then((outcome) => {
+      reserved -= cap;
+      results[listed.id] = outcome.ok && outcome.joint ? { status: "ok", runId: record.id, output: outcome.joint } : { status: "failed", runId: record.id };
       save();
-      const outcome = await executeOwnerRun(record.id, deps.owner);
-      results[owner.id] = outcome.ok && outcome.joint ? { status: "ok", runId: record.id, output: outcome.joint } : { status: "failed", runId: record.id };
-      save();
-    })
-  );
+    });
+    const settled: Promise<void> = call.finally(() => running.delete(settled));
+    running.add(settled);
+  }
+  await Promise.all(running);
   return results;
+}
+
+/**
+ * Why a review is not begun: what it could cost (each owner's review and first reply at that owner's limit, and the chair,
+ * but never more than the run's budget) does not fit the project's daily or monthly budget. The second round of replies is
+ * left out: only an open objection needs it, and without it the objection stays open.
+ */
+function whyNotBegun(context: StepContext, owners: readonly Playbook[]): string | undefined {
+  const { run } = context;
+  const most = JOINT_BUDGET_USD.joint_chair + 2 * owners.reduce((total, owner) => total + owner.budget.maxBudgetUsd, 0);
+  const spend = projectSpendCheck(run.projectId, Math.min(most, run.budgetUsd));
+  return spend.outcome === "ask" ? spend.reason : undefined;
 }
 
 /** Posts to the chat, unless the run has been cancelled. */
@@ -121,6 +183,13 @@ export const review: StepHandler = async (context) => {
   const { run, step, deps, remember } = context;
   const owners = ownersOf(context);
   if (!owners.length) return { status: "done", outcome: "failed", summary: "This project has no owner to review it." };
+
+  const begun = Boolean(stepData<CallState>(getRun(run.id)!, step.id).runIds?.length);
+  const refusal = begun ? undefined : whyNotBegun(context, owners);
+  if (refusal) {
+    post(context, { ...fromApp, key: "not-begun", text: `The owners' review did not begin and nothing was spent on it. ${refusal}` });
+    return { status: "done", outcome: "failed", summary: `The review did not begin: it may not fit the project's budget. ${refusal}` };
+  }
 
   const inputs = collectReviewInputs(run, deps);
   const before = reviewData(getRun(run.id)!);

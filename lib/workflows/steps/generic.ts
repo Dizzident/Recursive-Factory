@@ -1,5 +1,5 @@
 import { checkSpend } from "@/lib/autonomy/guards";
-import { requestDecision } from "@/lib/autonomy/decisions";
+import { requestDecisionAgain } from "@/lib/autonomy/decisions";
 import { answeredSentence } from "@/lib/autonomy/labels";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { getAttentionItem, getPlaybookRun, listPlaybookRuns, listPlaybooks } from "@/lib/mock-db";
@@ -106,7 +106,8 @@ export const ask: StepHandler = ({ run, step, state }) => {
       ? { status: "done", outcome: "pass", summary: answeredSentence(answer, topic === "merge" ? "merged the work" : "deployed it") }
       : { status: "done", outcome: "failed", summary: `The ${topic} was declined.` };
   }
-  const { item } = requestDecision({
+  // Asked without a stored question: the step runs for the first time or anew, so an earlier answer is not about it.
+  const { item } = requestDecisionAgain({
     projectId: run.projectId,
     dedupeKey: `workflow:${run.id}:${step.id}:${state.rounds}`,
     title: topic === "merge" ? `Merge the reviewed work: ${run.title}` : `Deploy the merged work: ${run.title}`,

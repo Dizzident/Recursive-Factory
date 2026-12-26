@@ -4,13 +4,19 @@
  */
 import { normalizeRepoPath } from "@/lib/playbooks/ownership";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
+import type { Playbook } from "@/lib/types";
 
 export const JOINT_KINDS = ["joint_review", "joint_reply", "joint_chair"] as const;
 export type JointKind = (typeof JOINT_KINDS)[number];
 export const isJointKind = (kind: string): kind is JointKind => (JOINT_KINDS as readonly string[]).includes(kind);
 
-/** The most one call may spend, USD: a guard against a runaway call. */
-export const JOINT_BUDGET_USD: Record<JointKind, number> = { joint_review: 1.5, joint_reply: 0.5, joint_chair: 1 };
+/** The most the chair's call may spend, USD: more than the Team Manager's own limit, which could cut its summary off. */
+export const JOINT_BUDGET_USD = { joint_chair: 1 } as const;
+
+/** The most one call may spend: the chair's fixed cap, or the owner's own limit for its review and its replies. */
+export function jointBudgetUsd(kind: JointKind, owner: Pick<Playbook, "budget">): number {
+  return kind === "joint_chair" ? JOINT_BUDGET_USD.joint_chair : owner.budget.maxBudgetUsd;
+}
 
 export const MAX_FINDINGS = 10;
 export const MAX_COMMENTS = 20;

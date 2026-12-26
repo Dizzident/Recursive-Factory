@@ -71,11 +71,11 @@ function ownSession(sessionId: string, jobId: string): Session | undefined {
   return session?.planJob?.id === jobId ? session : undefined;
 }
 
-function fail(sessionId: string, jobId: string, error: string, authUnavailable = false): void {
+function fail(sessionId: string, jobId: string, error: string, why: Pick<PlanJob, "authUnavailable" | "stoppedAtCap"> = {}): void {
   const session = ownSession(sessionId, jobId);
   if (!session) return;
   patchSession(sessionId, {
-    planJob: { ...session.planJob!, state: "failed", error: redactText(error), ...(authUnavailable ? { authUnavailable } : {}), updatedAt: new Date().toISOString() }
+    planJob: { ...session.planJob!, state: "failed", error: redactText(error), ...why, updatedAt: new Date().toISOString() }
   });
 }
 
@@ -166,7 +166,7 @@ async function runPlanJob(sessionId: string, jobId: string, requestId: string): 
     if (!stillWanted(sessionId, jobId)) return;
     if (!result.ok) {
       logger.info("plan job failed", { ...context, planError: result.reason, authUnavailable: result.authUnavailable });
-      fail(sessionId, jobId, result.reason, result.authUnavailable);
+      fail(sessionId, jobId, result.reason, { ...(result.authUnavailable ? { authUnavailable: true } : {}), ...(result.stoppedAtCap ? { stoppedAtCap: true } : {}) });
       return;
     }
     // A person approves this plan, so an owner that could not be consulted is named in it.

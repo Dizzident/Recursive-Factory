@@ -32,7 +32,9 @@ export const VERDICT_SCHEMA = {
         properties: {
           file: { type: "string", description: "The file's path as listed." },
           verdict: { type: "string", enum: ["weakens", "does_not_weaken", "cannot_judge"] },
-          reason: { type: "string", description: "Why, quoting the lines." }
+          reason: { type: "string", description: "Why, quoting the lines." },
+          changeLog: { type: "string", enum: ["none_or_not_built", "accepted", "new_loosening", "cannot_tell"], description: "Only for the security change log, when the material asks: what its lines that say weaken or loosen are." },
+          acceptedDecision: { type: "string", description: "With `accepted`: the id of the listed decision that accepted the loosening." }
         },
         required: ["file", "verdict", "reason"]
       }

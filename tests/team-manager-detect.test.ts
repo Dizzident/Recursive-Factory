@@ -6,7 +6,7 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { recordFailure } from "@/lib/autonomy/guards";
 import { pauseDispatch } from "@/lib/dispatch/pause";
 import { writeDispatcherStatus } from "@/lib/dispatch/status";
-import { createImprovementTaskFromPlaybook, patchImprovementTask, patchSession } from "@/lib/mock-db";
+import { createImprovementTaskFromPlaybook, patchImprovementTask, getSessionById, patchSession } from "@/lib/mock-db";
 import { detectStuck } from "@/lib/team-manager/detect";
 import type { FindingKind } from "@/lib/team-manager/detect";
 import { saveRun } from "@/lib/workflows/store";
@@ -80,6 +80,8 @@ describe("stuck work", () => {
     const planning = session({ status: "refining" });
     patchSession(planning.id, { planJob: { id: "job-1", state: "failed", error: "Planner timed out", requesterId: "u-admin", refinement: "", queuedAt: "x", updatedAt: "x" } });
     expect(found("plan_failed", later(0))[0]).toMatchObject({ targetId: planning.id, state: "job:job-1", operation: "retry_plan" });
+    patchSession(planning.id, { planJob: { ...getSessionById(planning.id)!.planJob!, stoppedAtCap: true } });
+    expect(found("plan_failed", later(0))[0]).not.toHaveProperty("operation");
   });
 
   it("finds plans that fail the same way twice, not ones that fail differently", () => {

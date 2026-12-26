@@ -11,10 +11,11 @@
 // It reads the app's database and repository and writes neither, except ledger rows with the source "review_replay".
 // See docs/PLAYBOOKS.md, "Replaying an owner's reviews on another model".
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import Database from "better-sqlite3";
 
 /** Every flag the reviews are started with that `claude --help` lists. A CLI without one would be running something else. */
 const REQUIRED_FLAGS = ["--model", "--effort", "--max-budget-usd", "--json-schema", "--allowedTools", "--disallowedTools", "--append-system-prompt", "--no-session-persistence", "--restricted", "--strict-mcp-config"];
@@ -65,26 +66,23 @@ const stateDir = join(dataRoot, "replays", values.name);
 const paths = { liveDb, liveRepo: join(codeRoot, values.project, "repo"), stateDir };
 if (!existsSync(liveDb)) stop(`There is no database at ${liveDb}. Run this inside the app container.`);
 
-const lock = join(stateDir, "lock");
-function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === "EPERM";
-  }
-}
-if (existsSync(lock)) {
-  const pid = Number(readFileSync(lock, "utf8"));
-  if (pid && pid !== process.pid && alive(pid)) stop(`This replay is already running (process ${pid}).`);
+// One process a replay. The lock is a SQLite write lock held until this process ends: taking it is one step, and the
+// system lets go of it when the process dies, so there is no stale lock to judge. It lies beside the replay's folder,
+// so deleting the folder does not delete a lock somebody else is waiting for.
+mkdirSync(join(dataRoot, "replays"), { recursive: true, mode: 0o700 });
+const lock = new Database(join(dataRoot, "replays", `${values.name}.lock`), { timeout: 0 });
+try {
+  lock.exec("BEGIN EXCLUSIVE");
+} catch (error) {
+  if (error?.code !== "SQLITE_BUSY") throw error;
+  stop("This replay is already running.");
 }
 if (values.delete) {
   rmSync(stateDir, { recursive: true, force: true });
-  print(`Removed ${stateDir}. Its ledger rows stay.`);
+  print(`Removed ${stateDir}. Its ledger rows and an empty lock file stay.`);
   process.exit(0);
 }
 mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-if (!values.report) writeFileSync(lock, String(process.pid), { mode: 0o600 });
 
 // Before any app code is loaded: its database and code root are private ones from here on.
 const privateCode = mkdtempSync(join(tmpdir(), "rf-replay-"));
@@ -151,9 +149,8 @@ try {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
   code = 1;
 } finally {
-  // Both were made by this process.
+  // Made by this process.
   rmSync(privateCode, { recursive: true, force: true });
-  if (!values.report) rmSync(lock, { force: true });
 }
 // The app code keeps timers open: a script that stays alive would act as a second app process.
 process.exit(code);

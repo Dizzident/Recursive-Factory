@@ -73,19 +73,48 @@ export function reportedAnother(asked: string | undefined, reported: readonly st
   return !reported.some((model) => (wanted.startsWith("claude-") ? model.toLowerCase().startsWith(wanted) : model.toLowerCase().includes(wanted)));
 }
 
-/**
- * Whether a FAILED run's text says that the model does not exist or may not be used. The phrases are those in the
- * Claude CLI 2.1.358 and the API's not-found error; how the CLI wraps them was not tried with a real call. Anything not
- * recognised stays an ordinary failure. Never ask this about a run that succeeded: agents write about models too.
- */
-export function isModelRefusal(text: string | undefined): boolean {
-  if (!text) return false;
-  return (
-    /issue with the selected model|session's model cannot be used/i.test(text) ||
-    /\bmodel\b[^\n]{0,120}(may not exist|does not exist|not have access to it|is not available on your)/i.test(text) ||
-    /not_found_error[^\n]{0,120}\bmodel:/i.test(text)
-  );
+/** The set model as the CLI may write it: a provider can add to an id, and an alias stands for an id that has its name in it. */
+function namesModel(text: string, asked: string | undefined): boolean {
+  const wanted = asked?.replace(/\[.*$/, "").toLowerCase();
+  if (!wanted) return false;
+  const written = text.toLowerCase();
+  return wanted.includes("-") ? written.includes(wanted) : new RegExp(`\\bclaude-[\\w.-]*${wanted.replace(/[^a-z0-9]/g, "\\$&")}`).test(written);
 }
+
+/**
+ * Why a FAILED run's text says that its model cannot be used: "refused" when Claude does not accept the model that was
+ * asked for, "settings" when a settings file the run read is the likely cause. The phrases are those in the Claude CLI
+ * 2.1.358 and the API's not-found error; how the CLI wraps them was not tried with a real call. Anything not recognised
+ * stays an ordinary failure. `crashed`: the text is what a process without a result wrote to stderr, which can be about
+ * anything, so it must name the asked model or "selected model". Never ask this about a run that succeeded: agents
+ * write about models too.
+ */
+export function modelRefusal(text: string | undefined, asked: string | undefined, crashed = false): "refused" | "settings" | undefined {
+  if (!text) return undefined;
+  if (/session's model cannot be used/i.test(text)) return "settings";
+  // A settings file can map the asked model to another one: the refusal then names a model nobody set here.
+  const selected = /issue with the selected model \(([^)\n]+)\)/i.exec(text)?.[1];
+  if (selected && asked && !namesModel(selected, asked) && selected.toLowerCase() !== asked.toLowerCase()) return "settings";
+  const named = namesModel(text, asked);
+  if (crashed && !named && !/selected model/i.test(text)) return undefined;
+  const refused =
+    /issue with the selected model|invalid model name/i.test(text) ||
+    /not_found_error[^\n]{0,120}\bmodel:/i.test(text) ||
+    (/may not exist|does not exist|not have access to it/i.test(text) && named) ||
+    (/is not available (to this account|on your )/i.test(text) && (named || /\bmodel\b/i.test(text)));
+  return refused ? "refused" : undefined;
+}
+
+/** What a person reads when settings, and not the account, are the likely reason. `heldFor`: the setting that waits after repeated failures. */
+export function modelSettingsSentence(model: string | undefined, heldFor?: string): string {
+  const what = `Claude could not use ${model ? `the model "${model}"` : "its default model"}${heldFor ? "" : " in this run"}. The likely cause is a settings file, not the account: "availableModels" or "modelOverrides" there can rule a model out or replace it. An agent can write such a file in its working folder (.claude/settings.json or .claude/settings.local.json), so look at who added it.`;
+  return heldFor
+    ? `${what} It happened in ${SETTINGS_FAILURES_BEFORE_HOLD} runs in a row, so every run may read it, for example because the file was merged. Correct the file, or, if there is none, choose another model for ${heldFor}, and save there.`
+    : `${what} Only this run is affected; other work goes on.`;
+}
+
+/** After this many runs in a row that a settings file kept from using the model, the role waits for a person. */
+export const SETTINGS_FAILURES_BEFORE_HOLD = 2;
 
 /** What a person reads when a model is refused. `setting` names where the model is set. */
 export function modelRefusedSentence(model: string | undefined, setting: string): string {

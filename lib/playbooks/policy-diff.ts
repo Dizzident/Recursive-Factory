@@ -15,6 +15,11 @@ export interface PolicyDiffResult {
 export interface DocPolicyDiffResult extends PolicyDiffResult {
   /** Reasons that always need a person, whatever an owner says (weakening-clearance.ts). Also in `reasons`. */
   hard: string[];
+  /**
+   * Added change-log lines that say "weaken" or "loosen" in plain letters. Not hard: Security's verdict may clear them
+   * (weakening-clearance.ts). Also in `flagged`; their reason is in `reasons`.
+   */
+  said: string[];
   /** Every added line the word check matched: a hint the Security owner must judge, never a clearance by itself. */
   flagged: string[];
 }
@@ -83,16 +88,28 @@ const mayDisguise = (word: string) =>
       [...stem].every((letter, at) => word[start + at] === letter || word.charCodeAt(start + at) > 127)
     )
   );
-const saysWeakening = (line: string) => {
+export const saysWeakening = (line: string) => {
   // Accents and invisible characters go first, so neither splits a word.
   const plain = normalize(line.normalize("NFKD").replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}\p{M}]/gu, ""));
   return SAYS_WEAKENING.test(plain) || plain.split(/[^\p{L}]+/u).some(mayDisguise);
 };
 
-/** Lines of the change log that say the change weakens or loosens something. */
-function ownWeakeningReasons(path: string, added: readonly string[]): string[] {
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{M}]/u;
+/**
+ * The word is there as written, markdown emphasis aside: no invisible or combining character anywhere in the line, and no
+ * letter outside ASCII in a word that could stand for a stem. Anything else is disguised, and nothing clears it.
+ */
+const isPlain = (line: string) => {
+  const unmarked = line.replace(/[`*_]/g, "");
+  if (INVISIBLE.test(unmarked) || !SAYS_WEAKENING.test(unmarked)) return false;
+  return unmarked.split(/[^\p{L}]+/u).every((word) => !mayDisguise(word.toLowerCase()) || [...word].every((letter) => letter.charCodeAt(0) < 128));
+};
+
+/** Lines of the change log that say the change weakens or loosens something, and whether any of them is disguised. */
+function ownWeakening(path: string, added: readonly string[]): { reasons: string[]; said: string[]; disguised: boolean } {
   const said = CHANGE_LOG.test(path) ? added.filter(saysWeakening) : [];
-  return said.length ? [`adds a change-log line that says it weakens or loosens something (${said[0].slice(0, 80)})`] : [];
+  const reasons = said.length ? [`adds a change-log line that says it weakens or loosens something (${said[0].slice(0, 80)})`] : [];
+  return { reasons, said, disguised: !said.every(isPlain) };
 }
 
 /** The threat model lists known risks; it grants nothing, so its entries are read as risks, not rules. */
@@ -147,16 +164,20 @@ export function classifyDocPolicyChange(path: string, removed: readonly string[]
   }
   const removedRules = dropped.filter((line) => STRICT_WORDS.test(line));
   if (removedRules.length && !isHostList) reasons.push(`removes ${removedRules.length} rule line${removedRules.length === 1 ? "" : "s"} (${removedRules[0].slice(0, 80)})`);
-  reasons.push(...ownWeakeningReasons(path, added));
-  // Everything found so far is hard: what the word match below adds is only a hint.
-  const hard = [...reasons];
+  // Everything found so far is hard, and so is a disguised change-log line. A plain one is for Security to judge.
+  const own = ownWeakening(path, added);
+  const hard = own.disguised ? [...reasons, ...own.reasons] : [...reasons];
+  const said = own.disguised ? [] : own.said;
+  reasons.push(...own.reasons);
   // Wider than the reason below: a line that also says "never" or "must not" is still for Security to judge.
-  const flagged = checkedAdded.filter((line) => RELAXING_WORDS.test(line));
-  const relaxed = flagged.filter((line) => !/^#/.test(line) && !/\bnever\b|\bmust not\b|\bmay not\b|\bnot allowed\b/i.test(line));
+  const matched = checkedAdded.filter((line) => RELAXING_WORDS.test(line));
+  // The change-log lines lead, so Security is asked about them even when the list is long.
+  const flagged = [...said, ...matched.filter((line) => !said.includes(line))];
+  const relaxed = matched.filter((line) => !/^#/.test(line) && !/\bnever\b|\bmust not\b|\bmay not\b|\bnot allowed\b/i.test(line));
   if (relaxed.length) reasons.push(`adds ${relaxed.length} line${relaxed.length === 1 ? "" : "s"} that allow or relax something (${relaxed[0].slice(0, 80)})`);
-  if (reasons.length) return { direction: "weakens", reasons, hard, flagged };
+  if (reasons.length) return { direction: "weakens", reasons, hard, said, flagged };
   const strengthened = checkedAdded.some((line) => STRICT_WORDS.test(line) || (isHostList && /^[-*]\s+\S/.test(line)));
-  return { direction: strengthened ? "tightens" : "neutral", reasons: strengthened ? ["adds rules or host safety list entries"] : [], hard, flagged };
+  return { direction: strengthened ? "tightens" : "neutral", reasons: strengthened ? ["adds rules or host safety list entries"] : [], hard, said, flagged };
 }
 
 /** Classifies a unified diff of one file of the owner's security documents. */
@@ -166,9 +187,10 @@ export function classifyDiffPolicyChange(path: string, diff: string): DocPolicyD
   const header = parseDiff(diff).header.join("\n");
   if (/^new file mode /m.test(header) || /^--- \/dev\/null$/m.test(header)) {
     const { added } = splitDiffLines(diff);
-    const hard = ownWeakeningReasons(path, added);
+    // A change log that did not exist has no earlier entries to read the line against: it always asks.
+    const hard = ownWeakening(path, added).reasons;
     const flagged = added.filter((line) => RELAXING_WORDS.test(line));
-    return { direction: hard.length ? "weakens" : "neutral", reasons: hard.length ? hard : [`${path} is a new document; its owner reviews its content`], hard, flagged };
+    return { direction: hard.length ? "weakens" : "neutral", reasons: hard.length ? hard : [`${path} is a new document; its owner reviews its content`], hard, said: [], flagged };
   }
   const { removed, added } = splitDiffLines(diff);
   return classifyDocPolicyChange(path, removed, added);

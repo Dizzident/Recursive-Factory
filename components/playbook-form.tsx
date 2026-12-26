@@ -1,15 +1,16 @@
 import { ModelFields } from "@/components/model-fields";
 import { COLLECTOR_DESCRIPTIONS } from "@/lib/playbooks/collectors";
 import { CATEGORY_LABELS, PLAYBOOK_CATEGORIES } from "@/lib/playbooks/form";
+import { NEW_PLAYBOOK_COSTS } from "@/lib/playbooks/validation";
 import { PLAYBOOK_COLLECTOR_IDS } from "@/lib/types";
 import type { Playbook, Project } from "@/lib/types";
 
 const DEFAULTS: Pick<Playbook, "category" | "trigger" | "collectors" | "windowHours" | "budget"> = {
   category: "monitoring",
-  trigger: { kind: "manual" },
   collectors: ["app_logs"],
   windowHours: 24,
-  budget: { maxBudgetUsd: 0.5, maxTurns: 10, timeoutMinutes: 10 }
+  trigger: NEW_PLAYBOOK_COSTS.trigger,
+  budget: NEW_PLAYBOOK_COSTS.budget
 };
 
 const label = "block text-xs uppercase tracking-wider text-accent";

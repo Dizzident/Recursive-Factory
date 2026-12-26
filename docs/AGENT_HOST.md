@@ -69,7 +69,8 @@ that code reaches the host only after the bundle is rebuilt and the host is rede
 
 `HostInfo.features` lists what a host can do beyond the first version without a new protocol number. `model`: it passes
 `options.model` and `options.effort` to the CLI. The app asks for it before each start; without it, a session that has a
-model or effort set is not started and waits, as if the host were unreachable. Update the host to end the wait.
+model or effort set is not started and waits (`HostOutdated`, `lib/agent-host/client.ts`): no failure is counted, and other work on the host
+goes on. Update the host to end the wait.
 
 ```
 request   { "v":1, "id":"…", "op":"send", "runtimeSessionId":"…", "text":"…" }
@@ -253,7 +254,7 @@ deploy script exists.
 
 Both scripts are run by the **operator** on the server, never by an agent (agents have no Docker access). The host updater (`HOST_UPDATER.md`) runs neither: it only reports that a newer version waits.
 
-**Both scripts** first run `scripts/exposure-guard.mjs`: a deploy that would open the app to more places than the owner approved stops before anything is built, and the app asks the owner (`decisions/0056-must-ask-by-effect.md`). It is given the very words the script then starts the containers with. It runs on the server and needs `node` there.
+**Both scripts** first run `scripts/exposure-guard.mjs`: a deploy that would open the app to more places than the owner approved stops before anything is built, and the app asks the owner (`decisions/0057-must-ask-by-effect.md`). It is given the very words the script then starts the containers with. It runs on the server and needs `node` there.
 
 **Web only** — `scripts/deploy-web.sh`: build, `docker compose up -d --no-deps --force-recreate app`, wait for the port,
 print the host status as the new app sees it. The host and every conversation keep running; the new app reconnects to

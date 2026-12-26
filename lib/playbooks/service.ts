@@ -1,7 +1,7 @@
 import { createPlaybook, deletePlaybook, setPlaybookEnabled, updatePlaybook } from "@/lib/mock-db";
 import type { PlaybookValidation } from "@/lib/mock-db";
 import { approveProposal, rejectProposal } from "@/lib/playbooks/proposals";
-import type { DecisionResult } from "@/lib/playbooks/proposals";
+import type { DecisionResult, ProposalDecider } from "@/lib/playbooks/proposals";
 import { syncPlaybookSchedules } from "@/lib/playbooks/schedule";
 import { restorePlaybookVersion } from "@/lib/playbooks/versions";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
@@ -53,8 +53,8 @@ export function restoreVersionAndSchedule(playbookId: string, versionNumber: num
 }
 
 /** Approving a proposal applies it as a new version; the schedule may have changed. */
-export function approveProposalAndSchedule(proposalId: string, userId: string): DecisionResult {
-  const result = approveProposal(proposalId, userId);
+export function approveProposalAndSchedule(proposalId: string, userId: string, decider: ProposalDecider = "automatic"): DecisionResult {
+  const result = approveProposal(proposalId, userId, decider);
   if (result.ok) {
     syncPlaybookSchedules();
   }

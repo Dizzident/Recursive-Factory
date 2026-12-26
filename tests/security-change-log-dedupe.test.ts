@@ -314,7 +314,7 @@ describe("before a queued record task is dispatched", () => {
   ])("asks, and starts nothing, when the check throws on %s", async (_name, dispatch) => {
     const id = recordTask("s-12");
     commitLog(logWith(entry("s-12")));
-    const failing = vi.spyOn(decisions, "requestDecision").mockImplementationOnce(() => {
+    const failing = vi.spyOn(decisions, "requestDecisionAgain").mockImplementationOnce(() => {
       throw new Error("database is locked");
     });
     await dispatch(id);
@@ -331,7 +331,7 @@ describe("before a queued record task is dispatched", () => {
   ])("raises an attention item when it cannot even ask, on %s", async (_name, dispatch) => {
     const id = recordTask("s-12");
     commitLog(logWith(entry("s-12")));
-    const failing = vi.spyOn(decisions, "requestDecision").mockImplementation(() => {
+    const failing = vi.spyOn(decisions, "requestDecisionAgain").mockImplementation(() => {
       throw new Error("database is locked");
     });
     await dispatch(id);
@@ -349,6 +349,26 @@ describe("before a queued record task is dispatched", () => {
     await answerDecision({ itemId: question(id)!.id, user: ADMIN, optionId: "reject" });
     expect(await dispatchApprovedTasks([id], deps)).toMatchObject({ status: "waiting", reason: expect.stringContaining("already has its line") });
     expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it("asks again about a task put back in the queue after a no, and runs it on the later yes", async () => {
+    const id = recordTask("s-12");
+    commitLog(logWith(entry("s-12")));
+    await dispatchApprovedTasks([id], deps);
+    await answerDecision({ itemId: question(id)!.id, user: ADMIN, optionId: "reject" });
+    // While it stands declined, the answer stands too.
+    await dispatchApprovedTasks([id], deps);
+    expect(findDecisionByKey(PROJECT, `recorded_change:${id}:1`)).toBeUndefined();
+    patchImprovementTask(id, { dispatchState: undefined });
+    await dispatchApprovedTasks([id], deps);
+    const second = findDecisionByKey(PROJECT, `recorded_change:${id}:1`)!;
+    expect(second.status).toBe("open");
+    expect(get(id).dispatchState).toBe("blocked");
+    answerDecisionItem(second.id, { optionId: "approve", answeredByUserId: ADMIN.id, answeredAt: new Date().toISOString() });
+    git("branch", "main");
+    giveToProjectUser();
+    expect(await dispatchApprovedTasks([id], deps)).toMatchObject({ status: "dispatched", taskIds: [id] });
+    expect(findDecisionByKey(PROJECT, `recorded_change:${id}:2`)).toBeUndefined();
   });
 
   it("withdraws the unanswered questions about a task it closes", () => {

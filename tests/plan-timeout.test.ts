@@ -9,6 +9,7 @@ vi.mock("@/lib/claude/one-shot", async (importOriginal) => ({
 }));
 
 import { dispatchProject, holdTasksForBudget, launchBatch, waitForPlanningForTests } from "@/lib/autonomy/dispatcher";
+import { answerDecision } from "@/lib/autonomy/decisions";
 import { failureCount } from "@/lib/autonomy/guards";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { setBackgroundJobCapsProvider, waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
@@ -24,6 +25,8 @@ import {
   getImprovementTask,
   getSessionById,
   installOwnerTemplatesForProject,
+  listAttentionItems,
+  listAutopilotAudit,
   patchImprovementTask,
   recordClaudeUsage,
   setProjectMaxParallelSessions,
@@ -295,5 +298,101 @@ describe("the one retry of a timed-out first plan", () => {
     await vi.waitFor(() => expect(getSessionById(session.id)!.planJob?.state).toBe("failed"));
 
     expect(runner.mock.calls.filter(([input]) => input.usageSource === "plan")).toHaveLength(1);
+  });
+});
+
+const stopped = (stopReason: "budget" | "turns", reason: string) => ({ ok: false as const, code: "claude_error" as const, stopReason, costUsd: 5.03, reason: `Claude did not finish successfully: ${reason}` });
+
+describe.each([
+  ["spending cap", "spending cap of $5", stopped("budget", "the run hit its spend limit (error_max_budget_usd)")],
+  ["turn limit", "limit of 50 turns", stopped("turns", "the run hit its turn limit (error_max_turns)")]
+])("a plan that reaches its %s", (_name, limit, capped) => {
+  const questions = (id: string) => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.decision?.action.type === "dispatch_tasks" && item.detail.includes(id));
+  const uncounted = (id: string) => {
+    expect(getImprovementTask(id)!.dispatchAttempts ?? 0).toBe(0);
+    expect(getImprovementTask(id)!.holdUntil).toBeUndefined();
+    expect(failureCount("task", id)).toBe(0);
+  };
+
+  it("asks a person at once about a single task, with what the plan cost, and pays for no other plan before the answer", async () => {
+    const { id } = task("Tidy lib/a.ts");
+    patchImprovementTask(id, { spendApprovedAt: new Date().toISOString() });
+    const planRunner = replies(capped);
+    expect(await dispatchProject(PROJECT, { planRunner, startAgent })).toMatchObject({ status: "asked", code: "decision_pending" });
+    await dispatchProject(PROJECT, { planRunner, startAgent });
+    expect(planRunner).toHaveBeenCalledTimes(1);
+    expect(questions(id)).toHaveLength(1);
+    expect(questions(id)[0].detail).toContain("It cost $5.03.");
+    expect(questions(id)[0].detail).toContain(limit);
+    expect(getImprovementTask(id)).toMatchObject({ status: "queued", dispatchState: "blocked" });
+    // "Allow it" on a budget question was for the plan that is spent.
+    expect(getImprovementTask(id)!.spendApprovedAt).toBeUndefined();
+    uncounted(id);
+  });
+
+  it("plans a single task once more for each answer, and asks a new question when that plan stops too", async () => {
+    const { id } = task("Tidy lib/a.ts");
+    const runner = vi.mocked(runClaudeOneShot);
+    runner.mockClear();
+    runner.mockImplementation(async () => capped);
+    await dispatchProject(PROJECT, { startAgent });
+    const [first] = questions(id);
+    expect(await answerDecision({ itemId: first.id, user: { id: "u-admin", role: "admin" }, optionId: "approve" })).toMatchObject({ ok: true });
+    await waitForPlanningForTests();
+    expect(runner.mock.calls.filter(([input]) => input.usageSource === "plan")).toHaveLength(2);
+    expect(questions(id)).toHaveLength(1);
+    expect(questions(id)[0].id).not.toBe(first.id);
+    uncounted(id);
+    await answerDecision({ itemId: questions(id)[0].id, user: { id: "u-admin", role: "admin" }, optionId: "reject" });
+    expect(getImprovementTask(id)!.dispatchState).toBe("declined");
+  });
+
+  it("sends several tasks back to be planned one by one, with no hold and no counted failure", async () => {
+    const tasks = [task("Tidy lib/a.ts"), task("Also tidy lib/a.ts")];
+    for (const { id } of tasks) patchImprovementTask(id, { spendApprovedAt: new Date().toISOString() });
+    const planRunner = replies(capped, planned);
+    expect(await dispatchProject(PROJECT, { planRunner, startAgent })).toMatchObject({ status: "waiting", code: "held" });
+    for (const { id } of tasks) {
+      expect(planRunner.mock.calls[0][0].prompt).toContain(getImprovementTask(id)!.proposedChange);
+      expect(getImprovementTask(id)).toMatchObject({ status: "queued", planAlone: true, requeuedAfter: "plan_cap" });
+      expect(getImprovementTask(id)!.spendApprovedAt).toBeUndefined();
+      expect(questions(id)).toHaveLength(0);
+      uncounted(id);
+    }
+    expect(listAutopilotAudit(PROJECT)).toContainEqual(expect.objectContaining({ summary: expect.stringContaining(`reached its ${limit}`), outcome: expect.stringContaining("It cost $5.03") }));
+
+    await dispatchProject(PROJECT, { planRunner, startAgent });
+    // One plan a task: the next one covers a single one of them.
+    expect(planRunner).toHaveBeenCalledTimes(2);
+    expect(tasks.map(({ id }) => getImprovementTask(id)!.status).sort()).toEqual(["queued", "testing"]);
+  });
+
+  it("asks nothing about a task that was declined while its plan was written", async () => {
+    const { id } = task("Tidy lib/a.ts");
+    await dispatchProject(PROJECT, { planRunner: vi.fn(async () => (patchImprovementTask(id, { dispatchState: "declined" }), capped)), startAgent });
+    expect(getImprovementTask(id)!.dispatchState).toBe("declined");
+    expect(questions(id)).toHaveLength(0);
+  });
+
+  it("plans the tasks one by one when a revision reached it and the owners send the plan back", async () => {
+    installOwnerTemplatesForProject(PROJECT, { enableSchedules: false });
+    setPolicy("balanced");
+    const oneShot = async (input: ClaudeOneShotInput): Promise<ClaudeOneShotResult> => {
+      const consult = (input.jsonSchema as { required?: string[] }).required?.includes("answer");
+      return { ok: true, text: JSON.stringify(consult ? { answer: "Keep it small.", sources: [], confidence: "high" } : { decision: "request_changes", summary: "No.", reasons: ["Keep per-project users"] }) };
+    };
+    const tasks = [task("Change the sandbox in lib/project-user-runtime.ts"), task("Also change the sandbox in lib/project-user-runtime.ts")];
+    const planRunner = replies(planned, capped);
+    await launchBatch(PROJECT, tasks, { planRunner, startAgent, owner: { oneShot } });
+    expect(planRunner).toHaveBeenCalledTimes(2);
+    for (const { id } of tasks) expect(getImprovementTask(id)).toMatchObject({ status: "queued", planAlone: true, ownerReplans: 1 });
+  });
+
+  it("marks a manual plan, so only a person proposes it again", async () => {
+    vi.mocked(runClaudeOneShot).mockImplementation(async (input) => (input.usageSource === "plan" ? capped : { ok: false, code: "claude_error", reason: "no consult" }));
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Tidy lib/a.ts" });
+    queuePlanJob({ sessionId: session.id, requesterId: "u-admin", refinement: "", requestId: "req-1" });
+    await waitForBackgroundJobsForTests();
+    await vi.waitFor(() => expect(getSessionById(session.id)!.planJob).toMatchObject({ state: "failed", stoppedAtCap: true, error: expect.stringContaining("It cost $5.03.") }));
   });
 });

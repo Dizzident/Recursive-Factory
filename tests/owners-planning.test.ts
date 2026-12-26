@@ -764,7 +764,7 @@ describe("a plan review that saw a cut plan", () => {
 
   it("keeps every planned weakening finding on a cut Security review that says approve", async () => {
     const weakens = ["docs/security/logging.md removes a rule"];
-    const documents = [{ file: "docs/security/logging.md", hard: [], flagged: ["Agents may read the database."], reasons: ["removes a rule"], planned: { removed: [], added: ["x"] } }];
+    const documents = [{ file: "docs/security/logging.md", hard: [], said: [], flagged: ["Agents may read the database."], reasons: ["removes a rule"], planned: { removed: [], added: ["x"] } }];
     const review = await gateOfUnconvertedApproval([codeTask("Tidy the documents")], { ...planned(), filesToModify: 50, owners: { advice: "", unavailable: [], weakens, documents } });
     expect(review.gate.reason).toContain("It would weaken a security policy, or may: docs/security/logging.md removes a rule.");
   });
@@ -831,10 +831,12 @@ describe("splitting a plan that was only partly seen", () => {
   });
 
   it.each([
-    ["without a partial consult", { advice: "", weakens: [], unavailable: [] }],
-    ["with a partial consult", partialOwners()]
-  ])("carries a cut review to every part, %s", async (_name, unavailable) => {
+    ["without a partial consult", () => ({ advice: "", weakens: [], unavailable: [] })],
+    // Built inside the test: while the file loads, the database holds whatever the previous test file left.
+    ["with a partial consult", partialOwners]
+  ])("carries a cut review to every part, %s", async (_name, partial) => {
     owners();
+    const unavailable = partial();
     const tasks = batchTasks(1);
     const { session, review } = await factsFor(tasks, { steps: [LONG_STEP], filesToModify: 50 }, {}, unavailable);
     expect(review.gate.outcome).toBe("ask");

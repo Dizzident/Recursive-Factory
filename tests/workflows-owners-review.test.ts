@@ -24,6 +24,7 @@ import {
   createSession,
   deletePlaybook,
   getImprovementTask,
+  getPlaybook,
   getPlaybookRun,
   inviteUser,
   listAttentionItems,
@@ -32,7 +33,9 @@ import {
   listPlaybookRuns,
   listPlaybooks,
   patchImprovementTask,
+  OPERATOR_USER_ID,
   patchSession,
+  recordClaudeUsage,
   updatePlaybook
 } from "@/lib/mock-db";
 import { postOwnersChat } from "@/lib/owners-chat";
@@ -63,6 +66,8 @@ interface Script {
   /** By default the chair takes every item as proposed. */
   chair?: Ranked[] | "down";
   onCall?: (input: ClaudeOneShotInput) => void;
+  /** What each call really costs; recorded as the app records it. */
+  costUsd?: number;
 }
 
 const whoIs = (input: ClaudeOneShotInput): Who => {
@@ -85,6 +90,10 @@ function fake(script: Script) {
   const oneShot = async (input: ClaudeOneShotInput): Promise<ClaudeOneShotResult> => {
     calls.push(input);
     script.onCall?.(input);
+    if (script.costUsd) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      recordClaudeUsage({ source: "playbook", refId: input.usageRefId!, projectId: PROJECT, costUsd: script.costUsd });
+    }
     const who = whoIs(input);
     let output: unknown;
     if (input.jsonSchema === JOINT_REVIEW_SCHEMA) {
@@ -125,6 +134,7 @@ beforeEach(() => {
   clearQueuedTasks();
 });
 
+const discussDataOf = (run: ReturnType<typeof getRun>) => Object.values((run!.states.discuss.data as { replies1: Record<string, { status: string }> }).replies1).map((result) => result.status);
 const enable = () => saveDefinition({ ...getDefinition(PROJECT, "owners-review")!, enabled: true }, "u-admin", "on");
 
 let sequence = 0;
@@ -197,9 +207,6 @@ describe("the workflow", () => {
     expect(security.askBeforeStart).toBeUndefined();
     expect(chatText()).toContain("Split the scheduler module");
     expect(chat().every((message) => message.runId === run.id && message.runKind === "workflow" && !message.personInfluenced)).toBe(true);
-    // Budgets per call.
-    const budgets = (schema: unknown) => [...new Set(calls.filter((call) => call.jsonSchema === schema).map((call) => call.maxBudgetUsd))];
-    expect([budgets(JOINT_REVIEW_SCHEMA), budgets(JOINT_REPLY_SCHEMA), budgets(JOINT_CHAIR_SCHEMA)]).toEqual([[1.5], [0.5], [1]]);
     // Run records and step details carry counts, not the owners' text.
     const records = JSON.stringify([listPlaybookRuns(owners.security.id), Object.values(run.states).map((state) => state.detail)]);
     expect(records).not.toContain("webhook");
@@ -216,10 +223,122 @@ describe("the workflow", () => {
   });
 
   it("skips calls the run budget cannot pay for and changes nothing with one owner", async () => {
-    const { calls } = await review({ review: { architect: { findings: [{ title: "Split the scheduler module" }] } } }, 1.6);
+    const { calls } = await review({ review: { architect: { findings: [{ title: "Split the scheduler module" }] } }, costUsd: 5 }, 7);
     expect(calls).toHaveLength(1);
     expect(created()).toEqual([]);
     expect(chatText()).toContain("did not take part (budget)");
+  });
+});
+
+describe("what a review may cost", () => {
+  const schemaOf = { review: JOINT_REVIEW_SCHEMA, reply: JOINT_REPLY_SCHEMA, chair: JOINT_CHAIR_SCHEMA };
+  const limits = (calls: ClaudeOneShotInput[], kind: keyof typeof schemaOf) =>
+    Object.fromEntries(calls.filter((call) => call.jsonSchema === schemaOf[kind]).map((call) => [whoIs(call), call.maxBudgetUsd]));
+  const twoFindings = { architect: { findings: [{ title: "Split the scheduler module" }] }, security: { findings: [{ title: "Rate limit the webhook handler" }] } };
+  const setLimit = (who: Who, maxBudgetUsd: number, author = "u-admin") => {
+    const { projectId: _projectId, ...input } = getPlaybook(owners[who].id)!;
+    void _projectId;
+    return updatePlaybook(owners[who].id, { ...input, budget: { ...input.budget, maxBudgetUsd } }, { author });
+  };
+  const spend = (dailyUsd: number, monthlyUsd = 5000) => setPolicy("autonomous", { spend: { dailyUsd, monthlyUsd } });
+
+  it("gives each review and reply its owner's own limit, and the chair its fixed cap", async () => {
+    const { calls } = await review({ review: twoFindings });
+    expect(limits(calls, "review")).toEqual({ architect: 5, security: 1.5, ux: 1.5 });
+    expect(limits(calls, "reply")).toEqual({ architect: 5, security: 1.5, ux: 1.5 });
+    expect(Object.values(limits(calls, "chair"))).toEqual([1]);
+  });
+
+  it("follows a person's change of the limit; the operator cannot raise it", async () => {
+    expect(setLimit("security", 2)).toMatchObject({ ok: true });
+    expect(setLimit("security", 2.5, OPERATOR_USER_ID)).toEqual({ ok: false, errors: ["Only a person can make a playbook cost more."] });
+    expect(setLimit("ux", 1, OPERATOR_USER_ID)).toMatchObject({ ok: true });
+    const { calls } = await review({ review: twoFindings });
+    expect(limits(calls, "review")).toEqual({ architect: 5, security: 2, ux: 1 });
+    expect(limits(calls, "reply")).toEqual({ architect: 5, security: 2, ux: 1 });
+  });
+
+  it("lets a call that does not fit the run's budget yet wait for the others' real cost", async () => {
+    let running = 0;
+    const most: number[] = [];
+    const { run, calls } = await review(
+      {
+        review: twoFindings,
+        costUsd: 0.5,
+        onCall: (input) => {
+          running += input.maxBudgetUsd!;
+          most.push(running);
+          setTimeout(() => (running -= input.maxBudgetUsd!), 1);
+        }
+      },
+      8
+    );
+    expect(calls).toHaveLength(7);
+    expect(chatText()).not.toContain("did not take part");
+    expect(created()).toHaveLength(2);
+    // Never more under way than the run's budget less the chair's $1.
+    expect(Math.max(...most)).toBeLessThanOrEqual(7);
+    expect(run.status).toBe("completed");
+  });
+
+  it("begins no round of replies that cannot pay for its dearest call, keeps the chair's money and changes nothing", async () => {
+    const { run, calls } = await review({ review: twoFindings, costUsd: 1.5 }, 9);
+    expect(calls).toHaveLength(3);
+    expect(discussDataOf(run)).toEqual(["budget", "budget", "budget"]);
+    expect(created()).toEqual([]);
+    expect(chatText()).toContain("Fewer than two owners took part");
+  });
+
+  it.each([
+    ["daily", 11.99, 5000],
+    ["monthly", 1000, 11.99]
+  ])("does not begin when it may not fit the project's %s budget, says so, and begins when it does", async (_name, daily, monthly) => {
+    spend(daily, monthly);
+    const { run, calls } = await review({ review: twoFindings });
+    expect(calls).toHaveLength(0);
+    expect(run.status).toBe("failed");
+    expect(run.states.review.detail).toContain("did not begin");
+    expect(chatText()).toContain("nothing was spent on it");
+    spend(12, 12);
+    expect((await review({ review: twoFindings })).calls).toHaveLength(7);
+  });
+
+  it("begins no round when other work used the project's budget up in the meantime", async () => {
+    spend(13);
+    const { run, calls } = await review({
+      review: twoFindings,
+      onCall: (input) => {
+        if (whoIs(input) === "ux") recordClaudeUsage({ source: "session", refId: "s-other", projectId: PROJECT, costUsd: 9 });
+      }
+    });
+    expect(calls).toHaveLength(3);
+    expect(discussDataOf(run)).toEqual(["budget", "budget", "budget"]);
+    expect(created()).toEqual([]);
+  });
+
+  it("starts by itself once a day at most, also after a run that failed", async () => {
+    enable();
+    spend(1);
+    const definition = getDefinition(PROJECT, "owners-review")!;
+    const first = startFromTrigger(definition, "cron", "cron:1")!;
+    await vi.waitFor(() => expect(getRun(first.id)!.status).toBe("failed"));
+    expect(startFromTrigger(definition, "cron", "cron:2")).toBeUndefined();
+    expect(startFromTrigger(definition, "event", "event:1")).toBeUndefined();
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 24 * 60 * 60_000 });
+    try {
+      expect(startFromTrigger(definition, "cron", "cron:3")).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is not stopped by a run a person started that day", async () => {
+    enable();
+    spend(1);
+    const definition = getDefinition(PROJECT, "owners-review")!;
+    const byHand = startFromTrigger(definition, "manual", "manual:1")!;
+    await vi.waitFor(() => expect(getRun(byHand.id)!.status).toBe("failed"));
+    expect(startFromTrigger(definition, "cron", "cron:1")).toBeDefined();
   });
 });
 

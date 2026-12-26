@@ -30,6 +30,9 @@ export function startFromTrigger(
     return undefined;
   }
   if (kind !== "manual") {
+    // Once a UTC day by itself, whatever its triggers are and however the earlier run ended.
+    const today = new Date().toISOString().slice(0, 10);
+    if (definition.templateKey === OWNERS_REVIEW && listRuns(definition.projectId).some((run) => run.workflowId === definition.id && run.trigger.kind !== "manual" && run.createdAt.startsWith(today))) return undefined;
     if (!isWorkflowActive(definition)) return undefined;
     if (kind !== "cron" && listRuns(definition.projectId).some((run) => run.workflowId === definition.id && ACTIVE_RUN.includes(run.status))) return undefined;
   }

@@ -40,6 +40,21 @@ export class ProtocolMismatch extends Error {
   }
 }
 
+/**
+ * The host answers, but its version cannot do what the app needs. Waits for an administrator's update. It is not
+ * unreachable: other work on it goes on, so it must not start the backoff for a host that is away.
+ */
+export class HostOutdated extends Error {
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return isNamedError(value, "HostOutdated", "code");
+  }
+  readonly code = "agent_host_outdated" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "HostOutdated";
+  }
+}
+
 /** The host understood the request and refused it (unknown conversation, draining, ...). */
 export class HostRequestError extends Error {
   static [Symbol.hasInstance](value: unknown): boolean {

@@ -1,5 +1,5 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { requestDecision } from "@/lib/autonomy/decisions";
+import { requestDecision, requestDecisionAgain } from "@/lib/autonomy/decisions";
 import {
   allowSessionOverBudget,
   budgetQuestionKey,
@@ -79,7 +79,7 @@ export function isRestarting(sessionId: string): boolean {
 
 /**
  * Restarts the agent of an interrupted session. `overBudget` uses up the session's allowance: it covers this one attempt,
- * and is given back only when the agent host was unreachable, so nothing was attempted.
+ * and is given back only when the agent host was unreachable or too old, so nothing was attempted.
  */
 export async function restartSession(
   session: Session,
@@ -93,7 +93,7 @@ export async function restartSession(
   restarting.add(session.id);
   try {
     const started = await (options.start ?? startAgentInBackground)({ sessionId: session.id, message });
-    attempted = started.ok || !started.hostUnreachable;
+    attempted = started.ok || !(started.hostUnreachable || started.hostOutdated);
     return started;
   } finally {
     restarting.delete(session.id);
@@ -203,7 +203,8 @@ export async function recoverInterruptedSessions(deps: RecoveryDeps = {}): Promi
 
     const askForHelp = (reason: string) => {
       const attempts = failureCount("resume", session.id);
-      requestDecision({
+      // "Try again" clears the count, so the same number comes back when it fails as often again.
+      requestDecisionAgain({
         projectId: session.projectId,
         dedupeKey: `resume:${session.id}:${attempts}`,
         title: `Work was interrupted: ${title}`,
@@ -216,7 +217,7 @@ export async function recoverInterruptedSessions(deps: RecoveryDeps = {}): Promi
         ruleId: "escalation",
         link,
         action: { type: "resume_session", sessionId: session.id }
-      });
+      }, { mayBeInProgress: true });
     };
 
     if (checkEscalation(rules, "resume", session.id).outcome === "ask") {
@@ -242,6 +243,12 @@ export async function recoverInterruptedSessions(deps: RecoveryDeps = {}): Promi
         logger.warn("agent host unreachable, recovery postponed", { ...context, reason: started.reason });
         results.push({ sessionId: session.id, outcome: "skipped" });
         break;
+      }
+      if (!started.ok && started.hostOutdated) {
+        // Waits for an update of the host. Other sessions may still start, so the pass goes on.
+        logger.warn("agent host too old, resume postponed", { ...context, reason: started.reason });
+        results.push({ sessionId: session.id, outcome: "skipped" });
+        continue;
       }
       recordFailure("resume", session.id);
       if (started.ok) {
