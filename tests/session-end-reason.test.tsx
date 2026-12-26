@@ -53,7 +53,7 @@ import {
 import { getDb } from "@/lib/db/connection";
 import { collectSessions } from "@/lib/playbooks/collectors/sessions";
 import { computeSessionSuccessRate } from "@/lib/session-metrics";
-import { STOP_ALREADY_FAILED_OUTCOME, STOP_CLOSED_OUTCOME, STOPPED_OUTCOME, sessionLabel } from "@/lib/session-status";
+import { END_SENTENCES, STOP_ALREADY_FAILED_OUTCOME, STOP_CLOSED_OUTCOME, STOPPED_OUTCOME, sessionLabel } from "@/lib/session-status";
 import type { DecisionAction, Session } from "@/lib/types";
 import { PROJECT, clearBusyProject, executingSession } from "./autonomy-helpers";
 
@@ -210,6 +210,9 @@ describe("how a session that ended is shown", () => {
     expect(sessionLabel({ ...stale, closedReason: "split" })).toBe("Closed");
     patchSession(id, { closedReason: "split" });
     expect(listed(await list(reason), id)).toBe(false);
+    const closedPage = await sessionPage(id);
+    expect(closedPage).not.toContain(END_SENTENCES[reason]);
+    expect(topBadge(closedPage)[1]).toBe("Closed");
     patchSession(id, { closedReason: undefined });
     expect(listed(await list(reason), id)).toBe(true);
   });
@@ -299,6 +302,14 @@ describe("when the reason is set and cleared", () => {
     const id = approvedSession(false);
     await answer(question(id, "approve_plan").id, "reject");
     expect(getSessionById(id)?.status).toBe("approved");
+    expect(getSessionById(id)?.endReason).toBeUndefined();
+  });
+
+  it("does not record a decision's rejection of a session that had already failed", async () => {
+    const id = approvedSession();
+    const item = question(id, "approve_plan");
+    transitionSessionStatus(id, "failed", { errorSummary: "Boom" });
+    await answer(item.id, "reject");
     expect(getSessionById(id)?.endReason).toBeUndefined();
   });
 
