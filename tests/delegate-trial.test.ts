@@ -745,9 +745,12 @@ describe("the call", () => {
         }
       })
     );
-    chmodSync(folder, 0o700);
-    // Root removes it all the same.
-    if (process.getuid?.() !== 0) expect(lines).toContain("could not remove the folder of the assistant's call");
+    // The mode stops nobody but an ordinary user: root removes the folder all the same, and what follows holds for both.
+    if (process.getuid?.() === 0) expect(existsSync(folder)).toBe(false);
+    else {
+      chmodSync(folder, 0o700);
+      expect(lines).toContain("could not remove the folder of the assistant's call");
+    }
     expect(stored(first)!.status).toBe("proposed");
     const second = askToStart();
     await scanProject(PROJECT, { runner });
