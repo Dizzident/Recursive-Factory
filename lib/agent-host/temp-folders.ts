@@ -1,5 +1,5 @@
 // Private temp folders of agent conversations: <root>/<random name>, one per conversation, made and removed by the agent
-// host (docs/AGENT_HOST.md, docs/decisions/0052-private-temp-folders.md). The root belongs to the host's user (root in
+// host (docs/AGENT_HOST.md, docs/decisions/0053-private-temp-folders.md). The root belongs to the host's user (root in
 // production) and others may pass through it but not list or change it, so a project user cannot replace an entry in it.
 // Everything inside a conversation's folder belongs to that project's user and is deleted as that user.
 import { spawn } from "node:child_process";

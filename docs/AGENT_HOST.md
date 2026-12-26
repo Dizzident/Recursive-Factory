@@ -138,7 +138,7 @@ this. Replayed `exit` events are informational: only the frame with `final: true
 
 ## Private temp folders
 
-`lib/agent-host/temp-folders.ts`; decision `decisions/0052-private-temp-folders.md`. Each conversation's process gets
+`lib/agent-host/temp-folders.ts`; decision `decisions/0053-private-temp-folders.md`. Each conversation's process gets
 `TMPDIR` set to its own folder, `/run/rft/<32 random hex>` (mode 0700, the project's user). `/run/rft` is 0711 and the
 host's own (root): project users pass through it and cannot list or change it. No compose volume is mounted at `/run`,
 so the folders are in the agent host container's own layer and the web app cannot see them (read from

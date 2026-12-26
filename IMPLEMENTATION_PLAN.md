@@ -1244,3 +1244,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-865 (2): removal after the session ends (its row says completed or failed; a missing or unreadable row keeps the folder), one removal per folder at a time and 10 minutes between a failure and the next try; accepted in the same approval
 - [ ] it-865, person (operator): update the agent host (`scripts/deploy-agent-host.sh`, then `scripts/deploy-web.sh`), then check on the server that `/run/rft` is `drwx--x--x root` and that a finished session's folder disappears. Not done by s-1576
 - [ ] it-865, not checked: the folder-ownership test that needs root (`it.skipIf(!isRoot)` in `tests/agent-host-temp-folders.test.ts`) and a real Claude CLI with this `TMPDIR`
+## it-928: a repeated disk notice updates the open one (s-1568, 2026-12-25)
+
+- [x] it-928 (keys): the app's disk alert passes a key to `createAttentionItem` and updates one open item per filesystem in place
+- [x] it-928 (panel): a changed wording shows "Was: … / Now: …"
+- [x] it-928 (quiet period): a person-closed disk item quiets only the volumes it names, at its severity or lower
+- [ ] it-928 (playbook key matching): not built; not accepted
+- [x] it-928 (docs): decision record, architecture text, known gap and security change-log line
