@@ -105,7 +105,7 @@ describe("review routing", () => {
       step: steps.find((step) => step.id === "acceptance")!,
       bag: {
         turn: { id: getSessionById(session.id)!.agentTurn!.id, state: "idle", endedAt: getSessionById(session.id)!.agentTurn!.endedAt!, subtype: "success", lastText: "Done." },
-        inspection: { branch: "rf/session-x", defaultBranch: "main", commitsAhead: 1, clean: true, dirtyFiles: [], onDefaultBranch: false, typecheck: "passed", tests: "passed", changedFiles: [] }
+        inspection: { branch: "rf/session-x", defaultBranch: "main", commitsAhead: 1, clean: true, dirtyFiles: [], onDefaultBranch: false, typecheck: "passed", tests: "passed", changedFiles: [], commit: JUDGED.commit }
       },
       deps: { finishedWork: deps(ownerVerdicts(all), UI) }
     };

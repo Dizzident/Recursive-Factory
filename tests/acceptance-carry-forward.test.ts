@@ -512,8 +512,9 @@ describe("it asks again, showing what changed since", () => {
     const { session, commitId } = await accepted();
     commit({ "tests/a.test.ts": "it();\n" });
     write(".git/info/grafts", `${git("rev-parse", "HEAD")}\n`);
-    // The session's changed files cannot be told either, so the acceptance is not weighed at all.
-    expect(await expectAsked(session, "The agent says it has finished")).not.toContain("Not carried over");
+    // The session's changed files cannot be told either, so the acceptance is not weighed at all, and what cannot be read
+    // might hold a secret that accepting it publishes: only a person may accept it (decision 0062).
+    expect(await expectAsked(session, "could not read all of what this work changes")).not.toContain("Not carried over");
     handOver();
     expect(await compareWithAcceptance({ session, accepted: commitId, head: git("rev-parse", "HEAD"), runner, mode: "real" })).toMatchObject({ ok: false });
   });

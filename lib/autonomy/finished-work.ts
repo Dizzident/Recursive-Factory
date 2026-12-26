@@ -17,7 +17,7 @@ import { buildHandBackMessage, handBackDetail, INTEGRATION_BRANCH, isCommitId, i
 import { handBackBranch, refreshHandBack } from "@/lib/integration-handback";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
-import { allowedFingerprints, describeMustAsk, mustAskRule, openMustAsk, takesEffectWhenPushed } from "@/lib/must-ask/gate";
+import { describeMustAsk, mustAskRule, openMustAsk, takesEffectWhenPushed } from "@/lib/must-ask/gate";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
 import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
@@ -810,7 +810,9 @@ export async function concludeFinishedTurn(
   /** `fromPoints`: the reason only repeats what the owners said. */
   /** Work whose files cannot be told counts. */
   const touchesProtected = () => inspection.changedFiles === undefined || diffHardStopPaths([...(review.status === "none" ? [] : (review.files ?? [])), ...inspection.changedFiles]).length > 0;
-  const askForDecision = async (reason: string, ruleId: string, more: string, fromPoints = false, mustAsk: MustAskEffect[] = []): Promise<FinishedWorkResult> => {
+  /** What accepting this work would publish that needs a person's yes; every question about it carries these. */
+  let published: MustAskEffect[] = [];
+  const askForDecision = async (reason: string, ruleId: string, more: string, fromPoints = false, mustAsk: MustAskEffect[] = published): Promise<FinishedWorkResult> => {
     const reviewed = await record();
     if (!reviewed) return moveOn();
     takeOverEarlier(sessionId, reviewed.reviewedCommit, points, review.status === "none" ? [] : review.decisions);
@@ -870,9 +872,9 @@ export async function concludeFinishedTurn(
   }
 
   // What it does on the must-ask list is asked at the merge or at the door to main (B8, decision 0062), except what is out
-  // once its branch is pushed, which accepting it does: a secret in the code, or a file that could not be read.
-  const published = inspection.commitsAhead > 0 && review.status !== "changes_requested" ? await mustAskBeforeAcceptance(getSessionById(sessionId)!, inspection, review, deps) : [];
-  if (published.length) return askForDecision("It holds something that is out as soon as its branch is pushed to GitHub, which accepting it does.", mustAskRule(published), review.status === "none" ? "" : describeOwnerDecisions(review.decisions), false, published);
+  // once its branch is pushed, which accepting it does: a secret in the code, or a file that could not be read. Any
+  // question from here on carries it, so only a person can accept; where nothing else asks, it is asked on its own.
+  if (inspection.commitsAhead > 0) published = await mustAskBeforeAcceptance(getSessionById(sessionId)!, inspection, review, deps);
   profile = await checkDeveloperProfile(getSessionById(sessionId)!, inspection, deps);
 
   let ownerNote = "";
@@ -1014,6 +1016,9 @@ export async function concludeFinishedTurn(
     );
   }
 
+  if (gate.outcome === "auto" && actor && published.length) {
+    return await askForDecision("It holds something that is out as soon as its branch is pushed to GitHub, which accepting it does.", mustAskRule(published), ownerNote);
+  }
   if (gate.outcome === "auto" && actor) {
     // The branch is what gets published: it must still be where it was compared.
     if (carried && carry!.comparison.ok && !(await stillAt(getSessionById(sessionId)!, carry!.comparison.head, deps.runner ?? defaultCheckoutRunner))) {
@@ -1139,9 +1144,8 @@ async function mustAskBeforeAcceptance(session: Session, inspection: CheckoutIns
       logger.warn("could not let the owners settle a change to an approval rule", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
     }
   }
-  // Only a person's yes counts for these.
-  const answered = allowedFingerprints(session.projectId);
-  return mustAsk.filter((effect) => takesEffectWhenPushed(effect) && !answered.has(effect.fingerprint));
+  // A person's yes has taken an effect out already; the owners settle none of these (settle.ts settles places only).
+  return mustAsk.filter((effect) => takesEffectWhenPushed(effect));
 }
 
 /** Whether an earlier acceptance of this session counts for this turn's commit; undefined when there is none. */

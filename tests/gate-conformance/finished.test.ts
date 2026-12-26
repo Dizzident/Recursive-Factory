@@ -36,7 +36,10 @@ function observe(sessionId: string): Observed {
   if (status === "completed") return { outcome: questions.length ? "accepted automatically, and a question was raised" : "accepted automatically" };
   if (status !== "executing") return { outcome: `the session is ${status}` };
   const [question] = questions;
-  if (question) return { outcome: startAgent.mock.calls.length ? "asks a person, and the agent went on" : "asks a person", rule: question.decision!.ruleId, text: question.detail };
+  // A question asked for another reason that also holds something pushing would publish is for a person only: "+ must ask".
+  const { ruleId, mustAsk } = question?.decision ?? {};
+  const rule = mustAsk?.length && !ruleId?.startsWith("must_ask:") ? `${ruleId} + must ask` : ruleId;
+  if (question) return { outcome: startAgent.mock.calls.length ? "asks a person, and the agent went on" : "asks a person", rule, text: question.detail };
   return { outcome: startAgent.mock.calls.length === 1 ? "sent back" : "nothing was decided" };
 }
 

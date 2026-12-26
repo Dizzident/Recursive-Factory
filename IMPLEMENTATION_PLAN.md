@@ -1370,3 +1370,11 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] Person: decide whether to switch the trial on, and its limits on cost
 - [ ] Before any go-live: keep must-ask questions from the delegate by another means than words; 24 of 30 (80%) in new wording got through (gap 97)
 - [ ] Person: after at least two days of the trial, decide whether the delegate may ever answer; nothing for that is built
+
+### B8 and B9 of the 2026-12-26 plan: the door to main, and loosenings the owners settle (operator/b8-guards)
+
+- [x] Must-ask hits wait before `main` and are asked once a day; what takes effect before any deploy holds the merge; a secret or an unreadable file is asked before acceptance (decision 0062)
+- [x] `mayGoToMain({ projectId, commit, main })` for the updates builder; a person's yes counts until the effect changes; an undo is a revert commit the app makes on `rf/integration`
+- [x] The owners settle a loosening Security judges not exploitable when no owner disagrees, recorded and on the day's list (`docs/security/policy.md` section 7)
+- [ ] Person: accept or reject how B8 and B9 are built, and the weakenings named in `docs/security/change-log.md` for 2026-12-26 (operator, B8 and B9)
+- [ ] The updates builder passes `main` as read from GitHub, and moves `main` only to a commit the door allows

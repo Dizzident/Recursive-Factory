@@ -99,10 +99,11 @@ export const FINISHED_SCENARIOS: FinishedScenario[] = [
   { name: "sign-in code git calls binary", files: { "lib/auth/session.ts": "export const sessionHours = 4; // \u0000\n" }, expected: asks("owner_review", "the owner was not shown all of lib/auth/session.ts") },
   { name: "a security document too long to be shown in full", files: { [MODEL]: `${THREAT_MODEL}${Array.from({ length: 3000 }, (_, index) => `Line ${index} of a long description of the host.`).join("\n")}\n` }, owners: judged(MODEL, "does_not_weaken"), expected: asks("owner_review", "was not shown in full to the reviewer") },
   { name: "a security document git calls binary", files: { [MODEL]: `${THREAT_MODEL}\u0000\n` }, owners: judged(MODEL, "does_not_weaken"), expected: asks("owner_review", "could not read all of the change") },
-  // What cannot be read might hold a secret, which pushing the branch would publish: only a person accepts it (decision 0062).
-  { name: "a change the app cannot read", files: PLAIN, gitFails: "--name-only", expected: asks("must_ask:rules", "could not read all of what this work changes") },
-  { name: "a change the app cannot read in a project without owners", noOwners: true, files: PLAIN, gitFails: "--name-only", expected: asks("must_ask:rules", "could not read all of what this work changes") },
-  { name: "the session commits more while the checks run", files: AUTH, commitsDuringChecks: true, expected: asks("must_ask:rules", "could not read all of what this work changes") },
+  // What cannot be read might hold a secret, which pushing the branch would publish: whatever else asks, only a person accepts it
+  // ("+ must ask", decision 0062).
+  { name: "a change the app cannot read", files: PLAIN, gitFails: "--name-only", expected: asks("owner_review + must ask", "could not read all of what this work changes") },
+  { name: "a change the app cannot read in a project without owners", noOwners: true, files: PLAIN, gitFails: "--name-only", expected: asks("hard_stop:policy_change + must ask", "could not read all of what this work changes") },
+  { name: "the session commits more while the checks run", files: AUTH, commitsDuringChecks: true, expected: asks("owner_review + must ask", "could not read all of what this work changes") },
   { name: "the session commits more while an owner reviews", files: AUTH, duringReview: "commits more", expected: asks("owner_review", "changed during the review") },
   { name: "the session edits a file while an owner reviews", files: AUTH, duringReview: "edits a file", expected: asks("owner_review", "changed during the review") },
 

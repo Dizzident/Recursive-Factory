@@ -147,6 +147,26 @@ describe("nothing in the repository hides a change", () => {
   });
 });
 
+describe("what is out once the branch is pushed", () => {
+  const TOKEN = ["ghp", "q7Zt2LmX9vRb4KsW8nYc3HdJ6fGp5TgQ1xVa"].join("_");
+  const KEY = { "lib/config.ts": `export const GITHUB = "${TOKEN}";\n` };
+
+  it("is asked about before the work is accepted, and a person's yes to it counts for the same file in other work", async () => {
+    const first = finishedSession({ files: KEY });
+    expect(await evaluate(first.id)).toMatchObject({ action: "asked" });
+    const [question] = questions();
+    expect(question.decision!.mustAsk!.map(({ key }) => key)).toEqual(["secret:lib/config.ts"]);
+    admitOperator();
+    expect((await answerDecision({ itemId: question.id, user: { id: OPERATOR_USER_ID }, optionId: "accept" })).ok).toBe(false);
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "accept" })).ok).toBe(true);
+    // The same file in other work: the yes counts. Another value in it asks again.
+    const second = finishedSession({ files: { ...KEY, "lib/other.ts": "export const other = 1;\n" } });
+    expect(await evaluate(second.id)).not.toMatchObject({ action: "asked" });
+    const third = finishedSession({ files: { "lib/config.ts": `export const GITHUB = "${TOKEN}";\nexport const MORE = 1;\n` } });
+    expect(await evaluate(third.id)).toMatchObject({ action: "asked" });
+  });
+});
+
 describe("whose yes counts, and for what", () => {
   /** Finished work is accepted without the question; it is combined, and the door to main asks it once a day. */
   async function asked(files = cap(2000)) {
