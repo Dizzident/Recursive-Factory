@@ -15,7 +15,7 @@ import { REJECTION_HOLD_MS } from "@/lib/autonomy/dispatcher";
 import { canRetryIntegration } from "@/lib/integration";
 import { isPlanJobActive } from "@/lib/plan-job";
 import { getParentRepositoryByProjectId, getProjectById, getSessionById } from "@/lib/mock-db";
-import { CLOSED_SENTENCES, formatSeconds, INTEGRATION_STATUS_LABELS } from "@/lib/session-status";
+import { CLOSED_SENTENCES, END_SENTENCES, formatSeconds, INTEGRATION_STATUS_LABELS, shownEndReason } from "@/lib/session-status";
 import { parsePlanSummary } from "@/lib/session-sim";
 import { sessionStepSentence } from "@/lib/session-step";
 import type { Session } from "@/lib/types";
@@ -43,6 +43,8 @@ export default async function SessionRunnerPage({
   const planning = isPlanJobActive(session);
   // A plan the app closed before it started: nothing ran, so there is nothing to retry, chat with, mark or reflect on.
   const closed = session.closedReason;
+  // Rejected or stopped on purpose: stored as failed, but nothing went wrong.
+  const ended = shownEndReason(session);
   const reflectionInProgress = session.reflectionStatus === "pending" || session.reflectionStatus === "running";
   // Feedback check-in: a just-finished session, or a plan that was just proposed.
   const finishedNow = !closed && (session.status === "completed" || session.status === "failed") && isRecent(session.updatedAt);
@@ -81,7 +83,7 @@ export default async function SessionRunnerPage({
             {stepSentence ? <p className="mt-2 text-sm text-text">{stepSentence}</p> : null}
           </div>
           <div className="flex items-center gap-3">
-            <SessionStatusBadge status={session.status} closedReason={closed} />
+            <SessionStatusBadge status={session.status} closedReason={closed} endReason={session.endReason} />
             {canViewFullLog ? (
               <a
                 href={session.logFilePath}
@@ -120,7 +122,21 @@ export default async function SessionRunnerPage({
         </div>
       ) : null}
 
-      {session.status === "failed" && !closed ? (
+      {ended ? (
+        <div className="border-l-4 border-neutral-700 bg-panel p-4">
+          <p className="text-sm text-muted">{END_SENTENCES[ended]}</p>
+          <form action={setStatusAction} className="mt-3">
+            <input type="hidden" name="projectId" value={projectId} />
+            <input type="hidden" name="sessionId" value={sessionId} />
+            <input type="hidden" name="status" value="executing" />
+            <button type="submit" className="rf-button-secondary">
+              Retry Session
+            </button>
+          </form>
+        </div>
+      ) : null}
+
+      {session.status === "failed" && !closed && !ended ? (
         <div className="border-l-4 border-danger bg-panel p-4">
           <p className="font-semibold uppercase tracking-wider text-danger">Session Failed</p>
           <p className="text-sm text-danger">{session.plan.includes("Failure:") ? session.plan.split("Failure:")[1]?.trim() : "Execution error occurred."}</p>
@@ -270,7 +286,7 @@ export default async function SessionRunnerPage({
                       Reject and Close Session
                     </PendingSubmitButton>
                     <p id="reject-warning" className="text-xs text-muted">
-                      Rejecting closes this session, and it will show as failed. Its tasks go back to the queue and are not planned again for{" "}
+                      Rejecting closes this session, and it will show as Rejected. Its tasks go back to the queue and are not planned again for{" "}
                       {REJECTION_HOLD_MS / 3_600_000} hours.
                     </p>
                   </>
@@ -297,20 +313,22 @@ export default async function SessionRunnerPage({
                   Mark Completed
                 </button>
               </form>
-              <form action={setStatusAction} className="flex flex-wrap items-center gap-2">
-                <input type="hidden" name="projectId" value={projectId} />
-                <input type="hidden" name="sessionId" value={sessionId} />
-                <input type="hidden" name="status" value="failed" />
-                <input
-                  type="text"
-                  name="errorSummary"
-                  placeholder="Critical error summary"
-                  className="rf-input border-danger"
-                />
-                <button type="submit" className="border border-danger px-4 py-2 text-xs font-bold uppercase tracking-wider text-danger hover:bg-danger hover:text-black">
-                  Mark Failed
-                </button>
-              </form>
+              {ended ? null : (
+                <form action={setStatusAction} className="flex flex-wrap items-center gap-2">
+                  <input type="hidden" name="projectId" value={projectId} />
+                  <input type="hidden" name="sessionId" value={sessionId} />
+                  <input type="hidden" name="status" value="failed" />
+                  <input
+                    type="text"
+                    name="errorSummary"
+                    placeholder="Critical error summary"
+                    className="rf-input border-danger"
+                  />
+                  <button type="submit" className="border border-danger px-4 py-2 text-xs font-bold uppercase tracking-wider text-danger hover:bg-danger hover:text-black">
+                    Mark Failed
+                  </button>
+                </form>
+              )}
             </div>
           </div>
         )}

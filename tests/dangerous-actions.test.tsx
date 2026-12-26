@@ -33,7 +33,7 @@ import { PROJECT, clearBusyProject } from "./autonomy-helpers";
 import { customDefinition, reviewLoopSteps } from "./workflows-helpers";
 
 const DANGER = ["rf-button-secondary", "border-danger", "text-danger", "not-disabled:hover:bg-danger"];
-const REJECT_SENTENCE = "Rejecting closes this session, and it will show as failed. Its tasks go back to the queue and are not planned again for 24 hours.";
+const REJECT_SENTENCE = "Rejecting closes this session, and it will show as Rejected. Its tasks go back to the queue and are not planned again for 24 hours.";
 const CANCEL_SENTENCE = "Cancelling stops this run from starting more steps. Sessions and playbook runs it already started keep going.";
 
 async function signInAs(account: "admin" | "dev") {

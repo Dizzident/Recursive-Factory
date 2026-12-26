@@ -33,8 +33,33 @@ export function sessionStatusLabel(status: Session["status"]): string {
 /** A plan the app closed before it started is "Closed", not "Failed". */
 export const CLOSED_LABEL = "Closed";
 
-export function sessionLabel(session: Pick<Session, "status" | "closedReason">): string {
-  return session.closedReason ? CLOSED_LABEL : sessionStatusLabel(session.status);
+/** A rejection or a Stop is not an error. Stored as failed, and counted as failed, but not worded so. */
+export const END_LABELS: Record<NonNullable<Session["endReason"]>, string> = {
+  rejected: "Rejected",
+  stopped: "Stopped"
+};
+
+/** The banner's sentence. It names nobody: showing who acted has not been accepted. */
+export const END_SENTENCES: Record<NonNullable<Session["endReason"]>, string> = {
+  rejected: "Its plan was rejected.",
+  stopped: "It was stopped."
+};
+
+/** The answer after a Stop, by the state the session was in before it. */
+export const STOPPED_OUTCOME = "Stopped; the session shows as Stopped and nothing was published.";
+export const STOP_ALREADY_FAILED_OUTCOME = "This session had already ended as failed; nothing new was published.";
+export const STOP_CLOSED_OUTCOME = "This session is closed; nothing was changed.";
+
+/** The reason to show: only for a failed session the app did not close, and only a known value. */
+export function shownEndReason(session: Pick<Session, "status" | "closedReason" | "endReason">): Session["endReason"] {
+  if (session.status !== "failed" || session.closedReason || !session.endReason) return undefined;
+  return Object.hasOwn(END_LABELS, session.endReason) ? session.endReason : undefined;
+}
+
+export function sessionLabel(session: Pick<Session, "status" | "closedReason" | "endReason">): string {
+  if (session.closedReason) return CLOSED_LABEL;
+  const ended = shownEndReason(session);
+  return ended ? END_LABELS[ended] : sessionStatusLabel(session.status);
 }
 
 /** What a person reads about a closed plan. Past tense: it stays true after the tasks are picked up again. */

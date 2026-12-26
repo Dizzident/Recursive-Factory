@@ -143,7 +143,7 @@ const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const TYPE_DECISION_RULE = "decision_rule";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "32";
+export const CURRENT_DATA_SCHEMA_VERSION = "33";
 const logger = getLogger("mock-db");
 
 interface GithubRemoteRepository {
@@ -1920,6 +1920,24 @@ function applyUpgradeToV32(): void {
   // Nothing to rewrite.
 }
 
+/**
+ * v33: why a failed session ended (`endReason` on sessions). Backfills only `rejected`, from the audit record that
+ * releasing a rejected plan wrote for a person's answer. `updatedAt` is left alone. Older rows with no such record stay
+ * failed. Safe to run twice and on an empty database.
+ */
+function applyUpgradeToV33(): void {
+  const rejected = new Set(
+    listRecords<AutopilotAuditEntry>(TYPE_AUTOPILOT_AUDIT)
+      .filter((entry) => entry.ruleId === "plan_approval" && entry.kind === "recorded" && entry.actor !== "autopilot")
+      .filter((entry) => entry.refs?.sessionId && entry.summary === `Closed ${entry.refs.sessionId}; its tasks went back to the queue`)
+      .map((entry) => entry.refs!.sessionId)
+  );
+  for (const session of listRecords<Session>(TYPE_SESSION)) {
+    if (!rejected.has(session.id) || session.status !== "failed" || session.closedReason || session.endReason || session.reflectionStatus) continue;
+    upsertRecord(TYPE_SESSION, session.id, { ...session, endReason: "rejected" });
+  }
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -2051,6 +2069,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 31) {
     applyUpgradeToV32();
+    return;
+  }
+  if (fromVersion === 32) {
+    applyUpgradeToV33();
     return;
   }
 
@@ -4144,6 +4166,8 @@ export function setSessionPlan(
     // A saved plan ends the job that was writing one.
     planJob: undefined,
     status: "approved",
+    // Why an earlier attempt ended no longer applies.
+    endReason: undefined,
     updatedAt: new Date().toISOString()
   };
 
@@ -4258,7 +4282,7 @@ export function pushSessionWork(
 export function transitionSessionStatus(
   sessionId: string,
   status: "refining" | "approved" | "executing" | "completed" | "failed",
-  options?: { errorSummary?: string; skipReflection?: boolean }
+  options?: { errorSummary?: string; skipReflection?: boolean; endReason?: Session["endReason"] }
 ): Session | undefined {
   const session = getSessionById(sessionId);
   // A plan the app closed stays closed: nothing may reopen, complete or fail it again.
@@ -4275,6 +4299,8 @@ export function transitionSessionStatus(
     ...session,
     plan: nextPlan,
     status,
+    // Set when the session first fails; a repeat failure keeps what is there, and any other status clears it.
+    endReason: status !== "failed" ? undefined : session.status === "failed" ? session.endReason : options?.endReason,
     updatedAt: new Date().toISOString()
   };
 
@@ -4292,6 +4318,16 @@ export function transitionSessionStatus(
     emitDispatchEvent(session.projectId, "session_ended");
   }
   return updated;
+}
+
+/**
+ * Records why a session that has just failed ended. Writes only when the session is failed, the app did not close it and
+ * no reason is recorded yet. Not part of `patchSession`, so no general patch can set it.
+ */
+export function recordSessionEnd(sessionId: string, endReason: NonNullable<Session["endReason"]>): void {
+  const session = getSessionById(sessionId);
+  if (!session || session.status !== "failed" || session.closedReason || session.endReason) return;
+  upsertRecord(TYPE_SESSION, sessionId, { ...session, endReason });
 }
 
 export function updateSessionClaudeRuntime(input: {
@@ -6271,9 +6307,14 @@ function sessionSegment(scope: ListScope, filters: SessionListFilters, ordered: 
   const where = segment.where;
   whereProjects(where, field("projectId"), scope, filters.projectId, ordered);
   // "closed": plans the app closed before they started. They are stored as failed, but are not failures.
-  whereEquals(where, field("status"), filters.status === "closed" ? "failed" : filters.status);
+  // "rejected" and "stopped": failed sessions that ended on purpose (`endReason`).
+  const ended = filters.status === "rejected" || filters.status === "stopped" ? filters.status : undefined;
+  whereEquals(where, field("status"), filters.status === "closed" || ended ? "failed" : filters.status);
   if (filters.status === "closed") add(where, `${field("closedReason")} IS NOT NULL`);
-  if (filters.status === "failed") add(where, `${field("closedReason")} IS NULL`);
+  if (filters.status === "failed" || ended) add(where, `${field("closedReason")} IS NULL`);
+  // An unknown value stays listed as Failed.
+  if (filters.status === "failed") add(where, `COALESCE(${field("endReason")}, '') NOT IN ('rejected', 'stopped')`);
+  if (ended) add(where, `${field("endReason")} = ?`, ended);
   if (filters.statuses) add(where, `${field("status")} IN (${filters.statuses.map(() => "?").join(", ")})`, ...filters.statuses);
   whereEquals(where, field("type"), filters.type);
   whereCreated(where, filters);

@@ -103,7 +103,9 @@ describe("displays use the shared labels", () => {
     expect(options).toEqual([
       ["all", "All"],
       ...(["executing", "completed", "failed", "refining", "approved"] as const).map((status) => [status, SESSION_STATUS_LABELS[status]]),
-      ["closed", "Closed"]
+      ["closed", "Closed"],
+      ["rejected", "Rejected"],
+      ["stopped", "Stopped"]
     ]);
   });
 

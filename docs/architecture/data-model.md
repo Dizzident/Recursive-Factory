@@ -92,11 +92,11 @@ A `github_authorization` record is one user's connection to one account or organ
 | `runtime-sessions/<id>/` (`events.ndjson`, `stdin.ndjson`, `stdout.ndjson`, meta) | agent host and app | conversation logs, folders 0700, files 0600 (`lib/claude/runtime-session-log.ts`). `events.idx` is a root-only sidecar (0600 in the 0700 session folder) holding byte offsets only (`lib/claude/event-log-index.ts`) |
 | `agent-host/state.json` | agent host | conversation states and the pause set |
 
-A `session` may hold `reflectionRuns` (every reflection run started: requested `model`, `startedAt`, `failed`; entries are added or marked failed, never removed) and a `claude_usage` record may hold `model`. Both are optional, so there is no upgrade step or version bump (`lib/mock-db.ts:146` stays `32`): no stored record is rewritten, and older code, which does not read them, behaves as before and keeps them when it copies a session (the `...session` spread, `lib/mock-db.ts:4059` and `:4087`). Both are fields on records project deletion already handles.
+A `session` may hold `reflectionRuns` (every reflection run started: requested `model`, `startedAt`, `failed`; entries are added or marked failed, never removed) and a `claude_usage` record may hold `model`. Both are optional, so they needed no upgrade step or version bump: no stored record is rewritten, and older code, which does not read them, behaves as before and keeps them when it copies a session (the `...session` spread, `lib/mock-db.ts:4081` and `:4109`). Both are fields on records project deletion already handles.
 
 ## Data schema version and upgrades
 
-The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"32"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
+The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"33"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version with each step. Each step runs in an immediate transaction, which holds the write lock, and re-reads the version under it, so processes opening the same database at once (the build's page-data workers, the app and the agent host) apply each step once.
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
@@ -137,6 +137,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"32"`) in `lib/mock-db.
 | 30 | the session status `pending_input` is removed (only the seed data set it): existing rows become `refining`, keeping `updatedAt`. Older code would read them as an ordinary `refining` session; bumped because the step rewrites stored records |
 | 31 | agents removed: new sessions and playbooks carry no `agentId` (no stored record changes; agent records and version notes are left unused, not deleted). Bumped so older code, which expects an agent on every record, does not run on the database |
 | 32 | the `decision_rule` record type and the optional decision fields `reasonCodes` and `ownersAllApproved`; no stored record changes. Bumped so older code, which would not revoke a deleted project's rules, does not run on the database |
+| 33 | optional `endReason` (`rejected` or `stopped`) on sessions: why a failed session ended, when it was not an error; the status stays `failed`. It is backfilled as `rejected` only for a failed session with no `closedReason`, `endReason` or `reflectionStatus` that has a `plan_approval` audit record of a release by someone other than the autopilot; `updatedAt` is kept. It sits on the session record, so project deletion needs no new cleanup. Bumped because the step rewrites stored records |
 
 ## Id allocation
 
