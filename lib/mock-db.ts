@@ -5664,6 +5664,14 @@ export function closeSystemAlert(itemId: string): void {
   }
 }
 
+/** System only: closes the project's open alert with this key, whose cause is gone, recording no user. Only the app's own alerts have a key. */
+export function closeKeyedAlert(projectId: string, key: string): void {
+  for (const item of listRecords<AttentionItem>(TYPE_ATTENTION_ITEM)) {
+    if (item.projectId !== projectId || item.key !== key || item.kind === "decision" || item.status !== "open") continue;
+    upsertRecord(TYPE_ATTENTION_ITEM, item.id, { ...withoutHistory(item), status: "acknowledged", updatedAt: new Date().toISOString() });
+  }
+}
+
 // --- Improvement tasks raised by playbooks ---
 
 /** Project an improvement task belongs to (legacy tasks only know their source session). */

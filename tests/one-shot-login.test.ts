@@ -8,7 +8,7 @@ import { resolveProjectClaudeOAuthTokenPath, writeProjectClaudeOAuthToken } from
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { LOGIN_VARIABLES } from "@/lib/claude/one-shot-isolation";
 import { forgetProjectLogin, LOGIN_MISSING, loginNotUsed, projectLoginKey, recordProjectLogin, resolveOneShotLogin } from "@/lib/claude/one-shot-login";
-import { listAttentionItems, readMetadataValue, resolveAttentionItem, writeMetadataValue } from "@/lib/mock-db";
+import { createAttentionItem, getAttentionItem, listAttentionItems, readMetadataValue, resolveAttentionItem, writeMetadataValue } from "@/lib/mock-db";
 import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { makePassableTempDir } from "./temp";
 
@@ -161,6 +161,43 @@ describe("the login of a one-shot call", () => {
     recordProjectLogin(PROJECT, SAVED);
     resolve();
     expect(notices().filter((item) => item.status === "open")).toHaveLength(1);
+  });
+
+  describe("the notice", () => {
+    const only = () => (expect(notices()).toHaveLength(1), notices()[0]);
+
+    it("is a person's to put away, and one alert of the app's also under another title", () => {
+      store(PLANTED);
+      resolve();
+      expect(only()).toMatchObject({ personOnly: true, key: "claude/login" });
+      expect(resolveAttentionItem(only().id, "dismissed", "u-operator")).toBeUndefined();
+      expect(only().status).toBe("open");
+    });
+
+    it("is closed by the app once somebody has signed in and a call uses that login, and not before", () => {
+      store(PLANTED);
+      resolve();
+      recordProjectLogin(PROJECT, SAVED);
+      expect(only().status).toBe("open");
+      store(SAVED);
+      const other = createAttentionItem({ projectId: PROJECT, severity: "info", title: "Another", detail: "d", key: "other/alert" }).item;
+      resolve();
+      expect(only()).toMatchObject({ status: "acknowledged" });
+      expect(only().acknowledgedByUserId).toBeUndefined();
+      expect(getAttentionItem(other.id)!.status).toBe("open");
+    });
+
+    it("stays for a person when the file is only as it was again, or gone: something else changed it", () => {
+      store(SAVED);
+      recordProjectLogin(PROJECT, SAVED);
+      resolve();
+      store(PLANTED);
+      resolve();
+      store(SAVED);
+      expect(resolve().auth.mode).toBe("cli_login");
+      expect(resolve().auth.mode).toBe("cli_login");
+      expect(only().status).toBe("open");
+    });
   });
 
   it("keeps to one notice when the reason changes, and names the new one", () => {

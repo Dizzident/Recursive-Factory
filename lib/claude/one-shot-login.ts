@@ -11,7 +11,7 @@ import { hasEnvironmentLogin, withoutLogins } from "@/lib/claude/one-shot-isolat
 import { hasStoredClaudeOAuthToken, readProjectClaudeOAuthToken } from "@/lib/claude/oauth-token-store";
 import type { ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { createAttentionItem, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
+import { closeKeyedAlert, createAttentionItem, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { withProjectEnv } from "@/lib/project-user-runtime";
 import type { ProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { keyedFingerprint } from "@/lib/security/secrets";
@@ -31,6 +31,9 @@ export const loginNotUsed = (why: NotUsed) => `${NOT_USED[why]} An agent can cha
 export const projectLoginKey = (projectId: string) => `claude_login:${projectId}`;
 /** The reason the project was last told about, so that it is told once. */
 const noticeKey = (projectId: string) => `claude_login_notice:${projectId}`;
+/** In place of a reason: somebody signed in, and no call has run on that login yet. */
+const SIGNED_IN = "signed_in";
+const ALERT_KEY = "claude/login";
 
 /** Bound to the project, so a token saved for one project is not accepted in the home of another. */
 const fingerprint = (projectId: string, token: string) => keyedFingerprint("project-claude-login", `${projectId}\0${token}`);
@@ -38,7 +41,7 @@ const fingerprint = (projectId: string, token: string) => keyedFingerprint("proj
 /** Called when the login page has saved a token. Only its fingerprint is kept, which is no use without the app's key. */
 export function recordProjectLogin(projectId: string, token: string): void {
   writeMetadataValue(projectLoginKey(projectId), fingerprint(projectId, token.trim()));
-  writeMetadataValue(noticeKey(projectId), "");
+  writeMetadataValue(noticeKey(projectId), SIGNED_IN);
 }
 
 export function forgetProjectLogin(projectId: string): void {
@@ -57,11 +60,16 @@ function storedLogin(projectId: string, identity: ProjectUnixIdentity): { token:
   return saved.length === found.length && timingSafeEqual(saved, found) ? { token } : { why: "changed" };
 }
 
-/** One notice a project while its calls are refused, told again only for another reason or once a call could run in between. */
+/**
+ * One notice a project while its calls are refused, told again only for another reason or once a call could run in between.
+ * It is closed when somebody has signed in and that login is the one in use. When only the file is as it was again, it
+ * stays for a person: something else changed it.
+ */
 function tellOnce(projectId: string, why: NotUsed | undefined): void {
   try {
     const told = readMetadataValue(noticeKey(projectId)) ?? "";
     if (!why) {
+      if (told === SIGNED_IN) closeKeyedAlert(projectId, ALERT_KEY);
       if (told) writeMetadataValue(noticeKey(projectId), "");
       return;
     }
@@ -70,10 +78,11 @@ function tellOnce(projectId: string, why: NotUsed | undefined): void {
     createAttentionItem({
       projectId,
       severity: "critical",
-      key: "claude-login",
+      key: ALERT_KEY,
+      personOnly: true,
       title: "Plans, reviews and playbook runs are stopped: the project's Claude login is not the one the app saved",
       detail: `${NOT_USED[why]} An agent can change that file, so the app does not use it, and it does not move the calls to the deployment's login either. Plans, reviews and playbook runs of this project do not run until this is fixed.`,
-      recommendation: `${HOW_TO_FIX}.${why === "no_record" ? " If the project never had a login of its own, have the file .claude/.claude_code_oauth_token removed from its home instead: its calls then run on the deployment's login again." : ""} If nobody expected this, look at what the project's agents did in its home.`
+      recommendation: `${HOW_TO_FIX}.${why === "no_record" ? " If the project never had a login of its own, have the file .claude/.claude_code_oauth_token removed from its home instead: its calls then run on the deployment's login again." : ""} Signing in does not help while the app is set to another sign-in command (RF_CLAUDE_LOGIN_COMMAND). If nobody expected this, look at what the project's agents did in its home.`
     });
     writeMetadataValue(noticeKey(projectId), why);
   } catch (error) {
