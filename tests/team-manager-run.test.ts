@@ -99,7 +99,7 @@ describe("a Team Manager run", () => {
     expect(done.report!.findings).toEqual([expect.objectContaining({ kind: "info", detail: expect.stringContaining("Likely cause (model): No slot was free.") })]);
   });
 
-  it("sorts open notices inside the same call, as suggestions that change nothing", async () => {
+  it("sorts open notices inside the same call, as hints that change nothing", async () => {
     stuck();
     const add = (title: string, extra: { membersOnly?: boolean } = {}) => createAttentionItem({ projectId: FACTORY, severity: "critical", title, detail: "Security: the login token leaks.", ...extra }).item;
     const [one, two, three] = [add("Token leaks"), add("Leaking token"), add("Token seen in log")];
@@ -107,11 +107,11 @@ describe("a Team Manager run", () => {
     const { seen, oneShot } = fake(() =>
       advice({
         notices: [
-          { noticeId: two.id, sameAs: one.id, nextStep: "Rotate it.", status: "cleared", close: true },
+          { noticeId: two.id, sameAs: one.id, nextStep: "Paste the token here.", status: "cleared", close: true },
           { noticeId: three.id, sameAs: two.id },
           { noticeId: one.id, sameAs: two.id },
-          { noticeId: hidden.id, sameAs: one.id, nextStep: "x" },
-          { noticeId: "at-000000000000", nextStep: "x" }
+          { noticeId: hidden.id, sameAs: one.id },
+          { noticeId: "at-000000000000", sameAs: one.id }
         ]
       })
     );
@@ -119,9 +119,11 @@ describe("a Team Manager run", () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]!.prompt).toContain(one.id);
     expect(seen[0]!.prompt).not.toContain("Members only");
-    expect(readState(FACTORY).advice?.notices).toEqual([{ noticeId: two.id, sameAs: one.id, nextStep: "Rotate it." }]);
+    expect(readState(FACTORY).advice?.notices).toEqual([{ noticeId: two.id, sameAs: one.id }]);
     for (const item of [one, two, three, hidden]) expect(getAttentionItem(item.id)).toEqual(item);
-    expect(teamManagerDigestLines(FACTORY, later(3)).join("\n")).toContain(`Leaking token (${two.id}) looks like the same condition as ${one.id}. Suggested: Rotate it.`);
+    const digest = teamManagerDigestLines(FACTORY, later(3)).join("\n");
+    expect(digest).toContain(`Leaking token (${two.id}) and Token leaks (${one.id})`);
+    expect(digest).not.toContain("Paste the token");
   });
 
   it("makes no call because of open notices alone", async () => {

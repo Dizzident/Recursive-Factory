@@ -1326,6 +1326,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## B12: notices belong to a condition (operator, 2026-12-26)
 
 - [x] B12: the app raises, updates and closes notices it can test itself, by key (`lib/notices/checks.ts`, `lib/maintenance/disk-alert.ts`; `docs/decisions/0059-notices-by-condition.md`; `tests/notices.test.ts`)
-- [x] B12: a playbook finding may name the notice it repeats; the app decides and keeps both in doubt (`lib/notices/same-condition.ts`)
-- [x] B12: the Team Manager's existing call sorts open notices as suggestions; the daily digest and the dashboard show what only the user can do (`lib/notices/user-list.ts`)
+- [x] B12: a playbook finding never rewords a notice; it joins only one of its own playbook that names the same thing, and in doubt both stay (`lib/notices/same-condition.ts`)
+- [x] B12: the Team Manager's existing call hints which open notices look alike; the daily digest and the dashboard show what only the user can do, from the app's own notices only, and what agents reported apart (`lib/notices/user-list.ts`)
+- [ ] B12, person: after the deploy, close the old notices that `scripts/list-replaced-notices.mjs` lists
 - [ ] B12, person: accept or refuse the two weakenings in part named in `docs/security/change-log.md`

@@ -1,3 +1,4 @@
+import { REPORT_LIMITS } from "@/lib/notices/same-condition";
 import { DOC_CHANGE_SCHEMA, parseDocChange } from "@/lib/playbooks/doc-change";
 import { parseProposalChange } from "@/lib/playbooks/proposals";
 import { GRADE_CRITERIA, PROPOSAL_CHANGE_FIELDS } from "@/lib/types";
@@ -19,8 +20,7 @@ export const PLAYBOOK_REPORT_SCHEMA = {
           detail: { type: "string" },
           recommendation: { type: "string" },
           kind: { type: "string", enum: ["attention", "improvement", "info"] },
-          sameNotice: { type: "string", description: "Only when the prompt lists notices: the id of the one about exactly the same condition. Leave out when unsure." },
-          userAction: { type: "string", description: "Only when nobody but the account's owner can act (for example a real credential to enter or renew): what they must do. Name the setting, never a value." }
+          sameNotice: { type: "string", description: "Only when the prompt lists notices: the id of the one about exactly the same condition. Leave out when unsure." }
         },
         required: ["severity", "title", "detail", "recommendation", "kind"]
       }
@@ -193,18 +193,17 @@ export function parsePlaybookReport(raw: string, owner?: Pick<Playbook, "ownedPa
       continue;
     }
     const item = entry as Record<string, unknown>;
-    const title = text(item.title, 200);
+    const title = text(item.title, REPORT_LIMITS.title);
     if (!title) {
       continue;
     }
     findings.push({
       severity: SEVERITIES.includes(String(item.severity)) ? (item.severity as PlaybookFinding["severity"]) : "info",
       title,
-      detail: text(item.detail, 4000),
-      recommendation: text(item.recommendation, 4000),
+      detail: text(item.detail, REPORT_LIMITS.detail),
+      recommendation: text(item.recommendation, REPORT_LIMITS.recommendation),
       kind: KINDS.includes(String(item.kind)) ? (item.kind as PlaybookFinding["kind"]) : "info",
-      ...(NOTICE_ID.test(text(item.sameNotice, 40)) ? { sameNotice: text(item.sameNotice, 40) } : {}),
-      ...(text(item.userAction, 500) ? { userAction: text(item.userAction, 500) } : {})
+      ...(NOTICE_ID.test(text(item.sameNotice, 40)) ? { sameNotice: text(item.sameNotice, 40) } : {})
     });
   }
   const report: PlaybookReport = { summary, health: obj.health as PlaybookReport["health"], findings };

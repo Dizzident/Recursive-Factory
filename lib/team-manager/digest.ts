@@ -2,6 +2,7 @@
 import { getAttentionItem, getImprovementTask, listPlaybooks } from "@/lib/mock-db";
 import { TEAM_MANAGER_KEYS } from "@/lib/team-manager/gates";
 import { capText, oneLine, redactText } from "@/lib/playbooks/text";
+import { namesHeldBackWork } from "@/lib/notices/findings";
 import { noticeHints } from "@/lib/notices/user-list";
 import type { Finding } from "@/lib/team-manager/detect";
 import { readState } from "@/lib/team-manager/store";
@@ -47,12 +48,11 @@ export function teamManagerDigestLines(projectId: string, now: Date = new Date()
       ...state.duplicates.map((note) => `- ${note.taskIds.join(", ")} look like the same work. Recommendation: close all but one (${note.reason || "same text"}).`)
     ]),
     ...part(
-      "Open notices, as a model sorted them (suggestions; none was changed):",
-      [...noticeHints(projectId)].flatMap(([id, hint]) => {
-        const notice = getAttentionItem(id);
+      "Open notices that look alike to a model (a hint; none was changed):",
+      [...noticeHints(projectId)].flatMap(([id, other]) => {
+        const notices = [getAttentionItem(id), getAttentionItem(other.id)];
         // This digest is also read by administrators who are not members.
-        if (!notice || notice.membersOnly) return [];
-        return [`- ${notice.title} (${id})${hint.sameAs ? ` looks like the same condition as ${hint.sameAs.id}` : ""}. ${hint.nextStep ? `Suggested: ${hint.nextStep}` : ""}`.trim()];
+        return notices.some((notice) => !notice || notice.membersOnly || namesHeldBackWork(notice)) ? [] : [`- ${notices[0]!.title} (${id}) and ${other.title} (${other.id})`];
       })
     )
   ];

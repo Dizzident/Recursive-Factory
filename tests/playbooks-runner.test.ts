@@ -279,7 +279,7 @@ describe("running a playbook", () => {
       startPlaybookRun(playbook.id, { trigger: "schedule" }, {
         oneShot: async (input) => {
           // The second run is also shown the notice the first one raised.
-          prompts.push(`${input.systemPrompt}\n${input.prompt.split("\n\n## Notices from earlier reports")[0]}`);
+          prompts.push(`${input.systemPrompt}\n${input.prompt.split("\n\n## Open notices from your earlier reports")[0]}`);
           return okResult();
         }
       });

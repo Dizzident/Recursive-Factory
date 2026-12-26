@@ -792,8 +792,6 @@ export interface PlaybookFinding {
   kind: PlaybookFindingKind;
   /** The notice the report says this is the same condition as. A claim: `lib/notices/findings.ts` decides. */
   sameNotice?: string;
-  /** What only the account's owner can do about it, as the report words it. */
-  userAction?: string;
 }
 
 export const GRADE_CRITERIA = ["groundedness", "actionability", "signalToNoise", "completeness", "costEfficiency"] as const;
@@ -1219,10 +1217,6 @@ export interface AttentionItem {
   closed?: { at: string; /** "app", or the user's id. */ by: string; reason: string };
   /** What happened to the notice, oldest first, the last 20. Kept when it is closed. */
   events?: NoticeEvent[];
-  /** What only the user can do about it. Names a setting, never a value. */
-  userAction?: string;
-  /** Playbook reports of the same condition in other words, oldest first; they never replace the shown text. */
-  reports?: AttentionVersion[];
   /** The app's test found the condition over at this time; the notice closes when a later test agrees. */
   clearSince?: string;
   /** The condition ended after a person had closed the notice, so its return opens it again at once. */
@@ -1242,7 +1236,7 @@ export interface AttentionItem {
   textUpdatedAt?: string;
   /** Wordings the item has had, the shown one included. */
   versionCount?: number;
-  /** Earlier wordings, oldest first, redacted and capped; dropped when a person closes an item without a `key`. */
+  /** Earlier wordings, and later reports that never replaced the shown text (`joined`), oldest first, redacted and capped; dropped when a person closes an item without a `key`. */
   history?: AttentionVersion[];
   createdAt: string;
   updatedAt: string;
@@ -1251,7 +1245,7 @@ export interface AttentionItem {
 export interface NoticeEvent {
   at: string;
   what: "closed" | "reopened" | "raised";
-  /** "app", a user's id or a playbook's id. */
+  /** "app", a user's id or the id of the playbook whose report raised the severity. */
   by: string;
   note: string;
 }
@@ -1264,8 +1258,10 @@ export interface AttentionVersion {
   severity: AttentionSeverity;
   link?: string;
   sourceRunId?: string;
-  /** When this wording became the item's text. */
+  /** When this wording became the item's text, or when it was reported. */
   date: string;
+  /** A later report of the same condition by the same playbook: it was never the item's text. */
+  joined?: boolean;
 }
 
 /** One Claude spend event; the costs collector aggregates these by day and source. */

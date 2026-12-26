@@ -3,15 +3,18 @@
  * condition is over. A test that fails or cannot tell changes nothing, so the notice stays open. No Claude call is made.
  */
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 
 import { getAgentHostHealth } from "@/lib/agent-host/update";
 import type { AgentHostHealth } from "@/lib/agent-host/update";
+import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { getPlaybookRun, getProjectById, getSessionById, getUserById, listAttentionItems, listPlaybookRuns, listPlaybookRunsForProject, listSessionsForProject, listStoredSecretStates } from "@/lib/mock-db";
+import { getPlaybookRun, getProjectById, getSessionById, getUserById, getSystemSettings, listAttentionItems, listPlaybookRuns, listSessionsForProject, listStoredSecretStates, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import type { StoredSecretState } from "@/lib/mock-db";
-import { noteOver, noteUnsure, reportCondition } from "@/lib/notices/store";
+import { noteOver, noteUnsure, QUIET_AFTER_CLOSE_MS, reportCondition } from "@/lib/notices/store";
 import type { Condition } from "@/lib/notices/store";
 import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
+import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import type { AttentionItem } from "@/lib/types";
 
 const logger = getLogger("notices.checks");
@@ -19,8 +22,11 @@ const logger = getLogger("notices.checks");
 export const SECRET_KEY_PREFIX = "secret/";
 export const LOGIN_KEY = "claude/login";
 export const HOST_KEY = "agent-host/unreachable";
-/** Failed attempts of the app's 15-second loop before the host counts as lost: about two minutes, longer than an update. */
-export const HOST_FAILURES = 8;
+/** The host counts as lost after two failed checks in a row at least this far apart, also when only the versions differ. */
+export const HOST_FAILED_FOR_MS = 2 * 60_000;
+/** Checks further apart than this are not "in a row": the app was off in between. */
+const HOST_CHECKS_IN_A_ROW_MS = 30 * 60_000;
+const HOST_FAILED_KEY = "notice_checks:host_failed";
 export const RUN_FAILURE_PREFIX = "Playbook run did not finish: ";
 
 const GITHUB_APP_SETTINGS = ["github_client_id", "github_client_secret", "github_oauth_callback_url"];
@@ -28,6 +34,7 @@ const GITHUB_APP_SETTINGS = ["github_client_id", "github_client_secret", "github
 export interface NoticeCheckDeps {
   secrets?: () => StoredSecretState[];
   hostHealth?: () => Promise<AgentHostHealth>;
+  loginWorks?: (projectId: string) => Promise<boolean>;
   now?: Date;
 }
 
@@ -45,8 +52,7 @@ function unreadableSecrets(states: readonly StoredSecretState[]): Condition[] {
       key: `${SECRET_KEY_PREFIX}github-app-settings`,
       title: "A stored secret cannot be decrypted with the current APP_ENCRYPTION_KEY (GitHub app settings)",
       detail: `Unreadable stored secret settings (${app.join(", ")}). ${cause}`,
-      recommendation: "Enter the GitHub app settings again on the Projects page.",
-      userAction: "On the Projects page, enter the GitHub app settings again (GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and the callback URL). Or give the app back the APP_ENCRYPTION_KEY it had before."
+      recommendation: "Enter the GitHub app settings again on the Projects page."
     });
   }
   for (const name of settings.filter((setting) => !GITHUB_APP_SETTINGS.includes(setting))) {
@@ -55,8 +61,7 @@ function unreadableSecrets(states: readonly StoredSecretState[]): Condition[] {
       key: `${SECRET_KEY_PREFIX}setting-${shortId(name)}`,
       title: `A stored secret cannot be decrypted with the current APP_ENCRYPTION_KEY (setting ${name})`,
       detail: `Unreadable stored secret setting (${name}). ${cause}`,
-      recommendation: "Enter this setting again.",
-      userAction: `Enter the setting ${name} again. Or give the app back the APP_ENCRYPTION_KEY it had before.`
+      recommendation: "Enter this setting again."
     });
   }
   for (const state of states.filter((entry) => entry.kind === "github" && !entry.readable)) {
@@ -66,8 +71,7 @@ function unreadableSecrets(states: readonly StoredSecretState[]): Condition[] {
       key: `${SECRET_KEY_PREFIX}github-${shortId(`${state.userId}|${state.name}`)}`,
       title: `A stored secret cannot be decrypted with the current APP_ENCRYPTION_KEY (GitHub connection of ${user} to ${state.name})`,
       detail: `Unreadable stored GitHub token (account ${user}, organisation ${state.name}). ${cause}`,
-      recommendation: `Sign in as ${user} and connect GitHub again on the Projects page.`,
-      userAction: `Sign in as ${user} and connect GitHub again for ${state.name} on the Projects page. Or give the app back the APP_ENCRYPTION_KEY it had before.`
+      recommendation: `Sign in as ${user} and connect GitHub again on the Projects page.`
     });
   }
   return conditions;
@@ -96,15 +100,25 @@ export function checkStoredSecrets(deps: NoticeCheckDeps, now: Date): void {
   settle(appNotices(TEMPLATE_PROJECT_ID, SECRET_KEY_PREFIX), new Set(conditions.map((condition) => condition.key)), "Every value stored under this name can be decrypted again, or it was removed.", now);
 }
 
+/** Since when the checks fail without a break, this one included. */
+function hostFailedSince(now: Date): number {
+  const [first, last] = (readMetadataValue(HOST_FAILED_KEY) ?? "").split(" ").map((date) => Date.parse(date));
+  const inARow = first !== undefined && last !== undefined && now.getTime() - last <= HOST_CHECKS_IN_A_ROW_MS && first <= last;
+  const since = inARow ? first : now.getTime();
+  writeMetadataValue(HOST_FAILED_KEY, `${new Date(since).toISOString()} ${now.toISOString()}`);
+  return since;
+}
+
 export async function checkAgentHost(deps: NoticeCheckDeps, now: Date): Promise<void> {
   if (!getProjectById(TEMPLATE_PROJECT_ID)) return;
   const health = await (deps.hostHealth ?? getAgentHostHealth)();
   if (health.state === "ok" || health.state === "draining") {
+    if (readMetadataValue(HOST_FAILED_KEY)) writeMetadataValue(HOST_FAILED_KEY, "");
     settle(appNotices(TEMPLATE_PROJECT_ID, HOST_KEY), new Set(), "The agent host answers again.", now);
     return;
   }
-  // One missed answer is not a lost host, and it does not show that a lost one is back.
-  if (health.state === "unreachable" && health.retryFailures < HOST_FAILURES) {
+  // One failed check is not a lost host, and it does not show that a lost one is back.
+  if (now.getTime() - hostFailedSince(now) < HOST_FAILED_FOR_MS) {
     startAgain(HOST_KEY);
     return;
   }
@@ -122,14 +136,34 @@ export async function checkAgentHost(deps: NoticeCheckDeps, now: Date): Promise<
   );
 }
 
-/** Raised when a run fails because Claude is not signed in; over when a run that began after the last failure used Claude and finished. */
-export function checkClaudeLogins(now: Date): void {
+/** The check every Claude call of the app starts with, on its own: `claude auth status` as the project's user, no model call. */
+async function loginWorks(projectId: string): Promise<boolean> {
+  const identity = ensureProjectUnixIdentity(projectId);
+  const auth = await resolveClaudeRuntimeAuth({
+    env: withProjectEnv(projectId),
+    uid: identity.uid,
+    gid: identity.gid,
+    cwd: join(getSystemSettings().sourceCodeRoot, projectId, "repo")
+  });
+  return auth.mode !== "unavailable";
+}
+
+/**
+ * A login notice is over when that same check finds a login again. Only projects with such a notice are checked; one a
+ * person closed is followed while its closing keeps the condition quiet.
+ */
+export async function checkClaudeLogins(deps: NoticeCheckDeps, now: Date): Promise<void> {
   for (const item of listAttentionItems()) {
     if (!ownNotice(item) || item.sourcePlaybookId || item.key !== LOGIN_KEY || item.status === "cleared") continue;
-    const failedAt = [item.createdAt, item.lastSeenAt ?? "", item.closed?.at ?? ""].sort().at(-1)!;
-    // Not the cost ledger: it also books failed calls.
-    const worked = listPlaybookRunsForProject(item.projectId).find((run) => run.status === "completed" && (run.costUsd ?? 0) > 0 && (run.startedAt ?? "") > failedAt);
-    if (worked) noteOver(item.id, `A later Claude run of this project worked (${worked.id}).`, now, true);
+    if (item.status !== "open" && (item.clearedAt || now.getTime() - Date.parse(item.closed?.at ?? item.updatedAt) >= QUIET_AFTER_CLOSE_MS)) continue;
+    try {
+      if (await (deps.loginWorks ?? loginWorks)(item.projectId)) noteOver(item.id, "The app's login check finds a Claude login for this project again.", now);
+      else noteUnsure(item.id);
+    } catch (error) {
+      // One project's failed check leaves its notice open and does not keep the others from being checked.
+      noteUnsure(item.id);
+      logger.warn("a login check failed; its notice stays open", { projectId: item.projectId, itemId: item.id, error: serializeError(error) });
+    }
   }
 }
 
@@ -176,7 +210,7 @@ export async function runNoticeChecks(deps: NoticeCheckDeps = {}): Promise<{ fai
   const checks: Array<[string, () => unknown, string?]> = [
     ["stored_secrets", () => checkStoredSecrets(deps, now), SECRET_KEY_PREFIX],
     ["agent_host", () => checkAgentHost(deps, now), HOST_KEY],
-    ["claude_login", () => checkClaudeLogins(now)],
+    ["claude_login", () => checkClaudeLogins(deps, now)],
     ["failures", () => checkFailuresSincePassed(now)]
   ];
   for (const [name, check, prefix] of checks) {
@@ -191,12 +225,8 @@ export async function runNoticeChecks(deps: NoticeCheckDeps = {}): Promise<{ fai
   return { failed };
 }
 
-const LOGIN_FAILURE = /\b(?:please run \/login|not logged in|not signed in|authentication_error|invalid (?:api key|bearer token|authentication credentials)|oauth token (?:has )?(?:expired|been revoked))\b/i;
-
-/** Whether a failed Claude run says that the login is the reason. */
-export function isLoginFailure(result: { code: string; reason: string }): boolean {
-  return result.code === "auth_unavailable" || ((result.code === "claude_error" || result.code === "process_error") && LOGIN_FAILURE.test(result.reason));
-}
+/** Whether a failed Claude run was refused for its login: only by the code of the app's own check, never by a text. */
+export const isLoginFailure = (failure: { code: string }): boolean => failure.code === "auth_unavailable";
 
 export function reportLoginFailure(projectId: string, now: Date): AttentionItem | undefined {
   reportCondition(
@@ -207,7 +237,6 @@ export function reportLoginFailure(projectId: string, now: Date): AttentionItem 
       title: "Claude is not signed in for this project",
       detail: "Claude refused a run because this project's login or credential did not work. Runs of this project fail until it does.",
       recommendation: "Sign the project in to Claude on its page.",
-      userAction: "Open the project's page and sign it in to Claude again. If the server gives all projects one login, renew the setting CLAUDE_CODE_OAUTH_TOKEN there.",
       link: `/projects/${projectId}`
     },
     now,

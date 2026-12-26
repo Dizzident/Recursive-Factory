@@ -57,8 +57,8 @@ export interface Advice {
   priorities: Array<{ taskId: string; priority: number; reason: string }>;
   policy: Array<{ findingId: string; area: "security" | "architecture"; title: string; detail: string }>;
   fixes: Array<{ findingId: string; title: string; detail: string; recommendation: string }>;
-  /** Open notices sorted: which one looks the same, and a next step. Shown as a suggestion; no notice is changed. */
-  notices?: Array<{ noticeId: string; sameAs?: string; nextStep?: string }>;
+  /** Open notices that look like another one. Shown as a hint; no notice is changed. */
+  notices?: Array<{ noticeId: string; sameAs: string }>;
 }
 
 const str = { type: "string" };
@@ -73,7 +73,7 @@ export const ADVICE_SCHEMA: Record<string, unknown> = {
     priorities: items({ taskId: str, priority: { type: "integer", minimum: 0, maximum: 80 }, reason: str }),
     policy: items({ findingId: str, area: { type: "string", enum: ["security", "architecture"] }, title: str, detail: str }),
     fixes: items({ findingId: str, title: str, detail: str, recommendation: str }),
-    notices: { type: "array", items: { type: "object", properties: { noticeId: str, sameAs: str, nextStep: str }, required: ["noticeId"] } }
+    notices: { type: "array", items: { type: "object", properties: { noticeId: str, sameAs: str }, required: ["noticeId", "sameAs"] } }
   },
   required: ["causes", "suggestions", "duplicates", "priorities", "policy", "fixes"]
 };
@@ -187,18 +187,16 @@ const list = (value: unknown): Array<Record<string, unknown>> => (Array.isArray(
 /** Only open notices the prompt listed, each once. A notice others point at points nowhere itself, so there are no chains. */
 function sortedNotices(value: unknown, noticeIds: readonly string[]): NonNullable<Advice["notices"]> {
   const known = new Set(noticeIds);
-  const entries = new Map<string, { noticeId: string; sameAs?: string; nextStep?: string }>();
+  const links = new Map<string, string>();
   const targets = new Set<string>();
   for (const entry of Array.isArray(value) ? value.filter((item) => item && typeof item === "object").slice(0, MAX_NOTICES) : []) {
-    const { noticeId, sameAs, nextStep } = entry as Record<string, unknown>;
-    if (typeof noticeId !== "string" || !known.has(noticeId) || entries.has(noticeId)) continue;
-    const linked = typeof sameAs === "string" && sameAs !== noticeId && known.has(sameAs) && !targets.has(noticeId) && !entries.get(sameAs)?.sameAs ? sameAs : undefined;
-    const step = text(nextStep, 200);
-    if (!linked && !step) continue;
-    if (linked) targets.add(linked);
-    entries.set(noticeId, { noticeId, ...(linked ? { sameAs: linked } : {}), ...(step ? { nextStep: step } : {}) });
+    const { noticeId, sameAs } = entry as Record<string, unknown>;
+    if (typeof noticeId !== "string" || typeof sameAs !== "string" || noticeId === sameAs || !known.has(noticeId) || !known.has(sameAs)) continue;
+    if (links.has(noticeId) || targets.has(noticeId) || links.has(sameAs)) continue;
+    targets.add(sameAs);
+    links.set(noticeId, sameAs);
   }
-  return [...entries.values()];
+  return [...links].map(([noticeId, sameAs]) => ({ noticeId, sameAs }));
 }
 
 /** Keeps only what names a finding or an open task the app itself put in the prompt. */

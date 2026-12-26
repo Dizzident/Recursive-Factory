@@ -138,17 +138,18 @@ describe("template seeding", () => {
 });
 
 describe("attention inbox", () => {
-  it("de-duplicates open items by title across the project's playbooks, and refreshes them", () => {
-    const first = createAttentionItem({ projectId: "p-recursive-core", severity: "warning", title: "Disk filling", detail: "80%", sourcePlaybookId: "pb-1" });
-    const again = createAttentionItem({ projectId: "p-recursive-core", severity: "critical", title: "disk FILLING", detail: "95%", sourcePlaybookId: "pb-1" });
+  it("de-duplicates a playbook's open items by title, and keeps the text shown", () => {
+    const first = createAttentionItem({ projectId: "p-recursive-core", severity: "info", title: "Disk filling", detail: "/srv/data 80%", sourcePlaybookId: "pb-1" });
+    const again = createAttentionItem({ projectId: "p-recursive-core", severity: "warning", title: "disk Filling", detail: "/srv/data 95%", sourcePlaybookId: "pb-1" });
     expect(first.created).toBe(true);
     expect(again.created).toBe(false);
-    expect(again.item).toMatchObject({ id: first.item.id, severity: "critical", detail: "95%" });
+    expect(again.item).toMatchObject({ id: first.item.id, title: "Disk filling", severity: "warning", detail: "/srv/data 80%", history: [{ detail: "/srv/data 95%" }] });
 
-    // Another playbook re-raising it (e.g. the orchestrator) refreshes the same item and never lowers its severity.
+    // A less severe repeat never lowers it; another playbook's finding is an item of its own (decision 0059).
+    const lower = createAttentionItem({ projectId: "p-recursive-core", severity: "info", title: "Disk filling", detail: "/srv/data x", sourcePlaybookId: "pb-1" });
+    expect(lower).toMatchObject({ created: false, item: { id: first.item.id, severity: "warning", detail: "/srv/data 80%" } });
     const reraised = createAttentionItem({ projectId: "p-recursive-core", severity: "info", title: "Disk filling", detail: "x", sourcePlaybookId: "pb-2" });
-    expect(reraised.created).toBe(false);
-    expect(reraised.item).toMatchObject({ id: first.item.id, severity: "critical", detail: "x" });
+    expect(reraised.created).toBe(true);
     // Another project, or a resolved item, gets a new entry.
     expect(createAttentionItem({ projectId: "p-security-audit", severity: "info", title: "Disk filling", detail: "x", sourcePlaybookId: "pb-2" }).created).toBe(true);
     resolveAttentionItem(first.item.id, "acknowledged", "u-admin");

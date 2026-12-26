@@ -16,24 +16,26 @@ const when = (date: string) => date.slice(0, 16).replace("T", " ");
 
 /** What the page knows about an item beside its record. */
 export interface AttentionNote {
-  /** What only the user can do. */
+  /** What only the user can do: the app's own fixed text, never an agent's. */
   userAction?: string;
-  /** The Team Manager's suggestion: a notice it thinks is the same, and a next step. */
+  /** The playbook whose finding it is. */
+  reportedBy?: string;
+  /** A notice the Team Manager thinks is about the same condition. */
   sameAs?: { id: string; title: string };
-  nextStep?: string;
 }
 
 const EVENT_LABELS = { closed: "Closed", reopened: "Opened again", raised: "Raised" } as const;
 
-/** The reports other playbook runs made of the same condition, and what happened to the notice. */
+/** Later reports of the same condition, and what happened to the notice. */
 function Trail({ item }: { item: AttentionItem }) {
-  const reports = item.reports ?? [];
+  const reports = item.history?.filter((version) => version.joined) ?? [];
   const events = item.events ?? [];
   return (
     <>
       {reports.length ? (
         <details className="mt-1">
-          <summary className="cursor-pointer uppercase tracking-wider hover:text-accent">Also reported as ({reports.length})</summary>
+          <summary className="cursor-pointer uppercase tracking-wider hover:text-accent">Later reports ({reports.length}
+            {(item.versionCount ?? 1) - 1 > item.history!.length ? ", older ones not kept" : ""})</summary>
           <Wordings versions={reports} />
         </details>
       ) : null}
@@ -72,12 +74,16 @@ function Wordings({ versions }: { versions: AttentionVersion[] }) {
 /** How often an item was raised, when its text last changed, and the wordings it had before. */
 function Repeats({ item }: { item: AttentionItem }) {
   const seen = item.seenCount ?? 1;
-  const history = item.history ?? [];
+  const all = item.history ?? [];
+  const history = all.filter((version) => !version.joined);
+  const dropped = (item.versionCount ?? 1) - 1 > all.length ? ", older ones not kept" : "";
+  // A later report leaves the text as it was, so it is no "Updated".
+  const updated = item.textUpdatedAt && (item.versionCount || all.length) && !all.at(-1)?.joined;
   const facts = [
-    item.textUpdatedAt && (item.versionCount || history.length) ? `Updated ${when(item.textUpdatedAt)} (${item.versionCount ?? history.length + 1} versions)` : "",
+    updated ? `Updated ${when(item.textUpdatedAt!)} (${item.versionCount ?? all.length + 1} versions)` : "",
     seen > 1 ? `Seen ${seen} times, last seen ${when(item.lastSeenAt ?? item.updatedAt)}` : ""
   ].filter(Boolean);
-  if (!facts.length && !item.reports?.length && !item.events?.length) return null;
+  if (!facts.length && !all.length && !item.events?.length) return null;
   return (
     <div className="mt-2 text-xs text-muted">
       {facts.length ? <p>{facts.join(" • ")}</p> : null}
@@ -85,7 +91,7 @@ function Repeats({ item }: { item: AttentionItem }) {
         <details className="mt-1">
           <summary className="cursor-pointer uppercase tracking-wider hover:text-accent">
             Earlier versions ({history.length}
-            {(item.versionCount ?? 1) - 1 > history.length ? ", older ones not kept" : ""})
+            {dropped})
           </summary>
           <Wordings versions={history} />
         </details>
@@ -104,7 +110,7 @@ function sameDescription(version: AttentionVersion, current: string): boolean {
 
 /** The description, or "Was: … / Now: …" when the last repeat changed the title or the description. */
 function Description({ item }: { item: AttentionItem }) {
-  const was = item.history?.at(-1);
+  const was = item.history?.filter((version) => !version.joined).at(-1);
   const titleChanged = Boolean(was) && was!.title !== item.title;
   return (
     <p className="mt-2 whitespace-pre-line text-muted">
@@ -123,6 +129,7 @@ export function AttentionPanel({
   title = "Needs your attention",
   total,
   notes,
+  id = "attention",
   children
 }: {
   items: AttentionItem[];
@@ -132,12 +139,13 @@ export function AttentionPanel({
   /** Open items in all pages, when `items` is one page. Without it `items` is everything and the first 10 are shown. */
   total?: number;
   notes?: Map<string, AttentionNote>;
+  id?: string;
   /** Filters above and page links below the items. */
   children?: { filters: ReactNode; pager: ReactNode };
 }) {
   const shown = total === undefined ? items.slice(0, 10) : items;
   return (
-    <div className="rf-panel rf-clip p-6" id="attention">
+    <div className="rf-panel rf-clip p-6" id={id}>
       <div className="mb-5 flex items-center justify-between">
         <h2 className="text-lg uppercase tracking-wider text-accent">{title}</h2>
         <span className="text-xs uppercase tracking-wider text-muted">{total ?? items.length} open</span>
@@ -161,13 +169,9 @@ export function AttentionPanel({
               </div>
               <Description item={item} />
               {note?.userAction ? <p className="mt-1 text-xs text-warning">What you have to do: {note.userAction}</p> : null}
-              {item.recommendation && item.recommendation !== note?.userAction ? <p className="mt-1 text-xs text-text">Next: {item.recommendation}</p> : null}
-              {note?.sameAs || note?.nextStep ? (
-                <p className="mt-1 text-xs text-muted">
-                  Team Manager suggests: {note.sameAs ? `this looks like the same condition as "${note.sameAs.title}". ` : ""}
-                  {note.nextStep}
-                </p>
-              ) : null}
+              {item.recommendation && !note?.userAction ? <p className="mt-1 text-xs text-text">Next: {item.recommendation}</p> : null}
+              {note?.sameAs ? <p className="mt-1 text-xs text-muted">The Team Manager thinks this is the same condition as &quot;{note.sameAs.title}&quot; ({note.sameAs.id}).</p> : null}
+              {note?.reportedBy ? <p className="mt-1 text-xs text-muted">Reported by the playbook {note.reportedBy}. The app has not checked it.</p> : null}
               <Repeats item={item} />
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <form action={acknowledgeAttentionAction}>

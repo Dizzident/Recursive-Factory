@@ -152,11 +152,11 @@ orphaned by a restart are failed at boot.
 
 ### Output mapping
 
-- `attention` findings become attention items, de-duplicated by project + title (case-insensitive) while open, across
-  all of the project's playbooks: a repeated finding refreshes the open item instead of piling up, and never lowers its
-  severity. The prompt lists the project's notices: a finding may name one as the same condition (`sameNotice`), and
-  joins it only when the app's own checks find no doubt. `userAction` says what only the account's owner can do
-  (`decisions/0059-notices-by-condition.md`).
+- `attention` findings become attention items. A repeat by the same playbook is added to its open item, whose text stays,
+  and never lowers its severity: when it is word for word the same, or when both name the same files, settings or records
+  and neither touches security, credentials, money, personal data or data loss. The prompt lists the playbook's open
+  notices that a finding can join; a finding under another title may name one (`sameNotice`), and the app decides
+  (`decisions/0059-notices-by-condition.md`). Everything else is a new item.
 - `improvement` findings become queued improvement tasks (the same records the reflection path creates; source session
   `playbook-run:<runId>`), de-duplicated by title against open tasks (queued, testing, approved) of the project. The
   orchestrator's improvement findings are advice about the queue and stay in its report instead of becoming tasks.

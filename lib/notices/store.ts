@@ -1,14 +1,11 @@
 /**
- * Notices by condition: the app's own keyed notices (raise, still there, over) and playbook reports that join a notice.
+ * The app's own notices, one for each condition: raise, still there, over.
  * Nothing here acknowledges, dismisses or deletes a notice, and nothing touches a decision (`changeNotice` refuses both).
  */
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { getLogger } from "@/lib/logging/logger";
 import { changeNotice, createAttentionItem, listAttentionItems, reopenedNotice, withNoticeEvent } from "@/lib/mock-db";
-import { redactText } from "@/lib/playbooks/text";
-import type { AttentionItem, AttentionSeverity, AttentionVersion, PlaybookFinding } from "@/lib/types";
-import { MAX_ATTENTION_VERSION_CHARS } from "@/lib/types";
-import { MAX_REPORTS } from "@/lib/notices/same-condition";
+import type { AttentionItem, AttentionSeverity } from "@/lib/types";
 
 const logger = getLogger("notices");
 const HOUR_MS = 60 * 60_000;
@@ -21,11 +18,6 @@ export const CLEAR_HOLD_MS = 8 * 60_000;
 export const FLAPPING_HOLD_MS = 6 * HOUR_MS;
 const FLAPPING_WINDOW_MS = 24 * HOUR_MS;
 const COUNT_EVERY_MS = HOUR_MS;
-const MAX_REPORT_RECOMMENDATION_CHARS = 500;
-const MAX_SEEN_RUNS = 20;
-export const MAX_USER_ACTION_CHARS = 500;
-
-const cut = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`);
 
 export interface Condition {
   projectId: string;
@@ -34,8 +26,6 @@ export interface Condition {
   title: string;
   detail: string;
   recommendation?: string;
-  /** What only the user can do. Names a setting, never a value. */
-  userAction?: string;
   link?: string;
 }
 
@@ -111,48 +101,4 @@ export function noteOver(itemId: string, reason: string, now: Date, once = false
     recordAutopilotEvent({ projectId: changed.projectId, ruleId: "notices", kind: "automatic", summary: `Closed the notice "${changed.title}"`, outcome: reason, refs: { itemId } });
   }
   return result;
-}
-
-export interface ReportSource {
-  runId: string;
-  playbookId: string;
-  link?: string;
-}
-
-/**
- * A playbook's finding joins a notice (the caller has checked that it may): the shown text stays, the finding's own words
- * are kept under it, and a more severe finding raises the notice. A closed notice opens again. A notice holds ten
- * reports; with "skip" one more is counted and its words are not kept here.
- */
-export function joinNotice(itemId: string, finding: Pick<PlaybookFinding, "title" | "detail" | "recommendation" | "severity" | "userAction">, source: ReportSource, now: Date, whenFull: "drop_oldest" | "skip" = "drop_oldest"): AttentionItem | undefined {
-  const at = now.toISOString();
-  const title = cut(redactText(finding.title.trim()), 200);
-  const userAction = finding.userAction ? redactText(finding.userAction).slice(0, MAX_USER_ACTION_CHARS) : "";
-  const recommendation = [cut(redactText(finding.recommendation), MAX_REPORT_RECOMMENDATION_CHARS), userAction && `Only you can do this: ${userAction}`].filter(Boolean).join(" ");
-  const report: AttentionVersion = {
-    title,
-    detail: cut(redactText(finding.detail), MAX_ATTENTION_VERSION_CHARS - title.length - recommendation.length),
-    ...(recommendation ? { recommendation } : {}),
-    severity: finding.severity,
-    ...(source.link ? { link: source.link } : {}),
-    sourceRunId: source.runId,
-    date: at
-  };
-  return changeNotice(itemId, (stored) => {
-    let item = stored.status === "open" ? stored : reopenedNotice(stored, stored.severity, source.playbookId, at);
-    if (SEVERITY_RANK[finding.severity] > SEVERITY_RANK[item.severity]) {
-      item = withNoticeEvent({ ...item, severity: finding.severity, textUpdatedAt: at }, { at, what: "raised", by: source.playbookId, note: `From ${item.severity} to ${finding.severity}, by the report "${title}".` });
-    }
-    const seen = item.seenRunIds ?? (item.sourceRunId ? [item.sourceRunId] : []);
-    const full = whenFull === "skip" && (item.reports?.length ?? 0) >= MAX_REPORTS;
-    const known = full || item.reports?.some((entry) => entry.title === report.title && entry.detail === report.detail && entry.severity === report.severity);
-    return {
-      ...item,
-      ...(seen.includes(source.runId) ? {} : { seenCount: (item.seenCount ?? 1) + 1, seenRunIds: [...seen, source.runId].slice(-MAX_SEEN_RUNS) }),
-      lastSeenAt: at,
-      updatedAt: at,
-      ...(!item.userAction && userAction ? { userAction } : {}),
-      ...(known ? {} : { reports: [...(item.reports ?? []), report].slice(-MAX_REPORTS) })
-    };
-  });
 }
