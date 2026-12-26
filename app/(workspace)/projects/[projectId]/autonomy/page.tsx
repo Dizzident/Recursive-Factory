@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { AutopilotActivity } from "@/components/autopilot-activity";
+import { DelegateTrial } from "@/components/delegate-trial";
 import { ListFilters, type RawParams } from "@/components/list-filters";
 import { ListPager } from "@/components/list-pager";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
@@ -16,14 +17,21 @@ import {
   TASK_DISPATCH_TYPES
 } from "@/lib/autonomy/policy";
 import { canChangePolicy, isPolicyPreset, loadPolicy } from "@/lib/autonomy/policy-store";
+import { isDelegateTrialOn } from "@/lib/delegate/trial";
 import { getDispatchPause, getNewTaskHold } from "@/lib/dispatch/pause";
 import { LIST_SPECS, parseListParams } from "@/lib/list-query";
 import { memberScope } from "@/lib/list-scope";
 import { getProjectById, getProjectMaxParallelSessions, getSystemSettings, listUsers, pageAuditEntries } from "@/lib/mock-db";
 import { PARALLEL_SESSIONS_NOTE } from "@/lib/parallel/limits";
-import { savePolicyAction, saveParallelSessionsAction, setDispatchPauseAction } from "./actions";
+import { markTrialQuestionAction, savePolicyAction, saveParallelSessionsAction, setDelegateTrialAction, setDispatchPauseAction } from "./actions";
 
 const SELECT = "rf-input";
+const TRIAL_ERRORS: Record<string, string> = {
+  trial_forbidden: "Only an administrator or power user of this project can stop the assistant trial, and only one who is a person can start it.",
+  trial_not_isolated: "The assistant trial was not started: this version of the app cannot keep its calls apart from files the project's agents can write.",
+  trial_mark: "The question was not changed. Only a person who is an administrator or power user of this project can mark one, and only after it was answered.",
+  invalid_trial: "The assistant trial was not changed. Reload the page and try again."
+};
 
 export default async function AutonomyPage({
   params,
@@ -37,6 +45,7 @@ export default async function AutonomyPage({
     error?: string;
     parallelSaved?: string;
     pauseSaved?: string;
+    trialSaved?: string;
     audit_type?: string;
     audit_from?: string;
     audit_to?: string;
@@ -84,7 +93,10 @@ export default async function AutonomyPage({
       {query.pauseSaved === "resume" && !pause ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">New work has resumed.</p> : null}
       {query.pauseSaved === "hold" && hold ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">New tasks are on hold.</p> : null}
       {query.pauseSaved === "release" && !hold ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">New tasks are no longer on hold.</p> : null}
-      {query.error === "pause_forbidden" || query.error === "invalid_pause" ? (
+      {query.trialSaved ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Assistant trial saved.</p> : null}
+      {query.error && Object.hasOwn(TRIAL_ERRORS, query.error) ? (
+        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">{TRIAL_ERRORS[query.error]}</p>
+      ) : query.error === "pause_forbidden" || query.error === "invalid_pause" ? (
         <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
           {query.error === "pause_forbidden" ? "Only an administrator of this project can pause or resume new work. Holding new tasks needs one too." : "Nothing was changed. Reload the page and try again."}
         </p>
@@ -181,6 +193,8 @@ export default async function AutonomyPage({
           <p className="text-xs text-warning">Only an administrator or power user of this project can change this.</p>
         )}
       </form>
+
+      <DelegateTrial projectId={projectId} on={isDelegateTrialOn(projectId)} mayStop={mayChange} mayStart={mayChange && user.kind === "person"} action={setDelegateTrialAction} markAction={markTrialQuestionAction} />
 
       {/* Read-only: the commands are fixed in `inspectCheckout` (finished work) and `mergeReviewAndCheck` (combining). */}
       <article className="rf-panel space-y-3 p-5" id="check-commands">

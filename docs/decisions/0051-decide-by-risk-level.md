@@ -35,7 +35,7 @@ Trivial acceptance runs only after the weakening check and the hard stops of pol
 
 The host safety list holds rules, not a list of files. So the set is this fixed list, spelled out in the level code. A change to any of them asks a person.
 
-- Every path `diffHardStopPaths` returns (`lib/playbooks/owner-review.ts:165-180`): `GATE_CODE_FILES` (`lib/autonomy/policy.ts:416-439`), `docs/security/policy.md`, `docs/security/host-safety-list.md`, `lib/autonomy/policy-store.ts`, `lib/autonomy/policy-intent.ts`, `lib/autonomy/hard-stops.ts`, `lib/autonomy/dispatcher.ts`, `lib/playbooks/owner-review.ts`, `lib/playbooks/builder-instructions.ts`, `lib/playbooks/instruction-gate.ts`, `lib/workflows/templates.ts`, `lib/workflows/loosening.ts`, `lib/integration-review.ts`, `screens/**` and any `.gitattributes`.
+- Every path `diffHardStopPaths` returns (`lib/playbooks/owner-review.ts:165-180`): `GATE_CODE_FILES` (`lib/autonomy/policy.ts:416-445`), `docs/security/policy.md`, `docs/security/host-safety-list.md`, `lib/autonomy/policy-store.ts`, `lib/autonomy/policy-intent.ts`, `lib/autonomy/hard-stops.ts`, `lib/autonomy/dispatcher.ts`, `lib/playbooks/owner-review.ts`, `lib/playbooks/builder-instructions.ts`, `lib/playbooks/instruction-gate.ts`, `lib/workflows/templates.ts`, `lib/workflows/loosening.ts`, `lib/integration-review.ts`, `screens/**` and any `.gitattributes`.
 - Session deny rules `lib/claude/claude-session.ts`, and any `.claude/settings*.json` (the repository has none today).
 - Project users `lib/project-user-runtime.ts`.
 - `scripts/container-entrypoint.sh` and `docker-compose.yml`.
@@ -104,7 +104,7 @@ This changes how access is checked. It is stricter only: it adds checks on a new
 | Accept action | as save, and it names the version it accepts | the same, and an accept of a replaced version |
 | Prompts and gates | the app, for that project only; no user request | another project's intent never appears |
 
-There is no API route. As in the policy actions (`app/(workspace)/projects/[projectId]/autonomy/actions.ts:26-35`), both checks run, so an administrator who is not a member cannot save or accept through these actions, although `canChangePolicy` alone would allow it.
+There is no API route. As in the policy actions (`app/(workspace)/projects/[projectId]/autonomy/actions.ts:28-37`), both checks run, so an administrator who is not a member cannot save or accept through these actions, although `canChangePolicy` alone would allow it.
 
 ### The intent's reach into prompts
 

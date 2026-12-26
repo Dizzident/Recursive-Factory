@@ -66,3 +66,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0054-private-temp-folders.md` | Each agent conversation gets a private temp folder in the agent host, removed after its session ends; two weakenings accepted by a person on 2026-12-25 |
 | `0055-session-end-reason.md` | Why a failed session ended is stored apart from `closedReason`, so a rejected or stopped session is worded neutrally and stays restartable; the project's success rate counts it as a failure, the sessions playbook does not count a rejected plan as one |
 | `0056-change-log-words.md` | At finished work and merge review, Security's verdict can clear a change-log line that says weaken or loosen; plans still ask |
+| `0058-delegate-trial.md` | Proposed: an AI proposes answers to routine questions to measure agreement; it cannot answer and is off by default; a words check holds back only some must-ask questions, so how it treats them is measured |

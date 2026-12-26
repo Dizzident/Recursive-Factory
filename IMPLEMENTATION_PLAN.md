@@ -1347,3 +1347,14 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] Findings F1 to F7 of the independent review: an answer settles only what its question showed; a protected or unreadable file with an escalation is asked at once again; unfinished work under an "ask" policy goes back only within the spend budget; recommendations and every reason in the held-merge question; documents made true; checks bound to the turn; model settings in the reuse hash; rollback steps (`docs/decisions/0046-marked-reversals-and-commit-match.md`)
 - [x] Findings N1 to N4 of the second review: an answered point does not come back from an older open question; such a question is closed, with an audit entry, when nothing in it is open; a merge with a protected file asks the owners again when the work was accepted while they were checking it; every request is shown to a person after "Keep it out" and "Send it back" (`lib/autonomy/carried-escalations.ts`, `lib/integration-review.ts`, `lib/integration.ts`)
 - [ ] B1 to B3, person: accept or reject the change before it is combined. It touches protected files, and B1 replaces part of it-600 (`docs/security/change-log.md`, 2026-12-26, operator)
+## The delegate's trial, proposals only (operator, 2026-12-26)
+
+- [x] Proposals for routine questions, stored beside the answer, with agreement shown on the Autonomy page (`lib/delegate`, `docs/decisions/0058-delegate-trial.md`; `tests/delegate-trial.test.ts`, `tests/delegate-trial-page.test.tsx`)
+- [x] Faults an independent review found: wider must-ask check, one call at a time, every started call counted, budget left for work, no start while the call is not isolated (decision 0058, gap 97)
+- [x] Must-ask questions that reach the trial are measured: the delegate names the subject, later must-ask treatment counts as a miss, a person can mark an answered question (decision 0058)
+- [x] Cost counted per call, no count for a call that could not start, one call until its process has ended, left-over folders removed, audit entry for every switch
+- [ ] The one-shot isolates its calls and says how with `isolationOf` (`lib/claude/one-shot.ts`); until then the trial cannot start (`isolationMissing`, `lib/delegate/isolation.ts`)
+- [ ] The one-shot can log a failure without Claude's text, so that no log holds part of a proposal (gap 97)
+- [ ] Person: decide whether to switch the trial on, and its limits on cost
+- [ ] Before any go-live: keep must-ask questions from the delegate by another means than words; 24 of 30 (80%) in new wording got through (gap 97)
+- [ ] Person: after at least two days of the trial, decide whether the delegate may ever answer; nothing for that is built

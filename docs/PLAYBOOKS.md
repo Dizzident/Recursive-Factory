@@ -239,7 +239,7 @@ Other variables: `{{now}}`, `{{project_name}}`, `{{window_hours}}`, `{{input}}`.
 
 Spend is recorded as `claude_usage` records: every one-shot run (plans, investigations, reflections, playbooks) books
 its cost when it ends, including partial cost of stopped runs; execution sessions book the CLI's cumulative cost per
-runtime session. Spend from before the ledger existed is unknown, not zero.
+runtime session. The assistant trial's calls (`lib/delegate`) have the source `delegate`. Spend from before the ledger existed is unknown, not zero.
 
 ## Scheduling
 

@@ -6,6 +6,7 @@ import { canChangePolicy, loadPolicy } from "@/lib/autonomy/policy-store";
 import { buildRecommendation } from "@/lib/autonomy/recommendation";
 import type { AdviceBasis } from "@/lib/autonomy/recommendation";
 import { getRuntimeSessionById } from "@/lib/claude/runtime-session-repo";
+import { offerToDelegate } from "@/lib/delegate/trial";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
@@ -104,6 +105,7 @@ export function requestDecision(draft: DecisionDraft): { item: AttentionItem; cr
     refs: { decisionId: item.id }
   });
   logger.info("decision requested", { projectId: draft.projectId, decisionId: item.id, ruleId: draft.ruleId, dedupeKey: draft.dedupeKey });
+  offerToDelegate(draft.projectId);
   return { item, created: true };
 }
 
@@ -148,6 +150,7 @@ export function reopenQuestion(item: AttentionItem, base: string): AttentionItem
     refs: { decisionId: again.id }
   });
   logger.info("decision asked again", { projectId: item.projectId, decisionId: again.id, earlierDecisionId: item.id, ruleId: decision.ruleId });
+  offerToDelegate(item.projectId);
   return again;
 }
 

@@ -8,9 +8,11 @@ import { requestDecisionAgain } from "@/lib/autonomy/decisions";
 import { parsePolicyForm } from "@/lib/autonomy/form";
 import { applyPolicyChange, canChangePolicy } from "@/lib/autonomy/policy-store";
 import { resolvePolicy } from "@/lib/autonomy/policy";
+import { isolationMissing } from "@/lib/delegate/isolation";
+import { offerToDelegate } from "@/lib/delegate/trial";
 import { holdNewTasks, pauseDispatch, releaseNewTasks, resumeDispatch } from "@/lib/dispatch/pause";
 import { getLogger } from "@/lib/logging/logger";
-import { getProjectById, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { getProjectById, markDelegateQuestion, setDelegateTrial, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { parseLimitInput } from "@/lib/parallel/limits";
 
 const logger = getLogger("action.autonomy-policy");
@@ -113,5 +115,56 @@ export async function setDispatchPauseAction(formData: FormData) {
     }
     setMeta({ intent });
     redirect(`${basePath}?pauseSaved=${intent}`);
+  });
+}
+
+/**
+ * Switches the assistant's trial on or off (lib/delegate): proposals only, there is nothing here that lets it answer.
+ * Off by default because each proposal is a paid call. The store lets only a person start it, and the operator stop it.
+ */
+export async function setDelegateTrialAction(formData: FormData) {
+  const projectId = String(formData.get("projectId") || "");
+  const basePath = `/projects/${encodeURIComponent(projectId)}/autonomy`;
+  await runLoggedAction(logger, { route: "/projects/[projectId]/autonomy#setDelegateTrial", projectId }, async (_log, setMeta) => {
+    const actor = await requireProjectAccess(projectId);
+    setMeta({ userId: actor.id });
+    if (!canChangePolicy(actor, projectId)) {
+      setMeta({ rejected: "forbidden" });
+      redirect(`${basePath}?error=trial_forbidden`);
+    }
+    const intent = formData.get("intent");
+    if (!getProjectById(projectId) || (intent !== "on" && intent !== "off")) {
+      setMeta({ rejected: "invalid_trial" });
+      redirect(`${basePath}?error=invalid_trial`);
+    }
+    if (intent === "on" && isolationMissing().length) {
+      setMeta({ rejected: "not_isolated" });
+      redirect(`${basePath}?error=trial_not_isolated`);
+    }
+    if (!setDelegateTrial(projectId, intent === "on", actor.id).ok) {
+      setMeta({ rejected: "account_kind" });
+      redirect(`${basePath}?error=trial_forbidden`);
+    }
+    offerToDelegate(projectId);
+    setMeta({ intent });
+    redirect(`${basePath}?trialSaved=1`);
+  });
+}
+
+/** Marks an answered question of the trial as one only a person decides, or removes the mark. The answer stays as it is. */
+export async function markTrialQuestionAction(formData: FormData) {
+  const projectId = String(formData.get("projectId") || "");
+  const basePath = `/projects/${encodeURIComponent(projectId)}/autonomy`;
+  await runLoggedAction(logger, { route: "/projects/[projectId]/autonomy#markTrialQuestion", projectId }, async (_log, setMeta) => {
+    const actor = await requireProjectAccess(projectId);
+    setMeta({ userId: actor.id });
+    const decisionId = String(formData.get("decisionId") || "");
+    const intent = formData.get("intent");
+    if (!canChangePolicy(actor, projectId) || (intent !== "mark" && intent !== "unmark") || !markDelegateQuestion(projectId, decisionId, intent === "mark", actor.id)) {
+      setMeta({ rejected: "mark" });
+      redirect(`${basePath}?error=trial_mark`);
+    }
+    setMeta({ decisionId, intent });
+    redirect(`${basePath}?trialSaved=1`);
   });
 }

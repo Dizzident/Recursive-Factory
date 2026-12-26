@@ -45,6 +45,8 @@ export interface Project {
   maxParallelSessions?: number;
   /** Model and effort of the project's planner and builder. A role without an entry, or an empty one, passes no flag. */
   roleModels?: Partial<Record<ModelRole, RoleModelSetting>>;
+  /** The delegate's trial (lib/delegate), off unless `on` is true. It turns on proposals only; nothing turns on answering. */
+  delegateTrial?: { on: boolean; updatedAt: string; updatedByUserId: string };
   createdAt: string;
   updatedAt: string;
 }
@@ -1296,7 +1298,7 @@ export interface AttentionVersion {
 }
 
 /** One Claude spend event; the costs collector aggregates these by day and source. */
-export type ClaudeUsageSource = "playbook" | "session" | "plan" | "investigation" | "reflection" | "review_replay" | "other";
+export type ClaudeUsageSource = "playbook" | "session" | "plan" | "investigation" | "reflection" | "review_replay" | "delegate" | "other";
 
 export interface ClaudeUsageRecord {
   id: string;
@@ -1412,4 +1414,55 @@ export interface ProjectCleanup {
 export interface ChangeVersion {
   changes: number;
   projects: number;
+}
+
+/** The routine questions the delegate may be offered (lib/delegate/eligibility.ts). */
+export type DelegateQuestionKind = "close_task" | "dispatch" | "give_way" | "plan_approval" | "send_back";
+
+/** What only a person decides (`MUST_ASK_SUBJECTS`, lib/delegate/must-ask.ts). */
+export type MustAskSubject = "money" | "credentials" | "access" | "main_branch" | "deletion" | "delegation" | "weakening" | "person_only";
+
+/**
+ * What the delegate would have answered to one question (lib/delegate, `dp-<decision id>`), kept for the trial. It is
+ * not an answer: it is a record type of its own, and nothing that carries out or shows an answer reads it.
+ */
+export interface DelegateProposal {
+  id: string;
+  projectId: string;
+  /** The question: an attention item of kind "decision". */
+  decisionId: string;
+  /** Who proposed. Written by the store, never by the caller. */
+  proposedByKind: Extract<AccountKind, "delegate">;
+  /**
+   * "proposed": one of the question's options; "ask_person": it leaves this one to a person; "failed": no usable reply,
+   * tried once more; "not_offered": it was never shown the question, `why` says which rule kept it out.
+   */
+  status: "proposed" | "ask_person" | "failed" | "not_offered";
+  /** Absent when the question was not offered. */
+  kind?: DelegateQuestionKind;
+  proposal?: {
+    /** Absent for "ask_person". */
+    optionId?: string;
+    /** Redacted, like `note`. */
+    reason: string;
+    /** For an option that takes text: what it would have sent with it. */
+    note?: string;
+  };
+  why?: string;
+  /** For "ask_person": the must-ask subject it named, if any. */
+  subject?: MustAskSubject;
+  /** When each call about the question started. Written before the call, so one that never came back counts too. */
+  calls: string[];
+  /** Tries that could not even start Claude, the newest ten. They are not calls. */
+  unstarted?: Array<{ at: string; why: string }>;
+  /** A person who reviews the trial marked the answered question as one only a person decides. It changes no answer. */
+  mustAskMark?: { at: string; byUserId: string };
+  /** How often a question that was not offered was read. */
+  looks?: number;
+  model?: string;
+  effort?: PlaybookEffort;
+  /** When the question was read for the proposal; it was open then. */
+  askedAt: string;
+  createdAt: string;
+  updatedAt: string;
 }
