@@ -11,7 +11,7 @@ vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await orig
 import { runDecisionContinuation } from "@/lib/autonomy/continuations";
 import { answerDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { carryPoints, unansweredPoints } from "@/lib/autonomy/carried-escalations";
-import { acceptedBy, ownersOperatorAnswered } from "@/lib/autonomy/who-accepted";
+import { acceptedBy, ownersOperatorAnswered, personAcceptedCommit } from "@/lib/autonomy/who-accepted";
 import { checkFinishedTurn, defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
@@ -604,6 +604,171 @@ describe("whose acceptance counts at the merge", () => {
       const { result, asked } = await merge();
       expect(result).toBe("merged");
       expect(asked).toBeGreaterThan(0);
+    });
+
+    describe("whose branch is in rf/integration already", () => {
+      const OWN = { ...GUARDED, "lib/auth/added.ts": "export {};\n" };
+      /** Combines the branch by hand, the way held work with a protected file can only be. */
+      const byHand = (...how: string[]) => {
+        const repo = shared();
+        if (!succeeds(repo, "rev-parse", "--verify", "refs/heads/rf/integration")) git(repo, "branch", "rf/integration", defaultBranch());
+        git(repo, "checkout", "-q", "rf/integration");
+        git(repo, "merge", "-q", "--no-edit", ...(how.length ? how : ["--no-ff"]), "rf/session-a");
+        const made = git(repo, "rev-parse", "HEAD");
+        git(repo, "checkout", "-q", defaultBranch());
+        return made;
+      };
+      /** One more commit on rf/integration by hand. */
+      const onTop = (change: () => void) => {
+        git(shared(), "checkout", "-q", "rf/integration");
+        change();
+        git(shared(), "checkout", "-q", defaultBranch());
+        return tip();
+      };
+      const plainCommit = () => onTop(() => {
+        write(shared(), "later.txt", "later\n");
+        git(shared(), "add", "-A");
+        git(shared(), "commit", "-q", "-m", "later");
+      });
+      const attempt = async () => {
+        const fake = owners(ESCALATE);
+        const [{ result }] = await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } });
+        return { result, asked: fake.seen.length };
+      };
+      const stays = async (id: string, why: string) => {
+        const before = tip();
+        expect(await attempt()).toEqual({ result: "held", asked: 0 });
+        expect(openReviews()[0].detail).toContain(why);
+        expect(state(id)).toMatchObject({ status: "awaiting_review", personMustAccept: true });
+        expect(state(id).mergedCommit).toBeUndefined();
+        expect(tip()).toBe(before);
+      };
+
+      it("ends as merged after a person's yes, with the commit that brought it in, and asks nobody", async () => {
+        const { id } = await accepted("u-admin", OWN, {}, HELD);
+        const made = byHand();
+        const head = plainCommit();
+        writeMetadataValue(integrationHeadKey(PROJECT), "UNTOUCHED");
+        expect(await attempt()).toEqual({ result: "merged", asked: 0 });
+        expect(state(id)).toMatchObject({ status: "merged", mergedCommit: made });
+        expect(state(id).personMustAccept).toBeUndefined();
+        expect(openReviews()).toEqual([]);
+        expect(tip()).toBe(head);
+        // rf/integration is not where a merge of the app's left it.
+        expect(getDb().prepare("SELECT value FROM metadata WHERE key = ?").get(integrationHeadKey(PROJECT))).toEqual({ value: "UNTOUCHED" });
+        expect(getProjectIntegrationState(PROJECT).mergedSessionIds).toContain(id);
+        expect(listAutopilotAudit(PROJECT).filter((entry) => entry.summary === `${id} was in rf/integration already`)).toMatchObject([{ outcome: expect.stringContaining(made.slice(0, 8)) }]);
+      });
+
+      it("counts a merge by hand that resolved a conflict", async () => {
+        const { id } = await accepted("u-admin", { [AUTH]: "export const a = 'MINE';\n" }, {}, HELD);
+        git(shared(), "branch", "rf/integration", defaultBranch());
+        onTop(() => {
+          write(shared(), AUTH, "export const a = 'THEIRS';\n");
+          git(shared(), "commit", "-q", "-a", "-m", "theirs");
+          expect(succeeds(shared(), "merge", "--no-ff", "rf/session-a")).toBe(false);
+          write(shared(), AUTH, "export const a = 'BOTH';\n");
+          git(shared(), "commit", "-q", "-a", "--no-edit");
+        });
+        expect(await attempt()).toMatchObject({ result: "merged" });
+        expect(state(id).mergedCommit).toBe(tip());
+      });
+
+      it.each(["the operator's yes", "a completion on the session's page", "a completion older code stored without its answer"])("still waits for a person after %s", async (by) => {
+        const { id, item } = await accepted(by === "the operator's yes" ? OPERATOR : "u-admin", OWN, {}, HELD);
+        if (by !== "the operator's yes") getDb().prepare("DELETE FROM records WHERE id = ?").run(item.id);
+        if (by.includes("page")) getDb().prepare("UPDATE records SET json = json_set(json, '$.completedByDecisionId', null) WHERE id = ?").run(id);
+        if (by.includes("older")) withoutCompletion(id);
+        byHand();
+        expect(personAcceptedCommit(getSessionById(id)!, git(shared(), "rev-parse", "rf/session-a"))).toBe(false);
+        await stays(id, "no person accepted the commit");
+      });
+
+      it("still waits when a person accepted another commit than the one that is in", async () => {
+        const { id } = await accepted("u-admin", OWN, {}, HELD);
+        byHand();
+        git(shared(), "update-ref", "refs/heads/rf/session-a", defaultBranch());
+        await stays(id, "no person accepted the commit");
+      });
+
+      it("still waits when something else about it waits for a person", async () => {
+        const { id } = await accepted("u-admin", OWN, {}, HELD);
+        byHand();
+        carryPoints(id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "OPEN-POINT" }]);
+        await stays(id, "OPEN-POINT");
+      });
+
+      it.each<[string, () => void, string]>([
+        ["the merge dropped the work", () => (byHand("--no-ff", "-s", "ours"), void plainCommit()), "or it was nothing"],
+        ["the merge dropped one file of it", () => {
+          byHand();
+          onTop(() => {
+            git(shared(), "checkout", "-q", "HEAD^1", "--", PROTECTED);
+            git(shared(), "commit", "-q", "--amend", "--no-edit");
+          });
+        }, PROTECTED],
+        ["the merge dropped one file of it, which changed in another way later", () => {
+          byHand();
+          onTop(() => {
+            git(shared(), "checkout", "-q", "HEAD^1", "--", PROTECTED);
+            git(shared(), "commit", "-q", "--amend", "--no-edit");
+            write(shared(), PROTECTED, "export const t = 'OTHER';\n");
+            git(shared(), "commit", "-q", "-a", "-m", "other");
+          });
+        }, PROTECTED],
+        ["a later commit took it out again", () => {
+          byHand();
+          plainCommit();
+          onTop(() => void git(shared(), "revert", "--no-edit", "-m", "1", "HEAD^1"));
+        }, PROTECTED],
+        ["rf/integration was moved to the branch without a merge", () => void byHand("--ff-only"), "no merge brought it in"]
+      ])("is not called merged when %s", async (_name, change, why) => {
+        const { id } = await accepted("u-admin", OWN, {}, HELD);
+        change();
+        await stays(id, why);
+      });
+
+      describe("and only moved to it when the agent merged it", () => {
+        /** Asked about the work, then the branch moved to rf/integration, which a person accepted. */
+        const moved = async (before: () => void, askedAbout: (own: string) => string | undefined = (own) => own) => {
+          setupRepo();
+          branchWith("rf/session-a", OWN);
+          const own = git(shared(), "rev-parse", "rf/session-a");
+          before();
+          plainCommit();
+          git(shared(), "update-ref", "refs/heads/rf/session-a", tip());
+          const { id } = executingSession();
+          patchSession(id, { branchName: "rf/session-a", ...HELD, reviewRecord: recordFor("rf/session-a") });
+          answered(id, askedAbout(own), OPERATOR, "keep_going");
+          const item = answered(id, tip());
+          await runDecisionContinuation(item, item.decision!.options[0], undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
+          return id;
+        };
+
+        it("ends as merged with the commit that brought in what was asked about before", async () => {
+          let made = "";
+          const id = await moved(() => void (made = byHand()));
+          expect(await attempt()).toEqual({ result: "merged", asked: 0 });
+          expect(state(id)).toMatchObject({ status: "merged", mergedCommit: made });
+        });
+
+        it("is not called merged when the work never came in", async () => {
+          const never = () => void git(shared(), "branch", "rf/integration", defaultBranch());
+          await stays(await moved(never), "no merge brought it in");
+        });
+
+        it("is not called merged when the app knows no commit of the work", async () => {
+          await stays(await moved(() => void byHand(), () => undefined), "no merge brought it in");
+        });
+      });
+
+      it("is not called merged by the merge of another session", async () => {
+        const { id } = await accepted("u-admin", OWN, {}, HELD);
+        const made = byHand();
+        const other = executingSession().id;
+        patchSession(other, { integrationState: { ...HELD.integrationState, status: "merged", mergedCommit: made } });
+        await stays(id, `is the one of ${other}`);
+      });
     });
   });
 

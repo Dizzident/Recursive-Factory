@@ -119,6 +119,19 @@ export function ownersOperatorAnswered(session: Pick<Session, "id" | "projectId"
   return action.points.filter((point) => point.commit === record!.commit).map((point) => point.ownerId);
 }
 
+/** Whether the answer that completed the session was a person's yes to exactly this commit. */
+export function personAcceptedCommit(session: Pick<Session, "id" | "projectId">, commit: string): boolean {
+  const decision = completingDecision(session);
+  return decision?.action.type === "accept_work" && decision.action.reviewedCommit === commit && answererKind(decision.answer) === "person";
+}
+
+/** The commits the questions about this finished work were asked for, oldest first. */
+export function reviewedCommits(session: Pick<Session, "id" | "projectId">): string[] {
+  return listAttentionItems({ projectIds: [session.projectId] })
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .flatMap(({ decision }) => (decision?.action.type === "accept_work" && decision.action.sessionId === session.id && decision.action.reviewedCommit ? [decision.action.reviewedCommit] : []));
+}
+
 /**
  * Whether the merge has to wait for a person although the session was completed. Work that was held or sent back before
  * (`heldBefore`) needs a person's yes to `commit`, the one being merged; completing the session on its page is none. Other

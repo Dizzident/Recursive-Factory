@@ -1354,6 +1354,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] The two items above, person: accept or reject them before they are combined. Both are stricter only, and touch protected files (`docs/security/change-log.md`, 2026-12-26, operator)
 - [x] An agent's own request for a person stays on the session until a person answers a question that shows it, also after a note or a stop by the operator (`lib/autonomy/carried-escalations.ts`; `tests/carried-escalations.test.ts`)
 - [x] An owner's approval recorded without this version's review method does not spare that owner at the merge (`lib/integration-review.ts`, `lib/autonomy/finished-work.ts`; `tests/integration-review.test.ts`)
+- [x] Held work whose branch is in `rf/integration` already and that a person accepted ends as merged, with the commit that brought it in, and is not asked about again (`lib/integration-review.ts`, `lib/integration.ts`; `tests/integration-review.test.ts`)
 - [ ] B1 to B3, person: accept or reject the change before it is combined. It touches protected files, and B1 replaces part of it-600 (`docs/security/change-log.md`, 2026-12-26, operator)
 ## The delegate's trial, proposals only (operator, 2026-12-26)
 

@@ -7,9 +7,10 @@
  * (`reuseObstacles`). It skips nothing: the owners are still asked, and the answer has no effect on the result.
  */
 import { escalationLines, escalationNote, escalationsOf, FOR_A_PERSON, linesForAgent } from "@/lib/autonomy/carried-escalations";
-import { acceptedBy, ownersOperatorAnswered, waitsForPerson } from "@/lib/autonomy/who-accepted";
+import { acceptedBy, ownersOperatorAnswered, personAcceptedCommit, reviewedCommits, waitsForPerson } from "@/lib/autonomy/who-accepted";
+import { handBackBranch } from "@/lib/integration-handback";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { getSessionById, patchSession } from "@/lib/mock-db";
+import { getSessionById, listSessionsForProject, patchSession } from "@/lib/mock-db";
 import {
   BINARY_DIFF,
   combineOwnerDecisions,
@@ -65,7 +66,8 @@ const RAW_ENTRY = /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) ([ADMT])$/;
 const RULE_FILE = /^docs\/|(^|\/)(AGENTS\.md|CLAUDE\.md|\.gitattributes)$/i;
 
 export type MergeReview =
-  | { verdict: "pass" }
+  /** `broughtInBy`: nothing is combined, because rf/integration has the work already: the commit that brought it in. */
+  | { verdict: "pass"; broughtInBy?: string }
   /** `escalated`: what other owners left for a person; it goes back with the requests and a person is asked later. */
   | { verdict: "changes"; reasons: string[]; /** Every request, those past the number that is sent back included, for a person. */ requests: string[]; escalated: OwnerDecisionSummary[] }
   /** A person decides. `concerns` is what the agent and later reviewers are told if the work is sent back. */
@@ -160,14 +162,22 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   // Work that was ever held gets no credit for an earlier approval: a person's "accept the work" alone never combines
   // it. The owners are asked about this exact merge, and a protected file holds it again.
   const heldBefore = Boolean(stored?.integrationState?.personMustAccept);
-  // The operator's yes does not stand in for the person's that this work waits for. Without a merge commit there is
-  // nothing to combine, and no second parent to compare with.
-  const parent = input.merged === input.before ? undefined : input.git(["--no-replace-objects", "rev-parse", "--verify", `${input.merged}^2`]);
-  if (waitsForPerson(session, heldBefore, parent?.status === 0 ? parent.stdout.trim() : undefined)) {
+  // Git made no merge commit: rf/integration has the branch's commit already, for example after a merge by hand.
+  const alreadyIn = input.merged === input.before;
+  const parent = input.git(["--no-replace-objects", "rev-parse", "--verify", alreadyIn ? `refs/heads/${handBackBranch(session)}^{commit}` : `${input.merged}^2`]);
+  const commit = parent.status === 0 ? parent.stdout.trim() : undefined;
+  // The operator's yes does not stand in for the person's that this work waits for.
+  if (waitsForPerson(session, heldBefore, commit) || (heldBefore && alreadyIn && !(commit && personAcceptedCommit(session, commit)))) {
     logger.info("integration holds work: it waits for a person, and no person accepted this commit", { ...context, heldBefore });
     const why = heldBefore ? "This work was held or sent back before" : "The question about this work needs a person";
     // Not "a person has to accept it": with a protected file, accepting it now combines nothing (`whatFollows`).
     return hold(`${why}, and no person accepted the commit that would be combined, so it waits for a person.`, stored?.integrationState?.reviewRequests ?? []);
+  }
+  if (heldBefore && alreadyIn) {
+    const found = whatBroughtIn(input, commit!);
+    logger.info("held work a person accepted is in rf/integration already", { ...context, commit, ...found });
+    if ("broughtInBy" in found) return { verdict: "pass", ...found };
+    return hold(`A person accepted this work and its branch adds no commit to rf/integration, but the app cannot tell that the work is in it: ${found.why}. It is not counted as merged.`);
   }
   const record = heldBefore ? undefined : stored?.reviewRecord;
   // Nor does an approval whose commit was being reviewed again when it was accepted: that review may say otherwise.
@@ -342,6 +352,39 @@ function listChange(git: MergeReviewInput["git"], from: string, to: string): Cha
     change.push({ path, line: `${fields[index]}\0${path}` });
   }
   return change;
+}
+
+/**
+ * The commit on rf/integration's own line that brought in the held work whose branch is at `head`. Having the commit is not
+ * enough to call the work merged: a merge can drop what it merges (`git merge -s ours`), a later commit can take it out
+ * again, and a branch can be reset to a commit that was there anyway. So it must be a merge that no other session is
+ * recorded with, and every file the work changed must differ from what was there before that merge, or have been the same.
+ * Merging rf/integration into a branch that is in it already only moves the branch there; then the work is the last commit
+ * the app asked about that is not on that line itself. The caller has refused grafts and shallow history already (`findMergeOverrides`).
+ */
+function whatBroughtIn({ session, before, git }: MergeReviewInput, head: string): { broughtInBy: string } | { why: string } {
+  const lines = (args: string[]) => {
+    const result = git(["--no-replace-objects", ...args]);
+    return result.status === 0 ? result.stdout.trim().split(/\s+/).filter(Boolean) : [];
+  };
+  const line = lines(["rev-list", "--first-parent", before]);
+  const commit = line.includes(head) ? reviewedCommits(session).filter((entry) => !line.includes(entry)).at(-1) : head;
+  if (!line.length || !commit) return { why: "no merge brought it in" };
+  const after = new Set(lines(["rev-list", "--ancestry-path", `${commit}..${before}`]));
+  const merge = line.filter((entry) => after.has(entry)).at(-1);
+  if (!merge) return { why: "no merge brought it in" };
+  const other = listSessionsForProject(session.projectId).find((entry) => entry.id !== session.id && entry.integrationState?.mergedCommit === merge);
+  if (other) return { why: `the merge ${merge.slice(0, 12)} is the one of ${other.id}` };
+  const from = lines(["rev-parse", "--verify", `${merge}^1`])[0] ?? "";
+  const bases = lines(["merge-base", "--all", from, commit]);
+  const paths = (a: string, b: string) => listChange(git, a, b)?.map((entry) => entry.path);
+  const work = bases.length === 1 ? paths(bases[0], commit) : undefined;
+  const missing = paths(from, commit);
+  const [brought, kept] = [paths(from, merge), paths(from, before)];
+  if (!work || !missing || !brought || !kept) return { why: `what the merge ${merge.slice(0, 12)} brought in could not be read, or it was nothing` };
+  const left = work.filter((path) => missing.includes(path) && !(brought.includes(path) && kept.includes(path)));
+  if (left.length) return { why: `these files are as they were before the merge ${merge.slice(0, 12)}: ${left.slice(0, MAX_NAMED_FILES).join(", ")}${left.length > MAX_NAMED_FILES ? `, and ${left.length - MAX_NAMED_FILES} more` : ""}` };
+  return { broughtInBy: merge };
 }
 
 async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: OwnerMatch[]): Promise<OwnerDecisionSummary[]> {

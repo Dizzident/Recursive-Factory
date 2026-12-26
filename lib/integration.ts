@@ -878,6 +878,8 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   const head = git(["rev-parse", "HEAD"]);
   const mergedCommit = head.ok ? head.value.stdout.trim() : undefined;
   let tree = "";
+  /** Held work that was in rf/integration already: the commit that brought it in. This run combined nothing. */
+  let broughtInBy: string | undefined;
   if (mode !== "mock") {
     const treeRead = git(["rev-parse", "--verify", `${mergedCommit}^{tree}`]);
     tree = treeRead.ok ? treeRead.value.stdout.trim() : "";
@@ -920,6 +922,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       restore();
       return holdForPerson(session, tree, review, guarded);
     }
+    broughtInBy = review.broughtInBy;
     // The checks run on the merge commit, whatever the review left checked out.
     if (!git(["checkout", "--quiet", "--force", "--detach", mergedCommit]).ok) {
       setState(session, { status: "queued" });
@@ -986,8 +989,8 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     }
   }
   // What a later carried acceptance may compare against: rf/integration only where this merge left it.
-  if (mode !== "mock") writeMetadataValue(integrationHeadKey(projectId), mergedCommit!);
-  setState(session, { status: "merged", mergedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined });
+  if (mode !== "mock" && !broughtInBy) writeMetadataValue(integrationHeadKey(projectId), mergedCommit!);
+  setState(session, { status: "merged", mergedCommit: broughtInBy ?? mergedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined });
   const previous = getProjectIntegrationState(projectId);
   const mergedSessionIds = previous.mergedSessionIds.includes(session.id) ? previous.mergedSessionIds : [...previous.mergedSessionIds, session.id];
   saveProjectIntegrationState(projectId, {
@@ -1001,11 +1004,11 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     projectId,
     ruleId: "session_acceptance",
     kind: "automatic",
-    summary: `Merged ${session.id} into ${INTEGRATION_BRANCH}`,
-    outcome: `${keptBoth.length ? `Kept both sides' additions in ${keptBoth.join(", ")}` : "Clean merge"}; type check${linted ? ", lint check" : ""} and tests passed${mergedCommit ? ` (${mergedCommit.slice(0, 8)})` : ""}.`,
+    summary: broughtInBy ? `${session.id} was in ${INTEGRATION_BRANCH} already` : `Merged ${session.id} into ${INTEGRATION_BRANCH}`,
+    outcome: `${broughtInBy ? `A person accepted it, and ${broughtInBy.slice(0, 8)} had brought it in; nothing was combined` : keptBoth.length ? `Kept both sides' additions in ${keptBoth.join(", ")}` : "Clean merge"}; type check${linted ? ", lint check" : ""} and tests passed${mergedCommit ? ` (${mergedCommit.slice(0, 8)})` : ""}.`,
     refs: { sessionId: session.id }
   });
-  logger.info("session merged into the integration branch", { ...context, mergedCommit });
+  logger.info("session merged into the integration branch", { ...context, mergedCommit: broughtInBy ?? mergedCommit, ...(broughtInBy ? { alreadyIn: true } : {}) });
   emitDispatchEvent(projectId, "integrated");
   return { sessionId: session.id, result: "merged" };
 }
