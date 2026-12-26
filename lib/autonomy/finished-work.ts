@@ -3,7 +3,7 @@ import { compareWithAcceptance, latestAcceptance, refusalToCarry, stillAt, verif
 import type { Comparison } from "@/lib/autonomy/acceptance-carry";
 import { isHostDraining } from "@/lib/agent-host/backoff";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { carriedEscalations, carryEscalations, carryPoints, carryUnshown, escalationNote, escalationsOf, linesForAgent, pointsOf, reportUnansweredEscalations, settleMissingReviews, unansweredPoints, unshownNote } from "@/lib/autonomy/carried-escalations";
+import { carriedEscalations, carryEscalations, carryPoints, carryUnshown, closeTakenOver, escalationNote, escalationsOf, linesForAgent, pointsOf, reportUnansweredEscalations, settleMissingReviews, takeOverEarlier, unansweredPoints, unshownNote } from "@/lib/autonomy/carried-escalations";
 import { APPROVE_OPTION, requestDecision } from "@/lib/autonomy/decisions";
 import { checkRetrySpend, clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
 import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy";
@@ -803,13 +803,17 @@ export async function concludeFinishedTurn(
     return text ? { otherReason: text } : {};
   };
   /** `fromPoints`: the reason only repeats what the owners said. */
+  /** Work whose files cannot be told counts. */
+  const touchesProtected = () => inspection.changedFiles === undefined || diffHardStopPaths([...(review.status === "none" ? [] : (review.files ?? [])), ...inspection.changedFiles]).length > 0;
   const askForDecision = async (reason: string, ruleId: string, more: string, fromPoints = false): Promise<FinishedWorkResult> => {
     const reviewed = await record();
     if (!reviewed) return moveOn();
+    takeOverEarlier(sessionId, reviewed.reviewedCommit, points, review.status === "none" ? [] : review.decisions);
     const waiting = waitingEscalations(sessionId);
     // Why an earlier acceptance does not count, with only what changed since it; without a comparison, the usual text too.
     const shown = carry?.why ? [describeRefusal(carry), ...(carry.comparison.ok ? [] : [more])].filter(Boolean).join("\n\n") : more;
-    const text = `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${shown ? `\n\n${shown}` : ""}${waiting.note}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`;
+    const heldNote = touchesProtected() && getSessionById(sessionId)?.integrationState?.personMustAccept ? `\n\n${HELD_BEFORE}` : "";
+    const text = `${reason}${heldNote}\n\n${plainChecks(inspection, timedOutThisTurn)}${shown ? `\n\n${shown}` : ""}${waiting.note}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`;
     // An answer settles everything the review left open, so everything is there to read.
     const context = `${text}${unshownNote(text, review)}`;
     const { item, created } = requestDecision({
@@ -826,6 +830,7 @@ export async function concludeFinishedTurn(
       basis: { owners: ownerAdvice, reason }
     });
     if (!created) carryUnshown(sessionId, item, points);
+    closeTakenOver(item, sessionId);
     log.info("finished work needs a decision (owner review)", { decisionId: item.id, created, rule: ruleId });
     return { action: "asked", sessionId, decisionId: item.id, created, inspection };
   };
@@ -865,7 +870,7 @@ export async function concludeFinishedTurn(
   let ownerDecisions: OwnerDecisionSummary[] = [];
   // Work that touches a protected file, or whose files cannot be told, is never carried: the merge into rf/integration
   // would hold it, with only "Send it back" or "Keep it out", unless a person accepted this very commit.
-  const mayTouchProtected = inspection.changedFiles === undefined || diffHardStopPaths([...(review.status === "none" ? [] : (review.files ?? [])), ...inspection.changedFiles]).length > 0;
+  const mayTouchProtected = touchesProtected();
   if (isReviewable(inspection) && review.status === "escalate" && !mayTouchProtected && !timedOutThisTurn) {
     carry = await weighAcceptance(getSessionById(sessionId)!, inspection, review, instructions.length > 0, turn.lastText ?? "", deps);
   }
@@ -1037,6 +1042,7 @@ export async function concludeFinishedTurn(
       : "";
   const reviewed = await record();
   if (!reviewed) return moveOn();
+  takeOverEarlier(sessionId, reviewed.reviewedCommit, points, review.status === "none" ? [] : review.decisions);
   const waiting = waitingEscalations(sessionId);
   // Nothing was saved and nothing is left over: the agent may have found the task already done.
   const nothingSaved = inspection.commitsAhead <= 0 && inspection.clean;
@@ -1092,6 +1098,7 @@ export async function concludeFinishedTurn(
     }
   });
   if (!created) carryUnshown(sessionId, item, points);
+  closeTakenOver(item, sessionId);
   log.info("finished work needs a decision", { decisionId: item.id, created, rule: gate.ruleId });
   return { action: "asked", sessionId, decisionId: item.id, created, gate, inspection };
 }
@@ -1148,6 +1155,7 @@ async function reviewRecordOf(sessionId: string, inspection: CheckoutInspection,
 }
 
 const PROTECTED_FILE = "This work changes a protected file (the intervention policy, the code that decides when a person is asked, the security policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.";
+const HELD_BEFORE = "The review of its merge held this work or sent it back before. If it changes a protected file, the app does not combine it even when you accept it: a person has to have its branch merged into rf/integration by hand.";
 const UNREADABLE_FILES = "The app could not read which files this work changes, so it cannot tell whether it changes a protected file.";
 const OTHER_COMMIT = "The app cannot tell that every owner reviewed the commit the checks ran on, so it cannot accept this work on its own.";
 const CHANGED_INSTRUCTIONS = "This work changes the instructions planners and builders follow in a way that needs a person.";

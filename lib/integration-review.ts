@@ -128,7 +128,7 @@ export function holdForUnanswered(session: Pick<Session, "id" | "projectId">): E
   const entries = getSessionById(session.id)?.carriedEscalations;
   if (!entries?.length) return undefined;
   logger.info("integration holds work: what its owners said was not answered", { projectId: session.projectId, sessionId: session.id });
-  return hold("The work was finished before a person answered what its owners asked. Send it back, and accept it when it is finished.", escalationLines(entries), `\n\n${escalationNote(entries)}`);
+  return hold("The work was finished before a person answered what its owners asked.", escalationLines(entries), `\n\n${escalationNote(entries)}`);
 }
 
 export async function reviewMergedChange(input: MergeReviewInput): Promise<MergeReview> {
@@ -141,7 +141,7 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
     logger.info("integration holds work until a person accepts it again", context);
     const requests = stored.integrationState.reviewRequests ?? [];
     return hold(
-      "A person kept this work out, or it could not be sent back to the agent. A retry does not combine it: send it back, and accept it when it is finished.",
+      "A person kept this work out, or it could not be sent back to the agent. A retry does not combine it.",
       requests,
       requests.length ? `\n\nWhat the last review asked for:\n${requests.map((request) => `- ${request}`).join("\n")}` : ""
     );

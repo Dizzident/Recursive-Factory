@@ -10,12 +10,12 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 const agentStart = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: agentStart }));
 
-import { carriedEscalations, carryEscalations, carryPoints, linesForAgent } from "@/lib/autonomy/carried-escalations";
-import { answerDecision } from "@/lib/autonomy/decisions";
+import { carriedEscalations, carryEscalations, carryPoints, closeTakenOver, linesForAgent, takeOverEarlier } from "@/lib/autonomy/carried-escalations";
+import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { concludeFinishedTurn, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { getDb } from "@/lib/db/connection";
-import { getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, listPlaybooks, patchSession, recordAgentTurn, setProjectMaxParallelSessions, transitionSessionStatus } from "@/lib/mock-db";
+import { getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, listPlaybooks, patchSession, recordAgentTurn, setProjectMaxParallelSessions, transitionSessionStatus, withdrawDecisionItem } from "@/lib/mock-db";
 import { GATE_CODE_FILES } from "@/lib/autonomy/policy";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { transitionSession } from "@/lib/session-lifecycle";
@@ -327,14 +327,14 @@ describe("only an answer to a question that showed it settles it", () => {
     expect(getAttentionItem(later.id)!.detail).toContain("ESCALATION-TEXT");
   });
 
-  it("is not asked again for an older question about another commit, which the reviews since replace", async () => {
+  it("is taken over by the question about a newer commit, whose answer then settles both", async () => {
     setPolicy("guided");
     const session = executingSession();
     const older = asked(await round(session.id, { architect: () => escalate("OLD-CONCERN"), security: approve }));
     commit = "b".repeat(40);
     const newer = asked(await round(session.id, { architect: () => escalate("NEW-CONCERN"), security: approve }));
-    // Told apart by the time they were asked, which the fast fake can make the same.
-    getDb().prepare("UPDATE records SET json = json_set(json, '$.createdAt', '2020-01-01T00:00:00.000Z') WHERE id = ?").run(older.id);
+    for (const text of ["OLD-CONCERN", "NEW-CONCERN"]) expect(newer.detail).toContain(text);
+    expect(status(older)).toBe("dismissed");
     expect(await answerDecision({ itemId: newer.id, user: ADMIN, optionId: "keep_going", text: "Go on." })).toMatchObject({ ok: true });
     expect(carriedEscalations(session.id)).toEqual([]);
   });
@@ -358,15 +358,11 @@ describe("only an answer to a question that showed it settles it", () => {
     expect(closings()).toMatchObject([{ kind: "recorded", outcome: expect.stringContaining("nothing the older one shows is still open"), refs: { decisionId: older.id, answeredDecisionId: newer.id } }]);
   });
 
-  it.each<[string, () => Promise<unknown>]>([
-    ["a point nobody answered", async () => undefined],
-    ["the same words about another commit", async () => void (commit = "b".repeat(40))]
-  ])("leaves an older question open that still shows %s", async (_case, before) => {
+  it("leaves an older question open that still shows a point nobody answered", async () => {
     setPolicy("guided");
     const session = executingSession();
     const older = asked(await round(session.id, { architect: () => escalate("STILL-OPEN"), security: approve }));
-    await before();
-    const newer = asked(await round(session.id, commit.startsWith("b") ? { architect: () => escalate("STILL-OPEN"), security: approve } : APPROVED));
+    const newer = asked(await round(session.id, APPROVED));
     askedInOrder(older, newer);
     await accept(newer);
     expect(status(older)).toBe("open");
@@ -404,15 +400,132 @@ describe("only an answer to a question that showed it settles it", () => {
     expect(status(older)).toBe("open");
   });
 
-  it("leaves a question about another commit open, also one asked at the same moment", async () => {
+  it("leaves a question about another commit open when it is answered, also one asked at the same moment", async () => {
     setPolicy("guided");
     const session = executingSession();
-    const other = asked(await round(session.id, APPROVED));
-    commit = "b".repeat(40);
+    const other = asked(await round(session.id, APPROVED, { lastText: "Done.\n\nA person should delete the old export folder." }));
+    getDb().prepare("UPDATE records SET json = json_remove(json, '$.decision.action.otherReason') WHERE id = ?").run(other.id);
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.decision.action.reviewedCommit', ?) WHERE id = ?").run("b".repeat(40), other.id);
     const answered = asked(await round(session.id, APPROVED));
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.status', 'open') WHERE id = ?").run(other.id);
     for (const item of [other, answered]) askedInOrder(item);
     await accept(answered);
     expect(status(other)).toBe("open");
+  });
+
+  describe("an older question about another commit", () => {
+    const next = () => void (commit = "b".repeat(40));
+    const overtaken = () => listAutopilotAudit(PROJECT).filter((entry) => entry.outcome.includes("shows everything the older one"));
+    const OPEN: Owners = { architect: () => escalate("STILL-OPEN"), security: approve };
+
+    it("is closed when a newer one is asked and shows what nobody answered in it, and the audit list says why", async () => {
+      setPolicy("guided");
+      const session = executingSession();
+      const older = asked(await round(session.id, OPEN));
+      next();
+      const newer = asked(await round(session.id, APPROVED));
+      expect(newer.detail).toContain("Architect asked for a person: STILL-OPEN");
+      expect(carriedEscalations(session.id)).toMatchObject([{ commit: "a".repeat(40) }]);
+      expect(status(older)).toBe("dismissed");
+      expect(overtaken()).toMatchObject([{ kind: "recorded", summary: expect.stringContaining(older.title), refs: { decisionId: older.id, newerDecisionId: newer.id } }]);
+      await accept(newer);
+      expect(carriedEscalations(session.id)).toEqual([]);
+    });
+
+    it("is closed without a second copy of what an owner says again in the same words", async () => {
+      setPolicy("guided");
+      const session = executingSession();
+      const older = asked(await round(session.id, OPEN));
+      next();
+      asked(await round(session.id, OPEN));
+      expect(carriedEscalations(session.id)).toEqual([]);
+      expect(status(older)).toBe("dismissed");
+    });
+
+    it("hands over nothing a person answered, nor the missing review of an owner that has now reviewed", async () => {
+      setPolicy("guided");
+      const session = executingSession();
+      const first = asked(await round(session.id, OPEN));
+      const second = asked(await round(session.id, { architect: () => escalate("STILL-OPEN"), security: undefined }));
+      askedInOrder(first, second);
+      await answerDecision({ itemId: first.id, user: ADMIN, optionId: "keep_going", text: "Go on." });
+      // As if the answer had not looked at the other question: this alone must sort out what was answered.
+      patchSession(session.id, { carriedEscalations: undefined });
+      getDb().prepare("UPDATE records SET json = json_remove(json, '$.decision.action.pointsKept') WHERE id = ?").run(second.id);
+      next();
+      const newer = asked(await round(session.id, APPROVED));
+      expect(newer.detail).not.toContain("STILL-OPEN");
+      expect(carriedEscalations(session.id)).toEqual([]);
+      expect(status(second)).toBe("dismissed");
+    });
+
+    it("stays open when it was asked for a reason the newer one does not give", async () => {
+      const session = executingSession();
+      const older = asked(await round(session.id, APPROVED, { files: ["lib/autonomy/policy.ts"] }));
+      next();
+      asked(await round(session.id, OPEN));
+      expect(status(older)).toBe("open");
+      expect(overtaken()).toEqual([]);
+    });
+
+    it("stays open when it does not say what it showed", async () => {
+      setPolicy("guided");
+      const session = executingSession();
+      const older = asked(await round(session.id, OPEN));
+      getDb().prepare("UPDATE records SET json = json_remove(json, '$.decision.action.points') WHERE id = ?").run(older.id);
+      next();
+      asked(await round(session.id, APPROVED));
+      expect(status(older)).toBe("open");
+    });
+
+    it("stays open while a point of it waits that the newer question does not show", () => {
+      const session = executingSession();
+      const point = { ownerId: "o", ownerName: "Security", kind: "escalate" as const, text: "NOT-SHOWN" };
+      const ask = (key: string, reviewedCommit: string, more: object) =>
+        requestDecision({ projectId: PROJECT, dedupeKey: `accept:${session.id}:${key}`, title: key, question: "?", context: "", options: [], ruleId: "owner_review", action: { type: "accept_work", sessionId: session.id, reviewedCommit, ...more } }).item;
+      const older = ask("older", "a".repeat(40), { points: [point], pointsKept: true });
+      const newer = ask("newer", "b".repeat(40), { points: [] });
+      askedInOrder(older, newer);
+      carryPoints(session.id, [{ ...point, commit: "a".repeat(40) }]);
+      closeTakenOver(getAttentionItem(newer.id)!, session.id);
+      expect(status(older)).toBe("open");
+      // Nor does it close a question whose points were never handed over, or one asked after it.
+      patchSession(session.id, { carriedEscalations: undefined });
+      const untouched = ask("untouched", "a".repeat(40), { points: [point] });
+      const later = ask("later", "a".repeat(40), { points: [], pointsKept: true });
+      askedInOrder(older, untouched, newer, later);
+      closeTakenOver(getAttentionItem(newer.id)!, session.id);
+      expect([older, untouched, later].map(status)).toEqual(["dismissed", "open", "open"]);
+    });
+
+    it("hands over nothing twice, and nothing from a question that is closed", () => {
+      const session = executingSession();
+      const ask = (key: string, more: object) =>
+        requestDecision({ projectId: PROJECT, dedupeKey: `accept:${session.id}:${key}`, title: key, question: "?", context: "", options: [], ruleId: "owner_review", action: { type: "accept_work", sessionId: session.id, reviewedCommit: "a".repeat(40), points: [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: key }], ...more } }).item;
+      ask("HANDED-OVER", { pointsKept: true });
+      withdrawDecisionItem(ask("CLOSED", {}).id);
+      takeOverEarlier(session.id, "b".repeat(40), [], []);
+      expect(carriedEscalations(session.id)).toEqual([]);
+    });
+
+    it("stays open for the same commit until one of them is answered", async () => {
+      setPolicy("guided");
+      const session = executingSession();
+      const older = asked(await round(session.id, OPEN));
+      asked(await round(session.id, OPEN));
+      expect(status(older)).toBe("open");
+    });
+  });
+
+  it.each([
+    ["changes a protected file", ["lib/autonomy/policy.ts"], true],
+    ["changes none", ["lib/mock-db.ts"], false]
+  ])("says that accepting work whose merge was held does not combine it when it %s", async (_case, files, says) => {
+    setPolicy("guided");
+    const session = executingSession();
+    const at = "2030-01-01T00:00:00.000Z";
+    patchSession(session.id, { integrationState: { status: "changes_requested", attempts: 1, queuedAt: at, updatedAt: at, personMustAccept: true } });
+    expect(asked(await round(session.id, APPROVED, { files })).detail.includes("the app does not combine it even when you accept it")).toBe(says);
   });
 
   it("leaves a newer question open when an older one is answered", async () => {
@@ -480,7 +593,8 @@ describe("only an answer to a question that showed it settles it", () => {
   it("is kept when an older question is answered while a newer one about another commit is open", async () => {
     setPolicy("guided");
     const session = executingSession();
-    const older = asked(await round(session.id, APPROVED));
+    // Asked for a reason of its own, so the newer question does not close it.
+    const older = asked(await round(session.id, APPROVED, { lastText: "Done.\n\nA person should delete the old export folder." }));
     commit = "b".repeat(40);
     asked(await round(session.id, { architect: () => escalate("NEW-CONCERN"), security: approve }));
     expect(await answerDecision({ itemId: older.id, user: ADMIN, optionId: "accept" })).toMatchObject({ ok: true });
