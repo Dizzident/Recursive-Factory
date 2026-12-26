@@ -194,6 +194,8 @@ This reduces the agents' path to the app's login and does not close it (threat m
 container on the app's network must reach the app (the control, without which a blocked probe proves nothing). From
 inside `agent-host`, the app's addresses, the host's Docker gateways on the published port and a non-loopback published
 address must be blocked, and `registry.npmjs.org:443` must connect. Anything it cannot read or run is a failure.
+One published address and port may connect: 10.67.67.251 port 3100, which the project owner accepted on 2026-12-25. It is fixed in
+the script, not a setting. The last line of a check that passed says when this exception applied.
 
 Rollout: run `deploy-agent-host.sh` **first**, then `deploy-web.sh`. The other way round the web deploy's network check
 fails, because the old agent host is still on the app's network. This needs a running app with

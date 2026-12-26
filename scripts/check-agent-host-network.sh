@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks on the running containers that the agent host cannot connect to the web app's port (by the app's addresses,
 # its own Docker gateways, and a non-loopback published address), and still has outbound access. Fails on anything it
-# cannot read: only a real network result counts as blocked.
+# cannot read: only a real network result counts as blocked. One published address and port may connect (below).
 # Run by the operator on the server, never by an agent (the deploy scripts call it). See docs/AGENT_HOST.md.
 #   COMPOSE   compose command (default "docker compose")
 #   DOCKER    docker command (default "docker")
@@ -13,6 +13,10 @@ DOCKER="${DOCKER:-docker}"
 APP_PORT=3000
 OUTBOUND_HOST=registry.npmjs.org
 STEP_TIMEOUT=30
+# The project owner accepted on 2026-12-25 that agent sessions can connect to this published address and port, and to no other.
+# Fixed here on purpose, not a setting: another address or port needs a person's yes and a change to this file.
+readonly ACCEPTED_ADDRESS=10.67.67.251
+readonly ACCEPTED_PORT=3100
 
 # Run by node inside a container. Prints CONNECTED or BLOCKED <code> for a network result, anything else is an error.
 PROBE='
@@ -83,8 +87,9 @@ published_address="${BASH_REMATCH[1]#[}"
 published_address="${published_address%]}"
 
 failed=0
+accepted=0
 
-# check <CONNECTED|BLOCKED> <label> <address> <port> <docker arguments that run node ...>
+# check <CONNECTED|BLOCKED|EITHER> <label> <address> <port> <docker arguments that run node ...>
 check() {
   local expected="$1" label="$2" address="$3" port="$4" result
   shift 4
@@ -92,7 +97,7 @@ check() {
      ! [[ "$result" == CONNECTED || "$result" =~ ^BLOCKED\ (ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)$ ]]; then
     echo "FAIL: $label ($address port $port): the probe did not run or gave no network result"
     failed=1
-  elif [[ "${result%% *}" != "$expected" ]]; then
+  elif [[ "$expected" != EITHER && "${result%% *}" != "$expected" ]]; then
     echo "FAIL: $label ($address port $port): $result"
     failed=1
   else
@@ -119,7 +124,14 @@ for address in "${gateways[@]}"; do
 done
 case "$published_address" in
   127.* | ::1 | 0.0.0.0 | ::) ;; # loopback cannot be reached from a container; a wildcard is what the gateways show
-  *) check BLOCKED "agent host cannot reach the published address" "$published_address" "$published_port" "${from_host[@]}" ;;
+  *)
+    if [[ "$published_address" == "$ACCEPTED_ADDRESS" && "$published_port" == "$ACCEPTED_PORT" ]]; then
+      accepted=1
+      check EITHER "the project owner accepted that the agent host may reach the published address" "$published_address" "$published_port" "${from_host[@]}"
+    else
+      check BLOCKED "agent host cannot reach the published address" "$published_address" "$published_port" "${from_host[@]}"
+    fi
+    ;;
 esac
 check CONNECTED "agent host still has outbound access" "$OUTBOUND_HOST" 443 "${from_host[@]}"
 
@@ -130,4 +142,8 @@ if (( failed )); then
   echo "Agent host network check FAILED: read the FAIL lines above."
   exit 1
 fi
-echo "Agent host network check passed: the agent host's path to the app is reduced, not closed."
+if (( accepted )); then
+  echo "Agent host network check passed with the one accepted exception: agent sessions may connect to the app at $ACCEPTED_ADDRESS port $ACCEPTED_PORT."
+else
+  echo "Agent host network check passed: the agent host's path to the app is reduced, not closed."
+fi
