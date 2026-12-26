@@ -337,16 +337,6 @@ describe("deleting a project", () => {
     expect(existsSync(folder)).toBe(false);
   });
 
-  it("removes nothing when the hard-link check cannot run", async () => {
-    const root = makePassableTempDir("rf-clean-nocheck-");
-    const folder = join(root, "p-own");
-    mkdirSync(folder);
-    writeFileSync(join(folder, "a"), "a\n");
-    vi.stubEnv("PATH", "");
-    await expect(removeProjectFolder({ uid: 1, gid: 1 }, root, folder)).rejects.toThrow("could not be checked");
-    expect(existsSync(join(folder, "a"))).toBe(true);
-  });
-
   it("removes the home and user although a conversation's log folder cannot be removed", async () => {
     const doomed = seed();
     const elsewhere = makeTempDir("rf-clean-elsewhere-");

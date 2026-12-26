@@ -57,18 +57,25 @@ function reflectionValue(projectId: string, since: string, usage: ClaudeUsageRec
   };
   const rate = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : "n/a");
   const spend = usage.reduce((total, record) => total + record.costUsd, 0);
+  const models = [...rows.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  const notes = models.flatMap(([model, entry]) => {
+    if (model === UNRECORDED_MODEL) {
+      return [`  - Note: no model was stored for the older runs under "${UNRECORDED_MODEL}", so which model ran is unknown and that row must not be compared with a named model.`];
+    }
+    const { open } = outcomes(entry.tasks);
+    return open ? [`  - Note: the rates of ${model} are not settled: ${open} of its tasks ${open === 1 ? "is" : "are"} still open. Compare them again once those are decided.`] : [];
+  });
 
   return [
     "Reflection cost against value:",
     `  - runs: ${usage.length}, spend: ${usd(spend)}`,
     `  - ${filedText(tasks)}`,
     `  - spend per deployed task: ${perDeployed(spend, tasks)}`,
-    ...[...rows.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([model, entry]) => {
-        const n = outcomes(entry.tasks);
-        return `  - ${model}: runs ${entry.runs}, spend ${usd(entry.spend)}, failed runs ${entry.failed}, ${filedText(entry.tasks)}, deployed rate ${rate(n.deployed, entry.tasks.length)}, rejected rate ${rate(n.rejected, entry.tasks.length)}, spend per run ${entry.runs ? usd(entry.spend / entry.runs) : "n/a"}, spend per deployed task ${perDeployed(entry.spend, entry.tasks)}`;
-      })
+    ...models.map(([model, entry]) => {
+      const n = outcomes(entry.tasks);
+      return `  - ${model}: runs ${entry.runs}, spend ${usd(entry.spend)}, failed runs ${entry.failed}, ${filedText(entry.tasks)}, deployed rate ${rate(n.deployed, entry.tasks.length)}, rejected rate ${rate(n.rejected, entry.tasks.length)}, spend per run ${entry.runs ? usd(entry.spend / entry.runs) : "n/a"}, spend per deployed task ${perDeployed(entry.spend, entry.tasks)}`;
+    }),
+    ...notes
   ];
 }
 

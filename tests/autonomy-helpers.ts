@@ -26,6 +26,9 @@ export function executingSession(options: { prompt?: string; idle?: boolean; las
 export const FAKE_COMMIT = "a".repeat(40);
 export const JUDGED = { commit: FAKE_COMMIT, tree: "c".repeat(40), from: "d".repeat(40) };
 
+/** A short diff for every file without one in `given`: an owner's approval counts only when it was shown every file. */
+export const shownDiffs = (files: readonly string[], given: Record<string, string> = {}): Record<string, string> => ({ ...Object.fromEntries(files.map((file) => [file, "@@ -0,0 +1,1 @@\n+changed\n"])), ...given });
+
 export interface CheckoutState {
   branch?: string;
   ahead?: number;

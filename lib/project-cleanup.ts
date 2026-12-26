@@ -19,7 +19,7 @@ import { deleteRuntimeSession, listRuntimeSessionsForProject } from "@/lib/claud
 import { destroyRuntimeManager } from "@/lib/claude/session-store";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { deleteProjectCleanup, getProjectCleanup, getSystemSettings, listProjectCleanups, saveProjectCleanup } from "@/lib/mock-db";
-import { closeProjectFolder, FolderHandOverRefused, removeProjectFolder, resolveProjectUnixIdentity } from "@/lib/project-user-runtime";
+import { closeProjectFolder, FolderHandOverRefused, removeProjectFolder, resolveProjectUnixIdentity, SYSTEM_COMMAND_ENV } from "@/lib/project-user-runtime";
 import { resolveUserHomeRoot } from "@/lib/runtime-paths";
 import type { ProjectCleanup, ProjectCleanupStep } from "@/lib/types";
 
@@ -43,7 +43,7 @@ const hasProjectUsers = () => globalCleanup.__rfProjectCleanupDeps?.isRoot ?? pr
 function system(command: "getent" | "userdel" | "groupdel", args: string[]): { status: number | null; stdout: string } {
   const fake = globalCleanup.__rfProjectCleanupDeps?.run;
   if (fake) return fake(command, args);
-  const result = spawnSync(command, args, { encoding: "utf8", timeout: 60_000 });
+  const result = spawnSync(command, args, { encoding: "utf8", timeout: 60_000, env: SYSTEM_COMMAND_ENV });
   return { status: result.status, stdout: result.stdout || "" };
 }
 

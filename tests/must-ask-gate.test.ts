@@ -122,7 +122,12 @@ describe("nothing in the repository hides a change", () => {
     const lines = (count: number) => "some words of a document\n".repeat(count);
     const large = finishedSession({ files: { "docs/large.md": lines(200_000) } });
     expect(await openFor(large)).toEqual([]);
-    expect((await evaluate(large.id)).action).toBe("accepted");
+    // Asked for another reason: the owners approved a file they were not shown whole.
+    expect(await evaluate(large.id)).toMatchObject({ action: "asked" });
+    expect(questions()[0].detail).toContain("the owner was not shown all of docs/large.md");
+    expect(questions()[0].detail).not.toContain("could not read");
+    freshProject();
+    repository(cap(20));
     const huge = finishedSession({ files: { "docs/huge.md": lines(400_000) } });
     expect(await openFor(huge)).toEqual(["unread:docs/huge.md"]);
     // The app reads finished work with the same limits.

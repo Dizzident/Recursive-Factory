@@ -1306,3 +1306,21 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-1010: secrets scan findings print as `line N of <file> (pattern)`, so the unchanged final redaction no longer hides the line number when the file name holds a secret word (`tests/owners-security.test.ts`)
 - [x] it-1010 (docs): `docs/OWNERS.md` and one line in `docs/security/change-log.md`. Not changed: the authorization scan still prints `file:line`
+
+## Four improvement tasks: it-939, it-902, it-904, it-942 (s-1578, 2026-12-26)
+
+- [x] it-939: system commands run as a project user, or as root on a project path, get a fixed `PATH` and `LANG` only (`SYSTEM_COMMAND_ENV`, `lib/project-user-runtime.ts`; `scripts/bootstrap-project-users.mjs`); Known gap 80 closed
+- [x] it-902: build tasks made from a design carry its two "ask a person" marks, and their full wording gets the risky-words check (`lib/autonomy/design-first.ts`; `tests/design-first.test.ts`)
+- [x] it-904: an accepted design that is never merged (the project runs one session at a time, also when that was set after its merge was sent back) raises one inbox item with what to do next (`lib/autonomy/design-first.ts`; `tests/design-first.test.ts`). The app does not make the build tasks itself
+- [x] it-942: an owner's approval of finished work counts only when it was shown the whole diff of every file in its area, in up to four passes; otherwise a person is asked and the files are named (`lib/playbooks/owner-review.ts`, `lib/workflows/steps/delivery.ts`; `tests/owner-review-passes.test.ts`). The review of a merge is unchanged
+## Application update it-526 (s-1581)
+
+- [x] it-526 (panel): a project's Autonomy page shows, read-only, the commands the app runs to check finished and combined work (`tests/autonomy-check-commands-page.test.tsx`)
+- [ ] it-526 (setting): not built; not accepted. Choosing which package.json scripts count as the type check and the tests is a weakening that a person must accept first
+
+## it-1006: reflect only on sessions that were sent back, failed or are unclear (s-1601, 2026-12-26)
+
+- [x] it-1006: a completed session whose records show one developer turn and no send-back is not reflected on (`lib/claude/session-reflection.ts`, `lib/workflows/hand-backs.ts`, `docs/decisions/0013-reflect-once-on-a-cheaper-model.md`)
+- [x] it-1006: the cost summary says that runs with no recorded model are no baseline, and which models still have open tasks
+- [ ] it-1006, person: compare the reflection models again once the open tasks of the `sonnet` runs are decided
+- [ ] it-1006, separate task (protected file, so a person decides it; not queued by this line): `handBack` in `lib/integration.ts` schedules the reflection when the agent cannot be started

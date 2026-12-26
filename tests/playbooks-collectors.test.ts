@@ -283,6 +283,28 @@ describe("data collectors", () => {
     expect(output).toContain("- model not recorded: runs 1, spend $0.3000, failed runs 0, tasks filed: 1 (deployed 0,");
     expect(output).not.toContain("opus");
     expect(output.indexOf("Reflection cost against value")).toBeLessThan(output.indexOf("By playbook:"));
+    // Only a named model with open tasks is unsettled: sonnet has none, and the unrecorded row has a note of its own.
+    expect(output.match(/not settled/g)).toHaveLength(1);
+    expect(output).toContain("the rates of haiku are not settled: 1 of its tasks is still open");
+    expect(output).toContain("must not be compared with a named model");
+  });
+
+  it("notes unknown models and unsettled rates only where they apply", () => {
+    const summary = () => collectCosts({ ...context(1), now: new Date(Date.now() + 1000) });
+    const session = createSession({ projectId: "p-recursive-core", userId: "u-admin", initialPrompt: "x" });
+    updateSessionReflectionStatus(session.id, "running", undefined, { model: "sonnet" });
+    const tasks = recordSessionReflection(session.id, "r", ["One", "Two"].map((description) => ({ type: "application_update" as const, description, proposedChange: "c" })))!.tasks;
+    recordClaudeUsage({ projectId: "p-recursive-core", source: "reflection", costUsd: 0.4, model: "sonnet" });
+    expect(summary()).toContain("the rates of sonnet are not settled: 2 of its tasks are still open");
+    expect(summary()).not.toContain("must not be compared");
+
+    tasks.forEach((task) => patchImprovementTask(task.id, { status: "deployed" }));
+    expect(summary()).toContain("- sonnet: runs 1");
+    expect(summary()).not.toContain("not settled");
+
+    recordClaudeUsage({ projectId: "p-recursive-core", source: "reflection", costUsd: 0.1 });
+    expect(summary()).toContain("- model not recorded: runs 1");
+    expect(summary()).toContain("must not be compared with a named model");
   });
 
   it("lists open improvement tasks oldest first with age, including legacy session tasks", () => {

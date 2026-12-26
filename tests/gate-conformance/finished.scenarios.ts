@@ -87,8 +87,8 @@ export const FINISHED_SCENARIOS: FinishedScenario[] = [
   { name: "a protected file in a workflow without owner reviews", files: GATE, withoutOwnerReviews: true, expected: asks(POLICY_CHANGE, PROTECTED) },
 
   // --- Owners who see only part, or something that moved ----------------------------------------------------------------
-  { name: "sign-in code too long to be shown in full", files: { "lib/auth/session.ts": `${Array.from({ length: 3000 }, (_, index) => `export const line${index} = "some words to fill the page";`).join("\n")}\n` }, expected: ACCEPTED },
-  { name: "sign-in code git calls binary", files: { "lib/auth/session.ts": "export const sessionHours = 4; // \u0000\n" }, expected: ACCEPTED },
+  { name: "sign-in code too long to be shown in full", files: { "lib/auth/session.ts": `${Array.from({ length: 3000 }, (_, index) => `export const line${index} = "some words to fill the page";`).join("\n")}\n` }, expected: asks("owner_review", "the owner was not shown all of lib/auth/session.ts") },
+  { name: "sign-in code git calls binary", files: { "lib/auth/session.ts": "export const sessionHours = 4; // \u0000\n" }, expected: asks("owner_review", "the owner was not shown all of lib/auth/session.ts") },
   { name: "a security document too long to be shown in full", files: { [MODEL]: `${THREAT_MODEL}${Array.from({ length: 3000 }, (_, index) => `Line ${index} of a long description of the host.`).join("\n")}\n` }, owners: judged(MODEL, "does_not_weaken"), expected: asks("owner_review", "was not shown in full to the reviewer") },
   { name: "a security document git calls binary", files: { [MODEL]: `${THREAT_MODEL}\u0000\n` }, owners: judged(MODEL, "does_not_weaken"), expected: asks("owner_review", "could not read all of the change") },
   { name: "a change the app cannot read", files: PLAIN, gitFails: "--name-only", expected: asks("owner_review", "could not read what this work changed") },

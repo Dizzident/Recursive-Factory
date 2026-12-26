@@ -12,8 +12,12 @@ const uidMin = Number(process.env.RF_PROJECT_UID_MIN || "20000");
 const uidRange = Number(process.env.RF_PROJECT_UID_RANGE || "40000");
 const maxRetries = 128;
 
+// The whole environment of every command below, the same as SYSTEM_COMMAND_ENV in lib/project-user-runtime.ts: this
+// script has the app's secrets in its own, and a project's processes can read that of a command run as their user.
+const COMMAND_ENV = { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" };
+
 function run(command, args, as) {
-  const result = spawnSync(command, args, { encoding: "utf8", ...as });
+  const result = spawnSync(command, args, { encoding: "utf8", env: COMMAND_ENV, ...as });
   return {
     status: result.status,
     stdout: result.stdout || "",

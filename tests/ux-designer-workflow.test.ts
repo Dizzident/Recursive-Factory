@@ -14,7 +14,7 @@ import { deliveryRunsFor } from "@/lib/workflows/delivery";
 import { acceptance } from "@/lib/workflows/steps/delivery";
 import { getDefinition, installWorkflows, listVersions, saveDefinition } from "@/lib/workflows/store";
 import type { StepDefinition, StepState } from "@/lib/workflows/types";
-import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy, shownDiffs } from "./autonomy-helpers";
 import { approve, changes, installOwners, ownerVerdicts } from "./workflows-helpers";
 
 const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
@@ -31,7 +31,7 @@ const deps = (oneShot: (input: ClaudeOneShotInput) => Promise<unknown>, files: s
   runner: fakeRunner().runner,
   hasScript: () => true,
   startAgent: startAgent as never,
-  owner: { change: async (): Promise<ChangeSet> => ({ files, diffs: {}, judged: JUDGED }), oneShot: oneShot as never, repoRoot: "/nonexistent" }
+  owner: { change: async (): Promise<ChangeSet> => ({ files, diffs: shownDiffs(files), judged: JUDGED }), oneShot: oneShot as never, repoRoot: "/nonexistent" }
 });
 
 const reviewerNames = (seen: ClaudeOneShotInput[]) =>

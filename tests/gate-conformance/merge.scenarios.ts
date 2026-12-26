@@ -115,8 +115,10 @@ export const MERGE_SCENARIOS: MergeScenario[] = [
   { name: "a commit added between the question and a person's yes to other work", files: AUTH, finished: { security: "escalates" }, beforeAcceptance: "the branch gets another commit", expected: combined("asked again") },
 
   // --- What the owners could not see ----------------------------------------------------------------------------------
-  { name: "sign-in code an owner saw only part of", files: { "lib/auth/session.ts": `${Array.from({ length: 3000 }, (_, index) => `export const line${index} = "some words to fill the page";`).join("\n")}\n` }, expected: held("could not read all of the merge") },
-  { name: "sign-in code git calls binary", files: { "lib/auth/session.ts": "export const sessionHours = 4; // \u0000\n" }, expected: held("could not read all of the merge") },
+  { name: "sign-in code an owner saw only part of, which a person accepted", files: { "lib/auth/session.ts": `${Array.from({ length: 3000 }, (_, index) => `export const line${index} = "some words to fill the page";`).join("\n")}\n` }, expected: combined("not asked again") },
+  { name: "sign-in code an owner saw only part of, on a base that moved", files: { "lib/auth/session.ts": `${Array.from({ length: 3000 }, (_, index) => `export const line${index} = "some words to fill the page";`).join("\n")}\n` }, beforeMerge: MOVED, expected: held("could not read all of the merge") },
+  { name: "sign-in code git calls binary, which a person accepted", files: { "lib/auth/session.ts": "export const sessionHours = 4; // \u0000\n" }, expected: combined("not asked again") },
+  { name: "sign-in code git calls binary, on a base that moved", files: { "lib/auth/session.ts": "export const sessionHours = 4; // \u0000\n" }, beforeMerge: MOVED, expected: held("could not read all of the merge") },
 
   { name: "one more line in a document of more than a megabyte", before: { "docs/record.md": LONG }, files: { "docs/record.md": `${LONG}- One more.\n` }, expected: combined("not asked again") },
 

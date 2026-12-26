@@ -12,7 +12,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 /** `answers` replaces the result of one git command, for failures a fixture cannot produce. */
-const gitRun = vi.hoisted(() => ({ throws: false, answers: undefined as { command: string; with: Record<string, unknown> } | undefined }));
+const gitRun = vi.hoisted(() => ({
+  throws: false,
+  answers: undefined as { command: string; with: Record<string, unknown> } | undefined,
+  /** Called after each check of a whole folder, with how many there were. */
+  checked: undefined as ((checks: number) => void) | undefined,
+  checks: 0
+}));
 vi.mock("@/lib/project-user-runtime", async (original) => {
   const actual = await original<typeof import("@/lib/project-user-runtime")>();
   return {
@@ -21,6 +27,7 @@ vi.mock("@/lib/project-user-runtime", async (original) => {
       if (gitRun.throws) throw new Error("git could not be started");
       const answers = gitRun.answers;
       const result = actual.runAsProjectUserAsync(...args);
+      if (gitRun.checked && args[0].args.includes("ls-files")) return result.then((value) => (gitRun.checked?.((gitRun.checks += 1)), value));
       return answers && args[0].args.includes(answers.command) ? result.then((value) => ({ ...value, ...answers.with })) : result;
     }
   };
@@ -131,6 +138,8 @@ beforeEach(() => {
 afterEach(() => {
   gitRun.throws = false;
   gitRun.answers = undefined;
+  gitRun.checked = undefined;
+  gitRun.checks = 0;
   for (const folder of closed.splice(0)) chmodSync(folder, 0o755);
   vi.unstubAllEnvs();
 });
@@ -346,6 +355,47 @@ describe("the folder an owner reads for finished work", () => {
     };
     expect(await candidates((at) => write(at.folder, "extra.ts", "x"))).toBeUndefined();
     expect(await candidates()).toHaveLength(1);
+  });
+
+  describe("over several passes", () => {
+    const FILES = ["lib/auth/a.ts", "lib/auth/b.ts", "lib/auth/c.ts"];
+    const big = Object.fromEntries(FILES.map((file) => [file, `@@ -0,0 +1,250 @@\n${`+${"x".repeat(99)}\n`.repeat(250)}`]));
+
+    /** `during(n)` runs while pass `n` does, `before(n)` between the last check of pass `n - 1` and the first of pass `n`. */
+    async function passes(at: Setup, hooks: { during?: (pass: number) => void; before?: (pass: number) => void } = {}) {
+      let count = 0;
+      const fake = reviewer(APPROVE, () => hooks.during?.((count += 1)));
+      gitRun.checked = (checks) => {
+        // Two whole-folder checks a pass, each ending in one listing of the index.
+        if (checks % 2 === 0) hooks.before?.(checks / 2 + 1);
+      };
+      const change = changeOf(at, { files: FILES, diffs: big });
+      const decision = await reviewChangeAsOwner(at.session.id, securityMatch(FILES), change, fake.deps, "", undefined, { coverUnseen: true });
+      return { decision, seen: fake.seen };
+    }
+
+    it("counts an approval when the folder stayed at the commit for all of them", async () => {
+      const { decision, seen } = await passes(setup());
+      // The first pass has room for part of each file only; then one file a pass.
+      expect(seen).toHaveLength(4);
+      expect(decision.decision).toBe("approve");
+    });
+
+    it("starts no further pass, and counts no approval, when the folder moved between two passes", async () => {
+      const at = setup();
+      const { decision, seen } = await passes(at, { before: (pass) => pass === 2 && write(at.folder, "extra.ts", "x") });
+      expect(seen).toHaveLength(1);
+      expect(decision).toMatchObject({ decision: "unavailable", folderUnverified: true, summary: expect.stringContaining("Pass 1 (approve") });
+      expect(combineOwnerDecisions([decision]).status).toBe("escalate");
+    });
+
+    it.each(alterations)("does not count the approval when %s during a later pass", async (_name, alter) => {
+      const at = setup();
+      const { decision, seen } = await passes(at, { during: (pass) => pass === 2 && alter(at) });
+      expect(seen).toHaveLength(2);
+      expect(decision).toMatchObject({ decision: "unavailable", folderUnverified: true, summary: expect.stringContaining("the approval is not counted") });
+      expect(decision.security?.ownAnswer).toBe("unavailable");
+    });
   });
 
   it("leaves a caller's own folder as it was: the merge review is not held to the session's commit", async () => {

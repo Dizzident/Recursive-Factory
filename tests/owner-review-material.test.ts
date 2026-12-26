@@ -37,7 +37,7 @@ function securityOwner() {
   return listPlaybooks({ projectIds: [PROJECT] }).find((playbook) => playbook.name === "Security")!;
 }
 
-async function review(change: ChangeSet, verdict: Record<string, unknown> = APPROVE, notes = "") {
+async function review(change: ChangeSet, verdict: Record<string, unknown> = APPROVE, notes = "", coverUnseen = false) {
   securityOwner();
   const session = executingSession();
   const seen: ClaudeOneShotInput[] = [];
@@ -46,8 +46,8 @@ async function review(change: ChangeSet, verdict: Record<string, unknown> = APPR
     return { ok: true as const, text: JSON.stringify(verdict), costUsd: 0.01 };
   };
   const match = ownerMatches(PROJECT, change.files).find((entry) => (entry.playbook as { name: string }).name === "Security")!;
-  const decision = await reviewChangeAsOwner(session.id, match, change, { oneShot, repoRoot: "/nonexistent" }, notes);
-  return { decision, prompt: seen[0].prompt, session };
+  const decision = await reviewChangeAsOwner(session.id, match, change, { oneShot, repoRoot: "/nonexistent" }, notes, undefined, { coverUnseen });
+  return { decision, prompt: seen[0].prompt, session, runs: seen.length };
 }
 
 beforeEach(() => {
@@ -151,11 +151,21 @@ describe("the review material", () => {
   });
 });
 
-describe("a finished-work review that did not see all of its area", () => {
+describe("a review that did not see all of its area", () => {
   const PREFIX = "Partial review (1 file in this owner's area not shown in full).";
 
-  it("says so in its summary, with a count and no file name, and keeps the verdict", async () => {
-    const { decision } = await review({ files: ["Dockerfile"], diffs: { Dockerfile: big("Dockerfile", 150_000) } });
+  const oversize = () => ({ files: ["Dockerfile"], diffs: { Dockerfile: big("Dockerfile", 150_000) } });
+
+  it("asks a person about finished work with one file too large for any pass, naming it", async () => {
+    const { decision, runs } = await review(oversize(), APPROVE, "", true);
+    expect(runs).toBe(1);
+    expect(decision.decision).toBe("escalate");
+    expect(decision.summary).toBe(`${PREFIX} The approval does not count: the owner was not shown all of Dockerfile. Fine.`);
+    expect(decision.unseen).toEqual(["Dockerfile"]);
+  });
+
+  it("says so in the review of a merge, with a count and no file name, and keeps the verdict", async () => {
+    const { decision } = await review(oversize());
     expect(decision.decision).toBe("approve");
     expect(decision.summary).toBe(`${PREFIX} Fine.`);
     expect(decision.unseen).toEqual(["Dockerfile"]);

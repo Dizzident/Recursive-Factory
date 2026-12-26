@@ -297,7 +297,7 @@ Each project may have one developer profile, shown and edited on the playbooks a
 ### Session Hooks and Pipeline
 
 * **Session End Hook**: When a `Session` entity transitions its status to `completed` or `failed`, the backend automatically triggers the reflection hook.
-  * It runs at most once per session, on a cheaper model with a per-run spend cap. Completed sessions with very little recorded work are marked `skipped`. A failed reflection can be retried by a person.
+  * It runs at most once per session, on a cheaper model with a per-run spend cap. Completed sessions with very little recorded work are marked `skipped`, and so are completed sessions whose records show that they finished in one developer turn and were never sent back. When the records are unclear, the reflection runs. A failed reflection can be retried by a person.
   * Before tasks are dispatched, duplicates are merged and likely already-fixed tasks are held until a person chooses to close or keep them.
   * The system sends the predefined reflection prompt to Claude, continuing the session's conversation when there is one.
   * The response is stored in the `reflectionData` field and piped to the Improvement Pipeline service to generate `ImprovementTask` records.

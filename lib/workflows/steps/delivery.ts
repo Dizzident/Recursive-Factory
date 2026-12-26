@@ -249,7 +249,7 @@ export const ownerReview = guarded(async (context, bag) => {
   const notes = context.thread(run.steps.filter((entry) => entry.uses === "delivery.plan").map((entry) => entry.id));
   const previous = withIntegrationRequests(session!, previousRound(run.steps, listThread(run.id)));
   for (const match of matches) {
-    decisions.push(await reviewChangeAsOwner(sessionId, match, change, deps.owner, notes, previous));
+    decisions.push(await reviewChangeAsOwner(sessionId, match, change, deps.owner, notes, previous, { coverUnseen: true }));
   }
   const combined = combineOwnerDecisions(decisions);
   return {
@@ -257,7 +257,7 @@ export const ownerReview = guarded(async (context, bag) => {
     outcome: combined.status === "changes_requested" ? "request_changes" : combined.status === "escalate" ? "escalate" : "pass",
     summary: decisions.map((decision) => `${decision.ownerName} ${decision.decision.replace("_", " ")}: ${decision.summary}`).join("\n"),
     reasons: combined.status === "changes_requested" ? combined.reasons : undefined,
-    data: { decisions, files: change.files, judged: change.judged, runIds: decisions.flatMap((decision) => (decision.runId ? [decision.runId] : [])) }
+    data: { decisions, files: change.files, judged: change.judged, runIds: decisions.flatMap((decision) => decision.passRunIds ?? decision.runId ?? []) }
   };
 });
 
