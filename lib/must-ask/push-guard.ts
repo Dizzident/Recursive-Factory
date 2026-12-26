@@ -8,6 +8,7 @@ const OPTIONS = new Set(["--no-verify", "--no-follow-tags", "--quiet", "-q", "--
 const PLAIN_REFSPEC = /^[A-Za-z0-9][\w./-]*:refs\/heads\/[\w./-]+$/;
 /** Options of git itself whose value is the next argument. */
 const VALUE_FOLLOWS = new Set(["-c", "-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--attr-source"]);
+const HIDDEN = /^(?:alias\.|include\.|includeif\.|remote\..*\.(?:mirror|push)\b)/i;
 /** Commands other than `push` that write to a remote. */
 const OTHER_WRITERS = /^(?:send-pack|http-push|remote-https?|remote-ext|remote-fd|subtree|svn|p4|lfs)$/;
 
@@ -17,8 +18,8 @@ export function assertNoForcedPush(args: readonly string[]): void {
   };
   let at = 0;
   for (; at < args.length && args[at].startsWith("-"); at += 1) {
-    // An alias would give a push another name.
-    if (/^-c$/.test(args[at]) ? /^alias\./i.test(args[at + 1] ?? "") : /^(?:-calias\.|--config-env)/i.test(args[at])) refuse("a git alias is set");
+    // An alias would give a push another name, another file can hold one, and a mirror overwrites every branch.
+    if (/^-c$/.test(args[at]) ? HIDDEN.test(args[at + 1] ?? "") : /^--config-env/i.test(args[at]) || (args[at].startsWith("-c") && HIDDEN.test(args[at].slice(2)))) refuse("a git alias or other settings are set");
     if (VALUE_FOLLOWS.has(args[at])) at += 1;
   }
   const command = args[at];

@@ -34,6 +34,9 @@ describe("a push", () => {
     ["the settings for one remote", ["push", "origin"]],
     ["options of git before it", ["-C", "/x", "--git-dir=/y", "push", "-f", "origin", `${SHA}:refs/heads/main`]],
     ["an alias", ["-c", "alias.up=push --force", "up", "origin", "main"]],
+    ["another settings file", ["-c", "include.path=/tmp/x", "up", "origin", "main"]],
+    ["another settings file in one word", ["-cinclude.path=/tmp/x", "up"]],
+    ["a mirror", ["-c", "remote.origin.mirror=true", "push", "origin", "a:refs/heads/a"]],
     ["an alias in one word", ["-calias.up=push --force", "up"]],
     ["settings from the environment", ["--config-env=alias.up=X", "up"]],
     ["the plumbing below push", ["send-pack", "--force", "origin", "main"]]

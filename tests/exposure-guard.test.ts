@@ -1,6 +1,6 @@
 /** The deploy check of who can reach the containers: with a fake compose and docker, never the real ones. */
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -142,6 +142,17 @@ describe("a deploy", () => {
   });
 });
 
+it("what a deploy closed asks again, and what another container has open stays approved", () => {
+  const both = { app: service("10.1.2.3"), other: service("10.1.2.3") };
+  world([running("10.1.2.3"), { ...running("10.1.2.3"), Config: { Labels: { "com.docker.compose.service": "other" }, Env: [] } }], both);
+  expect(guard().status).toBe(0);
+  world([], { ...both, app: service("127.0.0.1") });
+  expect(guard().status).toBe(0);
+  world([], both);
+  expect(guard("other").status).toBe(0);
+  expect(guard("app").status).toBe(1);
+});
+
 describe("the owner's answer", () => {
   const open = () => listAttentionItems({ status: "open" }).filter((item) => item.decision?.ruleId === "must_ask:access");
   /** A refused deploy, and the app's question about it. */
@@ -176,6 +187,21 @@ describe("the owner's answer", () => {
     const item = refused(service("0.0.0.0"));
     expect(await answerDecision({ itemId: item.id, user: { id: "u-admin" }, optionId: "refuse" })).toMatchObject({ ok: true });
     expect(guard().status).toBe(1);
+  });
+
+  it("can be another one when the deploy is started again after a no", async () => {
+    const item = refused(service("0.0.0.0"));
+    await answerDecision({ itemId: item.id, user: { id: "u-admin" }, optionId: "refuse" });
+    raiseDeployQuestion();
+    expect(open()).toEqual([]);
+    const later = new Date(Date.now() + 5000);
+    expect(guard().status).toBe(1);
+    utimesSync(request(), later, later);
+    raiseDeployQuestion();
+    raiseDeployQuestion();
+    expect(open()).toHaveLength(1);
+    expect(await answerDecision({ itemId: open()[0].id, user: { id: "u-admin" }, optionId: "allow" })).toMatchObject({ ok: true });
+    expect(guard().status).toBe(0);
   });
 
   it("does not count when only the stored text claims it", () => {

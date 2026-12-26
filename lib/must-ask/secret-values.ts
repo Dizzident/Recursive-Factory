@@ -13,7 +13,7 @@ export interface SecretValue {
 const SHAPES: Array<{ kind: string; pattern: RegExp }> = [
   { kind: "GitHub token", pattern: /gh[pousr]_([A-Za-z0-9]{36,255})/g },
   { kind: "GitHub token", pattern: /github_pat_([A-Za-z0-9_]{60,255})/g },
-  { kind: "Claude key", pattern: /sk-ant-[a-z]+\d*-([A-Za-z0-9_-]{60,})/g },
+  { kind: "Claude key", pattern: /sk-ant-[a-z]{1,20}\d{0,4}-([A-Za-z0-9_-]{60,})/g },
   { kind: "service key", pattern: /\bsk-(?!ant-)(?:proj-|live-|svcacct-)?([A-Za-z0-9_-]{32,})/g },
   { kind: "service key", pattern: /\b(?:sk|rk)_live_([A-Za-z0-9]{20,})/g },
   { kind: "Slack token", pattern: /xox[abeprs]-([A-Za-z0-9-]{24,})/g },
@@ -21,12 +21,18 @@ const SHAPES: Array<{ kind: string; pattern: RegExp }> = [
   { kind: "Google key", pattern: /\bAIza([A-Za-z0-9_-]{35})\b/g },
   { kind: "npm token", pattern: /\bnpm_([A-Za-z0-9]{36})\b/g },
   { kind: "private key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----((?:\s|\\n|\\r|["'+,]|[A-Za-z0-9/=])+)/g },
-  { kind: "sign-in token", pattern: /\beyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.([A-Za-z0-9_-]{40,})/g },
+  { kind: "sign-in token", pattern: /\beyJ[A-Za-z0-9_-]{16,2000}\.[A-Za-z0-9_-]{16,4000}\.([A-Za-z0-9_-]{40,1000})/g },
   { kind: "password in an address", pattern: /[a-z][a-z0-9+.-]{1,20}:\/\/[^\s/@:"'`]{1,80}:([^\s/@"'`$<{]{12,200})@/gi }
 ];
 
 /** `SOMETHING_SECRET = "…"`: a name of a secret with a long random value. */
-const NAMED = /\b\w*(?:secret|password|passwd|api_?key|private_?key|encryption_?key|access_?token|auth_?token)\w*["']?\s*[:=]\s*["']?([A-Za-z0-9+/_-]{24,}={0,2})/gi;
+const LONG_VALUE = /[A-Za-z0-9+/_-]{24,}={0,2}/g;
+/** What stands before the value; only so much of it is looked at. */
+const NAMED = /(?:secret|password|passwd|api_?key|private_?key|encryption_?key|access_?token|auth_?token)\w{0,40}["']?\s{0,20}[:=]\s{0,20}["']?$/i;
+
+function namedValues(text: string): string[] {
+  return [...text.matchAll(LONG_VALUE)].filter((match) => NAMED.test(text.slice(Math.max(0, match.index - 120), match.index))).map(([value]) => value);
+}
 
 const id = (value: string) => createHash("sha256").update(`must-ask:${value}`).digest("hex").slice(0, 16);
 
@@ -40,7 +46,9 @@ export function looksRandom(text: string): boolean {
   let steps = 0;
   for (let at = 1; at < value.length; at += 1) if (Math.abs(value.charCodeAt(at) - value.charCodeAt(at - 1)) <= 1) steps += 1;
   const kinds = [/[a-z]/, /[A-Z]/, /[0-9]/].filter((kind) => kind.test(value)).length;
-  return kinds >= 2 && steps / value.length < 0.3 && entropy >= Math.min(3.6, Math.log2(value.length) * 0.75);
+  // A key written in 0-9 and a-f has only 16 characters to choose from.
+  const most = /^[0-9a-f]+$/i.test(value) ? 3 : 3.6;
+  return kinds >= 2 && steps / value.length < 0.35 && entropy >= Math.min(most, Math.log2(value.length) * 0.75);
 }
 
 /** `named`: also a long random value next to the name of a secret; test data is full of those. */
@@ -49,7 +57,7 @@ export function secretsIn(text: string, own: readonly string[] = [], options: { 
   for (const { kind, pattern } of SHAPES) {
     for (const match of text.matchAll(pattern)) if (looksRandom(match[1])) found.set(id(match[0].replace(/\s/g, "")), kind);
   }
-  for (const [, value] of options.named === false ? [] : text.matchAll(NAMED)) if (/[0-9]/.test(value) && /[a-z]/i.test(value) && !/^[a-z]+(?:[A-Z][a-z]+)+\d?$/.test(value) && looksRandom(value)) found.set(id(value), "password or key");
+  for (const value of options.named === false ? [] : namedValues(text)) if (/[0-9]/.test(value) && /[a-z]/i.test(value) && !/^[a-z]+(?:[A-Z][a-z]+)+\d?$/.test(value) && looksRandom(value)) found.set(id(value), "password or key");
   for (const value of own) if (value.length >= 8 && text.includes(value)) found.set(id(value), "secret of this app");
   return [...found].map(([digest, kind]) => ({ kind, digest }));
 }

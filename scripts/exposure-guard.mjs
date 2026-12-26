@@ -38,7 +38,7 @@ function reachOf(address) {
 
 /** One thing a container opens: `key` tells two of them apart, `said` is for a person. */
 function entry(service, kind, value, said) {
-  return { key: digest(JSON.stringify([service, kind, value])), said: `${service}: ${said}` };
+  return { key: `${service}:${digest(JSON.stringify([service, kind, value]))}`, said: `${service}: ${said}` };
 }
 
 function port(service, target, protocol, address, published) {
@@ -113,16 +113,21 @@ function personSaidYes(request) {
 
 function main() {
   const state = approvedState();
-  const next = planned(process.argv.slice(2));
+  const started = process.argv.slice(2);
+  const next = planned(started);
+  // What this deploy closes is no longer approved afterwards; a container it does not start keeps what it has.
+  const others = state.entries.filter((key) => !started.includes(key.split(":")[0]));
   const opened = next.filter(({ key }) => !state.entries.includes(key));
   if (!opened.length) {
+    const left = newState([...next, ...others.map((key) => ({ key }))]);
+    if (left.entries.length < state.entries.length) save(STATE, left);
     console.log("PASS: nothing becomes reachable that the owner has not approved.");
     return 0;
   }
   const request = digest(JSON.stringify([state.id, [...new Set(opened.map(({ key }) => key))].sort()]));
   const said = [...new Set(opened.map((one) => one.said))].sort();
   if (personSaidYes(request)) {
-    save(STATE, newState([...next, ...state.entries.map((key) => ({ key }))]));
+    save(STATE, newState([...next, ...others.map((key) => ({ key }))]));
     console.log("PASS: a person approved this change of who can reach the app. It is the approved state now.");
     return 0;
   }

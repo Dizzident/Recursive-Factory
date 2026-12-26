@@ -94,7 +94,7 @@ A `github_authorization` record is one user's connection to one account or organ
 | `runtime-sessions/<id>/` (`events.ndjson`, `stdin.ndjson`, `stdout.ndjson`, meta) | agent host and app | conversation logs, folders 0700, files 0600 (`lib/claude/runtime-session-log.ts`). `events.idx` is a root-only sidecar (0600 in the 0700 session folder) holding byte offsets only (`lib/claude/event-log-index.ts`) |
 | `agent-host/state.json` | agent host | conversation states and the pause set |
 
-A `session` may hold `reflectionRuns` (every reflection run started: requested `model`, `startedAt`, `failed`; entries are added or marked failed, never removed) and a `claude_usage` record may hold `model`. Both are optional, so they came with no upgrade step or version bump: no stored record is rewritten, and older code, which does not read them, behaves as before and keeps them when it copies a session (the `...session` spread, `lib/mock-db.ts:4119` and `:4147`). Both are fields on records project deletion already handles.
+A `session` may hold `reflectionRuns` (every reflection run started: requested `model`, `startedAt`, `failed`; entries are added or marked failed, never removed) and a `claude_usage` record may hold `model`. Both are optional, so they came with no upgrade step or version bump: no stored record is rewritten, and older code, which does not read them, behaves as before and keeps them when it copies a session (the `...session` spread, `lib/mock-db.ts:4133` and `:4147`). Both are fields on records project deletion already handles.
 
 ## Data schema version and upgrades
 
@@ -102,7 +102,7 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"33"`) in `lib/mock-db.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version with each step. Each step runs in an immediate transaction, which holds the write lock, and re-reads the version under it, so processes opening the same database at once (the build's page-data workers, the app and the agent host) apply each step once.
 - Before the first pending step the database is copied to `backups/before-v<n>-<time>-<pid>.sqlite` beside it (mode 0600, the five newest are kept; none for an empty database). The upgrade does not start when the copy fails.
-- A step after which a row, column or table is gone is rolled back and stops the upgrade, unless a person accepted finished work, or allowed a merge, whose question named that step (`guardUpgradeStep`, `lib/must-ask/upgrade-guard.ts`; `personAllowedUpgrade`, `lib/mock-db.ts`).
+- A step after which a row, column or table is gone is rolled back and stops the upgrade, unless `lib/must-ask/upgrade-losses.json` enters what is gone for that step (`{ "applyUpgradeToV40": ["rows of sessions"] }`) and a person said yes to that entry in the question about the work that added it (`guardUpgradeStep`, `lib/must-ask/upgrade-guard.ts`; `personAllowedUpgrade`, `lib/mock-db.ts`).
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
 - `tests/data-schema-version.test.ts` fails when the two numbers differ (a bump on one side once crash-looped a deploy).
 - Upgrade steps must be idempotent and safe on a fresh database (version 0 runs every step, including seeding).

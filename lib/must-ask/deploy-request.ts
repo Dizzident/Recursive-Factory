@@ -8,14 +8,14 @@ import { join } from "node:path";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { updaterStatusDir } from "@/lib/host-updater/status";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { getProjectById } from "@/lib/mock-db";
+import { findDecisionByKey, getProjectById } from "@/lib/mock-db";
 import { oneLine, redactText } from "@/lib/playbooks/text";
 import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 
 const logger = getLogger("must-ask.deploy");
 const MAX_BYTES = 8 * 1024;
 
-function readRequest(): { id: string; changes: string[] } | undefined {
+function readRequest(): { id: string; changes: string[]; at: number } | undefined {
   let fd: number;
   try {
     fd = openSync(join(updaterStatusDir(), "exposure-request.json"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -29,10 +29,18 @@ function readRequest(): { id: string; changes: string[] } | undefined {
     const buffer = Buffer.alloc(MAX_BYTES);
     const value = JSON.parse(buffer.toString("utf8", 0, readSync(fd, buffer, 0, MAX_BYTES, 0))) as { id?: unknown; changes?: unknown } | null;
     if (typeof value?.id !== "string" || !/^[0-9a-f]{32}$/.test(value.id) || !Array.isArray(value.changes) || !value.changes.length || !value.changes.every((change) => typeof change === "string")) throw new Error("unexpected content");
-    return { id: value.id, changes: (value.changes as string[]).slice(0, 20).map((change) => oneLine(redactText(change), 200)) };
+    return { id: value.id, at: stat.mtimeMs, changes: (value.changes as string[]).slice(0, 20).map((change) => oneLine(redactText(change), 200)) };
   } finally {
     closeSync(fd);
   }
+}
+
+/** The question's key; another one when the owner said no and somebody started the same deploy again after that. */
+function keyFor({ id, at }: { id: string; at: number }): string {
+  const first = `must-ask:deploy:${id}`;
+  let key = first;
+  for (let asked = findDecisionByKey(TEMPLATE_PROJECT_ID, key); asked?.decision?.answer?.optionId === "refuse" && Date.parse(asked.decision.answer.answeredAt) < at; asked = findDecisionByKey(TEMPLATE_PROJECT_ID, key)) key = `${first}:${asked.id}`;
+  return key;
 }
 
 /** One question per refused change; asking again for the same one finds the first. */
@@ -43,7 +51,7 @@ export function raiseDeployQuestion(): void {
     const what = `After the next update the app would be open to more than now: ${request.changes.join("; ")}.`;
     requestDecision({
       projectId: TEMPLATE_PROJECT_ID,
-      dedupeKey: `must-ask:deploy:${request.id}`,
+      dedupeKey: keyFor(request),
       title: "Needs your yes: who can reach the app",
       question: "An update was stopped because it would change who can reach the app. Should this change go ahead?",
       context: `${what}\n\nThe app keeps running as it is until you decide. Updates wait for your answer.`,

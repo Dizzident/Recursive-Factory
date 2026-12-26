@@ -5,15 +5,21 @@ import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getDb } from "@/lib/db/connection";
+import { getDataSchemaVersionForTests, runDataUpgrades } from "@/lib/mock-db";
 import { backUpBeforeUpgrade, guardUpgradeStep } from "@/lib/must-ask/upgrade-guard";
+import { lossesFingerprint } from "@/lib/must-ask/upgrade-losses";
+import upgradeLosses from "@/lib/must-ask/upgrade-losses.json";
+import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 
+import { makeFactoryProject } from "./playbooks-helpers";
 import { makeTempDir } from "./temp";
 
 const no = () => false;
 let db: Database.Database;
 const count = () => (db.prepare("SELECT count(*) AS n FROM records").get() as { n: number }).n;
 /** As the app runs it: inside a transaction. */
-const upgrade = (step: () => void, approved: (name: string) => boolean = no) => db.transaction(() => guardUpgradeStep(db, 99, step, approved)).immediate();
+const upgrade = (step: () => void, approved: (name: string, losses: string[]) => boolean = no) => db.transaction(() => guardUpgradeStep(db, 99, step, approved)).immediate();
 
 beforeEach(() => {
   const dir = makeTempDir("rf-upgrade-");
@@ -46,6 +52,72 @@ describe("a step that deletes something", () => {
     expect(() => upgrade(step, (name) => name === "applyUpgradeToV98")).toThrow("applyUpgradeToV99");
     upgrade(step, (name) => name === "applyUpgradeToV99");
     expect(count()).toBe(2);
+  });
+});
+
+it("names what is gone the way the list has to", () => {
+  const approved = vi.fn(no);
+  expect(() => upgrade(() => db.exec("DELETE FROM records WHERE id = '2'; ALTER TABLE plain DROP COLUMN b; DROP TABLE metadata"), approved)).toThrow("upgrade-losses.json");
+  expect(approved).toHaveBeenCalledWith("applyUpgradeToV99", ["the table metadata", "the column plain.b", "rows of records"]);
+});
+
+it("a table that is built again with a wider key loses nothing", () => {
+  const approved = vi.fn(no);
+  upgrade(() => db.exec("CREATE TABLE n (type TEXT, id TEXT, part TEXT, json TEXT, PRIMARY KEY (type, id, part)); INSERT INTO n SELECT type, id, 'a', json FROM records; DROP TABLE records; ALTER TABLE n RENAME TO records"), approved);
+  expect(approved).not.toHaveBeenCalled();
+});
+
+describe("the yes an upgrade needs", () => {
+  const STEP = "applyUpgradeToV33";
+  /** The step writes the operator's account; here that also deletes a record, or a whole other table's row. */
+  function world(answer: object | undefined, also = "") {
+    makeFactoryProject();
+    const app = getDb();
+    app.prepare("DELETE FROM records WHERE type = 'user' AND id = 'u-operator'").run();
+    const store = app.prepare("INSERT INTO records (type, id, json, created_at, updated_at) VALUES (?, ?, ?, '2026-01-01', '2026-01-01')");
+    store.run("probe", "p1", "{}");
+    app.prepare("INSERT INTO metadata (key, value) VALUES ('probe', '1')").run();
+    app.exec(`CREATE TEMP TRIGGER lose AFTER INSERT ON main.records WHEN NEW.type = 'user' BEGIN DELETE FROM records WHERE type = 'probe'; ${also} END`);
+    if (answer) store.run("attention_item", "ask", JSON.stringify(answer));
+    app.prepare("INSERT INTO metadata (key, value) VALUES ('data_schema_version', '32') ON CONFLICT(key) DO UPDATE SET value = '32'").run();
+  }
+  const yes = (more: { projectId?: string; kind?: string; losses?: string[]; step?: string } = {}) => ({
+    id: "ask",
+    projectId: more.projectId ?? TEMPLATE_PROJECT_ID,
+    status: "answered",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    decision: {
+      answer: { optionId: "accept", answeredByKind: more.kind ?? "person" },
+      mustAsk: [{ item: "deletion", key: `upgrade:x#${STEP}`, what: "x", fingerprint: lossesFingerprint(more.step ?? STEP, more.losses ?? ["rows of records"]) }]
+    }
+  });
+  beforeEach(() => {
+    Object.assign(upgradeLosses, { [STEP]: ["rows of records"] });
+    return () => {
+      delete (upgradeLosses as Record<string, unknown>)[STEP];
+      getDb().exec("DROP TRIGGER IF EXISTS temp.lose");
+    };
+  });
+
+  it("is a person's, for exactly what the list enters", () => {
+    world(yes());
+    runDataUpgrades();
+    expect(Number(getDataSchemaVersionForTests())).toBeGreaterThanOrEqual(33);
+    expect(getDb().prepare("SELECT 1 FROM records WHERE type = 'probe'").get()).toBeUndefined();
+  });
+
+  it.each<[string, object | undefined, string?]>([
+    ["nobody was asked", undefined],
+    ["it was given in another project", yes({ projectId: "p-other" })],
+    ["it was the operator's", yes({ kind: "operator" })],
+    ["it was for another step", yes({ step: "applyUpgradeToV32" })],
+    ["it was for something else", yes({ losses: ["rows of sessions"] })],
+    ["more is gone than the list says", yes(), "DELETE FROM metadata WHERE key = 'probe';"]
+  ])("does not count when %s", (_name, answer, also) => {
+    world(answer, also);
+    expect(() => runDataUpgrades()).toThrow("no person has agreed");
+    expect(getDataSchemaVersionForTests()).toBe("32");
+    expect(getDb().prepare("SELECT 1 FROM records WHERE type = 'probe'").get()).toBeTruthy();
   });
 });
 

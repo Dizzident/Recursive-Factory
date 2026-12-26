@@ -18,8 +18,6 @@ import type { ReadGit } from "./read";
 
 const logger = getLogger("must-ask");
 
-const MAX_SHOWN = 12;
-
 export const mustAskRule = (effects: readonly MustAskEffect[]) => `must_ask:${effects[0].item}`;
 
 /** This app's own secrets, so that one of them in a changed file is found whatever it looks like. They are only compared. */
@@ -57,10 +55,10 @@ export function needsPersonToChoose(item: Pick<AttentionItem, "decision">, optio
   return Boolean(item.decision?.mustAsk?.length) && MUST_ASK_YES.has(optionId);
 }
 
-/** The part of a question that says what would happen, one sentence each. */
+/** The part of a question that says what would happen, one sentence each. All of them: a yes covers every one. */
 export function describeMustAsk(effects: readonly MustAskEffect[]): string {
   const said = [...new Set(effects.map(({ what }) => redactText(what)))];
-  return [`If you accept this, ${said.length === 1 ? "this happens" : "these things happen"}:`, ...said.slice(0, MAX_SHOWN).map((what) => `- ${what}`), ...(said.length > MAX_SHOWN ? [`- and ${said.length - MAX_SHOWN} more`] : [])].join("\n");
+  return [`If you accept this, ${said.length === 1 ? "this happens" : "these things happen"}:`, ...said.map((what) => `- ${what}`)].join("\n");
 }
 
 /** Whether finished work waits only for the owner's yes. Nothing runs in it, so it holds up no work whose area is not known to be the same. */

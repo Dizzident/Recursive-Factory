@@ -58,6 +58,7 @@ function read(settings: readonly Setting[]): Reach {
     const [top, name, ...rest] = setting.keys;
     if (top === "services" && name) services.set(name, [...(services.get(name) ?? []), { keys: rest, value: setting.value }]);
     else if (top === "networks" && name && rest.length && !["internal", "attachable", "labels"].includes(rest[0]) && setting.value !== "false") outside.add(name);
+    else if (top === "volumes" && rest.join(".") === "driver_opts.device" && SERVER_FOLDER.test(setting.value)) reach.rights.add(`storage ${name}: folder ${setting.value}`);
     else if (top === "include") reach.rights.add(`include ${setting.value}`);
     // Without `services:` the whole file is one service.
     else if (top === "ports" || top === "network_mode") services.set("app", [...(services.get("app") ?? []), setting]);
@@ -99,9 +100,9 @@ export function exposureWidened(before: readonly Setting[], after: readonly Sett
   });
   const neighbours = [...has.neighbours].filter((entry) => !had.neighbours.has(entry));
   const rights = [...has.rights].filter((entry) => !had.rights.has(entry));
-  // A container that is new can only reach what it shares a network with; its published ports are judged above.
-  const known = new Set(before.filter(({ keys }) => keys[0] === "services").map(({ keys }) => keys[1]));
-  const closer = neighbours.filter((entry) => !entry.includes(" with ") || entry.split(" with ").every((service) => known.has(service)));
+  // A container that is new counts too: one that passes requests on from outside needs no published port. In a file that is
+  // new as a whole there is nothing it could come close to.
+  const closer = neighbours.filter((entry) => !entry.includes(" with ") || before.length > 0);
   return [
     ...(ports.length ? [{ about: "ports", what: `The app would be reachable from more places: ${ports.map(([key, port]) => `${key.split(":")[0]} port ${port.container} from ${port.reach === 1 ? "your private network" : "every network the server is on"}`).join(", ")}.`, state: ports.map(([key, port]) => `${key} ${port.written}`).sort().join("\n") }] : []),
     ...(closer.length ? [{ about: "networks", what: `More programs could reach the app's containers over the network (${closer.join(", ")}).`, state: closer.sort().join("\n") }] : []),

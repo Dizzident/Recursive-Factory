@@ -5,30 +5,81 @@
  */
 
 export interface Token {
-  kind: "word" | "number" | "string" | "template" | "regex" | "sign";
+  /** `text`: what a page shows between its tags. `unclosed`: the file ends inside a comment or a template, or in brackets nobody can follow. */
+  kind: "word" | "number" | "string" | "template" | "regex" | "sign" | "text" | "unclosed";
   /** As written. */
   text: string;
   line: number;
+  /** Part of a tag of a page (`<a b="c">`), or the brackets around a value shown there. */
+  tag?: boolean;
 }
 
 const SIGNS = ["===", "!==", "**=", "...", "<<=", ">>=", "&&=", "||=", "??=", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "|=", "&=", "^=", "**", "<<"];
 const WORD = /[\p{ID_Start}$_#@]/u;
 const WORD_PART = /[\p{ID_Continue}$\u200c\u200d]/u;
-/** Words after which a `/` starts a regular expression. */
-const BEFORE_REGEX = new Set(["return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do", "await", "yield"]);
+/** Words after which a `/` starts a regular expression, and a `<` a tag. */
+const BEFORE_VALUE = new Set(["return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do", "await", "yield", "default"]);
+/** `if (…) /x/` is a regular expression, `(…) / x` a division. */
+const BEFORE_CONDITION = new Set(["if", "while", "for", "with"]);
 
-export function tokenize(source: string): Token[] {
+let steps = 0;
+const MAX_STEPS = 60_000_000;
+
+/** The check runs inside the app, so a file made to keep it busy ends it, and is then one that could not be read. */
+export function limitWork(): void {
+  steps = 0;
+}
+
+export function worked(count: number): void {
+  if ((steps += count) > MAX_STEPS) throw new Error("reading this change takes too long");
+}
+
+/** `pages`: the file may hold tags (`.tsx`, `.jsx`, `.js`). Where they cannot be followed it is read again without them. */
+export function tokenize(source: string, options: { pages?: boolean } = {}): Token[] {
+  const tokens = options.pages ? read(source, true) : undefined;
+  return tokens && tokens.at(-1)?.kind !== "unclosed" ? tokens : read(source, false);
+}
+
+function read(source: string, pages: boolean): Token[] {
   const tokens: Token[] = [];
   let at = 0;
   let line = 1;
-  const push = (kind: Token["kind"], end: number) => {
+  // Where the reader is: in code (with the `{` open in it), in a tag, or in the text between two tags.
+  const inside: Array<{ in: "code" | "tag" | "text"; open: number; closes?: boolean }> = [{ in: "code", open: 0 }];
+  const conditions: boolean[] = [];
+  let afterCondition = false;
+  const push = (kind: Token["kind"], end: number, tag?: boolean) => {
     const text = source.slice(at, end);
-    tokens.push({ kind, text, line });
+    tokens.push({ kind, text, line, ...(tag ? { tag } : {}) });
     line += text.split("\n").length - 1;
     at = end;
   };
+  const startsValue = () => {
+    const before = tokens.at(-1);
+    if (!before) return true;
+    if (before.kind === "word") return BEFORE_VALUE.has(before.text);
+    if (before.text === ")") return afterCondition;
+    // A block ended on an earlier line; a division does not start one.
+    if (before.text === "}") return !before.tag && before.line < line;
+    return before.kind === "sign" && !["]", "++", "--"].includes(before.text);
+  };
   while (at < source.length) {
     const char = source[at];
+    const now = inside.at(-1)!;
+    if (now.in === "text") {
+      if (char === "{") {
+        push("sign", at + 1, true);
+        inside.push({ in: "code", open: 0 });
+      } else if (char === "<") {
+        inside.push({ in: "tag", open: 0, closes: source[at + 1] === "/" });
+        push("sign", at + 1, true);
+      } else {
+        const end = /[<{]/.exec(source.slice(at, at + 2000))?.index ?? 2000;
+        push("text", Math.min(source.length, at + end));
+        if (!tokens.at(-1)!.text.trim()) tokens.pop();
+      }
+      continue;
+    }
     if (char === "\n") line += 1;
     if (/\s/.test(char) || char === "\uFEFF") {
       at += 1;
@@ -37,32 +88,74 @@ export function tokenize(source: string): Token[] {
       at = end < 0 ? source.length : end;
     } else if (source.startsWith("/*", at)) {
       const close = source.indexOf("*/", at + 2);
-      const end = close < 0 ? source.length : close + 2;
-      line += source.slice(at, end).split("\n").length - 1;
-      at = end;
+      if (close < 0) push("unclosed", source.length);
+      else {
+        line += source.slice(at, close + 2).split("\n").length - 1;
+        at = close + 2;
+      }
+    } else if (now.in === "tag") {
+      if (char === '"' || char === "'") {
+        const close = source.indexOf(char, at + 1);
+        push("string", close < 0 ? source.length : close + 1, true);
+      } else if (char === "{") {
+        push("sign", at + 1, true);
+        inside.push({ in: "code", open: 0 });
+      } else if (char === "<") {
+        now.open += 1;
+        push("sign", at + 1, true);
+      } else if (char === ">") {
+        const alone = source[at - 1] === "/" && now.open === 0;
+        push("sign", at + 1, true);
+        if (now.open > 0) now.open -= 1;
+        else {
+          inside.pop();
+          // The end tag also ends the text it stands in.
+          if (now.closes) inside.pop();
+          else if (!alone) inside.push({ in: "text", open: 0 });
+        }
+      } else if (WORD.test(char)) {
+        push("word", endOfWord(source, at), true);
+      } else {
+        push("sign", at + 1, true);
+      }
     } else if (char === '"' || char === "'") {
       push("string", endOfString(source, at));
     } else if (char === "`") {
-      push("template", endOfTemplate(source, at));
+      const end = endOfTemplate(source, at);
+      push("template", Math.min(end, source.length));
+      if (end > source.length) push("unclosed", source.length);
     } else if (/[0-9]/.test(char) || (char === "." && /[0-9]/.test(source[at + 1] ?? ""))) {
       push("number", at + /^[0-9a-zA-Z_.]+(?:(?<=[eE])[+-][0-9_]+)?/.exec(source.slice(at, at + 80))![0].length);
-    } else if (char === "/" && startsRegex(tokens.at(-1))) {
+    } else if (char === "/" && startsValue()) {
       push("regex", endOfRegex(source, at));
     } else if (WORD.test(char)) {
-      let end = at + 1;
-      while (end < source.length && WORD_PART.test(source[end])) end += 1;
-      push("word", end);
+      push("word", endOfWord(source, at));
+    } else if (pages && char === "<" && startsValue() && startsTag(source, at)) {
+      inside.push({ in: "tag", open: 0 });
+      push("sign", at + 1, true);
     } else {
-      push("sign", at + (SIGNS.find((sign) => source.startsWith(sign, at))?.length ?? 1));
+      if (char === "(") conditions.push(BEFORE_CONDITION.has(tokens.at(-1)?.text ?? ""));
+      if (char === ")") afterCondition = conditions.pop() ?? false;
+      const shown = char === "}" && now.open === 0 && inside.length > 1;
+      push("sign", at + (SIGNS.find((sign) => source.startsWith(sign, at))?.length ?? 1), shown);
+      if (shown) inside.pop();
+      else if (char === "{") now.open += 1;
+      else if (char === "}") now.open -= 1;
     }
   }
+  if (inside.length > 1 && tokens.at(-1)?.kind !== "unclosed") push("unclosed", source.length);
   return tokens;
 }
 
-function startsRegex(before: Token | undefined): boolean {
-  if (!before) return true;
-  if (before.kind === "word") return BEFORE_REGEX.has(before.text);
-  return before.kind === "sign" && ![")", "]", "}", "++", "--"].includes(before.text);
+function endOfWord(source: string, start: number): number {
+  let end = start + 1;
+  while (end < source.length && WORD_PART.test(source[end])) end += 1;
+  return end;
+}
+
+/** `<a …` and `<>`; not the names of a function's types (`<T,>`, `<T extends …>`). */
+function startsTag(source: string, at: number): boolean {
+  return /^<(?:>|[A-Za-z_$][\w$.:-]*(?!\s*,|\s+extends\s+[\w{[(]|[\w$.:-]))/.test(source.slice(at, at + 200));
 }
 
 function endOfString(source: string, start: number): number {
@@ -74,7 +167,7 @@ function endOfString(source: string, start: number): number {
   return source.length;
 }
 
-/** A template literal is one token, its `${…}` parts included. */
+/** A template literal is one token, its `${…}` parts included. Past the end of the file when it never ends. */
 function endOfTemplate(source: string, start: number): number {
   for (let at = start + 1; at < source.length; at += 1) {
     if (source[at] === "\\") at += 1;
@@ -95,7 +188,7 @@ function endOfTemplate(source: string, start: number): number {
       at -= 1;
     }
   }
-  return source.length;
+  return source.length + 1;
 }
 
 function endOfRegex(source: string, start: number): number {
@@ -122,7 +215,7 @@ export const CLOSE = new Set([")", "]", "}"]);
 export function plainText(tokens: readonly Token[]): string {
   return tokens
     .filter((token, index) => !(token.text === "," && CLOSE.has(tokens[index + 1]?.text ?? "")))
-    .map((token) => (token.kind === "string" ? JSON.stringify(stringValue(token)) : token.text))
+    .map((token) => (token.kind === "string" ? JSON.stringify(stringValue(token)) : token.kind === "text" ? token.text.replace(/\s+/g, " ").trim() : token.text))
     .join(" ");
 }
 
@@ -283,6 +376,7 @@ function importOf(statement: Statement, name: string): Token[] {
 export function closingOf(tokens: readonly Token[], at: number): number {
   let depth = 0;
   for (let index = at; index < tokens.length; index += 1) {
+    worked(1);
     if (tokens[index].kind !== "sign") continue;
     if (OPEN.has(tokens[index].text)) depth += 1;
     if (CLOSE.has(tokens[index].text) && (depth -= 1) === 0) return index;

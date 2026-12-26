@@ -26,6 +26,8 @@ import { decryptSecret, encryptSecret, type EncryptedSecret } from "@/lib/securi
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { REDACTED } from "@/lib/logging/redaction-patterns";
 import { allowedMustAsk } from "@/lib/must-ask/answers";
+import upgradeLosses from "@/lib/must-ask/upgrade-losses.json";
+import { lossesFingerprint } from "@/lib/must-ask/upgrade-losses";
 import { backUpBeforeUpgrade, guardUpgradeStep } from "@/lib/must-ask/upgrade-guard";
 import { redactText } from "@/lib/playbooks/text";
 import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
@@ -2105,9 +2107,12 @@ function applyUpgradeStep(fromVersion: number): void {
   throw new Error(`No upgrade path defined from schema version ${fromVersion}.`);
 }
 
-/** Whether a person accepted work whose question said that this step deletes records. */
-function personAllowedUpgrade(stepName: string): boolean {
-  return allowedMustAsk(listRecords<AttentionItem>(TYPE_ATTENTION_ITEM)).some(({ key }) => key.startsWith("upgrade:") && key.endsWith(`#${stepName}`));
+/** Whether a person said yes, in this app's own project, to exactly what the list enters for this step, and nothing else is gone. */
+function personAllowedUpgrade(stepName: string, losses: string[]): boolean {
+  const entered = (upgradeLosses as Record<string, string[] | undefined>)[stepName] ?? [];
+  if (!losses.every((loss) => entered.includes(loss))) return false;
+  const asked = listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).filter(({ projectId }) => projectId === TEMPLATE_PROJECT_ID);
+  return allowedMustAsk(asked).some(({ fingerprint }) => fingerprint === lossesFingerprint(stepName, entered));
 }
 
 export function runDataUpgrades(): void {

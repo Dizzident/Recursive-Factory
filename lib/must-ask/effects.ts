@@ -10,13 +10,17 @@
  */
 import { createHash } from "node:crypto";
 
+import { countCronRuns } from "@/lib/cron";
+
 import { exposureWidened } from "./exposure";
 import type { MustAskItem } from "./items";
 import { GUARD_CALLS, GUARD_COMMANDS, PLACES, TEST_SETUP, WHOLE_FILES } from "./places";
 import type { Place } from "./places";
 import { secretsIn } from "./secret-values";
-import { CLOSE, closingOf, declarationOf, definitionOf, OPEN, plainText, statements, stringValue, tokenize } from "./source";
+import { commandsIn, FORCED_COMMAND, gitCommand } from "./shell";
+import { CLOSE, closingOf, declarationOf, definitionOf, limitWork, OPEN, plainText, statements, stringValue, tokenize, worked } from "./source";
 import type { Statement, Token } from "./source";
+import { lossesFingerprint, readLosses, UPGRADE_LOSSES_FILE } from "./upgrade-losses";
 import { readSettings } from "./yaml";
 import type { Setting } from "./yaml";
 
@@ -51,6 +55,8 @@ interface Found {
   what: string;
   /** What the approval is for. */
   state: string;
+  /** Instead of the one made of the key and the state. */
+  fingerprint?: string;
 }
 
 interface Read {
@@ -61,7 +67,9 @@ interface Read {
 const LINK = "120000";
 const SUBMODULE = "160000";
 const SCRIPT = /\.[cm]?[jt]sx?$/i;
-const SHELL = /(?:\.(?:sh|bash|zsh)|(?:^|\/)(?:Dockerfile|Makefile)[^/]*)$/i;
+const SHELL = /(?:\.(?:sh|bash|zsh|fish|py|pl|rb)|(?:^|\/)(?:Dockerfile|Makefile)[^/]*)$/i;
+/** Files that can hold a page's tags. */
+const PAGES = /\.(?:[jt]sx|[cm]?js)$/i;
 const COMPOSE = /(?:^|\/)(?:docker-)?compose[^/]*\.ya?ml$/i;
 const WORKFLOW = /^\.github\/(?:workflows|actions)\//i;
 const PACKAGE = /(?:^|\/)package\.json$/;
@@ -71,18 +79,24 @@ const CHANGE_LOG = "docs/security/change-log.md";
 const TEST = /^(?:tests?|__tests__)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 
 export function mustAskEffects(files: readonly ChangedFile[], ownSecrets: readonly string[] = []): MustAskEffect[] {
+  limitWork();
+  // What a file that is gone did already is not new in the file it moved to.
+  const gone = files.filter(({ path, before, after }) => before?.text !== undefined && !after && SCRIPT.test(path) && !TEST.test(path)).map(({ path, before }) => tokensOf(path, before!.text!));
   return files.flatMap((file) =>
-    checkFile(file, ownSecrets).map(({ rule, item, about, what, state }) => {
+    checkFile(file, ownSecrets, gone.flat()).map(({ rule, item, about, what, state, fingerprint }) => {
       const key = `${rule}:${file.path}${about ? `#${about}` : ""}`;
-      return { item, key, what, fingerprint: createHash("sha256").update(JSON.stringify([key, state])).digest("hex").slice(0, 32) };
+      return { item, key, what, fingerprint: fingerprint ?? createHash("sha256").update(JSON.stringify([key, state])).digest("hex").slice(0, 32) };
     })
   );
 }
 
-function checkFile(file: ChangedFile, ownSecrets: readonly string[]): Found[] {
+const tokensOf = (path: string, text: string | undefined) => tokenize(text ?? "", { pages: PAGES.test(path) });
+
+function checkFile(file: ChangedFile, ownSecrets: readonly string[], gone: readonly Token[]): Found[] {
   const { path } = file;
   const [before, after] = [file.before?.text, file.after?.text];
-  const known = SCRIPT.test(path) || SHELL.test(path) || COMPOSE.test(path) || WORKFLOW.test(path) || PACKAGE.test(path);
+  const script = SHELL.test(path) || (!SCRIPT.test(path) && [before, after].some((text) => text?.startsWith("#!")));
+  const known = SCRIPT.test(path) || script || COMPOSE.test(path) || WORKFLOW.test(path) || PACKAGE.test(path);
   if (file.after && file.after.mode !== file.before?.mode && [LINK, SUBMODULE].includes(file.after.mode)) {
     return [{ rule: "link", item: "rules", what: `${path} would only point to other files, so the app could no longer tell which code or settings are used there.`, state: JSON.stringify(file.after) }];
   }
@@ -94,18 +108,20 @@ function checkFile(file: ChangedFile, ownSecrets: readonly string[]): Found[] {
   if (WORKFLOW.test(path)) found.push(...workflow(path, before, after));
   if (TEST.test(path)) return found;
   if (path === CHANGE_LOG) found.push(...changeLog(before ?? "", after ?? ""));
+  if (path === UPGRADE_LOSSES_FILE) found.push(...upgradeLosses(before, after));
   if (PACKAGE.test(path) && before !== undefined) found.push(...packageScripts(before, after));
+  if (PACKAGE.test(path)) found.push(...shell(scriptLines(before), scriptLines(after)));
   if (COMPILER.test(path)) found.push(...compilerPaths(before, after));
   if (COMPOSE.test(path) && after !== undefined) found.push(...compose(before, after));
-  if (SHELL.test(path) || WORKFLOW.test(path)) found.push(...shell(before ?? "", after ?? ""));
-  if (SCRIPT.test(path)) found.push(...code(path, before, after));
+  if (script || WORKFLOW.test(path)) found.push(...shell(before ?? "", after ?? ""));
+  if (SCRIPT.test(path)) found.push(...code(path, before, after, gone));
   return found;
 }
 
 // --- Places that control an effect ------------------------------------------------------------------------------------
 
 function wholeFile(path: string, before: string | undefined, after: string | undefined): Found[] {
-  const does = (text: string | undefined) => (text === undefined ? "absent" : SCRIPT.test(path) ? plainText(tokenize(text)) : text.trimEnd());
+  const does = (text: string | undefined) => (text === undefined ? "absent" : SCRIPT.test(path) ? plainText(tokensOf(path, text)) : text.trimEnd());
   const place = WHOLE_FILES.find((entry) => entry.path.test(path));
   return place && does(before) !== does(after) ? [{ rule: "place", item: place.item, what: `This would change ${place.about}.`, state: JSON.stringify([does(before), does(after)]) }] : [];
 }
@@ -212,6 +228,7 @@ function workflow(path: string, before: string | undefined, after: string | unde
   const risky = added.some((entry) => {
     const [keys, value] = [entry.slice(0, entry.indexOf("=")).split("/"), entry.slice(entry.indexOf("=") + 1)];
     if (/\bsecrets\b|GITHUB_(?:ENV|PATH|TOKEN)|github\.token/.test(value)) return true;
+    if (keys.at(-1) === "uses" && /^actions\/(?:checkout|setup-node|upload-artifact)@[\w.]+$/.test(value)) return false;
     return keys.some((key) => WORKFLOW_RISK.test(key)) && !(keys.includes("permissions") && /^(?:read|none)$/.test(value));
   });
   return risky ? report : [];
@@ -237,6 +254,27 @@ function packageScripts(before: string, after: string | undefined): Found[] {
   });
   if (was && is && !names.length && was.rest === is.rest) return [];
   return [{ rule: "check-scripts", item: "rules", what: `This would change how the app's checks are started (${names.join(", ") || "package.json"}). The app relies on them before it accepts work.`, state: JSON.stringify([names.map((name) => [name, was?.scripts[name], is?.scripts[name]]), was?.rest, is ? is.rest : after]) }];
+}
+
+/** What `npm run …` would start, one command line each. */
+function scriptLines(text: string | undefined): string {
+  try {
+    const { scripts } = JSON.parse(text || "{}") as { scripts?: Record<string, unknown> };
+    return Object.values(scripts ?? {}).filter((script) => typeof script === "string").join("\n");
+  } catch {
+    // A file that cannot be read asks in packageScripts.
+    return "";
+  }
+}
+
+/** The list of what data upgrades may delete: each new or changed entry is what the owner is asked about. */
+function upgradeLosses(before: string | undefined, after: string | undefined): Found[] {
+  const [was, is] = [readLosses(before ?? "{}") ?? new Map<string, string[]>(), readLosses(after ?? "{}")];
+  if (!is) return [{ rule: "unread", item: "deletion", what: "The app could not read the list of what an update may delete from the stored data.", state: after! }];
+  return [...is].flatMap(([step, losses]): Found[] => {
+    const [old, now] = [lossesFingerprint(step, was.get(step) ?? []), lossesFingerprint(step, losses)];
+    return old === now ? [] : [{ rule: "upgrade", item: "deletion", about: step, what: `The next update would delete stored data while it converts it: ${losses.join(", ")}.`, state: now, fingerprint: now }];
+  });
 }
 
 /** Which file an import name stands for can be redirected here. */
@@ -265,32 +303,95 @@ function compose(before: string | undefined, after: string): Found[] {
   const kept = (settings: readonly Setting[]) => settings.filter(({ keys, value }) => keys[0] === "services" && keys.includes("volumes") && /^[\w-]+:\//.test(value)).map(({ keys, value }) => `${keys[1]} ${value}`);
   const lost = without(kept(was), kept(is));
   const names = [...new Set(lost.map((entry) => entry.split(" ")[1].split(":")[0]))];
-  const caps = (settings: readonly Setting[]) => settings.map(({ keys, value }) => ({ name: keys.at(-1)!, value: defaultOf(value) })).filter(({ name }) => LIMIT_NAME.test(name));
+  const caps = (settings: readonly Setting[]) => settings.map(({ keys, value }) => ({ name: keys.at(-1)!, value: defaultOf(value) })).filter(({ name }) => namesLimit(name));
   return [
     ...exposureWidened(was, is).map((wider) => ({ rule: "exposure", item: "access" as const, ...wider })),
+    ...handedKeys(was, is),
     ...(lost.length ? [{ rule: "volume", item: "deletion" as const, what: `A container would lose the storage it keeps data in (${names.join(", ")}), so that data would be missing after the next update.`, state: lost.join("\n") }] : []),
     ...limits(caps(was), caps(is))
   ];
 }
 
-const FORCED_PUSH = String.raw`\bgit\b[^\n;|&]*\bpush\b[^\n;|&]*\s["']?(?:-\w*f\w*\b|--force|--mirror\b|--delete\b|--prune\b|-d\b|\+[\w$]|:[\w$])`;
-const REWRITE = String.raw`\bgit\b[^\n;|&]*(?:\bfilter-branch\b|\bfilter-repo\b|\bupdate-ref\b[^\n;|&]*refs/heads/main\b|\bbranch\s+(?:-\w*f|--force)\s+["']?main\b)`;
-const SHELL_HISTORY = new RegExp(`${FORCED_PUSH}|${REWRITE}`);
-const SHELL_RULES: ReadonlyArray<{ rule: string; item: MustAskItem; what: string; pattern: RegExp }> = [
-  { rule: "force-push", item: "history", what: "A script would overwrite what is on GitHub instead of adding to it, so earlier work there could be lost.", pattern: SHELL_HISTORY },
-  { rule: "publish", item: "access", what: "A script would start a container that other machines can reach, or one with more rights on the server.", pattern: /\b(?:docker|podman)\b.*\b(?:run|create)\b.*(?:\s-p(?!\s*["']?127\.)\s*\S|\s--publish(?!(?:=|\s+)["']?127\.)|\s-P\b|--net(?:work)?[\s=]host\b|--privileged\b)/ },
-  { rule: "volume", item: "deletion", what: "A script would delete the storage the app keeps its data in.", pattern: /\b(?:docker|podman|COMPOSE)\b.*(?:\bvolume\s+(?:rm|prune)\b|\bdown\b.*(?:\s-v\b|--volumes\b)|\bprune\b.*--volumes)/ },
-  { rule: "print", item: "credentials", what: "A script would print a password, key or token.", pattern: /\b(?:echo|printf|cat\s*<<<)\b.*\$\{?(?:\w*(?:SECRET|PASSWORD|PRIVATE_KEY|ENCRYPTION_KEY|API_KEY|OAUTH_TOKEN|ACCESS_TOKEN)|GITHUB_TOKEN|GH_TOKEN)\b(?!:?\+)|\bprintenv\b(?!\s+\w)|\bset\s+-\w*x/ }
+/** A key the settings give to one container already, or all of .env, given to one more. */
+function handedKeys(was: readonly Setting[], is: readonly Setting[]): Found[] {
+  const read = (settings: readonly Setting[]) =>
+    settings.flatMap(({ keys, value }) => {
+      if (keys[0] !== "services" || !keys[2]) return [];
+      if (keys[2] === "env_file") return [{ service: keys[1], name: `the whole settings file ${value}` }];
+      const name = keys[2] !== "environment" ? undefined : keys[3]?.startsWith("#") ? value.split("=")[0] : keys[3];
+      return name && SECRET_SETTING.test(name) ? [{ service: keys[1], name }] : [];
+    });
+  const [had, has] = [read(was), read(is)];
+  const more = has.filter(({ service, name }) => !had.some((one) => one.service === service && one.name === name) && (name.startsWith("the ") || had.some((one) => one.name === name)));
+  return more.length ? [{ rule: "handed-key", item: "credentials", what: `One more container would receive a password or key: ${more.map(({ service, name }) => `${service} gets ${name}`).join(", ")}.`, state: JSON.stringify(more) }] : [];
+}
+
+const CONTAINERS = /^(?:docker|podman|docker-compose|podman-compose|"?\$\{?(?:COMPOSE|DOCKER)\}?"?)$/;
+/** Folders and files that hold the app's data, its backups, the projects' code and the people's folders. */
+const DATA_WORD = /(?:(?:^|\/)\.data(?:\/|["'*]*$)|db_?path|database|(?:data|source_?code|user_?home)_?root|backups?\b|\.sqlite|\/srv\/recursive-factory)/i;
+const SECRET_WORD = /\$\{?(?:\w*(?:SECRET|PASSWORD|PRIVATE_KEY|ENCRYPTION_KEY|API_KEY|OAUTH_TOKEN|ACCESS_TOKEN)|GITHUB_TOKEN|GH_TOKEN)(?![\w]|:?\+)/;
+
+interface ShellRule {
+  rule: string;
+  item: MustAskItem;
+  what: string;
+  /** One command, word by word, and the one its output goes to. */
+  does: (words: readonly string[], next: readonly string[]) => boolean;
+}
+
+const has = (words: readonly string[], ...named: RegExp[]) => {
+  let from = 0;
+  return named.every((name) => (from = words.findIndex((word, at) => at >= from && name.test(word)) + 1) > 0);
+};
+const SHELL_RULES: readonly ShellRule[] = [
+  { rule: "force-push", item: "history", what: "A script would overwrite what is on GitHub instead of adding to it, so earlier work there could be lost.", does: (words) => gitCommand(words, FORCED_COMMAND) },
+  {
+    rule: "publish",
+    item: "access",
+    what: "A script would start a container that other machines can reach, or one with more rights on the server.",
+    does: (words) =>
+      has(words, CONTAINERS, /^(?:run|create)$/) &&
+      words.some((word, at) => {
+        const value = /^(?:-p|--publish)$/.test(word) ? (words[at + 1] ?? "") : /^(?:-p|--publish=)(.+)$/.exec(word)?.[1];
+        return (value !== undefined && !/^["']?127\./.test(value)) || /^(?:-P|--publish-all|--net(?:work)?=host|--privileged)$/.test(word) || (/^--net(?:work)?$/.test(word) && words[at + 1] === "host");
+      })
+  },
+  {
+    rule: "volume",
+    item: "deletion",
+    what: "A script would delete the storage the app keeps its data in.",
+    does: (words) => has(words, CONTAINERS, /^volume$/, /^(?:rm|prune)$/) || has(words, CONTAINERS, /^down$/, /^(?:-v|--volumes)$/) || has(words, CONTAINERS, /^prune$/, /^--volumes$/)
+  },
+  {
+    rule: "delete",
+    item: "deletion",
+    what: "A script would delete stored data, or the folder it is kept in.",
+    does: (words) =>
+      (has(words, /(?:^|\/)(?:rm|unlink|shred|truncate|rmdir)$/) && words.some((word) => DATA_WORD.test(word))) ||
+      (has(words, /^find$/, /^-(?:delete|exec)$/) && words.some((word) => DATA_WORD.test(word))) ||
+      (has(words, /(?:^|\/)sqlite3$/) && deletesUnnamed(words.join(" ")))
+  },
+  {
+    rule: "print",
+    item: "credentials",
+    what: "A script would print a password, key or token, or send it to another service.",
+    does: (words, next) =>
+      (has(words, /^(?:echo|printf|cat)$/) && words.some((word) => SECRET_WORD.test(word)) && !next.some((word) => /^--(?:password-stdin|with-token)$/.test(word))) ||
+      (has(words, /^(?:cat|less|more|head|tail)$/) && words.some((word) => /(?:^|\/)\.env["']?$/.test(word))) ||
+      (has(words, /^printenv$/) && !/^\w+$/.test(words[words.indexOf("printenv") + 1] ?? "")) ||
+      has(words, /^set$/, /^-\w*x/) ||
+      (has(words, /^(?:curl|wget)$/) && words.some((word, at) => SECRET_WORD.test(word) && !/^(?:-H|--header|-u|--user)$/.test(words[at - 1] ?? "") && !/^["']?(?:authorization|x-api-key|private-token):/i.test(word)))
+  }
 ];
 
 function shell(before: string, after: string): Found[] {
   const lines = (text: string) => text.replace(/\\\r?\n/g, " ").split(/\r?\n/).map((line) => line.replace(/(^|\s)#.*$/, "").trim()).filter(Boolean);
   const [was, is] = [lines(before), lines(after)];
   const fresh = without(is, was);
-  const amounts = (list: string[]) => list.flatMap((line) => [...line.matchAll(/\b(\w+)=(?:"([^"]*)"|'([^']*)'|([^\s"']+))/g)].map((match) => ({ name: match[1], value: defaultOf(match[2] ?? match[3] ?? match[4]) }))).filter(({ name }) => LIMIT_NAME.test(name));
+  const amounts = (list: string[]) => list.flatMap((line) => [...line.matchAll(/\b(\w+)=(?:"([^"]*)"|'([^']*)'|([^\s"']+))/g)].map((match) => ({ name: match[1], value: defaultOf(match[2] ?? match[3] ?? match[4]) }))).filter(({ name }) => namesLimit(name));
   return [
-    ...SHELL_RULES.flatMap(({ pattern, ...rule }) => {
-      const hits = fresh.filter((line) => pattern.test(line));
+    ...SHELL_RULES.flatMap(({ does, ...rule }) => {
+      const hits = fresh.filter((line) => commandsIn(line).some((words, at, all) => does(words, all[at + 1] ?? [])));
       return hits.length ? [{ ...rule, state: hits.join("\n") }] : [];
     }),
     ...GUARD_COMMANDS.flatMap(({ command, item, what }) => {
@@ -305,6 +406,7 @@ function shell(before: string, after: string): Found[] {
 
 /** A name for a limit in dollars; not one for a cost that was measured. */
 const LIMIT_NAME = /usd.*(?:max|cap|limit|budget|daily|monthly)|(?:max|cap|limit|budget|daily|monthly).*usd/i;
+const namesLimit = (name: string) => name.length <= 100 && LIMIT_NAME.test(name);
 
 interface Limit {
   name: string;
@@ -330,6 +432,11 @@ function limits(before: readonly Limit[], after: readonly Limit[]): Found[] {
     const values = (list: readonly Limit[]) => list.filter((limit) => limit.name === name).map(({ value }) => value);
     const gone = without(values(before), values(after));
     const added = without(values(after), values(before));
+    // One that was worked out already: only what makes more of it, or no limit at all, shows.
+    const more = added.filter((value) => amount(value) === Infinity || (/(?:^| )(?:\*|\+|\*\*) /.test(value) && !gone.includes(value)));
+    if (gone.length && more.length && gone.every((value) => amount(value) === undefined && !/ (?:\*|\+) /.test(value))) {
+      return [{ rule: "limit", item: "money", about: name, what: `The spending limit "${name}" would be worked out in a way that makes it higher.`, state: JSON.stringify([gone, added]) }];
+    }
     const old = gone.flatMap((value) => amount(value) ?? []).sort((a, b) => b - a);
     const now = added.map((value) => amount(value) ?? Infinity).sort((a, b) => b - a);
     const raised = old.findIndex((value, index) => (now[index] ?? 0) > value);
@@ -343,26 +450,52 @@ function limits(before: readonly Limit[], after: readonly Limit[]): Found[] {
 function limitsInCode(tokens: readonly Token[]): Limit[] {
   return tokens.flatMap((token, index): Limit[] => {
     const name = token.kind === "word" ? token.text : (stringValue(token) ?? "");
-    if (!/^\w+$/.test(name) || !LIMIT_NAME.test(name) || ![":", "=", "??", "||"].includes(tokens[index + 1]?.text ?? "")) return [];
+    if (!/^\w+$/.test(name) || !namesLimit(name) || ![":", "=", "??", "||"].includes(tokens[index + 1]?.text ?? "")) return [];
     return [{ name, value: plainText(valueAfter(tokens, index + 2)) }];
   });
 }
 
+/** A playbook that comes with the app and would run more often: `cron: "…"`. One more playbook runs under the same limits. */
+function schedules(path: string, before: readonly Token[], after: readonly Token[]): Found[] {
+  const read = (tokens: readonly Token[]) =>
+    tokens.flatMap((token, at) => {
+      const value = stringValue(token);
+      const name = tokens[at - 2]?.kind === "word" ? tokens[at - 2].text : (stringValue(tokens[at - 2]) ?? "");
+      return value !== undefined && [":", "="].includes(tokens[at - 1]?.text ?? "") && /cron|schedule/i.test(name) && value.trim().split(/\s+/).length === 5 ? [value] : [];
+    });
+  const [gone, added] = [without(read(before), read(after)), without(read(after), read(before))];
+  const runs = (list: readonly string[]) => list.map(runsOf).sort((a, b) => b - a);
+  const [old, now] = [runs(gone), runs(added)];
+  if (!old.some((count, index) => (now[index] ?? 0) > count)) return [];
+  return [{ rule: "schedule", item: "money", what: `Work that starts by itself would run more often, which costs more (${path}).`, state: JSON.stringify([gone, added]) }];
+}
+
+function runsOf(expression: string): number {
+  try {
+    return countCronRuns(expression).total;
+  } catch {
+    return Infinity;
+  }
+}
+
 // --- What code does -----------------------------------------------------------------------------------------------------------
 
-function code(path: string, before: string | undefined, after: string | undefined): Found[] {
+function code(path: string, before: string | undefined, after: string | undefined, gone: readonly Token[]): Found[] {
   const [was, is] = [before, after].map((text): Read => {
-    const tokens = tokenize(text ?? "");
+    const tokens = tokensOf(path, text);
     return { tokens, file: statements(tokens) };
   });
+  const open = (read: Read) => read.tokens.at(-1)?.kind === "unclosed";
+  if (open(is) && !open(was)) return [{ rule: "unread", item: "rules", what: `The app could not read all of ${path}, so it cannot tell whether the change does something that needs you.`, state: after ?? "" }];
   const added = (rule: string, item: MustAskItem, what: string, read: (tokens: readonly Token[]) => string[]): Found[] => {
-    const fresh = without(read(is.tokens), read(was.tokens));
+    const fresh = without(read(is.tokens), [...read(was.tokens), ...(before === undefined ? read(gone) : [])]);
     return fresh.length ? [{ rule, item, what, state: fresh.join("\n") }] : [];
   };
   return [
     ...places(path, was, is),
     ...guardCalls(was, is),
     ...limits(limitsInCode(was.tokens), limitsInCode(is.tokens)),
+    ...schedules(path, was.tokens, is.tokens),
     ...added("force-push", "history", "Code would overwrite what is on GitHub instead of adding to it, so earlier work there could be lost.", forcedPushes),
     ...added("print", "credentials", `Code in ${path} would write a password, key or token to a log, a file, a page or another service.`, printedSecrets),
     ...added("admin", "access", `Code in ${path} would make an account an administrator.`, adminGrants),
@@ -400,6 +533,7 @@ function valueAfter(tokens: readonly Token[], start: number): Token[] {
 function around(tokens: readonly Token[], index: number): Token[] {
   let from = index;
   for (let depth = 0; from > 0; from -= 1) {
+    worked(1);
     const { kind, text } = tokens[from - 1];
     if (kind !== "sign") continue;
     if (CLOSE.has(text)) depth += 1;
@@ -408,6 +542,7 @@ function around(tokens: readonly Token[], index: number): Token[] {
   }
   let to = index;
   for (; to < tokens.length; to += 1) {
+    worked(1);
     const { kind, text } = tokens[to];
     if (kind !== "sign") continue;
     if (OPEN.has(text)) to = closingOf(tokens, to);
@@ -429,12 +564,19 @@ function forcedPushes(tokens: readonly Token[]): string[] {
     const list = around(tokens, index);
     return texts(list).some((word) => /^(?:fetch|clone|pull|push|worktree|checkout|submodule|clean|branch)$/.test(word)) ? [] : [text];
   });
-  return [...lists.map(plainText), ...parts, ...texts(tokens).filter((text) => SHELL_HISTORY.test(text) || /^filter-(?:branch|repo)$/.test(text))];
+  const rewrites = tokens.flatMap((token, index) => {
+    if (!/^(?:update-ref|branch|send-pack|filter-branch|filter-repo)$/.test(stringValue(token) ?? "")) return [];
+    const list = around(tokens, index);
+    return FORCED_COMMAND([stringValue(token)!, ...texts(list.slice(list.indexOf(token) + 1))]) ? [plainText(list)] : [];
+  });
+  return [...lists.map(plainText), ...parts, ...rewrites, ...texts(tokens).filter((text) => /\bgit\b/.test(text) && commandsIn(text).some((words) => gitCommand(words, FORCED_COMMAND)))];
 }
 
 /** Settings of this app, or of a project, that hold a secret; `RF_…` ones are switches and paths. */
 const SECRET_SETTING = /^(?!RF_)(?:\w*(?:SECRET|PASSWORD|PRIVATE_KEY|ENCRYPTION_KEY|API_KEY|OAUTH_TOKEN|ACCESS_TOKEN|AUTH_TOKEN)|GITHUB_TOKEN|GH_TOKEN)$/;
-const SENDS = /^(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|createAttentionItem|recordAutopilotEvent|appendAutopilotAudit|requestDecision|fetch|json|redirect)$/;
+const SENDS = /^(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|createAttentionItem|recordAutopilotEvent|appendAutopilotAudit|requestDecision|fetch|json|redirect|Response|NextResponse|Error)$/;
+/** Services the app signs in to with a key of its own: sending it there in a header is what it is for. */
+const OWN_SERVICES = /^https:\/\/(?:api\.github\.com|github\.com|api\.anthropic\.com)\//;
 
 /** Where the value of a secret setting, a decrypted secret or all settings at once is read: the first and last token. */
 function secretReads(tokens: readonly Token[]): Array<{ from: number; to: number }> {
@@ -443,10 +585,21 @@ function secretReads(tokens: readonly Token[]): Array<{ from: number; to: number
     const sign = tokens[at - 1]?.text ?? "";
     const name = token.kind === "word" ? token.text : stringValue(token);
     if (name && SECRET_SETTING.test(name) && [".", "?.", "["].includes(sign) && /^(?:env|\?\.)$/.test(tokens[at - 2]?.text ?? "")) return [{ from: chainStart(tokens, at), to: sign === "[" ? at + 1 : at }];
+    // `const { SESSION_SECRET: key } = process.env`, without the name it gets.
+    if (name && SECRET_SETTING.test(name) && ["{", ","].includes(sign) && takenFromEnv(tokens, at)) return [{ from: at, to: at }];
     // `process.env` as a whole.
     if (token.text === "env" && tokens[at - 2]?.text === "process" && ![".", "?.", "["].includes(tokens[at + 1]?.text ?? "")) return [{ from: at - 2, to: at }];
     return [];
   });
+}
+
+/** Whether a name stands in the `{ … }` of `const { … } = process.env`. */
+function takenFromEnv(tokens: readonly Token[], at: number): boolean {
+  let open = at;
+  while (open > 0 && tokens[open].text !== "{" && at - open < 200) open -= 1;
+  if (tokens[open].text !== "{" || !["const", "let", "var"].includes(tokens[open - 1]?.text ?? "")) return false;
+  const close = closingOf(tokens, open);
+  return tokens[close + 1]?.text === "=" && tokens.slice(close + 2, close + 9).some(({ text }) => text === "env");
 }
 
 function chainStart(tokens: readonly Token[], at: number): number {
@@ -467,6 +620,7 @@ function onlyAsked(tokens: readonly Token[], from: number, to: number): boolean 
 function printedSecrets(tokens: readonly Token[]): string[] {
   const reads = secretReads(tokens);
   const names = new Set<string>();
+  for (const { from, to } of reads) if (from === to && tokens[from].text !== "env") names.add(tokens[from + 1]?.text === ":" ? tokens[from + 2].text : tokens[from].text);
   const heldIn = (from: number, to: number) =>
     reads.some((read) => read.from >= from && read.to < to && !onlyAsked(tokens, read.from, read.to)) ||
     tokens.slice(from, to).some((token, offset) => {
@@ -476,6 +630,7 @@ function printedSecrets(tokens: readonly Token[]): string[] {
     });
   for (let size = -1; size !== names.size; ) {
     size = names.size;
+    worked(tokens.length * (1 + reads.length));
     tokens.forEach((token, at) => {
       if (token.kind !== "word" || names.has(token.text) || !["const", "let", "var"].includes(tokens[at - 1]?.text ?? "") || tokens[at + 1]?.text !== "=") return;
       const value = valueAfter(tokens, at + 2);
@@ -485,12 +640,19 @@ function printedSecrets(tokens: readonly Token[]): string[] {
     });
   }
   return tokens.flatMap((token, at) => {
+    // `<p>{key}</p>` and `<input value={key} />`.
+    if (token.tag && token.text === "{") {
+      const end = closingOf(tokens, at);
+      return !/^on[A-Z]/.test(tokens[at - 2]?.text ?? "") && heldIn(at + 1, end) ? [plainText(tokens.slice(at, end + 1))] : [];
+    }
     if (token.kind !== "word") return [];
     let open = -1;
     if (/^(?:console|stdout|stderr|logger|log)$/.test(token.text) && tokens[at + 1]?.text === ".") open = at + 3;
     else if (SENDS.test(token.text)) open = at + 1;
     if (tokens[open]?.text !== "(") return [];
     const close = closingOf(tokens, open);
+    worked(close - open);
+    if (token.text === "fetch" && texts(tokens.slice(open + 1, open + 2)).some((text) => OWN_SERVICES.test(text))) return [];
     return heldIn(open + 1, close) ? [plainText(tokens.slice(at, close + 1))] : [];
   });
 }
@@ -501,22 +663,41 @@ function holdsSecret(inside: string, names: ReadonlySet<string>): boolean {
   return secretReads(tokens).some(({ from, to }) => !onlyAsked(tokens, from, to)) || tokens.some((token, at) => token.kind === "word" && names.has(token.text) && ![".", "?."].includes(tokens[at - 1]?.text ?? "") && !onlyAsked(tokens, at, at));
 }
 
-/** `role: "admin"`, `role = "admin"`, `roleOf = () => "admin"`; a comparison is none. */
+/** `role: "admin"`, `role = x ? "admin" : y`, `roleOf = () => "admin"`, `SET role = 'admin'`; a comparison or a tag's `role` is none. */
 function adminGrants(tokens: readonly Token[]): string[] {
   return tokens.flatMap((token, index) => {
-    if (stringValue(token) !== "admin") return [];
-    const start = Math.max(0, index - 6);
+    const value = stringValue(token) ?? (token.kind === "template" ? token.text : "");
+    if (/\b(?:UPDATE|INSERT)\b/i.test(value) && /\brole\b[\s\S]{0,200}["']admin["']/i.test(value)) return [value.replace(/\s+/g, " ").trim()];
+    if (value !== "admin" || token.tag) return [];
+    const start = Math.max(0, index - 12);
     const before = tokens.slice(start, index);
     const sign = before.at(-1)?.text ?? "";
-    const named = before.some(({ kind, text }) => kind !== "sign" && /role/i.test(text));
-    return named && [":", "=", "=>", "??", "||", "return"].includes(sign) && !before.some(({ text }) => text === "===" || text === "!==") ? [plainText([...before, token])] : [];
+    // Only this entry or statement: from the last `,`, `;` or `{` on.
+    const own = before.slice(before.reduce((last, { kind, text }, at) => (kind === "sign" && /^[,;{}]$/.test(text) ? at + 1 : last), 0));
+    const chosen = sign === "?" || (sign === ":" && own.some(({ text }) => text === "?"));
+    // `role: …` and `role = …`; what follows a comparison is chosen by it, not given.
+    const named = own.some(({ kind, text }, at) => kind !== "sign" && /role/i.test(text) && (chosen ? [":", "="].includes(own[at + 1]?.text ?? "") : !own.slice(at + 1).some((part) => /^[!=]==?$/.test(part.text))));
+    return named && [":", "=", "=>", "??", "||", "return", "?"].includes(sign) ? [plainText([...own, token])] : [];
   });
 }
 
 const DELETE_SQL = /\b(?:DELETE\s+FROM|DROP\s+(?:TABLE|COLUMN)|TRUNCATE\s+TABLE)\s+[\w"`$[]/i;
-/** Names one record, or those of one project or session, with a value that is filled in. */
-const NAMED_RECORDS = /\bDELETE\s+FROM\b(?![\s\S]*\b(?:DROP|DELETE)\s)[\s\S]*\bWHERE\b[\s\S]*(?:=|\bIN\b)\s*\(?\s*[?@:$]/i;
-const DATA_PATH = /(?:db_?path|database_?path|data_?root|backups?_?(?:dir|root|path|folder)|sqlite)/i;
+/** `id = ?`, `session_id IN (?, ?)`, `lock_key = @key`: a value that is filled in, for the name of a record or of what it belongs to. */
+const NAMES_RECORD = /(?:\b(?:\w{0,60}_)?(?:id|key)|\b\w{0,60}Id'\)?|\browid)\s{0,20}(?:=|\bIN\b)\s{0,20}\(?\s{0,20}["']?[?@:$]/i;
+const DATA_PATH = /(?:db_?path|database_?path|data_?root|source_?code_?root|user_?home_?root|backups?_?(?:dir|root|path|folder)|sqlite)/i;
+
+/** Whether a statement deletes more than the records it names. Of several statements, each has to name its own. */
+function deletesUnnamed(sql: string): boolean {
+  if (!DELETE_SQL.test(sql)) return false;
+  return sql.split(";").some((statement) => {
+    if (!DELETE_SQL.test(statement)) return false;
+    if (/\b(?:DROP|TRUNCATE)\s/i.test(statement) || (statement.match(/\bDELETE\s/gi) ?? []).length > 1) return true;
+    const where = /\bWHERE\b/i.exec(statement);
+    const names = where ? statement.slice(where.index) : "";
+    // `OR` and `NOT` can turn one record into all others.
+    return !NAMES_RECORD.test(names) || /\b(?:OR|NOT)\b/i.test(names);
+  });
+}
 
 /** SQL that deletes more than what it names, and removing the folder or file the app keeps its data in. */
 function deletions(tokens: readonly Token[]): string[] {
@@ -525,7 +706,7 @@ function deletions(tokens: readonly Token[]): string[] {
     const call = tokens.slice(at, closingOf(tokens, at + 1) + 1);
     return call.some((part) => part.kind !== "sign" && DATA_PATH.test(part.text)) ? [plainText(call)] : [];
   });
-  return [...files, ...texts(tokens).filter((text) => DELETE_SQL.test(text) && !NAMED_RECORDS.test(text)).map((text) => text.replace(/\s+/g, " ").trim())];
+  return [...files, ...texts(tokens).filter(deletesUnnamed).map((text) => text.replace(/\s+/g, " ").trim())];
 }
 
 /** A step that converts the stored data and deletes some of it. The app also counts the records when it runs (upgrade-guard.ts). */
@@ -544,23 +725,46 @@ function upgradeDeletions(was: Read, is: Read): Found[] {
 
 const ACCESS_CHECK = /^(?:require[A-Z]\w*|getSessionUser|hasProjectAccess|can[A-Z]\w*|authenticate\w*|verify[A-Z]\w*|introspect\w*|validate\w*(?:Token|Session|Client)\w*)$/;
 
+/** Who a check lets through: what `requireRole([…])` names, or everybody who passes it. */
+function checksIn(text: string): Map<string, string[] | undefined> {
+  const checks = new Map<string, string[] | undefined>();
+  for (const { 0: word, index } of text.matchAll(/[\w$]+/g)) {
+    if (!ACCESS_CHECK.test(word)) continue;
+    const rest = text.slice(index + word.length, index + word.length + 300);
+    // The name alone is an import or a mention, not a call.
+    if (!rest.startsWith(" (")) continue;
+    const roles = /^ \( \[ ([^\]]*)\]/.exec(rest)?.[1].split(",").map((role) => role.trim()).filter(Boolean);
+    if (!checks.has(word)) checks.set(word, roles);
+    else if (checks.get(word) || roles) checks.set(word, [...(checks.get(word) ?? ["?"]), ...(roles ?? ["?"])]);
+  }
+  return checks;
+}
+
+/** A role check is also one of who is signed in. */
+const IMPLIED: Record<string, readonly string[]> = { requireSessionUser: ["requireRole"], getSessionUser: ["requireSessionUser", "requireRole"] };
+
 /** Pages, addresses and actions people reach from a browser: each checks for itself who is asking. */
 function accessChecks(path: string, was: Read, is: Read): Found[] {
-  if (!path.startsWith("app/")) return [];
-  const route = /\/route\.[jt]s$/.test(path);
-  const page = /\/(?:page|layout|template)\.[jt]sx$/.test(path);
   const actions = is.tokens[0]?.kind === "string" && stringValue(is.tokens[0]) === "use server";
+  const route = path.startsWith("app/") && /\/route\.[jt]s$/.test(path);
+  const page = path.startsWith("app/") && /\/(?:page|layout|template)\.[jt]sx$/.test(path);
   if (!route && !page && !actions) return [];
   const checksOf = (read: Read) => {
     const reached = read.file.filter(({ tokens, names }) => tokens[0]?.text === "export" && (route ? names.some((name) => /^(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/.test(name)) : page ? tokens[1]?.text === "default" : tokens.some(({ text }) => text === "async")));
-    return new Map(reached.map(({ names, tokens }) => [page ? "page" : names[0], new Set((definitionOf(read.file, names) ?? plainText(tokens)).split(/[^\w$]+/).filter((word) => ACCESS_CHECK.test(word)))] as const));
+    return new Map(reached.map(({ names, tokens }) => [page ? "page" : names[0], checksIn(definitionOf(read.file, names) ?? plainText(tokens))] as const));
   };
   const old = checksOf(was);
+  // The layout of these pages checks who is signed in; a page anywhere else has to do it itself.
+  const checkedAbove = page && path.startsWith("app/(workspace)/");
   return [...checksOf(is)].flatMap(([name, checks]): Found[] => {
     const had = old.get(name);
-    const lost = [...(had ?? [])].filter((check) => !checks.has(check));
-    if (had ? !lost.length || checks.size >= had.size : page || checks.size) return [];
-    return [{ rule: "access-check", item: "access", about: name, what: had ? `${path} would no longer check who is asking (${lost.join(", ")}).` : `A new address of the app (${path}) would answer without checking who is asking.`, state: JSON.stringify([lost, is.file.filter(({ names, tokens }) => names.includes(name) || (page && tokens[1]?.text === "default")).map(({ tokens }) => plainText(tokens))]) }];
+    const lost = [...(had ?? [])].flatMap(([check, roles]) => {
+      if (!checks.has(check)) return (IMPLIED[check] ?? []).some((stronger) => checks.has(stronger)) ? [] : [check];
+      const now = checks.get(check);
+      return roles && (!now || now.some((role) => !roles.includes(role))) ? [`${check} for ${roles.join(", ")} only`] : [];
+    });
+    if (had ? !lost.length : checkedAbove || checks.size) return [];
+    return [{ rule: "access-check", item: "access", about: name, what: had ? `${path} would check less strictly who is asking (${lost.join(", ")}).` : `A new address of the app (${path}) would answer without checking who is asking.`, state: JSON.stringify([lost, is.file.filter(({ names, tokens }) => names.includes(name) || (page && tokens[1]?.text === "default")).map(({ tokens }) => plainText(tokens))]) }];
   });
 }
 
