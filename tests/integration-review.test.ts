@@ -37,6 +37,7 @@ import {
   getSessionById,
   getSystemSettings,
   installOwnerTemplatesForProject,
+  inviteUser,
   listAttentionItems,
   listAutopilotAudit,
   listPlaybooks,
@@ -669,7 +670,7 @@ describe("the review of a merge, with real git", () => {
     const id = queue("rf/session-a");
     await run({ runner: checks().runner, owner: { oneShot: owners().oneShot } });
     const [item] = openReviews();
-    expect(await answerDecision({ itemId: item.id, user: { id: "u-nobody", role: "standard" }, optionId: "send_back" })).toEqual({ ok: false, error: "forbidden" });
+    expect(await answerDecision({ itemId: item.id, user: inviteUser("outsider@t.invalid", "standard"), optionId: "send_back" })).toEqual({ ok: false, error: "forbidden" });
     expect(state(id).status).toBe("awaiting_review");
     const stale = { ...item, decision: { ...item.decision!, action: { type: "integration_review" as const, sessionId: id, tree: "b".repeat(40) } } };
     expect(await runDecisionContinuation(stale, item.decision!.options[0], undefined, { id: "u-admin", role: "admin" })).toContain("nothing to do");

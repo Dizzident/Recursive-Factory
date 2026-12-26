@@ -3,6 +3,7 @@
  * must ask before it starts. Model output only proposes; nothing here closes, rewords or merges a task.
  */
 import { requestDecision } from "@/lib/autonomy/decisions";
+import { answeredSentence } from "@/lib/autonomy/labels";
 import { OWNERS_REVIEW_NOTE_PREFIX, taskPriority } from "@/lib/autonomy/dispatcher";
 import { detectHardStops, HARD_STOPS } from "@/lib/autonomy/policy";
 import { getLogger } from "@/lib/logging/logger";
@@ -23,7 +24,7 @@ import { OWNER_TASK_LABELS, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/own
 import { matchesAny } from "@/lib/playbooks/ownership";
 import type { ChairAction, ChairEntry } from "@/lib/playbooks/joint-review";
 import { oneLine, redactText, truncateAtSentence } from "@/lib/playbooks/text";
-import type { AskBeforeStart, ImprovementTask, Playbook } from "@/lib/types";
+import type { AskBeforeStart, DecisionRecord, ImprovementTask, Playbook } from "@/lib/types";
 import {
   discussData,
   MAX_NEW_TASKS,
@@ -394,7 +395,7 @@ export function askAboutDisputes(run: WorkflowRun, disputed: readonly Resolved[]
   }).item.id;
 }
 
-export async function answerOwnersReviewDispute(runId: string, projectId: string, apply: boolean): Promise<string> {
+export async function answerOwnersReviewDispute(runId: string, projectId: string, apply: boolean, answer?: DecisionRecord["answer"]): Promise<string> {
   const run = getRun(runId);
   if (!run || run.projectId !== projectId || run.templateKey !== OWNERS_REVIEW) return "The owners' review no longer exists.";
   if (!apply) return "Left as they are.";
@@ -409,7 +410,7 @@ export async function answerOwnersReviewDispute(runId: string, projectId: string
     authorType: "app",
     authorName: "Recursive Factory",
     personInfluenced: Boolean(reviewData(run).personInfluenced),
-    text: `A person decided the disagreement.\n${appliedText(result)}`,
+    text: `${answeredSentence(answer, "decided the disagreement")}\n${appliedText(result)}`,
     taskIds: [...result.created, ...result.changed.map((change) => change.taskId)]
   });
   return `Done within the limits: ${result.created.length} task(s) created, ${result.changed.length} priority change(s).`;

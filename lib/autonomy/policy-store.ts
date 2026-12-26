@@ -2,7 +2,7 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { normalizeOverrides, POLICY_PRESETS, resolvePolicy } from "@/lib/autonomy/policy";
 import type { ResolvedPolicy } from "@/lib/autonomy/policy";
 import { getLogger } from "@/lib/logging/logger";
-import { ensureInterventionPolicy, hasProjectAccess, listUsers, saveInterventionPolicy, listAllProjects } from "@/lib/mock-db";
+import { ensureInterventionPolicy, hasProjectAccess, saveInterventionPolicy, listAllProjects } from "@/lib/mock-db";
 import type { InterventionPolicy, PolicyOverrides, PolicyPreset, User } from "@/lib/types";
 
 const logger = getLogger("autonomy.policy-store");
@@ -55,21 +55,7 @@ export function applyPolicyChange(projectId: string, change: PolicyChange, actor
   return saved;
 }
 
-/**
- * The user the autopilot acts as when it completes work, so the branch is pushed with a real GitHub connection:
- * the person who last set the policy, otherwise an administrator.
- */
-export function autopilotActorUserId(projectId: string): string | undefined {
-  const stored = ensureInterventionPolicy(projectId);
-  const active = new Map(listUsers().filter((user) => user.active).map((user) => [user.id, user]));
-  const candidates = [stored.actingUserId, stored.updatedByUserId].filter((id): id is string => Boolean(id));
-  for (const id of candidates) {
-    if (active.has(id)) {
-      return id;
-    }
-  }
-  return [...active.values()].find((user) => user.role === "admin")?.id;
-}
+export { autopilotActorUserId } from "@/lib/mock-db";
 
 /** Projects the autopilot works on. */
 export function listAutopilotProjectIds(): string[] {

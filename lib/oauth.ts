@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import { getDb } from "@/lib/db/connection";
-import { listUsers } from "@/lib/mock-db";
+import { isNonPersonAccount, listUsers } from "@/lib/mock-db";
 
 export type OAuthErrorCode =
   | "invalid_request"
@@ -258,7 +258,10 @@ export function createAuthorizationCode(input: {
   return code;
 }
 
-function mintTokenPair(input: { clientId: string; userId: string; scopes: string[] }): OAuthTokenPayload {
+function mintTokenPair(input: { clientId: string; userId: string; scopes: string[] }): OAuthResult<OAuthTokenPayload> {
+  if (isNonPersonAccount(input.userId)) {
+    return err("invalid_grant", "Only a person's account can sign in.");
+  }
   const accessToken = randomToken();
   const refreshToken = randomToken();
 
@@ -279,13 +282,13 @@ function mintTokenPair(input: { clientId: string; userId: string; scopes: string
     revoked: false
   } satisfies RefreshTokenRecord);
 
-  return {
+  return ok({
     accessToken,
     tokenType: "Bearer",
     expiresIn: Math.floor(ACCESS_TOKEN_TTL_MS / 1000),
     refreshToken,
     scope: input.scopes.join(" ")
-  };
+  });
 }
 
 export function exchangeAuthorizationCode(input: {
@@ -330,13 +333,11 @@ export function exchangeAuthorizationCode(input: {
     consumed: true
   } satisfies AuthorizationCodeRecord);
 
-  return ok(
-    mintTokenPair({
-      clientId: input.clientId,
-      userId: codeRecord.userId,
-      scopes: codeRecord.scopes
-    })
-  );
+  return mintTokenPair({
+    clientId: input.clientId,
+    userId: codeRecord.userId,
+    scopes: codeRecord.scopes
+  });
 }
 
 export function refreshAccessToken(input: {
@@ -365,13 +366,11 @@ export function refreshAccessToken(input: {
     revoked: true
   } satisfies RefreshTokenRecord);
 
-  return ok(
-    mintTokenPair({
-      clientId: tokenRecord.clientId,
-      userId: tokenRecord.userId,
-      scopes: tokenRecord.scopes
-    })
-  );
+  return mintTokenPair({
+    clientId: tokenRecord.clientId,
+    userId: tokenRecord.userId,
+    scopes: tokenRecord.scopes
+  });
 }
 
 export function introspectAccessToken(token: string): {
@@ -382,7 +381,7 @@ export function introspectAccessToken(token: string): {
   exp?: number;
 } {
   const record = getOAuthRecord<AccessTokenRecord>("access_token", token);
-  if (!record || record.expiresAt <= Date.now()) {
+  if (!record || record.expiresAt <= Date.now() || isNonPersonAccount(record.userId)) {
     return { active: false };
   }
 

@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 import { getLogger } from "@/lib/logging/logger";
-import { authenticateInternalUser, findUserByUsernameOrEmail, listUsers } from "@/lib/mock-db";
+import { authenticateInternalUser, findUserByUsernameOrEmail, isNonPersonAccount, listUsers } from "@/lib/mock-db";
 import type { User, UserRole } from "@/lib/types";
 
 const SESSION_COOKIE = "rf_session";
@@ -41,7 +41,11 @@ function signEncodedPayload(encodedPayload: string): string {
   return createHmac("sha256", getSessionSecret()).update(encodedPayload).digest("base64url");
 }
 
+/** Makes no cookie for the operator's or a delegate's account, whoever asks. */
 export function signSessionPayload(payload: SessionPayload): string {
+  if (isNonPersonAccount(payload.userId)) {
+    throw new Error("Only a person's account can sign in.");
+  }
   const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const signature = signEncodedPayload(encodedPayload);
   return `${encodedPayload}.${signature}`;
@@ -118,7 +122,7 @@ export async function getSessionUser(): Promise<User | null> {
     return null;
   }
 
-  return listUsers().find((u) => u.id === session.userId && u.active) ?? null;
+  return listUsers().find((u) => u.id === session.userId && u.active && u.kind === "person") ?? null;
 }
 
 export async function requireSessionUser(): Promise<User> {

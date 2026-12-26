@@ -1,4 +1,5 @@
 import { applyPolicyChange, isPolicyPreset } from "@/lib/autonomy/policy-store";
+import type { Answerer } from "@/lib/autonomy/decisions";
 import { allowSessionOverBudget, clearFailures } from "@/lib/autonomy/guards";
 import { allowOverBudget, declineTasks, dispatchApprovedTasks, holdTasksForBudget, onSessionFailed, releaseRejectedSession, releaseWaitingPlan, startOrQueueSession } from "@/lib/autonomy/dispatcher";
 import { isRestarting, RESTART_MESSAGE, restartSession } from "@/lib/autonomy/recovery";
@@ -24,7 +25,7 @@ import { transitionSession } from "@/lib/session-lifecycle";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
 import { emitWorkflowSignal } from "@/lib/workflows/signals";
 import { applyApprovedWorkflowChange } from "@/lib/workflows/editing";
-import type { AttentionItem, DecisionAction, DecisionOption, PolicyOverrides, Session, User } from "@/lib/types";
+import type { ActorKind, AttentionItem, DecisionAction, DecisionOption, PolicyOverrides, Session } from "@/lib/types";
 
 const logger = getLogger("autonomy.continuations");
 
@@ -40,7 +41,7 @@ export async function runDecisionContinuation(
   item: AttentionItem,
   option: DecisionOption,
   text: string | undefined,
-  user: Pick<User, "id" | "role">,
+  user: Answerer,
   /** Tests read a real repository. */
   deps: { gitMode?: GitRuntimeMode } = {}
 ): Promise<string> {
@@ -80,7 +81,7 @@ export async function runDecisionContinuation(
         transitionSession(action.sessionId, "completed", { actorUserId: user.id });
         // The key finished-work gave the question of the session's latest turn.
         const latestTurn = item.decision!.dedupeKey === `accept:${session.id}:${session.agentTurn?.endedAt}`;
-        recordAcceptedSecurityChange(session, action, { branchUnmoved, latestTurn }, deps.gitMode);
+        recordAcceptedSecurityChange(session, action, { branchUnmoved, latestTurn, answeredByKind: item.decision!.answer?.answeredByKind }, deps.gitMode);
         return "Work accepted; the session is completed and its branch was published for review.";
       }
       if (option.id === "keep_going") {
@@ -185,7 +186,7 @@ export async function runDecisionContinuation(
     }
     case "owners_review_dispute": {
       const { answerOwnersReviewDispute } = await import("@/lib/workflows/owners-review/apply");
-      return answerOwnersReviewDispute(action.runId, item.projectId, option.id === "apply");
+      return answerOwnersReviewDispute(action.runId, item.projectId, option.id === "apply", item.decision!.answer);
     }
     case "workflow_step": {
       // The step reads the answer from the decision. The "decision_answered" event advances the run in the background,
@@ -234,7 +235,7 @@ function markPersonAccepted(session: Session, reviewedCommit: string | undefined
 function recordAcceptedSecurityChange(
   session: Session,
   action: Extract<DecisionAction, { type: "accept_work" }>,
-  state: { branchUnmoved: boolean; latestTurn: boolean },
+  state: { branchUnmoved: boolean; latestTurn: boolean; answeredByKind?: ActorKind },
   gitMode?: GitRuntimeMode
 ): void {
   try {

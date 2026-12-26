@@ -5,6 +5,7 @@
  */
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
+import { answeredSentence } from "@/lib/autonomy/labels";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getAttentionItem, sumClaudeUsage } from "@/lib/mock-db";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
@@ -362,7 +363,7 @@ async function continueEscalation(runId: string, step: StepDefinition, escalatio
   if (answer.optionId === "retry") return handBack(runId, step, escalation.to, escalation.reasons);
   updateRun(runId, (run) => {
     const current = run.states[step.id];
-    run.states[step.id] = { ...current, status: "done", outcome: "failed", awaitingPerson: false, detail: "Stopped by a person.", finishedAt: new Date().toISOString(), data: { ...current.data, escalation: undefined } };
+    run.states[step.id] = { ...current, status: "done", outcome: "failed", awaitingPerson: false, detail: answeredSentence(answer, "stopped it"), finishedAt: new Date().toISOString(), data: { ...current.data, escalation: undefined } };
   });
   return [];
 }

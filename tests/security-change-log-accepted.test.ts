@@ -236,6 +236,21 @@ describe("accepting the work", () => {
   });
 
   it.each([
+    ["operator", "the operator (an AI that runs the app for the project owner), not a person, accepted"],
+    ["delegate", "the app's assistant (an AI), not a person, accepted"]
+  ] as const)("never calls an acceptance by the %s account a person's", async (answeredByKind, words) => {
+    const accepted = question([review()]);
+    const item = listAttentionItems({ projectIds: [PROJECT], status: "open" }).find((entry) => entry.decision?.dedupeKey.startsWith(`accept:${accepted.session.id}:`))!;
+    const answered = { ...item, decision: { ...item.decision!, answer: { optionId: "accept", answeredByUserId: "u-operator", answeredByKind, answeredAt: "2026-12-26T00:00:00.000Z" } } };
+    await runDecisionContinuation(answered, item.decision!.options[0], undefined, ADMIN, { gitMode: "real" });
+    const task = onlyTask(accepted.session.id);
+    expect(task.proposedChange).toContain(words);
+    expect(task.proposedChange).toContain("must not call it a person's acceptance");
+    expect(task.proposedChange).not.toContain("a signed-in user's answer");
+    expect(task.askBeforeStart!.reason).toBe("This records work accepted in the app in the security change log, so a person starts it.");
+  });
+
+  it.each([
     ["Security's own answer was not approve", { ownAnswer: "escalate" as const }],
     ["Security's own answer was not saved", { ownAnswer: undefined }],
     ["Security was not shown all of it", { notShown: true }],

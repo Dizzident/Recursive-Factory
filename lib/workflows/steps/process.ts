@@ -1,5 +1,6 @@
 /** Steps of the release, incident, feedback, feature and process-improvement workflows. They only call services. */
 import { requestDecision } from "@/lib/autonomy/decisions";
+import { answeredSentence } from "@/lib/autonomy/labels";
 import { routePendingProposals } from "@/lib/autonomy/proposals";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { runGit } from "@/lib/git-runtime";
@@ -94,7 +95,7 @@ export const releaseOutcome: StepHandler = ({ run, step, state }) => {
   }
   const answer = getAttentionItem(state.ref.decisionId)?.decision?.answer;
   if (!answer) return { status: "waiting", awaitingPerson: true };
-  return { status: "done", outcome: "failed", summary: answer.optionId === "done" ? "Rolled back after a failed post-deploy check." : "The failing release was kept by a person." };
+  return { status: "done", outcome: "failed", summary: answer.optionId === "done" ? "Rolled back after a failed post-deploy check." : answeredSentence(answer, "kept the failing release") };
 };
 
 /** Turns the thread into one queued task and lets the dispatcher (and so change delivery) pick it up. */

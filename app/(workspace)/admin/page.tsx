@@ -10,6 +10,7 @@ import type { RawParams } from "@/components/list-filters";
 import { adminErrorSentence } from "@/lib/error-messages";
 import { parseListParams } from "@/lib/list-query";
 import { adminScope } from "@/lib/list-scope";
+import { ACCOUNT_KIND_LABELS } from "@/lib/autonomy/labels";
 import { getSystemSettings, listAllProjects, listUsers, pageFeedback } from "@/lib/mock-db";
 import { FEEDBACK_STATUSES, FEEDBACK_SUBJECT_TYPES } from "@/lib/types";
 import { deploymentPathOverrides } from "@/lib/runtime-paths";
@@ -53,7 +54,7 @@ export default async function AdminPage({
   const feedbackRequest = parseListParams("feedback", { ...rawQuery, type: params.subjectType });
   const feedbackPage = tab === "feedback" ? pageFeedback(adminScope(actor), feedbackRequest.filters, feedbackRequest.page) : { items: [] };
   const feedbackRows = feedbackPage.items;
-  const editingUser = params.editUserId ? users.find((u) => u.id === params.editUserId) : undefined;
+  const editingUser = params.editUserId ? users.find((u) => u.id === params.editUserId && u.kind === "person") : undefined;
 
   return (
     <section className="space-y-6">
@@ -210,6 +211,7 @@ export default async function AdminPage({
               <thead>
                 <tr className="border-b border-accent/30 text-muted">
                   <th className="px-2 py-2 font-medium">Email</th>
+                  <th className="px-2 py-2 font-medium">Kind</th>
                   <th className="px-2 py-2 font-medium">Role</th>
                   <th className="px-2 py-2 font-medium">Status</th>
                   <th className="px-2 py-2 font-medium">Created At</th>
@@ -220,17 +222,20 @@ export default async function AdminPage({
                 {users.map((user) => (
                   <tr key={user.id} className="border-b border-neutral-900">
                     <td className="px-2 py-3">{user.email}</td>
+                    <td className="px-2 py-3">{ACCOUNT_KIND_LABELS[user.kind]}</td>
                     <td className="px-2 py-3">{user.role}</td>
                     <td className="px-2 py-3">{user.active ? "Active" : "Inactive"}</td>
                     <td className="px-2 py-3">{new Date(user.createdAt).toLocaleString()}</td>
                     <td className="px-2 py-3">
                       <div className="flex gap-2">
-                        <Link
-                          href={`/admin?tab=userManagement&modal=editUserRoleModal&editUserId=${user.id}`}
-                          className="border border-accent px-3 py-1.5 text-xs font-semibold uppercase tracking-wider hover:bg-accent hover:text-black"
-                        >
-                          Edit Role
-                        </Link>
+                        {user.kind === "person" ? (
+                          <Link
+                            href={`/admin?tab=userManagement&modal=editUserRoleModal&editUserId=${user.id}`}
+                            className="border border-accent px-3 py-1.5 text-xs font-semibold uppercase tracking-wider hover:bg-accent hover:text-black"
+                          >
+                            Edit Role
+                          </Link>
+                        ) : null}
                         <form action={deactivateUserAction}>
                           <input type="hidden" name="userId" value={user.id} />
                           <button

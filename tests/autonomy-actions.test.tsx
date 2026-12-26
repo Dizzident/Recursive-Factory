@@ -289,11 +289,11 @@ describe("pages and panels", () => {
     const html = renderToStaticMarkup(
       <AutopilotActivity
         users={new Map([["u-admin", "admin"]])}
-        entries={[{ id: "au-1", projectId: PROJECT, actor: "u-admin", ruleId: "session_acceptance", kind: "decision_answered", summary: "Accepted", outcome: "completed", createdAt: "2026-12-21T10:00:00.000Z" }]}
+        entries={[{ id: "au-1", projectId: PROJECT, actor: "u-admin", ruleId: "session_acceptance", actorKind: "person", kind: "decision_answered", summary: "Accepted", outcome: "completed", createdAt: "2026-12-21T10:00:00.000Z" }]}
       />
     );
-    expect(html).toContain("You decided");
-    expect(html).toContain("admin");
+    expect(html).toContain("A person decided");
+    expect(html).toContain("admin (a person)");
     expect(html).toContain("Accepting finished work");
   });
 });

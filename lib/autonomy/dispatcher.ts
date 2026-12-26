@@ -31,7 +31,7 @@ import { decideWeakening, weakeningQuestion } from "@/lib/playbooks/weakening-cl
 import type { WeakeningDecision } from "@/lib/playbooks/weakening-clearance";
 import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, ownersToConsult, plannedSecurityChanges, securityOwners, uxDesigners } from "@/lib/playbooks/plan-owners";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
-import { listPersonPlanApprovals } from "@/lib/playbooks/plan-decisions";
+import { listPersonPlanApprovals, planApprovalSentence } from "@/lib/playbooks/plan-decisions";
 import type { PlanConsult } from "@/lib/playbooks/plan-owners";
 import type { GateOutcome, HardStopCategory, PlanRisk } from "@/lib/autonomy/policy";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
@@ -1334,7 +1334,7 @@ function syncGiveWayQuestions(projectId: string, queued: readonly ImprovementTas
           `The plan "${title}" (${session.id}) has waited ${hours} hours to start.`,
           `It holds back more urgent work: ${blocked.map((batch) => `"${titleOfBatch(batch.tasks)}" (${batch.tasks.map((task) => task.id).join(", ")})`).join(", ")}.`,
           ...(alsoHeldElsewhere ? ["Some of that work also waits for other work in progress, so it may not start at once."] : []),
-          listPersonPlanApprovals(session).length ? "A person approved this plan." : "No person approved this plan.",
+          planApprovalSentence(session),
           ...(tasks.some((task) => task.gaveWayAt) ? ["Its work has already given way once."] : []),
           "",
           `"Close Plan and Requeue" closes this plan and puts its tasks back in the queue for ${OWNER_REPLAN_HOLD_MS / 60_000} minutes; they are planned again after the urgent work. "Keep Waiting" leaves the plan as it is, and you are not asked again.`
