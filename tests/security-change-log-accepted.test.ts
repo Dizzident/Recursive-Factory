@@ -21,7 +21,6 @@ import { requestDecision } from "@/lib/autonomy/decisions";
 import { dispatchApprovedTasks, dispatchProject } from "@/lib/autonomy/dispatcher";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import {
-  createDocumentationTask,
   getAttentionItem,
   getImprovementTask,
   getSessionById,
@@ -37,7 +36,7 @@ import * as ownerReview from "@/lib/playbooks/owner-review";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import type { AcceptedSecurityReview, DecisionAction, Session } from "@/lib/types";
-import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, legacyDocumentationTask, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
 
 const LOG = "docs/security/change-log.md";
@@ -400,8 +399,9 @@ describe("accepting the work", () => {
   });
 });
 
+/** A record task as an older version filed it: today an owner's task for the frozen log becomes a note (decision 0060). */
 function openRecordTask(sessionId: string, ownerApproved: boolean) {
-  return createDocumentationTask({
+  return legacyDocumentationTask({
     projectId: PROJECT,
     ownerPlaybookId: owner("Security").id,
     runId: sessionId,
@@ -410,7 +410,7 @@ function openRecordTask(sessionId: string, ownerApproved: boolean) {
     docChange: { files: [{ path: LOG, unifiedDiff: "(append)" }], reason: "r" },
     labels: ["security"],
     ownerApproved
-  })!;
+  });
 }
 
 describe("the automatic path", () => {

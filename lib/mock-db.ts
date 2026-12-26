@@ -5950,7 +5950,13 @@ export function createDocumentationTask(input: {
   }
   // Files only the app writes (decision 0060): a change to them would be refused at every merge, so it becomes a note for
   // the app's change log instead, its text kept whole; the task keeps only the other files, and is not filed without any.
-  const appWritten = input.docChange.files.filter((file) => isAppWrittenPath(file.path));
+  // A malformed change (no list of files) files as before; one that names a single file names it in `path`.
+  const listed: NonNullable<ImprovementTask["docChange"]>["files"] = Array.isArray(input.docChange.files)
+    ? input.docChange.files
+    : typeof (input.docChange as { path?: unknown }).path === "string"
+      ? [{ path: (input.docChange as unknown as { path: string }).path }]
+      : [];
+  const appWritten = listed.filter((file) => typeof file?.path === "string" && isAppWrittenPath(file.path));
   if (appWritten.length) {
     addAppLogNote({
       projectId: input.projectId,
@@ -5962,7 +5968,7 @@ export function createDocumentationTask(input: {
         ...appWritten.map((file) => `${file.path}: ${file.unifiedDiff ?? file.content ?? "(no text given)"}`)
       ].join("\n")
     });
-    const rest = input.docChange.files.filter((file) => !isAppWrittenPath(file.path));
+    const rest = listed.filter((file) => !(typeof file?.path === "string" && isAppWrittenPath(file.path)));
     if (!rest.length) return undefined;
     const docChange = { ...input.docChange, files: rest };
     // A brief made from the files is made again without them, so it does not still ask for them.

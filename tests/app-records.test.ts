@@ -923,6 +923,15 @@ describe("an owner's documentation task for a file only the app writes", () => {
     expect(task([{ path: "docs/security/threat-model.md", content: "x" }])?.docChange?.files).toHaveLength(1);
     expect(listAppLogNotes(PROJECT)).toEqual([]);
   });
+
+  it("reads a malformed change that names one file in `path`: a file only the app writes still becomes a note", () => {
+    const malformed = (path: string, title: string) =>
+      createDocumentationTask({ projectId: PROJECT, ownerPlaybookId: "pb-security", runId: "run-1", title, proposedChange: "Owner's words.", docChange: { path, reason: "Because." } as never });
+    expect(malformed(FROZEN_CHANGE_LOG, "Malformed log change")).toBeUndefined();
+    expect(listAppLogNotes(PROJECT).map((note) => note.text).join("\n")).toContain(FROZEN_CHANGE_LOG);
+    // Any other malformed change files as it did before.
+    expect(malformed("docs/x.md", "Malformed other change")).toBeDefined();
+  });
 });
 
 describe("the check against the stored trees", () => {

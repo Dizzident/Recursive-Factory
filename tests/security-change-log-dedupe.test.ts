@@ -23,7 +23,6 @@ import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { dispatchApprovedTasks, dispatchProject } from "@/lib/autonomy/dispatcher";
 import {
   answerDecisionItem,
-  createDocumentationTask,
   findDecisionByKey,
   getAttentionItem,
   getImprovementTask,
@@ -41,7 +40,7 @@ import {
 import { changeLogLineFor, closeRecordedSecurityTasks, recordSecurityChanges } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
-import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, legacyDocumentationTask, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
 
 const requestDecision: typeof decisions.requestDecision = (draft) => decisions.requestDecision(draft);
@@ -94,8 +93,9 @@ function approval(): OwnerDecisionSummary {
   return { ownerId: security().id, ownerName: "Security", decision: "approve", summary: "Fine.", files: ["Dockerfile"] };
 }
 
+/** A record task as an older version filed it: today an owner's task for the frozen log becomes a note (decision 0060). */
 function recordTask(sessionId: string, title = `Record security change from ${sessionId} in the security change log`) {
-  return createDocumentationTask({
+  return legacyDocumentationTask({
     projectId: PROJECT,
     ownerPlaybookId: security().id,
     runId: sessionId,
@@ -103,7 +103,7 @@ function recordTask(sessionId: string, title = `Record security change from ${se
     proposedChange: "Add one line.",
     docChange: { files: [{ path: LOG, unifiedDiff: "(append)" }], reason: "Accepted security change" },
     labels: ["security"]
-  })!.id;
+  }).id;
 }
 
 const get = (id: string) => getImprovementTask(id)!;
