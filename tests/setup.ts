@@ -1,4 +1,4 @@
-import { afterEach, beforeEach } from "vitest";
+import { afterAll, afterEach, beforeEach } from "vitest";
 
 import { resetAuthTerminalStoreForTests } from "@/lib/claude/auth-terminal-store";
 import { resetBackgroundJobsForTests } from "@/lib/claude/background-jobs";
@@ -8,6 +8,7 @@ import { resetHostBackoffForTests } from "@/lib/agent-host/backoff";
 import { resetClaudeSessionStoreForTests } from "@/lib/claude/session-store";
 import { resetDatabaseForTests } from "@/lib/mock-db";
 import { resetOAuthStateForTests } from "@/lib/oauth";
+import { closeDbForTests } from "@/lib/db/connection";
 import { resetSchedulerForTests } from "@/lib/scheduler";
 import { resetStartBackoffForTests } from "@/lib/dispatch/start-backoff";
 import { resetDispatchListenersForTests } from "@/lib/dispatch/events";
@@ -22,6 +23,12 @@ afterEach(async () => {
   await closeTestHosts();
   // After the hosts: their processes work in these directories.
   removeTempDirs();
+});
+
+afterAll(() => {
+  // Every test file has its own database, kept until the run ends (tests/env-setup-lib.ts). Closing it deletes its
+  // write-ahead log (about 4 MB), which for all files together would fill a /tmp that is kept in memory.
+  closeDbForTests();
 });
 
 beforeEach(() => {

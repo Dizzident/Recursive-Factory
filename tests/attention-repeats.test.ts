@@ -24,6 +24,7 @@ import {
 } from "@/lib/mock-db";
 import { applyPlaybookReport, digestTitle, raiseRunFailure } from "@/lib/playbooks/output";
 import { parsePlaybookReport } from "@/lib/playbooks/schema";
+import { redactText } from "@/lib/playbooks/text";
 import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type { AttentionItem, Playbook, PlaybookReport, PlaybookRun } from "@/lib/types";
 import { makeFactoryProject } from "./playbooks-helpers";
@@ -231,7 +232,7 @@ describe("what never folds", () => {
     raise({ title: DISK_ALERT_TITLE, detail: "data: 90% used, code: 90% used, logs: 90% used" }, by);
     const [finding] = open(TEMPLATE_PROJECT_ID);
     resolveAttentionItem(finding!.id, "dismissed", "u-admin");
-    expect(checkDiskUsage({ usage: () => 90 })).toBe("raised");
+    expect(checkDiskUsage({ usage: () => 90, device: () => 1 })).toBe("raised");
     const [alert] = open(TEMPLATE_PROJECT_ID);
     raise({ title: DISK_ALERT_TITLE, detail: "something else" }, by);
     expect(getAttentionItem(alert!.id)).toEqual(alert);
@@ -371,5 +372,142 @@ describe("when the stored items cannot be read", () => {
       spy.mockRestore();
     }
     expect(rows()).toEqual(before);
+  });
+});
+
+/** Changes a stored item to a state no call would give it. */
+const plant = (id: string, over: Record<string, unknown>) => {
+  getDb().prepare("UPDATE records SET json = ? WHERE type = 'attention_item' AND id = ?").run(JSON.stringify({ ...getAttentionItem(id)!, ...over }), id);
+  return getAttentionItem(id)!;
+};
+type Call = Parameters<typeof createAttentionItem>[0];
+const call = (over: Partial<Call> = {}) => createAttentionItem({ projectId: PROJECT, severity: "warning", title: "Alert", detail: "new", ...over });
+const keyed = (over: Partial<Call> = {}) => call({ key: "disk/data", ...over });
+
+describe("a keyed app alert", () => {
+  it("is updated in place under its key, keeping the earlier title and text", () => {
+    const first = at("2026-12-01T10:00:00Z", () => keyed({ title: "Old title", detail: "one", recommendation: "a" })).item;
+    const second = at("2026-12-02T10:00:00Z", () => keyed({ title: "New title", detail: "two", recommendation: "b", severity: "critical" }));
+    expect(second.created).toBe(false);
+    expect(only()).toMatchObject({ id: first.id, createdAt: first.createdAt, key: "disk/data", title: "New title", detail: "two", recommendation: "b", severity: "critical", versionCount: 2, textUpdatedAt: "2026-12-02T10:00:00.000Z" });
+    expect(only().history).toMatchObject([{ title: "Old title", detail: "one", recommendation: "a", severity: "warning" }]);
+    expect(only().seenCount).toBeUndefined();
+    keyed({ title: "New title", detail: "two", recommendation: "b", severity: "info" });
+    expect(only()).toMatchObject({ severity: "critical", versionCount: 2 });
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["a closed item", { status: "dismissed" }],
+    ["a decision", { kind: "decision" }],
+    ["an app notice", { appNotice: true }],
+    ["a notice stored before the mark", { title: "Daily digest", recommendation: RUN_FAILURE_RECOMMENDATION }],
+    ["a playbook's item", { sourcePlaybookId: "pb-a" }],
+    ["another project's item", { projectId: "p-elsewhere" }],
+    ["a members-only item", { membersOnly: true }]
+  ])("does not fold into %s with the same key", (_name, state) => {
+    const before = plant(keyed({ detail: "old" }).item.id, state);
+    const result = keyed({ title: before.title });
+    expect(result.created).toBe(true);
+    expect(getAttentionItem(before.id)).toEqual(before);
+  });
+
+  it("from a members-only call does not fold into an item everyone sees", () => {
+    const before = keyed({ detail: "old" }).item;
+    expect(keyed({ membersOnly: true }).created).toBe(true);
+    expect(getAttentionItem(before.id)).toEqual(before);
+  });
+
+  it.each<[string, Partial<Call>]>([
+    ["a playbook's call", { sourcePlaybookId: "pb-a" }],
+    ["an app notice", { appNotice: true }]
+  ])("ignores key and adoptItemId on %s", (_name, origin) => {
+    const held = keyed({ title: "Held", detail: "old" }).item;
+    const result = keyed({ ...origin, title: "Other" });
+    expect(result.created).toBe(true);
+    expect(result.item.key).toBeUndefined();
+    expect(getAttentionItem(held.id)).toEqual(held);
+  });
+
+  it.each<[string, Partial<Call>]>([
+    ["a playbook's call", { sourcePlaybookId: "pb-a" }],
+    ["an app notice", { appNotice: true, sourcePlaybookId: "pb-a" }]
+  ])("does not adopt for %s", (_name, origin) => {
+    const legacy = call({ detail: "old" }).item;
+    expect(keyed({ ...origin, adoptItemId: legacy.id }).created).toBe(true);
+    expect(getAttentionItem(legacy.id)).toEqual(legacy);
+  });
+
+  it("never folds by title alone, and adopts only the named keyless item with that title", () => {
+    const legacy = call({ detail: "old" }).item;
+    const other = keyed({ key: "disk/code" }).item;
+    expect(other.id).not.toBe(legacy.id);
+    expect(getAttentionItem(legacy.id)).toEqual(legacy);
+    const adopted = keyed({ adoptItemId: legacy.id });
+    expect(adopted).toMatchObject({ created: false, item: { id: legacy.id, key: "disk/data", detail: "new", history: [{ detail: "old" }] } });
+  });
+
+  it("does not adopt a keyed item or one with another title", () => {
+    const held = keyed({ key: "disk/code", detail: "old" }).item;
+    expect(keyed({ adoptItemId: held.id }).created).toBe(true);
+    expect(getAttentionItem(held.id)).toEqual(held);
+    const titled = call({ title: "Another", detail: "old" }).item;
+    expect(keyed({ key: "disk/logs", adoptItemId: titled.id }).created).toBe(true);
+    expect(getAttentionItem(titled.id)).toEqual(titled);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["a playbook's item", { sourcePlaybookId: "pb-a" }],
+    ["an app notice", { appNotice: true }],
+    ["a closed item", { status: "dismissed" }]
+  ])("does not adopt %s", (_name, state) => {
+    const before = plant(call({ detail: "old" }).item.id, state);
+    expect(keyed({ adoptItemId: before.id }).created).toBe(true);
+    expect(getAttentionItem(before.id)).toEqual(before);
+  });
+
+  it("stays apart from another key under the same title", () => {
+    keyed();
+    keyed({ key: "disk/code" });
+    expect(open().map((item) => item.key).sort()).toEqual(["disk/code", "disk/data"]);
+  });
+
+  it("is not folded into by a keyless call with its title", () => {
+    const held = keyed({ detail: "old" }).item;
+    expect(call().created).toBe(true);
+    expect(getAttentionItem(held.id)).toEqual(held);
+  });
+
+  it.each([
+    ["no slash", "disk"],
+    ["capitals", "disk/Data"],
+    ["a path", "/srv/data"],
+    ["a colon", "disk:data"],
+    ["too long", `disk/${"a".repeat(60)}`],
+    ["changed by redaction", `disk/sk-${"a1".repeat(12)}`]
+  ])("ignores a key with %s, leaving today's title rule", (name, key) => {
+    if (name === "changed by redaction") expect(redactText(key)).not.toBe(key);
+    const legacy = call({ detail: "old" }).item;
+    expect(call({ key, detail: "new" })).toMatchObject({ created: false, item: { id: legacy.id } });
+    expect(only().key).toBeUndefined();
+    expect(only().history).toBeUndefined();
+  });
+
+  it("cannot be set by a playbook report, whose finding folds as before", () => {
+    const held = keyed({ title: "Same", detail: "old" }).item;
+    const finding = { kind: "attention", severity: "warning", title: "Same", detail: "d", recommendation: "r", key: "disk/data" };
+    for (const id of ["run-k1", "run-k2"]) {
+      applyPlaybookReport(playbook(), run(id), parsePlaybookReport(JSON.stringify({ summary: "s", health: "ok", findings: [finding] }))!);
+    }
+    expect(getAttentionItem(held.id)).toEqual(held);
+    const found = open().filter((item) => item.sourcePlaybookId);
+    expect(found).toMatchObject([{ seenCount: 2 }]);
+    expect(found[0]!.key).toBeUndefined();
+  });
+
+  it("holds no planted token in the item or its history", () => {
+    keyed({ detail: `one ${TOKEN}` });
+    keyed({ detail: `two ${TOKEN}` });
+    expect(only().history).toHaveLength(1);
+    expect(JSON.stringify(only())).not.toContain(TOKEN);
   });
 });

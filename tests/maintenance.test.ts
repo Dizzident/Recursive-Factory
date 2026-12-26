@@ -17,13 +17,16 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 import { dismissAttentionAction } from "@/app/(workspace)/playbooks/actions";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
+import { getDb } from "@/lib/db/connection";
 import { upsertRuntimeSessionByComposite, updateRuntimeSession } from "@/lib/claude/runtime-session-repo";
 import * as runtimeSessions from "@/lib/claude/runtime-session-service";
 import { sessionWorktreePath } from "@/lib/git-worktrees";
+import { __resetLoggerForTests, getLogDirectory } from "@/lib/logging/logger";
 import { checkDiskUsage, DISK_ALERT_TITLE } from "@/lib/maintenance/disk-alert";
 import { runDiskMaintenance } from "@/lib/maintenance/disk-maintenance";
 import { emptyTrash, NODE_MODULES_PER_RUN, sweepNodeModules, TRASH_PER_PROJECT } from "@/lib/maintenance/node-modules-sweep";
 import {
+  createAttentionItem,
   createSession,
   getAttentionItem,
   getSessionById,
@@ -38,7 +41,7 @@ import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { prepareSessionWorkspace, PREPARATION_GRACE_MS, resetWorkspacePreparationsForTests, workspaceRecentlyPrepared } from "@/lib/session-workspace";
 import { makeFactoryProject } from "./playbooks-helpers";
-import { makePassableTempDir } from "./temp";
+import { makePassableTempDir, makeTempDir } from "./temp";
 
 const PROJECT = "p-recursive-core";
 const DAY = 24 * 60 * 60_000;
@@ -314,7 +317,8 @@ describe("disk alert", () => {
   beforeEach(() => {
     expect(makeFactoryProject().id).toBe(TEMPLATE_PROJECT_ID);
   });
-  const full = (percent: number) => ({ usage: () => percent });
+  // One filesystem for all three volumes, whatever the test host has.
+  const full = (percent: number) => ({ usage: () => percent, device: () => 1 });
   const items = () => listAttentionItems({ projectIds: [TEMPLATE_PROJECT_ID] }).filter((item) => item.title === DISK_ALERT_TITLE);
 
   it("raises a warning from 85% and critical from 95%, naming volumes and no paths", () => {
@@ -348,8 +352,183 @@ describe("disk alert", () => {
     checkDiskUsage(full(90));
     expect(checkDiskUsage(full(90))).toBe("quiet");
     resolveAttentionItem(items()[0].id, "dismissed", "u-admin");
+    expect(checkDiskUsage(full(93))).toBe("quiet");
+    expect(items().filter((item) => item.status === "open")).toEqual([]);
+    expect(checkDiskUsage({ ...full(93), now: Date.now() + DAY + 1000 })).toBe("raised");
+  });
+
+  it("raises a rise to critical within a day of a person resolving the warning", () => {
+    checkDiskUsage(full(90));
+    resolveAttentionItem(items()[0].id, "dismissed", "u-admin");
+    expect(checkDiskUsage(full(96))).toBe("raised");
+    const [open] = items().filter((item) => item.status === "open");
+    expect(open).toMatchObject({ severity: "critical" });
+    resolveAttentionItem(open!.id, "acknowledged", "u-admin");
+    expect(checkDiskUsage(full(90))).toBe("quiet");
     expect(checkDiskUsage(full(99))).toBe("quiet");
-    expect(checkDiskUsage({ ...full(99), now: Date.now() + DAY + 1000 })).toBe("raised");
+  });
+
+  it("updates the open critical alert to the current reading after the warning before it was dismissed", () => {
+    checkDiskUsage(full(90));
+    resolveAttentionItem(items()[0].id, "dismissed", "u-admin");
+    expect(checkDiskUsage(full(96))).toBe("raised");
+    expect(checkDiskUsage(full(90))).toBe("raised");
+    expect(items().filter((item) => item.status === "open")).toMatchObject([
+      { severity: "critical", detail: "data: 90% used, code: 90% used, logs: 90% used" }
+    ]);
+  });
+
+  it("raises one item for three folders on one filesystem, asking the filesystem itself", () => {
+    const root = makeTempDir("rf-disk-");
+    const [data, code, logs] = ["data", "code", "logs"].map((name) => {
+      mkdirSync(join(root, name));
+      return join(root, name);
+    });
+    vi.stubEnv("RF_RUNTIME_DATA_ROOT", data!);
+    vi.stubEnv("RF_SOURCE_CODE_ROOT", code!);
+    vi.stubEnv("RF_LOG_DIR", logs!);
+    __resetLoggerForTests();
+    try {
+      expect(getSystemSettings()).toMatchObject({ runtimeDataRoot: data, sourceCodeRoot: code });
+      expect(getLogDirectory()).toBe(logs);
+      expect(checkDiskUsage({ usage: () => 90 })).toBe("raised");
+      expect(items()).toMatchObject([{ key: "disk/data", detail: "data: 90% used, code: 90% used, logs: 90% used" }]);
+    } finally {
+      vi.unstubAllEnvs();
+      __resetLoggerForTests();
+    }
+  });
+
+  type Label = "data" | "code" | "logs";
+  const labelOf = (path: string): Label => (path === getSystemSettings().runtimeDataRoot ? "data" : path === getSystemSettings().sourceCodeRoot ? "code" : "logs");
+  /** `disks` gives each volume's filesystem (null: it cannot be read), `percent` how full each volume is. */
+  const volumes = (disks: Record<Label, number | null>, percent: Partial<Record<Label, number>>) => ({
+    usage: (path: string) => percent[labelOf(path)] ?? 0,
+    device: (path: string) => {
+      const disk = disks[labelOf(path)];
+      if (disk === null) throw new Error("unreadable");
+      return disk;
+    }
+  });
+  const apart = { data: 1, code: 2, logs: 2 };
+  const openItems = () => items().filter((item) => item.status === "open");
+  const shown = () => openItems().map((item) => [item.key, item.detail]).sort();
+
+  it("keeps one item per filesystem, keyed by its first volume, and updates only that one", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-01T10:00:00Z"));
+    checkDiskUsage(volumes(apart, { data: 90 }));
+    const [data] = openItems();
+    expect(shown()).toEqual([["disk/data", "data: 90% used"]]);
+    expect(checkDiskUsage(volumes(apart, { data: 90, code: 86, logs: 87 }))).toBe("raised");
+    expect(shown()).toEqual([["disk/code", "code: 86% used, logs: 87% used"], ["disk/data", "data: 90% used"]]);
+    vi.setSystemTime(new Date("2026-12-02T10:00:00Z"));
+    expect(checkDiskUsage(volumes(apart, { data: 91, code: 86, logs: 87 }))).toBe("raised");
+    const updated = getAttentionItem(data!.id)!;
+    expect(updated).toMatchObject({ detail: "data: 91% used", versionCount: 2, history: [{ detail: "data: 90% used" }] });
+    expect(updated).toMatchObject({ createdAt: "2026-12-01T10:00:00.000Z", textUpdatedAt: "2026-12-02T10:00:00.000Z" });
+    expect(openItems()).toHaveLength(2);
+    expect(checkDiskUsage(volumes(apart, { data: 91, code: 86, logs: 87 }))).toBe("quiet");
+  });
+
+  it("takes the severity of each filesystem from its own volumes", () => {
+    checkDiskUsage(volumes(apart, { data: 96, code: 86 }));
+    expect(openItems().map((item) => [item.key, item.severity]).sort()).toEqual([["disk/code", "warning"], ["disk/data", "critical"]]);
+  });
+
+  it("keeps a volume whose filesystem cannot be read on its own", () => {
+    checkDiskUsage(volumes({ data: null, code: null, logs: 1 }, { data: 90, code: 90, logs: 90 }));
+    expect(openItems().map((item) => item.key).sort()).toEqual(["disk/code", "disk/data", "disk/logs"]);
+  });
+
+  it("finds a filesystem's item under any of its volumes' keys", () => {
+    checkDiskUsage(volumes({ data: 1, code: 2, logs: 3 }, { logs: 90 }));
+    const [item] = openItems();
+    expect(checkDiskUsage(volumes(apart, { code: 91, logs: 91 }))).toBe("raised");
+    expect(openItems()).toMatchObject([{ id: item!.id, key: "disk/logs", detail: "code: 91% used, logs: 91% used" }]);
+  });
+
+  it("leaves a keyed item with its filesystem when a volume moves away", () => {
+    checkDiskUsage(volumes({ data: 1, code: 1, logs: 2 }, { data: 90, code: 90 }));
+    const [combined] = openItems();
+    checkDiskUsage(volumes(apart, { code: 92 }));
+    expect(getAttentionItem(combined!.id)).toEqual(combined);
+    expect(shown()).toEqual([["disk/code", "code: 92% used"], ["disk/data", "data: 90% used, code: 90% used"]]);
+  });
+
+  it("updates the item left over when two filesystems become one, also after a person closed the other", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-01T10:00:00Z"));
+    checkDiskUsage(volumes(apart, { data: 90, code: 90, logs: 90 }));
+    const one = { data: 1, code: 1, logs: 1 };
+    const merged = volumes(one, { data: 91, code: 91, logs: 91 });
+    const current = "data: 91% used, code: 91% used, logs: 91% used";
+    vi.setSystemTime(new Date("2026-12-01T11:00:00Z"));
+    checkDiskUsage(merged);
+    const updated = openItems().find((item) => item.detail === current)!;
+    const [leftOver] = openItems().filter((item) => item.id !== updated.id);
+    vi.setSystemTime(new Date("2026-12-01T12:00:00Z"));
+    resolveAttentionItem(updated.id, "dismissed", "u-admin");
+    expect(checkDiskUsage(merged)).toBe("raised");
+    expect(openItems()).toMatchObject([{ id: leftOver!.id, detail: current }]);
+  });
+
+  it("is not quieted by an item closed without a person", () => {
+    const item = legacy("data: 90% used");
+    getDb().prepare("UPDATE records SET json = ? WHERE type = 'attention_item' AND id = ?").run(JSON.stringify({ ...item, status: "acknowledged" }), item.id);
+    expect(checkDiskUsage(volumes(apart, { data: 90 }))).toBe("raised");
+  });
+
+  it("quiets only the filesystem a person closed", () => {
+    checkDiskUsage(volumes(apart, { data: 90 }));
+    resolveAttentionItem(openItems()[0]!.id, "dismissed", "u-admin");
+    expect(checkDiskUsage(volumes(apart, { data: 92, code: 90 }))).toBe("raised");
+    expect(shown()).toEqual([["disk/code", "code: 90% used"]]);
+  });
+
+  /** An open alert as stored before keys existed. */
+  const legacy = (detail: string, severity: "warning" | "critical" = "warning") =>
+    createAttentionItem({ projectId: TEMPLATE_PROJECT_ID, severity, title: DISK_ALERT_TITLE, detail }).item;
+
+  it("takes over an open alert from before keys existed, without doubling it", () => {
+    const before = legacy("data: 90% used, code: 90% used, logs: 90% used");
+    checkDiskUsage(volumes(apart, { data: 92, code: 92, logs: 92 }));
+    expect(shown()).toEqual([["disk/code", "code: 92% used, logs: 92% used"], ["disk/data", "data: 92% used"]]);
+    expect(getAttentionItem(before.id)).toMatchObject({ key: "disk/data", history: [{ detail: "data: 90% used, code: 90% used, logs: 90% used" }] });
+  });
+
+  it("does not take over an open alert naming none of the filesystem's volumes", () => {
+    const before = legacy("logs: 90% used");
+    checkDiskUsage(volumes({ data: 1, code: 2, logs: 3 }, { data: 90 }));
+    expect(getAttentionItem(before.id)).toEqual(before);
+    expect(openItems()).toHaveLength(2);
+  });
+
+  it("is not quieted by a dismissed item naming only some of the filesystem's volumes", () => {
+    resolveAttentionItem(legacy("data: 90% used").id, "dismissed", "u-admin");
+    expect(checkDiskUsage(volumes({ data: 1, code: 1, logs: 2 }, { data: 90, code: 90 }))).toBe("raised");
+  });
+
+  it("is quieted by a dismissed item naming all of the filesystem's volumes and more", () => {
+    resolveAttentionItem(legacy("data: 90% used, code: 90% used, logs: 90% used").id, "dismissed", "u-admin");
+    expect(checkDiskUsage(volumes(apart, { data: 90, code: 90, logs: 90 }))).toBe("quiet");
+    expect(openItems()).toEqual([]);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["an app notice", { appNotice: true }],
+    ["a members-only item", { membersOnly: true }],
+    ["a decision", { kind: "decision" }],
+    ["a playbook's item", { sourcePlaybookId: "pb-a" }]
+  ])("is not silenced by %s with its title and detail, open or closed", (_name, state) => {
+    for (const status of ["open", "dismissed"]) {
+      const item = legacy("data: 90% used");
+      const planted = { ...item, ...state, status, acknowledgedByUserId: "u-admin" };
+      getDb().prepare("UPDATE records SET json = ? WHERE type = 'attention_item' AND id = ?").run(JSON.stringify(planted), item.id);
+      expect(checkDiskUsage(volumes(apart, { data: 90 }))).toBe("raised");
+      expect(getAttentionItem(item.id)).toEqual(planted);
+      getDb().prepare("DELETE FROM records WHERE type = 'attention_item'").run();
+    }
   });
 
   it("is not visible to or dismissable by someone who is neither a member of the project nor an administrator", async () => {

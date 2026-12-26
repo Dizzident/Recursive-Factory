@@ -283,6 +283,33 @@ describe("buildPlanPrompt", () => {
     );
   });
 
+  it("plans the stricter form by default and keeps every actual weakening named", () => {
+    const instructions = buildPlanPrompt(baseInput).split("## Instructions")[1];
+    for (const sentence of [
+      "Plan the stricter form by default, without leaving out any of the task, its tests or its documents.",
+      "Offer a weakening only when the task cannot be done without it, and offer the smallest one that does it.",
+      "This removes optional offers only: every weakened result or widened access the plan makes or lets the builder make is still named as above, even if it could have been avoided."
+    ]) {
+      expect(instructions).toContain(sentence);
+    }
+  });
+
+  it("asks a plan that would change only records to say so, except for documents or design work", () => {
+    const instructions = buildPlanPrompt(baseInput).split("## Instructions")[1];
+    expect(instructions).toContain(
+      "If the task asks for a change in behaviour but the plan, built without any acceptance not yet given, would not make that change and would change only records (such as a change log, a checklist or a note that it was not built), tests, comments or documents, say so plainly in the first sentence of `summary`."
+    );
+    expect(instructions).toContain("A task that asks only for documents or a design is not such a case.");
+  });
+
+  it("asks for truthful file lists and states no file-count number", () => {
+    const prompt = buildPlanPrompt(baseInput);
+    expect(prompt.split("## Instructions")[1]).toContain(
+      "`filesToModify` and `changedPaths` always list every file the work creates or changes, truthfully, however large the count."
+    );
+    expect(prompt).not.toMatch(/\d+\s+(?:changed\s+)?files\b|\b(?:fewer than|at most|no more than|under|below)\s+\d+|file[- ](?:count )?limit/i);
+  });
+
   it("adds the owners' advice, redacted and capped, and redacts the request, notes and rejected plan", () => {
     const secret = "sk-ant-abcdefghijklmnopqrstuvwx";
     const prompt = buildPlanPrompt({
@@ -295,7 +322,9 @@ describe("buildPlanPrompt", () => {
     expect(prompt).toContain("## Advice from the owners of the affected areas");
     expect(prompt).toContain("advice truncated");
     expect(prompt).not.toContain(secret);
-    expect(prompt.length).toBeLessThan(13_500);
+    expect(prompt).toContain("x".repeat(7_000));
+    expect(prompt).not.toContain("x".repeat(8_000));
+    expect(prompt.length).toBeLessThan(14_300);
   });
 });
 

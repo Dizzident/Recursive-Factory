@@ -1,6 +1,6 @@
 # What always needs the project owner
 
-Owner: Security. This file holds two things and nothing else: the list of what the app never does without a person's yes, and who may decide the rest. A change to it asks a person (`WHOLE_FILES`, `lib/must-ask/places.ts`). How each item is checked is in `../decisions/0054-must-ask-by-effect.md`; what the checks miss is in `threat-model.md`, gaps 90 to 98.
+Owner: Security. This file holds two things and nothing else: the list of what the app never does without a person's yes, and who may decide the rest. A change to it asks a person (`WHOLE_FILES`, `lib/must-ask/places.ts`). How each item is checked is in `../decisions/0054-must-ask-by-effect.md`; what the checks miss is in `threat-model.md`, gaps 91 to 99.
 
 ## The list
 

@@ -22,6 +22,12 @@ describe("leftover check", () => {
     expect(() => assertNoLeftovers(dir)).not.toThrow();
   });
 
+  it("covers every folder it is given", () => {
+    const [clean, leaky] = [makeTempDir("rf-guard-"), makeTempDir("rf-guard-")];
+    mkdirSync(join(leaky, "rf-planted"));
+    expect(() => assertNoLeftovers(clean, leaky)).toThrow(/^Tests left 1 entries in the temp folder: rf-planted$/);
+  });
+
   it("reports the count and top-level names only, never what is inside", () => {
     const dir = makeTempDir("rf-guard-");
     mkdirSync(join(dir, "rf-planted"));
@@ -71,9 +77,9 @@ describe("agent-host test files", () => {
   });
 });
 
-describe("per-run temp folder", () => {
-  it("is os.tmpdir() for the workers and the processes they spawn", () => {
-    expect(basename(tmpdir())).toBe("tmp");
+describe("temp folder of a test file", () => {
+  it("is os.tmpdir() for its worker and the processes it spawns", () => {
+    expect(basename(tmpdir())).toBe(`t${process.env.VITEST_WORKER_ID}`);
     expect(basename(dirname(tmpdir()))).toMatch(/^rf-run-/);
     const child = spawnSync(process.execPath, ["-p", "require('node:os').tmpdir()"], { encoding: "utf8" });
     expect(child.stdout.trim()).toBe(tmpdir());

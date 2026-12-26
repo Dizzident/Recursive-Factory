@@ -1,6 +1,6 @@
-// Raises an attention item when a volume the app writes to is nearly full. The item names volumes only by the labels
-// `data`, `code` and `logs`, never by a path or mount point.
-import { statfsSync } from "node:fs";
+// Raises one attention item per filesystem the app writes to that is nearly full. An item and its key name volumes only
+// by the labels `data`, `code` and `logs`, never by a path, mount point or device number.
+import { statfsSync, statSync } from "node:fs";
 
 import { getLogDirectory, getLogger, serializeError } from "@/lib/logging/logger";
 import { createAttentionItem, getProjectById, getSystemSettings, listAttentionItems } from "@/lib/mock-db";
@@ -17,43 +17,78 @@ export type VolumeLabel = "data" | "code" | "logs";
 /** Percent used of the volume holding `path`, counted as `df` does (space reserved for root is not free). */
 export type DiskUsage = (path: string) => number;
 
+/** The filesystem holding `path`. */
+export type DeviceOf = (path: string) => number;
+
+const deviceOf: DeviceOf = (path) => statSync(path).dev;
+
 const diskUsage: DiskUsage = (path) => {
   const stats = statfsSync(path);
   const used = stats.blocks - stats.bfree;
   return used + stats.bavail > 0 ? (100 * used) / (used + stats.bavail) : 0;
 };
 
-export function checkDiskUsage(deps: { usage?: DiskUsage; now?: number } = {}): "raised" | "quiet" {
-  const usage = deps.usage ?? diskUsage;
-  const settings = getSystemSettings();
-  const volumes: Array<[VolumeLabel, string]> = [
-    ["data", settings.runtimeDataRoot],
-    ["code", settings.sourceCodeRoot],
-    ["logs", getLogDirectory()]
-  ];
-  const full: Array<{ label: VolumeLabel; percent: number }> = [];
-  for (const [label, path] of volumes) {
+type Volume = { label: VolumeLabel; path: string };
+
+const RANK = { info: 0, warning: 1, critical: 2 } as const;
+
+/** Whether a stored disk detail (`data: 90% used, code: 90% used`) names the volume. */
+const names = (detail: string, label: VolumeLabel) => detail.split(", ").some((part) => part.startsWith(`${label}: `));
+
+/** Volumes on one filesystem together; one whose filesystem cannot be read stays on its own. */
+function byFilesystem(volumes: Volume[], device: DeviceOf): Volume[][] {
+  const groups = new Map<number | VolumeLabel, Volume[]>();
+  for (const volume of volumes) {
+    let id: number | VolumeLabel = volume.label;
     try {
-      const percent = usage(path);
-      if (percent >= WARNING_PERCENT) full.push({ label, percent });
+      id = device(volume.path);
+    } catch (error) {
+      logger.warn("filesystem could not be read", { volume: volume.label, error: serializeError(error) });
+    }
+    groups.set(id, [...(groups.get(id) ?? []), volume]);
+  }
+  return [...groups.values()];
+}
+
+/**
+ * Updates the filesystem's open item with the current readings, or raises one unless a person just closed it. A closed
+ * item only stops a new one: it never holds back an update of an open one.
+ */
+function checkFilesystem(group: Volume[], usage: DiskUsage, now: number): "raised" | "quiet" {
+  const read: Array<{ label: VolumeLabel; percent: number }> = [];
+  for (const { label, path } of group) {
+    try {
+      read.push({ label, percent: usage(path) });
     } catch (error) {
       // The error text holds the path: it goes to the server log only, never into the item.
       logger.warn("disk usage could not be read", { volume: label, error: serializeError(error) });
     }
   }
+  const full = read.filter((volume) => volume.percent >= WARNING_PERCENT);
   if (!full.length || !getProjectById(TEMPLATE_PROJECT_ID)) {
     return "quiet";
   }
 
   const severity = full.some((volume) => volume.percent >= CRITICAL_PERCENT) ? "critical" : "warning";
   const detail = full.map((volume) => `${volume.label}: ${Math.floor(volume.percent)}% used`).join(", ");
-  const now = deps.now ?? Date.now();
-  const items = listAttentionItems({ projectIds: [TEMPLATE_PROJECT_ID] }).filter((item) => !item.sourcePlaybookId && item.title === DISK_ALERT_TITLE);
-  const open = items.find((item) => item.status === "open");
+  // Read again for every filesystem: the one before may have taken over an item from before keys existed.
+  const items = listAttentionItems({ projectIds: [TEMPLATE_PROJECT_ID] }).filter(
+    (item) => !item.sourcePlaybookId && !item.appNotice && !item.membersOnly && item.kind !== "decision" && item.title === DISK_ALERT_TITLE
+  );
+  const openItems = items.filter((item) => item.status === "open");
+  const keys = group.map((volume) => `disk/${volume.label}`);
+  const open =
+    openItems.find((item) => item.key !== undefined && keys.includes(item.key)) ??
+    openItems.find((item) => !item.key && group.some((volume) => names(item.detail, volume.label)));
   if (open && open.detail === detail && (open.severity === severity || open.severity === "critical")) {
     return "quiet";
   }
-  if (!open && items.some((item) => item.acknowledgedByUserId && now - Date.parse(item.updatedAt) < QUIET_AFTER_RESOLVE_MS)) {
+  const closedForThis = (item: (typeof items)[number]) =>
+    Boolean(item.acknowledgedByUserId) &&
+    now - Date.parse(item.updatedAt) < QUIET_AFTER_RESOLVE_MS &&
+    read.every((volume) => names(item.detail, volume.label)) &&
+    RANK[item.severity] >= RANK[severity];
+  if (!open && items.some(closedForThis)) {
     return "quiet";
   }
   createAttentionItem({
@@ -61,7 +96,22 @@ export function checkDiskUsage(deps: { usage?: DiskUsage; now?: number } = {}): 
     severity,
     title: DISK_ALERT_TITLE,
     detail,
-    recommendation: "Free space on the named volume or add capacity. The automatic cleanup removes only node_modules of finished sessions."
+    recommendation: "Free space on the named volume or add capacity. The automatic cleanup removes only node_modules of finished sessions.",
+    key: open?.key ?? keys[0],
+    adoptItemId: open?.id
   });
   return "raised";
+}
+
+export function checkDiskUsage(deps: { usage?: DiskUsage; device?: DeviceOf; now?: number } = {}): "raised" | "quiet" {
+  const usage = deps.usage ?? diskUsage;
+  const settings = getSystemSettings();
+  const volumes: Volume[] = [
+    { label: "data", path: settings.runtimeDataRoot },
+    { label: "code", path: settings.sourceCodeRoot },
+    { label: "logs", path: getLogDirectory() }
+  ];
+  const now = deps.now ?? Date.now();
+  const results = byFilesystem(volumes, deps.device ?? deviceOf).map((group) => checkFilesystem(group, usage, now));
+  return results.includes("raised") ? "raised" : "quiet";
 }

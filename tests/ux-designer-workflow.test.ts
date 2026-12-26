@@ -105,7 +105,7 @@ describe("review routing", () => {
       step: steps.find((step) => step.id === "acceptance")!,
       bag: {
         turn: { state: "idle", endedAt: new Date().toISOString(), subtype: "success", lastText: "Done." },
-        inspection: { branch: "rf/session-x", defaultBranch: "main", commitsAhead: 1, clean: true, dirtyFiles: [], onDefaultBranch: false, typecheck: "passed", tests: "passed", changedFiles: [] }
+        inspection: { branch: "rf/session-x", defaultBranch: "main", commit: JUDGED.commit, commitsAhead: 1, clean: true, dirtyFiles: [], onDefaultBranch: false, typecheck: "passed", tests: "passed", changedFiles: [] }
       },
       deps: { finishedWork: deps(ownerVerdicts(all), UI) }
     };

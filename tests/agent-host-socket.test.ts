@@ -90,7 +90,7 @@ describe("the bundled agent host entry point (dist/agent-host.js) runs with plai
   afterAll(() => bundle?.remove());
 
   it("starts, answers hello with its version and protocol, keeps the socket private, and stops on SIGTERM", async () => {
-    const dir = makeTempDir("entry-", bundle.dir);
+    const dir = makeTempDir("e-", bundle.dir);
     const socketPath = join(dir, "run", "agent-host.sock");
     const child = spawn(
       process.execPath,
@@ -133,7 +133,7 @@ describe("the bundled agent host entry point (dist/agent-host.js) runs with plai
     if (isRoot) {
       return;
     }
-    const dir = makeTempDir("entry-", bundle.dir);
+    const dir = makeTempDir("e-", bundle.dir);
     const result = spawnSync(
       process.execPath,
       [bundle.host],

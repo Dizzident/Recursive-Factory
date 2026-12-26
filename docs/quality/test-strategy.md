@@ -25,15 +25,15 @@ Related: [quality rules](quality-rules.md), [flaky tests](flaky-tests.md), [user
 
 ## Isolation and helpers
 
-- `tests/global-setup.ts` makes one temp root per run, points unset `RF_*` paths and `TMPDIR` into it, and removes the Claude login variables. Values already set are kept, as in CI.
-- `tests/env-setup.ts` is the per-worker safety net. `tests/setup.ts` resets the database and in-memory stores before each test and removes temp dirs after it.
+- `tests/global-setup.ts` makes one temp root per run and removes the Claude login variables.
+- `tests/env-setup.ts` gives each worker, so each test file, its own `TMPDIR` and its own directory for the unset `RF_*` paths below that root (`applyWorkerEnv`, `tests/env-setup-lib.ts`). They are named after `VITEST_WORKER_ID`, which is used once per run; Vitest gives a `VITEST_POOL_ID` to the next worker while the last one may still be stopping. `tests/parallel-isolation.test.ts` runs two files at the same time and checks that neither sees the other's database rows or files. `tests/setup.ts` resets the database and in-memory stores before each test and removes temp dirs after it.
 - `tests/temp.ts`: `makeTempDir`, and `makePassableTempDir` for folders a project's user must reach when tests run as root.
-- `vitest.config.ts`: test files run one at a time; the per-test limit is 20 s.
+- `vitest.config.ts`: up to 4 test files run at the same time; the per-test limit is 20 s. They run one at a time when an `RF_*` path is already set, since it is kept and shared, and as root, since the tests then create real users in the machine's account files (`canRunFilesInParallel`, `tests/env-setup-lib.ts`); and with `VITEST_MAX_WORKERS=1`, the switch for telling a collision between files from another failure. `scripts/ci-local.sh`, GitHub CI and `docker:test` meet the first two, so they still take the serial time. A run that shares a set path between several workers is refused (`tests/global-setup.ts`).
 - The rules for writing tests are in `AGENTS.md`.
 
 ## Leftovers
 
-Every `npm test` fails if something is left in its per-run temp folder (`assertNoLeftovers`, `tests/global-setup.ts`). `scripts/check-test-leftovers.mjs` (`npm run test:leftovers`) adds a private outer `TMPDIR` and passes on only a few environment variables. Neither sees files written to fixed paths outside `TMPDIR`.
+Every `npm test` fails if something is left in a temp folder of the run, each worker's included (`assertNoLeftovers`, `tests/global-setup.ts`). `scripts/check-test-leftovers.mjs` (`npm run test:leftovers`) adds a private outer `TMPDIR` and passes on only a few environment variables (`VITEST_MAX_WORKERS` is one). Neither sees files written to fixed paths outside `TMPDIR`.
 
 ## Root and project user
 

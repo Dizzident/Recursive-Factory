@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { getDefaultDbPath, getDefaultTestDbPath, resolveDatabasePath } from "@/lib/db/connection";
 import { resolveRuntimeDataRoot } from "@/lib/runtime-paths";
-import { HERMETIC_DEFAULTS, applyHermeticEnv } from "./env-setup-lib";
+import { HERMETIC_DEFAULTS, RUN_DIR_VARIABLE, applyHermeticEnv, applyWorkerEnv } from "./env-setup-lib";
 import setup from "./global-setup";
 
 const NAMES = Object.keys(HERMETIC_DEFAULTS);
@@ -56,20 +56,23 @@ describe("hermetic test environment", () => {
   it("fails on a leftover, still removes every temp directory of the run and restores the environment", () => {
     const scratch = mkdtempSync(join(tmpdir(), "rf-scratch-"));
     created.push(scratch);
-    const saved = [...NAMES, "TMPDIR"].map((name) => [name, process.env[name]] as const);
+    const saved = [...NAMES, "TMPDIR", RUN_DIR_VARIABLE].map((name) => [name, process.env[name]] as const);
     try {
-      for (const name of NAMES) {
+      for (const name of [...NAMES, RUN_DIR_VARIABLE]) {
         delete process.env[name];
       }
       process.env.TMPDIR = scratch;
       const teardown = setup();
-      // What a test that never cleans up after itself leaves behind.
+      // What a test that never cleans up after itself leaves behind: in the run's own temp folder and in a worker's.
       mkdtempSync(join(tmpdir(), "rf-leftover-"));
-      expect(teardown).toThrow(/left 1 entries.*rf-leftover-/);
+      const worker: Record<string, string | undefined> = { VITEST_WORKER_ID: "7" };
+      applyWorkerEnv(worker, process.env[RUN_DIR_VARIABLE]!);
+      mkdtempSync(join(worker.TMPDIR!, "rf-worker-"));
+      expect(teardown).toThrow(/left 2 entries.*rf-leftover-\w+, rf-worker-/);
 
       expect(readdirSync(scratch).filter((entry) => entry.startsWith("rf-"))).toEqual([]);
       expect(process.env.TMPDIR).toBe(scratch);
-      for (const name of NAMES) {
+      for (const name of [...NAMES, RUN_DIR_VARIABLE]) {
         expect(process.env[name], name).toBeUndefined();
       }
     } finally {

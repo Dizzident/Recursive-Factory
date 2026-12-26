@@ -297,10 +297,10 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
-  it("says test files share the RF_* paths and a flaky-test fix must be shown to take effect", () => {
+  it("says test files run side by side, each with its own paths, and a flaky-test fix must be shown to take effect", () => {
     const section = sessionSection();
     for (const rule of [
-      "All test files in one `npm test` run share the same RF_* paths",
+      "`npm test` runs up to 4 test files at the same time (`vitest.config.ts`), each in its own process with its own database, RF_* paths and TMPDIR",
       "`RF_SOURCE_CODE_ROOT`, `RF_RUNTIME_DATA_ROOT` and `RF_USER_HOME_ROOT` override the matching stored system settings, so changing the setting does nothing while the variable is set.",
       '`vi.stubEnv("RF_SOURCE_CODE_ROOT", dir)`',
       "call `vi.unstubAllEnvs()` in `afterEach` or `finally`, so it runs even when the test fails.",
