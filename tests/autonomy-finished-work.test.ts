@@ -176,6 +176,35 @@ describe("applying session_acceptance to finished work", () => {
     expect(getSessionById(session.id)).toMatchObject({ status: "completed" });
   });
 
+  it.each([
+    ["git fails", { status: 128, stdout: "" }],
+    ["git answers no number", { status: 0, stdout: "" }]
+  ])("never says that nothing was saved when the commits cannot be counted: %s", async (_name, answer) => {
+    const { runner } = fakeRunner({ changedFiles: "lib/x.ts\n" });
+    const session = executingSession({ lastText: "Done." });
+    const result = await evaluateFinishedSession(session.id, {
+      runner: async (input) => (input.args[0] === "rev-list" ? { ...answer, stderr: "", timedOut: false } : runner(input)),
+      hasScript
+    });
+    if (result.action !== "asked") throw new Error(result.action);
+    const item = getAttentionItem(result.decisionId)!;
+    expect(item.decision!.options[0].label).toBe("Accept the work");
+    expect(item.detail).not.toContain("none was saved");
+    expect(item.detail).not.toContain("no saved changes");
+    expect(item.detail).toContain("could not be counted");
+  });
+
+  it("takes work whose commits and files cannot be told for work that may change a protected file", async () => {
+    const { runner } = fakeRunner();
+    const session = executingSession({ lastText: "Done." });
+    const result = await evaluateFinishedSession(session.id, {
+      runner: async (input) => (input.args[0] === "rev-list" || input.args.includes("--name-only") ? { status: 128, stdout: "", stderr: "", timedOut: false } : runner(input)),
+      hasScript
+    });
+    if (result.action !== "asked") throw new Error(result.action);
+    expect(getAttentionItem(result.decisionId)!.decision!.ruleId).toBe("hard_stop:policy_change");
+  });
+
   it("keeps \"Accept the work\" when something is not saved", async () => {
     const session = executingSession({ lastText: "Done. A person should delete scratch.log." });
     const result = await evaluateFinishedSession(session.id, { runner: fakeRunner({ ahead: 0, dirty: "?? scratch.log" }).runner, hasScript });

@@ -503,7 +503,33 @@ function session(context: GitNetworkContext) {
     return tip ? defaultBranchHasHeld(offline(path), tip, held) : undefined;
   };
 
+  /**
+   * Whether a branch on GitHub, fetched now, holds a commit: in its history, or in that of the commit the app had made a
+   * filtered push from (which leaves the protected files out under a commit of its own). Read in the mirror, which agents
+   * cannot write.
+   */
+  const branchHolds = (repository: GitHubRepository, branch: string, commit: string): boolean => {
+    if (!OBJECT_ID.test(commit)) {
+      throw new GitStepError("Not a commit id.");
+    }
+    const path = fetchBranch(repository, branch);
+    const git = offline(path);
+    const isIn = (id: string, tip: string): boolean => {
+      if (git(["cat-file", "-e", `${id}^{commit}`]).status !== 0) {
+        return false;
+      }
+      const result = git(["merge-base", "--is-ancestor", id, tip]);
+      if (result.status !== 0 && result.status !== 1) {
+        throw new GitStepError("The history of the branch could not be read.");
+      }
+      return result.status === 0;
+    };
+    const tip = `refs/heads/${branch}`;
+    return isIn(commit, tip) || listDerivedRecords(context.projectId, repository).some((record) => record.branch === branch && isIn(record.derived, tip) && isIn(commit, record.source));
+  };
+
   return {
+    branchHolds,
     mirror,
     checkout,
     assertSafeConfig,
@@ -645,6 +671,11 @@ export function fetchBranchFromGitHub(
     git.exportToCheckout(mirrorPath, input.checkoutPath, [`refs/heads/${input.branch}`], () => `refs/remotes/origin/${input.branch}`);
     return null;
   });
+}
+
+/** Whether a branch on GitHub holds a commit, asked of GitHub now. A failure is not a no: the caller must not take it for one. */
+export function gitHubBranchHolds(context: GitNetworkContext, input: { repository: GitHubRepository; branch: string; commit: string }): Outcome<boolean> {
+  return perform(context, "read_branch", (git) => git.branchHolds(input.repository, input.branch, input.commit));
 }
 
 /** A target a review push may write: a valid name, not the default branch in any case, and one the caller lists. */

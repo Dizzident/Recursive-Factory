@@ -18,7 +18,7 @@ import { drainAgentHost, getAgentHostHealth, resumeAfterUpdate } from "@/lib/age
 import { getLogDirectory } from "@/lib/logging/logger";
 import { findInterruptedSessions, recoverInterruptedSessions } from "@/lib/autonomy/recovery";
 import { startWaitingSessions } from "@/lib/autonomy/dispatcher";
-import { noteAgentWorking } from "@/lib/autonomy/turns";
+import { noteAgentTurnEnded, noteAgentWorking } from "@/lib/autonomy/turns";
 import { failureCount } from "@/lib/autonomy/guards";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { getRuntimeSessionById, listRuntimeSessionsForAppSession, updateRuntimeSession } from "@/lib/claude/runtime-session-repo";
@@ -102,8 +102,8 @@ describe("web restart survival", () => {
     await waitUntil(() => lines().some((entry) => entry.stdin), 5000, "the prompt at the process");
 
     const args: string[] = starts()[0]!.args;
-    expect(args[args.indexOf("--disallowedTools") + 1]).toBe("Bash(rm *),Bash(sudo *),Bash(npm run smoke:reviewer-schemas *),Bash(node *smoke-reviewer-schemas.mjs*),Bash(curl *)");
-    expect(lines().find((entry) => entry.stdin)!.stdin).toContain("These are denied in this session: `rm`, `sudo`, `Bash(npm run smoke:reviewer-schemas *)`, `Bash(node *smoke-reviewer-schemas.mjs*)`, `curl`.");
+    expect(args[args.indexOf("--disallowedTools") + 1]).toBe("Bash(rm *),Bash(sudo *),Bash(npm run smoke:reviewer-schemas *),Bash(node *smoke-reviewer-schemas.mjs*),Bash(node *isolation-smoke.js*),Bash(bash *smoke-in-container.sh*),Bash(curl *)");
+    expect(lines().find((entry) => entry.stdin)!.stdin).toContain("These are denied in this session: `rm`, `sudo`, `Bash(npm run smoke:reviewer-schemas *)`, `Bash(node *smoke-reviewer-schemas.mjs*)`, `Bash(node *isolation-smoke.js*)`, `Bash(bash *smoke-in-container.sh*)`, `curl`.");
   });
 
   it("the host receives credentials only, never the app's secrets", async () => {
@@ -257,6 +257,16 @@ describe("recovery and the host (section 27)", () => {
     expect(turnText(session.id)).toMatchObject({ state: "idle", subtype: "success" });
     expect(await startAgentInBackground({ sessionId: session.id, message: "a person's note" }, deps(host))).toMatchObject({ ok: true });
     await waitUntil(() => lines().some((entry) => entry.stdin?.startsWith("a person's note")), 5000, "the note at the process");
+  });
+
+  it("resumes a paused conversation whose turn the drain cut off, although the app recorded all of it", async () => {
+    const { host, session, runtimeSessionId } = await conversationInHost();
+    await host.client.request({ op: "pause", runtimeSessionId, reason: "drain" });
+    const nextOffset = (await host.client.status(runtimeSessionId)).sessions[0]!.nextOffset;
+    await waitUntil(() => getRuntimeSessionById(runtimeSessionId)!.hostLastOffset === nextOffset, 5000, "the app to see everything");
+    noteAgentTurnEnded(session.id, { subtype: "error_during_execution" });
+    expect(turnText(session.id)).toMatchObject({ state: "idle", subtype: "error_during_execution" });
+    expect((await reconcileHost({ client: host.client, resolveEnv: async () => ({}) })).resumed).toEqual([runtimeSessionId]);
   });
 
   it("resumes a paused conversation when the app has not recorded all of it yet", async () => {

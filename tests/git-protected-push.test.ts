@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDb } from "@/lib/db/connection";
 import { PUSH_BRANCH_MOVED, pushReviewBranchToGitHub, setGitRemoteUrlForTests } from "@/lib/git-network";
 import type { GitHubRepository } from "@/lib/git-network";
-import { cloneOrUpdateParentRepository, commitAndPushParent, pushSessionBranch } from "@/lib/git-runtime";
+import { cloneOrUpdateParentRepository, commitAndPushParent, isOnGitHub, pushSessionBranch } from "@/lib/git-runtime";
 import { ensureProjectUnixIdentity, resolveGitNetworkIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import { makeTempDir, PASSABLE_MODE, removeTempDirs } from "./temp";
 
@@ -466,6 +466,19 @@ describe.skipIf(process.getuid?.() === 0)("filtered review push", () => {
     commit(parentPath, { "more.txt": "more\n" });
     expect(push()).toMatchObject({ ok: false, errorDescription: expect.stringContaining("commits the app did not push") });
     expect(remoteHead()).toBe(theirs);
+  });
+
+  it("knows a commit as being on GitHub by the derived copy the app pushed of it, until GitHub's branch is another", () => {
+    setup();
+    const work = commit(parentPath, { "code.txt": "work\n", ".github/workflows/x.yml": "x\n" });
+    held(push());
+    const ask = (id: string) => isOnGitHub({ ...connection, projectId: PROJECT, branch: BRANCH, commit: id });
+    expect(remoteHead()).not.toBe(work);
+    expect(ask(work)).toEqual({ ok: true, value: true });
+    const later = commit(parentPath, { "more.txt": "more\n" });
+    expect(ask(later)).toEqual({ ok: true, value: false });
+    git(remotePath(), "update-ref", `refs/heads/${BRANCH}`, "refs/heads/main");
+    expect(ask(work)).toEqual({ ok: true, value: false });
   });
 
   it("takes the filtered path when GitHub holds a derived commit the rewritten branch does not contain", () => {

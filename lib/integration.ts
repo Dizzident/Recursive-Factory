@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node
 import { basename, dirname, join, resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { carryEscalations, linesForAgent } from "@/lib/autonomy/carried-escalations";
+import { carryEscalations, linesForAgent, linesForReviews } from "@/lib/autonomy/carried-escalations";
 import { reopenQuestion, requestDecision } from "@/lib/autonomy/decisions";
 import { answererKind, MERGED_BY_HAND } from "@/lib/autonomy/who-accepted";
 import { checkRetrySpend } from "@/lib/autonomy/guards";
@@ -12,9 +12,9 @@ import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
-import { findMergeOverrides, pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
-import { holdForUnanswered, reviewMergedChange, whoMergedIt } from "@/lib/integration-review";
-import type { MergeReview } from "@/lib/integration-review";
+import { findMergeOverrides, isOnGitHub, pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
+import { describeEarlierMerge, holdForUnanswered, reviewMergedChange } from "@/lib/integration-review";
+import type { EarlierMerge, MergeReview } from "@/lib/integration-review";
 import { raiseHeldFilesDecision } from "@/lib/held-files-decision";
 import type { GitRuntimeMode, MergeOverrides } from "@/lib/git-runtime";
 import { PUSH_BRANCH_MOVED } from "@/lib/git-network";
@@ -892,7 +892,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       ? { status: 0, stdout: result.value.stdout, stderr: "", timedOut: false }
       : { status: result.completed?.status ?? 1, stdout: result.completed?.stdout ?? "", stderr: result.errorDescription, timedOut: false };
   };
-  const hold = (review: Extract<MergeReview, { verdict: "hold" }>, guarded: string[] | undefined) => holdForPerson(session, tree, review, guarded, present, present && whoMergedIt({ session, before, git: plainGit }, present.commit));
+  const hold = (review: Extract<MergeReview, { verdict: "hold" }>, guarded: string[] | undefined) => holdForPerson(session, tree, review, guarded, present && { ...present, ...describeEarlierMerge({ session, before, git: plainGit }, present.commit), notOnGitHub: notOnGitHub(projectId, present.commit, mode) });
   if (mode !== "mock") {
     const treeRead = git(["rev-parse", "--verify", `${mergedCommit}^{tree}`]);
     tree = treeRead.ok ? treeRead.value.stdout.trim() : "";
@@ -909,12 +909,13 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     }
     if (review.verdict === "changes") {
       restore();
-      const forPerson = linesForAgent(carryEscalations(session.id, review.escalated));
+      const waiting = carryEscalations(session.id, review.escalated);
+      const forPerson = linesForAgent(waiting);
       // As work that is held: a person accepts it when it returns, and its merge is reviewed again whatever was approved.
       if (forPerson.length) setState(session, { status: "merging", personMustAccept: true });
       const requests = [...review.reasons, ...forPerson];
       const detail = requests.map((request) => `- ${request}`).join("\n");
-      return handBack(session, "changes_requested", detail, deps, path, requests[0], [...review.requests, ...forPerson]);
+      return handBack(session, "changes_requested", detail, deps, path, requests[0], [...review.requests, ...linesForReviews(waiting)]);
     }
     if (review.verdict === "hold") {
       const guarded = protectedInMerge(git, before, mergedCommit);
@@ -922,6 +923,13 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       return hold(review, guarded);
     }
     ({ broughtInBy, acceptedCommit, workCommit } = review);
+    const missing = broughtInBy ? notOnGitHub(projectId, broughtInBy, mode) : undefined;
+    if (missing) {
+      const guarded = protectedInMerge(git, before, mergedCommit);
+      restore();
+      const summary = `A person accepted this work, and ${broughtInBy!.slice(0, 12)} brought it into ${INTEGRATION_BRANCH} of the shared checkout, but ${missing}. Agents can write that checkout, so the work is not counted as merged.`;
+      return hold({ verdict: "hold", summary, concerns: getSessionById(session.id)?.integrationState?.reviewRequests ?? [] }, guarded);
+    }
     // The checks run on the merge commit, whatever the review left checked out.
     if (!git(["checkout", "--quiet", "--force", "--detach", mergedCommit]).ok) {
       setState(session, { status: "queued" });
@@ -987,12 +995,13 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       );
     }
   }
-  // What a later carried acceptance may compare against: rf/integration only where this merge left it.
-  if (mode !== "mock" && !broughtInBy) writeMetadataValue(integrationHeadKey(projectId), mergedCommit!);
   // Where nothing was combined, the tip is some other session's merge or commit, and is not put on record as this one's.
   const combined = mode === "mock" || mergedCommit !== before;
+  // What a later carried acceptance may compare against: rf/integration only where a merge of the app left it.
+  if (mode !== "mock" && combined) writeMetadataValue(integrationHeadKey(projectId), mergedCommit!);
   setState(session, { status: "merged", mergedCommit: broughtInBy ?? (combined ? mergedCommit : undefined), acceptedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined });
-  countAsMerged(session, mergedCommit);
+  // Where nothing was combined, the commit the push goes by stays the last one the app itself merged and checked.
+  countAsMerged(session, combined ? mergedCommit : getProjectIntegrationState(projectId).head);
   recordAutopilotEvent({
     projectId,
     ruleId: "session_acceptance",
@@ -1047,14 +1056,43 @@ function whatFollows(guarded: string[] | undefined): { text: string; sendBack: s
 }
 
 /** How a person says that the work was merged by hand, which only a person can. */
-function byHandNote(present: { commit: string; integration: string } | undefined): string {
+function byHandNote(present: AlreadyIn | undefined): string {
   return present
-    ? `Nothing is left to combine: commit ${present.commit} of its branch is in ${INTEGRATION_BRANCH}, now at ${present.integration}. If a person merged the work by hand, "Already merged by hand" records that as your statement and ends the wait. The app does not check it: look first that ${INTEGRATION_BRANCH} holds what the work should have changed.`
+    ? [
+        `Nothing is left to combine: commit ${present.commit} of its branch is in ${INTEGRATION_BRANCH} of the shared checkout, now at ${present.integration}. If a person merged the work by hand, "Already merged by hand" records that as your statement and ends the wait. The app checks only that ${INTEGRATION_BRANCH} on GitHub has the commit: look first that it holds what the work should have changed.`,
+        ...(present.notOnGitHub ? [`Now ${present.notOnGitHub}. While that is so, "Already merged by hand" records nothing.`] : []),
+        ...(present.askedAbout ? [`The app last asked about another commit, ${present.askedAbout}: what the branch has beyond that nobody was asked about.`] : []),
+        !present.guarded ? "The app could not tell whether this work changes protected files, which always need a person." : present.guarded.length ? `It changes protected files, which always need a person: ${namedFiles(present.guarded)}.` : "The app found no protected file changed by it."
+      ].join("\n")
     : `After a merge by hand: choose "Keep it out" here, then "Retry integration" on the session's page. The app then asks again and offers "Already merged by hand".`;
 }
 
+/** Nothing was left to combine: the branch's commit, the rf/integration commit that has it, and what the question says of them. */
+type AlreadyIn = { commit: string; integration: string; notOnGitHub?: string } & EarlierMerge;
+
+const namedFiles = (list: string[]): string => {
+  const { files, omitted } = cleanFileList(list);
+  return `${files.join(", ")}${omitted ? `, and ${omitted} more` : ""}`;
+};
+
+/**
+ * Why rf/integration on GitHub cannot be taken to have a commit; undefined when it has it. Agents can write the shared
+ * checkout and not GitHub's branch. It is no proof of who merged: what an agent wrote is pushed with the app's next merge
+ * (docs/security/threat-model.md, gap 24).
+ */
+function notOnGitHub(projectId: string, commit: string, mode: GitRuntimeMode): string | undefined {
+  const unread = `the app could not read ${INTEGRATION_BRANCH} on GitHub`;
+  const parent = getParentRepositoryByProjectId(projectId);
+  const actor = autopilotActorUserId(projectId);
+  const authorization = parent && actor ? getGithubAuthorization(actor, parent.githubOrg) : undefined;
+  if (!parent || !authorization) return `${unread}: it has no GitHub connection for the project's organisation`;
+  const result = isOnGitHub({ projectId, githubOrg: parent.githubOrg, githubRepoName: parent.githubRepoName, branch: INTEGRATION_BRANCH, commit, accessToken: authorization.accessToken, mode });
+  if (!result.ok) return `${unread}, or it is not there`;
+  return result.value ? undefined : `${INTEGRATION_BRANCH} on GitHub does not have the commit ${commit.slice(0, 12)}`;
+}
+
 /** The work waits for a person, out of the queue, so it is neither reviewed again nor in the way of other sessions. */
-function holdForPerson(session: Session, tree: string, review: Extract<MergeReview, { verdict: "hold" }>, guarded: string[] | undefined, present?: { commit: string; integration: string }, madeBy?: { commit: string; name: string }): IntegrationOutcome {
+function holdForPerson(session: Session, tree: string, review: Extract<MergeReview, { verdict: "hold" }>, guarded: string[] | undefined, present?: AlreadyIn): IntegrationOutcome {
   const projectId = session.projectId;
   // Marked when it is held, not when a person answers: a session resumed without an answer is held work too.
   setState(session, { status: "awaiting_review", heldTree: tree, message: review.summary.split("\n")[0].slice(0, 300), reviewRequests: review.concerns, personMustAccept: true, ...NO_HANDBACK_INFO });
@@ -1072,11 +1110,11 @@ function holdForPerson(session: Session, tree: string, review: Extract<MergeRevi
       options: [
         { id: "send_back", label: "Send it back", description: follows.sendBack },
         { id: "keep_out", label: "Keep it out", description: follows.keepOut },
-        ...(present ? [{ id: MERGED_BY_HAND, label: "Already merged by hand", description: `You state that commit ${present.commit.slice(0, 12)} was merged into ${INTEGRATION_BRANCH} by hand. The work counts as merged on your word. ${madeBy ? `Git names "${madeBy.name}" as the one who made the merge commit ${madeBy.commit.slice(0, 12)}; whoever makes a commit chooses that name.` : "The app found no merge commit that brought it in."}` }] : [])
+        ...(present ? [{ id: MERGED_BY_HAND, label: "Already merged by hand", description: `You state that commit ${present.commit.slice(0, 12)} was merged into ${INTEGRATION_BRANCH} by hand. The work counts as merged on your word. ${present.madeBy ? `Git names "${present.madeBy.name}" as the one who made the merge commit ${present.madeBy.commit.slice(0, 12)}; whoever makes a commit chooses that name.` : "The app found no merge commit that brought it in."}` }] : [])
       ],
       ruleId: "owner_review",
       link: `/projects/${projectId}/sessions/${session.id}`,
-      action: { type: "integration_review", sessionId: session.id, tree, ...(present ? { present } : {}) }
+      action: { type: "integration_review", sessionId: session.id, tree, ...(present ? { present: { commit: present.commit, integration: present.integration } } : {}) }
     });
     if (created || item.status === "open") {
       break;
@@ -1122,7 +1160,8 @@ export async function answerIntegrationReview(sessionId: string, tree: string, o
 
 /**
  * A person's statement that held work was merged by hand, kept as theirs with the commit it is about. Nobody else's counts.
- * Looked at again: the commit is still the branch's and still in rf/integration. What the merge did with its files is not.
+ * Looked at again: the commit is still the branch's, still in rf/integration, and in rf/integration on GitHub. What the
+ * merge did with its files is not.
  */
 function recordMergedByHand(session: Session, item: AttentionItem | undefined, deps: IntegrationDeps): string {
   const { projectId } = session;
@@ -1133,8 +1172,9 @@ function recordMergedByHand(session: Session, item: AttentionItem | undefined, d
   const git = (args: string[]) => runGit({ projectId, cwd: path, args: [...TRUE_HISTORY_CONFIG, "--no-replace-objects", ...args], mode: resolveGitMode(deps.mode) });
   const branch = git(["rev-parse", "--verify", `refs/heads/${handBackBranch(session)}^{commit}`]);
   const isIn = branch.ok && branch.value.stdout.trim() === present.commit && git(["merge-base", "--is-ancestor", present.commit, `refs/heads/${INTEGRATION_BRANCH}`]).ok;
-  if (!isIn) {
-    const changed = `Nothing was recorded: the branch or ${INTEGRATION_BRANCH} is no longer as the question said.`;
+  const missing = isIn ? notOnGitHub(projectId, present.commit, resolveGitMode(deps.mode)) : undefined;
+  if (!isIn || missing) {
+    const changed = missing ? `Nothing was recorded: ${missing}.` : `Nothing was recorded: the branch or ${INTEGRATION_BRANCH} is no longer as the question said.`;
     if (enqueueIntegration(session.id)) return `${changed} The app looks at the merge again.`;
     // Integration is switched off, so nothing would ask again, and "Retry integration" is not offered for held work.
     reopenQuestion(item, `integration_review:${session.id}:${session.integrationState!.heldTree}`);
@@ -1147,7 +1187,7 @@ function recordMergedByHand(session: Session, item: AttentionItem | undefined, d
   refreshBranchState(projectId);
   logger.info("held work counts as merged: a person stated that it was merged by hand", { projectId, sessionId: session.id, commit: present.commit, decisionId: item.id, userId: answer.answeredByUserId });
   emitDispatchEvent(projectId, "integrated");
-  return `Recorded as your statement: commit ${present.commit.slice(0, 12)} was merged into ${INTEGRATION_BRANCH} by hand. The app combined nothing and did not check it.`;
+  return `Recorded as your statement: commit ${present.commit.slice(0, 12)} was merged into ${INTEGRATION_BRANCH} by hand. The app combined nothing and did not check what the merge kept.`;
 }
 
 /** Message sent into the session's own conversation. */

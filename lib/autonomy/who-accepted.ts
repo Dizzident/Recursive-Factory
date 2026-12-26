@@ -6,7 +6,7 @@
 import { describeRule } from "@/lib/autonomy/labels";
 import { personRequest } from "@/lib/autonomy/policy";
 import { getSessionById, getUserById, listAttentionItems, OPERATOR_USER_ID } from "@/lib/mock-db";
-import type { ActorKind, AttentionItem, DecisionRecord, Session, SessionReviewRecord } from "@/lib/types";
+import type { ActorKind, AttentionItem, DecisionRecord, ReviewPoint, Session, SessionReviewRecord } from "@/lib/types";
 
 /**
  * Until the operator had an account of its own, it answered through the owner's (`u-admin`). Those stored answers are
@@ -34,6 +34,12 @@ export function answererKind(answer: DecisionRecord["answer"]): ActorKind {
 
 type Question = Pick<DecisionRecord, "ruleId" | "action">;
 
+/**
+ * Whether only a person's answer settles this point: it says so, or an owner asked for a person and did not itself call
+ * its question ordinary (`ownQuestion`), as in everything older code stored.
+ */
+export const pointNeedsPerson = (point: Pick<ReviewPoint, "kind" | "needsPerson" | "ownQuestion">): boolean => Boolean(point.needsPerson) || (point.kind === "escalate" && !point.ownQuestion);
+
 /** What in a question about finished work, or in what an owner said in it, waits for a person whoever else answers. */
 function personNeededFor(decision: Question | undefined): string | undefined {
   const action = decision?.action;
@@ -41,8 +47,10 @@ function personNeededFor(decision: Question | undefined): string | undefined {
   if (decision!.ruleId.startsWith("hard_stop:")) return `${describeRule(decision!.ruleId)}.`;
   if (action.instructionVersions?.length) return "It changes the instructions planners and builders follow in a way that needs a person.";
   if (action.weakenings?.length || action.securityReview?.some((review) => review.weakened.length)) return "It weakens a security policy, or may.";
-  const point = [...(action.points ?? []), ...(action.waiting ?? [])].find((entry) => entry.needsPerson);
-  return point && `${point.ownerName} named something in it that needs a person.`;
+  // Older code asked an owner's question without storing what the owners said.
+  if (!action.points && decision!.ruleId === "owner_review") return "An owner asked about it, and an earlier version of the app did not record what.";
+  const point = [...(action.points ?? []), ...(action.waiting ?? [])].find(pointNeedsPerson);
+  return point && `${point.ownerName} asked for a person, or named something in it that needs one.`;
 }
 
 export const questionNeedsPerson = (decision: Question | undefined): boolean => personNeededFor(decision) !== undefined;
@@ -62,7 +70,7 @@ export function whyPersonAccepts(decision: Question | undefined): string | undef
   if (own) return own;
   const session = getSessionById(sessionId);
   if (session?.integrationState?.personMustAccept) return "The review of its merge held this work or sent it back before.";
-  if (session?.carriedEscalations?.some((entry) => entry.needsPerson)) return "Something about this work that needs a person is not answered yet.";
+  if (session?.carriedEscalations?.some(pointNeedsPerson)) return "Something about this work that needs a person is not answered yet.";
   // Also when the question is about an earlier turn, or was asked by older code, and does not say so.
   if (session?.agentTurn?.state !== "working" && personRequest(session?.agentTurn?.lastText)) return "The agent itself asked for a person.";
   const beside = listAttentionItems({ projectIds: session ? [session.projectId] : [], status: "open" }).some(
@@ -115,7 +123,7 @@ export function acceptedBy(session: Pick<Session, "id" | "projectId">, record: S
 
 /**
  * The owners whose review of the recorded commit the operator's yes stands in for at the merge: each asked for a person
- * itself, about nothing that needs one, and the accepted question showed that (`ownQuestion`). Undefined, so that every
+ * itself, called its question ordinary, and the accepted question showed that (`ownQuestion`). Undefined, so that every
  * owner is asked, when the operator did not accept that commit, or when the question showed or gave anything else: a request
  * for changes, a review that did not run or saw only a part, what the app itself asked, or another reason.
  */
@@ -123,7 +131,7 @@ export function ownersOperatorAnswered(session: Pick<Session, "id" | "projectId"
   if (acceptedBy(session, record) !== "operator") return undefined;
   const action = completingDecision(session)!.action;
   if (action.type !== "accept_work" || action.otherReason || !action.points?.length) return undefined;
-  if (![...action.points, ...(action.waiting ?? [])].every((point) => point.kind === "escalate" && point.ownQuestion)) return undefined;
+  if (![...action.points, ...(action.waiting ?? [])].every((point) => point.kind === "escalate" && !pointNeedsPerson(point))) return undefined;
   return action.points.filter((point) => point.commit === record!.commit).map((point) => point.ownerId);
 }
 
@@ -145,12 +153,12 @@ export function reviewedCommits(session: Pick<Session, "id" | "projectId">): str
 
 /**
  * Whether the merge has to wait for a person although the session was completed. Work that was held or sent back before
- * (`heldBefore`) needs a person's yes to `commit`, the one being merged; completing the session on its page is none. Other
- * work needs a person's when the accepted question said so.
+ * (`heldBefore`) needs a person's yes to `commit`, the one being merged; completing the session on its page is none, and a
+ * commit that could not be read is never the one the yes was for. Other work needs a person's when the accepted question said so.
  */
 export function waitsForPerson(session: Pick<Session, "id" | "projectId">, heldBefore: boolean, commit: string | undefined): boolean {
   const decision = completingDecision(session);
   if (decision?.action.type !== "accept_work") return heldBefore && getSessionById(session.id)?.completedByDecisionId === null;
   const person = answererKind(decision.answer) === "person";
-  return heldBefore ? !person || decision.action.reviewedCommit !== commit : !person && questionNeedsPerson(decision);
+  return heldBefore ? !person || !commit || decision.action.reviewedCommit !== commit : !person && questionNeedsPerson(decision);
 }

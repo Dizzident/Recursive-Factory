@@ -203,15 +203,15 @@ describe("anything else is a new review", () => {
     expect((await turn(id)).asked).toBe(2);
   });
 
-  it("after an agent took away or replaced the project's own login, so that the call runs on another one", async () => {
+  it("while the project's own login is replaced or gone, so that no call may run, and after a sign-in with another one", async () => {
     signIn("own");
     const id = await reviewed();
     expect((await turn(id)).asked).toBe(0);
     writeProjectClaudeOAuthToken({ ...user(), token: token("planted") });
     expect((await turn(id)).asked).toBe(2);
-    signIn("own");
-    expect((await turn(id)).asked).toBe(2);
     rmSync(resolveProjectClaudeOAuthTokenPath(user().homeDir));
+    expect((await turn(id)).asked).toBe(2);
+    signIn("other");
     expect((await turn(id)).asked).toBe(2);
   });
 

@@ -14,6 +14,8 @@ import { MAX_MATERIAL_CHARS } from "@/lib/playbooks/owner-run";
 import { deliveryRunsFor } from "@/lib/workflows/delivery";
 import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 
+import { ORDINARY } from "./workflows-helpers";
+
 type Verdict = Record<string, unknown>;
 const APPROVE: Verdict = { decision: "approve", summary: "Fine." };
 const CHANGES: Verdict = { decision: "request_changes", summary: "No.", reasons: ["Add the missing check."] };
@@ -36,7 +38,7 @@ const named = (name: string) => listPlaybooks({ projectIds: [PROJECT] }).find((p
 const wholeIn = (prompt: string, of: ChangeSet) => of.files.filter((file) => prompt.includes(`END-OF ${file}`));
 
 /** Security's review with one answer per pass; the last is repeated. A `null` answer is a run that fails. */
-async function review(of: ChangeSet, answers: Array<Verdict | null> = [APPROVE], coverUnseen = true) {
+async function review(of: ChangeSet, answers: Array<Verdict | null> = [APPROVE], coverUnseen = true, owner = "Security") {
   const session = executingSession();
   const seen: ClaudeOneShotInput[] = [];
   const oneShot = async (input: ClaudeOneShotInput) => {
@@ -44,7 +46,7 @@ async function review(of: ChangeSet, answers: Array<Verdict | null> = [APPROVE],
     seen.push(input);
     return answer ? { ok: true as const, text: JSON.stringify(answer), costUsd: 0.01 } : { ok: false as const, code: "process_error" as const, reason: "It crashed." };
   };
-  const match = ownerMatches(PROJECT, of.files).find((entry) => entry.playbook.id === named("Security").id)!;
+  const match = ownerMatches(PROJECT, of.files).find((entry) => entry.playbook.id === named(owner).id)!;
   const decision = await reviewChangeAsOwner(session.id, match, of, { oneShot: oneShot as never, repoRoot: "/nonexistent" }, "", undefined, ...(coverUnseen ? [{ coverUnseen }] : []));
   return { decision, prompts: seen.map((input) => input.prompt), session };
 }
@@ -131,33 +133,74 @@ describe("no further pass", () => {
 
 describe("an owner's own question for a person", () => {
   const big = (file: string) => sized(file, 60_000);
-  it("is marked when it was shown everything and nothing in it needs a person", async () => {
-    expect((await review(change(1, 300), [ASK])).decision).toMatchObject({ decision: "escalate", ownQuestion: true });
+  const OWN: Verdict = { ...ASK, question: ORDINARY };
+  const listed = (more: object) => ({ ...ASK, question: { ...ORDINARY, ...more } });
+  const harmless = { what: "A list has no limit any more.", harmless: true, reason: "The page is cut by its own limit." };
+
+  it("is the operator's to answer when it was shown everything and called it ordinary", async () => {
+    expect((await review(change(1, 300), [OWN])).decision).toMatchObject({ decision: "escalate", ownQuestion: true });
+  });
+
+  it("may name a loosening that Security calls harmless, which another owner cannot", async () => {
+    expect((await review(change(1, 300), [listed({ loosenings: [harmless] })])).decision.ownQuestion).toBe(true);
+    const of = add(change(0, 0), "docs/architecture/notes.md", diffOf("docs/architecture/notes.md", ["+Notes."]));
+    const architect = async (verdict: Verdict) => (await review(of, [verdict], true, "Architect")).decision;
+    expect((await architect(OWN)).ownQuestion).toBe(true);
+    expect((await architect(listed({ loosenings: [harmless] }))).ownQuestion).toBeUndefined();
   });
 
   it.each<[string, ReturnType<typeof change>, Verdict]>([
-    ["was not shown a file in full", add(change(1, 300), "lib/auth/odd.ts", big("lib/auth/odd.ts")), ASK],
-    ["was shown a line with something hidden", add(change(1, 300), "lib/auth/odd.ts", diffOf("lib/auth/odd.ts", [`+-----BEGIN ${"PRIVATE"} KEY-----`, "+BODY"])), ASK],
-    ["names a hard stop", change(1, 300), { ...ASK, summary: "This will delete the user data." }],
-    ["names one in its recommendation", change(1, 300), { ...ASK, recommendation: "Decide whether to delete the user data." }],
-    ["approved, and the app asked", add(change(1, 300), "lib/auth/odd.ts", big("lib/auth/odd.ts")), APPROVE]
-  ])("is not marked when the owner %s", async (_name, of, verdict) => {
+    ["gave no answer about it, as before it was asked for one", change(1, 300), ASK],
+    ["gave one that cannot be read", change(1, 300), { ...ASK, question: "ordinary" }],
+    ["gave an empty one", change(1, 300), { ...ASK, question: {} }],
+    ["gave a list", change(1, 300), { ...ASK, question: [ORDINARY] }],
+    ["called it one for a person", change(1, 300), listed({ kind: "for_a_person" })],
+    ["used another word", change(1, 300), listed({ kind: "Ordinary" })],
+    ["did not say what is made weaker", change(1, 300), listed({ loosenings: undefined })],
+    ["said it in words", change(1, 300), listed({ loosenings: "none" })],
+    ["did not say which hard stops it is about", change(1, 300), listed({ hardStops: undefined })],
+    ["listed a hard stop", change(1, 300), listed({ hardStops: ["deletion"] })],
+    ["listed one it does not know", change(1, 300), listed({ hardStops: ["something"] })],
+    ["found that the work does what one covers", change(1, 300), { ...OWN, hardStops: [{ category: "deletion", finding: "acts", reason: "r" }] } as Verdict],
+    ["listed something made weaker", change(1, 300), listed({ loosenings: [{ ...harmless, harmless: false }] })],
+    ["listed one harmless and one not", change(1, 300), listed({ loosenings: [harmless, { ...harmless, harmless: false }] })],
+    ["called one harmless in words", change(1, 300), listed({ loosenings: [{ ...harmless, harmless: "true" }] })],
+    ["called one harmless without saying why", change(1, 300), listed({ loosenings: [{ ...harmless, reason: " " }] })],
+    ["was not shown a file in full", add(change(1, 300), "lib/auth/odd.ts", big("lib/auth/odd.ts")), OWN],
+    ["was shown a line with something hidden", add(change(1, 300), "lib/auth/odd.ts", diffOf("lib/auth/odd.ts", [`+-----BEGIN ${"PRIVATE"} KEY-----`, "+BODY"])), OWN],
+    ["names a hard stop in words", change(1, 300), { ...OWN, summary: "This will delete the user data." }],
+    ["names one where its words are cut", change(1, 300), { ...OWN, summary: `${"A long summary. ".repeat(200)}This will delete the user data.` }],
+    ["names one in its recommendation", change(1, 300), { ...OWN, recommendation: "Decide whether to delete the user data." }],
+    ["names one in what it calls harmless", change(1, 300), listed({ loosenings: [{ ...harmless, what: "It will delete the user data." }] })],
+    ["approved, and the app asked", add(change(1, 300), "lib/auth/odd.ts", big("lib/auth/odd.ts")), { ...APPROVE, question: ORDINARY }]
+  ])("waits for a person when the owner %s", async (_name, of, verdict) => {
     const { decision } = await review(of, [verdict]);
     expect(decision.decision).toBe("escalate");
     expect(decision.ownQuestion).toBeUndefined();
+    expect(pointsOf({ status: "escalate", decisions: [decision], summary: "", recommendation: "" })).toMatchObject([{ needsPerson: true }]);
   });
 
   it("is not marked on a request for changes", async () => {
-    expect((await review(change(1, 300), [CHANGES])).decision).toMatchObject({ decision: "request_changes" });
-    expect((await review(change(1, 300), [CHANGES])).decision.ownQuestion).toBeUndefined();
+    const { decision } = await review(change(1, 300), [{ ...CHANGES, question: ORDINARY }]);
+    expect(decision).toMatchObject({ decision: "request_changes" });
+    expect(decision.ownQuestion).toBeUndefined();
   });
 
-  it("is not marked when the change may weaken a security policy", async () => {
+  it("waits for a person when the change may weaken a security policy", async () => {
     const file = "docs/security/policy.md";
-    const { decision } = await review(add(change(1, 300), file, diffOf(file, ["-Passwords are always hashed.", "+Passwords need not be hashed."])), [ASK]);
+    const { decision } = await review(add(change(1, 300), file, diffOf(file, ["-Passwords are always hashed.", "+Passwords need not be hashed."])), [OWN]);
     expect(decision.decision).toBe("escalate");
     expect(decision.security!.weakened).toEqual([file]);
-    expect(pointsOf({ status: "escalate", decisions: [decision], summary: "", recommendation: "" } as never)[0].ownQuestion).toBeUndefined();
+    expect(decision.ownQuestion).toBeUndefined();
+    expect(pointsOf({ status: "escalate", decisions: [decision], summary: "", recommendation: "" })).toMatchObject([{ needsPerson: true }]);
+  });
+
+  it("is asked although its owner approved, when that owner listed something made weaker and not harmless", async () => {
+    const weaker = { ...ORDINARY, loosenings: [{ ...harmless, harmless: false }] };
+    const { decision } = await review(change(1, 300), [{ ...APPROVE, question: weaker }]);
+    expect(decision).toMatchObject({ decision: "escalate", summary: expect.stringContaining("The approval does not count") });
+    expect(pointsOf({ status: "escalate", decisions: [decision], summary: "", recommendation: "" })).toMatchObject([{ needsPerson: true }]);
+    expect((await review(change(1, 300), [{ ...APPROVE, question: { ...ORDINARY, loosenings: [harmless] } }])).decision.decision).toBe("approve");
   });
 });
 

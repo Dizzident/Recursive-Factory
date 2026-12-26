@@ -10,6 +10,7 @@ import {
   cloneOrUpdateParentRepository,
   commitAndPushParent,
   fetchRemoteBranch,
+  isOnGitHub,
   pushSessionBranch,
   removeSubmoduleAndCommitParent
 } from "@/lib/git-runtime";
@@ -197,6 +198,32 @@ describe.skipIf(process.getuid?.() === 0)("authenticated git through the git use
     expect(git(parentPath, "rev-parse", "origin/feature")).toBe(first);
     expect(second).not.toBe(first);
     expect(gitUserCommands().some((command) => command.includes("bundle"))).toBe(false);
+  });
+
+  it("says that a branch holds a commit only from what GitHub has now, whatever the checkout says", () => {
+    createRemote("parent");
+    clone();
+    const there = advance("parent", "one.txt", "rf/integration");
+    const ask = (commit: string, branch = "rf/integration") => isOnGitHub({ ...connection, projectId: PROJECT, branch, commit });
+    expect(ask(there)).toEqual({ ok: true, value: true });
+    const first = git(parentPath, "rev-parse", "main");
+    expect(ask(first)).toEqual({ ok: true, value: true });
+
+    // An agent's merge in the checkout, with the refs a push would have left.
+    git(parentPath, "checkout", "-q", "-b", "rf/integration");
+    const own = commitInCheckout("own.txt");
+    git(parentPath, "update-ref", "refs/remotes/origin/rf/integration", own);
+    expect(ask(own)).toEqual({ ok: true, value: false });
+    // Pushed on another branch: the mirror has the commit then, and the branch still does not hold it.
+    expect(pushSession({ branch: "rf/integration" })).toBeDefined();
+    git(parentPath, "checkout", "-q", "-b", "rf/session-s-1");
+    pushSession();
+    expect(ask(own)).toEqual({ ok: true, value: false });
+
+    expect(ask(there, "rf/none")).toMatchObject({ ok: false });
+    expect(ask("--all")).toMatchObject({ ok: false });
+    recorded.failFetchWith = "remote: Repository not found.";
+    expect(ask(there)).toMatchObject({ ok: false });
   });
 
   it("creates no checkout when the fetch for a clone fails, and redacts the key from the error", () => {
