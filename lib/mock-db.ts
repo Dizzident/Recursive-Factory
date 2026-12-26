@@ -4237,7 +4237,7 @@ function recordSessionBranchPush(sessionId: string, record: Omit<SessionBranchPu
  * pushed: commits the agent left there go to rf/session-<id> instead.
  *
  * The operator's or a delegate's account has no connection. Work it accepts in a project it is a member of is pushed
- * with the connection of the first account in `projectActors` that has one. The token goes to the push only.
+ * with the connection of an active administrator, the first in `projectActors` with one. The token goes to the push only.
  */
 export function pushSessionWork(
   sessionId: string,
@@ -4251,7 +4251,7 @@ export function pushSessionWork(
     return undefined;
   }
   const forProject = isNonPersonAccount(actorUserId);
-  const lenders = forProject && hasProjectAccess(actorUserId, project.id) ? projectActors(project.id) : [];
+  const lenders = forProject && hasProjectAccess(actorUserId, project.id) ? projectActors(project.id).filter((user) => user.role === "admin") : [];
   const lender = lenders.find((user) => getGithubAuthorization(user.id, parentRepository.githubOrg));
   const connectionUserId = forProject ? lender?.id : actorUserId;
   const context = { sessionId, projectId: project.id, userId: actorUserId, ...(forProject ? { connectionUserId } : {}) };
@@ -4262,8 +4262,8 @@ export function pushSessionWork(
     const names = lenders.map((user) => user.username).join(", ");
     const missing = !forProject
       ? `your account has no GitHub connection for ${parentRepository.githubOrg}`
-      : names
-        ? `no GitHub connection for ${parentRepository.githubOrg} (looked at: ${names})`
+      : hasProjectAccess(actorUserId, project.id)
+        ? `no active administrator has a GitHub connection for ${parentRepository.githubOrg}${names ? ` (looked at: ${names})` : ""}`
         : "the account that accepted this has no GitHub connection and may not use another here";
     return recordSessionBranchPush(sessionId, {
       status: "skipped",
