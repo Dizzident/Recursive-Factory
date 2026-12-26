@@ -102,11 +102,13 @@ describe("the commit a deploy builds", () => {
     expect(run(again, { RF_MAIN_BRANCH: "release" })).toMatchObject({ status: 1, out: expect.stringContaining("could not be read") });
   });
 
-  it("stops for a checkout whose history is grafted", () => {
-    const { checkout, first, second } = setUp();
-    writeFileSync(join(checkout, ".git/info/grafts"), `${second}\n`);
+  it("stops for a checkout whose history is grafted, which could make any commit look like one of main's", () => {
+    const { checkout, first, second, step } = setUp();
+    // A commit that is not on GitHub, grafted in as a parent of main.
     git(checkout, "checkout", "-q", "--detach", first);
-    expect(run(checkout, { RF_DEPLOY_ROLLBACK: first })).toMatchObject({ status: 1, out: expect.stringContaining("grafts") });
+    const other = step("not on GitHub");
+    writeFileSync(join(checkout, ".git/info/grafts"), `${second} ${other}\n`);
+    expect(run(checkout, { RF_DEPLOY_ROLLBACK: other })).toMatchObject({ status: 1, out: expect.stringContaining("STOPPED: the checkout has grafts") });
   });
 });
 

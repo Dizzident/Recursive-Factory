@@ -238,9 +238,9 @@ function plainLogNames(tokens: readonly Token[]): boolean {
     if (kind !== "word" || !(TELLS.test(text) || LOG_NAME.test(text))) return false;
     const before = tokens[at - 1]?.text;
     if (before === "as" || before === "function" || before === "class") return true;
+    // A declaration or an assignment: only `logger = getLogger(…)`; `emitDispatchEvent` never.
     if (/^(?:const|let|var)$/.test(before ?? "") || (tokens[at + 1]?.text === "=" && before !== ".")) {
-      if (TELLS.test(text)) return true;
-      return !(tokens[at + 1]?.text === "=" && tokens[at + 2]?.text === "getLogger" && tokens[at + 3]?.text === "(");
+      return !LOG_NAME.test(text) || !(tokens[at + 1]?.text === "=" && tokens[at + 2]?.text === "getLogger" && tokens[at + 3]?.text === "(");
     }
     return false;
   });
@@ -414,11 +414,11 @@ function settingsOnly(tokens: readonly Token[]): boolean {
 /** `"SIGKILL"` or `"SIGTERM"`: a signal that ends the process. */
 const isStopSignal = (value: readonly Token[]) => value.length === 1 && value[0].kind === "string" && /^(?:SIGKILL|SIGTERM)$/.test(value[0].text.slice(1, -1));
 
-/** A number above 0, or a field such as `input.timeoutMs`: not `undefined`, `Infinity`, `0` or a name that could be one. */
+/** A finite number above 0, or a field such as `input.timeoutMs`: not `undefined`, `Infinity`, `0` or a name that could be one. */
 function isTimeLimit(value: readonly Token[]): boolean {
-  if (value.length === 1) return value[0].kind === "number" && Number(value[0].text.replace(/_/g, "")) > 0;
+  if (value.length === 1) return value[0].kind === "number" && Number.isFinite(Number(value[0].text.replace(/_/g, ""))) && Number(value[0].text.replace(/_/g, "")) > 0;
   if (value.length < 3 || value.length % 2 === 0) return false;
-  return value.every(({ kind, text }, at) => (at % 2 === 0 ? kind === "word" && !NOT_PLAIN.test(text) && !/^(?:undefined|null|Infinity|NaN)$/.test(text) : /^(?:\.|\?\.)$/.test(text)));
+  return value.every(({ kind, text }, at) => (at % 2 === 0 ? kind === "word" && !NOT_PLAIN.test(text) && !/^(?:undefined|null|Infinity|NaN|POSITIVE_INFINITY|MAX_VALUE|MAX_SAFE_INTEGER)$/.test(text) : /^(?:\.|\?\.)$/.test(text)));
 }
 
 function onlyStricter(place: Place, old: readonly Token[], now: readonly Token[]): boolean {
