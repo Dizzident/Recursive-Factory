@@ -8,12 +8,12 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { UPDATER_OUTCOMES, readUpdaterHistory, readUpdaterStatus } from "@/lib/host-updater/status";
+import { UPDATE_FAILURES, UPDATER_OUTCOMES, readUpdaterHistory, readUpdaterStatus } from "@/lib/host-updater/status";
 
 import { makePassableTempDir } from "./temp";
 
@@ -61,6 +61,10 @@ interface DockerState {
   ctl: string[];
   pruneKeep: string[];
   next: number;
+  /** What the app reports as busy once the backup was taken: work that started during the build. */
+  busyAfterBackup?: string[];
+  /** Every `compose up`: the service, its image and the checkout's commit at that moment. */
+  ups?: { service: string; image: string; head: string }[];
 }
 
 function give(path: string): void {
@@ -91,7 +95,8 @@ function commit(files: Record<string, string>): string {
     mkdirSync(join(origin, name, ".."), { recursive: true });
     writeFileSync(join(origin, name), text);
   }
-  gitIn(origin, "add", "-A");
+  // -f: a test may track a path that .gitignore ignores, as an agent's commit can.
+  gitIn(origin, "add", "-A", "-f");
   gitIn(origin, "commit", "-q", "-m", Object.keys(files).join(" "));
   return gitIn(origin, "rev-parse", "HEAD");
 }
@@ -247,6 +252,7 @@ if (a[0] === "compose") {
       if (js.includes("backup(out)")) {
         if (st.fail.backup) fail();
         st.backups.push({ name: rest[e + 2], version: st.dbVersion });
+        if (st.busyAfterBackup) st.busy = st.busyAfterBackup;
         out((st.fail.backupVersion ? "ok 1" : "ok " + st.dbVersion));
       }
     }
@@ -260,10 +266,12 @@ if (a[0] === "compose") {
     const c = { id: (st.next++).toString(16).padStart(12, "0") + "beef", image: img, running: !(info && info.breaks === "start"), restarts: 0, started: now() };
     st.containers[service] = c;
     st.byId[c.id] = c;
+    const project = a[a.indexOf("--project-directory") + 1];
+    st.ups = (st.ups || []).concat([{ service, image: img, head: require("child_process").execFileSync("git", ["-C", project, "rev-parse", "HEAD"], { encoding: "utf8" }).trim() }]);
     if (service === "app" && info && info.breaks !== "migrate" && info.schema > st.dbVersion) st.dbVersion = info.schema;
     out("");
   }
-  if (cmd === "stop") { const c = st.containers[rest[0]]; if (c) { c.running = false; st.byId[c.id] = c; } out(""); }
+  if (cmd === "stop") { if (st.fail.stop) fail(); const c = st.containers[rest[0]]; if (c) { c.running = false; st.byId[c.id] = c; } out(""); }
   if (cmd === "run") {
     const e = rest.indexOf("-e");
     const js = rest[e + 1];
@@ -333,7 +341,8 @@ beforeEach(() => {
     "docker-compose.yml": "services: {}\n",
     Dockerfile: "FROM scratch\n",
     "lib/mock-db.ts": schema(35),
-    "scripts/check-agent-host-network.sh": `#!/bin/bash\n[ ! -e ${at("fail-network")} ] || exit 1\necho network ok\n`,
+    // Fails as many times as fail-network says.
+    "scripts/check-agent-host-network.sh": `#!/bin/bash\nf=${at("fail-network")}\nif [ -s "$f" ] && [ "$(cat "$f")" -gt 0 ]; then echo $(($(cat "$f") - 1)) > "$f"; exit 1; fi\necho network ok\n`,
     "lib/feature.ts": "export const x = 1;\n"
   });
   const cloned = spawnSync("git", ["clone", "-q", origin, checkout], { encoding: "utf8", env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } as unknown as NodeJS.ProcessEnv });
@@ -459,7 +468,8 @@ describe("before an update", () => {
     ["scripts/deploy-web.sh", "#!/bin/bash\n"],
     ["scripts/check-agent-host-network.sh", "#!/bin/bash\nexit 0\n"],
     [".github/workflows/ci.yml", "on: push\n"],
-    [".github/CODEOWNERS", "* @x\n"]
+    [".github/CODEOWNERS", "* @x\n"],
+    [".data/logs/keep", "x\n"]
   ])("waits for a person when %s changed, and goes on once a person accepted it", (file, text) => {
     install();
     const sha = newer({ [file]: text });
@@ -469,6 +479,54 @@ describe("before an update", () => {
     setDocker((state) => (state.fail.build = true));
     expect(pass()).toBe("rolled_back");
     expect(lastUpdate()).toMatchObject({ to: sha, result: "aborted", reason: "build_failed" });
+  });
+
+  it("never starts anything when an accepted commit makes a folder compose mounts a link", () => {
+    install();
+    mkdirSync(join(origin, ".data"), { recursive: true });
+    symlinkSync(at("home"), join(origin, ".data", "logs"));
+    const sha = newer({ "lib/feature.ts": "export const x = 9;\n" });
+    expect(pass()).toBe("needs_person");
+    expect(run(["--accept", sha]).status).toBe(0);
+    expect(pass()).toBe("rolled_back");
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "aborted", reason: "unsafe_mounts" });
+    expect(dockerCalls().filter((c) => c.a[0] === "build")).toEqual([]);
+    expect(docker().ups ?? []).toEqual([]);
+    expect(gitIn(checkout, "rev-parse", "HEAD")).toBe(deployedSha);
+    expect(existsSync(join(checkout, ".data", "logs"))).toBe(false);
+    expect(pass()).toBe("rolled_back");
+  });
+
+  it("ends the update with the old app untouched when a mounted folder became a link during the build", () => {
+    install();
+    const sha = newer();
+    const script = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(script, `then P_host=changed; fi\n`, `  ln -s ${at("home")} "$DATA_DIR/test-logs"\n`));
+    expect(pass()).toBe("rolled_back");
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "aborted", reason: "unsafe_mounts" });
+    const state = docker();
+    expect(state.ups ?? []).toEqual([]);
+    expect(state.containers.app!).toMatchObject({ image: OLD_APP, running: true });
+  });
+
+  it("starts no container while a mounted folder is a link, also after the switch", () => {
+    install();
+    newer({ "breaks.txt": "login" });
+    const script = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(script, `  P_phase=started\n  save_phase started\n`, `  ln -s ${at("home")} "$DATA_DIR/test-logs"\n`));
+    expect(pass()).toBe("stopped_after_failures");
+    const ups = docker().ups!;
+    expect(ups).toHaveLength(1);
+    expect(ups[0]!.image).not.toBe(OLD_APP);
+    expect(lastUpdate()).toMatchObject({ result: "rollback_failed", reason: "login_page" });
+  });
+
+  it("counts a run whose repository name differs only in letter case", () => {
+    install();
+    const sha = commit({ "lib/feature.ts": "export const x = 5;\n" });
+    ci({ sha, repo: "Example/Factory" }, { sha, branch: "main", repo: "EXAMPLE/factory" });
+    expect(pass()).toBe("up_to_date");
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "deployed" });
   });
 
   it("does not count an acceptance for a later held change", () => {
@@ -625,6 +683,41 @@ describe("waiting for the app to be idle", () => {
     setNow(START - 3600);
     expect(pass()).toBe("gave_up_waiting");
     expect(existsSync(quiesceFile())).toBe(false);
+  });
+
+  it("looks once more right before the switch, counting turns that ended meanwhile, and waits for what started during the build", () => {
+    install();
+    const sha = newer();
+    setDocker((state) => (state.busyAfterBackup = ["merging"]));
+    expect(pass()).toBe("quiescing");
+    const calls = dockerCalls();
+    const backupAt = calls.findIndex((call) => call.a.some((arg) => arg.includes("backup(out)")));
+    const look = calls.slice(backupAt).find((call) => call.a.includes("scripts/host-updater-state.mjs"))!;
+    expect(look.a).not.toContain("--quiet-since");
+    const state = docker();
+    expect(state.ups ?? []).toEqual([]);
+    expect(state.containers.app!.image).toBe(OLD_APP);
+    expect(gitIn(checkout, "rev-parse", "HEAD")).toBe(deployedSha);
+    expect(existsSync(join(stateDir, "phase"))).toBe(false);
+    expect(existsSync(join(stateDir, "history.json")) ? history() : []).toEqual([]);
+    setDocker((s) => {
+      s.busy = [];
+      delete s.busyAfterBackup;
+    });
+    expect(pass()).toBe("up_to_date");
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "deployed" });
+  });
+
+  it("gives up when the app is busy at every switch for longer than the limit", () => {
+    install();
+    newer();
+    setDocker((state) => (state.busyAfterBackup = ["merging"]));
+    expect(pass()).toBe("quiescing");
+    setNow(START + 151 * 60);
+    setDocker((state) => (state.busy = []));
+    expect(pass()).toBe("gave_up_waiting");
+    expect(existsSync(quiesceFile())).toBe(false);
+    expect(docker().ups ?? []).toEqual([]);
   });
 
   it("looks again after asking, and waits for what started in between", () => {
@@ -813,7 +906,7 @@ describe("going back after a failed check", () => {
   ])("goes back when the %s check fails", (check, reason) => {
     install();
     newer();
-    if (check === "network") writeFileSync(at("fail-network"), "");
+    if (check === "network") writeFileSync(at("fail-network"), "1");
     else setDocker((state) => (state.fail.isolation = true));
     expect(pass()).toBe("rolled_back");
     expect(lastUpdate()).toMatchObject({ result: "rolled_back", reason });
@@ -838,14 +931,63 @@ describe("going back after a failed check", () => {
     expect(lastUpdate()).toMatchObject({ hostUpdated: true, result: "rolled_back", reason: "crashed_after_start" });
   });
 
-  it("does not start the earlier version on newer data when the database cannot be put back", () => {
+  it("does not start the earlier version on newer data when the database cannot be put back, but the newer one on hold", () => {
     install();
     newer({ "breaks.txt": "later", "lib/mock-db.ts": schema(36) });
     setDocker((state) => (state.fail.restore = true));
     expect(pass()).toBe("stopped_after_failures");
-    expect(docker().containers.app!.running).toBe(false);
+    const state = docker();
+    expect(state.containers.app!.running).toBe(true);
+    expect(state.containers.app!.image).not.toBe(OLD_APP);
+    expect(state.ups!.filter((up) => up.service === "app" && up.image === OLD_APP)).toEqual([]);
+    expect(state.holds.at(-1)).toMatchObject({ image: state.containers.app!.image, dbVersion: 36 });
     expect(lastUpdate()).toMatchObject({ result: "rollback_failed" });
     expect(pass()).toBe("hand_deploy_seen");
+  });
+
+  it("starts the newer version again, on hold, when the earlier one does not start", () => {
+    install();
+    newer({ "breaks.txt": "login" });
+    // The earlier image is gone from Docker: its start fails.
+    const original = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(original, 'APP_IMAGE="$(tag_of "$P_oldapp")"\n', 'APP_IMAGE="missing:tag"\n'));
+    expect(pass()).toBe("stopped_after_failures");
+    const state = docker();
+    expect(state.containers.app!.running).toBe(true);
+    expect(state.containers.app!.image).not.toBe(OLD_APP);
+    expect(state.holds.at(-1)).toMatchObject({ image: state.containers.app!.image });
+    expect(lastUpdate()).toMatchObject({ result: "rollback_failed", reason: "login_page" });
+  });
+
+  it("leaves the database alone when the newer app cannot be stopped", () => {
+    install();
+    newer({ "breaks.txt": "later", "lib/mock-db.ts": schema(36) });
+    setDocker((state) => (state.fail.stop = true));
+    expect(pass()).toBe("stopped_after_failures");
+    const state = docker();
+    expect(state.restores).toEqual([]);
+    expect(state.dbVersion).toBe(36);
+    expect(lastUpdate()).toMatchObject({ result: "rollback_failed" });
+  });
+
+  it("goes back to the earlier commit before it starts the earlier app, so that the earlier compose file is used", () => {
+    install();
+    const sha = newer({ "breaks.txt": "login" });
+    expect(pass()).toBe("rolled_back");
+    const ups = docker().ups!.filter((up) => up.service === "app");
+    expect(ups.map((up) => [up.image === OLD_APP, up.head])).toEqual([
+      [false, sha],
+      [true, deployedSha]
+    ]);
+  });
+
+  it("stops when the network check fails after going back", () => {
+    install();
+    newer();
+    writeFileSync(at("fail-network"), "2");
+    expect(pass()).toBe("stopped_after_failures");
+    expect(lastUpdate()).toMatchObject({ result: "rollback_failed", reason: "network_check" });
+    expect(docker().containers.app!.image).toBe(OLD_APP);
   });
 
   it("stops after three failed updates in a row until a person clears them", () => {
@@ -913,6 +1055,51 @@ describe("after a crash or power cut", () => {
     expect(docker().containers.app!.image).toBe(OLD_APP);
   });
 
+  it("puts the earlier agent host back after a cut right after the new one replaced it", () => {
+    install();
+    newer({ "agent-host.txt": "h4" });
+    const script = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(script, `  compose_up agent-host || return 1\n`, `  kill -9 $$\n`));
+    run();
+    writeFileSync(at("updater.sh"), script);
+    expect(docker().containers["agent-host"]!.image).not.toBe(OLD_HOST);
+    setDocker((state) => {
+      state.containers.app!.running = false;
+      state.byId[state.containers.app!.id]!.running = false;
+    });
+    expect(pass()).toBe("rolled_back");
+    expect(docker().containers["agent-host"]!.image).toBe(OLD_HOST);
+  });
+
+  it("finishes the agent host's update after a cut right after it was replaced, and records the new one", () => {
+    install();
+    const sha = newer({ "agent-host.txt": "h5" });
+    const script = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(script, `  compose_up agent-host || return 1\n`, `  kill -9 $$\n`));
+    run();
+    writeFileSync(at("updater.sh"), script);
+    expect(pass()).toBe("up_to_date");
+    const state = docker();
+    expect(deployedRecord()).toBe(`${sha} ${state.containers.app!.image} ${state.containers["agent-host"]!.image}`);
+    expect(pass()).toBe("up_to_date");
+  });
+
+  it("keeps the request to start nothing new alive while a long update goes on", () => {
+    install();
+    newer();
+    const script = readFileSync(at("updater.sh"), "utf8");
+    // Ninety minutes pass before the watch (fake time), then a cut once its step is saved.
+    let changed = inject(script, `  P_phase=watch\n`, `  sleep 5400\n`);
+    changed = inject(changed, `  renew_quiesce\n`, `  if [[ "$1" == watch ]]; then kill -9 $$; fi\n`);
+    writeFileSync(at("updater.sh"), changed);
+    run();
+    writeFileSync(at("updater.sh"), script);
+    const asked = JSON.parse(readFileSync(quiesceFile(), "utf8")) as { since: string; until: string };
+    const now = Number(readFileSync(at("now"), "utf8")) * 1000;
+    expect(Date.parse(asked.until)).toBeGreaterThan(now);
+    expect(Date.parse(asked.until) - Date.parse(asked.since)).toBeLessThanOrEqual(3 * 3600_000);
+  });
+
   it("finishes a rollback that was cut, without putting the data back twice", () => {
     install();
     newer({ "breaks.txt": "later", "lib/mock-db.ts": schema(36) });
@@ -932,6 +1119,17 @@ describe("what the script may write", () => {
   it("writes only outcomes the app knows", () => {
     const written = new Set([...source.matchAll(/\breport "?([a-z_]+)\b/g)].map((match) => match[1]));
     expect(written).toEqual(new Set(UPDATER_OUTCOMES));
+  });
+
+  it("gives only reasons the app knows", () => {
+    const reasons = new Set([
+      ...[...source.matchAll(/^\s*rollback ([a-z_]+)$/gm)].map((match) => match[1]),
+      ...[...source.matchAll(/^\s*FAIL=([a-z_]+)$/gm)].map((match) => match[1]),
+      ...[...source.matchAll(/^\s*end_update [a-z_]+ ([a-z_]+) /gm)].map((match) => match[1])
+    ]);
+    reasons.delete("interrupted");
+    expect(reasons).toEqual(new Set(UPDATE_FAILURES.filter((reason) => reason !== "interrupted")));
+    expect(source).toContain('rollback interrupted');
   });
 
   it("refuses to run as root", () => {

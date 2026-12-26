@@ -251,17 +251,16 @@ describe("the open must-ask questions guard", () => {
     expect(openMustAskQuestions(input)).toEqual([expect.objectContaining({ guard: "open_must_ask_question" })]);
   });
 
-  it("ignores a question without must-ask words, and one about other work", () => {
+  it("ignores a question without must-ask words", () => {
     const session = merged(C1);
     const input = { projectId, from: MAIN, to: C1, chain: [C1], sessionIds: [session] };
     patchDecision(ask(`Work from ${session} renames a heading`, "It renames a heading on the page."));
-    patchDecision(ask("Work from s-99999 raises the budget", "It asks to raise the daily budget to $50."));
     expect(openMustAskQuestions(input)).toEqual([]);
   });
 
-  it("finds a question that names a commit of the move", () => {
+  it("finds a must-ask question that names neither a session nor a commit of the move, such as one about a task", () => {
     const input = { projectId, from: MAIN, to: C1, chain: [C1], sessionIds: [] };
-    patchDecision(ask(`Commit ${C1.slice(0, 8)} adds a deploy key`, "It stores a deploy key in the repository."));
+    patchDecision(ask("Task it-1234 adds a deploy key", "It stores a deploy key in the repository."));
     expect(openMustAskQuestions(input)).toHaveLength(1);
   });
 });

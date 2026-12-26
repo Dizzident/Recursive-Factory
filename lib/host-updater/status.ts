@@ -50,7 +50,7 @@ export type UpdaterStatus = { state: "missing" } | { state: "rejected" } | { sta
 export const UPDATE_RESULTS = ["deployed", "rolled_back", "rollback_failed", "aborted"] as const;
 export type UpdateResult = (typeof UPDATE_RESULTS)[number];
 
-/** Why an update did not go through. The same list is in scripts/host-updater.sh (`fail_update`); a test compares them. */
+/** Why an update did not go through: the reasons scripts/host-updater.sh passes to `rollback` and `end_update`; a test compares them. */
 export const UPDATE_FAILURES = [
   "build_failed",
   "interrupted",
@@ -62,7 +62,8 @@ export const UPDATE_FAILURES = [
   "isolation_check",
   "network_check",
   "crashed_after_start",
-  "host_update_failed"
+  "host_update_failed",
+  "unsafe_mounts"
 ] as const;
 export type UpdateFailure = (typeof UPDATE_FAILURES)[number];
 
@@ -78,7 +79,8 @@ export const FAILURE_TEXT: Record<UpdateFailure, string> = {
   isolation_check: "the check that project users cannot reach the git key failed",
   network_check: "the check that the agent host cannot reach the app's port failed",
   crashed_after_start: "the new version stopped or restarted in its first ten minutes",
-  host_update_failed: "the agent host could not be replaced"
+  host_update_failed: "the agent host could not be replaced",
+  unsafe_mounts: "a folder the app mounts from the server's checkout was a link or not the updater's own"
 };
 
 export interface UpdateRecord {

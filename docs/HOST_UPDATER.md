@@ -83,11 +83,11 @@ systemctl --user enable --now recursive-factory-updater.timer
 The timer looks every 5 minutes. When `main` has a newer commit:
 
 - **Minute 0 to CI:** the commit waits until every CI run on it has passed (`ci_waiting`). The updater reads the results from GitHub without a credential.
-- **While the app is busy:** it waits (`busy`). After 60 minutes busy it asks the app to start nothing new (`quiescing`): no new task, merge or agent-host work starts; what runs finishes. After 90 more minutes it gives up and lets the app work again for 3 hours.
+- **While the app is busy:** it waits (`busy`). After 60 minutes busy it asks the app to start nothing new (`quiescing`): no plan, new session, resumed session or new check of finished work starts; what runs finishes, and merges, reviews, scheduled jobs and a person's message to an agent still go on. After 90 more minutes it gives up and lets the app work again for 3 hours.
 - **The app is idle (minute 0 of the update):** free disk is checked, the app is asked to start nothing new for the update's length, and the checkout moves to the commit.
 - **Minutes 0 to about 10:** `docker build` of the new image under a temporary tag. The old app keeps serving.
-- **About 10:** the database is backed up inside the app container (SQLite's backup), and the copy is opened and checked.
-- **About 10, for about a minute:** the app container is replaced with the new image. **This is the only time the app is away**, while the new version starts and upgrades the data. The agent host keeps running, so agents are not touched.
+- **About 10:** the database is backed up inside the app container (SQLite's backup), and the copy is opened and checked. The app is asked once more whether anything runs (a merge, a review, a job or a turn that started during the build); if so, the update stops before the switch and waits again (`quiescing`, and `gave_up_waiting` after 150 minutes).
+- **About 10, for about a minute:** the app container is replaced with the new image. **In a normal update this is the only time the app is away**, while the new version starts and upgrades the data. The agent host keeps running, so agents are not touched.
 - **About 11 to 18:** checks: running, the login page on `127.0.0.1`, the data version, a scheduler job that ran after the start (up to 7 minutes), the agent host, the token isolation check and the network check.
 - **Only if the agent host's code changed:** it is drained (with no turn running, this is quick; it waits up to 12 hours for a turn rather than cut it off), replaced and resumed. Turns pause and resume, as in `AGENT_HOST.md`, "Updating the host".
 - **About 18 to 28:** probation: the same container must keep running without a restart, and the login page must answer.
@@ -95,13 +95,13 @@ The timer looks every 5 minutes. When `main` has a newer commit:
 
 ## When something fails
 
-Any failed check goes back: the newer version holds new tasks in every project, the app stops, the database goes back to the backup **only if its data version changed** (what the newer version wrote is kept as `backups/failed-<time>-<commit>.sqlite` in the data volume), the earlier image starts and holds new tasks again. The page lists the update with its reason, and one notice says what happened and what to do. The commit is never tried again by itself.
+Any failed check goes back: the newer version holds new tasks in every project, the app stops (if it does not stop, the database is left alone and updates stop), the checkout goes back to the earlier commit, the database goes back to the backup **only if its data version changed** (what the newer version wrote is kept as `backups/failed-<time>-<commit>.sqlite` in the data volume), the earlier image starts and holds new tasks again, the earlier agent host comes back if the new one may have replaced it, and the network check runs again. If the database cannot be put back or the earlier version does not start, the newer version starts again with new tasks held, so that one of them runs, and updates stop; if that fails too, the app stays away until a person deploys by hand. The page lists the update with its reason, and one notice says what happened and what to do. The commit is never tried again by itself.
 
 | Message (outcome) | What to do |
 |---|---|
 | The last update failed … (`rolled_back`) | Read the notice. New tasks are held in every project: release the hold on the Autonomy page once you have looked. If the database was put back, records written by the newer version are only in the saved copy. A newer commit on `main` is tried by itself. |
 | Automatic updates stopped after three failed updates (`stopped_after_failures`) | Find out why, then `recursive-factory-updater --clear-failures`. After a failed rollback, first check that the app runs and which version (`docker compose ps`), deploy by hand if needed, then `--record-deployed`. |
-| … changes files that run on the server itself (`needs_person`) | Read the change (`git -C <checkout> diff <recorded>..<commit> -- docker-compose.yml Dockerfile .dockerignore scripts .github`). If you accept it: `recursive-factory-updater --accept <commit>`. |
+| … changes files that run on the server itself (`needs_person`) | Read the change (`git -C <checkout> diff <recorded>..<commit> -- docker-compose.yml Dockerfile .dockerignore scripts .github .data`). Anything tracked under `.data` should be refused: it can replace a folder compose mounts. If you accept it: `recursive-factory-updater --accept <commit>`. Even then nothing starts while a mounted folder is a link (`unsafe_mounts`). |
 | The running version was changed by hand (`hand_deploy_seen`) | `--record-deployed <commit>` after making the checkout match. |
 | main no longer contains the running version (`main_rewritten`) | Someone rewrote `main`. Decide by hand; the updater never goes back by itself. |
 | GitHub CI did not pass (`ci_failed`), waits for CI (`ci_waiting`) | Nothing; a newer commit is tried by itself. |

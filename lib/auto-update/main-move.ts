@@ -77,19 +77,14 @@ export interface MainMoveFinding {
 export type MainMoveGuard = (input: MainMoveGuardInput) => MainMoveFinding[];
 
 /**
- * An open question to a person that the must-ask filter marks, about a session whose merge would reach the default
- * branch or about one of its commits, stands against the move.
+ * Any open question to a person in the project that the must-ask filter marks stands against the move, whatever work it
+ * names: a question can be about the move's work without naming its session or commit (a task, a plan, a feature).
  */
-export const openMustAskQuestions: MainMoveGuard = ({ projectId, chain, sessionIds }) => {
-  const names = [...sessionIds, ...chain.map((commit) => commit.slice(0, 8))];
-  return listAttentionItems({ projectIds: [projectId], status: "open" })
+export const openMustAskQuestions: MainMoveGuard = ({ projectId }) =>
+  listAttentionItems({ projectIds: [projectId], status: "open" })
     .filter((item) => item.kind === "decision")
-    .filter((item) => {
-      const text = [item.title, item.detail, item.recommendation ?? "", item.link ?? ""].join("\n");
-      return names.some((name) => text.includes(name)) && mustAskReason({ texts: [item.detail, item.recommendation ?? ""], titles: [item.title] }) !== undefined;
-    })
-    .map((item) => ({ guard: "open_must_ask_question", reason: `open question ${item.id} about this work is one only a person decides` }));
-};
+    .filter((item) => mustAskReason({ texts: [item.detail, item.recommendation ?? ""], titles: [item.title] }) !== undefined)
+    .map((item) => ({ guard: "open_must_ask_question", reason: `open question ${item.id} is one only a person decides` }));
 
 /**
  * Must-ask guards. Each returns its findings; any finding stops the move. The must-ask guards of the delegate's work add
