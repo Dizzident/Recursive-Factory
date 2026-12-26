@@ -42,7 +42,7 @@ import { mayAttemptHostWork } from "@/lib/agent-host/backoff";
 import { releaseHostConversations } from "@/lib/agent-host/release";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { runInPlanLane } from "@/lib/claude/background-jobs";
-import { generateSessionPlan } from "@/lib/claude/session-plan";
+import { generateSessionPlan, PLAN_MAX_BUDGET_USD } from "@/lib/claude/session-plan";
 import type { OneShotRunner, SessionPlanResult } from "@/lib/claude/session-plan";
 import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
@@ -518,6 +518,8 @@ export interface PlanFacts {
   advice?: AdviceBasis;
   /** Set by the owner review when a reviewer marked a reversal: the plan is not split and planned again by itself. */
   reversal?: boolean;
+  /** A revision reached the planner's spending cap: sent back, its tasks are planned one by one. */
+  revisionStoppedAtCap?: boolean;
 }
 
 export interface PlanningOwners extends PlanConsult {
@@ -632,7 +634,7 @@ function makePlan(
     .then((planned) => planned ?? failed("These tasks are already being planned."));
 }
 
-export type PlanBatchResult = { ok: false; result: DispatchResult & { status: "failed" } } | { ok: true; session: Session; facts: PlanFacts };
+export type PlanBatchResult = { ok: false; result: DispatchResult; reason: string } | { ok: true; session: Session; facts: PlanFacts };
 
 /** One audit entry per task that looks done, so a person can check it. Nothing else changes. */
 function recordPriorWork(projectId: string, sessionId: string, priorWork: readonly PriorWorkReference[]): void {
@@ -649,6 +651,55 @@ function recordPriorWork(projectId: string, sessionId: string, priorWork: readon
   }
 }
 
+const planCapKey = (taskId: string) => `plan-cap:${taskId}`;
+
+/**
+ * A plan reached the planner's spending cap. The same plan again would likely cost as much and stop again, so it is never
+ * retried as it is and nothing counts as a failure: several tasks go back to be planned one by one, and for one task a
+ * person is asked at once. A going-over-budget answer was for this plan, so it is used up.
+ */
+function afterPlanCap(projectId: string, taskIds: string[], costUsd: number | undefined): DispatchResult {
+  const cost = costUsd === undefined ? "Its cost was not reported" : `It cost $${costUsd.toFixed(2)}`;
+  // Declined, merged or taken elsewhere while the plan was written: left as it is.
+  const tasks = taskIds.map((id) => getImprovementTask(id)).filter((task): task is ImprovementTask => task?.status === "queued" && !task.dispatchSessionId && task.dispatchState !== "declined");
+  if (taskIds.length > 1) {
+    for (const task of tasks) {
+      patchImprovementTask(task.id, { planAlone: true, spendApprovedAt: undefined, requeuedAfter: "plan_cap" });
+      incrementAutopilotCounter(requeuedKey(task.id));
+    }
+    const ids = tasks.map((task) => task.id).join(",");
+    recordAutopilotEvent({
+      projectId,
+      ruleId: "task_dispatch",
+      kind: "automatic",
+      summary: `Split ${taskIds.join(", ")}: one plan for all of them reached the spending cap of $${PLAN_MAX_BUDGET_USD}`,
+      outcome: `${cost}, and there is no plan. ${ids ? `${ids} will be planned one by one.` : "None of the tasks is still waiting."}`,
+      refs: { taskIds: taskIds.join(",") }
+    });
+    return { status: "waiting", reason: "One plan for all of these tasks reached its spending cap, so they are planned one by one.", code: "held" };
+  }
+  const [task] = tasks;
+  if (!task) return { status: "idle", reason: "the tasks are no longer queued" };
+  patchImprovementTask(task.id, { dispatchState: "blocked", spendApprovedAt: undefined });
+  incrementAutopilotCounter(planCapKey(task.id));
+  const { item } = requestDecision({
+    projectId,
+    // A new question for each plan that reached the cap: an answered one is never asked again.
+    dedupeKey: `${planCapKey(task.id)}:${getAutopilotCounter(planCapKey(task.id))}`,
+    title: `Its plan reached the spending cap: ${task.description.slice(0, 80)}`,
+    question: `The planner was stopped at its spending cap of $${PLAN_MAX_BUDGET_USD} for one plan, so there is no plan. Plan it again?`,
+    context: `Task ${task.id}: ${task.description}\n\n${cost}. Another plan can cost up to about $${PLAN_MAX_BUDGET_USD} more and may stop at the same point. It is likelier to finish when the task asks for less, or when the planner has a cheaper model or less effort (Playbooks, Models and Effort).`,
+    options: [
+      { id: "approve", label: "Plan it again", description: `Spend up to about $${PLAN_MAX_BUDGET_USD} on another plan for this task.` },
+      { id: "reject", label: "Drop the task", description: "Do not work on this task." }
+    ],
+    ruleId: "escalation",
+    action: { type: "dispatch_tasks", taskIds: [task.id] },
+    basis: { reason: "A plan for this task reached the spending cap, and the app does not pay for the same plan again on its own." }
+  });
+  return { status: "asked", decisionIds: [item.id], code: "decision_pending" };
+}
+
 /** Phase 1: write the plan and create the session that carries it. */
 export async function planBatch(projectId: string, tasks: ImprovementTask[], deps: DispatchDeps = {}, hooks: { onSessionCreated?: () => void } = {}): Promise<PlanBatchResult> {
   const taskIds = tasks.map((task) => task.id);
@@ -656,6 +707,9 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
   const allowedOverBudget = tasks.every((task) => task.spendApprovedAt);
   const brief = buildSessionBrief(tasks);
   const { result: planResult, owners, priorWork } = await makePlan(projectId, tasks, brief, deps);
+  if (!planResult.ok && planResult.stoppedAtCap) {
+    return { ok: false, result: afterPlanCap(projectId, taskIds, planResult.stoppedAtCap.costUsd), reason: planResult.reason };
+  }
   if (!planResult.ok) {
     const limit = noteUsageLimit(planResult.reason);
     // Neither a used-up subscription nor a refused model is the task's fault: it waits, and nothing counts against its
@@ -674,7 +728,7 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
       outcome: planResult.reason,
       refs: { taskIds: taskIds.join(",") }
     });
-    return { ok: false, result: { status: "failed", reason: planResult.reason, taskIds, code: limit ? "usage_limit" : planResult.modelRefused ? "model_refused" : "failures", until: limit?.until.toISOString() } };
+    return { ok: false, reason: planResult.reason, result: { status: "failed", reason: planResult.reason, taskIds, code: limit ? "usage_limit" : planResult.modelRefused ? "model_refused" : "failures", until: limit?.until.toISOString() } };
   }
 
   const session: Session = createSession({ projectId, userId: actor, initialPrompt: brief });
@@ -947,6 +1001,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     });
     if (!revised.ok) {
       logger.warn("could not revise a plan after owner review", context);
+      if (revised.stoppedAtCap) facts = { ...facts, revisionStoppedAtCap: true };
       break;
     }
     // A person may have acted, or a manual plan job may be writing this session's plan, while this revision was made.

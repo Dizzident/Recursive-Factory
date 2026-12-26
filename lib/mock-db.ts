@@ -6221,13 +6221,37 @@ export function setRoleModel(projectId: string, role: ModelRole, choice: ModelCh
 }
 
 /** The app's own note that Claude refused the role's model. False when the setting is another model by now, or is already marked. */
-export function setRoleModelRefused(projectId: string, role: ModelRole, model: string | undefined): boolean {
+export function setRoleModelRefused(projectId: string, role: ModelRole, model: string | undefined, bySettings = false): boolean {
   const project = getProjectById(projectId);
   const setting = project?.roleModels?.[role];
   if (!project || setting?.model !== model || setting?.refusedAt) return false;
   const timestamp = new Date().toISOString();
-  upsertRecord(TYPE_PROJECT, projectId, { ...project, roleModels: { ...project.roleModels, [role]: { ...setting, refusedAt: timestamp } }, updatedAt: timestamp } satisfies Project);
+  upsertRecord(TYPE_PROJECT, projectId, { ...project, roleModels: { ...project.roleModels, [role]: { ...setting, refusedAt: timestamp, ...(bySettings ? { refusedBySettings: true } : {}) } }, updatedAt: timestamp } satisfies Project);
   return true;
+}
+
+/**
+ * Counts a run of the role that a settings file kept from using its model, `ref` once however often it is told, and
+ * returns how many failed so in a row. 0 when the setting is another model by now, or the role is held already.
+ */
+export function countRoleSettingsFailure(projectId: string, role: ModelRole, model: string | undefined, ref: string): number {
+  const project = getProjectById(projectId);
+  const setting = project?.roleModels?.[role];
+  if (!project || setting?.model !== model || setting?.refusedAt) return 0;
+  const refs = [...new Set([...(setting?.settingsFailures?.refs ?? []), ref])];
+  const timestamp = new Date().toISOString();
+  upsertRecord(TYPE_PROJECT, projectId, { ...project, roleModels: { ...project.roleModels, [role]: { ...setting, settingsFailures: { refs, lastAt: timestamp } } }, updatedAt: timestamp } satisfies Project);
+  return refs.length;
+}
+
+/** A run that started after the last such failure used the model: the count starts again. A hold stays until a person saves. */
+export function clearRoleSettingsFailures(projectId: string, role: ModelRole, model: string | undefined, startedAt: string | undefined): void {
+  const project = getProjectById(projectId);
+  const setting = project?.roleModels?.[role];
+  if (!project || !setting?.settingsFailures || setting.model !== model || !startedAt || startedAt < setting.settingsFailures.lastAt) return;
+  const { settingsFailures: _cleared, ...rest } = setting;
+  void _cleared;
+  upsertRecord(TYPE_PROJECT, projectId, { ...project, roleModels: { ...project.roleModels, [role]: rest }, updatedAt: new Date().toISOString() } satisfies Project);
 }
 
 export function patchSession(

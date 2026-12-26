@@ -14,7 +14,7 @@ import type { ClaudeEvent } from "@/lib/claude/types";
 import { modelRefusal, modelSettingsSentence, reportedAnother } from "@/lib/claude/models";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSessionById, patchSession, updateSessionClaudeRuntime } from "@/lib/mock-db";
-import { MODEL_REFUSED, noteRoleModelRefused } from "@/lib/role-models";
+import { MODEL_REFUSED, noteRoleModelRefused, noteRoleModelWorked, noteRoleSettingsRefused } from "@/lib/role-models";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { noteAgentTurnEnded, noteAgentWorking } from "@/lib/autonomy/turns";
 
@@ -94,22 +94,25 @@ export function attachRuntimeRecorder(input: {
       case "result": {
         dropPermissionRequests(runtimeSessionId);
         const failed = event.raw?.is_error === true || (event.subtype !== undefined && event.subtype !== "success");
-        const asked = getSessionById(appSessionId)?.agentModel?.model;
+        const agent = getSessionById(appSessionId)?.agentModel;
+        const asked = agent?.model;
         const refusal = failed ? modelRefusal(event.result, asked) : undefined;
-        if (refusal === "settings") {
-          // Only this session's settings stand in the way: it fails like any other, and the project's work goes on.
+        if (refusal === "settings" && !noteRoleSettingsRefused(input.projectId, "builder", asked, appSessionId)) {
+          // As far as is known only this session's settings stand in the way: it fails like any other, and the project's
+          // work goes on.
           transitionSession(appSessionId, "failed", { errorSummary: modelSettingsSentence(asked) });
           noteAgentTurnEnded(appSessionId, { subtype: MODEL_SETTINGS, text: event.result });
           break;
         }
         if (refusal) {
-          // The session is not finished and has not failed: it goes on once a person chooses another model. Its process
+          // The session is not finished and has not failed: it goes on once a person saves the setting. Its process
           // was started with the refused one, so it ends here (recovery starts a new one when the setting is saved).
           noteAgentTurnEnded(appSessionId, { subtype: MODEL_REFUSED, text: event.result });
-          noteRoleModelRefused(input.projectId, "builder", asked);
+          if (refusal === "refused") noteRoleModelRefused(input.projectId, "builder", asked);
           void Promise.resolve(manager.stop?.()).catch((error: unknown) => logger.warn("could not stop a session whose model was refused", { sessionId: appSessionId, error: serializeError(error) }));
           break;
         }
+        if (!failed) noteRoleModelWorked(input.projectId, "builder", asked, agent?.startedAt);
         const claudeSessionId = event.claudeSessionId || manager.getClaudeSessionId();
         updateRuntimeClaudeSessionId(runtimeSessionId, claudeSessionId);
         updateSessionClaudeRuntime({ sessionId: appSessionId, claudeSessionId });

@@ -244,6 +244,10 @@ describe("the operation list", () => {
     expect((await runOperation({ operation: "retry_plan", targetId: rejected.id }, ctx())).ok).toBe(false);
     expect(getImprovementTask(rejected.id)?.holdUntil).toBeDefined();
 
+    const costly = ready("retry_plan");
+    patchSession(costly.request.targetId as string, { planJob: { ...getSessionById(costly.request.targetId as string)!.planJob!, stoppedAtCap: true } });
+    expect(await runOperation(costly.request, ctx())).toEqual({ ok: false, reason: "Its plan reached the spending cap; a person decides." });
+
     const manual = ready("retry_plan");
     await runOperation(manual.request, ctx());
     expect(planned).toEqual([expect.objectContaining({ requesterId: "u-admin", refinement: "keep" })]);

@@ -105,10 +105,16 @@ export function modelRefusal(text: string | undefined, asked: string | undefined
   return refused ? "refused" : undefined;
 }
 
-/** What a person reads when settings, and not the account, are the likely reason. */
-export function modelSettingsSentence(model: string | undefined): string {
-  return `Claude could not use ${model ? `the model "${model}"` : "its default model"} in this run. The likely cause is a settings file, not the account: "availableModels" or "modelOverrides" there can rule a model out or replace it. An agent can write such a file in its working folder (.claude/settings.json or .claude/settings.local.json), so look at who added it. Only this run is affected; other work goes on.`;
+/** What a person reads when settings, and not the account, are the likely reason. `heldFor`: the setting that waits after repeated failures. */
+export function modelSettingsSentence(model: string | undefined, heldFor?: string): string {
+  const what = `Claude could not use ${model ? `the model "${model}"` : "its default model"}${heldFor ? "" : " in this run"}. The likely cause is a settings file, not the account: "availableModels" or "modelOverrides" there can rule a model out or replace it. An agent can write such a file in its working folder (.claude/settings.json or .claude/settings.local.json), so look at who added it.`;
+  return heldFor
+    ? `${what} It happened in ${SETTINGS_FAILURES_BEFORE_HOLD} runs in a row, so every run may read it, for example because the file was merged. Correct the file, or, if there is none, choose another model for ${heldFor}, and save there.`
+    : `${what} Only this run is affected; other work goes on.`;
 }
+
+/** After this many runs in a row that a settings file kept from using the model, the role waits for a person. */
+export const SETTINGS_FAILURES_BEFORE_HOLD = 2;
 
 /** What a person reads when a model is refused. `setting` names where the model is set. */
 export function modelRefusedSentence(model: string | undefined, setting: string): string {

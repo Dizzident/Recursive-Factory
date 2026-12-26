@@ -17,7 +17,7 @@ import { capText, quote, redactText } from "@/lib/playbooks/text";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { readPackageScripts } from "@/lib/package-scripts";
 import type { PackageScripts } from "@/lib/package-scripts";
-import { getRoleModel, MODEL_REFUSED, noteRoleModelRefused, roleModelHold, roleModelRefusedReason } from "@/lib/role-models";
+import { getRoleModel, MODEL_REFUSED, noteRoleModelRefused, noteRoleModelWorked, noteRoleSettingsRefused, roleModelHold, roleModelRefusedReason } from "@/lib/role-models";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
 import type { ModelUse, PlanSummary, PriorWorkReference, Session, SessionContext } from "@/lib/types";
 
@@ -74,7 +74,7 @@ export interface SessionPlanInput {
 
 export type SessionPlanResult =
   | { ok: true; plan: StructuredPlan; planText: string; summary: PlanSummary; planCommit?: string; planModel?: ModelUse }
-  | { ok: false; reason: string; authUnavailable: boolean; timedOut?: true; /** Claude does not accept the planner's model: every plan would fail the same way. */ modelRefused?: true };
+  | { ok: false; reason: string; authUnavailable: boolean; timedOut?: true; /** Stopped at PLAN_MAX_BUDGET_USD: another plan of the same work would likely cost as much and stop again. */ stoppedAtCap?: { costUsd?: number }; /** Claude does not accept the planner's model: every plan would fail the same way. */ modelRefused?: true };
 
 export type OneShotRunner = (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
 
@@ -482,11 +482,17 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     noteRoleModelRefused(input.projectId, "planner", choice.model);
     return { ok: false, reason: roleModelRefusedReason("planner", choice.model), authUnavailable: false, modelRefused: true };
   }
+  if (!result.ok && result.settingsRefused) {
+    const waits = noteRoleSettingsRefused(input.projectId, "planner", choice.model, crypto.randomUUID());
+    if (waits) return { ok: false, reason: waits, authUnavailable: false, modelRefused: true };
+  }
+  if (result.ok) noteRoleModelWorked(input.projectId, "planner", choice.model, new Date(startedAt).toISOString());
   if (!result.ok && result.stopReason === "budget") {
     return {
       ok: false,
-      reason: `The planner was stopped at its spending cap of $${PLAN_MAX_BUDGET_USD} for one plan, so there is no plan. Split the work into smaller parts, or choose a cheaper model or less effort for the planner under Playbooks, Models and Effort.`,
-      authUnavailable: false
+      reason: `The planner was stopped at its spending cap of $${PLAN_MAX_BUDGET_USD} for one plan, so there is no plan.${result.costUsd === undefined ? "" : ` It cost $${result.costUsd.toFixed(2)}.`} Split the work into smaller parts, or choose a cheaper model or less effort for the planner under Playbooks, Models and Effort.`,
+      authUnavailable: false,
+      stoppedAtCap: { ...(result.costUsd === undefined ? {} : { costUsd: result.costUsd }) }
     };
   }
   if (!result.ok) {

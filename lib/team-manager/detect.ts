@@ -198,8 +198,8 @@ function sessionFindings(projectId: string, sessions: Session[], now: Date): Fin
           state: `job:${job.id}`,
           title: `Planning failed: ${name}`,
           cause: `The last plan proposal failed: ${oneLine(redactText(job.error ?? "no reason recorded"), 200)}`,
-          recommendation: "Propose the plan again, or fix what the error names first.",
-          operation: "retry_plan"
+          recommendation: job.stoppedAtCap ? "Ask for less in one plan, or choose a cheaper model for the planner, then propose the plan again." : "Propose the plan again, or fix what the error names first.",
+          ...(job.stoppedAtCap ? {} : { operation: "retry_plan" as const })
         })
       );
     }

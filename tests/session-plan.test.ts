@@ -90,8 +90,8 @@ describe("what the planner asks of its runner and reports", () => {
   });
 
   it("says when a plan was stopped at its spending cap, and that it is no usage limit", async () => {
-    const result = await generateSessionPlan(baseInput, async () => ({ ok: false, code: "claude_error", stopReason: "budget", reason: "Claude did not finish successfully: the run hit its spend limit (error_max_budget_usd)" }));
-    expect(result).toEqual({ ok: false, authUnavailable: false, reason: expect.stringContaining("The planner was stopped at its spending cap of $5 for one plan, so there is no plan.") });
+    const result = await generateSessionPlan(baseInput, async () => ({ ok: false, code: "claude_error", stopReason: "budget", costUsd: 5.1, reason: "Claude did not finish successfully: the run hit its spend limit (error_max_budget_usd)" }));
+    expect(result).toEqual({ ok: false, authUnavailable: false, reason: expect.stringContaining("The planner was stopped at its spending cap of $5 for one plan, so there is no plan. It cost $5.10."), stoppedAtCap: { costUsd: 5.1 } });
     expect(classifyUsageLimit((result as { reason: string }).reason)).toBeUndefined();
   });
 

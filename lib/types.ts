@@ -65,6 +65,10 @@ export interface RoleModelSetting extends ModelChoice {
   updatedByUserId?: string;
   /** Claude refused this model: the role starts nothing until a person saves the setting again. */
   refusedAt?: string;
+  /** The hold is for repeated failures that point at a settings file, not at the account. */
+  refusedBySettings?: true;
+  /** Runs in a row that such a file kept from using the model: which ones, and when the last failed. */
+  settingsFailures?: { refs: string[]; lastAt: string };
 }
 
 /** What a run was started with. */
@@ -143,7 +147,7 @@ export interface Session {
   /** What the current plan was written with. Absent on plans from before this was recorded. */
   planModel?: ModelUse;
   /** What the agent's latest process was started with: a running process keeps it when the setting changes. */
-  agentModel?: ModelUse;
+  agentModel?: ModelUse & { /** When that process started. */ startedAt?: string };
   /** What the agent is doing, kept across restarts so the autopilot can tell finished work from interrupted work. */
   agentTurn?: AgentTurnState;
   /** Set when the autopilot started this session from queued improvement tasks. */
@@ -170,7 +174,7 @@ export interface Session {
   waitReason?: string;
   /** When an approved session was first queued to start; cleared once it starts. */
   waitingSince?: string;
-  /** When a person was told that its agent has cost a lot; told once a session. */
+  /** When a person was told that it has cost a lot; told once a session. */
   costNoticeAt?: string;
   /**
    * The app closed this plan before it started (status "failed"): it made way for more urgent work after a person said
@@ -202,6 +206,8 @@ export interface PlanJob {
   error?: string;
   /** The failure was a missing Claude login. */
   authUnavailable?: boolean;
+  /** The plan reached its spending cap: only a person proposes it again. */
+  stoppedAtCap?: boolean;
 }
 
 export interface PriorWorkReference {
@@ -497,7 +503,7 @@ export interface ImprovementTask {
   planTimeoutHoldUntil?: string;
   /** A plan for this task must ask a person, because the larger plan it was split from had to. */
   askPlanApproval?: AskPlanApproval;
-  /** Never batched with other tasks: it was split out of a plan that changed too many areas. */
+  /** Never batched with other tasks: it was split out of a plan that changed too many areas or cost too much. */
   planAlone?: boolean;
   /**
    * Design first (lib/autonomy/design-first.ts): the session writes a design record with slices instead of code; when
@@ -511,7 +517,7 @@ export interface ImprovementTask {
   /** When a waiting plan for this task made way for more urgent work. */
   gaveWayAt?: string;
   /** Why the task is waiting in the queue again; cleared when it is planned. */
-  requeuedAfter?: "gave_way" | "split";
+  requeuedAfter?: "gave_way" | "split" | "plan_cap";
   /** A person allowed going over the budget once for this task; cleared when a session is created for it. */
   spendApprovedAt?: string;
   /** What the owners still asked for when a plan for this task ran out of revisions; the next plan's brief carries it. */

@@ -28,7 +28,7 @@ import {
   upsertRuntimeSessionByComposite
 } from "@/lib/claude/runtime-session-repo";
 import { noteAgentWorking } from "@/lib/autonomy/turns";
-import { createAttentionItem, getProjectById, getSessionById, listClaudeUsage, listSessionsForProject, patchSession, recordClaudeUsage } from "@/lib/mock-db";
+import { createAttentionItem, getProjectById, getSessionById, listSessionsForProject, patchSession, recordClaudeUsage, sumClaudeUsage } from "@/lib/mock-db";
 import type { ClaudeRuntimeSessionRow, ClaudeRuntimeSessionStatus } from "@/lib/claude/runtime-session-repo";
 import type { RuntimeManager } from "@/lib/claude/session-store";
 import type { ClaudeEvent, ClaudePermissionRequest, ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
@@ -396,21 +396,21 @@ export function persistRuntimeEvent(runtimeSessionId: string, event: ClaudeEvent
   }
 }
 
-/** Building has no spending cap, so a person is told once when a session's agent has cost this much. */
+/** Building has no spending cap, so a person is told once when a session has cost this much, plans made for it included. */
 export const SESSION_COST_NOTICE_USD = 40;
 
 /** A notice only: the session goes on, and nothing reads the notice to hold work back. */
 function noteSessionCost(appSessionId: string): void {
   const session = getSessionById(appSessionId);
   if (!session || session.costNoticeAt) return;
-  const spent = listClaudeUsage(session.projectId, "").reduce((sum, entry) => (entry.source === "session" && entry.refId === appSessionId ? sum + entry.costUsd : sum), 0);
+  const spent = sumClaudeUsage(session.projectId, "", [appSessionId]);
   if (spent < SESSION_COST_NOTICE_USD) return;
   patchSession(appSessionId, { costNoticeAt: nowIso() });
   createAttentionItem({
     projectId: session.projectId,
     severity: "info",
     title: `Session ${appSessionId} has cost more than $${SESSION_COST_NOTICE_USD}`,
-    detail: `Its agent has cost $${spent.toFixed(2)} so far. The session goes on; this notice stops nothing and comes once a session.`,
+    detail: `It has cost $${spent.toFixed(2)} so far. The session goes on; this notice stops nothing and comes once a session.`,
     recommendation: "Open the session to see what it is working on. You can stop it there.",
     link: `/projects/${session.projectId}/sessions/${appSessionId}`
   });

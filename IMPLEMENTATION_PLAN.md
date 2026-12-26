@@ -1249,6 +1249,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] Past Security reviews can be replayed on another model (`scripts/replay-owner-reviews.mjs`)
 - [ ] The agent host is updated in the same release, or sessions wait for it.
 - [x] Follow-up: a crash or a settings file never holds the planner or builder, an automatic call cannot apply a costlier model or effort, a host that is too old starts no backoff, plans have 50 turns and a $5 cap, and a session that has cost $40 raises one notice (`tests/role-models.test.tsx`, `tests/session-plan.test.ts`)
+- [x] Follow-up: a plan stopped at its $5 cap is split or asked about instead of retried, and two settings-file failures in a row hold the role (`tests/plan-timeout.test.ts`, `tests/role-models.test.tsx`)
 ## it-928: a repeated disk notice updates the open one (s-1568, 2026-12-25)
 
 - [x] it-928 (keys): the app's disk alert passes a key to `createAttentionItem` and updates one open item per filesystem in place

@@ -69,6 +69,8 @@ export type ClaudeOneShotResult =
       code: ClaudeOneShotFailureCode;
       reason: string;
       stopReason?: ClaudeOneShotStopReason;
+      /** A settings file, and not the account, is the likely reason that the model could not be used. */
+      settingsRefused?: true;
       /** Partial spend and tokens, reported even when the run did not finish. */
       costUsd?: number;
       usage?: ClaudeTokenUsage;
@@ -348,7 +350,7 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
         result = { ...outcome, code: "model_refused", reason: modelRefusedSentence(asked, input.modelSetting ?? "this kind of run in the app's code") };
       } else if (!outcome.ok && refusal === "settings") {
         // An ordinary failure of this run: another run may read other settings.
-        result = { ...outcome, reason: modelSettingsSentence(asked) };
+        result = { ...outcome, reason: modelSettingsSentence(asked), settingsRefused: true };
       }
       if (result.ok && reportedAnother(input.model, result.models ?? [])) {
         logger.warn("claude used another model than the one asked for", { ...context, model: input.model, reported: result.models });

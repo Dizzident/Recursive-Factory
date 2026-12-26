@@ -66,7 +66,7 @@ import {
   setSessionPlan
 } from "@/lib/mock-db";
 import { restoreVersionAndSchedule, updatePlaybookAndSchedule } from "@/lib/playbooks/service";
-import { getRoleModel, noteRoleModelRefused, roleModelHold } from "@/lib/role-models";
+import { getRoleModel, noteRoleModelRefused, noteRoleModelWorked, noteRoleSettingsRefused, roleModelHold } from "@/lib/role-models";
 import type { ModelRole } from "@/lib/types";
 import { clearBusyProject, clearQueuedTasks, executingSession, PROJECT } from "./autonomy-helpers";
 import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
@@ -319,6 +319,31 @@ describe("the planner", () => {
     expect(roleModelHold(PROJECT, "planner")).toBeUndefined();
   });
 
+  const settingsRefusal = () => createSessionPlanForTests(PROJECT, cli({ subtype: "success", is_error: true, result: SETTINGS_REFUSAL }).runner);
+
+  it("waits for a person after two such failures in a row, and starts the count again after a plan that worked", async () => {
+    set("planner", "claude-opus-5-6");
+    await settingsRefusal();
+    expect(await createSessionPlanForTests(PROJECT, cli(goodPlan).runner)).toMatchObject({ ok: true });
+    expect(await settingsRefusal()).not.toHaveProperty("modelRefused");
+    expect(roleModelHold(PROJECT, "planner")).toBeUndefined();
+
+    // The second in a row: nothing counts against the task, and the next plan is not paid for.
+    const held = await settingsRefusal();
+    expect(held).toMatchObject({ ok: false, modelRefused: true, reason: expect.stringContaining('"availableModels"') });
+    expect((held as { reason: string }).reason).toContain("the planner under Playbooks, Models and Effort");
+    expect(alerts()).toMatchObject([{ severity: "critical", detail: expect.stringContaining("2 runs in a row"), recommendation: expect.stringContaining("settings files") }]);
+    const next = cli(goodPlan);
+    expect(await createSessionPlanForTests(PROJECT, next.runner)).toMatchObject({ modelRefused: true });
+    expect(next.calls).toHaveLength(0);
+    // Neither the other role nor another project waits.
+    expect(roleModelHold(PROJECT, "builder")).toBeUndefined();
+
+    set("planner", "claude-opus-5-6");
+    expect(roleModelHold(PROJECT, "planner")).toBeUndefined();
+    expect(await settingsRefusal()).not.toHaveProperty("modelRefused");
+  });
+
   it("records the model it really used, the main one and not a helper's, also when nothing is set", async () => {
     const modelUsage = { "claude-haiku-5-5": { costUSD: 0.001, outputTokens: 900 }, "claude-sonnet-5-6": { costUSD: 0.4, outputTokens: 800 } };
     const { runner } = cli({ ...goodPlan, modelUsage });
@@ -377,7 +402,7 @@ describe("the builder", () => {
     expect(started).toMatchObject({ ok: true });
     await idle(session.id);
     expect(starts().map(({ args }) => [flag(args, "--model"), flag(args, "--effort")])).toEqual([["claude-opus-5-6", "high"]]);
-    expect(getSessionById(session.id)!.agentModel).toEqual({ ...OPUS_HIGH, reported: "claude-opus-5-6" });
+    expect(getSessionById(session.id)!.agentModel).toEqual({ ...OPUS_HIGH, reported: "claude-opus-5-6", startedAt: expect.any(String) });
     const spent = () => listClaudeUsage(PROJECT, "2020").find((entry) => entry.refId === session.id);
     await waitUntil(() => Boolean(spent()), 3000, "the ledger entry");
     expect(spent()).toMatchObject(OPUS_HIGH);
@@ -433,6 +458,63 @@ describe("the builder", () => {
     expect(JSON.stringify(getSessionById(session.id))).toContain("An agent can write such a file");
     expect(roleModelHold(PROJECT, "builder")).toBeUndefined();
     expect(alerts()).toHaveLength(0);
+  });
+
+  it("holds the builder after two different sessions in a row, keeps the second, and goes on once the setting is saved", async () => {
+    set("builder", "claude-settings-block", "high");
+    const host = await mockHost();
+    const fail = async () => {
+      const session = executingSession({ idle: false });
+      await startAgentInBackground({ sessionId: session.id }, deps(host));
+      return session;
+    };
+    const first = await fail();
+    await waitUntil(() => getSessionById(first.id)!.status === "failed", 5000, "the first to fail");
+    const second = await fail();
+    await idle(second.id, "model_refused");
+    expect(getSessionById(second.id)!.status).toBe("executing");
+    expect(roleModelHold(PROJECT, "builder")).toContain("2 runs in a row");
+    expect(alerts()).toHaveLength(1);
+    await waitUntil(() => !hasHostOwnedRuntimeForAppSession(second.id), 5000, "the process to end");
+    set("builder", "claude-opus-5-6", "high");
+    const start = vi.fn((input: { sessionId: string; message?: string }) => startAgentInBackground(input, deps(host)));
+    expect(await recoverInterruptedSessions({ start, now: later })).toContainEqual({ sessionId: second.id, outcome: "resumed" });
+    await idle(second.id);
+  });
+
+  it("counts one session's failures once, and only a run that started after the last failure starts the count again", () => {
+    set("builder", "claude-opus-5-6");
+    const refused = (ref: string) => noteRoleSettingsRefused(PROJECT, "builder", "claude-opus-5-6", ref);
+    const worked = (startedAt?: string) => noteRoleModelWorked(PROJECT, "builder", "claude-opus-5-6", startedAt);
+    const [before, after] = [new Date(Date.now() - 60_000).toISOString(), new Date(Date.now() + 60_000).toISOString()];
+    expect([refused("s-a"), refused("s-a"), refused("s-a")]).toEqual([undefined, undefined, undefined]);
+    worked(after);
+    expect(refused("s-b")).toBeUndefined();
+    // Its process read its settings before the failure, so its success says nothing about them.
+    worked(before);
+    worked(undefined);
+    expect(refused("s-c")).toContain("2 runs in a row");
+    // A hold is ended by a person only.
+    worked(after);
+    expect(roleModelHold(PROJECT, "builder")).toBeDefined();
+    set("builder", "claude-sonnet-5-6");
+    // A late failure of the model that was set before does not count against the new one.
+    expect([refused("s-d"), refused("s-e")]).toEqual([undefined, undefined]);
+    const newer = (ref: string) => noteRoleSettingsRefused(PROJECT, "builder", "claude-sonnet-5-6", ref);
+    expect(newer("s-f")).toBeUndefined();
+    // Nor does a success of the earlier model speak for it.
+    worked(after);
+    expect(newer("s-g")).toContain("2 runs in a row");
+  });
+
+  it("starts the builder's count again after a turn that worked", async () => {
+    set("builder", "claude-opus-5-6", "high");
+    noteRoleSettingsRefused(PROJECT, "builder", "claude-opus-5-6", "s-a");
+    const host = await mockHost();
+    const session = executingSession({ idle: false });
+    await startAgentInBackground({ sessionId: session.id }, deps(host));
+    await idle(session.id);
+    expect(noteRoleSettingsRefused(PROJECT, "builder", "claude-opus-5-6", "s-b")).toBeUndefined();
   });
 
   it("does not start on an agent host that would drop the setting, and counts nothing", async () => {
@@ -522,15 +604,16 @@ describe("the cost notice of a session", () => {
   const result = (totalCostUsd: number) => ({ type: "result", subtype: "success", result: "ok", totalCostUsd }) as unknown as ClaudeEvent;
   const notices = () => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.title.includes("has cost more than $40"));
 
-  it("comes once, at $40 of building over all processes, and stops nothing", () => {
+  it("comes once, at $40 for the session over all processes, and stops nothing", () => {
     const session = executingSession({ idle: false });
     const runtime = (id: string) => {
       upsertRuntimeSessionByComposite({ runtimeSessionId: id, userId: "u-admin", projectId: PROJECT, appSessionId: session.id, tabId: id, cwd: "/tmp", snapshotDir: "/tmp", status: "active", started: true });
       return (cost: number) => persistRuntimeEvent(id, result(cost));
     };
     const [first, second] = [runtime("rt-cost-1"), runtime("rt-cost-2")];
-    recordClaudeUsage({ projectId: PROJECT, source: "plan", costUsd: 30, refId: session.id });
-    first(39.99);
+    recordClaudeUsage({ projectId: PROJECT, source: "session", costUsd: 30, refId: "s-another" });
+    recordClaudeUsage({ projectId: PROJECT, source: "plan", costUsd: 1, refId: session.id });
+    first(38.99);
     expect(notices()).toHaveLength(0);
     second(0.02);
     expect(notices()).toMatchObject([{ severity: "info", status: "open", detail: expect.stringContaining("$40.01") }]);
