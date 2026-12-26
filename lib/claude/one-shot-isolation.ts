@@ -71,7 +71,7 @@ const GIT_SETTINGS = [
 ];
 const GIT_ENV: Readonly<Record<string, string>> = {
   GIT_DIR: "/dev/null",
-  // The home of a resumed conversation is the project's, with a .gitconfig agents can write.
+  // The private home has no .gitconfig; this also covers a file named another way (XDG_CONFIG_HOME).
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_COUNT: String(GIT_SETTINGS.length),
   ...Object.fromEntries(GIT_SETTINGS.flatMap(([key, value], index) => [[`GIT_CONFIG_KEY_${index}`, key], [`GIT_CONFIG_VALUE_${index}`, value]]))
@@ -98,9 +98,22 @@ export function hasEnvironmentLogin(env: NodeJS.ProcessEnv): boolean {
   return LOGIN_VARIABLES.some((name) => Boolean(env[name]?.trim()));
 }
 
+/**
+ * Every variable by which a deployment can hold a login, or say where it is used: by family, since a provider has many and
+ * a later CLI may add some. All of `ANTHROPIC_*` is among them: its addresses, headers, profiles and model names belong to
+ * the login they were set for.
+ */
+const LOGIN_FAMILIES = [
+  /^(?:ANTHROPIC|AWS|AZURE|GOOGLE|GCLOUD|GCP|CLOUDSDK|CLOUD_ML|VERTEX)_/i,
+  // The CLI's own tokens, keys, client certificate and the switches that choose a provider; not its token limits.
+  /^CLAUDE_(?:CODE_USE_|.*(?:TOKEN(?!S)|KEY|AUTH|CLIENT_CERT|CREDENTIAL|GATEWAY))/i,
+  // The identity endpoints of the cloud a server runs in.
+  /^(?:MSI|IDENTITY)_(?:ENDPOINT|HEADER|SECRET)$/i
+];
+
 /** The environment without any login, for a call that brings its own or needs none. */
 export function withoutLogins(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(env).filter(([name]) => !LOGIN_VARIABLES.includes(name))) as unknown as NodeJS.ProcessEnv;
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !LOGIN_FAMILIES.some((family) => family.test(name)))) as unknown as NodeJS.ProcessEnv;
 }
 
 export interface PrivateHome {
@@ -143,16 +156,17 @@ export function makePrivateHome(owner: Partial<FileOwner>): PrivateHome {
   };
 }
 
-/**
- * The environment of one call. Without a private home the CLI keeps the project's own home and settings folder, which
- * is only for resuming a conversation that is stored there (see `needsProjectHome` in one-shot.ts).
- */
-export function isolatedEnv(env: NodeJS.ProcessEnv, home: string | undefined): NodeJS.ProcessEnv {
+/** The variables every call is given, whatever its environment holds. */
+export const ISOLATING_VARIABLES: Readonly<Record<string, string>> = { ...ISOLATION_ENV, ...GIT_ENV };
+
+/** The environment of one call, with its private home. */
+export function isolatedEnv(env: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
   return {
     ...env,
-    ...ISOLATION_ENV,
-    ...GIT_ENV,
+    ...ISOLATING_VARIABLES,
     // HOME for the rest the CLI and the programs it starts look up there; CLAUDE_CONFIG_DIR because it would win over HOME.
-    ...(home ? { HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), CLAUDE_CODE_TMPDIR: home } : {})
+    HOME: home,
+    CLAUDE_CONFIG_DIR: join(home, ".claude"),
+    CLAUDE_CODE_TMPDIR: home
   };
 }

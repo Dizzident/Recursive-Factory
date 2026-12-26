@@ -78,6 +78,7 @@ import {
   incrementAutopilotCounter,
   hasUsableSetupRecord,
   listAttentionItems,
+  listAutopilotAudit,
   listImprovementTasks,
   listSessionsForProject,
   patchImprovementTask,
@@ -346,9 +347,11 @@ export async function startOrQueueSession(sessionId: string, deps: DispatchDeps 
     const result = await (deps.startAgent ?? startAgentInBackground)({ sessionId });
     if (!result.ok) {
       patchSession(sessionId, { autoStart: true, waitReason: result.reason, waitingSince });
-      noteUsageLimit(result.reason);
+      const limited = noteUsageLimit(result.reason);
       if (!result.hostOutdated) noteStartFailure(sessionId); // a host that is too old is no failure of this session
-      logger.warn("could not start an approved session", { projectId: session.projectId, sessionId, reason: result.reason });
+      // A fixed word, not the reason: that can be git's or the agent host's own text. The session keeps it as what it waits for.
+      const failure = limited ? "usage_limit" : result.authUnavailable ? "auth_unavailable" : result.modelRefused ? "model_refused" : result.hostOutdated ? "host_outdated" : result.hostUnreachable ? "host_unreachable" : "not_started";
+      logger.warn("could not start an approved session", { projectId: session.projectId, sessionId, failure });
       return "failed";
     }
     clearStartFailure(sessionId);
@@ -738,14 +741,23 @@ const PLAN_FAILURE_SENTENCES = {
   timeout: "The planner did not finish in time.",
   auth_unavailable: "The planner could not sign in to Claude.",
   no_checkout: "No copy of the code could be prepared for the planner.",
+  instructions_unverified: "The project's instruction files (CLAUDE.md, AGENTS.md) could not be read and checked in its git repository, so no plan was asked for.",
   planner_failed: "The planner did not deliver a usable plan."
 };
 
 function describePlanFailure(planned: Extract<SessionPlanResult, { ok: false }>, limited: boolean, noCheckout?: true): { failure: string; said: string } {
   // This reason is one of the app's own sentences (lib/role-models.ts), and it names the setting a person has to change.
   if (planned.modelRefused && !limited) return { failure: "model_refused", said: planned.reason };
-  const failure = limited ? "usage_limit" : planned.timedOut ? "timeout" : planned.authUnavailable ? "auth_unavailable" : noCheckout ? "no_checkout" : "planner_failed";
+  const failure = limited ? "usage_limit" : planned.timedOut ? "timeout" : planned.authUnavailable ? "auth_unavailable" : noCheckout ? "no_checkout" : planned.instructionsUnverified ? "instructions_unverified" : "planner_failed";
   return { failure, said: `${PLAN_FAILURE_SENTENCES[failure]} The delivery run of these tasks holds the details.` };
+}
+
+/** What a person can do about work that keeps failing, by what the app last recorded of planning or starting this task. */
+function retryAdvice(projectId: string, taskId: string): string {
+  const last = listAutopilotAudit(projectId, 500).find((entry) => (entry.refs?.failure || entry.refs?.sessionId) && (entry.refs.taskIds ?? "").split(",").includes(taskId));
+  return last?.refs?.failure === "instructions_unverified"
+    ? `${PLAN_FAILURE_SENTENCES.instructions_unverified} Trying again fails the same way until that repository is repaired; the delivery run of this task names the commit.`
+    : "Trying again may need Claude to be signed in or the plan to be simpler.";
 }
 
 /** Phase 1: write the plan and create the session that carries it. */
@@ -1558,7 +1570,13 @@ export async function startApprovedBatch(sessionId: string, ruleId: string, deps
     ruleId,
     kind: "automatic",
     summary: `Planned and approved the plan for ${titleOfBatch(tasks)}`,
-    outcome: started === "started" ? "Agent started in the background." : `Approved; waiting: ${getSessionById(sessionId)?.waitReason ?? "no free session slot"}`,
+    outcome:
+      started === "started"
+        ? "Agent started in the background."
+        : started === "failed"
+          ? // The reason can be git's or the agent host's own text: it stays with the session.
+            "Approved; the agent could not be started yet and is tried again. The session's page says why."
+          : `Approved; waiting: ${getSessionById(sessionId)?.waitReason ?? "no free session slot"}`,
     refs: { sessionId, taskIds: taskIds.join(",") }
   });
   return {
@@ -1935,7 +1953,7 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
         dedupeKey: `escalate:task:${task.id}`,
         title: `Work keeps failing: ${task.description.slice(0, 80)}`,
         question: "The app tried to start this improvement several times and it failed each time, so it stopped. Try again?",
-        context: `Task ${task.id}: ${task.description}\n\nIt failed ${Math.max(task.dispatchAttempts ?? 0, failureCount("task", task.id))} times in a row (your limit is ${max}). Trying again may need Claude to be signed in or the plan to be simpler.`,
+        context: `Task ${task.id}: ${task.description}\n\nIt failed ${Math.max(task.dispatchAttempts ?? 0, failureCount("task", task.id))} times in a row (your limit is ${max}). ${retryAdvice(projectId, task.id)}`,
         options: [
           { id: "approve", label: "Try again", description: "Put the task back in the queue and reset the failure count." },
           { id: "reject", label: "Drop the task", description: "Do not work on this task." }

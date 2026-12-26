@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 
-import { isolatedEnv, ISOLATION_ARGS, makePrivateHome, MCP_TOOLS } from "@/lib/claude/one-shot-isolation";
+import { isolatedEnv, ISOLATING_VARIABLES, ISOLATION_ARGS, makePrivateHome, MCP_TOOLS } from "@/lib/claude/one-shot-isolation";
 import type { PrivateHome } from "@/lib/claude/one-shot-isolation";
 import { resolveOneShotLogin } from "@/lib/claude/one-shot-login";
 import { modelRefusal, modelRefusedSentence, modelSettingsSentence, reportedAnother } from "@/lib/claude/models";
@@ -35,13 +35,6 @@ export interface ClaudeOneShotInput {
   timeoutMs?: number;
   /** No tools of any kind: the run judges only the text in its prompt. */
   noTools?: boolean;
-  /**
-   * Resume an existing Claude session (e.g. the execution run) so the turn has its full context. Such a call is the one
-   * that keeps the project's own home (`needsProjectHome`).
-   */
-  resumeSessionId?: string;
-  /** With resumeSessionId: branch into a new session instead of appending to the original. */
-  forkSession?: boolean;
   /**
    * JSON Schema the final answer must satisfy (`claude --json-schema`). The CLI validates it and returns
    * `structured_output`; free-form JSON in prose was sometimes malformed (a reflection once closed its object early).
@@ -115,27 +108,33 @@ async function resolveProjectRuntime(projectId: string): Promise<ClaudeOneShotRu
   return { cwd, uid: identity.uid, gid: identity.gid, ...resolveOneShotLogin(projectId, identity) };
 }
 
-/**
- * The one exception to the private home: a conversation to resume is stored in the project's home, which its agents can
- * write. The isolation arguments and variables still apply. Only the session reflection does this; its conversation is
- * itself the agent's, so its answer is no check of that agent's work.
- */
-function needsProjectHome(input: Pick<ClaudeOneShotInput, "resumeSessionId">): boolean {
-  return Boolean(input.resumeSessionId?.trim());
+/** Which tools exist for the run: `--tools` names them all ("" for none), and the rest is denied by name as well. */
+function toolArgs({ noTools }: Pick<ClaudeOneShotInput, "noTools">): string[] {
+  const tools = READ_ONLY_TOOLS.join(",");
+  return [
+    "--tools",
+    // --allowedTools lets the run use them without being asked.
+    ...(noTools ? [""] : [tools, "--allowedTools", tools]),
+    "--disallowedTools",
+    (noTools ? [...READ_ONLY_TOOLS, ...DENIED_TOOLS] : DENIED_TOOLS).join(",")
+  ];
 }
 
 /**
- * What isolates a call: `args` in this order and unbroken among its arguments, `env` in its environment, and whether it
- * gets a private home. The call itself is built from this, so a caller can hold it against what a process is started with.
+ * What isolates a call: `args`, its tools included, in this order and unbroken among its arguments; `env` in its
+ * environment; and that it gets a new home of its own. The call is built from this, so a caller can hold it against what a
+ * process is started with. It does not vouch for the rest, which that caller has to look at itself: that HOME and
+ * CLAUDE_CONFIG_DIR do point to a private home, which login the environment holds, the working folder, and further
+ * arguments, such as folders added with `readDirs` or another `--tools`.
  */
-export function isolationOf(input: Pick<ClaudeOneShotInput, "resumeSessionId">): { args: readonly string[]; env: NodeJS.ProcessEnv; privateHome: boolean } {
-  return { args: ISOLATION_ARGS, env: isolatedEnv({} as NodeJS.ProcessEnv, undefined), privateHome: !needsProjectHome(input) };
+export function isolationOf(input: Pick<ClaudeOneShotInput, "noTools">): { args: readonly string[]; env: NodeJS.ProcessEnv; privateHome: true } {
+  return { args: [...ISOLATION_ARGS, ...toolArgs(input)], env: { ...ISOLATING_VARIABLES } as unknown as NodeJS.ProcessEnv, privateHome: true };
 }
 
 export function buildOneShotArgs(
   input: Pick<
     ClaudeOneShotInput,
-    "noTools" | "readDirs" | "systemPrompt" | "maxTurns" | "resumeSessionId" | "forkSession" | "jsonSchema" | "maxBudgetUsd" | "model" | "effort" | "noSessionPersistence"
+    "noTools" | "readDirs" | "systemPrompt" | "maxTurns" | "jsonSchema" | "maxBudgetUsd" | "model" | "effort" | "noSessionPersistence"
   >
 ): string[] {
   const args = [
@@ -144,12 +143,7 @@ export function buildOneShotArgs(
     "json",
     "--max-turns",
     String(input.maxTurns ?? DEFAULT_MAX_TURNS),
-    ...isolationOf(input).args,
-    // The built-in tools that exist for the run ("" for none); --allowedTools lets it use them without being asked.
-    "--tools",
-    ...(input.noTools ? [""] : [READ_ONLY_TOOLS.join(","), "--allowedTools", READ_ONLY_TOOLS.join(",")]),
-    "--disallowedTools",
-    (input.noTools ? [...READ_ONLY_TOOLS, ...DENIED_TOOLS] : DENIED_TOOLS).join(",")
+    ...isolationOf(input).args
   ];
   if (input.readDirs?.length && !input.noTools) {
     args.push("--add-dir", ...input.readDirs);
@@ -171,12 +165,6 @@ export function buildOneShotArgs(
   }
   if (input.noSessionPersistence) {
     args.push("--no-session-persistence");
-  }
-  if (input.resumeSessionId?.trim()) {
-    args.push("--resume", input.resumeSessionId.trim());
-    if (input.forkSession) {
-      args.push("--fork-session");
-    }
   }
   return args;
 }
@@ -336,21 +324,19 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
   }
 
   const { uid, gid } = runtime;
-  let home: PrivateHome | undefined;
-  if (isolationOf(input).privateHome) {
-    try {
-      home = makePrivateHome({ uid, gid });
-    } catch (error) {
-      logger.error("private home failed", { ...context, error: serializeError(error) });
-      return { ok: false, code: "process_error", reason: "Could not prepare a private folder for Claude." };
-    }
+  let home: PrivateHome;
+  try {
+    home = makePrivateHome({ uid, gid });
+  } catch (error) {
+    logger.error("private home failed", { ...context, error: serializeError(error) });
+    return { ok: false, code: "process_error", reason: "Could not prepare a private folder for Claude." };
   }
-  const env = isolatedEnv(runtime.env, home?.dir);
+  const env = isolatedEnv(runtime.env, home.dir);
   const removeHome = async () => {
     try {
-      await home?.remove();
+      await home.remove();
     } catch (error) {
-      logger.warn("private home not removed", { ...context, folder: home?.dir, error: serializeError(error) });
+      logger.warn("private home not removed", { ...context, folder: home.dir, error: serializeError(error) });
     }
   };
 

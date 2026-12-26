@@ -209,7 +209,7 @@ describe("who is given them", () => {
     // An agent can bring this about, so it must not switch the owner off.
     expect(failureCount("playbook", teamManager().id)).toBe(0);
     const input = { projectId: FACTORY, projectName: "F", prompt: "Add caching", refinement: "", gitMode: "real" as const };
-    expect(await generateSessionPlan({ ...input, checkout: { cwd: repo, baseBranch: "main", baseCommit: start } }, oneShot)).toEqual({ ok: false, reason: expect.stringContaining(UNVERIFIED), authUnavailable: false });
+    expect(await generateSessionPlan({ ...input, checkout: { cwd: repo, baseBranch: "main", baseCommit: start } }, oneShot)).toEqual({ ok: false, reason: expect.stringContaining(UNVERIFIED), authUnavailable: false, instructionsUnverified: true });
     expect(seen).toEqual([]);
   });
 

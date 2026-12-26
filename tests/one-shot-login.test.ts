@@ -55,6 +55,28 @@ describe("the login of a one-shot call", () => {
     expect(notices()).toEqual([]);
   });
 
+  it("is alone in the call: nothing by which the deployment may hold another one stays", async () => {
+    // From the names in the CLI's binary (2.1.358): Anthropic's, each cloud's, and the CLI's own.
+    const held = [
+      ...["API_KEY", "AUTH_TOKEN", "BASE_URL", "CUSTOM_HEADERS", "PROFILE", "CONFIG_DIR", "IDENTITY_TOKEN", "IDENTITY_TOKEN_FILE", "FEDERATION_RULE_ID", "UNIX_SOCKET", "FOUNDRY_API_KEY", "FOUNDRY_AUTH_TOKEN", "BEDROCK_BASE_URL", "AWS_WORKSPACE_ID", "VERTEX_PROJECT_ID"].map((name) => `ANTHROPIC_${name}`),
+      ...["ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "SESSION_TOKEN", "PROFILE", "BEARER_TOKEN_BEDROCK", "SHARED_CREDENTIALS_FILE", "CONTAINER_CREDENTIALS_FULL_URI"].map((name) => `AWS_${name}`),
+      ...["AZURE_CLIENT_ID", "AZURE_FEDERATED_TOKEN_FILE", "GOOGLE_APPLICATION_CREDENTIALS", "GCLOUD_PROJECT", "CLOUDSDK_CONFIG", "CLOUD_ML_REGION", "VERTEX_REGION_CLAUDE_4_0_OPUS", "IDENTITY_ENDPOINT", "IDENTITY_HEADER", "MSI_SECRET"],
+      ...["USE_BEDROCK", "USE_VERTEX", "USE_FOUNDRY", "USE_ANTHROPIC_AWS", "USE_GATEWAY", "SKIP_BEDROCK_AUTH", "OAUTH_REFRESH_TOKEN", "OAUTH_TOKEN_FILE_DESCRIPTOR", "API_KEY_FILE_DESCRIPTOR", "SESSION_ACCESS_TOKEN", "CLIENT_CERT", "CLIENT_KEY"].map((name) => `CLAUDE_CODE_${name}`)
+    ];
+    const kept = ["HTTPS_PROXY", "NODE_EXTRA_CA_CERTS", "CLAUDE_CODE_CERT_STORE", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "TZ"];
+    for (const name of [...held, ...kept]) vi.stubEnv(name, `made-up-${name}`);
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", DEPLOYMENT);
+    store(SAVED);
+    recordProjectLogin(PROJECT, SAVED);
+    const { env } = (await call()).started[0];
+    expect(held.filter((name) => name in env)).toEqual([]);
+    expect(kept.filter((name) => !(name in env))).toEqual([]);
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe(SAVED);
+    // A call on the deployment's login keeps what that login needs.
+    forgetProjectLogin(PROJECT);
+    expect((await call()).started[0].env).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: DEPLOYMENT, AWS_PROFILE: "made-up-AWS_PROFILE" });
+  });
+
   it.each([
     ["CLAUDE_CODE_OAUTH_TOKEN", DEPLOYMENT, "cli_login"],
     ["ANTHROPIC_API_KEY", "made-up-key", "api_key"]

@@ -183,8 +183,7 @@ describe("runSessionReflection", () => {
 
     const input = runner.mock.calls[0]![0];
     expect(input).toMatchObject({ projectId: "p-recursive-core", jsonSchema: REFLECTION_SCHEMA, model: "sonnet", maxBudgetUsd: DEFAULT_REFLECTION_MAX_BUDGET_USD, maxTurns: 10 });
-    expect(input.resumeSessionId).toBeUndefined();
-    expect(input.forkSession).toBeUndefined();
+    expect(JSON.stringify(input)).not.toContain("claude-exec-1");
     expect(input.effort).toBeUndefined();
     expect(input.prompt).toContain("## Original request\n;> Add caching");
     expect(input.prompt).toContain("The tests failed twice.");

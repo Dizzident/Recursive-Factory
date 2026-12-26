@@ -47,7 +47,7 @@ const REQUIRED_ENV = {
   GIT_CONFIG_GLOBAL: "/dev/null"
 };
 /** Any of these would bring back a source of settings, tools or instructions, or widen what may be done. */
-const FORBIDDEN_ARGS = ["--mcp-config", "--plugin-dir", "--plugin-url", "--agents", "--agent", "--permission-mode", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--continue", "--bare"];
+const FORBIDDEN_ARGS = ["--resume", "--fork-session", "--mcp-config", "--plugin-dir", "--plugin-url", "--agents", "--agent", "--permission-mode", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--continue", "--bare"];
 
 interface Call {
   args: string[];
@@ -123,25 +123,28 @@ const READ_ONLY = "Read,Grep,Glob";
 
 describe("isolationOf", () => {
   it.each([
-    ["a call of its own", {}, true],
-    ["a call that resumes a conversation", { resumeSessionId: "c-1" }, false]
-  ])("says what the process of %s is started with", async (_what, input, privateHome) => {
+    ["without tools", { noTools: true }, ["--tools", "", "--disallowedTools"]],
+    ["with read tools", {}, ["--tools", READ_ONLY, "--allowedTools", READ_ONLY, "--disallowedTools"]]
+  ])("says what the process of a call %s is started with, its tools included", async (_what, input, tools) => {
     const isolation = isolationOf(input);
-    expect(isolation.privateHome).toBe(privateHome);
+    expect(isolation.privateHome).toBe(true);
     expect(isolation.args).toEqual(expect.arrayContaining(REQUIRED_ARGS));
+    expect(isolation.args.slice(isolation.args.indexOf("--tools"), -1)).toEqual(tools);
     expect(isolation.env).toMatchObject(REQUIRED_ENV);
     const { calls, run } = recorder();
-    await run({ projectId: PROJECT, prompt: "x", noTools: true, noSessionPersistence: true, ...input });
+    await run({ projectId: PROJECT, prompt: "x", noSessionPersistence: true, ...input });
     const [{ args, env }] = calls;
     const start = args.indexOf(isolation.args[0]);
-    expect(args.slice(start, start + isolation.args.length + 2)).toEqual([...isolation.args, "--tools", ""]);
-    // All that the call adds to the environment it was given: these, and the three that point to the private home.
+    expect(args.slice(start, start + isolation.args.length)).toEqual(isolation.args);
+    // Nothing else says which tools there are.
+    expect([...args.slice(0, start), ...args.slice(start + isolation.args.length)].filter((arg) => /tools/i.test(arg))).toEqual([]);
+    // All that the call adds to the environment it was given: these, and the two beside HOME that point to the private home.
     const given = Object.keys((await runtime()()).env);
     const added = Object.fromEntries(Object.entries(env).filter(([name]) => !given.includes(name)));
     const { CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_TMPDIR: tmp, ...rest } = added;
     expect(rest).toEqual(isolation.env);
-    expect([env.HOME !== projectHome, Boolean(config), Boolean(tmp)]).toEqual([privateHome, privateHome, privateHome]);
-    if (privateHome) expect(config).toBe(join(env.HOME!, ".claude"));
+    expect(env.HOME).not.toBe(projectHome);
+    expect([config, tmp]).toEqual([join(env.HOME!, ".claude"), env.HOME]);
   });
 });
 
@@ -153,16 +156,16 @@ async function owner(run: Run, kind: OwnerRunRecord["kind"]) {
   await executeOwnerRun(record.id, { oneShot: run });
 }
 
-function endedSession(claudeSessionId?: string) {
+function endedSession(claudeSessionId: string) {
   const ended = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Add caching" });
   setSessionPlan(ended.id, "Steps:\n1. Add cache");
   transitionSessionStatus(ended.id, "completed");
-  if (claudeSessionId) updateSessionClaudeRuntime({ sessionId: ended.id, claudeSessionId });
+  updateSessionClaudeRuntime({ sessionId: ended.id, claudeSessionId });
   return ended.id;
 }
 
 /** Every file that starts a one-shot, with each way it does. The list of files is checked below. */
-const CALLERS: Array<{ file: string; what: string; tools: string; projectHome?: true; start: (run: Run) => Promise<unknown> }> = [
+const CALLERS: Array<{ file: string; what: string; tools: string; start: (run: Run) => Promise<unknown> }> = [
   {
     file: "lib/autonomy/policy-intent.ts",
     what: "the second check of hard stops",
@@ -213,18 +216,15 @@ const CALLERS: Array<{ file: string; what: string; tools: string; projectHome?: 
     tools: READ_ONLY,
     start: (run) => generateSessionPlan({ projectId: PROJECT, projectName: "Core", prompt: "Add caching", refinement: "" }, run)
   },
-  { file: "lib/claude/session-reflection.ts", what: "a reflection without a conversation", tools: READ_ONLY, start: (run) => runSessionReflection(endedSession(), run) },
-  // The one exception, see needsProjectHome in lib/claude/one-shot.ts.
-  { file: "lib/claude/session-reflection.ts", what: "a reflection that resumes the conversation", tools: READ_ONLY, projectHome: true, start: (run) => runSessionReflection(endedSession("c-1"), run) }
+  { file: "lib/claude/session-reflection.ts", what: "a reflection on a session that had a conversation", tools: READ_ONLY, start: (run) => runSessionReflection(endedSession("c-1"), run) }
 ];
 
 describe("what every caller's Claude process is started with", () => {
-  it.each(CALLERS)("isolates $what ($file)", async ({ start, tools, projectHome: usesProjectHome }) => {
+  it.each(CALLERS)("isolates $what ($file)", async ({ start, tools }) => {
     const { calls, run } = recorder();
     await start(run);
     expect(calls).toHaveLength(1);
-    expectIsolated(calls[0], { tools, projectHome: usesProjectHome });
-    expect(calls[0].args.includes("--resume")).toBe(Boolean(usesProjectHome));
+    expectIsolated(calls[0], { tools });
     expect(privateHomes()).toEqual([]);
   });
 
@@ -264,7 +264,7 @@ describe("the input options", () => {
     expectIsolated({ args: buildOneShotArgs(input), env: { ...REQUIRED_ENV, ...LOGIN, HOME: projectHome } as unknown as NodeJS.ProcessEnv, cwd: "", homeEntries: [], homeMode: 0 }, { tools, projectHome: true });
 
   it("no option takes any of it away", () => {
-    const every = { systemPrompt: "x", maxTurns: 1, jsonSchema: {}, maxBudgetUsd: 1, model: "haiku", effort: "low" as const, noSessionPersistence: true, resumeSessionId: "c", forkSession: true, readDirs: ["/x"] };
+    const every = { systemPrompt: "x", maxTurns: 1, jsonSchema: {}, maxBudgetUsd: 1, model: "haiku", effort: "low" as const, noSessionPersistence: true, readDirs: ["/x"] };
     isolated(every, READ_ONLY);
     isolated({ ...every, noTools: true }, "");
   });
@@ -310,21 +310,21 @@ describe("git commands the CLI runs in the folder", () => {
     return { folder, git, status, open: { PATH: process.env.PATH, HOME: projectHome } as unknown as NodeJS.ProcessEnv };
   }
 
-  it("read no config an agent wrote, in the folder or in the home of a resumed conversation", () => {
+  it("read no config an agent wrote, in the folder or in the home", () => {
     const { status, open } = planted();
-    expect(status(isolatedEnv(open, undefined))).toEqual([]);
+    expect(status(isolatedEnv(open, projectHome))).toEqual([]);
     expect(status(open)).toEqual(["local", "hook"]);
   });
 
   it("run no named program even when they are given the repository, which is the second layer", () => {
     const { status, open, folder } = planted();
-    expect(status({ ...isolatedEnv(open, undefined), GIT_DIR: join(folder, ".git") })).toEqual([]);
+    expect(status({ ...isolatedEnv(open, projectHome), GIT_DIR: join(folder, ".git") })).toEqual([]);
   });
 
   it("do not read the home's own git config, which is the only one that names a program here", () => {
     const { status, git, open, folder } = planted();
     git("config", "--unset", "core.fsmonitor");
-    const env = isolatedEnv(open, undefined);
+    const env = isolatedEnv(open, projectHome);
     expect(status({ ...env, GIT_CONFIG_COUNT: undefined, GIT_DIR: join(folder, ".git") })).toEqual(["hook"]);
     expect(status({ ...env, GIT_CONFIG_COUNT: undefined })).toEqual([]);
     expect(status(open)).toEqual(["global", "hook"]);

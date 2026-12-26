@@ -50,7 +50,8 @@ with `kind` one of `attention | improvement | info` and `severity` one of `info 
 ### Checking the schemas against the real CLI
 
 ```
-bash scripts/smoke-in-container.sh                  # everything, in a throwaway container on the server: 9 calls
+docker build -t recursive-factory:check .           # in a checkout of the version to check
+RF_SMOKE_IMAGE=recursive-factory:check bash scripts/smoke-in-container.sh  # everything, in a throwaway container: 9 calls
 npm run smoke:reviewer-schemas -- --isolation-only  # only what the app's one-shot calls load: 3 calls
 npm run smoke:reviewer-schemas                      # that, then the schemas: 9 calls
 npm run smoke:reviewer-schemas -- --record          # the same, and write the fixtures
@@ -61,9 +62,11 @@ are not in the app's cost ledger and that the autopilot budgets (`lib/autonomy/g
 below do not stop a session. Sessions deny two command patterns for it (`DEFAULT_DISALLOWED_TOOLS`), which do not catch
 every way of running it, so the written rule stays.
 
-On the server, use the first form: the guards below refuse every account there that can list the app's data folder. It
-prints the cost, asks for the token (from `claude setup-token`; it is not shown) and starts a container from the app's
-image, which must have been built from the code to check. The container gets no volume, `.env` file or port and is on
+On the server, use the first form: the guards below refuse every account there that can list the app's data folder. Build
+the image under its own tag. Never build over `recursive-factory:local`: the running app and agent host use that tag, so
+the next time either is recreated it would run the version being checked. Without `RF_SMOKE_IMAGE` the script checks
+`recursive-factory:local` as it is; it refuses any image that does not hold the isolation code. It prints the cost, asks
+for the token (from `claude setup-token`; it is not shown) and starts a container from the image. The container gets no volume, `.env` file or port and is on
 Docker's default network, not the app's, so the app has no name there; what the server publishes on its network can
 still be reached. The token goes in through standard input only. Inside, the check runs as a new account with an empty
 home, under the same guards, and the container is removed at the end or on Ctrl-C.
@@ -89,7 +92,7 @@ instruction file was loaded is read from the size of the prompt that the CLI rep
 what a tool could read, from the results it reports. Neither rests on what the model says. Each check has its own line,
 and the first call with a failed check is the last isolation call. A line that begins with `NOT CONFIRMED` was not
 checked, and the run then ends with an error, as for a failure: outside the container the account's own home always is
-one. They do not cover: a reflection that resumes a conversation, settings an administrator installs, plugins, a short
+one. They do not cover: settings an administrator installs, plugins, a short
 text loaded without the model naming it (under about 500 tokens, or 8,000 in the call with tools), or later versions of
 the CLI. The remaining six calls, one per playbook and
 four for the owners' schemas, get no file, shell or web tool and no MCP server, which the CLI's init event must confirm.

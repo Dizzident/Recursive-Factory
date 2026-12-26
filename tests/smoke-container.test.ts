@@ -17,11 +17,12 @@ function command(bin: string, name: string, script: string) {
   writeFileSync(join(bin, name), `#!/bin/bash\n${script}\n`);
   chmodSync(join(bin, name), 0o755);
 }
-function setup(run = "cat > stdin.txt; exit 0", inspect = "exit 0") {
+/** `run`: the check's own container; `holds`: the look into the image before it, which the wrapper starts without a network. */
+function setup(run = "cat > stdin.txt; exit 0", inspect = "exit 0", holds = "exit 0") {
   const dir = makeTempDir("rf-smoke-box-");
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  command(bin, "docker", `cd "${dir}"; echo "$*" >> args.txt; env >> env.txt\ncase "$1" in image) ${inspect};; rm) exit 0;; run) ${run};; esac`);
+  command(bin, "docker", `cd "${dir}"; echo "$*" >> args.txt; env >> env.txt\ncase "$1" in image) ${inspect};; rm) exit 0;; run) case "$*" in *"--network none"*) ${holds};; *) ${run};; esac;; esac`);
   const read = (name: string) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : "");
   return { dir, bin, read, env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir } as unknown as NodeJS.ProcessEnv };
 }
@@ -33,9 +34,12 @@ describe("scripts/smoke-in-container.sh", () => {
     // As `bash -x`, which prints every line it runs.
     const run = spawnSync("bash", ["-x", WRAPPER], { env: { ...withLogin(env), SESSION_SECRET: "made-up", RF_DB_PATH: "/made/up" }, encoding: "utf8", input: "" });
     expect(run.status).toBe(0);
-    const [inspect, started, removed, ...more] = read("args.txt").trim().split("\n");
+    const [inspect, looked, started, removed, ...more] = read("args.txt").trim().split("\n");
     const name = /--name (rf-smoke-\d+-\d+) /.exec(started)?.[1];
     expect([inspect, removed, more]).toEqual(["image inspect recursive-factory:local", `rm --force ${name}`, []]);
+    expect(looked).toBe(
+      "run --rm --pull never --network none --log-driver none --entrypoint /bin/sh recursive-factory:local -c test -f /app/dist/isolation-smoke.js && test -f /app/scripts/smoke-container-entry.sh"
+    );
     // The whole command: no volume, variable, .env file, port or name of the app's network.
     expect(started).toBe(
       `run --rm --interactive --init --name ${name} --pull never --network bridge --security-opt no-new-privileges --log-driver none --entrypoint /bin/sh recursive-factory:local /app/scripts/smoke-container-entry.sh`
@@ -51,7 +55,7 @@ describe("scripts/smoke-in-container.sh", () => {
     expect(lines[0]).toBe(costLine(Number(calls)));
     const { env } = setup("exit 0", "echo inspected >&2; exit 1");
     const run = spawnSync("bash", [WRAPPER], { env: withLogin(env), encoding: "utf8" });
-    expect(run.stdout.split("\n")[0]).toBe(`Cost: ${calls} real calls on haiku, each capped at $${cap}, so about $${most} at most, on the Claude login you give.`);
+    expect(run.stdout.split("\n")[0]).toBe(`Cost: ${calls} real calls on haiku, each capped at $${cap}, so about $${most} at most (a call can go slightly over its cap), on the Claude login you give.`);
   });
 
   it("asks for the login when the shell has none, without showing it", () => {
@@ -62,15 +66,35 @@ describe("scripts/smoke-in-container.sh", () => {
   });
 
   it.each([
-    ["an argument", ["--record"], TOKEN, "exit 0", 2, "usage:"],
-    ["no image", [], TOKEN, "exit 1", 1, "is not on this server"],
-    ["something that is not a token", [], "sk-ant-api03-made-up-key-of-another-kind", "exit 0", 1, "That is not a token"]
-  ])("starts nothing with %s", (_what, args, login, inspect, status, message) => {
-    const { env, read } = setup("exit 0", inspect);
+    ["an argument", ["--record"], TOKEN, "exit 0", "exit 0", 2, "usage:"],
+    ["no image", [], TOKEN, "exit 1", "exit 0", 1, "is not on this server. Build the version to check under its own tag, never recursive-factory:local"],
+    ["an image without the isolation code", [], TOKEN, "exit 0", "exit 1", 1, "recursive-factory:local does not hold the isolation code and its check, or could not be started. Build the version to check under its own tag"],
+    ["something that is not a token", [], "sk-ant-api03-made-up-key-of-another-kind", "exit 0", "exit 0", 1, "That is not a token"]
+  ])("starts no check with %s", (_what, args, login, inspect, holds, status, message) => {
+    const { env, read } = setup("exit 0", inspect, holds);
     const run = spawnSync("bash", [WRAPPER, ...args], { env: withLogin(env, login), encoding: "utf8" });
     expect([run.status, run.stderr]).toEqual([status, expect.stringContaining(message)]);
     expect(run.stdout + run.stderr).not.toContain(login);
-    expect(read("args.txt")).not.toContain("run ");
+    expect(read("args.txt")).not.toContain("--interactive");
+  });
+
+  it("looks for files the image really gets", () => {
+    const named = [...readFileSync(WRAPPER, "utf8").matchAll(/test -f \/app\/(\S+?)'?(?= |$)/gm)].map((match) => match[1]);
+    expect(named).toEqual(["dist/isolation-smoke.js", "scripts/smoke-container-entry.sh"]);
+    expect(readFileSync(join(ROOT, "scripts", "build-agent-host.mjs"), "utf8")).toContain('"isolation-smoke.js": "lib/claude/isolation-smoke.ts"');
+    expect(existsSync(ENTRY)).toBe(true);
+  });
+
+  it("checks another image when it is named, and says so the same way everywhere", () => {
+    const { env, read } = setup();
+    expect(spawnSync("bash", [WRAPPER], { env: { ...withLogin(env), RF_SMOKE_IMAGE: "recursive-factory:check" }, encoding: "utf8" }).status).toBe(0);
+    expect(read("args.txt")).not.toContain("recursive-factory:local");
+    for (const file of [WRAPPER, join(ROOT, "docs", "PLAYBOOKS.md")]) {
+      const text = readFileSync(file, "utf8");
+      expect(text, file).toContain("docker build -t recursive-factory:check .");
+      expect(text, file).toContain("RF_SMOKE_IMAGE=recursive-factory:check bash scripts/smoke-in-container.sh");
+      expect(text, file).not.toMatch(/docker compose build/);
+    }
   });
 
   it("ends as the check in the container ended", () => {

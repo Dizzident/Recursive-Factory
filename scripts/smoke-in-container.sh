@@ -2,7 +2,10 @@
 # Runs the paid Claude smoke check (docs/PLAYBOOKS.md) in a throwaway container of the app's image. A person runs it, on
 # the server, never an agent:
 #
-#   bash scripts/smoke-in-container.sh
+#   docker build -t recursive-factory:check .
+#   RF_SMOKE_IMAGE=recursive-factory:check bash scripts/smoke-in-container.sh
+#
+# in a checkout of the version to check. Without RF_SMOKE_IMAGE it checks the image the app runs on.
 #
 # The container gets no volume, no .env file, no port and no app secret, and is not on the app's network. The Claude
 # login goes in through its standard input only: not as an argument, a variable of the container or a file, so neither
@@ -20,15 +23,24 @@ if [ "$#" -ne 0 ]; then
 fi
 
 # The same numbers as `costLine` in lib/claude/isolation-smoke.ts, which prints them again (tests/smoke-container.test.ts).
-echo "Cost: 9 real calls on haiku, each capped at \$0.05, so about \$0.45 at most, on the Claude login you give."
+echo "Cost: 9 real calls on haiku, each capped at \$0.05, so about \$0.45 at most (a call can go slightly over its cap), on the Claude login you give."
 
 login="${CLAUDE_CODE_OAUTH_TOKEN:-}"
 # So that docker does not get it in its environment.
 unset CLAUDE_CODE_OAUTH_TOKEN
 
-if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  echo "The image $IMAGE is not on this server. Build the version to check under its own tag, never recursive-factory:local, which the running app uses: docker build -t recursive-factory:check . && RF_SMOKE_IMAGE=recursive-factory:check bash scripts/smoke-in-container.sh" >&2
+refuse() {
+  echo "$1 Build the version to check under its own tag, never recursive-factory:local, which the running app uses: docker build -t recursive-factory:check . && RF_SMOKE_IMAGE=recursive-factory:check bash scripts/smoke-in-container.sh" >&2
   exit 1
+}
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  refuse "The image $IMAGE is not on this server."
+fi
+# An image from before the isolation would be paid for and show nothing about it. Asked before the login is, without a
+# network and without the image's own start script.
+if ! docker run --rm --pull never --network none --log-driver none --entrypoint /bin/sh "$IMAGE" \
+  -c 'test -f /app/dist/isolation-smoke.js && test -f /app/scripts/smoke-container-entry.sh' </dev/null >/dev/null 2>&1; then
+  refuse "The image $IMAGE does not hold the isolation code and its check, or could not be started."
 fi
 
 if [ -z "$login" ]; then

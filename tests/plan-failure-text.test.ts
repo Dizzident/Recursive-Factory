@@ -15,12 +15,19 @@ vi.mock("@/lib/claude/one-shot", async (original) => ({
   runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" }))
 }));
 
+/** Set by a test: the planner answers with this. Git is a stand-in here, so no commit's files are read. */
+const planned = vi.hoisted(() => ({ result: undefined as unknown }));
+vi.mock("@/lib/claude/session-plan", async (original) => {
+  const actual = await original<typeof import("@/lib/claude/session-plan")>();
+  return { ...actual, generateSessionPlan: (...input: Parameters<typeof actual.generateSessionPlan>) => (planned.result ? Promise.resolve(planned.result) : actual.generateSessionPlan(...input)) };
+});
+
 import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
-import { dispatchProject, waitForPlanningForTests } from "@/lib/autonomy/dispatcher";
+import { dispatchProject, startOrQueueSession, waitForPlanningForTests } from "@/lib/autonomy/dispatcher";
 import { failureCount } from "@/lib/autonomy/guards";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { usageLimitedUntil } from "@/lib/dispatch/usage-limit";
-import { createImprovementTaskFromPlaybook, getAttentionItem, getImprovementTask, listAutopilotAudit, patchImprovementTask } from "@/lib/mock-db";
+import { createImprovementTaskFromPlaybook, createSession, getAttentionItem, getImprovementTask, listAttentionItems, listAutopilotAudit, patchImprovementTask, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
 import { detectStuck } from "@/lib/team-manager/detect";
 import { listRuns } from "@/lib/workflows/store";
 import { listThread } from "@/lib/workflows/thread";
@@ -41,11 +48,14 @@ const expectClean = (value: unknown) => {
 };
 const dispatchLogs = () => logged.filter((entry) => (entry as unknown[])[2] === "dispatch failed").map((entry) => (entry as unknown[])[3]);
 
+const starts = () => logged.filter((entry) => (entry as unknown[])[2] === "could not start an approved session").map((entry) => ((entry as unknown[])[3] as { failure: string }).failure);
+
 beforeEach(() => {
   clearBusyProject();
   clearQueuedTasks();
   setPolicy("autonomous");
   logged.length = 0;
+  planned.result = undefined;
 });
 
 describe("a failed plan's own text", () => {
@@ -97,6 +107,53 @@ describe("a failed plan's own text", () => {
     expect(failureCount("task", queued.id)).toBe(0);
     expect(failures()[0].refs).toMatchObject({ failure: "usage_limit" });
     expectClean([logged, failures()]);
+  });
+
+  it("names the real cause in the question after repeated failures: instruction files that could not be checked", async () => {
+    const asked = async (result: unknown) => {
+      clearQueuedTasks();
+      const queued = task();
+      planned.result = result;
+      // One more pass than the limit asks the question.
+      for (let round = 0; round < 6 && getImprovementTask(queued.id)!.dispatchState !== "blocked"; round += 1) {
+        patchImprovementTask(queued.id, { holdUntil: undefined });
+        await dispatchProject(PROJECT, { planRunner: reply(PLANTED), startAgent });
+      }
+      return listAttentionItems({ projectIds: [PROJECT] }).find((item) => item.title.startsWith("Work keeps failing") && item.detail.includes(queued.id))!.detail;
+    };
+    const unverified = { ok: false, reason: `The instruction files could not be read at commit abc. ${PLANTED}`, authUnavailable: false, instructionsUnverified: true };
+    const context = await asked(unverified);
+    expect(context).toContain("The project's instruction files (CLAUDE.md, AGENTS.md) could not be read and checked in its git repository");
+    expect(context).toContain("fails the same way until that repository is repaired");
+    expect(context).not.toContain("signed in");
+    expect(failures()[0].refs).toMatchObject({ failure: "instructions_unverified" });
+    expectClean([context, logged, failures()]);
+    expect(await asked(undefined)).toContain("Trying again may need Claude to be signed in or the plan to be simpler.");
+  });
+
+  it("does not reach the log when an approved session cannot start", async () => {
+    const refusing = (result: Record<string, unknown> = {}) => vi.fn(async () => ({ ok: false, reason: PLANTED, ...result }) as never);
+    const plan = async () => ({ ok: true, text: JSON.stringify({ summary: "Do it", steps: ["Make the change"], newRepositories: [], filesToModify: 1, testSuites: 1, assumptions: [] }) }) as never;
+    task();
+    await dispatchProject(PROJECT, { planRunner: plan, startAgent: refusing() });
+    expect(starts()).toEqual(["not_started"]);
+    expect(listAutopilotAudit(PROJECT)[0]).toMatchObject({ outcome: expect.stringContaining("the agent could not be started yet") });
+    expectClean([logged, listAutopilotAudit(PROJECT)]);
+    const start = async (result: Record<string, unknown>) => {
+      logged.length = 0;
+      clearBusyProject();
+      const { id } = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Tidy" });
+      setSessionPlan(id, "Steps:\n1. Tidy");
+      transitionSessionStatus(id, "approved");
+      expect(await startOrQueueSession(id, { startAgent: refusing(result) })).toBe("failed");
+      expectClean(logged);
+      return starts();
+    };
+    expect(await start({ authUnavailable: true })).toEqual(["auth_unavailable"]);
+    expect(await start({ modelRefused: true })).toEqual(["model_refused"]);
+    expect(await start({ hostUnreachable: true })).toEqual(["host_unreachable"]);
+    expect(await start({ hostOutdated: true })).toEqual(["host_outdated"]);
+    expect(await start({ reason: `Claude AI usage limit reached. ${PLANTED}` })).toEqual(["usage_limit"]);
   });
 
   it("still tells the Team Manager whether a plan failed the same way twice", async () => {

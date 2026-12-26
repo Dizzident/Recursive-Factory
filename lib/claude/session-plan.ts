@@ -77,7 +77,7 @@ export interface SessionPlanInput {
 
 export type SessionPlanResult =
   | { ok: true; plan: StructuredPlan; planText: string; summary: PlanSummary; planCommit?: string; planModel?: ModelUse }
-  | { ok: false; reason: string; authUnavailable: boolean; timedOut?: true; /** Another plan of the same work would likely cost as much and stop again. */ stoppedAtCap?: PlanCap; /** Claude does not accept the planner's model: every plan would fail the same way. */ modelRefused?: true };
+  | { ok: false; reason: string; authUnavailable: boolean; timedOut?: true; /** Another plan of the same work would likely cost as much and stop again. */ stoppedAtCap?: PlanCap; /** Claude does not accept the planner's model: every plan would fail the same way. */ modelRefused?: true; /** `CLAUDE.md` or `AGENTS.md` could not be checked, so no plan was asked for. */ instructionsUnverified?: true };
 
 export type OneShotRunner = (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
 
@@ -445,7 +445,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     } catch (error) {
       if (!(error instanceof InstructionsUnverified)) throw error;
       logger.warn("plan not started: the instruction files could not be checked", context);
-      return { ok: false, reason: error.message, authUnavailable: false };
+      return { ok: false, reason: error.message, authUnavailable: false, instructionsUnverified: true };
     }
   }
   let startedAt = Date.now();
