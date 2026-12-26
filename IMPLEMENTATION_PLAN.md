@@ -1326,3 +1326,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-1018: the stalled-session count matches what recovery treats as interrupted (s-1607, 2026-12-26)
 
 - [x] it-1018: the sessions collector labels each executing session with no live process (interrupted, held by the agent host, idle after a successful turn, went quiet moments ago) and counts only the interrupted ones as stalled, by the rule recovery uses (`lib/autonomy/interruption.ts`; `tests/playbooks-collectors.test.ts`)
+
+## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)
+
+- [x] it-1019: the sessions collector lists executing sessions with no live process whose last turn finished successfully in their own section, longest wait first, with the time since that turn ended (`lib/playbooks/collectors/sessions.ts`; `tests/playbooks-collectors.test.ts`). The stalled count is unchanged since it-1018
