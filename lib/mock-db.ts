@@ -82,6 +82,7 @@ import type {
   GithubAuthorization,
   AgentTurnState,
   AutopilotAuditEntry,
+  DecisionAction,
   DecisionRecord,
   DecisionRule,
   ImprovementTask,
@@ -6233,6 +6234,14 @@ export function setDecisionOutcome(itemId: string, outcome: string): void {
   const item = getAttentionItem(itemId);
   if (item?.decision?.answer) {
     upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...item, decision: { ...item.decision, answer: { ...item.decision.answer, outcome } } });
+  }
+}
+
+/** Adds the app's own notes to a question about finished work. */
+export function patchAcceptQuestion(itemId: string, patch: Pick<Extract<DecisionAction, { type: "accept_work" }>, "pointsKept">): void {
+  const item = getAttentionItem(itemId);
+  if (item?.decision?.action.type === "accept_work") {
+    upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...item, decision: { ...item.decision, action: { ...item.decision.action, ...patch } } });
   }
 }
 

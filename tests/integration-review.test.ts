@@ -16,7 +16,7 @@ import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { enqueueIntegration, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
-import { reviewMergedChange } from "@/lib/integration-review";
+import { holdForUnanswered, reviewMergedChange } from "@/lib/integration-review";
 import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
 import { PUSH_BRANCH_MOVED } from "@/lib/git-network";
 import { pushSessionBranch } from "@/lib/git-runtime";
@@ -35,6 +35,7 @@ import {
   CURRENT_DATA_SCHEMA_VERSION,
   answerDecisionItem,
   createSession,
+  getAttentionItem,
   getDataSchemaVersionForTests,
   getParentRepositoryByProjectId,
   getSessionById,
@@ -608,6 +609,31 @@ describe("the review of a merge, with real git", () => {
     expectStillHeld(id, main);
   });
 
+  it("shows a person every request when they could not be sent back, although the agent gets the first ones only", async () => {
+    unreachable();
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+    const id = queue("rf/session-a");
+    const reasons = Array.from({ length: 15 }, (_, at) => `REQUEST-${at + 1} of Security.`);
+    expect(await run({ runner: checks().runner, owner: { oneShot: owners({ ...CHANGES, reasons }).oneShot } })).toMatchObject([{ result: "escalated" }]);
+    expect(agentStart.mock.calls[0][0].message).toContain("more reasons omitted");
+    const item = listAttentionItems({ status: "open" }).find((entry) => entry.title.includes("could not be resumed"))!;
+    enqueueIntegration(id);
+    expect(await run({ runner: checks().runner, owner: { oneShot: owners().oneShot } })).toMatchObject([{ result: "held" }]);
+    for (const keepOut of [false, true]) {
+      if (keepOut) {
+        await answer("keep_out");
+        enqueueIntegration(id);
+        expect(await run({ runner: checks().runner, owner: { oneShot: owners().oneShot } })).toMatchObject([{ result: "held" }]);
+      }
+      for (const reason of reasons) {
+        expect(item.detail).toContain(reason);
+        expect(openReviews()[0].detail).toContain(reason);
+      }
+      expect(openReviews()[0].detail).not.toContain("omitted");
+    }
+  });
+
   it("combines sent-back work once a person has accepted it as finished work, and not before", async () => {
     const { id, again } = await escalated();
     await answer("send_back");
@@ -1123,10 +1149,10 @@ describe("what finished work records and shows", () => {
       evaluateFinishedSession(id, { runner: judging(commit), hasScript, owner: { oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never });
 
     /** Finished work whose question a person has not answered yet. */
-    async function waiting(verdict: Verdict = APPROVE) {
+    async function waiting(verdict: Verdict = APPROVE, files: Record<string, string> = { [AUTH]: "export const a = 2;\n" }) {
       setPolicy("guided");
       setupRepo();
-      branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+      branchWith("rf/session-a", files);
       const session = executingSession();
       patchSession(session.id, { branchName: "rf/session-a" });
       const result = await evaluate(session.id, tipOf(), owners(verdict).oneShot);
@@ -1148,9 +1174,9 @@ describe("what finished work records and shows", () => {
     }
 
     /** The owners review the accepted commit once more, and a person accepts the earlier question meanwhile. */
-    async function acceptedDuring(first: Verdict, again: Verdict, parallel = 2) {
+    async function acceptedDuring(first: Verdict, again: Verdict, parallel = 2, files?: Record<string, string>) {
       setProjectMaxParallelSessions(PROJECT, parallel);
-      const { id, accept } = await waiting(first);
+      const { id, accept } = await waiting(first, files);
       endTurn(id);
       let answered: Promise<string> | undefined;
       const result = await evaluate(id, tipOf(), owners(again, () => void (answered ??= accept())).oneShot);
@@ -1161,6 +1187,12 @@ describe("what finished work records and shows", () => {
       return id;
     }
     const notices = (id: string) => listAttentionItems({ status: "open" }).filter((item) => item.title.startsWith(`${id} ended before`));
+    /** The merge of the accepted work with real git, the record naming the commit, tree and base that git has. */
+    const mergeForReal = (id: string, oneShot: unknown) => {
+      const { commit, tree, from } = recordFor("rf/session-a");
+      patchSession(id, { reviewRecord: { ...getSessionById(id)!.reviewRecord!, commit, tree, from } });
+      return run({ runner: checks().runner, owner: { oneShot } as never });
+    };
 
     it.each<[string, Verdict, Verdict]>([
       ["finds nothing", APPROVE, APPROVE],
@@ -1170,8 +1202,19 @@ describe("what finished work records and shows", () => {
       expect(getSessionById(id)!.carriedEscalations).toBeUndefined();
       expect(listAttentionItems({ status: "open" }).filter((item) => item.title.includes(id))).toEqual([]);
       const oneShot = vi.fn();
-      expect(await mergeReview(id, oneShot)).toEqual({ verdict: "pass" });
+      expect(await mergeForReal(id, oneShot)).toMatchObject([{ result: "merged" }]);
       expect(oneShot).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, Record<string, string>, string]>([
+      ["a protected file", { [PROTECTED]: "export const t = 2;\n" }, "changes protected files"],
+      ["a file that cannot be read", { [AUTH]: "export const a = 2;\0\n" }, "could not read all of the merge"]
+    ])("asks the owners at the merge, as before, when it changes %s, although the check found nothing", async (_name, files, why) => {
+      const id = await acceptedDuring(APPROVE, APPROVE, 2, files);
+      const { seen, oneShot } = owners();
+      expect(await mergeForReal(id, oneShot)).toMatchObject([{ result: "held" }]);
+      expect(seen.length).toBeGreaterThan(0);
+      expect(openReviews()[0].detail).toContain(why);
     });
 
     // Found by an adversarial review of the first version (ADV-S1).
@@ -1253,6 +1296,43 @@ describe("what finished work records and shows", () => {
       expect(await evaluate(id, tipOf(), owners(ESCALATE).oneShot)).toMatchObject({ action: "asked" });
       expect(await accept()).toContain("Work accepted");
       expect(await mergeReview(id)).toMatchObject({ verdict: "hold", summary: expect.stringContaining("Security asked for a person: A person should look.") });
+    });
+
+    // Found by the second review (ADV2-LOOP): the older question brought its point back after every answer.
+    it.each<[string, Verdict]>([["an escalation", ESCALATE], ["a request", CHANGES], ["a missing review", { decision: "nonsense" }]])("asks once about %s of another open question, however often the work comes back unchanged", async (kind, verdict) => {
+      setProjectMaxParallelSessions(PROJECT, 2);
+      const { id, accept } = await waiting();
+      endTurn(id);
+      let other: string | undefined;
+      if (verdict === CHANGES) {
+        // A request alone goes back, so it stands in a question only beside another reason: here the question is made by hand.
+        const points = [{ ownerId: "o", ownerName: "Security", kind: "request" as const, text: "No." }];
+        other = requestDecision({ projectId: PROJECT, dedupeKey: `accept:${id}:other`, title: "Other", question: "?", context: "", options: [], ruleId: "owner_review", action: { type: "accept_work", sessionId: id, reviewedCommit: tipOf(), points } }).item.id;
+      } else {
+        const result = await evaluate(id, tipOf(), owners(verdict).oneShot);
+        other = result.action === "asked" ? result.decisionId : undefined;
+      }
+      expect(other).toBeTruthy();
+      expect(await accept()).toContain("Work accepted");
+      // Nobody answered it yet, so the merge is held for it and its question stays open.
+      expect(getSessionById(id)!.carriedEscalations).toMatchObject([{ ownerName: "Security" }]);
+      expect(holdForUnanswered(getSessionById(id)!)).toBeDefined();
+      expect(getAttentionItem(other!)!.status).toBe("open");
+      const left: number[] = [];
+      for (let round = 0; round < 3; round += 1) {
+        transitionSessionStatus(id, "executing");
+        endTurn(id);
+        const asked = await evaluate(id, tipOf(), owners(APPROVE).oneShot);
+        if (asked.action !== "asked") throw new Error(asked.action);
+        const item = getAttentionItem(asked.decisionId)!;
+        if (round === 0 && kind !== "a missing review") expect(item.detail).toContain(verdict === CHANGES ? "Security asked for changes: No." : "A person should look.");
+        answerDecisionItem(item.id, { optionId: "accept", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
+        expect(await runDecisionContinuation(getAttentionItem(item.id)!, item.decision!.options[0], undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" })).toContain("Work accepted");
+        left.push(getSessionById(id)!.carriedEscalations?.length ?? 0);
+        expect(holdForUnanswered(getSessionById(id)!)).toBeUndefined();
+      }
+      expect(left).toEqual([0, 0, 0]);
+      expect(getAttentionItem(other!)!.status).toBe("dismissed");
     });
 
     it("holds the merge that had already relied on it when the newer review ends during the merge", async () => {

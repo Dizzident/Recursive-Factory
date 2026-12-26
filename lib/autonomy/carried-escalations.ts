@@ -12,8 +12,9 @@
  */
 import { randomBytes } from "node:crypto";
 
+import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { getLogger } from "@/lib/logging/logger";
-import { createAttentionItem, getSessionById, listAttentionItems, patchSession } from "@/lib/mock-db";
+import { createAttentionItem, getSessionById, listAttentionItems, patchAcceptQuestion, patchSession, withdrawDecisionItem } from "@/lib/mock-db";
 import { everyReason } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { redactText } from "@/lib/playbooks/text";
@@ -74,16 +75,29 @@ function acceptQuestions(sessionId: string): Array<{ item: AttentionItem; action
   return listAttentionItems({ projectIds: projectId ? [projectId] : [] }).flatMap((item) => (item.decision?.action.type === "accept_work" && item.decision.action.sessionId === sessionId ? [{ item, action: item.decision.action }] : []));
 }
 
+/** What a question put before the person who answers it, each point with the commit it is about where that is known. */
+function shownBy(action: AcceptAction): ReviewPoint[] {
+  return [...(action.points ?? []).map((point) => aboutCommit(point, action.reviewedCommit)), ...(action.waiting ?? [])];
+}
+
+const aboutCommit = (point: ReviewPoint, commit: string | undefined): ReviewPoint => (point.commit || !commit ? point : { ...point, commit });
+
+/** The same words about the same commit. A new wording may be a new concern, and an unknown commit is no match. */
+const answers = (shown: readonly ReviewPoint[], point: ReviewPoint) => Boolean(point.commit) && shown.some((other) => samePoint(other, point) && other.commit === point.commit);
+
+/** Questions a person answered with "accept" or a note to the agent. One that was asked again, as the note never arrived, is not. */
+function answeredQuestions(questions: ReturnType<typeof acceptQuestions>): ReturnType<typeof acceptQuestions> {
+  const repeated = new Set(questions.map(({ item }) => item.decision!.reopens));
+  return questions.filter(({ item }) => ["accept", "keep_going"].includes(item.decision!.answer?.optionId ?? "") && !repeated.has(item.id));
+}
+
 /**
- * The points no question showed that a person answered with "accept" or a note to the agent. Only a question about the
- * very same commit counts, and only the same words: a new wording may be a new concern. A question asked before `points`
- * existed counts as having shown nothing.
+ * The points no question showed that a person answered with "accept" or a note to the agent. Only the same words about
+ * the very same commit count. A question asked before `points` existed counts as having shown nothing.
  */
 export function unansweredPoints(sessionId: string, points: readonly ReviewPoint[], commit: string | undefined): ReviewPoint[] {
-  const shown = acceptQuestions(sessionId)
-    .filter(({ item, action }) => ["accept", "keep_going"].includes(item.decision!.answer?.optionId ?? "") && commit && action.reviewedCommit === commit)
-    .flatMap(({ action }) => action.points ?? []);
-  return points.filter((point) => !shown.some((other) => samePoint(point, other)));
+  const shown = answeredQuestions(acceptQuestions(sessionId)).flatMap(({ action }) => shownBy(action));
+  return points.map((point) => aboutCommit(point, commit)).filter((point) => !answers(shown, point));
 }
 
 /** The question exists already and may show less: what it does not show is kept. */
@@ -102,15 +116,39 @@ export function unshownNote(text: string, review: OwnerGateResult): string {
 
 /**
  * A person answered one of several open questions about this work: what only another one about the same commit, or a
- * newer one, shows is kept for a person. An older question about another commit is superseded by the reviews since.
+ * newer one, shows is kept for a person, once per question. An older question about another commit is superseded by the
+ * reviews since. An older question about the same commit is closed when nothing in it is still open.
  */
-export function carryOtherQuestions(answered: AttentionItem, sessionId: string): void {
+export function settleOtherQuestions(answered: AttentionItem, sessionId: string): void {
   const questions = acceptQuestions(sessionId);
-  const { points: shown = [], reviewedCommit } = questions.find(({ item }) => item.id === answered.id)?.action ?? {};
-  const others = questions
-    .filter(({ item, action }) => item.id !== answered.id && item.status === "open" && (action.reviewedCommit === reviewedCommit || item.createdAt >= answered.createdAt))
-    .flatMap(({ action }) => action.points ?? []);
-  carryPoints(sessionId, others.filter((point) => !shown.some((other) => samePoint(point, other))));
+  const done = [...answeredQuestions(questions), ...questions.filter(({ item }) => item.id === answered.id)];
+  const { reviewedCommit } = done.at(-1)?.action ?? {};
+  const shown = done.flatMap(({ action }) => shownBy(action));
+  for (const { item, action } of questions) {
+    if (item.id === answered.id || item.status !== "open") continue;
+    const sameCommit = action.reviewedCommit === reviewedCommit;
+    if (!sameCommit && item.createdAt < answered.createdAt) continue;
+    if (!action.pointsKept) {
+      // From here on the session keeps them, and drops them only as it drops any other entry.
+      carryPoints(sessionId, shownBy(action).slice(0, action.points?.length ?? 0).filter((point) => !answers(shown, point)));
+      if (action.points) patchAcceptQuestion(item.id, { pointsKept: true });
+    }
+    const why = done.some((other) => other.action.reviewedCommit === reviewedCommit && other.action.otherReason === action.otherReason);
+    const waits = shownBy(action).some((point) => carriedEscalations(sessionId).some((entry) => samePoint(entry, point)));
+    if (sameCommit && reviewedCommit && item.createdAt <= answered.createdAt && action.points && !waits && (why || !action.otherReason)) closeAnswered(item, answered, reviewedCommit);
+  }
+}
+
+function closeAnswered(item: AttentionItem, answered: AttentionItem, commit: string): void {
+  withdrawDecisionItem(item.id);
+  recordAutopilotEvent({
+    projectId: item.projectId,
+    ruleId: item.decision!.ruleId,
+    kind: "recorded",
+    summary: `Closed an older question: ${item.title}`,
+    outcome: `A newer question about the same commit (${commit.slice(0, 12)}) was answered, and nothing the older one shows is still open.`,
+    refs: { decisionId: item.id, answeredDecisionId: answered.id }
+  });
 }
 
 /** Stores what these owners said for a person. The same words of the same owner are kept once. Returns all entries. */
@@ -120,13 +158,17 @@ export function carryEscalations(sessionId: string, decisions: readonly OwnerDec
 
 export function carryPoints(sessionId: string, points: readonly ReviewPoint[], now: Date = new Date()): CarriedEscalation[] {
   const entries = [...carriedEscalations(sessionId)];
-  const before = entries.length;
+  let added = 0;
   for (const point of points) {
-    if (!entries.some((entry) => samePoint(entry, point))) entries.push({ ...point, id: `esc-${randomBytes(6).toString("hex")}`, at: now.toISOString() });
+    const at = entries.findIndex((entry) => samePoint(entry, point));
+    if (at >= 0 && entries[at].commit === point.commit) continue;
+    // The same words about another commit take the older entry's place under an id no question has shown yet.
+    entries.splice(at < 0 ? entries.length : at, at < 0 ? 0 : 1, { ...point, id: `esc-${randomBytes(6).toString("hex")}`, at: now.toISOString() });
+    added += 1;
   }
-  if (entries.length > before) {
+  if (added) {
     patchSession(sessionId, { carriedEscalations: entries });
-    logger.info("owners' questions for a person kept on the session", { sessionId, added: entries.length - before, waiting: entries.length });
+    logger.info("owners' questions for a person kept on the session", { sessionId, added, waiting: entries.length });
   }
   return entries;
 }
@@ -139,11 +181,11 @@ export function settleMissingReviews(sessionId: string, decisions: readonly Owne
   if (left.length < entries.length) patchSession(sessionId, { carriedEscalations: left.length ? left : undefined });
 }
 
-/** A person answered a question that showed these entries. Entries it did not show stay. */
-export function settleShownEscalations(sessionId: string, shown: readonly string[] | undefined): void {
-  if (!shown?.length) return;
+/** A person answered this question: the entries it showed are settled, and those it did not show stay. */
+export function settleShown(sessionId: string, action: AcceptAction): void {
+  const shown = shownBy(action);
   const entries = carriedEscalations(sessionId);
-  const left = entries.filter((entry) => !shown.includes(entry.id));
+  const left = entries.filter((entry) => !action.escalations?.includes(entry.id) && !answers(shown, entry));
   if (left.length < entries.length) patchSession(sessionId, { carriedEscalations: left.length ? left : undefined });
 }
 

@@ -10,6 +10,7 @@ import { escalationLines, escalationNote, escalationsOf } from "@/lib/autonomy/c
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSessionById, patchSession } from "@/lib/mock-db";
 import {
+  BINARY_DIFF,
   combineOwnerDecisions,
   describeOwnerDecisions,
   diffHardStopPaths,
@@ -64,7 +65,7 @@ const RULE_FILE = /^docs\/|(^|\/)(AGENTS\.md|CLAUDE\.md|\.gitattributes)$/i;
 export type MergeReview =
   | { verdict: "pass" }
   /** `escalated`: what other owners left for a person; it goes back with the requests and a person is asked later. */
-  | { verdict: "changes"; reasons: string[]; escalated: OwnerDecisionSummary[] }
+  | { verdict: "changes"; reasons: string[]; /** Every request, those past the number that is sent back included, for a person. */ requests: string[]; escalated: OwnerDecisionSummary[] }
   /** A person decides. `concerns` is what the agent and later reviewers are told if the work is sent back. */
   | { verdict: "hold"; summary: string; concerns: string[] };
 
@@ -152,17 +153,25 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   const heldBefore = Boolean(stored?.integrationState?.personMustAccept);
   const record = heldBefore ? undefined : stored?.reviewRecord;
   // Nor does an approval whose commit was being reviewed again when it was accepted: that review may say otherwise.
-  const approved = isApprovedResult(input, record) && !record.recheck ? record : undefined;
-  // A person accepted this very result: nothing is asked again.
-  if (approved?.personAccepted) {
+  let approved = isApprovedResult(input, record) && !record.recheck ? record : undefined;
+  const skipForPerson = (): MergeReview => {
     logger.info("integration review skipped: a person accepted this result", context);
     return { verdict: "pass" };
-  }
+  };
+  // A person accepted this very result: nothing is asked again.
+  if (approved?.personAccepted && !approved.acceptedDuringRecheck) return skipForPerson();
 
   const change = await readCommitChange(async (args) => input.git(args), input.before, input.merged);
   if (!change) return hold("The app could not read what the merge changes, so nothing could be reviewed.");
 
   const protectedFiles = diffHardStopPaths(change.files);
+  const unreadFiles = change.files.filter((file) => file.startsWith('"') || change.diffs[file] === undefined || BINARY_DIFF.test(change.diffs[file]) || change.incomplete?.includes(file));
+  // Accepted while the owners looked at the same commit again: where a protected file is changed, or may be, it counts for
+  // nothing here, so the owners are asked and the merge is held.
+  if (approved?.acceptedDuringRecheck) {
+    if (approved.personAccepted && !protectedFiles.length && !unreadFiles.length) return skipForPerson();
+    approved = undefined;
+  }
   const protectedNote = protectedFiles.length
     ? `The merge changes protected files, which always need a person: ${protectedFiles.slice(0, MAX_NAMED_FILES).join(", ")}${protectedFiles.length > MAX_NAMED_FILES ? `, and ${protectedFiles.length - MAX_NAMED_FILES} more` : ""}.${heldBefore ? " This work was held before, so no earlier acceptance counts for it." : ""}`
     : "";
@@ -195,7 +204,7 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   // asked for a person too, nor by the Quality Manager alone, which takes every change.
   const onlyQuality = decisions.every((decision) => decision.decision !== "request_changes" || decision.reviewsEverything);
   const escalated = escalationsOf(decisions);
-  if (combined.status === "changes_requested" && !(personNeeded && (onlyQuality || escalated.length))) return { verdict: "changes", reasons: combined.reasons.map(clean), escalated };
+  if (combined.status === "changes_requested" && !(personNeeded && (onlyQuality || escalated.length))) return { verdict: "changes", reasons: combined.reasons.map(clean), requests: pointsOf(decisions.filter((decision) => decision.decision === "request_changes")).map(clean), escalated };
   if (combined.status !== "approved" || personNeeded) {
     const words = describeOwnerDecisions(decisions);
     // The app's own notes first; the cut of a long summary takes only the owners' words.

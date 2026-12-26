@@ -242,6 +242,11 @@ export interface SessionReviewRecord extends JudgedChange {
   personAccepted: boolean;
   /** This commit is being reviewed again and that review has not been concluded: until then the record spares no owner at the merge. */
   recheck?: true;
+  /**
+   * It was accepted while this commit was being reviewed again, and that review found nothing the accepted question did not
+   * show: at the merge the acceptance spares the owners only when no protected file is changed.
+   */
+  acceptedDuringRecheck?: true;
 }
 
 /**
@@ -1163,7 +1168,7 @@ export type DecisionAction =
    * `escalations`: the ids of the carried escalations this question shows; only an answer to it settles those. `points`:
    * everything the owners' review behind it left open, all of which its text shows.
    */
-  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[]; escalations?: string[]; points?: ReviewPoint[] }
+  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[]; escalations?: string[]; points?: ReviewPoint[]; /** What `escalations` said when the question was asked. */ waiting?: ReviewPoint[]; /** Why it was asked, as far as `points` and `waiting` do not say it (redacted). */ otherReason?: string; /** An answer to another question looked at these points: each was answered or is kept on the session. */ pointsKept?: true }
   /** The review of a merged change into rf/integration needs a person (lib/integration-review.ts). */
   | { type: "integration_review"; sessionId: string; tree: string }
   | { type: "agent_question"; sessionId: string }
@@ -1216,6 +1221,8 @@ export interface DecisionRecord {
   /** Decisions of one project and delivery window share a batch so they are shown together. */
   batchId: string;
   action: DecisionAction;
+  /** The question this one repeats, because the answer to that one could not be carried out. */
+  reopens?: string;
   /** For a question about starting tasks: identifies what each asked for then (lib/autonomy/start-approval.ts). */
   taskTexts?: Record<string, string>;
   /** Why it stopped, where one `ruleId` covers several cases. No code writes it: missing means unknown. */

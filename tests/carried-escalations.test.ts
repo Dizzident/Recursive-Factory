@@ -15,7 +15,7 @@ import { answerDecision } from "@/lib/autonomy/decisions";
 import { concludeFinishedTurn, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { getDb } from "@/lib/db/connection";
-import { getAttentionItem, getSessionById, listAttentionItems, listPlaybooks, patchSession, recordAgentTurn, setProjectMaxParallelSessions, transitionSessionStatus } from "@/lib/mock-db";
+import { getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, listPlaybooks, patchSession, recordAgentTurn, setProjectMaxParallelSessions, transitionSessionStatus } from "@/lib/mock-db";
 import { GATE_CODE_FILES } from "@/lib/autonomy/policy";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { transitionSession } from "@/lib/session-lifecycle";
@@ -339,6 +339,144 @@ describe("only an answer to a question that showed it settles it", () => {
     expect(carriedEscalations(session.id)).toEqual([]);
   });
 
+  /** Questions asked at times of their own, the first one first: a fast fake can give them the same time. */
+  const askedInOrder = (...items: Array<{ id: string }>) =>
+    items.forEach((item, at) => getDb().prepare("UPDATE records SET json = json_set(json, '$.createdAt', ?) WHERE id = ?").run(`2020-01-01T00:00:0${at}.000Z`, item.id));
+  const status = (item: { id: string }) => getAttentionItem(item.id)!.status;
+  const closings = () => listAutopilotAudit(PROJECT).filter((entry) => entry.summary.startsWith("Closed an older question"));
+  const accept = (item: { id: string }) => answerDecision({ itemId: item.id, user: ADMIN, optionId: "accept" });
+
+  it("closes an older question about the same commit when nothing in it is open, and says why in the audit list", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const older = asked(await round(session.id, { architect: () => escalate(), security: approve }));
+    const newer = asked(await round(session.id, { architect: () => escalate(), security: approve }));
+    askedInOrder(older, newer);
+    expect(await accept(newer)).toMatchObject({ ok: true });
+    expect(carriedEscalations(session.id)).toEqual([]);
+    expect(status(older)).toBe("dismissed");
+    expect(closings()).toMatchObject([{ kind: "recorded", outcome: expect.stringContaining("nothing the older one shows is still open"), refs: { decisionId: older.id, answeredDecisionId: newer.id } }]);
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ["a point nobody answered", async () => undefined],
+    ["the same words about another commit", async () => void (commit = "b".repeat(40))]
+  ])("leaves an older question open that still shows %s", async (_case, before) => {
+    setPolicy("guided");
+    const session = executingSession();
+    const older = asked(await round(session.id, { architect: () => escalate("STILL-OPEN"), security: approve }));
+    await before();
+    const newer = asked(await round(session.id, commit.startsWith("b") ? { architect: () => escalate("STILL-OPEN"), security: approve } : APPROVED));
+    askedInOrder(older, newer);
+    await accept(newer);
+    expect(status(older)).toBe("open");
+    expect(closings()).toEqual([]);
+  });
+
+  it("leaves an older question open that was asked for a reason the answered one did not give", async () => {
+    const session = executingSession();
+    const older = asked(await round(session.id, APPROVED, { files: ["lib/autonomy/policy.ts"] }));
+    expect(older.decision!.action).toMatchObject({ otherReason: expect.stringContaining("changes a protected file"), points: [] });
+    const newer = asked(await round(session.id, { architect: () => escalate(), security: approve }));
+    askedInOrder(older, newer);
+    await accept(newer);
+    expect(status(older)).toBe("open");
+  });
+
+  it("leaves an older question open in which the agent asked for a person about something else", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const older = asked(await round(session.id, APPROVED, { lastText: "Done.\n\nA person should delete the old export folder.\n\nAll checks pass." }));
+    const newer = asked(await round(session.id, APPROVED, { lastText: "Done.\n\nA person should delete the old report folder.\n\nAll checks pass." }));
+    askedInOrder(older, newer);
+    await accept(newer);
+    expect(status(older)).toBe("open");
+  });
+
+  it("leaves a question open that does not say what it showed: one asked by an older version", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const older = asked(await round(session.id, APPROVED));
+    getDb().prepare("UPDATE records SET json = json_remove(json, '$.decision.action.points') WHERE id = ?").run(older.id);
+    const newer = asked(await round(session.id, APPROVED));
+    askedInOrder(older, newer);
+    await accept(newer);
+    expect(status(older)).toBe("open");
+  });
+
+  it("leaves a question about another commit open, also one asked at the same moment", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const other = asked(await round(session.id, APPROVED));
+    commit = "b".repeat(40);
+    const answered = asked(await round(session.id, APPROVED));
+    for (const item of [other, answered]) askedInOrder(item);
+    await accept(answered);
+    expect(status(other)).toBe("open");
+  });
+
+  it("leaves a newer question open when an older one is answered", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const older = asked(await round(session.id, APPROVED));
+    const newer = asked(await round(session.id, APPROVED));
+    askedInOrder(older, newer);
+    await accept(older);
+    expect(status(newer)).toBe("open");
+  });
+
+  it("counts as answered when the answered question showed it as waiting, and the owner says it again meanwhile", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    await round(session.id, BOTH);
+    // The agent answers without a new commit, so the waiting entry and the newer review are about one commit.
+    const item = asked(await round(session.id, APPROVED));
+    expect(item.decision!.action).toMatchObject({ waiting: [{ kind: "escalate", commit }] });
+    let answered: Promise<unknown> | undefined;
+    await round(session.id, { architect: () => escalate(), security: approve }, { during: async () => void (answered ??= accept(item)) });
+    await answered;
+    expect(getSessionById(session.id)!.status).toBe("completed");
+    expect(carriedEscalations(session.id)).toEqual([]);
+  });
+
+  it("is settled by the very question that showed it, also after another answer had it kept", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const plain = asked(await round(session.id, APPROVED));
+    const shows = asked(await round(session.id, { architect: () => escalate(), security: approve }));
+    await answerDecision({ itemId: plain.id, user: ADMIN, optionId: "keep_going", text: "Go on." });
+    expect(carriedEscalations(session.id)).toHaveLength(1);
+    expect(await accept(shows)).toMatchObject({ ok: true });
+    expect(carriedEscalations(session.id)).toEqual([]);
+  });
+
+  it("is not settled by a note that never reached the agent, whichever question is answered next", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const item = asked(await round(session.id, { architect: () => escalate(), security: approve }));
+    agentStart.mockResolvedValue(refused);
+    await answerDecision({ itemId: item.id, user: ADMIN, optionId: "keep_going", text: "Keep it." });
+    const again = questions().find((entry) => entry.decision!.reopens === item.id)!;
+    agentStart.mockResolvedValue(started);
+    const newer = asked(await round(session.id, APPROVED));
+    askedInOrder(item, again, newer);
+    await accept(newer);
+    expect(carriedEscalations(session.id)).toMatchObject([{ text: expect.stringContaining("ESCALATION-TEXT") }]);
+    expect(status(again)).toBe("open");
+  });
+
+  it("is a new one when an owner says the same about a later commit: an answer to the older question leaves it", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    await round(session.id, BOTH);
+    const older = asked(await round(session.id, APPROVED));
+    commit = "b".repeat(40);
+    await round(session.id, BOTH);
+    expect(carriedEscalations(session.id)).toMatchObject([{ commit }]);
+    await accept(older);
+    expect(carriedEscalations(session.id)).toMatchObject([{ commit }]);
+  });
+
   it("is kept when an older question is answered while a newer one about another commit is open", async () => {
     setPolicy("guided");
     const session = executingSession();
@@ -407,13 +545,14 @@ describe("the stored entries", () => {
   it("can be listed before a rollback with the query in the decision record", () => {
     const doc = readFileSync("docs/decisions/0046-marked-reversals-and-commit-match.md", "utf8");
     const sql = /```sql\n([\s\S]*?)```/.exec(doc)![1];
-    const [stored, unfinished, clean] = [executingSession(), executingSession(), executingSession()].map((session) => session.id);
+    const [stored, unfinished, during, clean] = [executingSession(), executingSession(), executingSession(), executingSession()].map((session) => session.id);
     carryPoints(stored, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "WAITING" }]);
     const record = { commit, tree: "c".repeat(40), from: "d".repeat(40), ownersApproved: false, ownerIds: [], personAccepted: true };
     patchSession(unfinished, { reviewRecord: { ...record, recheck: true } });
+    patchSession(during, { reviewRecord: { ...record, acceptedDuringRecheck: true } });
     patchSession(clean, { reviewRecord: record });
     const rows = getDb().prepare(sql).all() as Array<{ id: string; project: string; status: string }>;
-    expect(rows.map((row) => row.id)).toEqual([stored, unfinished].sort());
+    expect(rows.map((row) => row.id)).toEqual([stored, unfinished, during].sort());
     expect(rows[0]).toMatchObject({ project: PROJECT, status: "executing" });
   });
 

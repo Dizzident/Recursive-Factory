@@ -912,7 +912,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       if (forPerson.length) setState(session, { status: "merging", personMustAccept: true });
       const requests = [...review.reasons, ...forPerson];
       const detail = requests.map((request) => `- ${request}`).join("\n");
-      return handBack(session, "changes_requested", detail, deps, path, requests[0], requests);
+      return handBack(session, "changes_requested", detail, deps, path, requests[0], [...review.requests, ...forPerson]);
     }
     if (review.verdict === "hold") {
       restore();
@@ -1100,6 +1100,8 @@ async function handBack(
   }
   const attempts = (getSessionById(session.id)?.integrationState?.attempts ?? 0) + 1;
   const link = `/projects/${projectId}/sessions/${session.id}`;
+  // A person reads every request; the agent gets the first ones of each owner (`detail`).
+  const forPerson = reviewRequests ? reviewRequests.map((request) => `- ${request}`).join("\n") : detail;
   // Requested changes the agent never got must not be settled by asking the owners again on a retry.
   const notReached = kind === "changes_requested" ? MUST_BE_REACCEPTED : {};
   if (attempts > MAX_INTEGRATION_RETRIES) {
@@ -1109,7 +1111,7 @@ async function handBack(
       projectId,
       severity: "warning",
       title: `Work from ${session.id} cannot be combined with the rest`,
-      detail: `The agent was asked ${MAX_INTEGRATION_RETRIES} times to update its branch onto ${INTEGRATION_BRANCH} and it still ${STILL[kind]}.\n\n${detail}`,
+      detail: `The agent was asked ${MAX_INTEGRATION_RETRIES} times to update its branch onto ${INTEGRATION_BRANCH} and it still ${STILL[kind]}.\n\n${forPerson}`,
       recommendation: "Open the session and look at the branch, or tell the agent how the two changes should fit together.",
       link
     });
@@ -1134,7 +1136,7 @@ async function handBack(
       projectId,
       severity: "warning",
       title: `Work from ${session.id} needs an update but would go over your Claude budget`,
-      detail: `${reason}\n\n${detail}`,
+      detail: `${reason}\n\n${forPerson}`,
       recommendation: "Retry the integration from the session page once the budget allows it.",
       link
     });
@@ -1167,7 +1169,7 @@ async function handBack(
         projectId,
         severity: "warning",
         title: `Work from ${session.id} needs an update but the agent could not be resumed`,
-        detail: `${detail}\n\nThe agent could not be started: ${started.reason}`,
+        detail: `${forPerson}\n\nThe agent could not be started: ${started.reason}`,
         link
       });
       return { sessionId: session.id, result: "escalated", detail: started.reason };

@@ -61,7 +61,7 @@ export const MAX_REVIEW_PASSES = 4;
 const MAX_NAMED_FILES = 10;
 const SECURITY_DOCUMENT_PATH = /^"?docs\/security\//i;
 /** git's stand-in for content it does not show. Content lines of a diff start with `+`, `-` or a space. */
-const BINARY_DIFF = /^(?:Binary files .* differ|GIT binary patch)$/m;
+export const BINARY_DIFF = /^(?:Binary files .* differ|GIT binary patch)$/m;
 
 export type GitRunner = (input: { projectId: string; cwd: string; command: "git" | "npm"; args: string[]; timeoutMs: number }) => Promise<AsyncRunResult>;
 

@@ -30,7 +30,7 @@ import { runAsProjectUserAsync } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import { sessionWorkingDirectory, sharedCheckoutPath } from "@/lib/session-workspace";
 import { transitionSession } from "@/lib/session-lifecycle";
-import type { AcceptedSecurityReview, DeveloperProfileContent, Session, SessionReviewRecord } from "@/lib/types";
+import type { AcceptedSecurityReview, DeveloperProfileContent, ReviewPoint, Session, SessionReviewRecord } from "@/lib/types";
 import { evaluateDeliveryTurn } from "@/lib/workflows/delivery";
 
 const logger = getLogger("autonomy.finished-work");
@@ -439,9 +439,9 @@ async function isAtApprovedCommit(session: Session, deps: FinishedWorkDeps): Pro
 }
 
 /** What an accept question shows of the owners' questions that still wait, and the ids its answer settles. */
-function waitingEscalations(sessionId: string): { note: string; action: { escalations?: string[] } } {
+function waitingEscalations(sessionId: string): { note: string; action: { escalations?: string[]; waiting?: ReviewPoint[] } } {
   const entries = carriedEscalations(sessionId);
-  return entries.length ? { note: `\n\n${escalationNote(entries)}`, action: { escalations: entries.map((entry) => entry.id) } } : { note: "", action: {} };
+  return entries.length ? { note: `\n\n${escalationNote(entries)}`, action: { escalations: entries.map((entry) => entry.id), waiting: entries.map(({ ownerId, ownerName, kind, text, commit }) => ({ ownerId, ownerName, kind, text, ...(commit ? { commit } : {}) })) } } : { note: "", action: {} };
 }
 
 export type TurnCheck = { proceed: false; result: FinishedWorkResult } | { proceed: true; inspection: CheckoutInspection };
@@ -739,7 +739,8 @@ export async function concludeFinishedTurn(
       return MOVED_ON;
     }
     if (!left.length) {
-      noteRecheck(sessionId, false);
+      // The answer stands, except that a merge with a protected file asks the owners again (lib/integration-review.ts).
+      if (now.reviewRecord?.recheck) patchSession(sessionId, { reviewRecord: { ...now.reviewRecord, recheck: undefined, acceptedDuringRecheck: true } });
       return MOVED_ON;
     }
     const merges = MERGE_AHEAD.has(now.integrationState?.status ?? "");
@@ -794,7 +795,15 @@ export async function concludeFinishedTurn(
   /** Set when a person accepted an earlier commit and this turn would ask again: whether that acceptance carries over. */
   let carry: { accepted?: string; why?: string; comparison: Comparison } | undefined;
   const ownerAdvice = (review.status === "none" ? [] : review.decisions).map(({ ownerName, decision, summary }) => ({ ownerName, decision, summary }));
-  const askForDecision = async (reason: string, ruleId: string, more: string): Promise<FinishedWorkResult> => {
+  /** Why a question is asked beyond what `points` and the waiting entries say; an older one is closed only when an answered one gave the same. */
+  const otherReason = (reason: string): { otherReason?: string } => {
+    const agent = asksForPerson(turn.lastText ?? "") ? turn.lastText : "";
+    const checks = isReviewable(inspection) && !timedOutThisTurn ? "" : plainChecks(inspection, timedOutThisTurn);
+    const text = redactText([reason, agent, checks, profile.note, instructionNote].filter(Boolean).join("\n").trim());
+    return text ? { otherReason: text } : {};
+  };
+  /** `fromPoints`: the reason only repeats what the owners said. */
+  const askForDecision = async (reason: string, ruleId: string, more: string, fromPoints = false): Promise<FinishedWorkResult> => {
     const reviewed = await record();
     if (!reviewed) return moveOn();
     const waiting = waitingEscalations(sessionId);
@@ -812,7 +821,7 @@ export async function concludeFinishedTurn(
       options: acceptOptions(),
       ruleId,
       link,
-      action: { ...acceptAction, ...reviewed, ...waiting.action, points },
+      action: { ...acceptAction, ...reviewed, ...waiting.action, points, ...otherReason(fromPoints ? "" : reason) },
       // Every caller asks because something other than the policy holds the work: no answer is suggested.
       basis: { owners: ownerAdvice, reason }
     });
@@ -910,7 +919,8 @@ export async function concludeFinishedTurn(
       return await askForDecision(
         `The owners asked for changes ${attempts} time${attempts === 1 ? "" : "s"} and the work is not there yet, or the agent could not be restarted.`,
         "owner_review",
-        `${review.reasons.join("\n")}${ownerNote}`
+        `${review.reasons.join("\n")}${ownerNote}`,
+        true
       );
     }
     if (review.status === "escalate" && !carried) {
@@ -919,7 +929,7 @@ export async function concludeFinishedTurn(
         const why = inspection.changedFiles === undefined ? UNREADABLE_FILES : PROTECTED_FILE;
         return await askForDecision(why, "hard_stop:policy_change", `${review.summary}\n${review.recommendation}${ownerNote}`);
       }
-      return await askForDecision(review.summary, "owner_review", `${review.recommendation}${ownerNote}`);
+      return await askForDecision(review.summary, "owner_review", `${review.recommendation}${ownerNote}`, true);
     }
     clearFailures("owner_review", sessionId);
   }
@@ -950,7 +960,7 @@ export async function concludeFinishedTurn(
 
   // Whatever the owners say now: an earlier "ask a person" is asked, not settled by a later approval.
   if (gate.outcome === "auto" && carriedEscalations(sessionId).length) {
-    return await askForDecision("An owner asked for a person in an earlier round. The work went back for other requests first, and the question is now yours.", "owner_review", ownerNote);
+    return await askForDecision("An owner asked for a person in an earlier round. The work went back for other requests first, and the question is now yours.", "owner_review", ownerNote, true);
   }
 
   if (gate.outcome === "auto" && actor && timedOutThisTurn) {
@@ -1050,7 +1060,15 @@ export async function concludeFinishedTurn(
     ruleId: gate.ruleId,
     link,
     severity: checksFailed(inspection) ? "warning" : "info",
-    action: { type: "accept_work", sessionId, ...reviewed, ...waiting.action, points },
+    action: {
+      type: "accept_work",
+      sessionId,
+      ...reviewed,
+      ...waiting.action,
+      points,
+      // Any answer about the same commit is the one a policy of "ask" wants.
+      ...otherReason(gate.ruleId === "session_acceptance" && policy.rules.sessionAcceptance === "ask" ? "" : reason)
+    },
     basis: {
       owners: ownerAdvice,
       // Only when the policy alone asks: the work passed, every owner saw all of it, and nothing else holds it.
