@@ -1,6 +1,6 @@
 import { getSessionUser } from "@/lib/auth";
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
-import { HostUnreachable, ProtocolMismatch, getHostClient } from "@/lib/agent-host/client";
+import { HostOutdated, HostUnreachable, ProtocolMismatch, getHostClient } from "@/lib/agent-host/client";
 import type { HostSubscription } from "@/lib/agent-host/client";
 import { HostSessionLink, credentialEnvOnly } from "@/lib/agent-host/session-link";
 import { resolveStartOffset, resolveTail } from "@/lib/agent-host/stream-offset";
@@ -239,10 +239,12 @@ export async function GET(request: Request) {
       });
       noteHostReachable();
     } catch (error) {
-      const unreachable = error instanceof HostUnreachable || error instanceof ProtocolMismatch;
-      if (unreachable) {
+      const outdated = error instanceof HostOutdated;
+      if (error instanceof HostUnreachable || error instanceof ProtocolMismatch) {
         noteHostUnreachable();
       }
+      // The browser waits and reconnects in both cases.
+      const unreachable = outdated || error instanceof HostUnreachable || error instanceof ProtocolMismatch;
       const message = error instanceof Error ? error.message : "The agent host could not start the conversation.";
       scopedRequestLogger.error("agent host request failed", { runtimeSessionId, error: serializeError(error), unreachable });
       logRequestEnd(logger, requestLog, 200, { userId: user.id, streamEvent: unreachable ? "agent_host_unreachable" : "agent_host_error" });

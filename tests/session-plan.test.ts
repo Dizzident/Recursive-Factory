@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { FULL_STACK_INSTRUCTIONS } from "@/lib/developer-profile";
 import { ClaudeSessionManager } from "@/lib/claude/claude-session";
+import { classifyUsageLimit } from "@/lib/dispatch/usage-limit";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import {
   buildExecutionPrompt,
@@ -13,6 +14,7 @@ import {
   formatPlanText,
   generateSessionPlan,
   parsePlanResponse,
+  PLAN_MAX_BUDGET_USD,
   PLAN_MAX_TURNS,
   PLAN_TIMEOUT_MS
 } from "@/lib/claude/session-plan";
@@ -42,7 +44,7 @@ const acceptanceSentence =
 const failClosedSentence = "When no person has accepted it, the builder takes the stricter fail-closed option and records the weakening as not accepted.";
 
 describe("the planner's run limits", () => {
-  it("allows 30 turns and times out at 600 seconds through the real one-shot runner", async () => {
+  it("allows 50 turns and $5, and times out at 600 seconds through the real one-shot runner", async () => {
     vi.useFakeTimers();
     try {
       const child = Object.assign(new EventEmitter(), {
@@ -61,7 +63,8 @@ describe("the planner's run limits", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(spawnImpl).toHaveBeenCalledTimes(1);
       const args = spawnImpl.mock.calls[0][1];
-      expect(args[args.indexOf("--max-turns") + 1]).toBe("30");
+      expect(args[args.indexOf("--max-turns") + 1]).toBe("50");
+      expect(args[args.indexOf("--max-budget-usd") + 1]).toBe("5");
 
       await vi.advanceTimersByTimeAsync(599_999);
       expect(settled).not.toHaveBeenCalled();
@@ -82,8 +85,20 @@ describe("what the planner asks of its runner and reports", () => {
   it("passes its own limits", async () => {
     const runner = vi.fn(success);
     await generateSessionPlan(baseInput, runner);
-    expect([PLAN_TIMEOUT_MS, PLAN_MAX_TURNS]).toEqual([600_000, 30]);
-    expect(runner).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ timeoutMs: 600_000, maxTurns: 30 }));
+    expect([PLAN_TIMEOUT_MS, PLAN_MAX_TURNS, PLAN_MAX_BUDGET_USD]).toEqual([600_000, 50, 5]);
+    expect(runner).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ timeoutMs: 600_000, maxTurns: 50, maxBudgetUsd: 5 }));
+  });
+
+  it("says when a plan was stopped at its spending cap, and that it is no usage limit", async () => {
+    const result = await generateSessionPlan(baseInput, async () => ({ ok: false, code: "claude_error", stopReason: "budget", costUsd: 5.1, reason: "Claude did not finish successfully: the run hit its spend limit (error_max_budget_usd)" }));
+    expect(result).toEqual({ ok: false, authUnavailable: false, reason: expect.stringContaining("The planner was stopped at its spending cap of $5 for one plan, so there is no plan. It cost $5.10."), stoppedAtCap: { cap: "budget", costUsd: 5.1 } });
+    expect(classifyUsageLimit((result as { reason: string }).reason)).toBeUndefined();
+  });
+
+  it("says the same of a plan stopped at its turn limit", async () => {
+    const result = await generateSessionPlan(baseInput, async () => ({ ok: false, code: "claude_error", stopReason: "turns", costUsd: 2.4, reason: "Claude did not finish successfully: the run hit its turn limit (error_max_turns)" }));
+    expect(result).toEqual({ ok: false, authUnavailable: false, reason: expect.stringContaining("The planner was stopped at its limit of 50 turns for one plan, so there is no plan. It cost $2.40."), stoppedAtCap: { cap: "turns", costUsd: 2.4 } });
+    expect(classifyUsageLimit((result as { reason: string }).reason)).toBeUndefined();
   });
 
   it("marks only the runner's timeout code, not a message that reads like one", async () => {
@@ -106,7 +121,7 @@ describe("what the planner asks of its runner and reports", () => {
         sessionId: "s-9",
         durationMs: 4200,
         timeoutMs: 600_000,
-        maxTurns: 30,
+        maxTurns: 50,
         attempt: 1
       });
     } finally {
@@ -137,7 +152,7 @@ describe("what the planner asks of its runner and reports", () => {
         sessionId: "s-9",
         durationMs: 4200,
         timeoutMs: 600_000,
-        maxTurns: 30,
+        maxTurns: 50,
         attempt: 1,
         failureCode
       });

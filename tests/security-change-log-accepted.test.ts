@@ -100,13 +100,13 @@ interface Accepted {
 }
 
 /** A finished-work question with these saved facts, on a session whose branch is at the reviewed commit. */
-function question(reviews: AcceptedSecurityReview[] | undefined, options: { log?: (id: string) => string; noRepository?: boolean } = {}): Accepted {
+function question(reviews: AcceptedSecurityReview[] | undefined, options: { log?: (id: string) => string; noRepository?: boolean; askedAgain?: boolean } = {}): Accepted {
   const session = executingSession();
   const commit = options.noRepository ? HEAD : repository(session, options.log?.(session.id));
   const action: DecisionAction = { type: "accept_work", sessionId: session.id, reviewedCommit: commit, ...(reviews ? { securityReview: reviews } : {}) };
   const { item } = requestDecision({
     projectId: PROJECT,
-    dedupeKey: `accept:${session.id}:${getSessionById(session.id)!.agentTurn!.endedAt}`,
+    dedupeKey: `accept:${session.id}:${getSessionById(session.id)!.agentTurn!.endedAt}${options.askedAgain ? ":1" : ""}`,
     title: "Review finished work",
     question: "Accept?",
     context: "c",
@@ -266,6 +266,12 @@ describe("accepting the work", () => {
     await accepted.answer();
     expect(onlyTask(accepted.session.id).ownerApproved).toBe(false);
     expect(warnings()).toEqual([]);
+  });
+
+  it("is owner-approved when the question about the same turn was asked again", async () => {
+    const accepted = question([review()], { askedAgain: true });
+    await accepted.answer();
+    expect(onlyTask(accepted.session.id).ownerApproved).toBe(true);
   });
 
   it("is not owner-approved when the session had another turn after the question, even at the same commit", async () => {

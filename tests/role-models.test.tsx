@@ -34,11 +34,15 @@ import { recoverInterruptedSessions } from "@/lib/autonomy/recovery";
 import { startOrQueueSession, waitForPlanningForTests } from "@/lib/autonomy/dispatcher";
 import { failureCount } from "@/lib/autonomy/guards";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
-import { describeModelUse, isModelRefusal, modelChoiceErrors, reportedAnother } from "@/lib/claude/models";
+import { describeModelUse, modelChoiceErrors, modelRefusal, reportedAnother } from "@/lib/claude/models";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
-import { hasHostOwnedRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
+import { upsertRuntimeSessionByComposite } from "@/lib/claude/runtime-session-repo";
+import { hasHostOwnedRuntimeForAppSession, persistRuntimeEvent } from "@/lib/claude/runtime-session-service";
+import type { ClaudeEvent } from "@/lib/claude/types";
 import { getDb } from "@/lib/db/connection";
+import { hostBackoffSnapshot } from "@/lib/agent-host/backoff";
+import { startNotBefore } from "@/lib/dispatch/start-backoff";
 import { runProjectPass } from "@/lib/dispatch/pass";
 import {
   createImprovementTaskFromPlaybook,
@@ -56,12 +60,13 @@ import {
   listPlaybooks,
   patchSession,
   recordClaudeUsage,
+  resolveAttentionItem,
   runDataUpgrades,
   setRoleModel,
   setSessionPlan
 } from "@/lib/mock-db";
 import { restoreVersionAndSchedule, updatePlaybookAndSchedule } from "@/lib/playbooks/service";
-import { getRoleModel, noteRoleModelRefused, roleModelHold } from "@/lib/role-models";
+import { getRoleModel, noteRoleModelRefused, noteRoleModelWorked, noteRoleSettingsRefused, roleModelHold } from "@/lib/role-models";
 import type { ModelRole } from "@/lib/types";
 import { clearBusyProject, clearQueuedTasks, executingSession, PROJECT } from "./autonomy-helpers";
 import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
@@ -142,7 +147,7 @@ describe("schema step 34", () => {
     expect(getRoleModel(project.id, "planner")).toEqual(OPUS_HIGH);
     expect(getRoleModel(project.id, "builder")).toEqual(OPUS_HIGH);
     const owners = listPlaybooks({ projectIds: [project.id] });
-    expect(owners.find((owner) => owner.templateKey === "architect-owner")).toMatchObject(OPUS_HIGH);
+    expect(owners.find((owner) => owner.templateKey === "architect-owner")).toMatchObject({ ...OPUS_HIGH, budget: { maxBudgetUsd: 5, maxTurns: 100, timeoutMinutes: 15 } });
     expect(owners.find((owner) => owner.templateKey === "security-owner")).toMatchObject({ ...OPUS_HIGH, budget: { maxBudgetUsd: 1.5, maxTurns: 40, timeoutMinutes: 10 } });
   });
 });
@@ -183,11 +188,45 @@ describe("model and effort values", () => {
     expect(setRoleModel(PROJECT, "reviewer" as ModelRole, { model: "opus" }, "u-admin").ok).toBe(false);
   });
 
-  it("recognises a refused model in a failure's text only", () => {
-    expect(isModelRefusal("There's an issue with the selected model (claude-x). It may not exist or you may not have access to it.")).toBe(true);
-    expect(isModelRefusal('API Error: 404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-x"}}')).toBe(true);
-    expect(isModelRefusal("Claude usage limit reached|1735689600")).toBe(false);
-    expect(isModelRefusal("the run hit its turn limit (error_max_turns)")).toBe(false);
+  const OPUS = "claude-opus-5-6";
+  it.each([
+    [`There's an issue with the selected model (${OPUS}). It may not exist or you may not have access to it.`, OPUS],
+    ["There's an issue with the selected model (claude-opus-9-1). It may not exist or you may not have access to it.", "opus"],
+    ["There's an issue with the selected model (us.anthropic.claude-opus-5-6-v1:0). It may not exist or you may not have access to it.", OPUS],
+    ['API Error: 404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-x"}}', "claude-x"],
+    [`${OPUS} is not available to this account. Ask your cloud admin to enable it, or choose another model.`, OPUS],
+    [`Claude Opus is not available on your Bedrock account, run /model to switch to another, or ask your admin to enable this model.`, OPUS],
+    ["API Error: 400 invalid model name Choose a different model.", OPUS],
+    ["There's an issue with the selected model (claude-sonnet-5-6). It may not exist or you may not have access to it.", undefined]
+  ])("recognises a refused model: %s (asked %s)", (text, asked) => {
+    expect(modelRefusal(text, asked)).toBe("refused");
+  });
+
+  it.each([
+    ["Claude usage limit reached|1735689600", OPUS],
+    ["the run hit its turn limit (error_max_turns)", OPUS],
+    ["Error: ENOENT: the data model file does not exist", OPUS],
+    ["The data model does not exist yet.", undefined],
+    ["This feature is not available on your plan.", OPUS]
+  ])("leaves an ordinary failure alone: %s", (text, asked) => {
+    expect(modelRefusal(text, asked)).toBeUndefined();
+    expect(modelRefusal(text, asked, true)).toBeUndefined();
+  });
+
+  it("believes a crash's own output only when it names the asked model or the selected one", () => {
+    const crash = (text: string, asked?: string) => modelRefusal(text, asked, true);
+    expect(crash("invalid model name")).toBeUndefined();
+    expect(crash("not_found_error in the model: lib/model.ts", OPUS)).toBeUndefined();
+    expect(crash("The service is not available on your machine: no model file", OPUS)).toBeUndefined();
+    expect(crash("Error: opus does not exist", "opus")).toBeUndefined();
+    expect(crash(`Error: ${OPUS} is not available to this account`, `${OPUS}[1m]`)).toBe("refused");
+    expect(crash("There's an issue with the selected model (claude-sonnet-9). It may not exist", "sonnet")).toBe("refused");
+  });
+
+  it("tells a model ruled out or replaced by a settings file from one the account cannot use", () => {
+    expect(modelRefusal("This session's model cannot be used, and the session cannot run on another. You can check availableModels and modelOverrides in the session's settings, or ask your admin.", OPUS)).toBe("settings");
+    expect(modelRefusal("There's an issue with the selected model (my-own-model). It may not exist or you may not have access to it.", OPUS)).toBe("settings");
+    expect(modelRefusal("There's an issue with the selected model (my-own-model). It may not exist or you may not have access to it.", "my-own-model")).toBe("refused");
   });
 
   it("notices another model than the one asked for", () => {
@@ -199,8 +238,10 @@ describe("model and effort values", () => {
   });
 });
 
-/** Runs the real one-shot with a process that answers `reply`, and returns the arguments it got. */
-function cli(reply: object) {
+const SETTINGS_REFUSAL = "This session's model cannot be used, and the session cannot run on another. You can check availableModels and modelOverrides in the session's settings, or ask your admin.";
+
+/** Runs the real one-shot with a process that answers `reply` (a string: it crashes with that on stderr), and returns the arguments it got. */
+function cli(reply: object | string) {
   const calls: string[][] = [];
   const runner = (input: ClaudeOneShotInput) =>
     runClaudeOneShot(input, {
@@ -209,8 +250,10 @@ function cli(reply: object) {
         calls.push([...args]);
         const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn() });
         setImmediate(() => {
-          child.stdout.end(JSON.stringify({ type: "result", session_id: "c", ...reply }));
-          child.stdout.on("end", () => child.emit("close", 0, null));
+          child.stderr.write(typeof reply === "string" ? reply : "");
+          child.stdout.end(typeof reply === "string" ? "" : JSON.stringify({ type: "result", session_id: "c", ...reply }));
+          child.stdout.resume();
+          child.stdout.on("end", () => setImmediate(() => child.emit("close", typeof reply === "string" ? 1 : 0, null)));
         });
         return child as never;
       }
@@ -255,6 +298,63 @@ describe("the planner", () => {
     set("planner", "opus");
     expect(roleModelHold(PROJECT, "planner")).toBeUndefined();
     expect(await createSessionPlanForTests(PROJECT, cli(goodPlan).runner)).toMatchObject({ ok: true });
+  });
+
+  it("goes on after a crash that only sounds like a refused model", async () => {
+    set("planner", "claude-opus-5-6");
+    const crash = cli("Error: ENOENT: the data model file does not exist");
+    const failed = await createSessionPlanForTests(PROJECT, crash.runner);
+    expect(failed).toMatchObject({ ok: false, reason: expect.stringContaining("ENOENT") });
+    expect(failed).not.toHaveProperty("modelRefused");
+    expect(roleModelHold(PROJECT, "planner")).toBeUndefined();
+    expect(alerts()).toHaveLength(0);
+  });
+
+  it("names the settings file, and holds nothing, when one keeps the model from being used", async () => {
+    set("planner", "claude-opus-5-6");
+    const failed = await createSessionPlanForTests(PROJECT, cli({ subtype: "success", is_error: true, result: SETTINGS_REFUSAL }).runner);
+    expect(failed).toMatchObject({ ok: false, reason: expect.stringContaining('"modelOverrides"') });
+    expect((failed as { reason: string }).reason).toContain("An agent can write such a file");
+    expect(failed).not.toHaveProperty("modelRefused");
+    expect(roleModelHold(PROJECT, "planner")).toBeUndefined();
+  });
+
+  const settingsRefusal = () => createSessionPlanForTests(PROJECT, cli({ subtype: "success", is_error: true, result: SETTINGS_REFUSAL }).runner);
+
+  it("waits for a person after two such failures in a row, and starts the count again after a plan that worked", async () => {
+    set("planner", "claude-opus-5-6");
+    await settingsRefusal();
+    expect(await createSessionPlanForTests(PROJECT, cli(goodPlan).runner)).toMatchObject({ ok: true });
+    expect(await settingsRefusal()).not.toHaveProperty("modelRefused");
+    expect(roleModelHold(PROJECT, "planner")).toBeUndefined();
+
+    // The second in a row: nothing counts against the task, and the next plan is not paid for.
+    const held = await settingsRefusal();
+    expect(held).toMatchObject({ ok: false, modelRefused: true, reason: expect.stringContaining('"availableModels"') });
+    expect((held as { reason: string }).reason).toContain("the planner under Playbooks, Models and Effort");
+    expect(alerts()).toMatchObject([{ severity: "critical", detail: expect.stringContaining("2 runs in a row"), recommendation: expect.stringContaining("settings files") }]);
+    const next = cli(goodPlan);
+    expect(await createSessionPlanForTests(PROJECT, next.runner)).toMatchObject({ modelRefused: true });
+    expect(next.calls).toHaveLength(0);
+    // Neither the other role nor another project waits.
+    expect(roleModelHold(PROJECT, "builder")).toBeUndefined();
+
+    set("planner", "claude-opus-5-6");
+    expect(roleModelHold(PROJECT, "planner")).toBeUndefined();
+    expect(await settingsRefusal()).not.toHaveProperty("modelRefused");
+  });
+
+  it("records the model it really used, the main one and not a helper's, also when nothing is set", async () => {
+    const modelUsage = { "claude-haiku-5-5": { costUSD: 0.001, outputTokens: 900 }, "claude-sonnet-5-6": { costUSD: 0.4, outputTokens: 800 } };
+    const { runner } = cli({ ...goodPlan, modelUsage });
+    set("planner");
+    const plain = await createSessionPlanForTests(PROJECT, runner);
+    expect(plain).toMatchObject({ ok: true, planModel: { reported: "claude-sonnet-5-6" } });
+    expect(describeModelUse((plain as { planModel: object }).planModel)).toBe("Claude Code's own default (Claude Code reported Sonnet 5.6)");
+    set("planner", "sonnet", "low");
+    expect(await createSessionPlanForTests(PROJECT, runner)).toMatchObject({ planModel: { model: "sonnet", effort: "low", reported: "claude-sonnet-5-6" } });
+    set("planner", "claude-opus-5-6");
+    expect(await createSessionPlanForTests(PROJECT, runner)).toMatchObject({ planModel: { model: "claude-opus-5-6", reported: "claude-sonnet-5-6" } });
   });
 
   it("does not hold a setting that was changed while the refused run was under way", () => {
@@ -302,7 +402,7 @@ describe("the builder", () => {
     expect(started).toMatchObject({ ok: true });
     await idle(session.id);
     expect(starts().map(({ args }) => [flag(args, "--model"), flag(args, "--effort")])).toEqual([["claude-opus-5-6", "high"]]);
-    expect(getSessionById(session.id)!.agentModel).toEqual({ ...OPUS_HIGH, reported: "claude-opus-5-6" });
+    expect(getSessionById(session.id)!.agentModel).toEqual({ ...OPUS_HIGH, reported: "claude-opus-5-6", startedAt: expect.any(String) });
     const spent = () => listClaudeUsage(PROJECT, "2020").find((entry) => entry.refId === session.id);
     await waitUntil(() => Boolean(spent()), 3000, "the ledger entry");
     expect(spent()).toMatchObject(OPUS_HIGH);
@@ -349,6 +449,74 @@ describe("the builder", () => {
     expect(starts()[0].args).not.toContain("--effort");
   });
 
+  it("fails only the session whose settings file keeps the model from being used", async () => {
+    set("builder", "claude-settings-block", "high");
+    const host = await mockHost();
+    const session = executingSession({ idle: false });
+    await startAgentInBackground({ sessionId: session.id }, deps(host));
+    await waitUntil(() => getSessionById(session.id)!.status === "failed", 5000, "the session to fail");
+    expect(JSON.stringify(getSessionById(session.id))).toContain("An agent can write such a file");
+    expect(roleModelHold(PROJECT, "builder")).toBeUndefined();
+    expect(alerts()).toHaveLength(0);
+  });
+
+  it("holds the builder after two different sessions in a row, keeps the second, and goes on once the setting is saved", async () => {
+    set("builder", "claude-settings-block", "high");
+    const host = await mockHost();
+    const fail = async () => {
+      const session = executingSession({ idle: false });
+      await startAgentInBackground({ sessionId: session.id }, deps(host));
+      return session;
+    };
+    const first = await fail();
+    await waitUntil(() => getSessionById(first.id)!.status === "failed", 5000, "the first to fail");
+    const second = await fail();
+    await idle(second.id, "model_refused");
+    expect(getSessionById(second.id)!.status).toBe("executing");
+    expect(roleModelHold(PROJECT, "builder")).toContain("2 runs in a row");
+    expect(alerts()).toHaveLength(1);
+    await waitUntil(() => !hasHostOwnedRuntimeForAppSession(second.id), 5000, "the process to end");
+    set("builder", "claude-opus-5-6", "high");
+    const start = vi.fn((input: { sessionId: string; message?: string }) => startAgentInBackground(input, deps(host)));
+    expect(await recoverInterruptedSessions({ start, now: later })).toContainEqual({ sessionId: second.id, outcome: "resumed" });
+    await idle(second.id);
+  });
+
+  it("counts one session's failures once, and only a run that started after the last failure starts the count again", () => {
+    set("builder", "claude-opus-5-6");
+    const refused = (ref: string) => noteRoleSettingsRefused(PROJECT, "builder", "claude-opus-5-6", ref);
+    const worked = (startedAt?: string) => noteRoleModelWorked(PROJECT, "builder", "claude-opus-5-6", startedAt);
+    const [before, after] = [new Date(Date.now() - 60_000).toISOString(), new Date(Date.now() + 60_000).toISOString()];
+    expect([refused("s-a"), refused("s-a"), refused("s-a")]).toEqual([undefined, undefined, undefined]);
+    worked(after);
+    expect(refused("s-b")).toBeUndefined();
+    // Its process read its settings before the failure, so its success says nothing about them.
+    worked(before);
+    worked(undefined);
+    expect(refused("s-c")).toContain("2 runs in a row");
+    // A hold is ended by a person only.
+    worked(after);
+    expect(roleModelHold(PROJECT, "builder")).toBeDefined();
+    set("builder", "claude-sonnet-5-6");
+    // A late failure of the model that was set before does not count against the new one.
+    expect([refused("s-d"), refused("s-e")]).toEqual([undefined, undefined]);
+    const newer = (ref: string) => noteRoleSettingsRefused(PROJECT, "builder", "claude-sonnet-5-6", ref);
+    expect(newer("s-f")).toBeUndefined();
+    // Nor does a success of the earlier model speak for it.
+    worked(after);
+    expect(newer("s-g")).toContain("2 runs in a row");
+  });
+
+  it("starts the builder's count again after a turn that worked", async () => {
+    set("builder", "claude-opus-5-6", "high");
+    noteRoleSettingsRefused(PROJECT, "builder", "claude-opus-5-6", "s-a");
+    const host = await mockHost();
+    const session = executingSession({ idle: false });
+    await startAgentInBackground({ sessionId: session.id }, deps(host));
+    await idle(session.id);
+    expect(noteRoleSettingsRefused(PROJECT, "builder", "claude-opus-5-6", "s-b")).toBeUndefined();
+  });
+
   it("does not start on an agent host that would drop the setting, and counts nothing", async () => {
     const host = await mockHost();
     const old = { ...host.host.info(), features: undefined } as HostInfo;
@@ -356,11 +524,32 @@ describe("the builder", () => {
     vi.spyOn(host.client, "hello").mockResolvedValue(old);
     const session = executingSession({ idle: false });
     const refused = await startAgentInBackground({ sessionId: session.id }, deps(host));
-    expect(refused).toMatchObject({ ok: false, hostUnreachable: true, reason: expect.stringContaining("scripts/deploy-agent-host.sh") });
+    expect(refused).toMatchObject({ ok: false, hostOutdated: true, reason: expect.stringContaining("scripts/deploy-agent-host.sh") });
+    expect(refused).not.toHaveProperty("hostUnreachable");
     expect(starts()).toHaveLength(0);
+    // The host answers, so nothing else waits for it.
+    expect(hostBackoffSnapshot().failures).toBe(0);
+
+    // Recovery counts no failed resume and goes on to the next session.
+    const second = executingSession({ idle: false });
+    const start = vi.fn((input: { sessionId: string; message?: string }) => startAgentInBackground(input, deps(host)));
+    const outcomes = await recoverInterruptedSessions({ start, now: later });
+    expect(outcomes).toEqual(expect.arrayContaining([session, second].map(({ id }) => ({ sessionId: id, outcome: "skipped" }))));
+    expect(start).toHaveBeenCalledTimes(outcomes.length);
+    expect([session, second].map(({ id }) => failureCount("resume", id))).toEqual([0, 0]);
+
     // Without a setting nothing would be lost, so an old host may still start it.
     set("builder");
     expect(await startAgentInBackground({ sessionId: session.id }, deps(host))).toMatchObject({ ok: true });
+  });
+
+  it("starts an approved session on the first pass after the host's update, without a delay of its own", async () => {
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Change lib/z/x.ts" });
+    setSessionPlan(session.id, "Steps:\n1. Do it");
+    const startAgent = vi.fn(async () => ({ ok: false as const, reason: "The agent host is too old.", hostOutdated: true }));
+    expect(await startOrQueueSession(session.id, { startAgent })).toBe("failed");
+    expect(getSessionById(session.id)).toMatchObject({ status: "approved", autoStart: true, waitReason: "The agent host is too old." });
+    expect(startNotBefore(session.id)).toBe(0);
   });
 
   it("stops a session whose model is refused once, resumes nothing until the setting is saved, and then goes on", async () => {
@@ -408,6 +597,31 @@ describe("the builder", () => {
     await startAgentInBackground({ sessionId: session.id }, deps(host));
     await idle(session.id);
     expect(describeModelUse(getSessionById(session.id)!.agentModel!)).toContain("Claude Code reported Sonnet 5.6");
+  });
+});
+
+describe("the cost notice of a session", () => {
+  const result = (totalCostUsd: number) => ({ type: "result", subtype: "success", result: "ok", totalCostUsd }) as unknown as ClaudeEvent;
+  const notices = () => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.title.includes("has cost more than $40"));
+
+  it("comes once, at $40 for the session over all processes, and stops nothing", () => {
+    const session = executingSession({ idle: false });
+    const runtime = (id: string) => {
+      upsertRuntimeSessionByComposite({ runtimeSessionId: id, userId: "u-admin", projectId: PROJECT, appSessionId: session.id, tabId: id, cwd: "/tmp", snapshotDir: "/tmp", status: "active", started: true });
+      return (cost: number) => persistRuntimeEvent(id, result(cost));
+    };
+    const [first, second] = [runtime("rt-cost-1"), runtime("rt-cost-2")];
+    recordClaudeUsage({ projectId: PROJECT, source: "session", costUsd: 30, refId: "s-another" });
+    recordClaudeUsage({ projectId: PROJECT, source: "plan", costUsd: 1, refId: session.id });
+    first(38.99);
+    expect(notices()).toHaveLength(0);
+    second(0.02);
+    expect(notices()).toMatchObject([{ severity: "info", status: "open", detail: expect.stringContaining("$40.01") }]);
+    expect(notices()[0].kind).not.toBe("decision");
+    expect(getSessionById(session.id)!.status).toBe("executing");
+    resolveAttentionItem(notices()[0].id, "acknowledged", "u-admin");
+    first(80);
+    expect(notices()).toHaveLength(1);
   });
 });
 

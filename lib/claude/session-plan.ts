@@ -3,7 +3,6 @@ import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { developerProfileSection, parseProfileContent } from "@/lib/developer-profile";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getDeveloperProfile } from "@/lib/mock-db";
-import { reportedAnother } from "@/lib/claude/models";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
 import { buildInstructionSection, executionPromptAreas, planPromptAreas } from "@/lib/playbooks/builder-instructions";
@@ -18,7 +17,7 @@ import { capText, quote, redactText } from "@/lib/playbooks/text";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { readPackageScripts } from "@/lib/package-scripts";
 import type { PackageScripts } from "@/lib/package-scripts";
-import { getRoleModel, MODEL_REFUSED, noteRoleModelRefused, roleModelHold, roleModelRefusedReason } from "@/lib/role-models";
+import { getRoleModel, MODEL_REFUSED, noteRoleModelRefused, noteRoleModelWorked, noteRoleSettingsRefused, roleModelHold, roleModelRefusedReason } from "@/lib/role-models";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
 import type { ModelUse, PlanSummary, PriorWorkReference, Session, SessionContext } from "@/lib/types";
 
@@ -26,7 +25,8 @@ const logger = getLogger("claude.session-plan");
 
 /** The planner's own run limits, above the one-shot defaults: large plans need them (docs/architecture/flows.md, "Planning"). */
 export const PLAN_TIMEOUT_MS = 600_000;
-export const PLAN_MAX_TURNS = 30;
+export const PLAN_MAX_TURNS = 50;
+export const PLAN_MAX_BUDGET_USD = 5; // for one planner run; reaching it ends the run without a plan, and says so
 
 const MAX_STEPS = 30;
 const MAX_LIST_ITEMS = 10;
@@ -74,7 +74,7 @@ export interface SessionPlanInput {
 
 export type SessionPlanResult =
   | { ok: true; plan: StructuredPlan; planText: string; summary: PlanSummary; planCommit?: string; planModel?: ModelUse }
-  | { ok: false; reason: string; authUnavailable: boolean; timedOut?: true; /** Claude does not accept the planner's model: every plan would fail the same way. */ modelRefused?: true };
+  | { ok: false; reason: string; authUnavailable: boolean; timedOut?: true; /** Another plan of the same work would likely cost as much and stop again. */ stoppedAtCap?: PlanCap; /** Claude does not accept the planner's model: every plan would fail the same way. */ modelRefused?: true };
 
 export type OneShotRunner = (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
 
@@ -442,6 +442,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     projectId: input.projectId,
     timeoutMs: PLAN_TIMEOUT_MS,
     maxTurns: PLAN_MAX_TURNS,
+    maxBudgetUsd: PLAN_MAX_BUDGET_USD,
     ...choice,
     prompt: buildPlanPrompt(input, packageScripts, relatedWork),
     cwd: input.checkout?.cwd,
@@ -481,6 +482,21 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     noteRoleModelRefused(input.projectId, "planner", choice.model);
     return { ok: false, reason: roleModelRefusedReason("planner", choice.model), authUnavailable: false, modelRefused: true };
   }
+  if (!result.ok && result.settingsRefused) {
+    const waits = noteRoleSettingsRefused(input.projectId, "planner", choice.model, crypto.randomUUID());
+    if (waits) return { ok: false, reason: waits, authUnavailable: false, modelRefused: true };
+  }
+  if (result.ok) noteRoleModelWorked(input.projectId, "planner", choice.model, new Date(startedAt).toISOString());
+  if (!result.ok && (result.stopReason === "budget" || result.stopReason === "turns")) {
+    const { stopReason: cap, costUsd } = result;
+    const cost = costUsd === undefined ? "" : ` It cost $${costUsd.toFixed(2)}.`;
+    return {
+      ok: false,
+      reason: `The planner was stopped at its ${describePlanCap(cap)} for one plan, so there is no plan.${cost} Split the work into smaller parts, or choose another model or less effort for the planner under Playbooks, Models and Effort.`,
+      authUnavailable: false,
+      stoppedAtCap: { cap, ...(costUsd === undefined ? {} : { costUsd }) }
+    };
+  }
   if (!result.ok) {
     return { ok: false, reason: result.reason, authUnavailable: result.code === "auth_unavailable", ...(result.code === "timeout" ? { timedOut: true } : {}) };
   }
@@ -500,7 +516,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
   }
 
   logger.info("plan made", timing());
-  return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan), planCommit: input.checkout?.baseCommit, planModel: reportedAnother(choice.model, result.models ?? []) ? { ...choice, reported: result.models![0] } : choice };
+  return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan), planCommit: input.checkout?.baseCommit, planModel: { ...choice, ...(result.models?.[0] ? { reported: result.models[0] } : {}) } };
 }
 
 /** `Bash(rm *)` reads as `rm`; any other rule shape is quoted as it is. */
@@ -628,4 +644,14 @@ export function initialExecutionPrompt(
     return "";
   }
   return buildExecutionPrompt(session, disallowedTools, drift);
+}
+
+/** Which limit of one planner run ended it without a plan, and what the run cost when that is known. */
+export interface PlanCap {
+  cap: "budget" | "turns";
+  costUsd?: number;
+}
+
+export function describePlanCap(cap: PlanCap["cap"]): string {
+  return cap === "budget" ? `spending cap of $${PLAN_MAX_BUDGET_USD}` : `limit of ${PLAN_MAX_TURNS} turns`;
 }

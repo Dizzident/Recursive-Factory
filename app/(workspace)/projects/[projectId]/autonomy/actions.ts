@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 
 import { requireProjectAccess } from "@/lib/access-control";
 import { runLoggedAction } from "@/lib/actions/run-action";
-import { requestDecision } from "@/lib/autonomy/decisions";
+import { requestDecisionAgain } from "@/lib/autonomy/decisions";
 import { parsePolicyForm } from "@/lib/autonomy/form";
 import { applyPolicyChange, canChangePolicy } from "@/lib/autonomy/policy-store";
 import { resolvePolicy } from "@/lib/autonomy/policy";
@@ -39,7 +39,8 @@ export async function savePolicyAction(formData: FormData) {
     }
 
     const label = resolvePolicy(change).label;
-    requestDecision({
+    // The same change may be asked for again after an earlier request was answered.
+    requestDecisionAgain({
       projectId,
       dedupeKey: `policy:${projectId}:${JSON.stringify(change)}`,
       title: `Policy change requested: ${label}`,

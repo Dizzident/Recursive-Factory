@@ -28,7 +28,7 @@ import { DOC_CHANGE_SCHEMA, describeDocChange, parseDocChange } from "@/lib/play
 import { OWNER_TASK_LABELS, QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { normalizeRepoPath } from "@/lib/playbooks/ownership";
 import { describeOpenProposals, recordInstructionCorrection } from "@/lib/playbooks/instruction-proposals";
-import { isJointKind, JOINT_BUDGET_USD, JOINT_ROLES, jointSchema, jointSummary, parseJoint } from "@/lib/playbooks/joint-review";
+import { isJointKind, JOINT_ROLES, jointBudgetUsd, jointSchema, jointSummary, parseJoint } from "@/lib/playbooks/joint-review";
 import type { JointOutput } from "@/lib/playbooks/joint-review";
 import { postOwnersChat } from "@/lib/owners-chat";
 import { capText, redactText, truncateAtSentence } from "@/lib/playbooks/text";
@@ -481,7 +481,7 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
       systemPrompt: buildOwnerSystemPrompt(baseInstructions(playbook), playbook, record.kind),
       jsonSchema: isJointKind(record.kind) ? jointSchema(record.kind) : record.kind === "consult" ? CONSULT_SCHEMA : needsEvidence ? QUALITY_VERDICT_SCHEMA : VERDICT_SCHEMA,
       maxTurns: playbook.budget.maxTurns,
-      maxBudgetUsd: isJointKind(record.kind) ? JOINT_BUDGET_USD[record.kind] : playbook.budget.maxBudgetUsd,
+      maxBudgetUsd: isJointKind(record.kind) ? jointBudgetUsd(record.kind, playbook) : playbook.budget.maxBudgetUsd,
       timeoutMs: playbook.budget.timeoutMinutes * 60_000,
       model: playbook.model,
       effort: playbook.effort,

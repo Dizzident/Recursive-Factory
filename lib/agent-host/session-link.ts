@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 
 import {
   HostRequestError,
+  HostOutdated,
   HostUnreachable,
   ProtocolMismatch,
   backoffDelayMs,
@@ -145,9 +146,10 @@ export class HostSessionLink extends EventEmitter {
     }
     const choice = getRoleModel(params.projectId, "builder");
     if ((choice.model || choice.effort) && !passesModel) {
-      // It would drop the setting and run its default model unseen. Waits like an unreachable host: nothing is counted.
-      throw new HostUnreachable("The agent host is too old to be told which model to use. An administrator has to update it (scripts/deploy-agent-host.sh); the session starts by itself after that.");
+      // It would drop the setting and run its default model unseen.
+      throw new HostOutdated("The agent host is too old to be told which model to use. An administrator has to update it (scripts/deploy-agent-host.sh); the session starts by itself after that.");
     }
+    const startedAt = new Date().toISOString();
     try {
       const started = await this.client.request<HostSessionInfo>({
         op: "start",
@@ -162,7 +164,7 @@ export class HostSessionLink extends EventEmitter {
         env: params.env
       });
       this.applyState(started);
-      patchSession(params.appSessionId, { agentModel: choice });
+      patchSession(params.appSessionId, { agentModel: { ...choice, startedAt } });
     } catch (error) {
       if (error instanceof HostRequestError && error.hostCode === "already_running") {
         this.follow();

@@ -1262,6 +1262,14 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] `/playbooks/models` shows every role with its model and effort and sets the planner's and builder's; only a person can change them, a refused model holds the role with a clear message, and each run records what it used (`tests/role-models.test.tsx`)
 - [x] Past Security reviews can be replayed on another model (`scripts/replay-owner-reviews.mjs`)
 - [ ] The agent host is updated in the same release, or sessions wait for it.
+- [x] Follow-up: a crash or a settings file never holds the planner or builder, an automatic call cannot apply a costlier model or effort, a host that is too old starts no backoff, plans have 50 turns and a $5 cap, and a session that has cost $40 raises one notice (`tests/role-models.test.tsx`, `tests/session-plan.test.ts`)
+- [x] Follow-up: a plan stopped at its $5 cap is split or asked about instead of retried, and two settings-file failures in a row hold the role (`tests/plan-timeout.test.ts`, `tests/role-models.test.tsx`)
+- [x] Follow-up: a plan stopped at its 50 turns is treated like one stopped at its $5 cap, and a block that comes back after its question was answered is asked about again (`tests/plan-timeout.test.ts`, `tests/decision-asked-again.test.ts`)
+- [x] Follow-up: approving a start no longer clears the count of failures, and an approved start covers the parts of a split batch and lasts through a pause (`tests/decision-asked-again.test.ts`)
+- [x] Follow-up: only a person's approved start is carried, until the task or the policy changes, and hard stops are looked for in the notes too (`tests/decision-asked-again.test.ts`)
+- [x] Follow-up: the owners' review uses each owner's own limit, begins only when it fits the budgets, and starts by itself once a day at most (`tests/workflows-owners-review.test.ts`)
+- [x] Follow-up: the operator and delegates cannot create, edit or restore a playbook so that it costs more (`tests/account-kinds.test.tsx`)
+- [ ] A person decides whether the owners' review keeps its run budget of $12 now that the owners' limits are higher
 ## it-928: a repeated disk notice updates the open one (s-1568, 2026-12-25)
 
 - [x] it-928 (keys): the app's disk alert passes a key to `createAttentionItem` and updates one open item per filesystem in place

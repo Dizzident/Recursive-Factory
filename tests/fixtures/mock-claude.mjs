@@ -4,7 +4,8 @@
 //   MOCK_CLAUDE_DELAY_MS   time a turn takes before its result (default 30)
 //   MOCK_CLAUDE_COST       cost reported per turn (default 0.01)
 // A message containing "SLOW:<ms>" makes the turn take that long; "STUCK" makes it last until it is interrupted.
-// A --model with "no-such" in it is refused: the turn ends as the CLI reports an unknown model.
+// A --model with "no-such" in it is refused: the turn ends as the CLI reports an unknown model;
+// with "settings-block", as it reports a model that settings rule out.
 // A control_request interrupt ends the running turn with an error_during_execution result.
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -59,6 +60,10 @@ rl.on("line", (line) => {
   const text = message.message?.content?.map((block) => block.text).join("\n") ?? "";
   log({ stdin: text });
   out({ type: "assistant", message: { content: [{ type: "text", text: `Working on: ${text.slice(0, 40)}` }] } });
+  if (model?.includes("settings-block")) {
+    out({ type: "result", subtype: "success", is_error: true, result: "This session's model cannot be used, and the session cannot run on another. You can check availableModels and modelOverrides in the session's settings, or ask your admin.", session_id: sessionId, total_cost_usd: 0 });
+    return;
+  }
   if (model?.includes("no-such")) {
     out({ type: "result", subtype: "success", is_error: true, result: `There's an issue with the selected model (${model}). It may not exist or you may not have access to it.`, session_id: sessionId, total_cost_usd: 0 });
     return;

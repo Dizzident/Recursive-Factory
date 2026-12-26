@@ -244,6 +244,10 @@ describe("the operation list", () => {
     expect((await runOperation({ operation: "retry_plan", targetId: rejected.id }, ctx())).ok).toBe(false);
     expect(getImprovementTask(rejected.id)?.holdUntil).toBeDefined();
 
+    const costly = ready("retry_plan");
+    patchSession(costly.request.targetId as string, { planJob: { ...getSessionById(costly.request.targetId as string)!.planJob!, stoppedAtCap: true } });
+    expect(await runOperation(costly.request, ctx())).toEqual({ ok: false, reason: "Its plan reached the limit of one plan; a person decides." });
+
     const manual = ready("retry_plan");
     await runOperation(manual.request, ctx());
     expect(planned).toEqual([expect.objectContaining({ requesterId: "u-admin", refinement: "keep" })]);
@@ -320,6 +324,9 @@ describe("the operation list", () => {
     const s = session({ turn: "working" });
     const down = async () => ({ ok: false as const, reason: "no socket", hostUnreachable: true });
     await expectRefused({ operation: "resume", targetId: s.id }, "The agent host is unreachable.", ctx({ start: { start: down } }));
+    expect(failureCount("resume", s.id)).toBe(0);
+    const old = async () => ({ ok: false as const, reason: "The agent host is too old.", hostOutdated: true });
+    await expectRefused({ operation: "resume", targetId: s.id }, "The agent host is too old.", ctx({ start: { start: old } }));
     expect(failureCount("resume", s.id)).toBe(0);
   });
 

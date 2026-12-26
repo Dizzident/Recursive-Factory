@@ -71,7 +71,7 @@ export const plan = guarded(async ({ run, deps }, bag) => {
   const planned = await planBatch(run.projectId, bag.launch.tasks, deps.dispatch, bag.launch.hooks);
   if (!planned.ok) {
     bag.launchResult = planned.result;
-    return { status: "done", outcome: "failed", summary: planned.result.reason };
+    return { status: "done", outcome: "failed", summary: planned.reason };
   }
   updateRun(run.id, (fresh) => void (fresh.subject.sessionId = planned.session.id));
   return {
@@ -119,7 +119,7 @@ export const approval = guarded(async (context, bag) => {
     review = { gate: await gatePlanWithoutReview(sessionId, facts, deps.dispatch), ownerNote: "", facts };
   }
   if (review.replan?.length) {
-    if (planIsOversized(review.facts)) planSentBackTasksAlone(sessionId, review);
+    if (planIsOversized(review.facts) || review.facts.revisionStoppedAtCap) planSentBackTasksAlone(sessionId, review);
     replanAfterOwnerReview(sessionId, review.replan);
     bag.launchResult = { status: "waiting", reason: "The owners sent the plan back; the tasks are planned again later with their notes.", code: "held" };
     return { status: "done", outcome: "failed", summary: "The owners still asked for changes after the revisions; the tasks are planned again later with their notes.", reasons: review.replan };

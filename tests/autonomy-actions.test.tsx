@@ -204,6 +204,21 @@ describe("savePolicyAction", () => {
     expect(loadPolicy(PROJECT).label).toBe("autonomous");
   });
 
+  it("asks once more when a standard user asks for the same change after an answer", async () => {
+    const ask = async () => {
+      await signInAs("dev");
+      await redirectOf(savePolicyAction(form({ projectId: PROJECT, preset: "autonomous", mode: "preset" })));
+      return listAttentionItems({ status: "open" }).filter((item) => item.decision?.action.type === "policy_change");
+    };
+    const [first] = await ask();
+    expect(await ask()).toHaveLength(1);
+    await signInAs("admin");
+    await redirectOf(answerDecisionAction(form({ itemId: first.id, optionId: "reject" })));
+    const again = await ask();
+    expect(again).toHaveLength(1);
+    expect(again[0].id).not.toBe(first.id);
+  });
+
   it("rejects an invalid preset and a project the user cannot access", async () => {
     await signInAs("power");
     expect(await redirectOf(savePolicyAction(form({ projectId: PROJECT, preset: "yolo", mode: "preset" })))).toBe(`/projects/${PROJECT}/autonomy`);

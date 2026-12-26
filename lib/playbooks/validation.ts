@@ -18,6 +18,13 @@ export const PLAYBOOK_LIMITS = {
   textLength: 20_000
 } as const;
 
+/** What a playbook without a template costs by default: the form for a new one starts with it. */
+export const NEW_PLAYBOOK_COSTS: Pick<Playbook, "budget" | "trigger" | "enabled"> = {
+  budget: { maxBudgetUsd: 0.5, maxTurns: 10, timeoutMinutes: 10 },
+  trigger: { kind: "manual" },
+  enabled: false
+};
+
 /** Editable playbook fields (everything except identity, project and timestamps). */
 export type PlaybookInput = Omit<Playbook, "id" | "createdAt" | "updatedAt" | "templateKey">;
 

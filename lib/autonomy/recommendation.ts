@@ -1,3 +1,4 @@
+import { isQuestionKey } from "@/lib/autonomy/decision-keys";
 import { describeRule } from "@/lib/autonomy/labels";
 import { getSessionById } from "@/lib/mock-db";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
@@ -79,7 +80,7 @@ function isCurrent(item: AttentionItem, session: (id: string) => Session | undef
   if (action?.type === "accept_work") {
     // The question is keyed on the agent turn it judged.
     const turn = session(action.sessionId)?.agentTurn?.endedAt;
-    return turn !== undefined && item.decision!.dedupeKey === `accept:${action.sessionId}:${turn}`;
+    return turn !== undefined && isQuestionKey(item.decision!.dedupeKey, `accept:${action.sessionId}:${turn}`);
   }
   return true;
 }

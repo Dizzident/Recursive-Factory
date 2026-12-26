@@ -68,7 +68,7 @@ export async function approvePlaybookProposalAction(formData: FormData) {
     setMeta({ userId: actor.id });
     const { proposal, playbook } = proposalForActor(actor, String(formData.get("proposalId") || ""));
     setMeta({ proposalId: proposal.id, playbookId: playbook.id, projectId: playbook.projectId });
-    const result = approveProposalAndSchedule(proposal.id, actor.id);
+    const result = approveProposalAndSchedule(proposal.id, actor.id, "answered");
     const task = encodeURIComponent(proposal.taskId);
     redirect(result.ok ? `/improvement-pipeline?taskId=${task}&filter=all&toast=task_updated` : `/improvement-pipeline?taskId=${task}&error=${encodeURIComponent(errorCodes(result.errors ?? [result.error]))}`);
   });

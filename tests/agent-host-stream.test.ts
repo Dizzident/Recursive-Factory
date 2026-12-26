@@ -34,7 +34,8 @@ import { permissionState } from "@/lib/claude/permission-state";
 import { armPermissionRequest, permissionDecisionKey, setPermissionGraceForTests } from "@/lib/claude/permission-requests";
 import { upsertPermissionRequest } from "@/lib/claude/runtime-session-repo";
 import type { ClaudeSseFrame } from "@/lib/claude/types";
-import { createDocumentationTask, findDecisionByKey, hasProjectAccess, installOwnerTemplatesForProject, listUsers, patchSession } from "@/lib/mock-db";
+import { createDocumentationTask, findDecisionByKey, hasProjectAccess, installOwnerTemplatesForProject, listUsers, patchSession, setRoleModel } from "@/lib/mock-db";
+import { hostBackoffSnapshot, resetHostBackoffForTests } from "@/lib/agent-host/backoff";
 import { queueOwnerBootstrapTasks } from "@/lib/playbooks/owner-guidance";
 import { clearBusyProject, executingSession } from "./autonomy-helpers";
 import { MOCK_CLAUDE, startTestHost, waitUntil } from "./agent-host-harness";
@@ -274,6 +275,21 @@ describe("GET /api/claude/stream (host-backed)", () => {
     expect(frames[0]!.retry).toBe(5000);
     expect(frames[0]!.frame.event).toMatchObject({ type: "error", code: "agent_host_unreachable", fatal: false });
     status.mockRestore();
+  });
+
+  it("asks the browser to retry on a host that is too old, without the backoff for one that is away", async () => {
+    clearBusyProject();
+    resetHostBackoffForTests();
+    const host = await startTestHost({ buildEnv: (_project, env) => ({ PATH: process.env.PATH, TMPDIR: tmpdir(), ...(env ?? {}) }) as NodeJS.ProcessEnv });
+    expect(setRoleModel("p-recursive-core", "builder", { model: "opus" }, "u-admin").ok).toBe(true);
+    const hello = vi.spyOn(host.client, "hello").mockResolvedValue({ ...host.host.info(), features: undefined });
+    const session = executingSession({ idle: false });
+    vi.mocked(getSessionUser).mockResolvedValue(admin);
+    const frames = await readStream(await get(session.id), (list) => list.length > 0);
+    expect(frames[0]!.retry).toBe(5000);
+    expect(frames[0]!.frame.event).toMatchObject({ type: "error", fatal: false, message: expect.stringContaining("too old") });
+    expect(hostBackoffSnapshot().failures).toBe(0);
+    hello.mockRestore();
   });
 
   it("tells the browser the agent host is unreachable, asks it to retry, and is not fatal", async () => {
