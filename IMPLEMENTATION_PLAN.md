@@ -1395,6 +1395,8 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] Second round: while the updater waits, no merge, scheduled job, playbook run, workflow step or planning job starts (`lib/scheduler.ts`, `lib/integration.ts`, `lib/playbooks/runner.ts`, `lib/workflows/engine.ts`, `lib/plan-job.ts`; `tests/update-quiesce-gates.test.ts`)
 - [x] Second round: every step saved first and safe to repeat, the earlier version starts with the holds in its database, nothing_running, kept copies of failed versions, every pass reports (`scripts/host-updater.sh`; `tests/host-updater-crash.test.ts`, `tests/host-updater-crash-back.test.ts`)
 - [x] Second round: the first installation on the live server, step by step, with its own checkout (`docs/HOST_UPDATER.md`)
+- [x] Third round: the updater takes the newest ready commit of main that contains the deployed one when the tip is not ready, and a move of main keeps its wait (`scripts/host-updater.sh`; `tests/host-updater-moves.test.ts`)
+- [x] Third round: links read by position, the earlier version never started without its holds, failures reported before a deploy by hand, `hand_deploy_running`, copies counted after a failed rollback (`scripts/host-updater.sh`, `lib/host-updater/status.ts`; `tests/host-updater.test.ts`)
 - [ ] Person: decide when to delete the saved copies of failed versions (`failed-*.sqlite`); the updater keeps them and the page shows their size
 
 ## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)

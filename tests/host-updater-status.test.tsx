@@ -82,7 +82,8 @@ describe("the panel", () => {
     main_rewritten: "text-danger",
     disk_low: "text-danger",
     check_failed: "text-danger",
-    nothing_running: "text-danger"
+    nothing_running: "text-danger",
+    hand_deploy_running: "text-muted"
   };
   const expected = Object.fromEntries(UPDATER_OUTCOMES.map((outcome) => [outcome, [tones[outcome], UPDATER_MESSAGES[outcome].text]])) as Record<
     (typeof UPDATER_OUTCOMES)[number],

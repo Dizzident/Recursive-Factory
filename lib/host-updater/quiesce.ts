@@ -5,7 +5,8 @@
  * check of finished work, lib/agent-host/backoff.ts), and no merge (`runIntegration`), scheduled job other than the ones
  * marked `duringUpdate` (`runDueJobsOnce`), playbook run or owners' review (`startPlaybookRun`), workflow step
  * (`advanceRun`) or planning job (`queuePlanJob`) starts. Each reads the request when it would start: what already runs
- * goes on, and a person can still write to an agent. Nothing is stopped or cut off.
+ * goes on, and a person can still write to an agent or ask an owner (a consult does not pass `startPlaybookRun`; it
+ * counts as busy). One-shot investigations are not gated. Nothing is stopped or cut off.
  *
  * Fails open: a file that is missing, cannot be read, is in the future, has ended or asks for longer than three hours
  * counts as no request, so a stale or planted file cannot stop the app for long. The updater then simply finds the app

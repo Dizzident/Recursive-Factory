@@ -21,11 +21,13 @@ import {
   inject,
   install,
   lastUpdate,
+  listedRuns,
   logText,
   newer,
   origin,
   pass,
   quiesceFile,
+  run,
   setDocker,
   setNow,
   setupUpdater,
@@ -53,8 +55,8 @@ describe("main moved on: the newest ready commit", () => {
     expect(pass()).toBe("up_to_date");
     expect(lastUpdate()).toMatchObject({ from: deployedSha, to: first, result: "deployed" });
     expect(logText()).toContain(`taking ${first.slice(0, 12)}`);
-    // One request for the tip and one list of recent runs: no request per commit.
-    expect(curlCalls().filter((call) => call.includes("actions/runs"))).toHaveLength(2);
+    // One request for the tip, one list of recent runs, and one request for the commit taken: not one per commit.
+    expect(curlCalls().filter((call) => call.includes("actions/runs"))).toHaveLength(3);
     ci(...ok(first), ...ok(tip));
     expect(pass()).toBe("up_to_date");
     expect(deployedTo()).toEqual([first, tip]);
@@ -145,6 +147,45 @@ describe("main moved on: the newest ready commit", () => {
   });
 });
 
+describe("main moved on: never backwards", () => {
+  it("never takes a commit of main's first-parent line that does not contain the deployed one", () => {
+    // main = A-REC (deployed); rf/integration = A-B and merges main (M, first parent B); main moves to M by hand.
+    const a = gitIn(origin, "rev-parse", "HEAD~0");
+    gitIn(origin, "checkout", "-q", "-b", "integ");
+    const b = commit({ "lib/other.ts": "export const y = 1;\n" });
+    gitIn(origin, "checkout", "-q", "main");
+    const rec = commit({ "lib/feature.ts": "export const x = 5;\n" });
+    gitIn(at("checkout"), "fetch", "-q", origin, "main");
+    gitIn(at("checkout"), "checkout", "-q", "--detach", rec);
+    const recorded = run(["--record-deployed", rec]);
+    expect(recorded.status, recorded.err).toBe(0);
+    gitIn(origin, "checkout", "-q", "integ");
+    gitIn(origin, "merge", "-q", "--no-ff", "--no-edit", "main");
+    const m = gitIn(origin, "rev-parse", "HEAD");
+    gitIn(origin, "checkout", "-q", "main");
+    gitIn(origin, "merge", "-q", "--ff-only", m);
+    expect(a).not.toBe(b);
+    // B passed CI on rf/integration; M's runs on main still go.
+    ci(...ok(b), { sha: m, status: "in_progress", conclusion: null });
+    listedRuns(...ok(b), { sha: m, status: "in_progress", conclusion: null });
+    expect(pass()).toBe("ci_waiting");
+    expect(deployedTo()).toEqual([]);
+    expect(docker().ups ?? []).toEqual([]);
+  });
+
+  it("asks GitHub about a commit found in the list of recent runs by itself before taking it", () => {
+    install();
+    const first = commit({ "lib/feature.ts": "export const x = 2;\n" });
+    const tip = commit({ "lib/feature.ts": "export const x = 3;\n" });
+    // The list shows only a newer success; the commit's own query also shows an earlier failed attempt.
+    ci({ sha: first }, { sha: first, branch: "main", conclusion: "failure" }, { sha: tip, status: "in_progress", conclusion: null });
+    listedRuns(...ok(first), { sha: tip, status: "in_progress", conclusion: null });
+    expect(pass()).toBe("ci_waiting");
+    expect(deployedTo()).toEqual([]);
+    expect(curlCalls().some((call) => call.includes(`head_sha=${first}`))).toBe(true);
+  });
+});
+
 describe("main moved on while the updater waits for an idle app", () => {
   it("keeps counting the wait from the first candidate, so a move every half hour does not keep the app from being asked", () => {
     install();
@@ -171,6 +212,21 @@ describe("main moved on while the updater waits for an idle app", () => {
     // A waiting record for a commit that is not on this line (main rewritten elsewhere and back): not counted.
     writeFileSync(join(stateDir, "waiting"), `${"f".repeat(40)} ${START - 3 * 3600}\n`);
     setNow(START + 10 * 60);
+    expect(pass()).toBe("busy");
+    expect(existsSync(quiesceFile())).toBe(false);
+  });
+
+  it("forgets an earlier wait once an outcome ends it, such as Deploying set to Ask me", () => {
+    install();
+    newer();
+    setDocker((state) => (state.busy = ["agent_turn"]));
+    expect(pass()).toBe("busy");
+    setDocker((state) => (state.deploy = "ask"));
+    setNow(START + 7 * 24 * 3600);
+    expect(pass()).toBe("policy_off");
+    expect(existsSync(join(stateDir, "waiting"))).toBe(false);
+    setDocker((state) => (state.deploy = "auto"));
+    setNow(START + 7 * 24 * 3600 + 300);
     expect(pass()).toBe("busy");
     expect(existsSync(quiesceFile())).toBe(false);
   });

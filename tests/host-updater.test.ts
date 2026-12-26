@@ -296,6 +296,8 @@ describe("before an update", () => {
     expect(held.status).toBe(0);
     expect(held.stdout).toContain("a deploy by hand holds the deploy lock");
     expect(docker().backups).toEqual([]);
+    // The page shows that a deploy by hand runs, not the last outcome from before it.
+    expect(outcome()).toBe("hand_deploy_running");
     const again = spawnSync("flock", [join(stateDir, "lock"), "bash", at("updater.sh"), "--config", at("updater.conf")], {
       encoding: "utf8",
       env: { PATH: process.env.PATH, HOME: at("home") } as unknown as NodeJS.ProcessEnv,
@@ -373,6 +375,8 @@ describe("waiting for the app to be idle", () => {
     expect(gitIn(checkout, "rev-parse", "HEAD")).toBe(deployedSha);
     expect(existsSync(join(stateDir, "phase"))).toBe(false);
     expect(existsSync(join(stateDir, "history.json")) ? history() : []).toEqual([]);
+    // The attempt's backup does not pile up: the old backups are pruned when it yields.
+    expect(state.pruneKeep).toHaveLength(1);
     setDocker((s) => {
       s.busy = [];
       delete s.busyAfterBackup;
@@ -391,6 +395,8 @@ describe("waiting for the app to be idle", () => {
     expect(pass()).toBe("gave_up_waiting");
     expect(existsSync(quiesceFile())).toBe(false);
     expect(docker().ups ?? []).toEqual([]);
+    // The next wait starts afresh after the cooldown.
+    expect(readFileSync(join(stateDir, "waiting"), "utf8").trim()).toMatch(new RegExp(` ${START + 151 * 60}$`));
   });
 
   it("looks again after asking, and waits for what started in between", () => {
@@ -615,6 +621,44 @@ describe("going back after a failed check", () => {
     expect(state.ups!.filter((up) => up.service === "app").at(-1)).toMatchObject({ image: app.image, heldAtStart: true });
   });
 
+  it("never starts the earlier version when its own script cannot hold new tasks, but the newer one on hold", () => {
+    install();
+    newer({ "breaks.txt": "later" });
+    setDocker((state) => (state.failHoldImage = OLD_APP));
+    expect(pass()).toBe("stopped_after_failures");
+    const state = docker();
+    expect(state.ups!.filter((up) => up.service === "app" && up.image === OLD_APP)).toEqual([]);
+    expect(state.containers.app!.running).toBe(true);
+    expect(state.containers.app!.image).not.toBe(OLD_APP);
+    expect(state.ups!.filter((up) => up.service === "app").at(-1)).toMatchObject({ heldAtStart: true });
+    expect(lastUpdate()).toMatchObject({ result: "rollback_failed" });
+    expect(logText()).toContain("could not hold new tasks in its database");
+    // The next pass says that updates stopped, not that someone deployed by hand.
+    expect(pass()).toBe("stopped_after_failures");
+  });
+
+  it("starts neither version when no version can hold new tasks, and says that none runs", () => {
+    install();
+    newer({ "breaks.txt": "later" });
+    setDocker((state) => (state.fail.hold = true));
+    const result = run();
+    expect(result.status).toBe(3);
+    expect(outcome()).toBe("nothing_running");
+    expect(docker().containers.app!.running).toBe(false);
+  });
+
+  it("counts the copies of failed versions after a failed rollback too, deleting nothing", () => {
+    install();
+    newer({ "breaks.txt": "later" });
+    setDocker((state) => {
+      state.failHoldImage = OLD_APP;
+      state.savedCopies = [2, 3_000_000];
+    });
+    expect(pass()).toBe("stopped_after_failures");
+    expect(JSON.parse(readFileSync(join(checkout, ".data", "updater-status", "status.json"), "utf8"))).toMatchObject({ savedCopies: 2, savedCopiesMb: 3 });
+    expect(docker().pruneKeep.at(-1)).toBe("");
+  });
+
   it("puts the earlier agent host back when the new one failed after it was replaced", () => {
     install();
     newer({ "agent-host.txt": "h3", "breaks.txt": "later" });
@@ -635,8 +679,10 @@ describe("going back after a failed check", () => {
     expect(state.containers.app!.image).not.toBe(OLD_APP);
     expect(state.ups!.filter((up) => up.service === "app" && up.image === OLD_APP)).toEqual([]);
     expect(state.holds.at(-1)).toMatchObject({ image: state.containers.app!.image, dbVersion: 36 });
-    expect(lastUpdate()).toMatchObject({ result: "rollback_failed" });
-    expect(pass()).toBe("hand_deploy_seen");
+    // The copy may have been made before the restore failed: it is named, so that it is kept and counted.
+    expect(lastUpdate()).toMatchObject({ result: "rollback_failed", savedCopy: expect.stringMatching(/^failed-/) });
+    // Not "changed by hand": the newer version runs because going back failed, and updates stay stopped.
+    expect(pass()).toBe("stopped_after_failures");
   });
 
   it("starts the newer version again, on hold, when the earlier one does not start", () => {
@@ -846,6 +892,17 @@ describe("the folders the containers reach on the host", () => {
   it.each<[string, () => string]>([
     ["a link to a host folder", () => (symlinkSync("/etc", join(origin, "lib", "etc-link")), newer({ "lib/feature.ts": "export const x = 11;\n" }))],
     ["a link that replaces a file", () => (symlinkSync("feature.ts", join(origin, "lib", "other.ts")), newer({ "lib/feature.ts": "export const x = 12;\n" }))],
+    ["a link whose name starts with a colon", () => (symlinkSync("/", join(origin, ":x")), newer({ "lib/feature.ts": "export const x = 13;\n" }))],
+    [
+      "a submodule whose name starts with a colon",
+      () => {
+        gitIn(origin, "update-index", "--add", "--cacheinfo", `160000,${deployedSha},:sub`);
+        gitIn(origin, "commit", "-q", "-m", "submodule");
+        const sha = gitIn(origin, "rev-parse", "HEAD");
+        passed(sha);
+        return sha;
+      }
+    ],
     [
       "a submodule",
       () => {
@@ -973,6 +1030,19 @@ describe("the prune in the app container (PRUNE_JS)", () => {
     expect(result.stdout.trim()).toBe("pruned 1 copies 4 bytes 4000");
     expect(readdirSync(backups).sort()).toEqual([names[0], names[2], names[3], names[4], ...failed, "other.sqlite"].sort());
     expect(statSync(join(backups, failed[0]!)).size).toBe(1000);
+  });
+
+  it("deletes nothing when asked only to count", () => {
+    const dir = makeTempDir("rf-prune-");
+    const backups = join(dir, "backups");
+    mkdirSync(backups);
+    const names = [1, 2, 3, 4, 5].map((day) => `auto-update-2026120${day}T100000Z-aaaaaaaaaaaa.sqlite`);
+    for (const name of names) writeFileSync(join(backups, name), "x");
+    writeFileSync(join(backups, "failed-20261201T100000Z-bbbbbbbbbbbb.sqlite"), "y".repeat(10));
+    const js = /^PRUNE_JS='(.*)'$/m.exec(source)![1]!;
+    const result = spawnSync(process.execPath, ["-e", js, "", "count"], { encoding: "utf8", env: { PATH: process.env.PATH, RF_DB_PATH: join(dir, "app.sqlite") } as unknown as NodeJS.ProcessEnv });
+    expect(result.stdout.trim()).toBe("pruned 0 copies 1 bytes 10");
+    expect(readdirSync(backups)).toHaveLength(6);
   });
 
   it("counts nothing in a missing folder", () => {

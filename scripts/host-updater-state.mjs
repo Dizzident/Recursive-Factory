@@ -35,8 +35,8 @@
 // Left out, on purpose:
 //   - agent conversations, in format 1: they run in the agent-host container and survive an app restart;
 //   - pending project cleanups: durable and retried (docs/decisions/0028), and a refused one would block for good.
-// Work the app holds only in memory (workspace preparation, finished-work evaluation, one-shot investigations) cannot be
-// seen from here; the two time windows above are a heuristic for the first two.
+// Work the app holds only in memory (workspace preparation, finished-work evaluation) cannot be seen from here; the two
+// time windows above are a heuristic for it. One-shot investigations are stored records but are not counted.
 import { pathToFileURL } from "node:url";
 
 import Database from "better-sqlite3";

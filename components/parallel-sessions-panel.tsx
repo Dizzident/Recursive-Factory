@@ -32,7 +32,8 @@ export const UPDATER_MESSAGES: Record<UpdaterOutcome, { tone: "text-muted" | "te
   main_rewritten: { tone: "text-danger", text: "main no longer contains the running version. The updater never goes back by itself; a person decides, see docs/HOST_UPDATER.md." },
   disk_low: { tone: "text-danger", text: "Not enough free disk space for an update, so none was started. Free some space on the server." },
   check_failed: { tone: "text-danger", text: "The updater could not check the app or the server, so it did nothing. Read its log on the server, see docs/HOST_UPDATER.md." },
-  nothing_running: { tone: "text-danger", text: "At the last look no version of the app was running, so the updater did nothing. A person deploys by hand, see docs/HOST_UPDATER.md." }
+  nothing_running: { tone: "text-danger", text: "At the last look no version of the app was running, so the updater did nothing. A person deploys by hand, see docs/HOST_UPDATER.md." },
+  hand_deploy_running: { tone: "text-muted", text: "A deploy by hand is running on the server, so the updater waits for it to end." }
 };
 
 const utcMinute = (time: string) => `${time.slice(0, 16).replace("T", " ")} UTC`;

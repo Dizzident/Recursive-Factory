@@ -30,7 +30,8 @@ export const UPDATER_OUTCOMES = [
   "main_rewritten",
   "disk_low",
   "check_failed",
-  "nothing_running"
+  "nothing_running",
+  "hand_deploy_running"
 ] as const;
 export type UpdaterOutcome = (typeof UPDATER_OUTCOMES)[number];
 

@@ -185,13 +185,6 @@ if ! flock -n 9; then
   if [[ "$command" != pass ]]; then die "another pass holds the lock: try again"; fi
   exit 0
 fi
-# The same lock as scripts/deploy-web.sh and scripts/deploy-agent-host.sh: never beside a deploy by hand.
-exec 8>>"$DATA_DIR/deploy.lock"
-if ! flock -n 8; then
-  log "a deploy by hand holds the deploy lock"
-  if [[ "$command" != pass ]]; then die "a deploy by hand is running: try again"; fi
-  exit 0
-fi
 
 # Children start from an empty environment in /, without the two locks, so nothing of the caller's shell (DOCKER_HOST,
 # COMPOSE_*, proxy or git settings) reaches them and a child that outlives a pass holds no lock. Leading NAME=VALUE
@@ -276,6 +269,11 @@ report() { # <outcome>
     fatal "the status file could not be saved"
   }
   log "outcome=$1 candidate=${candidate:-none} deployed=${REC_COMMIT:-none}"
+  # A wait for an idle app ends with any outcome that is not about the app or about CI: the next wait starts afresh.
+  case "$1" in
+    busy | quiescing | gave_up_waiting | updating | ci_waiting | ci_failed | github_unreachable | disk_low | check_failed) ;;
+    *) drop waiting ;;
+  esac
 }
 # The last 20 updates, kept here and copied for the app (lib/host-updater/status.ts reads the copy).
 HISTORY_PY='
@@ -433,10 +431,22 @@ held_changes() { # <from> <to>: prints the held files that differ; fails when gi
 }
 # Links and submodules a commit adds or changes anywhere: a link can point a held file or a folder outside the checkout,
 # and a submodule brings code from elsewhere. Each waits for a person too.
+# `git diff --raw -z` gives a header and a path per change, each ended by NUL; read by position, so that a path that
+# starts with ":" is never taken for a header.
+LINKS_PY='
+import sys
+parts = sys.stdin.buffer.read().split(b"\0")
+if parts and parts[-1] == b"":
+    parts.pop()
+assert len(parts) % 2 == 0
+for header, path in zip(parts[0::2], parts[1::2]):
+    fields = header.split(b" ")
+    assert header.startswith(b":") and len(fields) >= 5
+    if fields[0][1:] in (b"120000", b"160000") or fields[1] in (b"120000", b"160000"):
+        sys.stdout.buffer.write(path + b"\n")
+'
 link_changes() { # <from> <to>: prints their paths; fails when git cannot tell
-  local raw
-  raw="$(git_ diff --raw --no-renames --no-abbrev -z "$1" "$2" | tr '\0' '\n')" || return 1
-  printf '%s\n' "$raw" | awk '/^:/ { mode = $2; next } mode == "120000" || mode == "160000" { print; mode = "" } { mode = "" }'
+  git_ diff --raw --no-renames --no-abbrev -z "$1" "$2" | python3 -I -S -c "$LINKS_PY"
 }
 # success, pending, failed or unreachable: every push run of the CI workflow on exactly this commit, on main or
 # rf/integration of this repository (not a fork), as GitHub reports its newest attempt. All must have finished with
@@ -471,7 +481,8 @@ held_between() {
 # main can move again between two passes, or while one waits. The candidate is the newest commit of main's first-parent
 # line after the deployed one that passed CI, was never rolled back, and holds no change a person must accept; the tip
 # first. When the tip is not such a commit, one more request lists the recent push runs and the line is walked back
-# from the tip (at most 200 commits). Sets: candidate (empty when none), tip_state (the tip's own reason: rolled_back,
+# from the tip (at most 200 commits that contain the deployed one); a commit found there is asked about by itself before
+# it is taken. Sets: candidate (empty when none), tip_state (the tip's own reason: rolled_back,
 # needs_person, success, pending, failed or unreachable) and held (the tip's held files, for the log).
 tip_state=""
 held=""
@@ -503,12 +514,17 @@ choose_candidate() { # <tip>
   fi
   [[ "$tip_state" != unreachable ]] || return 0
   out="$(curl_ --proto =https -H "Accept: application/vnd.github+json" "$API_URL/repos/$GITHUB_REPO/actions/runs?event=push&per_page=100" | head -c 2000000)" || return 0
-  list="$(git_ rev-list --first-parent --max-count=200 "$REC_COMMIT..$tip")" || die "git could not list the commits of $BRANCH"
+  # --ancestry-path: only commits that contain the deployed one (it can have reached main as a second parent).
+  list="$(git_ rev-list --first-parent --ancestry-path --max-count=200 "$REC_COMMIT..$tip")" || die "git could not list the commits of $BRANCH"
   while read -r c; do
     [[ "$c" =~ ^[0-9a-f]{40}$ && "$c" != "$tip" ]] || continue
+    # Never backwards: each one is checked again, whatever the listing gave.
+    git_ merge-base --is-ancestor "$REC_COMMIT" "$c" || continue
     is_failed "$c" && continue
     state="$(python3 -I -S -c "$CI_PY" "$c" "$GITHUB_REPO" "$CI_WORKFLOW" "$BRANCH" <<<"$out" 2>/dev/null)" || state=unreachable
     [[ "$state" == success ]] || continue
+    # The list of recent runs can miss some of a commit's runs: the one taken is asked about by itself, as the tip is.
+    [[ "$(ci_state "$c")" == success ]] || continue
     base_for "$c"
     h="$(held_between "$base" "$c")" || die "git could not list the changed files"
     [[ -z "$h" ]] || continue
@@ -551,7 +567,7 @@ VERSION_JS='const D=require("better-sqlite3");try{const d=new D(process.env.RF_D
 RESTORE_JS='const fs=require("fs"),path=require("path"),D=require("better-sqlite3");(async()=>{process.umask(0o077);const[name,copyName]=process.argv.slice(1);if(!/^auto-update-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.sqlite$/.test(name)||!/^failed-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.sqlite$/.test(copyName))throw 0;const db=process.env.RF_DB_PATH,dir=path.join(path.dirname(db),"backups"),backup=path.join(dir,name),copy=path.join(dir,copyName);const b=new D(backup,{readonly:true,fileMustExist:true});if(b.pragma("integrity_check",{simple:true})!=="ok")throw 0;b.close();if(fs.existsSync(db)&&!fs.existsSync(copy)){const c=new D(db,{fileMustExist:true});await c.backup(copy);c.close();fs.chmodSync(copy,0o600)}const tmp=db+".restore-tmp";fs.copyFileSync(backup,tmp);fs.chmodSync(tmp,0o600);for(const s of["-wal","-shm"]){try{fs.unlinkSync(db+s)}catch(e){if(e.code!=="ENOENT")throw e}}fs.renameSync(tmp,db);const r=new D(db,{readonly:true});const v=r.prepare("SELECT value FROM metadata WHERE key=?").get("data_schema_version")?.value;r.close();console.log("restored "+v)})().catch(()=>{console.error("restore failed");process.exit(1)})'
 # Our own backups only: the newest three, and the one to keep (the last known good). Copies of failed versions are kept
 # and counted: they can hold records no other copy has, and deleting them is a person's decision.
-PRUNE_JS='const fs=require("fs"),path=require("path");const keep=process.argv[1]||"";const dir=path.join(path.dirname(process.env.RF_DB_PATH),"backups");let n=0,c=0,b=0;const all=fs.existsSync(dir)?fs.readdirSync(dir):[];const names=all.filter(f=>/^auto-update-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.sqlite$/.test(f)).sort().reverse();for(const f of names.slice(3))if(f!==keep){fs.unlinkSync(path.join(dir,f));n++}for(const f of all.filter(f=>/^failed-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.sqlite$/.test(f))){c++;b+=fs.statSync(path.join(dir,f)).size}console.log("pruned "+n+" copies "+c+" bytes "+b)'
+PRUNE_JS='const fs=require("fs"),path=require("path");const keep=process.argv[1]||"",only=process.argv[2]==="count";const dir=path.join(path.dirname(process.env.RF_DB_PATH),"backups");let n=0,c=0,b=0;const all=fs.existsSync(dir)?fs.readdirSync(dir):[];const names=all.filter(f=>/^auto-update-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.sqlite$/.test(f)).sort().reverse();for(const f of only?[]:names.slice(3))if(f!==keep){fs.unlinkSync(path.join(dir,f));n++}for(const f of all.filter(f=>/^failed-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.sqlite$/.test(f))){c++;b+=fs.statSync(path.join(dir,f)).size}console.log("pruned "+n+" copies "+c+" bytes "+b)'
 
 # --- An update in progress: "<key>=<value>" lines, rewritten whole before each step ---
 # Every step is written down before it runs and is safe to run again, so that a pass cut off anywhere (a crash, a restart,
@@ -635,10 +651,16 @@ network_check() {
     timeout --kill-after=10 600 bash "$DEPLOY_CHECKOUT/scripts/check-agent-host-network.sh" >"$STATE_DIR/last-network-check.log" 2>&1
 }
 # hold-for-rollback in a one-off container of the given image, on the database as it is now, before an app starts on it.
-hold_in_database() { # <image tag>
-  local code=0
-  APP_IMAGE="$1" compose_ 180 run --rm --no-deps -T --entrypoint node app dist/hold-for-rollback.js --hold-all >/dev/null || code=$?
-  log "hold-for-rollback in the database with $1 exit=$code"
+hold_in_database() { # <image tag>: fails unless the version's own script held every project's new tasks (exit 0)
+  local code try
+  for try in 1 2; do
+    code=0
+    APP_IMAGE="$1" compose_ 180 run --rm --no-deps -T --entrypoint node app dist/hold-for-rollback.js --hold-all >/dev/null || code=$?
+    log "hold-for-rollback in the database with $1 exit=$code"
+    ((code == 0)) && return 0
+    ((try == 2)) || sleep 10
+  done
+  return 1
 }
 FAIL=""
 # The new app, from its start: running, the login page, the data version, the scheduler, the agent host, the two checks.
@@ -756,6 +778,15 @@ prune() {
     log "backups were not pruned"
   fi
 }
+# After a failed rollback nothing is deleted, but the copies of failed versions are counted for the page.
+count_copies() {
+  local out
+  if out="$(compose_ 120 exec -T app node -e "$PRUNE_JS" "" count)" && [[ "$out" =~ ^pruned\ 0\ copies\ ([0-9]+)\ bytes\ ([0-9]+)$ ]]; then
+    put saved_copies "${BASH_REMATCH[1]} $(((BASH_REMATCH[2] + 999999) / 1000000))"
+  else
+    log "the copies of failed versions could not be counted"
+  fi
+}
 
 # Failed updates in a row, counted once per update: "<count> <update id>".
 failure_count() {
@@ -808,6 +839,7 @@ conclude() {
     rollback_failed)
       if app_running; then
         ctl 600 resume-all || log "the agent host's paused conversations could not be resumed"
+        count_copies
         report stopped_after_failures
       else
         nothing_running
@@ -869,7 +901,8 @@ rollback() { # <reason>
         else
           log "the database could not be put back: the earlier version is not started on newer data"
           newer_on_hold || true
-          end_update rollback_failed "$P_reason" 0 ""
+          # The copy may have been made before the restore failed: named, so that it is counted and kept.
+          end_update rollback_failed "$P_reason" 0 "$P_copy"
           conclude
           return 0
         fi
@@ -879,7 +912,14 @@ rollback() { # <reason>
         save_phase rollback
       fi
     fi
-    hold_in_database "$(tag_of "$P_oldapp")"
+    # Never started without its holds: an earlier version would start the whole queue.
+    if ! hold_in_database "$(tag_of "$P_oldapp")"; then
+      log "the earlier version could not hold new tasks in its database: it is not started"
+      newer_on_hold || true
+      end_update rollback_failed "$P_reason" "${P_restored:-0}" "$P_copy"
+      conclude
+      return 0
+    fi
     if ! compose_up app || ! wait_login 180; then
       log "the earlier version did not start"
       newer_on_hold || true
@@ -916,7 +956,10 @@ host_back() {
 # The last resort when the earlier version cannot run: the newer one again, with new tasks held in its database first.
 newer_on_hold() {
   [[ -n "$P_new" ]] || return 1
-  hold_in_database "$(tag_of "$P_new")"
+  if ! hold_in_database "$(tag_of "$P_new")"; then
+    log "the newer version could not hold new tasks either: neither version is started"
+    return 1
+  fi
   if APP_IMAGE="$(tag_of "$P_new")" compose_up app && wait_login 180; then
     log "the newer version runs again, with new tasks held"
     return 0
@@ -978,11 +1021,14 @@ undo_before_switch() {
 yield_back() {
   local t
   git_ checkout --quiet --detach "$P_from" || log "the deploy checkout could not be put back to $P_from"
+  # Each attempt took a backup: the old ones go, so that waits do not fill the disk (the newest three and the good one stay).
+  compose_ 120 exec -T app node -e "$PRUNE_JS" "$(get good_backup)" >/dev/null || log "backups were not pruned"
   t="$(now)"
   note_waiting "$P_to" "$t"
   if ((t - waiting_since >= (QUIESCE_AFTER_MINUTES + QUIESCE_LIMIT_MINUTES) * 60)); then
     release
     put cooldown "$((t + COOLDOWN_MINUTES * 60))"
+    put waiting "$P_to $t"
     drop phase
     report gave_up_waiting
   else
@@ -1109,6 +1155,17 @@ resolve() { # <hex>: the full commit, from the checkout's own objects
   printf '%s' "$out"
 }
 
+# The same lock as scripts/deploy-web.sh and scripts/deploy-agent-host.sh: never beside a deploy by hand. A pass says so
+# in the status, so that the page does not show an old outcome meanwhile.
+exec 8>>"$DATA_DIR/deploy.lock"
+if ! flock -n 8; then
+  log "a deploy by hand holds the deploy lock"
+  if [[ "$command" != pass ]]; then die "a deploy by hand is running: try again"; fi
+  if [[ "$(get deployed)" =~ ^[0-9a-f]{40}\ sha256:[0-9a-f]{64}\ sha256:[0-9a-f]{64}$ ]]; then read_record; fi
+  report hand_deploy_running
+  exit 0
+fi
+
 case "$command" in
   clear-failures)
     drop failures
@@ -1134,6 +1191,7 @@ case "$command" in
     docker_ 60 tag "$app_image" "$(tag_of "$app_image")" >/dev/null && docker_ 60 tag "$host_image" "$(tag_of "$host_image")" >/dev/null || die "the running images could not be tagged"
     [[ -f "$STATE_DIR/phase" ]] && die "an update is unfinished: let a pass finish or undo it first"
     put deployed "$sha $app_image $host_image"
+    drop waiting
     log "recorded deployed=$sha app=$app_image host=$host_image"
     echo "Recorded $sha as the running version."
     exit 0
@@ -1171,6 +1229,14 @@ fi
 
 # No version runs: a person is needed (the app cannot show it), nothing is started by guess.
 app_running || nothing_running
+# Stopped after failures, also when a failed rollback left the newer version running on hold (not a deploy by hand).
+if (($(failure_count) >= MAX_FAILURES)); then
+  candidate="$(tail -n 1 "$STATE_DIR/failed" 2>/dev/null || true)"
+  [[ "$candidate" =~ ^[0-9a-f]{40}$ ]] || candidate=""
+  release
+  report stopped_after_failures
+  exit 0
+fi
 # What runs must be what was recorded: a deploy by hand is not guessed at.
 app="$(container_of app)" && app_image="$(image_of "$app")" || die "no running app container in the compose project"
 host="$(container_of agent-host)" && host_image="$(image_of "$host")" || die "no running agent-host container in the compose project"
@@ -1183,13 +1249,6 @@ fi
 status="$(git_ status --porcelain --untracked-files=normal)" || die "git status failed in the deploy checkout"
 [[ -z "$status" ]] || die "the deploy checkout is not clean"
 
-if (($(failure_count) >= MAX_FAILURES)); then
-  candidate="$(tail -n 1 "$STATE_DIR/failed" 2>/dev/null || true)"
-  [[ "$candidate" =~ ^[0-9a-f]{40}$ ]] || candidate=""
-  release
-  report stopped_after_failures
-  exit 0
-fi
 
 if ! git_ fetch --quiet --no-tags --no-recurse-submodules "$REMOTE_URL" "+refs/heads/$BRANCH:refs/updater/$BRANCH"; then
   report github_unreachable

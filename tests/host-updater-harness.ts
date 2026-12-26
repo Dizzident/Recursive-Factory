@@ -60,6 +60,8 @@ export interface DockerState {
   deploy: "auto" | "ask";
   busy: string[];
   fail: Record<string, boolean>;
+  /** The one image whose hold-for-rollback run fails. */
+  failHoldImage?: string;
   backups: { name: string; version: number; held: boolean }[];
   restores: { name: string; copy: string }[];
   holds: { image: string; dbVersion: number }[];
@@ -155,6 +157,13 @@ export function ci(...runs: Run[]): void {
   );
 }
 export const passed = (sha: string) => ci({ sha }, { sha, branch: "main" });
+/** What the list of recent push runs shows, when it differs from the per-commit answers of ci(). */
+export function listedRuns(...runs: Run[]): void {
+  const saved = readFileSync(at("runs.json"), "utf8");
+  ci(...runs);
+  writeFileSync(at("list-runs.json"), readFileSync(at("runs.json"), "utf8"));
+  writeFileSync(at("runs.json"), saved);
+}
 
 export function writeConfig(extra: Record<string, string> = {}): void {
   const values: Record<string, string> = {
@@ -233,7 +242,9 @@ if (url.endsWith("/login")) {
   process.exit(ok ? 0 : 7);
 }
 if (fs.existsSync(${JSON.stringify(at("github-down"))})) process.exit(6);
-process.stdout.write(fs.readFileSync(${JSON.stringify(at("runs.json"))}, "utf8"));
+// The list of recent runs (no head_sha) can differ from what a commit's own query gives: list-runs.json when present.
+const list = ${JSON.stringify(at("list-runs.json"))};
+process.stdout.write(fs.readFileSync(!url.includes("head_sha=") && fs.existsSync(list) ? list : ${JSON.stringify(at("runs.json"))}, "utf8"));
 `
   );
   writeFileSync(
@@ -309,7 +320,7 @@ if (a[0] === "compose") {
   if (cmd === "run") {
     if (rest.includes("dist/hold-for-rollback.js")) {
       const img = resolveRef(process.env.RF_APP_IMAGE);
-      if (!img || st.fail.hold) fail();
+      if (!img || st.fail.hold || st.failHoldImage === img) fail();
       st.holds.push({ image: img, dbVersion: st.dbVersion });
       st.held = true;
       out("");
