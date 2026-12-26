@@ -206,10 +206,11 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
-  it("keeps plan edits to the session's own task", () => {
+  it("keeps plan edits to the session's own task and leaves the status part to the app", () => {
     expect(sessionSection()).toContain(
-      "In `IMPLEMENTATION_PLAN.md`, tick or edit only the checkbox lines of your own task. Never tick, reword, reorder or reformat another task's lines; record new work as new lines.",
+      "In `IMPLEMENTATION_PLAN.md`, never edit the status part between the app's markers: the app writes it from its task records at each merge, and refuses a branch that changes it. Change only your own task's lines and record new work as new lines;",
     );
+    expect(sessionSection()).not.toContain("The file is union-merged");
   });
 
   it("asks for a known gap or a decision as a file of its own, and leaves the indexes to the app", () => {

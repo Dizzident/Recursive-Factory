@@ -9,9 +9,10 @@
 
 import { addAppLogNote, createAttentionItem, getSessionById, listAppLogEntries, listAppLogNotes, listSessionsForProject, markAppLogNotes, saveAppLogEntry } from "@/lib/mock-db";
 import type { AppLogEntryRecord, AppLogNoteRecord } from "@/lib/mock-db";
-import { APP_LOG, FROZEN_CHANGE_LOG } from "@/lib/records/app-written";
+import { APP_LOG, FROZEN_CHANGE_LOG, PLAN_FILE } from "@/lib/records/app-written";
 import { buildEntry, entryId, sessionFields } from "@/lib/records/entry";
 import { generatedIndexes } from "@/lib/records/indexes";
+import { projectTasks, renderStatus, withStatus } from "@/lib/records/plan-status";
 import type { MergeFacts } from "@/lib/records/entry";
 import { filePrelude, isPlain, parseLog, renderEntry } from "@/lib/records/format";
 import type { Field } from "@/lib/records/format";
@@ -279,7 +280,7 @@ export function prepareRecords(input: RecordInput): PreparedRecords {
   result.noteIds.push(...mine.map((note) => note.id));
 
   // The indexes the project keeps, from the merge's tree; written only where they change.
-  const generated = [...(input.generated ?? []), ...generatedIndexes(git, before, mergeCommit)].filter((entry) => blobAt(git, mergeCommit, entry.path)?.content !== entry.content);
+  const generated = [...(input.generated ?? []), ...generatedIndexes(git, before, mergeCommit), ...generatedPlan(git, mergeCommit, projectId)].filter((entry) => blobAt(git, mergeCommit, entry.path)?.content !== entry.content);
   const message = `Record ${isPlain(session.id) ? session.id : "a session"} in the app's records\n\nWritten by the app from its records (decision 0060).`;
   const commitOnly = (files: GeneratedFile[]) => {
     if (!files.length) return result;
@@ -321,6 +322,13 @@ export function prepareRecords(input: RecordInput): PreparedRecords {
     for (const entry of result.entries) entry.recordCommit = result.commit;
   }
   return result;
+}
+
+/** The plan with its status part written from the task records, where the merged plan has the app's markers. */
+function generatedPlan(git: RecordGit, mergeCommit: string, projectId: string): GeneratedFile[] {
+  const plan = blobAt(git, mergeCommit, PLAN_FILE)?.content;
+  const content = plan === undefined ? undefined : withStatus(plan, renderStatus(projectTasks(projectId)));
+  return content === undefined ? [] : [{ path: PLAN_FILE, content }];
 }
 
 export interface StartedRecords {

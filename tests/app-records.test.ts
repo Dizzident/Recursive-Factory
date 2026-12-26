@@ -13,6 +13,7 @@ import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/projec
 import {
   answerDecisionItem,
   createDecisionItem,
+  createImprovementTaskFromPlaybook,
   createDocumentationTask,
   createSession,
   getImprovementTask,
@@ -25,6 +26,7 @@ import {
   listAppLogNotes,
   listAttentionItems,
   listPlaybooks,
+  patchImprovementTask,
   patchSession,
   readMetadataValue,
   setProjectMaxParallelSessions,
@@ -32,9 +34,10 @@ import {
   transitionSessionStatus
 } from "@/lib/mock-db";
 import { closeRecordedSecurityTasks, recordSecurityChanges } from "@/lib/playbooks/owner-review";
-import { APP_LOG, DECISIONS_INDEX, FROZEN_CHANGE_LOG, GAPS_INDEX, STATUS_END, STATUS_START, appWrittenChanges, isAppWrittenPath, statusBlock } from "@/lib/records/app-written";
+import { APP_LOG, DECISIONS_INDEX, FROZEN_CHANGE_LOG, GAPS_INDEX, PLAN_FILE, STATUS_END, STATUS_START, appWrittenChanges, isAppWrittenPath, statusBlock } from "@/lib/records/app-written";
 import { decodeValue, encodeValue, parseLog, renderEntry } from "@/lib/records/format";
 import { decisionTitle, gapTitle, inlineText, renderDecisionsIndex, renderGapsIndex } from "@/lib/records/indexes";
+import { projectTasks } from "@/lib/records/plan-status";
 import { LOG_PRELUDE, startRecords } from "@/lib/records/write";
 import type { RecordGit } from "@/lib/records/write";
 import { PROJECT, clearBusyProject } from "./autonomy-helpers";
@@ -489,6 +492,48 @@ describe("known gaps and decision records as files of their own", REAL_GIT, () =
     const other = acceptedSession("rf/session-c");
     expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: other, result: "merged" }]);
     expect(tip(bare)).toBe(getSessionById(other)!.integrationState!.mergedCommit);
+  });
+});
+
+describe("the plan's status part", REAL_GIT, () => {
+  const plan = (status = "The app writes it at the next merge.") => `# Plan\n\n${STATUS_START}\n${status}\n${STATUS_END}\n\n## Work\n- [ ] something\n`;
+
+  it("is written from the project's task records in the record commit, and the rest of the plan is the branch's", async () => {
+    const repo = setupRepo("records", { [PLAN_FILE]: plan() });
+    createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: "r-1", title: "Low task", detail: "d", recommendation: "r", priority: 10 });
+    const high = createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: "r-2", title: `High task <!-- ${STATUS_END} --> [x](y)`, detail: "d", recommendation: "r", priority: 90 })!;
+    const done = createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: "r-3", title: "Done task", detail: "d", recommendation: "r" })!;
+    patchImprovementTask(done.id, { status: "deployed" });
+    branch(repo, "rf/session-a", (dir) => write(dir, PLAN_FILE, plan().replace("- [ ] something", "- [x] something\n- [ ] new work")));
+    const id = acceptedSession("rf/session-a");
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: id, result: "merged" }]);
+    const written = git(repo, "show", `rf/integration:${PLAN_FILE}`);
+    expect(statusBlock(written)).not.toBe("malformed");
+    expect(written).toContain("- [x] something\n- [ ] new work");
+    const count = (status: string) => projectTasks(PROJECT).filter((task) => task.status === status).length;
+    expect(count("deployed")).toBeGreaterThan(0);
+    expect(written).toContain(`Tasks: ${count("queued")} queued, ${count("testing")} being tested, ${count("approved")} approved, ${count("deployed")} deployed, ${count("rejected")} rejected.`);
+    const listed = written.split("\n").filter((line) => line.startsWith("- it-") || line.startsWith("- " + high.id));
+    expect(listed[0]).toContain(high.id);
+    expect(listed[0]).toContain("High task \\<\\!--");
+    expect(listed[0]).not.toMatch(/(?<!\\)[<[]/);
+    expect(written.split(STATUS_END)).toHaveLength(2);
+    expect(written).not.toContain("Done task");
+  });
+
+  it("leaves a plan without the app's markers as the branch made it", async () => {
+    const repo = setupRepo("records", { [PLAN_FILE]: "# Plan\n\n- [ ] a\n" });
+    createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: "r-1", title: "A task", detail: "d", recommendation: "r" });
+    branch(repo, "rf/session-a", (dir) => write(dir, PLAN_FILE, "# Plan\n\n- [x] a\n"));
+    const id = acceptedSession("rf/session-a");
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: id, result: "merged" }]);
+    expect(git(repo, "show", `rf/integration:${PLAN_FILE}`)).toBe("# Plan\n\n- [x] a");
+  });
+
+  it("is kept in this repository's plan as one pair of markers", () => {
+    const content = readFileSync(join(process.cwd(), PLAN_FILE), "utf8");
+    expect(typeof statusBlock(content)).toBe("string");
+    expect(statusBlock(content)).not.toBe("malformed");
   });
 });
 

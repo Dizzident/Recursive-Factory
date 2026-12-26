@@ -16,6 +16,8 @@ export const GAPS_INDEX = `${GAPS_DIR}/index.md`;
 export const DECISIONS_DIR = "docs/decisions";
 export const DECISIONS_INDEX = `${DECISIONS_DIR}/index.md`;
 export const PLAN_FILE = "IMPLEMENTATION_PLAN.md";
+/** Sections of the plan whose every item was done, moved there unchanged on 2026-12-26: history, under the records folder. */
+export const PLAN_ARCHIVE_DIR = `${RECORDS_DIR}/plan-archive`;
 export const STATUS_START = "<!-- app-written status: start. The app writes this part from its task records at each merge; a change to it is refused. -->";
 export const STATUS_END = "<!-- app-written status: end -->";
 
