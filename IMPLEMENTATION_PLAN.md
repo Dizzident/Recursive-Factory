@@ -1237,3 +1237,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-960: duplicate disk attention items (s-1584, 2026-12-25)
 
 - [x] it-960: added a regression test that the app's disk alert keeps one open item at 85, 95 and 96 percent (`tests/maintenance.test.ts`); the disk-alert prompt rule was not built, so playbooks can still raise duplicate disk items
+
+## Application update it-964 (s-1596)
+
+- [x] it-964: planners are told, in prompt text only, to plan the stricter form by default, offer the smallest necessary weakening, say when only records would change and list changed files truthfully (`lib/claude/session-plan.ts:213-215`). Not built: the file-limit wording, the close proposal, duplicate-task matching and app-side planner checks.
