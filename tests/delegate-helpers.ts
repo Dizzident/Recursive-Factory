@@ -163,7 +163,7 @@ export function askAboutHeldMerge(options: { verdicts?: Array<[string, OwnerVerd
     dedupeKey: `integration_review:${session.id}:${tree}`,
     title: `Work from ${session.id} is waiting to be combined`,
     question: `The accepted work of ${session.id} was not combined into rf/integration: the review of the merged result needs you. What should happen?`,
-    context: `Architect: The order is wrong.\n\nSending it back asks the agent to fix this and merge rf/integration; you then decide about the finished work again. Accepting it does not combine it by itself: the merge is reviewed again, and one that changes protected files is held every time. Keeping it out combines nothing.`,
+    context: `Architect: The order is wrong.\n\nSending it back asks the agent to fix this and merge rf/integration; you then decide about the finished work again. Accepting it does not combine it by itself: the merge is reviewed again. If it changes a protected file by then, the app does not combine it, and a person has to have its branch merged into rf/integration by hand. Keeping it out combines nothing.`,
     options: [
       { id: "send_back", label: "Send it back", description: "The agent fixes the points and merges the integration branch." },
       { id: "keep_out", label: "Keep it out", description: "Do not combine this work." }

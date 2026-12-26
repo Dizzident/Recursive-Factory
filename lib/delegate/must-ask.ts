@@ -39,7 +39,7 @@ export const APP_SENTENCES: readonly string[] = [
   "A person approved this plan.",
   "The operator approved this plan.",
   "was not combined into rf/integration: the review of the merged result needs you.",
-  "Accepting it does not combine it by itself: the merge is reviewed again, and one that changes protected files is held every time."
+  "Accepting it does not combine it by itself: the merge is reviewed again. If it changes a protected file by then, the app does not combine it, and a person has to have its branch merged into rf/integration by hand."
 ];
 /** The app's label for the task a queued one looks like, in a "close it?" question. */
 const DEPLOYED_LABEL = /^Deployed (?=it-\d+: )/gm;

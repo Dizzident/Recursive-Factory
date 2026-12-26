@@ -139,7 +139,9 @@ describe("routine questions are offered", () => {
   });
 
   it("the app still writes the sentences that are set aside", () => {
-    const source = ["autonomy/dispatcher.ts", "autonomy/queue-triage.ts", "autonomy/policy.ts", "integration.ts", "autonomy/labels.ts", "playbooks/plan-decisions.ts", "claude/session-plan.ts"].map((file) => readFileSync(join(process.cwd(), "lib", file), "utf8")).join("\n").replaceAll("${INTEGRATION_BRANCH}", "rf/integration");
+    const source = ["autonomy/dispatcher.ts", "autonomy/queue-triage.ts", "autonomy/policy.ts", "integration.ts", "autonomy/labels.ts", "playbooks/plan-decisions.ts", "claude/session-plan.ts"].map((file) => readFileSync(join(process.cwd(), "lib", file), "utf8")).join("\n")
+      // The held merge's question is put together from parts: the usual case of its text.
+      .replaceAll("${byHand}", "a person has to have its branch merged into ${INTEGRATION_BRANCH} by hand").replace(/\$\{guarded \? "([^"]+)" : "[^"]+"\}/, "$1").replaceAll("${INTEGRATION_BRANCH}", "rf/integration");
     for (const sentence of APP_SENTENCES.filter((entry) => !/approved this plan/.test(entry))) expect(source).toContain(sentence);
   });
 });
