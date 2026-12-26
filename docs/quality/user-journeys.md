@@ -97,7 +97,7 @@ Known broken on this page: "View Full Log" (admin, power user) links to a server
 
 ### 4.1 Triggering the reflection hook
 
-- 4.1.1 Ending a session queues a reflection: "Reflection queued…" on the session page. At most once; a session with little work is skipped with a reason, as are some while the backlog is large (`0013-reflect-once-on-a-cheaper-model.md`). Tests: `session-transitions.test.ts`, `session-reflection.test.ts`.
+- 4.1.1 Ending a session queues a reflection: "Reflection queued…" on the session page. At most once; a session with little work is skipped with a reason, as are some while the backlog is large and completed ones whose records show one developer turn and no send-back (`0013-reflect-once-on-a-cheaper-model.md`). Tests: `session-transitions.test.ts`, `session-reflection.test.ts`, `session-reflection-sent-back.test.ts`.
 - 4.1.2 The reflection asks "What went well? What didn't? What would you improve?". Tests: `session-reflection.test.ts`.
 - 4.1.3 The answer shows under "Reflection hook output"; a failure offers "Retry Reflection". Tests: `session-reflection.test.ts`, `server-action-auth.test.ts` (retry access).
 - 4.1.4 Its improvements become tasks on `/improvement-pipeline` (power user, admin). Tests: `session-reflection.test.ts`.
