@@ -291,11 +291,11 @@ describe("the folder an owner reads for finished work", () => {
 
   it("leaves an owner's question to a person when the folder changed while the owner read it", async () => {
     const own = { decision: "escalate", summary: "Look.", recommendation: "Look.", question: ORDINARY };
-    expect((await review(setup(), reviewer(own))).decision).toMatchObject({ decision: "escalate", ownQuestion: true });
+    expect((await review(setup(), reviewer(own))).decision).toMatchObject({ decision: "escalate", calledOrdinary: true });
     const at = setup();
     const { decision } = await review(at, reviewer(own, () => write(at.folder, "extra.ts", "x")));
     expect(decision).toMatchObject({ decision: "escalate", folderUnverified: true });
-    expect(decision.ownQuestion).toBeUndefined();
+    expect(decision.calledOrdinary).toBeUndefined();
   });
 
   const otherOwners: Array<[string, (at: Setup) => Promise<OwnerDecisionSummary>]> = [

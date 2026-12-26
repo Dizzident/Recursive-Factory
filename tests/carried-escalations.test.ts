@@ -792,24 +792,24 @@ describe("what only a person settles", () => {
     expect(flagOf({})).toBe(true);
     const neither = { security: { ownAnswer: "escalate", weakened: [] }, hardStops: [{ category: "access", finding: "mentions_only", reason: "" }] };
     expect(flagOf(neither)).toBe(true);
-    expect(flagOf({ ...neither, ownQuestion: true })).toBeUndefined();
+    expect(flagOf({ ...neither, calledOrdinary: true })).toBeUndefined();
     expect(flagOf({ decision: "unavailable" })).toBeUndefined();
     expect(flagOf({ decision: "request_changes", question: { ordinary: false, loosening: "some" } })).toBe(true);
   });
 
   it("marks an owner's own question, but never beside something that needs a person", () => {
-    const own = (more: object) => pointsOf({ status: "escalate", decisions: [{ ...owner, ownQuestion: true, ...more }], summary: "", recommendation: "" } as never)[0];
-    expect(own({}).ownQuestion).toBe(true);
+    const own = (more: object) => pointsOf({ status: "escalate", decisions: [{ ...owner, calledOrdinary: true, ...more }], summary: "", recommendation: "" } as never)[0];
+    expect(own({}).calledOrdinary).toBe(true);
     expect(own({ weakens: ["docs/security/policy.md"] })).toMatchObject({ needsPerson: true });
-    expect(own({ weakens: ["docs/security/policy.md"] }).ownQuestion).toBeUndefined();
+    expect(own({ weakens: ["docs/security/policy.md"] }).calledOrdinary).toBeUndefined();
   });
 
   it("stores the owner's own question in what is asked and what waits, and which owners approved the commit", async () => {
     setPolicy("guided");
     const session = executingSession();
-    carryPoints(session.id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "WAITS", commit, ownQuestion: true }]);
+    carryPoints(session.id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "WAITS", commit, calledOrdinary: true }]);
     const { action } = asked(await round(session.id, { architect: () => ordinary(), security: approve })).decision!;
-    expect(action).toMatchObject({ points: [{ ownerName: "Architect", ownQuestion: true, commit }], waiting: [{ text: "WAITS", ownQuestion: true }] });
+    expect(action).toMatchObject({ points: [{ ownerName: "Architect", calledOrdinary: true, commit }], waiting: [{ text: "WAITS", calledOrdinary: true }] });
     const security = listPlaybooks({ projectIds: [PROJECT] }).find((playbook) => playbook.name.includes("Security"))!.id;
     expect(getSessionById(session.id)!.reviewRecord).toMatchObject({ ownersApproved: false, ownerIds: [], approvedBy: [security] });
   });
@@ -861,7 +861,7 @@ describe("work that only a person may accept", () => {
     ["a weakened security policy", (id) => ask(id, { weakenings: ["docs/security/policy.md"] }), "weakens a security policy"],
     ["a weakening only Security's review names", (id) => ask(id, { securityReview: [{ weakened: ["a.md"] }] }), "weakens a security policy"],
     ["changed instructions to planners and builders", (id) => ask(id, { instructionVersions: ["v"] }), "instructions planners and builders follow"],
-    ["an owner's point that needs one", (id) => ask(id, { points: [{ ...point, ownQuestion: true, needsPerson: true }] }), "Security asked for a person, or named something"],
+    ["an owner's point that needs one", (id) => ask(id, { points: [{ ...point, calledOrdinary: true, needsPerson: true }] }), "Security asked for a person, or named something"],
     ["a question its owner did not call ordinary, or older code stored", (id) => ask(id, { points: [point] }), "Security asked for a person"],
     ["a question of older code that does not say what the owners said", (id) => ask(id, { points: undefined }), "did not record what"],
     ["an entry of older code on the session", (id) => (carryPoints(id, [{ ...point, kind: "request" }]), patchSession(id, { carriedEscalations: [{ ...point, id: "esc-old", at: "2030-01-01T00:00:00.000Z" }] }), ask(id)), "is not answered yet"],
@@ -926,7 +926,7 @@ describe("work that only a person may accept", () => {
       expect(await answerDecision({ itemId: item.id, user: OPERATOR, optionId: "keep_going", text: "Go on." })).toMatchObject({ outcome: "Your note was sent to the agent." });
       return carriedEscalations(session.id);
     };
-    const own = { ...point, ownQuestion: true as const };
+    const own = { ...point, calledOrdinary: true as const };
     const request = { ...point, ownerId: "p", ownerName: "Architect", kind: "request" as const, text: "R." };
 
     it("settles an ordinary one that every other owner approved beside", async () => {
@@ -950,6 +950,14 @@ describe("work that only a person may accept", () => {
       expect(next.detail).toContain("WORDS");
     });
 
+    it("leaves one that an earlier version marked as its owner's own question, which said less than ordinary", async () => {
+      const earlier = { ...point, ownQuestion: true };
+      const session = executingSession();
+      expect(await answerDecision({ itemId: ask(session.id, { points: [earlier] }).id, user: OPERATOR, optionId: "accept" })).toMatchObject({ error: "needs_person" });
+      patchSession(session.id, { carriedEscalations: [{ ...earlier, id: "esc-old", at: "2030-01-01T00:00:00.000Z" }] });
+      expect(await answerDecision({ itemId: ask(session.id).id, user: OPERATOR, optionId: "accept" })).toMatchObject({ error: "needs_person" });
+    });
+
     it("leaves one that its owner did not call ordinary, also in a question and an entry of older code", async () => {
       const session = executingSession();
       expect(await send(session, { points: [point] })).toMatchObject([{ text: "WORDS", needsPerson: true }]);
@@ -961,10 +969,10 @@ describe("work that only a person may accept", () => {
   });
 
   it.each<Case>([
-    ["an owner's own ordinary question", (id) => ask(id, { points: [{ ...point, ownQuestion: true }] }), ""],
+    ["an owner's own ordinary question", (id) => ask(id, { points: [{ ...point, calledOrdinary: true }] }), ""],
     ["a question beside one of another session", (id) => (ask(executingSession().id, {}, "hard_stop:policy_change"), ask(id)), ""],
     ["a question beside a closed one", (id) => (withdrawDecisionItem(ask(id, {}, "hard_stop:policy_change").id), ask(id)), ""],
-    ["an entry on the session that needs none", (id) => (carryPoints(id, [{ ...point, ownQuestion: true }]), ask(id)), ""],
+    ["an entry on the session that needs none", (id) => (carryPoints(id, [{ ...point, calledOrdinary: true }]), ask(id)), ""],
     ["a request for changes and a missing review, which the merge asks for again", (id) => ask(id, { points: [{ ...point, kind: "request" }, { ...point, kind: "unavailable" }] }), ""]
   ])("takes the operator's yes as before to %s", async (_name, prepare) => {
     const session = executingSession();
@@ -1476,8 +1484,8 @@ describe("the stored entries", () => {
   });
 
   describe("that somebody said it needs a person is never lost", () => {
-    const own = { ownerId: "o", ownerName: "Security", kind: "escalate" as const, text: "WORDS", commit, ownQuestion: true as const };
-    const { ownQuestion: _own, ...bare } = own;
+    const own = { ownerId: "o", ownerName: "Security", kind: "escalate" as const, text: "WORDS", commit, calledOrdinary: true as const };
+    const { calledOrdinary: _own, ...bare } = own;
     const marked = { ...bare, needsPerson: true as const };
     const later = "b".repeat(40);
     const OPERATOR = "u-operator";
@@ -1495,7 +1503,7 @@ describe("the stored entries", () => {
       const [entry, ...more] = carryPoints(session.id, [{ ...second, commit: about }]);
       expect(more).toEqual([]);
       expect(entry).toMatchObject({ commit: about });
-      expect(entry).not.toHaveProperty("ownQuestion", true);
+      expect(entry).not.toHaveProperty("calledOrdinary", true);
       expect(entry.needsPerson || (entry.kind === "escalate" && entry.id === "esc-1")).toBeTruthy();
       expect(carryPoints(session.id, [{ ...second, commit: about }])).toEqual([entry]);
     });

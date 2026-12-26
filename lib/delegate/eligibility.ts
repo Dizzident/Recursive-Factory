@@ -131,7 +131,7 @@ function ownersAllow(kind: DelegateQuestionKind, facts: Facts, item: AttentionIt
   if (/\((?:unavailable|escalate)\)|\basked for a person\b|\bwas not asked to review\b|\bcould not (?:be asked|be consulted|review)\b/i.test(item.detail)) return "owners";
   const verdicts = facts.reviews.map(verdictOf).filter((verdict): verdict is Verdict => verdict !== undefined);
   if (verdicts.some((verdict) => verdict.decision === "escalate")) return "owners";
-  if (verdicts.some((verdict) => verdict.hardStops?.length || verdict.weakeningVerdicts?.some((entry) => entry.verdict !== "does_not_weaken") || (verdict.sinceAcceptance && verdict.sinceAcceptance.verdict !== "no_new_weakening"))) return "owner_finding";
+  if (verdicts.some((verdict) => verdict.hardStops?.length || verdict.question?.loosening === "some" || verdict.question?.namesStop || verdict.weakeningVerdicts?.some((entry) => entry.verdict !== "does_not_weaken") || (verdict.sinceAcceptance && verdict.sinceAcceptance.verdict !== "no_new_weakening"))) return "owner_finding";
   if (verdicts.some((verdict) => verdict.decision === "request_changes" && (verdict.instructionProposal || verdict.reversal))) return "owner_finding";
   if (kind === "plan_approval") {
     // Each approval must be listed in the question, so one given for an earlier version of the plan does not count.

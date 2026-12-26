@@ -285,13 +285,16 @@ export interface CarriedEscalation {
   commit?: string;
   /** Only a person's answer settles it. Only ever added. An `escalate` with neither mark, from older code, counts as this one (`pointNeedsPerson`). */
   needsPerson?: true;
-  /** The owner itself called its question ordinary, with no loosening and no hard stop, and was shown everything: the operator may answer it. */
-  ownQuestion?: true;
+  /**
+   * The owner itself called its question ordinary, with no loosening and no hard stop, and was shown everything: the
+   * operator may answer it. A mark under the older name `ownQuestion` was given for less, and is not read.
+   */
+  calledOrdinary?: true;
   at: string;
 }
 
 /** One thing an owner said that is not an approval, as a question shows it. */
-export type ReviewPoint = Pick<CarriedEscalation, "ownerId" | "ownerName" | "kind" | "text" | "commit" | "needsPerson" | "ownQuestion">;
+export type ReviewPoint = Pick<CarriedEscalation, "ownerId" | "ownerName" | "kind" | "text" | "commit" | "needsPerson" | "calledOrdinary">;
 
 export interface IntegrationState {
   status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "changes_requested" | "awaiting_review" | "escalated";
@@ -984,11 +987,14 @@ export type OwnerVerdict = (
 
 /**
  * `ordinary`: the owner itself called its question ordinary and listed no hard stop, and no words of it name one.
- * `loosening`: what it listed as made weaker: nothing, only what it calls harmless, or more than that.
+ * `loosening`: what it listed as made weaker: nothing, only what it calls harmless, or more than that, which includes an
+ * answer that cannot be read. An approval or a request for changes without the field at all says nothing.
+ * `namesStop`: it listed a hard stop, or that list cannot be read.
  */
 export interface OwnerQuestion {
   ordinary: boolean;
   loosening: "none" | "harmless" | "some";
+  namesStop?: true;
 }
 
 export interface OwnerRunRecord {

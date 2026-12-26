@@ -85,6 +85,7 @@ export function settledProposals(projectId: string): SettledProposal[] {
 const namesMustAsk = (verdict: OwnerVerdict) =>
   verdict.decision === "escalate" ||
   Boolean(verdict.hardStops?.some((stop) => stop.finding === "acts") || verdict.weakeningVerdicts?.some((entry) => entry.verdict !== "does_not_weaken")) ||
+  verdict.question?.loosening === "some" ||
   (verdict.sinceAcceptance !== undefined && verdict.sinceAcceptance.verdict !== "no_new_weakening");
 
 /**

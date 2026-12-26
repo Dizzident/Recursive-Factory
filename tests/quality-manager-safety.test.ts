@@ -24,6 +24,18 @@ const EVIDENCE = { file: "lib/format.ts", line: 12, input: "an empty string", pr
 const verdict = (decision: string, findings?: unknown, extra: Record<string, unknown> = {}) =>
   parseQualityVerdict(JSON.stringify({ decision, summary: "Reviewed.", findings, ...extra }));
 
+describe("what it lists as made weaker", () => {
+  const question = { kind: "ordinary", loosenings: [{ what: "The limit is gone.", harmless: false, reason: "" }], hardStops: [] };
+  it.each<[string, unknown, string]>([
+    ["approve", undefined, "approve"],
+    ["request_changes", [EVIDENCE], "request_changes"],
+    ["request_changes", [], "escalate"]
+  ])("is read beside %s", (decision, findings, becomes) => {
+    expect(verdict(decision, findings, { question })!.verdict).toMatchObject({ decision: becomes, question: { ordinary: true, loosening: "some" } });
+    expect(verdict(decision, findings)!.verdict).not.toHaveProperty("question");
+  });
+});
+
 describe("evidence", () => {
   it.each([[102, 12], [101, 100]])("says how many of %s findings the app did not read", (count, readable) => {
     const findings = Array.from({ length: count }, (_, at) => (at < readable ? { ...EVIDENCE, line: at + 1 } : at < 100 ? null : EVIDENCE));

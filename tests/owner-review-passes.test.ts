@@ -138,15 +138,18 @@ describe("an owner's own question for a person", () => {
   const harmless = { what: "A list has no limit any more.", harmless: true, reason: "The page is cut by its own limit." };
 
   it("is the operator's to answer when it was shown everything and called it ordinary", async () => {
-    expect((await review(change(1, 300), [OWN])).decision).toMatchObject({ decision: "escalate", ownQuestion: true });
+    expect((await review(change(1, 300), [OWN])).decision).toMatchObject({ decision: "escalate", calledOrdinary: true });
   });
 
-  it("may name a loosening that Security calls harmless, which another owner cannot", async () => {
-    expect((await review(change(1, 300), [listed({ loosenings: [harmless] })])).decision.ownQuestion).toBe(true);
+  it("waits for a person when anything is listed as made weaker, also when Security calls it harmless", async () => {
+    const { decision } = await review(change(1, 300), [listed({ loosenings: [harmless] })]);
+    expect(decision.question).toEqual({ ordinary: true, loosening: "harmless" });
+    expect(decision.calledOrdinary).toBeUndefined();
+    expect(pointsOf({ status: "escalate", decisions: [decision], summary: "", recommendation: "" })).toMatchObject([{ needsPerson: true }]);
     const of = add(change(0, 0), "docs/architecture/notes.md", diffOf("docs/architecture/notes.md", ["+Notes."]));
     const architect = async (verdict: Verdict) => (await review(of, [verdict], true, "Architect")).decision;
-    expect((await architect(OWN)).ownQuestion).toBe(true);
-    expect((await architect(listed({ loosenings: [harmless] }))).ownQuestion).toBeUndefined();
+    expect((await architect(OWN)).calledOrdinary).toBe(true);
+    expect((await architect(listed({ loosenings: [harmless] }))).calledOrdinary).toBeUndefined();
   });
 
   it.each<[string, ReturnType<typeof change>, Verdict]>([
@@ -176,7 +179,7 @@ describe("an owner's own question for a person", () => {
   ])("waits for a person when the owner %s", async (_name, of, verdict) => {
     const { decision } = await review(of, [verdict]);
     expect(decision.decision).toBe("escalate");
-    expect(decision.ownQuestion).toBeUndefined();
+    expect(decision.calledOrdinary).toBeUndefined();
     expect(pointsOf({ status: "escalate", decisions: [decision], summary: "", recommendation: "" })).toMatchObject([{ needsPerson: true }]);
   });
 
@@ -188,13 +191,69 @@ describe("an owner's own question for a person", () => {
   ])("waits for a person when its owner did not see all of %s", async (_name, of, earlier) => {
     const { decision } = await review(of, [OWN], true, "Security", earlier);
     expect(decision).toMatchObject({ decision: "escalate" });
-    expect(decision.ownQuestion).toBeUndefined();
+    expect(decision.calledOrdinary).toBeUndefined();
+  });
+
+  describe("over several passes", () => {
+    const weaker = { ...APPROVE, question: { ...ORDINARY, loosenings: [{ ...harmless, harmless: false }] } };
+    const fine = { ...APPROVE, question: ORDINARY };
+    it.each<[string, Verdict[]]>([
+      ["the first", [weaker, fine, fine]],
+      ["the first, and no later one answers", [weaker, APPROVE, APPROVE]],
+      ["the second", [fine, weaker, fine]],
+      ["the third", [fine, fine, weaker]]
+    ])("is asked although every pass approved, when %s listed something made weaker", async (_name, answers) => {
+      const { decision, prompts } = await review(change(3, 25_000), answers);
+      expect(prompts.length).toBeGreaterThanOrEqual(3);
+      expect(decision).toMatchObject({ decision: "escalate", question: { loosening: "some" } });
+      expect(pointsOf({ status: "escalate", decisions: [decision], summary: "", recommendation: "" })).toMatchObject([{ needsPerson: true }]);
+      expect((await review(change(3, 25_000), [fine, fine, fine])).decision.decision).toBe("approve");
+    });
+
+    it("is ordinary only when every pass that answered says so", async () => {
+      const own = { ...OWN, question: ORDINARY };
+      expect((await review(change(3, 25_000), [fine, fine, own])).decision.question).toEqual({ ordinary: true, loosening: "none" });
+      expect((await review(change(3, 25_000), [APPROVE, fine, own])).decision.question).toEqual({ ordinary: true, loosening: "none" });
+      expect((await review(change(3, 25_000), [{ ...APPROVE, question: { ...ORDINARY, hardStops: ["access"] } }, fine, own])).decision.question).toEqual({ ordinary: false, loosening: "none", namesStop: true });
+    });
+
+    it.each<[string, Verdict]>([
+      ["listed something made weaker", weaker],
+      ["listed something harmless made weaker", { ...APPROVE, question: { ...ORDINARY, loosenings: [harmless] } }],
+      ["names a hard stop in its text, with an answer", { ...fine, summary: "It will delete the user data." }],
+      ["names a hard stop in its text, without an answer", { ...APPROVE, summary: "It will delete the user data." }],
+      ["names a hard stop past the part of its text the app keeps", { ...APPROVE, summary: `${"Fine. ".repeat(500)}It will delete the user data.` }]
+    ])("a last part's question is not taken as ordinary when an approving one before it %s", async (_name, first) => {
+      const parts = async (one: Verdict) => (await review(change(3, 25_000), [one, OWN])).decision;
+      const clean = ({ question }: Awaited<ReturnType<typeof parts>>) => question!.ordinary && question!.loosening === "none";
+      expect(clean(await parts(fine))).toBe(true);
+      const decision = await parts(first);
+      expect(decision.decision).toBe("escalate");
+      expect(clean(decision)).toBe(false);
+      // Also because no single part showed its owner everything.
+      expect(decision.calledOrdinary).toBeUndefined();
+      expect(pointsOf({ status: "escalate", decisions: [decision], summary: "", recommendation: "" })).toMatchObject([{ needsPerson: true }]);
+    });
+  });
+
+  it("is kept on a request for changes that lists something made weaker or a hard stop", async () => {
+    const pointOf = async (question?: object) => {
+      const { decision } = await review(change(1, 300), [{ ...CHANGES, ...(question ? { question } : {}) }]);
+      expect(decision.decision).toBe("request_changes");
+      return pointsOf({ status: "changes_requested", decisions: [decision], reasons: [] } as never)[0].needsPerson;
+    };
+    expect(await pointOf({ ...ORDINARY, loosenings: [{ ...harmless, harmless: false }] })).toBe(true);
+    expect(await pointOf({ ...ORDINARY, hardStops: ["access"] })).toBe(true);
+    expect(await pointOf({ ...ORDINARY, hardStops: "access" })).toBe(true);
+    expect(await pointOf({ ...ORDINARY, loosenings: [harmless] })).toBeUndefined();
+    expect(await pointOf(ORDINARY)).toBeUndefined();
+    expect(await pointOf()).toBeUndefined();
   });
 
   it("is not marked on a request for changes", async () => {
     const { decision } = await review(change(1, 300), [{ ...CHANGES, question: ORDINARY }]);
     expect(decision).toMatchObject({ decision: "request_changes" });
-    expect(decision.ownQuestion).toBeUndefined();
+    expect(decision.calledOrdinary).toBeUndefined();
   });
 
   it("waits for a person when the change may weaken a security policy", async () => {
@@ -202,7 +261,7 @@ describe("an owner's own question for a person", () => {
     const { decision } = await review(add(change(1, 300), file, diffOf(file, ["-Passwords are always hashed.", "+Passwords need not be hashed."])), [OWN]);
     expect(decision.decision).toBe("escalate");
     expect(decision.security!.weakened).toEqual([file]);
-    expect(decision.ownQuestion).toBeUndefined();
+    expect(decision.calledOrdinary).toBeUndefined();
     expect(pointsOf({ status: "escalate", decisions: [decision], summary: "", recommendation: "" })).toMatchObject([{ needsPerson: true }]);
   });
 
@@ -212,6 +271,19 @@ describe("an owner's own question for a person", () => {
     expect(decision).toMatchObject({ decision: "escalate", summary: expect.stringContaining("The approval does not count") });
     expect(pointsOf({ status: "escalate", decisions: [decision], summary: "", recommendation: "" })).toMatchObject([{ needsPerson: true }]);
     expect((await review(change(1, 300), [{ ...APPROVE, question: { ...ORDINARY, loosenings: [harmless] } }])).decision.decision).toBe("approve");
+  });
+
+  it.each<[string, unknown, string]>([
+    ["what is made weaker in words", { ...ORDINARY, loosenings: "The limit is gone." }, "escalate"],
+    ["what is made weaker as one entry without a list", { ...ORDINARY, loosenings: harmless }, "escalate"],
+    ["its whole answer in words", "The limit is gone.", "escalate"],
+    ["its whole answer as a list", [harmless], "escalate"],
+    // Said nothing about it: as answers from before the field existed.
+    ["nothing on it", { kind: "ordinary", hardStops: [] }, "approve"],
+    ["no answer to the question", undefined, "approve"],
+    ["null for an answer", null, "approve"]
+  ])("reads an approval that gives %s", async (_name, question, decided) => {
+    expect((await review(change(1, 300), [{ ...APPROVE, question }])).decision.decision).toBe(decided);
   });
 });
 

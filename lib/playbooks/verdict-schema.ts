@@ -13,7 +13,7 @@ export const VERDICT_SCHEMA = {
     recommendation: { type: "string", description: "For escalate: what you recommend the person decides." },
     question: {
       type: "object",
-      description: "Finished work, only with `escalate`: what your question is. Without it, or when you are not sure, only a person can answer.",
+      description: "With `escalate`: what your question is. Without it, or when you are not sure, only a person can answer. With `approve` or `request_changes`: only when the change or plan makes something weaker or is about a hard stop.",
       properties: {
         kind: { type: "string", enum: ["ordinary", "for_a_person"], description: "`ordinary`: a choice the app's operator, an AI, may settle when every other owner approves. `for_a_person`: anything else." },
         loosenings: {

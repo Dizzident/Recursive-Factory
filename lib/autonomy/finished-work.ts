@@ -445,7 +445,7 @@ async function isAtApprovedCommit(session: Session, deps: FinishedWorkDeps): Pro
 function waitingEscalations(sessionId: string): { /** All of it. */ note: string; /** What the owners said, and apart from it the session's own words. */ owners: string; session: string; action: { escalations?: string[]; waiting?: ReviewPoint[] } } {
   const entries = carriedEscalations(sessionId);
   const noteOn = (some: typeof entries) => (some.length ? `\n\n${escalationNote(some)}` : "");
-  return entries.length ? { note: noteOn(entries), owners: noteOn(entries.filter((entry) => !isSessionWords(entry))), session: noteOn(entries.filter(isSessionWords)), action: { escalations: entries.map((entry) => entry.id), waiting: entries.map(({ ownerId, ownerName, kind, text, commit, needsPerson, ownQuestion }) => ({ ownerId, ownerName, kind, text, ...(commit ? { commit } : {}), ...(needsPerson ? { needsPerson } : {}), ...(ownQuestion ? { ownQuestion } : {}) })) } } : { note: "", owners: "", session: "", action: {} };
+  return entries.length ? { note: noteOn(entries), owners: noteOn(entries.filter((entry) => !isSessionWords(entry))), session: noteOn(entries.filter(isSessionWords)), action: { escalations: entries.map((entry) => entry.id), waiting: entries.map(({ ownerId, ownerName, kind, text, commit, needsPerson, calledOrdinary }) => ({ ownerId, ownerName, kind, text, ...(commit ? { commit } : {}), ...(needsPerson ? { needsPerson } : {}), ...(calledOrdinary ? { calledOrdinary } : {}) })) } } : { note: "", owners: "", session: "", action: {} };
 }
 
 /** The agent's own request for a person, anywhere in its last message: a hard stop. */

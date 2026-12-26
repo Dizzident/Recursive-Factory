@@ -119,7 +119,7 @@ export interface OwnerDecisionSummary {
   /** What the owner said its question is, as given. Absent when it gave no answer about it. */
   question?: OwnerQuestion;
   /** Set when the owner itself called its question ordinary (`question`), after it was shown everything, and the app added nothing. Without it only a person can answer. */
-  ownQuestion?: true;
+  calledOrdinary?: true;
   /** Set when a change that weakens a security policy, or may, was escalated by the gate. */
   weakens?: string[];
   /** Set on the Security owner's review: what a carried acceptance rests on (acceptance-carry.ts). */
@@ -1031,21 +1031,43 @@ const passLine = ({ decision, shown, summary }: ReviewPass, index: number) => `P
 
 /**
  * An approval so far with the next pass's answer: anything but another approval replaces it. The Security verdicts of a
- * later pass only add doubts, because it is not asked about the documents: it clears nothing.
+ * later pass only add doubts, because it is not asked about the documents: it clears nothing. What any pass lists as
+ * made weaker stays listed, and a question is ordinary only when every pass that answered `question` says so.
  */
 function withNextPass(soFar: OwnerDecisionSummary, next: OwnerDecisionSummary): OwnerDecisionSummary {
   const weakeningVerdicts = [...(soFar.weakeningVerdicts ?? []), ...(next.weakeningVerdicts ?? []).filter((entry) => entry.verdict !== "does_not_weaken")];
   const hardStops = [...(soFar.hardStops ?? []), ...(next.hardStops ?? [])];
+  const question = worseQuestion(soFar.question, next.question);
   return {
     ...(next.decision === "approve" ? soFar : next),
+    ...(question ? { question } : {}),
     ...(weakeningVerdicts.length ? { weakeningVerdicts } : {}),
     ...(hardStops.length ? { hardStops } : {}),
     ...(soFar.sinceAcceptance ? { sinceAcceptance: soFar.sinceAcceptance } : {})
   };
 }
 
-/** Whether what an owner listed as made weaker needs a person. Only Security's word that it is harmless counts. */
-const loosens = ({ loosening }: OwnerQuestion, securityOwner: boolean) => loosening !== "none" && !(securityOwner && loosening === "harmless");
+const LOOSENINGS = ["none", "harmless", "some"] as const;
+
+function worseQuestion(a: OwnerQuestion | undefined, b: OwnerQuestion | undefined): OwnerQuestion | undefined {
+  if (!a || !b) return a ?? b;
+  return {
+    ordinary: a.ordinary && b.ordinary,
+    loosening: LOOSENINGS[Math.max(LOOSENINGS.indexOf(a.loosening), LOOSENINGS.indexOf(b.loosening))],
+    ...(a.namesStop || b.namesStop ? { namesStop: true } : {})
+  };
+}
+
+/**
+ * An approval, of finished work or of a plan, that lists something as made weaker and does not call all of it harmless
+ * contradicts itself and does not count. One whose loosenings are all called harmless stands.
+ */
+function holdContradiction(decision: OwnerDecisionSummary, what: string): void {
+  if (decision.question?.loosening !== "some") return;
+  decision.decision = "escalate";
+  decision.summary = `The approval does not count: the owner also said that this ${what} makes a protection weaker, and not that it is harmless. ${decision.summary}`;
+  decision.recommendation = [decision.recommendation, "Only approve this if you accept that."].filter(Boolean).join(" ");
+}
 
 /** Fixed text and the app's own numbers: nothing an earlier pass wrote reaches the next one's prompt. */
 const passNote = (part: number) =>
@@ -1260,13 +1282,7 @@ export async function reviewChangeAsOwner(
     decision.summary = `The app could not read all of the change to ${notRead.join(", ")}, so it could not check whether a security policy is weakened. ${decision.summary}`;
     decision.recommendation = [decision.recommendation, "Read these changes on the session's branch before you decide."].filter(Boolean).join(" ");
   }
-  // An approval that lists a loosening its owner does not call harmless contradicts itself.
-  const listed = approved && decision.question?.loosening === "some";
-  if (listed) {
-    decision.decision = "escalate";
-    decision.summary = `The approval does not count: the owner also said that this change makes a protection weaker, and not that it is harmless. ${decision.summary}`;
-    decision.recommendation = [decision.recommendation, "Only approve this if you accept that."].filter(Boolean).join(" ");
-  }
+  if (approved) holdContradiction(decision, "change");
   // The owner is told to escalate on cut text; an approval that did not is not relied on.
   const cutShort = [
     ...([...planDecisions, ...otherApprovals].some((entry) => entry.cut) ? ["an approval note of the plan"] : []),
@@ -1291,7 +1307,7 @@ export async function reviewChangeAsOwner(
     };
   }
   await gateInstructions(sessionId, match.playbook as Playbook, change, approved, decision, deps, uncovered);
-  if (ownAnswer === "escalate" && !notAllShown && !materialCut && !unseen.length && !cutShort.length && !weakens.length && !decision.security?.weakened.length && !decision.folderUnverified && decision.question?.ordinary && !loosens(decision.question, isSecurityOwner)) decision.ownQuestion = true;
+  if (ownAnswer === "escalate" && !notAllShown && !materialCut && !unseen.length && !cutShort.length && !weakens.length && !decision.security?.weakened.length && !decision.folderUnverified && decision.question?.ordinary && decision.question.loosening === "none") decision.calledOrdinary = true;
   // A count only: a file name is the change's own text.
   if (unseen.length && passes.length === 1) decision.summary = `Partial review (${unseen.length} file${unseen.length === 1 ? "" : "s"} in this owner's area not shown in full). ${decision.summary}`;
   recordDecision(projectId, sessionId, match.playbook as Playbook, decision, `session ${sessionId}`);
@@ -1442,6 +1458,7 @@ export async function reviewPlanWithOwners(
       },
       deps
     );
+    if (decision.decision === "approve") holdContradiction(decision, "plan");
     if (cut && decision.decision !== "unavailable") markCutPlan(decision);
     decisions.push(decision);
     recordDecision(input.projectId, input.sessionId, owner, decision, `the plan of ${input.sessionId}`);

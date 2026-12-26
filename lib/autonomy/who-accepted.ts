@@ -36,9 +36,9 @@ type Question = Pick<DecisionRecord, "ruleId" | "action">;
 
 /**
  * Whether only a person's answer settles this point: it says so, or an owner asked for a person and did not itself call
- * its question ordinary (`ownQuestion`), as in everything older code stored.
+ * its question ordinary (`calledOrdinary`), as in everything older code stored.
  */
-export const pointNeedsPerson = (point: Pick<ReviewPoint, "kind" | "needsPerson" | "ownQuestion">): boolean => Boolean(point.needsPerson) || (point.kind === "escalate" && !point.ownQuestion);
+export const pointNeedsPerson = (point: Pick<ReviewPoint, "kind" | "needsPerson" | "calledOrdinary">): boolean => Boolean(point.needsPerson) || (point.kind === "escalate" && !point.calledOrdinary);
 
 /** What in a question about finished work, or in what an owner said in it, waits for a person whoever else answers. */
 function personNeededFor(decision: Question | undefined): string | undefined {
@@ -123,7 +123,7 @@ export function acceptedBy(session: Pick<Session, "id" | "projectId">, record: S
 
 /**
  * The owners whose review of the recorded commit the operator's yes stands in for at the merge: each asked for a person
- * itself, called its question ordinary, and the accepted question showed that (`ownQuestion`). Undefined, so that every
+ * itself, called its question ordinary, and the accepted question showed that (`calledOrdinary`). Undefined, so that every
  * owner is asked, when the operator did not accept that commit, or when the question showed or gave anything else: a request
  * for changes, a review that did not run or saw only a part, what the app itself asked, or another reason.
  */

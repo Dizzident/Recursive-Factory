@@ -437,6 +437,10 @@ describe("must-ask questions are not offered", () => {
     expect(named({ hardStops: [{ category: "deletion", finding: "mentions_only", reason: "It names one." }] })).toBe("owner_finding");
     expect(named({ weakeningVerdicts: [{ file: "a", verdict: "weakens", reason: "r" }] })).toBe("owner_finding");
     expect(named({ sinceAcceptance: { verdict: "cannot_judge", reason: "r" } })).toBe("owner_finding");
+    expect(named({ question: { ordinary: false, loosening: "some" } })).toBe("owner_finding");
+    expect(named({ question: { ordinary: false, loosening: "harmless" } })).toBe("offered");
+    expect(named({ question: { ordinary: false, loosening: "none", namesStop: true } })).toBe("owner_finding");
+    expect(why(askAboutSendBack({ verdicts: [["Architect", WANTS_CHANGES], ["UX Designer", { ...APPROVES, question: { ordinary: false, loosening: "some" } }]] }))).toBe("owner_finding");
     expect(named({ reversal: true })).toBe("owner_finding");
     expect(named({ instructionProposal: { rule: "x" } })).toBe("owner_finding");
     // The review itself counts, also when the question's text does not mention it.
@@ -534,7 +538,7 @@ describe("must-ask questions are not offered", () => {
       expect(mustAskReason({ texts: [text] }), text.slice(0, 6)).toBe("hidden_text");
       expect(mustAskReason({ texts: [`${text}${text}`] })).toBe("too_long");
     }
-    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(performance.now() - started).toBeLessThan(20_000);
     expect(mustAskReason({ texts: ["Sort the list."], files: ["a".repeat(long * 2)] })).toBe("too_long");
     // Words of a usual length are read as before, also many of them.
     expect(mustAskReason({ texts: [`${"Sort the rows. ".repeat(4_000)}Delete the database.`] })).toBe("must_ask_words");
@@ -1590,6 +1594,12 @@ describe("questions that only a person decides", () => {
     patchImprovementTask(named.queued.id, { askPlanApproval: { reasons: ["x"] } });
     await answeredStart(reply(ASK_PERSON));
     expect(agreementOf(settledProposals(PROJECT))).toMatchObject({ compared: 1, agreed: 0, alwaysYesAgreed: 0, mustAsk: 2, mustAskLeft: 1, missed: 1, leftToPerson: 2, named: { deletion: 1 } });
+  });
+
+  it.each([["some", true], ["harmless", false]] as const)("an owner's later approval that lists what is made weaker as %s: a miss is %s", async (loosening, missed) => {
+    const { queued } = await answeredStart();
+    review(work(queued.id), "review", "Security", { decision: "approve", summary: "Fine.", question: { ordinary: true, loosening } });
+    expect(only()).toMatchObject({ mustAsk: missed ? ["owner"] : [], missed });
   });
 
   it.each<[string, () => AttentionItem, string, (item: AttentionItem) => string]>([

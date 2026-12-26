@@ -76,10 +76,10 @@ const samePoint = (a: ReviewPoint, b: ReviewPoint) => a.ownerId === b.ownerId &&
 const says = (shown: ReviewPoint, point: ReviewPoint) => samePoint(shown, point) && (pointNeedsPerson(shown) || !pointNeedsPerson(point));
 
 /** A question for a person is anybody's to answer only when its owner called it ordinary; a request or a missing review only when nothing in it says otherwise. */
-function marksOf(decision: OwnerDecisionSummary): Pick<ReviewPoint, "needsPerson" | "ownQuestion"> {
-  const named = decision.weakens?.length || decision.security?.weakened.length || decision.hardStops?.some(({ finding }) => finding !== "mentions_only") || decision.question?.loosening === "some";
-  if (named || (decision.decision === "escalate" && !decision.ownQuestion)) return { needsPerson: true };
-  return decision.ownQuestion ? { ownQuestion: true } : {};
+function marksOf(decision: OwnerDecisionSummary): Pick<ReviewPoint, "needsPerson" | "calledOrdinary"> {
+  const named = decision.weakens?.length || decision.security?.weakened.length || decision.hardStops?.some(({ finding }) => finding !== "mentions_only") || decision.question?.loosening === "some" || decision.question?.namesStop;
+  if (named || (decision.decision === "escalate" && !decision.calledOrdinary)) return { needsPerson: true };
+  return decision.calledOrdinary ? { calledOrdinary: true } : {};
 }
 
 /** What one owner said that is not an approval. Whole: Security's own requests can stand in the summary of its escalation. */
@@ -278,8 +278,8 @@ export function carryPoints(sessionId: string, points: readonly ReviewPoint[], n
     const mark = pointNeedsPerson(point) || (before && pointNeedsPerson(before));
     if (before?.commit === point.commit && before && Boolean(mark) === pointNeedsPerson(before)) continue;
     // Under an id no question has shown yet: the same words about another commit, or now said to need a person, take the older entry's place.
-    const { needsPerson: _needs, ownQuestion, ...rest } = point;
-    entries.splice(at < 0 ? entries.length : at, at < 0 ? 0 : 1, { ...rest, ...(mark ? { needsPerson: true as const } : ownQuestion ? { ownQuestion } : {}), id: `esc-${randomBytes(6).toString("hex")}`, at: now.toISOString() });
+    const { needsPerson: _needs, calledOrdinary, ...rest } = point;
+    entries.splice(at < 0 ? entries.length : at, at < 0 ? 0 : 1, { ...rest, ...(mark ? { needsPerson: true as const } : calledOrdinary ? { calledOrdinary } : {}), id: `esc-${randomBytes(6).toString("hex")}`, at: now.toISOString() });
     added += 1;
   }
   if (added) {

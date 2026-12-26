@@ -407,18 +407,18 @@ describe("the change-log follow-up", () => {
 
     it("leaves an owner's question to a person when an approval note was too long to show it whole", async () => {
       owners();
-      const ownQuestion = async (sessionId: string) => {
+      const calledOrdinary = async (sessionId: string) => {
         const files = ["Dockerfile"];
         const [match] = ownerMatches(PROJECT, files);
         const verdict = { decision: "escalate", summary: "Unsure.", recommendation: "Look.", question: ORDINARY };
         const change = { files, diffs: { Dockerfile: "diff --git a/Dockerfile b/Dockerfile\n@@ -1,1 +1,1 @@\n-FROM a\n+FROM b\n" } };
-        return (await reviewChangeAsOwner(sessionId, match, change, { oneShot: verdictsBy({ Security: verdict }), repoRoot: "/nonexistent" })).ownQuestion;
+        return (await reviewChangeAsOwner(sessionId, match, change, { oneShot: verdictsBy({ Security: verdict }), repoRoot: "/nonexistent" })).calledOrdinary;
       };
       const session = executingSession();
       answered(session.id, "Keep it small.");
-      expect(await ownQuestion(session.id)).toBe(true);
+      expect(await calledOrdinary(session.id)).toBe(true);
       answered(session.id, "x ".repeat(3000));
-      expect(await ownQuestion(session.id)).toBeUndefined();
+      expect(await calledOrdinary(session.id)).toBeUndefined();
     });
 
     it("redacts a note before cutting it", async () => {
