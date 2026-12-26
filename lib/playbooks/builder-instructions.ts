@@ -276,7 +276,7 @@ function blobAt(projectId: string, commit: string, path: string): string | null 
   return match ? match[1] : undefined;
 }
 
-const NO_PERSON = "No person accepted this version on a decision that showed its changes. It waits: a person's yes to a question about the finished work that shows them puts it in force.";
+const NO_PERSON = "No person accepted this version on a decision that showed its changes. It waits: a person's yes to a question about the finished work that shows them puts it in force. If no such question is left, as after the work was completed on its page, the owner has to propose the file again.";
 
 function refusal(session: Session, owner: Playbook, candidate: InstructionCandidate): string | undefined {
   if (owner.projectId !== session.projectId || instructionsPath(owner) !== candidate.path) return "The owner no longer owns that file.";

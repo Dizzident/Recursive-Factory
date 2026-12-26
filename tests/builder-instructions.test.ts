@@ -664,7 +664,9 @@ describe("activation", () => {
     });
 
     it("are looked for when the app starts", () => {
-      expect(readFileSync(join(process.cwd(), "lib/startup.ts"), "utf8")).toMatch(/^ {2}reportInstructionsWithoutPerson\(\);$/m);
+      // In the function every start runs, not in one that nothing may call.
+      const [, body] = /^export function ensureApplicationRuntimeStarted\(\): void \{\n([\s\S]*?)^\}$/m.exec(readFileSync(join(process.cwd(), "lib/startup.ts"), "utf8"))!;
+      expect(body).toMatch(/^ {2}reportInstructionsWithoutPerson\(\);$/m);
     });
   });
 

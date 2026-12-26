@@ -21,7 +21,8 @@ export function processSharePercent(env: NodeJS.ProcessEnv = process.env): numbe
 
 const PROCESS_LABELS = new Set(["team-manager", "policy-proposal"]);
 const PROCESS_DOCUMENTS = /^(?:docs\/|(?:AGENTS|CLAUDE|IMPLEMENTATION_PLAN|CURRENT_STATUS)\.md$)/;
-const NAMED_FILE = /(?<![\w./-])(?:(?:lib|app|components|tests|docs|scripts|screens|public)\/[\w\-.()[\]/]*\.[a-z]{1,4}|(?:AGENTS|CLAUDE|IMPLEMENTATION_PLAN|CURRENT_STATUS)\.md)\b/g;
+/** A path in a folder of the repository, or one of the top folder's product files. A bare name of another file is no path. */
+const NAMED_FILE = /(?<![\w./-])(?:(?:lib|app|components|tests|docs|scripts|screens|public|\.github)\/[\w\-.()[\]/]*\.[a-z]{1,4}|(?:AGENTS|CLAUDE|IMPLEMENTATION_PLAN|CURRENT_STATUS)\.md|(?:docker-compose[\w.-]*\.ya?ml|Dockerfile|package(?:-lock)?\.json|tsconfig[\w.-]*\.json|[a-z]+\.config\.[cm]?[jt]s|instrumentation\.ts|\.(?:dockerignore|gitignore|env\.example)))(?![\w/-])/g;
 
 const isProcessFile = (path: string) => PROCESS_DOCUMENTS.test(path) || GATE_CODE_FILES.includes(path);
 
