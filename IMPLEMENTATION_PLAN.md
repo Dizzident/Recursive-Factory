@@ -1237,3 +1237,8 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-960: duplicate disk attention items (s-1584, 2026-12-25)
 
 - [x] it-960: added a regression test that the app's disk alert keeps one open item at 85, 95 and 96 percent (`tests/maintenance.test.ts`); the disk-alert prompt rule was not built, so playbooks can still raise duplicate disk items
+
+## Test files run side by side (operator, 2026-12-25)
+
+- [x] `npm test` runs up to 4 test files at the same time, each with its own database, `RF_*` paths and `TMPDIR` (`vitest.config.ts`, `tests/env-setup-lib.ts`, `tests/env-setup.ts`, `tests/global-setup.ts`; `tests/parallel-isolation.test.ts`); one at a time with `VITEST_MAX_WORKERS=1`, as root, or when an `RF_*` path is already set
+- [ ] The root runs (`scripts/ci-local.sh`, GitHub CI, `docker:test`) still run one file at a time

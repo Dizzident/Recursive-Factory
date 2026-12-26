@@ -107,6 +107,14 @@ describe("npm run test:leftovers", () => {
     expect(seen.TMPDIR.startsWith(join(run.tmp, "rf-lc-"))).toBe(true);
   });
 
+  it("passes on VITEST_MAX_WORKERS, the switch to run the test files one at a time", async () => {
+    const run = fixture('console.log("workers " + process.env.VITEST_MAX_WORKERS);');
+    const { code, output } = await start(run, { VITEST_MAX_WORKERS: "1" }).done;
+
+    expect(code).toBe(0);
+    expect(output).toMatch(/^workers 1$/m);
+  });
+
   it.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)("on %s stops the tests, cleans up and fails", async (signal) => {
     const run = fixture(`
       console.log("running " + process.pid);
