@@ -6,8 +6,9 @@ import type { AttentionItem, Session } from "@/lib/types";
 export const MAX_APPROVAL_NOTE_CHARS = 4000;
 
 /**
- * A person's approvals of this session's plan, oldest first, from the app's decision records (any
- * account's answer counts, the operator's included), never from anything the session wrote.
+ * The approvals of this session's plan, oldest first, from the app's decision records (any account's answer counts, the
+ * operator's included), never from anything the session wrote. Whoever tells an agent that a person approved, or lets it
+ * rely on that, has to keep a person's only (`answererKind`, lib/autonomy/who-accepted.ts).
  */
 export function listPersonPlanApprovals(session: Pick<Session, "id" | "projectId">): AttentionItem[] {
   return listAttentionItems({ projectIds: [session.projectId] })

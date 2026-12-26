@@ -13,6 +13,7 @@
 import { randomBytes } from "node:crypto";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { answererKind, questionNeedsPerson, wasCarriedOut } from "@/lib/autonomy/who-accepted";
 import { getLogger } from "@/lib/logging/logger";
 import { createAttentionItem, getSessionById, listAttentionItems, patchAcceptQuestion, patchSession, withdrawDecisionItem } from "@/lib/mock-db";
 import { everyReason } from "@/lib/playbooks/owner-review";
@@ -59,6 +60,7 @@ function pointOf(decision: OwnerDecisionSummary): ReviewPoint {
     ownerName: decision.ownerName,
     kind: decision.decision === "escalate" ? "escalate" : decision.decision === "unavailable" ? "unavailable" : "request",
     text: redactText(text.filter(Boolean).join(" ")),
+    ...(decision.weakens?.length || decision.security?.weakened.length || decision.hardStops?.some(({ finding }) => finding !== "mentions_only") ? { needsPerson: true as const } : decision.ownQuestion ? { ownQuestion: true as const } : {}),
     ...(decision.judgedCommit ? { commit: decision.judgedCommit } : {})
   };
 }
@@ -88,18 +90,19 @@ const aboutCommit = (point: ReviewPoint, commit: string | undefined): ReviewPoin
 /** The same words about the same commit. A new wording may be a new concern, and an unknown commit is no match. */
 const answers = (shown: readonly ReviewPoint[], point: ReviewPoint) => Boolean(point.commit) && shown.some((other) => samePoint(other, point) && other.commit === point.commit);
 
-/** Questions a person answered with "accept" or a note to the agent. One that was asked again, as the note never arrived, is not. */
-function answeredQuestions(questions: ReturnType<typeof acceptQuestions>): ReturnType<typeof acceptQuestions> {
-  const repeated = new Set(questions.map(({ item }) => item.decision!.reopens));
-  return questions.filter(({ item }) => ["accept", "keep_going"].includes(item.decision!.answer?.optionId ?? "") && !repeated.has(item.id));
-}
+/** What an answered question settled: another account's answer than a person's leaves what needs a person. */
+const settledBy = ({ item, action }: { item: AttentionItem; action: AcceptAction }): ReviewPoint[] =>
+  shownBy(action).filter((point) => !point.needsPerson || answererKind(item.decision!.answer) === "person");
+
+/** Questions whose "accept", or note to the agent, was carried out. An answer that did nothing settles nothing (`wasCarriedOut`). */
+const answeredQuestions = (questions: ReturnType<typeof acceptQuestions>) => questions.filter(({ item }) => wasCarriedOut(item));
 
 /**
- * The points no question showed that a person answered with "accept" or a note to the agent. Only the same words about
+ * The points no question showed whose "accept", or note to the agent, was carried out. Only the same words about
  * the very same commit count. A question asked before `points` existed counts as having shown nothing.
  */
 export function unansweredPoints(sessionId: string, points: readonly ReviewPoint[], commit: string | undefined): ReviewPoint[] {
-  const shown = answeredQuestions(acceptQuestions(sessionId)).flatMap(({ action }) => shownBy(action));
+  const shown = answeredQuestions(acceptQuestions(sessionId)).flatMap(settledBy);
   return points.map((point) => aboutCommit(point, commit)).filter((point) => !answers(shown, point));
 }
 
@@ -126,7 +129,7 @@ export function settleOtherQuestions(answered: AttentionItem, sessionId: string)
   const questions = acceptQuestions(sessionId);
   const done = [...answeredQuestions(questions), ...questions.filter(({ item }) => item.id === answered.id)];
   const { reviewedCommit } = done.at(-1)?.action ?? {};
-  const shown = done.flatMap(({ action }) => shownBy(action));
+  const shown = done.flatMap(settledBy);
   for (const { item, action } of questions) {
     if (item.id === answered.id || item.status !== "open") continue;
     const sameCommit = action.reviewedCommit === reviewedCommit;
@@ -136,7 +139,12 @@ export function settleOtherQuestions(answered: AttentionItem, sessionId: string)
       carryPoints(sessionId, shownBy(action).slice(0, action.points?.length ?? 0).filter((point) => !answers(shown, point)));
       if (action.points) patchAcceptQuestion(item.id, { pointsKept: true });
     }
-    const why = done.some((other) => other.action.reviewedCommit === reviewedCommit && other.action.otherReason === action.otherReason);
+    if (answered.decision?.answer?.optionId === "accept" && answererKind(answered.decision.answer) !== "person" && isHardStop(item)) {
+      // The accepted question did not say that this one needs a person.
+      const point = pointOfQuestion(item, action);
+      if (point.commit && !answers(shown, point)) carryPoints(sessionId, [point]);
+    }
+    const why = done.some((other) => (!questionNeedsPerson(item.decision) || answererKind(other.item.decision!.answer) === "person") && other.action.reviewedCommit === reviewedCommit && other.action.otherReason === action.otherReason);
     const waits = shownBy(action).some((point) => carriedEscalations(sessionId).some((entry) => samePoint(entry, point)));
     if (sameCommit && reviewedCommit && item.createdAt <= answered.createdAt && action.points && !waits && (why || !action.otherReason)) closeAnswered(item, answered, reviewedCommit);
   }
@@ -154,7 +162,7 @@ function openAboutOtherCommit(sessionId: string, commit: string | undefined): Re
  * same words, nor a request or a missing review of an owner that has now reviewed.
  */
 export function takeOverEarlier(sessionId: string, commit: string | undefined, points: readonly ReviewPoint[], decisions: readonly OwnerDecisionSummary[]): void {
-  const answered = answeredQuestions(acceptQuestions(sessionId)).flatMap(({ action }) => shownBy(action));
+  const answered = answeredQuestions(acceptQuestions(sessionId)).flatMap(settledBy);
   for (const { item, action } of openAboutOtherCommit(sessionId, commit)) {
     if (action.pointsKept) continue;
     const own = action.points!.map((point) => aboutCommit(point, action.reviewedCommit));
@@ -231,12 +239,33 @@ export function settleMissingReviews(sessionId: string, decisions: readonly Owne
   if (left.length < entries.length) patchSession(sessionId, { carriedEscalations: left.length ? left : undefined });
 }
 
-/** A person answered this question: the entries it showed are settled, and those it did not show stay. */
-export function settleShown(sessionId: string, action: AcceptAction): void {
-  const shown = shownBy(action);
+/**
+ * This question was answered: the entries it showed are settled, and those it did not show stay. Where the answer is not a
+ * person's, what needs one stays too, or is kept from now on; `accepted`: so is a question that needed one itself.
+ * Returns whether something is left for a person.
+ */
+export function settleShown(answered: AttentionItem, accepted = false): boolean {
+  const action = answered.decision?.action;
+  if (action?.type !== "accept_work") return false;
+  const { sessionId } = action;
+  const person = answererKind(answered.decision!.answer) === "person";
+  const shown = settledBy({ item: answered, action });
   const entries = carriedEscalations(sessionId);
-  const left = entries.filter((entry) => !action.escalations?.includes(entry.id) && !answers(shown, entry));
+  const left = entries.filter((entry) => (entry.needsPerson && !person) || (!action.escalations?.includes(entry.id) && !answers(shown, entry)));
   if (left.length < entries.length) patchSession(sessionId, { carriedEscalations: left.length ? left : undefined });
+  if (person) return false;
+  const open = shownBy(action).filter((point) => point.needsPerson);
+  if (accepted && (isHardStop(answered) || (!open.length && questionNeedsPerson(answered.decision)))) open.push(pointOfQuestion(answered, action));
+  carryPoints(sessionId, open);
+  return open.length > 0;
+}
+
+const isHardStop = (item: AttentionItem) => item.decision!.ruleId.startsWith("hard_stop:");
+
+function pointOfQuestion(item: AttentionItem, action: AcceptAction): ReviewPoint {
+  const weakened = [...new Set([...(action.weakenings ?? []), ...(action.securityReview ?? []).flatMap((review) => review.weakened)])];
+  const why = [action.otherReason ?? item.detail.slice(0, 1000), weakened.length && `It weakens a security policy, or may: ${weakened.join(", ")}.`].filter(Boolean).join(" ");
+  return { ownerId: "app", ownerName: "The app", kind: "escalate", text: redactText(`${why} The answer so far was not a person's.`), needsPerson: true, ...(action.reviewedCommit ? { commit: action.reviewedCommit } : {}) };
 }
 
 /** What a question about the work says about the entries that still wait; "" without any. */

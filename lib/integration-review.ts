@@ -7,6 +7,7 @@
  * (`reuseObstacles`). It skips nothing: the owners are still asked, and the answer has no effect on the result.
  */
 import { escalationLines, escalationNote, escalationsOf, FOR_A_PERSON, linesForAgent } from "@/lib/autonomy/carried-escalations";
+import { acceptedBy, ownersOperatorAnswered, waitsForPerson } from "@/lib/autonomy/who-accepted";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSessionById, patchSession } from "@/lib/mock-db";
 import {
@@ -158,36 +159,50 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   // Work that was ever held gets no credit for an earlier approval: a person's "accept the work" alone never combines
   // it. The owners are asked about this exact merge, and a protected file holds it again.
   const heldBefore = Boolean(stored?.integrationState?.personMustAccept);
+  // The operator's yes does not stand in for the person's that this work waits for. Without a merge commit there is
+  // nothing to combine, and no second parent to compare with.
+  const parent = input.merged === input.before ? undefined : input.git(["--no-replace-objects", "rev-parse", "--verify", `${input.merged}^2`]);
+  if (waitsForPerson(session, heldBefore, parent?.status === 0 ? parent.stdout.trim() : undefined)) {
+    logger.info("integration holds work: it waits for a person, and no person accepted this commit", { ...context, heldBefore });
+    const why = heldBefore ? "This work was held or sent back before" : "The question about this work needs a person";
+    // Not "a person has to accept it": with a protected file, accepting it now combines nothing (`whatFollows`).
+    return hold(`${why}, and no person accepted the commit that would be combined, so it waits for a person.`, stored?.integrationState?.reviewRequests ?? []);
+  }
   const record = heldBefore ? undefined : stored?.reviewRecord;
   // Nor does an approval whose commit was being reviewed again when it was accepted: that review may say otherwise.
   let approved = isApprovedResult(input, record) && !record.recheck ? record : undefined;
+  const by = approved && acceptedBy(session, approved);
   const skipForPerson = (): MergeReview => {
     logger.info("integration review skipped: a person accepted this result", context);
     return { verdict: "pass" };
   };
   // A person accepted this very result: nothing is asked again.
-  if (approved?.personAccepted && !approved.acceptedDuringRecheck) return skipForPerson();
+  if (by === "person" && !approved?.acceptedDuringRecheck) return skipForPerson();
 
   const change = await readCommitChange(async (args) => input.git(args), input.before, input.merged);
   if (!change) return hold("The app could not read what the merge changes, so nothing could be reviewed.");
 
   const protectedFiles = diffHardStopPaths(change.files);
   const unreadFiles = change.files.filter((file) => file.startsWith('"') || change.diffs[file] === undefined || BINARY_DIFF.test(change.diffs[file]) || change.incomplete?.includes(file));
-  // Accepted while the owners looked at the same commit again: where a protected file is changed, or may be, it counts for
-  // nothing here, so the owners are asked and the merge is held.
+  // Accepted while the owners looked at the same commit again: only a person's yes counts, and not where a protected file
+  // is changed, or may be. Otherwise the owners are asked, whatever they approved before.
   if (approved?.acceptedDuringRecheck) {
-    if (approved.personAccepted && !protectedFiles.length && !unreadFiles.length) return skipForPerson();
+    if (by === "person" && !protectedFiles.length && !unreadFiles.length) return skipForPerson();
     approved = undefined;
   }
   const protectedNote = protectedFiles.length
     ? `The merge changes protected files, which always need a person: ${protectedFiles.slice(0, MAX_NAMED_FILES).join(", ")}${protectedFiles.length > MAX_NAMED_FILES ? `, and ${protectedFiles.length - MAX_NAMED_FILES} more` : ""}.${heldBefore ? " This work was held before, so no earlier acceptance counts for it." : ""}`
     : "";
   const matches = ownerMatches(projectId, change.files, { sessionId: session.id, change, log: true });
-  const ownersSkipped = Boolean(approved?.ownersApproved) && matches.every((match) => approved!.ownerIds.includes(match.playbook.id));
+  // The operator's yes overrides an owner's own ordinary question about this result; every other owner must have approved
+  // it. A protected file is still held below, and one the app could not read goes to the owners, whose review holds it.
+  const answered = unreadFiles.length ? undefined : ownersOperatorAnswered(session, approved);
+  const operatorSpares = Boolean(answered) && matches.every(({ playbook }) => answered!.includes(playbook.id) || approved!.approvedBy?.includes(playbook.id));
+  const ownersSkipped = operatorSpares || Boolean(approved?.ownersApproved) && matches.every((match) => approved!.ownerIds.includes(match.playbook.id));
   const quoted = change.files.filter((file) => file.startsWith('"'));
   if (quoted.length) return hold(`The app could not read all of the merge: ${quoted.slice(0, MAX_NAMED_FILES).join(", ")}.`);
   if (ownersSkipped || !matches.length) {
-    if (ownersSkipped) logger.info("integration owner review skipped: the owners approved this result", context);
+    if (ownersSkipped) logger.info("integration owner review skipped: the owners approved this result, or the operator answered their questions about it", { ...context, operatorAccepted: operatorSpares });
     return protectedNote ? hold(protectedNote) : { verdict: "pass" };
   }
 

@@ -441,7 +441,7 @@ async function isAtApprovedCommit(session: Session, deps: FinishedWorkDeps): Pro
 /** What an accept question shows of the owners' questions that still wait, and the ids its answer settles. */
 function waitingEscalations(sessionId: string): { note: string; action: { escalations?: string[]; waiting?: ReviewPoint[] } } {
   const entries = carriedEscalations(sessionId);
-  return entries.length ? { note: `\n\n${escalationNote(entries)}`, action: { escalations: entries.map((entry) => entry.id), waiting: entries.map(({ ownerId, ownerName, kind, text, commit }) => ({ ownerId, ownerName, kind, text, ...(commit ? { commit } : {}) })) } } : { note: "", action: {} };
+  return entries.length ? { note: `\n\n${escalationNote(entries)}`, action: { escalations: entries.map((entry) => entry.id), waiting: entries.map(({ ownerId, ownerName, kind, text, commit, needsPerson, ownQuestion }) => ({ ownerId, ownerName, kind, text, ...(commit ? { commit } : {}), ...(needsPerson ? { needsPerson } : {}), ...(ownQuestion ? { ownQuestion } : {}) })) } } : { note: "", action: {} };
 }
 
 export type TurnCheck = { proceed: false; result: FinishedWorkResult } | { proceed: true; inspection: CheckoutInspection };
@@ -455,7 +455,7 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
   // something that question did not show (`moveOn`). Until it ends, the merge asks the owners. Work resumed after its
   // acceptance starts over.
   if (session.reviewRecord) {
-    if (messageKind !== "done" || session.reviewRecord.personAccepted || !(await isAtApprovedCommit(session, deps))) forgetApproval(sessionId);
+    if (messageKind !== "done" || session.reviewRecord.personAccepted || session.reviewRecord.operatorAccepted || !(await isAtApprovedCommit(session, deps))) forgetApproval(sessionId);
     else noteRecheck(sessionId, true);
   }
   if (messageKind !== "done") {
@@ -808,10 +808,13 @@ export async function concludeFinishedTurn(
     const text = redactText([reason, agent, checks, profile.note, instructionNote].filter(Boolean).join("\n").trim());
     return text ? { otherReason: text } : {};
   };
-  /** `fromPoints`: the reason only repeats what the owners said. */
   /** Work whose files cannot be told counts. */
   const touchesProtected = () => inspection.changedFiles === undefined || diffHardStopPaths([...(review.status === "none" ? [] : (review.files ?? [])), ...inspection.changedFiles]).length > 0;
-  const askForDecision = async (reason: string, ruleId: string, more: string, fromPoints = false): Promise<FinishedWorkResult> => {
+  /** The agent's own request for a person: a hard stop, also where what an owner said is why the question is asked now. */
+  const agentStops = detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested");
+  /** `fromPoints`: the reason only repeats what the owners said. */
+  const askForDecision = async (reason: string, rule: string, more: string, fromPoints = false): Promise<FinishedWorkResult> => {
+    const ruleId = agentStops.length && !rule.startsWith("hard_stop:") ? "hard_stop:agent_requested" : rule;
     const reviewed = await record();
     if (!reviewed) return moveOn();
     takeOverEarlier(sessionId, reviewed.reviewedCommit, points, review.status === "none" ? [] : review.decisions);
@@ -916,7 +919,7 @@ export async function concludeFinishedTurn(
           return askForDecision(UNREADABLE_FILES, "hard_stop:policy_change", reasons);
         }
         if (instructions.length) return askForDecision(CHANGED_INSTRUCTIONS, "owner_review", reasons);
-        const without = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });
+        const without = decideSessionAcceptance(policy.rules, inspection, { hardStops: agentStops });
         if (without.outcome !== "auto" || !autopilotActorUserId(projectId)) {
           return askForDecision(without.outcome === "auto" ? "The app has no user to publish the branch as." : without.reason, without.ruleId, reasons);
         }
@@ -973,7 +976,7 @@ export async function concludeFinishedTurn(
     return await askForDecision("This work was sent back after the review of the merge, so a person accepts it.", "owner_review", ownerNote);
   }
 
-  const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });
+  const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: agentStops });
   const actor = autopilotActorUserId(projectId);
 
   // Whatever the owners say now: an earlier "ask a person" is asked, not settled by a later approval.
@@ -1164,7 +1167,8 @@ async function reviewRecordOf(sessionId: string, inspection: CheckoutInspection,
   if (!judged || judged.commit !== inspection.commit) return undefined;
   // An approval of a change the owner was not shown in full does not spare the review at integration.
   const ownersApproved = isReviewable(inspection) && review.status === "approved" && decisions.length > 0 && judgedTheCheckedCommit(decisions, inspection.commit) && decisions.every((decision) => decision.decision === "approve" && !decision.unseen?.length);
-  return { ...judged, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], personAccepted: false };
+  const approvedBy = isReviewable(inspection) ? decisions.filter((decision) => decision.decision === "approve" && !decision.unseen?.length && decision.judgedCommit === inspection.commit).map((decision) => decision.ownerId) : [];
+  return { ...judged, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], ...(approvedBy.length ? { approvedBy } : {}), personAccepted: false };
 }
 
 const PROTECTED_FILE = "This work changes a protected file (the intervention policy, the code that decides when a person is asked, the security policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.";

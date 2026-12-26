@@ -424,6 +424,7 @@ export const GATE_CODE_FILES: readonly string[] = [
   "lib/autonomy/slice-order.ts",
   "lib/session-lifecycle.ts",
   "lib/dispatch/pause.ts",
+  "lib/autonomy/who-accepted.ts",
   "lib/developer-profile.ts",
   "lib/autonomy/decisions.ts",
   "lib/autonomy/decision-rules.ts",
