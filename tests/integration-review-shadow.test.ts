@@ -19,6 +19,7 @@ import { reviewMergedChange } from "@/lib/integration-review";
 import type { MergeReviewInput } from "@/lib/integration-review";
 import { getLogger } from "@/lib/logging/logger";
 import { QUALITY_MANAGER_TEMPLATE } from "@/lib/playbooks/owner-templates";
+import { REVIEW_METHOD } from "@/lib/playbooks/review-reuse";
 import {
   answerDecisionItem,
   createPlaybook,
@@ -123,6 +124,7 @@ function recordFor(branch: string, extra: Partial<SessionReviewRecord> = {}): Se
     from: git(repo, "merge-base", defaultBranch(), branch),
     ownersApproved: true,
     ownerIds: ownerIds(),
+    method: REVIEW_METHOD,
     personAccepted: false,
     ...extra
   };
@@ -434,6 +436,10 @@ describe("what stands against reuse, the owners asked all the same", () => {
 
   it("owners who did not approve", async () => {
     await expectAsked(reviewed({ ownersApproved: false }), [REASON.notApproved]);
+  });
+
+  it("owners who approved in another way than this version reviews", async () => {
+    await expectAsked(reviewed({ method: undefined }), [REASON.notApproved]);
   });
 
   it("owners who did not approve, on a base that has not moved", async () => {

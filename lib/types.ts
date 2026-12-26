@@ -242,6 +242,11 @@ export interface SessionReviewRecord extends JudgedChange {
   /** Every owner the finished-work review asked approved exactly this commit; `ownerIds` names them. */
   ownersApproved: boolean;
   ownerIds: string[];
+  /**
+   * How the owners' reviews were made (`REVIEW_METHOD`, lib/playbooks/review-reuse.ts). Where it is not this version's, or
+   * absent (stored by older code), no owner's approval here spares that owner at the merge.
+   */
+  method?: number;
   /** The owners that approved exactly this commit and saw all of it, also where another owner did not approve. */
   approvedBy?: string[];
   /**

@@ -20,6 +20,7 @@ import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, r
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { REVIEW_METHOD } from "@/lib/playbooks/review-reuse";
 import { recordTestRun } from "@/lib/playbooks/test-reruns";
 import { describeInstructionCandidates, instructionVersionKey } from "@/lib/playbooks/builder-instructions";
 import { checkTimeoutKey, findDecisionByKey, getDeveloperProfile, getParentRepositoryByProjectId, getPlaybook, getSessionById, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
@@ -1177,7 +1178,8 @@ async function reviewRecordOf(sessionId: string, inspection: CheckoutInspection,
   // An approval of a change the owner was not shown in full does not spare the review at integration.
   const ownersApproved = isReviewable(inspection) && review.status === "approved" && decisions.length > 0 && judgedTheCheckedCommit(decisions, inspection.commit) && decisions.every((decision) => decision.decision === "approve" && !decision.unseen?.length);
   const approvedBy = isReviewable(inspection) ? decisions.filter((decision) => decision.decision === "approve" && !decision.unseen?.length && decision.judgedCommit === inspection.commit).map((decision) => decision.ownerId) : [];
-  return { ...judged, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], ...(approvedBy.length ? { approvedBy } : {}), personAccepted: false };
+  // Reviews made in an earlier way were run again before this (`evaluateDeliveryTurn`, lib/workflows/delivery.ts).
+  return { ...judged, method: REVIEW_METHOD, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], ...(approvedBy.length ? { approvedBy } : {}), personAccepted: false };
 }
 
 const PROTECTED_FILE = "This work changes a protected file (the intervention policy, the code that decides when a person is asked, the security policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.";

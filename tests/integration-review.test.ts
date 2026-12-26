@@ -30,6 +30,7 @@ import type { IntegrationDeps } from "@/lib/integration";
 import { autopilotActorUserId } from "@/lib/autonomy/policy-store";
 import { diffHardStopPaths, reviewFinishedWork } from "@/lib/playbooks/owner-review";
 import { QUALITY_MANAGER_TEMPLATE } from "@/lib/playbooks/owner-templates";
+import { REVIEW_METHOD } from "@/lib/playbooks/review-reuse";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import {
   connectGithubForUserOrg,
@@ -168,6 +169,7 @@ function recordFor(branch: string, extra: Partial<SessionReviewRecord> = {}): Se
     from: git(repo, "merge-base", defaultBranch(), branch),
     ownersApproved: false,
     ownerIds: [],
+    method: REVIEW_METHOD,
     personAccepted: false,
     ...extra
   };
@@ -320,6 +322,19 @@ describe("whose acceptance counts at the merge", () => {
     it("overrides that owner at the merge, and is recorded as the operator's", async () => {
       const id = await operatorAnswered((commit) => [owned(commit)]);
       expect(getSessionById(id)!.reviewRecord).toMatchObject({ operatorAccepted: true, personAccepted: false });
+      expect(await merge(ESCALATE)).toEqual({ result: "merged", asked: 0 });
+    });
+
+    it("asks only the owners whose approval was given in another way than now", async () => {
+      const files = { ...PLAIN, "docs/architecture/notes.md": "# Notes\n" };
+      const others = () => ownerMatches(PROJECT, Object.keys(files)).filter(({ playbook }) => playbook.id !== asker());
+      await operatorAnswered((commit) => [owned(commit)], { files, record: { method: undefined } });
+      expect(others().length).toBeGreaterThan(0);
+      expect(await merge()).toEqual({ result: "merged", asked: others().length });
+    });
+
+    it("does not ask the owner the operator answered again", async () => {
+      await operatorAnswered((commit) => [owned(commit)], { record: { method: undefined } });
       expect(await merge(ESCALATE)).toEqual({ result: "merged", asked: 0 });
     });
 
@@ -772,6 +787,37 @@ describe("the review of a merge, with real git", () => {
     const fake = owners();
     expect(await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } })).toMatchObject([{ result: "merged" }]);
     expect(fake.seen).toHaveLength(0);
+  });
+
+  describe("an approval recorded without this version's review method", () => {
+    it.each([["older code stored none", undefined], ["another version's", REVIEW_METHOD + 1]])("spares no owner at the merge: %s", async (_name, method) => {
+      setupRepo();
+      branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+      const id = queue("rf/session-a", { ownersApproved: true, ownerIds: ownerIds(), approvedBy: ownerIds(), method });
+      const fake = owners();
+      expect(await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } })).toMatchObject([{ result: "merged" }]);
+      expect(fake.seen).toHaveLength(ownerMatches(PROJECT, [AUTH]).length);
+      // Asked once, nothing is left for a person, and nothing asks again.
+      expect(openReviews()).toEqual([]);
+      expect(state(id).status).toBe("merged");
+      expect(await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } })).toEqual([]);
+    });
+
+    it("holds the work for a person only when an owner now asks for one", async () => {
+      setupRepo();
+      branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+      queue("rf/session-a", { ownersApproved: true, ownerIds: ownerIds(), method: undefined });
+      expect(await run({ runner: checks().runner, owner: { oneShot: owners(ESCALATE).oneShot } })).toMatchObject([{ result: "held" }]);
+    });
+
+    it("leaves a person's acceptance of this very result as it is", async () => {
+      setupRepo();
+      branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+      queue("rf/session-a", { ownersApproved: true, personAccepted: true, ownerIds: ownerIds(), method: undefined });
+      const fake = owners(ESCALATE);
+      expect(await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } })).toMatchObject([{ result: "merged" }]);
+      expect(fake.seen).toEqual([]);
+    });
   });
 
   it.each([
@@ -1611,6 +1657,7 @@ describe("what finished work records and shows", () => {
     const record = getSessionById(session.id)!.reviewRecord!;
     expect(record).toMatchObject({ ...judged, ownersApproved: true, personAccepted: false });
     expect(record.ownerIds.length).toBeGreaterThan(0);
+    expect(record.method).toBe(REVIEW_METHOD);
 
     const asked = executingSession();
     await evaluateFinishedSession(asked.id, { runner: judging(), hasScript, owner: { oneShot: owners(ESCALATE).oneShot, repoRoot: "/nonexistent" }, startAgent: agentStart as never });

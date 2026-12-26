@@ -26,6 +26,7 @@ import type { ChangeSet, OwnerDecisionSummary, OwnerMatch } from "@/lib/playbook
 import { MAX_REASON_CHARS } from "@/lib/playbooks/owner-run";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
+import { REVIEW_METHOD } from "@/lib/playbooks/review-reuse";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import type { Session, SessionReviewRecord } from "@/lib/types";
@@ -198,7 +199,12 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   // it. A protected file is still held below, and one the app could not read goes to the owners, whose review holds it.
   const answered = unreadFiles.length ? undefined : ownersOperatorAnswered(session, approved);
   const operatorSpares = Boolean(answered) && matches.every(({ playbook }) => answered!.includes(playbook.id) || approved!.approvedBy?.includes(playbook.id));
-  const ownersSkipped = operatorSpares || Boolean(approved?.ownersApproved) && matches.every((match) => approved!.ownerIds.includes(match.playbook.id));
+  const ownersApproved = Boolean(approved?.ownersApproved) && matches.every((match) => approved!.ownerIds.includes(match.playbook.id));
+  // An approval given in another way than this version reviews spares nobody: that owner is asked about the merge, once.
+  // What a person or the operator answered themselves stands, so nobody is asked that again.
+  const outdated = approved?.method !== REVIEW_METHOD;
+  const toAsk = operatorSpares ? matches.filter(({ playbook }) => outdated && !answered!.includes(playbook.id)) : ownersApproved && !outdated ? [] : matches;
+  const ownersSkipped = matches.length > 0 && !toAsk.length;
   const quoted = change.files.filter((file) => file.startsWith('"'));
   if (quoted.length) return hold(`The app could not read all of the merge: ${quoted.slice(0, MAX_NAMED_FILES).join(", ")}.`);
   if (ownersSkipped || !matches.length) {
@@ -208,7 +214,7 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
 
   logReuseShadow(input, { record, heldBefore, change, matches, protectedFiles });
 
-  const decisions = await askOwners(input, change, matches);
+  const decisions = await askOwners(input, change, toAsk);
   const combined = combineOwnerDecisions(decisions);
   logger.info("integration review finished", { ...context, owners: decisions.map((decision) => `${decision.ownerName}:${decision.decision}`) });
   // An owner told of unread content must escalate; an approval that did not is not relied on.
@@ -297,7 +303,7 @@ function reuseObstacles(input: MergeReviewInput, { record, heldBefore, change, m
   // Today such a merge is held whatever the owners say.
   if (change.files.some((file) => change.diffs[file] === undefined || change.incomplete?.includes(file))) found.push(OBSTACLE.unread);
 
-  if (!record.ownersApproved) found.push(OBSTACLE.notApproved);
+  if (!record.ownersApproved || record.method !== REVIEW_METHOD) found.push(OBSTACLE.notApproved);
   if (!matches.every((match) => record.ownerIds.includes(match.playbook.id))) found.push(OBSTACLE.otherOwners);
 
   // A base that did not move has no change of its own, which `listChange` would call unreadable.
