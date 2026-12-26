@@ -1241,6 +1241,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-865: private temp folder per agent conversation (s-1576, 2026-12-25)
 
 - [x] it-865 (1): `/run/rft` in the agent host and a private `TMPDIR` per conversation; accepted by the project owner at plan approval, 2026-12-25 19:09 UTC
-- [x] it-865 (2): removal after the session ends (completed, failed, or missing for 10 minutes), one removal per folder at a time and 10 minutes between a failure and the next try; accepted in the same approval
+- [x] it-865 (2): removal after the session ends (its row says completed or failed; a missing or unreadable row keeps the folder), one removal per folder at a time and 10 minutes between a failure and the next try; accepted in the same approval
 - [ ] it-865, person (operator): update the agent host (`scripts/deploy-agent-host.sh`, then `scripts/deploy-web.sh`), then check on the server that `/run/rft` is `drwx--x--x root` and that a finished session's folder disappears. Not done by s-1576
 - [ ] it-865, not checked: the folder-ownership test that needs root (`it.skipIf(!isRoot)` in `tests/agent-host-temp-folders.test.ts`) and a real Claude CLI with this `TMPDIR`

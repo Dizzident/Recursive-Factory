@@ -156,7 +156,7 @@ async function runReconcile(deps: ReconcileDeps): Promise<ReconcileResult> {
   }
   checkPausedAlerts(status, result.resumed, deps.now);
   // Only reached with a reachable host that is not draining; never fails the pass.
-  await cleanUpTempFolders(client, status, deps.now);
+  await cleanUpTempFolders(client, status);
   return result;
 }
 

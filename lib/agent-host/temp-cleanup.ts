@@ -7,58 +7,36 @@ import { getSessionById } from "@/lib/mock-db";
 
 const logger = getLogger("agent-host.temp-cleanup");
 
-/** A session without a row counts as gone only after reads found none for this long, without a break. */
-export const MISSING_SESSION_GRACE_MS = 10 * 60 * 1000;
-/** Reads further apart than this are a break: the wait starts again. */
-export const MISSING_SESSION_MAX_GAP_MS = 2 * 60 * 1000;
-
-const missing = new Map<string, { since: number; seen: number }>();
+/** Folders already logged as having no session row: a pass runs every few seconds, one line per folder is enough. */
+const loggedMissing = new Set<string>();
 
 export function resetTempCleanupForTests(): void {
-  missing.clear();
-}
-
-/** Whether the app session of this folder ended, or has had no row for the whole grace period. Throws on a read error. */
-function sessionEnded(folder: HostTempFolder, key: string, now: number): boolean {
-  let session: ReturnType<typeof getSessionById>;
-  try {
-    session = getSessionById(folder.appSessionId);
-  } catch (error) {
-    missing.delete(key);
-    throw error;
-  }
-  if (session) {
-    missing.delete(key);
-    return (session.status === "completed" || session.status === "failed") && session.projectId === folder.projectId;
-  }
-  const known = missing.get(key);
-  const since = known && now - known.seen <= MISSING_SESSION_MAX_GAP_MS ? known.since : now;
-  missing.set(key, { since, seen: now });
-  return now - since >= MISSING_SESSION_GRACE_MS;
+  loggedMissing.clear();
 }
 
 /**
- * Asks the host to remove the temp folders of conversations that have exited and whose app session ended. Everything else
- * keeps its folder. No conversation is stopped here. Never throws.
+ * Asks the host to remove the temp folders of conversations that have exited and whose app session's row says completed
+ * or failed. Everything else keeps its folder, also when the row is missing or cannot be read; both are logged. No
+ * conversation is stopped here. Never throws.
  */
-export async function cleanUpTempFolders(client: HostClient, status: { sessions: HostSessionInfo[]; tempFolders?: HostTempFolder[] }, now: Date = new Date()): Promise<void> {
+export async function cleanUpTempFolders(client: HostClient, status: { sessions: HostSessionInfo[]; tempFolders?: HostTempFolder[] }): Promise<void> {
   try {
     const states = new Map(status.sessions.map((info) => [info.runtimeSessionId, info.state]));
-    const folders = new Map((status.tempFolders ?? []).map((folder) => [JSON.stringify([folder.runtimeSessionId, folder.appSessionId, folder.projectId]), folder]));
-    for (const key of missing.keys()) {
-      if (!folders.has(key)) missing.delete(key);
-    }
-    for (const [key, folder] of folders) {
-      const { runtimeSessionId, projectId, appSessionId } = folder;
+    for (const { runtimeSessionId, projectId, appSessionId } of status.tempFolders ?? []) {
+      const context = { runtimeSessionId, projectId, sessionId: appSessionId };
       try {
-        if (states.get(runtimeSessionId) !== "exited") {
-          missing.delete(key);
+        if (states.get(runtimeSessionId) !== "exited") continue;
+        const session = getSessionById(appSessionId);
+        if (!session) {
+          const key = JSON.stringify([runtimeSessionId, appSessionId, projectId]);
+          if (!loggedMissing.has(key)) logger.warn("temp folder kept", { ...context, reason: "no session row" });
+          loggedMissing.add(key);
           continue;
         }
-        if (!sessionEnded(folder, key, now.getTime())) continue;
+        if ((session.status !== "completed" && session.status !== "failed") || session.projectId !== projectId) continue;
         await client.removeTemp(runtimeSessionId, projectId);
       } catch (error) {
-        logger.warn("temp folder kept", { runtimeSessionId, projectId, sessionId: appSessionId, error: serializeError(error) });
+        logger.warn("temp folder kept", { ...context, error: serializeError(error) });
       }
     }
   } catch (error) {

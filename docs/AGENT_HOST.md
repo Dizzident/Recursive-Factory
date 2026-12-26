@@ -147,8 +147,9 @@ cannot be made, the conversation starts without `TMPDIR` and the host logs a war
 
 The host records each folder in `state.json` before making it, and reuses it when the conversation starts or resumes
 again. After each reconcile pass with a reachable host that is not draining, the app (`temp-cleanup.ts`) sends
-`remove_temp` for a conversation the host reports `exited` whose app session is completed or failed, or has had no row
-for 10 minutes of uninterrupted reads. `status` lists the recorded folders by ids (`tempFolders`); a host without the
+`remove_temp` for a conversation the host reports `exited` whose app session's row says completed or failed. A row that
+is missing or cannot be read keeps the folder, and the app logs it (a missing row once per folder per app process).
+`status` lists the recorded folders by ids (`tempFolders`); a host without the
 feature lists none, so an older host is never asked. The host refuses an unknown conversation, another project and a
 running or paused conversation; it removes in the background, one removal per folder at a time. The contents are deleted
 as the project's user (never uid or gid 0, which is refused); only the emptied folder is removed by the host itself, as

@@ -23,7 +23,7 @@ import { HostUnreachable } from "@/lib/agent-host/client";
 import type { HostClient } from "@/lib/agent-host/client";
 import type { HostSessionInfo, HostTempFolder } from "@/lib/agent-host/protocol";
 import { reconcileHost } from "@/lib/agent-host/reconcile";
-import { MISSING_SESSION_GRACE_MS, cleanUpTempFolders, resetTempCleanupForTests } from "@/lib/agent-host/temp-cleanup";
+import { cleanUpTempFolders, resetTempCleanupForTests } from "@/lib/agent-host/temp-cleanup";
 import { createTempFolder, newTempName, prepareTempRoot, removeTempFolder } from "@/lib/agent-host/temp-folders";
 import type { TempRecord } from "@/lib/agent-host/temp-folders";
 import { resolveRuntimeSessionSnapshotDir } from "@/lib/claude/runtime-session-log";
@@ -339,10 +339,6 @@ describe("agent host: remove_temp", () => {
   });
 });
 
-const T0 = Date.parse("2030-01-01T00:00:00Z");
-const at = (ms: number) => new Date(T0 + ms);
-const MINUTE = 60_000;
-
 function fake() {
   const removeTemp = vi.fn(async (_runtimeSessionId: string, _projectId: string) => ({ started: 1 }));
   return { removeTemp, client: { removeTemp } as unknown as HostClient };
@@ -354,17 +350,27 @@ function listing(tempFolders: HostTempFolder[], state = "exited") {
 
 const of = (appSessionId: string, projectId = PROJECT, runtimeSessionId = "rt-a"): HostTempFolder => ({ runtimeSessionId, appSessionId, projectId });
 
-/** Reads once a minute from `from` to `to` minutes, as reconcile passes do. */
-async function passes(client: HostClient, status: ReturnType<typeof listing>, from: number, to: number) {
-  for (let minute = from; minute <= to; minute += 1) await cleanUpTempFolders(client, status, at(minute * MINUTE));
+/** Passes over a day of the clock: no amount of time makes a folder removable without a row that says so. */
+async function passes(client: HostClient, status: ReturnType<typeof listing>) {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    for (const minute of [0, 1, 2, 9, 10, 11, 12, 60, 24 * 60]) {
+      vi.setSystemTime(Date.parse("2030-01-01T00:00:00Z") + minute * 60_000);
+      await cleanUpTempFolders(client, status);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 }
+
+const kept = () => logged.filter(([, message]) => message === "temp folder kept");
 
 describe("app: deciding that a session ended", () => {
   it.each(["completed", "failed"] as const)("asks for removal when the session is %s", async (status) => {
     const session = executingSession();
     transitionSessionStatus(session.id, status);
     const { client, removeTemp } = fake();
-    await cleanUpTempFolders(client, listing([of(session.id)]), at(0));
+    await cleanUpTempFolders(client, listing([of(session.id)]));
     expect(removeTemp).toHaveBeenCalledWith("rt-a", PROJECT);
   });
 
@@ -372,7 +378,7 @@ describe("app: deciding that a session ended", () => {
     const session = executingSession();
     getDb().prepare("UPDATE records SET json = json_set(json, '$.status', ?) WHERE type = 'session' AND id = ?").run(status, session.id);
     const { client, removeTemp } = fake();
-    await passes(client, listing([of(session.id)]), 0, 11);
+    await passes(client, listing([of(session.id)]));
     expect(removeTemp).not.toHaveBeenCalled();
   });
 
@@ -380,7 +386,7 @@ describe("app: deciding that a session ended", () => {
     const session = executingSession();
     transitionSessionStatus(session.id, "completed");
     const { client, removeTemp } = fake();
-    await passes(client, listing([of(session.id, "p-other")]), 0, 11);
+    await passes(client, listing([of(session.id, "p-other")]));
     expect(removeTemp).not.toHaveBeenCalled();
   });
 
@@ -388,63 +394,29 @@ describe("app: deciding that a session ended", () => {
     const session = executingSession();
     transitionSessionStatus(session.id, "completed");
     const { client, removeTemp } = fake();
-    await cleanUpTempFolders(client, listing([of(session.id)], state), at(0));
+    await cleanUpTempFolders(client, listing([of(session.id)], state));
     expect(removeTemp).not.toHaveBeenCalled();
   });
 
-  it("removes a missing session's folder only after 10 minutes of reads without a row", async () => {
+  it("keeps the folder of a session that has no row, however long, and logs it once", async () => {
     const { client, removeTemp } = fake();
-    const status = listing([of("s-gone")]);
-    await passes(client, status, 0, MISSING_SESSION_GRACE_MS / MINUTE - 1);
+    await passes(client, listing([of("s-gone")]));
     expect(removeTemp).not.toHaveBeenCalled();
-    await cleanUpTempFolders(client, status, at(MISSING_SESSION_GRACE_MS));
-    expect(removeTemp).toHaveBeenCalledTimes(1);
+    expect(kept()).toEqual([["warn", "temp folder kept", { runtimeSessionId: "rt-a", projectId: PROJECT, sessionId: "s-gone", reason: "no session row" }]]);
   });
 
-  it("starts the wait again after a break in the reads", async () => {
+  it("keeps the folder of a session whose row cannot be read, and logs it", async () => {
+    const session = executingSession();
+    transitionSessionStatus(session.id, "completed");
     const { client, removeTemp } = fake();
-    const status = listing([of("s-gone")]);
-    await cleanUpTempFolders(client, status, at(0));
-    await cleanUpTempFolders(client, status, at(11 * MINUTE));
-    expect(removeTemp).not.toHaveBeenCalled();
-  });
-
-  it("keeps the folder and starts the wait again when the session cannot be read", async () => {
-    const { client, removeTemp } = fake();
-    const status = listing([of("s-gone")]);
-    await passes(client, status, 0, 5);
     getDb().exec("ALTER TABLE records RENAME TO records_away");
     try {
-      await cleanUpTempFolders(client, status, at(6 * MINUTE));
+      await passes(client, listing([of(session.id)]));
     } finally {
       getDb().exec("ALTER TABLE records_away RENAME TO records");
     }
-    expect(logged.map(([, message]) => message)).toContain("temp folder kept");
-    await passes(client, status, 7, 16);
     expect(removeTemp).not.toHaveBeenCalled();
-    await cleanUpTempFolders(client, status, at(17 * MINUTE));
-    expect(removeTemp).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([
-    ["the session has a row again", (status: ReturnType<typeof listing>) => status, true],
-    ["the conversation runs again", (status: ReturnType<typeof listing>) => listing(status.tempFolders, "running"), false],
-    ["the folder leaves the list", () => listing([]), false]
-  ])("starts the wait again when %s", async (_name, between, withRow) => {
-    const session = executingSession();
-    const row = getDb().prepare("SELECT * FROM records WHERE type = 'session' AND id = ?").get(session.id) as Record<string, string>;
-    const gone = () => getDb().prepare("DELETE FROM records WHERE type = 'session' AND id = ?").run(session.id);
-    const { client, removeTemp } = fake();
-    const status = listing([of(session.id)]);
-    gone();
-    await passes(client, status, 0, 5);
-    if (withRow) getDb().prepare("INSERT INTO records (type, id, json, created_at, updated_at) VALUES (@type, @id, @json, @created_at, @updated_at)").run(row);
-    await cleanUpTempFolders(client, between(status), at(6 * MINUTE));
-    if (withRow) gone();
-    await passes(client, status, 7, 16);
-    expect(removeTemp).not.toHaveBeenCalled();
-    await cleanUpTempFolders(client, status, at(17 * MINUTE));
-    expect(removeTemp).toHaveBeenCalled();
+    expect(kept().length).toBeGreaterThan(0);
   });
 
   it("goes on after a refused removal and never fails the pass", async () => {
@@ -452,19 +424,26 @@ describe("app: deciding that a session ended", () => {
     transitionSessionStatus(session.id, "completed");
     const { client, removeTemp } = fake();
     removeTemp.mockRejectedValueOnce(new Error("refused"));
-    await expect(cleanUpTempFolders(client, listing([of(session.id, PROJECT, "rt-a"), of(session.id, PROJECT, "rt-b")]), at(0))).resolves.toBeUndefined();
+    await expect(cleanUpTempFolders(client, listing([of(session.id, PROJECT, "rt-a"), of(session.id, PROJECT, "rt-b")]))).resolves.toBeUndefined();
     expect(removeTemp).toHaveBeenCalledTimes(2);
-    await expect(cleanUpTempFolders(client, { sessions: [], tempFolders: 5 as never }, at(0))).resolves.toBeUndefined();
+    await expect(cleanUpTempFolders(client, { sessions: [], tempFolders: 5 as never })).resolves.toBeUndefined();
   });
 
   it("does nothing for a host that lists no folders", async () => {
     const { client, removeTemp } = fake();
-    await cleanUpTempFolders(client, { sessions: [] }, at(0));
+    await cleanUpTempFolders(client, { sessions: [] });
     expect(removeTemp).not.toHaveBeenCalled();
   });
 });
 
 describe("reconcile", () => {
+  it("keeps the folder of a conversation whose session has no row", async () => {
+    const { host, path } = await endedConversation({}, { appSessionId: "s-gone" });
+    await reconcileHost({ client: host.client });
+    expect(existsSync(path)).toBe(true);
+    expect((await host.client.status()).tempFolders).toHaveLength(1);
+  });
+
   it.each([
     ["the host is unreachable", new HostUnreachable("down")],
     ["reading the host fails in another way", new Error("broken")]
