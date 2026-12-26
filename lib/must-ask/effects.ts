@@ -12,9 +12,11 @@ import { createHash } from "node:crypto";
 
 import { countCronRuns } from "@/lib/cron";
 
+import { countedLines, DEPLOY, onlyReportsMore } from "./deploy-script";
 import { exposureWidened } from "./exposure";
 import type { MustAskItem } from "./items";
-import { GUARD_ANSWERS, GUARD_CALLS, GUARD_COMMANDS, PLACES, TEST_HELPER, WHOLE_FILES } from "./places";
+import { isTestFile } from "./modules";
+import { GIVES_ACCESS, GUARD_ANSWERS, GUARD_CALLS, GUARD_COMMANDS, isWholeFile, PLACES, TEST_HELPER, WHOLE_FILES } from "./places";
 import type { Place } from "./places";
 import { secretsIn } from "./secret-values";
 import { commandsIn, FORCED_COMMAND, gitCommand } from "./shell";
@@ -51,6 +53,10 @@ export interface ChangedFile {
   after?: FileVersion;
   /** The history before the change never had a file here. Not set when that is not known, or was not looked up. */
   isNew?: boolean;
+  /** Other files, after the change, that an import of the same name could mean (modules.ts). Only looked up for a file that was not there. */
+  sameName?: string[];
+  /** A deploy runs it on the server, before or after the change (deploy-script.ts). */
+  onServer?: boolean;
 }
 
 /** What one check found in one file. */
@@ -82,8 +88,6 @@ const WORKFLOW = /^\.github\/(?:workflows|actions)\//i;
 const PACKAGE = /(?:^|\/)package\.json$/;
 const COMPILER = /^(?:tsconfig|jsconfig)[^/]*\.json$/;
 const CHANGE_LOG = "docs/security/change-log.md";
-/** The scripts that put an update live, after the check of who can reach the app. */
-const DEPLOY = /^scripts\/deploy-[^/]+\.sh$/;
 const LOCK = /(?:^|\/)(?:package-lock|npm-shrinkwrap)\.json$/;
 /** Tests act on data of their own, never on the app's. A test's name on a file beside the app's code makes it none: the app could import it. */
 const TEST = /^(?:tests?|__tests__)\//i;
@@ -127,6 +131,7 @@ function checkFile(file: ChangedFile, ownSecrets: readonly string[], gone: reado
     return [{ rule: "unread", item: "rules", what: `The app could not read ${path}, so it cannot tell whether the change does something that needs you.`, state: JSON.stringify([file.before, file.after].map((version) => version && [version.mode, version.id ?? version.text])) }];
   }
   const found = [...wholeFile(path, before, after, file.isNew), ...(after === undefined ? [] : secrets(path, before ?? "", after, ownSecrets))];
+  if (file.before === undefined && file.sameName?.length && !isTestFile(path)) found.push(...replaces(path, after, file.sameName));
   if (TEST_HELPER.test(path)) found.push(...testSetup(path, before, after));
   if (WORKFLOW.test(path)) found.push(...workflow(path, before, after));
   if (TEST.test(path)) return found;
@@ -137,7 +142,7 @@ function checkFile(file: ChangedFile, ownSecrets: readonly string[], gone: reado
   if (PACKAGE.test(path) || LOCK.test(path)) found.push(...librarySources(path, before, after));
   if (COMPILER.test(path)) found.push(...compilerPaths(before, after));
   if (COMPOSE.test(path) && after !== undefined) found.push(...compose(before, after));
-  if (DEPLOY.test(path)) found.push(...deployScript(path, before ?? "", after ?? ""));
+  if (DEPLOY.test(path) || (file.onServer && !isWholeFile(path))) found.push(...deployScript(path, before ?? "", after ?? ""));
   if (script || WORKFLOW.test(path)) found.push(...shell(before ?? "", after ?? ""));
   if (SCRIPT.test(path)) found.push(...code(path, before, after, gone));
   return found;
@@ -155,7 +160,20 @@ function wholeFile(path: string, before: string | undefined, after: string | und
   // Nothing used it before, and what starts to use it is looked at itself.
   if (before === undefined && isNew && !place?.appears) return [];
   if (place && TEST_CONFIG.test(path) && before !== undefined && after !== undefined && withoutSetupFiles(tokensOf(path, before)) === withoutSetupFiles(tokensOf(path, after), setupFiles(tokensOf(path, before)))) return [];
-  return place && does(before) !== does(after) ? [{ rule: "place", item: place.item, what: `This would change ${place.about}.`, state: JSON.stringify([does(before), does(after)]) }] : [];
+  return place && does(before) !== does(after) ? [{ rule: "place", item: place.item, what: `This would change ${place.about}.`, state: JSON.stringify([does(before), does(after)]), ...(place.settle && before !== undefined && after !== undefined ? { settle: changedParts(path, before, after) } : {}) }] : [];
+}
+
+/** `path#name` of each declaration of a file that is not as it was, so that each gets a verdict of its own. */
+function changedParts(path: string, before: string, after: string): string[] {
+  const [was, is] = [before, after].map((text) => statements(tokensOf(path, text)).map(({ names, tokens }) => ({ names, text: plainText(tokens) })));
+  const changed = [[was, is], [is, was]].flatMap(([one, other]) => one.filter(({ text }) => !other.some((entry) => entry.text === text)));
+  return [...new Set(changed.length ? changed.map(({ names }) => (names.length ? `${path}#${names.join("+")}` : path)) : [path])];
+}
+
+/** A new file that the app's build could take in place of one it uses now, while the tests read the other. */
+function replaces(path: string, after: string | undefined, others: readonly string[]): Found[] {
+  if (PACKAGE.test(path) && !/"(?:main|module|browser|exports)"/.test(after ?? "")) return [];
+  return [{ rule: "same-name", item: "rules", what: `The app could use the new file ${path} in place of ${others.join(" and ")}, which has the same name, while the checks still look at the other one.`, state: JSON.stringify([others, after]) }];
 }
 
 const TEST_CONFIG = /^vitest\.config\.[^/]+$/;
@@ -632,7 +650,7 @@ function upgradeLosses(before: string | undefined, after: string | undefined): F
 function compilerPaths(before: string | undefined, after: string | undefined): Found[] {
   const redirects = (text: string | undefined) => {
     const tokens = tokenize(text ?? "");
-    return tokens.flatMap((token, at) => (/^(?:paths|baseUrl|extends|rootDirs)$/.test(stringValue(token) ?? "") && tokens[at + 1]?.text === ":" ? [plainText([token, ...valueAfter(tokens, at + 2)])] : [])).join("\n");
+    return tokens.flatMap((token, at) => (/^(?:paths|baseUrl|extends|rootDirs|moduleSuffixes)$/.test(stringValue(token) ?? "") && tokens[at + 1]?.text === ":" ? [plainText([token, ...valueAfter(tokens, at + 2)])] : [])).join("\n");
   };
   const [old, now] = [redirects(before), redirects(after)];
   return before === undefined || old === now ? [] : [{ rule: "redirect", item: "rules", what: "This would change which files the app's code is put together from, so a check could be replaced by another file.", state: JSON.stringify([old, now]) }];
@@ -676,25 +694,13 @@ function containerSetup(was: readonly Setting[], is: readonly Setting[]): Found[
   return [{ rule: "setup", item: "access", what: `What runs in the app's containers, or the settings they start with, would change (${names.join(", ")}).`, state: JSON.stringify([gone, added]) }];
 }
 
-/** All of a script for putting an update live but its comments, empty lines and what it only says. */
+/** A script that puts an update live, or one that such a script runs on the server. */
 function deployScript(path: string, before: string, after: string): Found[] {
-  const read = (text: string) => {
-    const kept: string[] = [];
-    // A line that belongs to a longer text or command is compared, whatever it looks like.
-    let inside = false;
-    for (const [index, line] of text.split("\n").entries()) {
-      const said = /^\s*(?:#.*|echo\s+(?:"(?:[^"`$\\]|\$\w|\$\{[\w[\]@*:-]+\})*"|'[^']*')(?:\s*>&2)?\s*)?$/.test(line);
-      if (inside || (index === 0 && line.startsWith("#!")) || !said) {
-        kept.push(line.trim());
-        const all = kept.join("\n");
-        worked(all.length);
-        inside = text.includes("<<") || line.endsWith("\\") || [/"/g, /'/g].some((quote) => (all.match(quote)?.length ?? 0) % 2 === 1);
-      }
-    }
-    return kept;
-  };
+  const read = (text: string) => (SCRIPT.test(path) ? plainText(tokensOf(path, text)) : countedLines(text).join("\n"));
   const [old, now] = [read(before), read(after)];
-  return old.join("\n") === now.join("\n") ? [] : [{ rule: "deploy-script", item: "access", what: `This would change how an update is put live, or the check of who can reach the app before it (${path}).`, state: JSON.stringify([old, now]) }];
+  if (old === now || (DEPLOY.test(path) && onlyReportsMore(before, after))) return [];
+  const what = DEPLOY.test(path) ? `This would change how an update is put live, or the check of who can reach the app before it (${path}).` : `This would change a script that runs on the server while an update is put live (${path}).`;
+  return [{ rule: "deploy-script", item: "access", what, state: JSON.stringify([old, now]) }];
 }
 
 /** A key the settings give to one container already, or all of .env, given to one more. */
@@ -931,6 +937,7 @@ function code(path: string, before: string | undefined, after: string | undefine
     ...ownerAnswers(path, was, is),
     ...mustAskHandedOn(was, is),
     ...accountKinds(path, was, is),
+    ...accessGiven(path, was, is),
     ...personsYes(was, is),
     ...testImports(path, was.tokens, is.tokens),
     ...limits(limitsInCode(was.tokens), limitsInCode(is.tokens)),
@@ -1168,7 +1175,7 @@ function accountKinds(path: string, was: Read, is: Read): Found[] {
   // In a function that stores an account: what it copies into it, its kind, and keys that are worked out.
   const stores = ({ file }: Read) =>
     file.flatMap(({ tokens }) => {
-      const writes = tokens.flatMap(({ text }, at) => (/^(?:upsert|insert|put|save|write|update|set)\w*$/i.test(text) && tokens[at + 1]?.text === "(" && (tokens[at + 2]?.text === "TYPE_USER" || stringValue(tokens[at + 2]) === "user") ? [plainText(valueAfter(tokens, at))] : []));
+      const writes = tokens.flatMap(({ text }, at) => (/^(?:upsert|insert|put|save|write|update|set|run)\w*$/i.test(text) && tokens[at + 1]?.text === "(" && (tokens[at + 2]?.text === "TYPE_USER" || stringValue(tokens[at + 2]) === "user") ? [plainText(valueAfter(tokens, at))] : []));
       if (!writes.length) return [];
       return [
         ...writes,
@@ -1181,6 +1188,33 @@ function accountKinds(path: string, was: Read, is: Read): Found[] {
     });
   const fresh = [...without(given(is.tokens), given(was.tokens)), ...without(compared(was.tokens), compared(is.tokens)), ...without(stores(is), stores(was))];
   return fresh.length ? [{ rule: "account-kind", item: "access", what, state: fresh.join("\n") }] : [];
+}
+
+/** One more use of what makes an account, changes its role or password or signs somebody in, outside the pages for that. */
+function accessGiven(path: string, was: Read, is: Read): Found[] {
+  const uses = (tokens: readonly Token[]) =>
+    tokens.flatMap((token, at) => {
+      const name = stringValue(token) ?? token.text;
+      const given = GIVES_ACCESS.find(({ call }) => call === name);
+      if (!given || given.from.includes(path)) return [];
+      // The name in `import { … }` or `export { … }` alone uses nothing; under another name it would no longer be seen.
+      if (token.kind === "word" && ["{", ","].includes(tokens[at - 1]?.text ?? "") && [",", "}"].includes(tokens[at + 1]?.text ?? "") && inImport(tokens, at)) return [];
+      return tokens[at - 1]?.text === "function" ? [] : [`${name} ${plainText(tokens.slice(at + 1, tokens[at + 1]?.text === "(" ? closingOf(tokens, at + 1) + 1 : at + 2))}`];
+    });
+  // Counted by name: other arguments for a use that is there already are ordinary.
+  const nameOf = (use: string) => use.split(" ")[0];
+  const [old, now] = [uses(was.tokens), uses(is.tokens)];
+  const fresh = without(now.map(nameOf), old.map(nameOf));
+  return fresh.length ? [{ rule: "access-given", item: "access", what: `Code in ${path} would ${[...new Set(fresh.map((name) => GIVES_ACCESS.find(({ call }) => call === name)!.what))].join(", and ")}.`, state: JSON.stringify(without(now, old)) }] : [];
+}
+
+/** Whether the `{ … }` around a token belongs to an `import` or an `export … from`. */
+function inImport(tokens: readonly Token[], at: number): boolean {
+  let open = at;
+  while (open > 0 && tokens[open].text !== "{") open -= 1;
+  worked(at - open);
+  const start = tokens[open - 1]?.text === "type" ? tokens[open - 2]?.text : tokens[open - 1]?.text;
+  return start === "import" || (start === "," && tokens[open - 3]?.text === "import");
 }
 
 /** Code that records that a person accepted work, wherever it stands: that spares the review of the merge. */

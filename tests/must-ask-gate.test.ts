@@ -88,6 +88,35 @@ describe("nothing in the repository hides a change", () => {
     expect(await openFor(finishedSession({ files: guard }))).toEqual(["place:lib/must-ask/extra.ts"]);
   });
 
+  it("a new file that the build would take in place of one the checks read", async () => {
+    const POLICY = { "lib/autonomy/policy.ts": "export const a = 1;\n", "lib/access-control/index.ts": "export const a = 1;\n", "components/a.ts": "export const a = 1;\n", "components/b.ts": "export const b = 1;\nexport const c = 1;\n" };
+    repository({ ...cap(20), ...POLICY });
+    for (const path of ["lib/autonomy/policy.tsx", "lib/autonomy/policy/index.js", "lib/access-control.ts", "lib/autonomy/policy", "components/a.jsx"]) {
+      expect(await openFor(finishedSession({ files: { [path]: "export const a = 2;\n" } })), path).toEqual([`same-name:${path}`]);
+    }
+    // One that takes the place of a file that goes is the only one of its name.
+    expect(await openFor(finishedSession({ files: { "components/b.ts": null, "components/b.tsx": "export const b = 1;\nexport const c = 1;\n" } }))).toEqual([]);
+  });
+
+  it("a script that a deploy runs on the server, one it calls in turn, and one that is called now", async () => {
+    const DEPLOY = "set -e\nnode scripts/exposure-guard.mjs up\nbash scripts/check.sh\n$COMPOSE exec -T app node scripts/inside.mjs\n";
+    repository({ ...cap(20), "scripts/deploy-web.sh": DEPLOY, "scripts/check.sh": "sh scripts/more.sh\n", "scripts/more.sh": "a\n", "scripts/inside.mjs": "a();\n", "scripts/other.sh": "a\n" });
+    expect(await openFor(finishedSession({ files: { "scripts/check.sh": "sh scripts/more.sh\nb\n" } }))).toEqual(["deploy-script:scripts/check.sh"]);
+    expect(await openFor(finishedSession({ files: { "scripts/more.sh": "b\n" } }))).toEqual(["deploy-script:scripts/more.sh"]);
+    expect(await openFor(finishedSession({ files: { "scripts/inside.mjs": "b();\n", "scripts/other.sh": "b\n" } }))).toEqual([]);
+    expect(await openFor(finishedSession({ files: { "scripts/deploy-web.sh": `${DEPLOY}sh scripts/new.sh\n`, "scripts/new.sh": "b\n" } }))).toEqual(["deploy-script:scripts/deploy-web.sh", "deploy-script:scripts/new.sh"]);
+    // No longer called, and changed in the same work.
+    expect(await openFor(finishedSession({ files: { "scripts/check.sh": "a\n", "scripts/more.sh": "b\n" } }))).toEqual(["deploy-script:scripts/check.sh", "deploy-script:scripts/more.sh"]);
+  });
+
+  it("many checks one after the other, each with the whole allowance of work", async () => {
+    const work = finishedSession({ files: cap(2000) });
+    repository({ ...cap(20), "scripts/deploy-web.sh": `set -e\n${"a b c d e f\n".repeat(400)}` });
+    const again = finishedSession({ files: cap(2000) });
+    for (let round = 0; round < 40; round += 1) expect(await openFor(again)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
+    expect(work.id).not.toBe(again.id);
+  }, 120_000);
+
   it("a file name with unusual characters", async () => {
     const work = finishedSession({ files: { "lib/a \"b\"\t\n.ts": "db.exec(\"DELETE FROM records\");\n" } });
     expect(await openFor(work)).toHaveLength(1);

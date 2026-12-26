@@ -3,6 +3,8 @@
  * a .gitattributes file, a diff driver or a replacement ref cannot hide anything from it.
  */
 import type { ChangedFile, FileVersion } from "./effects";
+import { hostScripts } from "./deploy-script";
+import { sharedNames } from "./modules";
 import { isWholeFile } from "./places";
 
 export type ReadGit = (args: string[]) => Promise<{ status: number | null; stdout: string; timedOut?: boolean; overflowed?: boolean }>;
@@ -37,6 +39,15 @@ export async function readChangedFiles(git: ReadGit, from: string, to: string): 
     if (!entry || !path) return undefined;
     entries.push({ path, modes: [entry[1], entry[2]], ids: [entry[3], entry[4]] });
   }
+  // What stands beside the changed files counts too: another file of the same name, and what a deploy runs on the server.
+  const trees = await Promise.all([from, to].map(async (commit) => (await read(["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit]))?.split("\0").filter(Boolean)));
+  if (!trees[0] || !trees[1]) return undefined;
+  const sameName = sharedNames(trees[1], entries.filter(({ modes }) => /^0+$/.test(modes[0])).map(({ path }) => path));
+  const onServer = await Promise.all(trees.map((tree, index) => hostScripts(new Set(tree), async (path) => {
+    const text = await read(["cat-file", "blob", `${index ? to : from}:${path}`]);
+    return text !== undefined && text.length <= MAX_FILE_BYTES ? text : undefined;
+  })));
+  if (!onServer[0] || !onServer[1]) return undefined;
   let total = 0;
   const version = async (mode: string, id: string): Promise<FileVersion | undefined> => {
     if (/^0+$/.test(id) && /^0+$/.test(mode)) return undefined;
@@ -54,6 +65,8 @@ export async function readChangedFiles(git: ReadGit, from: string, to: string): 
         next += 1;
         const { path, modes, ids } = entries[index];
         files[index] = { path, before: await version(modes[0], ids[0]), after: await version(modes[1], ids[1]) };
+        if (sameName.has(path)) files[index].sameName = sameName.get(path);
+        if (onServer.some((scripts) => scripts!.has(path))) files[index].onServer = true;
         // One that was there once and is put back is not new.
         if (!files[index].before && isWholeFile(path)) files[index].isNew = (await read(["--literal-pathspecs", "rev-list", "--full-history", "-n", "1", from, "--", path])) === "";
       }

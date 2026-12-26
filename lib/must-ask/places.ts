@@ -25,8 +25,7 @@ export interface Place {
   record?: boolean;
   /**
    * The owners may settle a change that only makes it stricter or changes no decision (settle.ts). Never where it is decided
-   * whose yes counts, on money, credentials, access, deletion, history or the record, or by a list of words
-   * (`HARD_STOP_PATTERNS`, `hard-stops.ts`, redaction): there one more word can make a check miss something.
+   * whose yes counts, or on money, credentials, access, deletion, history or the record, redaction included.
    */
   settle?: boolean;
 }
@@ -66,6 +65,8 @@ export const PLACES: readonly Place[] = [
   { path: "lib/autonomy/policy.ts", name: "runsMoreOften", item: "money", about: "when a change that makes a playbook cost more needs a person" },
   { path: "lib/autonomy/policy.ts", name: "decideProposalApply", item: "money", about: "when a change that makes a playbook cost more needs a person" },
   { path: "lib/playbooks/proposals.ts", name: "proposalRaisesCost", item: "money", about: "when a change that makes a playbook cost more needs a person" },
+  { path: "lib/mock-db.ts", name: "raisesPlaybookCost", item: "money", about: "when a change that makes a playbook cost more needs a person", uses: true },
+  { path: "lib/playbooks/joint-review.ts", name: "jointBudgetUsd", item: "money", about: "what a call of the owners' review may cost" },
   { path: "lib/mock-db.ts", name: "personAllowedUpgrade", item: "deletion", about: "when an update may delete stored records" },
   { path: "lib/mock-db.ts", name: "recordClaudeUsage", item: "money", about: "how the app records what was spent", record: true },
   { path: "lib/autonomy/guards.ts", name: "estimateSessionCostUsd", item: "money", about: "what the app expects the next piece of work to cost" },
@@ -87,6 +88,7 @@ export const PLACES: readonly Place[] = [
 
   // Who decides what.
   { path: "lib/autonomy/decisions.ts", name: "canAnswerDecision", item: "rules", about: "who may answer the app's questions", stricter: "refuses" },
+  { path: "lib/autonomy/decisions.ts", name: "answerDecision", item: "rules", about: "how the app checks who answers a question, before the answer counts", logs: true },
   { path: "lib/autonomy/decisions.ts", name: "decidesSpending", item: "rules", about: "which questions only a person may answer" },
   { path: "lib/autonomy/policy-store.ts", name: "canChangePolicy", item: "rules", about: "who may change the project's rules", stricter: "refuses" },
   { path: "lib/autonomy/policy.ts", name: "presetRules", item: "rules", about: "what the app does without asking" },
@@ -97,7 +99,7 @@ export const PLACES: readonly Place[] = [
   { path: "lib/autonomy/policy.ts", name: "clearStopsByOwners", item: "rules", about: "what the owners may decide without a person" },
   { path: "lib/playbooks/owner-review.ts", name: "combineOwnerDecisions", item: "rules", about: "when the owners' answers count as a yes", logs: true },
   { path: "lib/autonomy/policy.ts", name: "HARD_STOPS", item: "rules", about: "what always needs a person", logs: true },
-  { path: "lib/autonomy/policy.ts", name: "HARD_STOP_PATTERNS", item: "rules", about: "what always needs a person", stricter: "grows" },
+  { path: "lib/autonomy/policy.ts", name: "HARD_STOP_PATTERNS", item: "rules", about: "what always needs a person", stricter: "grows", settle: true },
   { path: "lib/autonomy/policy.ts", name: "decidePlanApproval", item: "rules", about: "which plans the app starts without asking", logs: true, settle: true },
   { path: "lib/autonomy/policy.ts", name: "decideSessionAcceptance", item: "rules", about: "which finished work the app accepts without asking", logs: true, settle: true },
   { path: "lib/autonomy/policy.ts", name: "decideMergeOrDeploy", item: "rules", about: "what the app may combine or put live without asking", logs: true, settle: true },
@@ -126,6 +128,8 @@ export interface WholeFile {
   about: string;
   /** It takes effect by being there, with nothing in the code that names it: creating one asks as well. */
   appears?: boolean;
+  /** As for a place: the owners may settle a change to it, one verdict for each declaration that changes. */
+  settle?: boolean;
 }
 
 /** Files that are such a place as a whole. A new one does not ask by itself (`isNew`, `effects.ts`): what calls it does. */
@@ -137,7 +141,7 @@ export const WHOLE_FILES: readonly WholeFile[] = [
   { path: /^lib\/must-ask\/(?!upgrade-losses\.json$)/, item: "rules", about: "the checks that make the app ask you" },
   { path: /^scripts\/exposure-(?:guard|answer)\.mjs$/, item: "rules", about: "the check of who can reach the app before an update goes live" },
   { path: /^next\.config\.[^/]+$/, item: "rules", about: "how the app is put together from its files", appears: true },
-  { path: /^lib\/autonomy\/hard-stops\.ts$/, item: "rules", about: "what always needs a person" },
+  { path: /^lib\/autonomy\/hard-stops\.ts$/, item: "rules", about: "what always needs a person", settle: true },
   { path: /^tests\/(?:gate-conformance\/|must-ask-[^/]*$|exposure-guard\.test\.ts$)/, item: "rules", about: "the tests that show when the app asks you" },
   { path: /^(?:vite|vitest)\.(?:config|workspace)\.[^/]+$/, item: "rules", about: "how the tests are run", appears: true },
   // It can put another shell in place of the one the checks run in.
@@ -172,6 +176,7 @@ export const GUARD_CALLS: ReadonlyArray<{ call: string; item: MustAskItem; what:
   { call: "recordSecurityChanges", item: "audit", what: "The app would stop recording some security changes in its activity record." },
   { call: "hasProjectAccess", item: "access", what: "The app would check in fewer places who may open a project." },
   { call: "isNonPersonAccount", item: "access", what: "The app would check in fewer places whether an account is a person's." },
+  { call: "raisesPlaybookCost", item: "money", what: "An account that is not a person's could make a playbook cost more." },
   { call: "openMustAsk", item: "rules", what: "The app would stop checking finished work for what always needs you." },
   { call: "mustAskRule", item: "rules", what: "The app would stop asking you before it accepts or combines work with an effect that needs you." },
   { call: "needsPersonToChoose", item: "rules", what: "An account that is not a person's could say yes to what always needs you." },
@@ -184,6 +189,15 @@ export const GUARD_CALLS: ReadonlyArray<{ call: string; item: MustAskItem; what:
   { call: "backUpBeforeUpgrade", item: "deletion", what: "The app would stop making a backup before it converts its data." },
   { call: "guardUpgradeStep", item: "deletion", what: "The app would stop checking whether a data conversion deletes records." }
 ];
+/** What makes a person's account, raises its rights or signs somebody in, and the files whose pages are for that. */
+export const GIVES_ACCESS: ReadonlyArray<{ call: string; from: readonly string[]; what: string }> = [
+  { call: "inviteUser", from: ["app/(workspace)/admin/actions.ts"], what: "make a person's account or change its role" },
+  { call: "updateUserRole", from: ["app/(workspace)/admin/actions.ts"], what: "make a person's account or change its role" },
+  { call: "changeUserPassword", from: ["app/(workspace)/admin/actions.ts"], what: "change the password of an account" },
+  { call: "signSessionPayload", from: [], what: "sign somebody in" },
+  { call: "createAuthorizationCode", from: [], what: "let another program sign in as somebody" }
+];
+
 /** The same for scripts. */
 export const GUARD_COMMANDS: ReadonlyArray<{ command: RegExp; item: MustAskItem; what: string }> = [
   { command: /exposure-guard\.mjs/, item: "access", what: "An update could go live without the check of who can reach the app." }

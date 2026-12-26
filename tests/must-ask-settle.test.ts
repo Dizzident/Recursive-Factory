@@ -14,7 +14,7 @@ import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { getDb } from "@/lib/db/connection";
 import { listAttentionItems, listAutopilotAudit, patchSession, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { mustAskEffects } from "@/lib/must-ask/effects";
-import { PLACES } from "@/lib/must-ask/places";
+import { PLACES, WHOLE_FILES } from "@/lib/must-ask/places";
 import { leftForOwner, parsePlaceVerdicts, settledByOwners, settleText } from "@/lib/must-ask/settle";
 import type { SettleQuestion } from "@/lib/must-ask/settle";
 import { QUALITY_VERDICT_SCHEMA, VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
@@ -127,6 +127,37 @@ describe("what still asks the project's owner", () => {
     await asks(files, all("approves"));
   });
 
+  it("one more word that makes the hard stops ask less, although all but one owner call it stricter", async () => {
+    const STOPS = "lib/autonomy/hard-stops.ts";
+    const stops = (negators: string, more = "") => `const NEGATORS = new Set([${negators}]);\nexport function counts(text) {\n  return !NEGATORS.has(text);\n}\n${more}`;
+    const NEGATORS = `${STOPS}#NEGATORS`;
+    const before: Files = { ...BEFORE, [STOPS]: stops('"never"') };
+    const looser: Files = { [STOPS]: stops('"never", "hardly"'), "docs/architecture/x.md": "# X\n" };
+    for (const who of ["security", "architect", "quality"] as const) {
+      freshProject();
+      repository(before);
+      await asks(looser, { ...all(says({ [NEGATORS]: "stricter" })), [who]: says({ [NEGATORS]: "other" }) });
+    }
+    // Each declaration that changes has a verdict of its own; one for the file, or for one of two, is none.
+    const two: Files = { ...looser, [STOPS]: stops('"never", "hardly"', "export const ALSO = /x/;\n") };
+    for (const verdicts of [{ [STOPS]: "stricter" }, { [`${STOPS}#ALSO`]: "stricter" }] as Array<Record<string, string>>) {
+      freshProject();
+      repository(before);
+      await asks(two, all(says(verdicts)));
+    }
+    freshProject();
+    repository(before);
+    const { asksOwner, prompts } = await finish({ [STOPS]: stops('"never"', "export const ALSO = /x/;\n"), "docs/architecture/x.md": "# X\n" }, all(says({ [`${STOPS}#ALSO`]: "stricter" })));
+    expect(asksOwner).toBe(false);
+    for (const prompt of prompts) expect(prompt).toContain("One more word in `NEGATORS`, in `PROTECTIVE_FORMS` or in any other list of exceptions");
+  });
+
+  it("a file of hard stops that is gone", async () => {
+    freshProject();
+    repository({ ...BEFORE, "lib/autonomy/hard-stops.ts": "export const a = 1;\n" });
+    await asks({ "lib/autonomy/hard-stops.ts": null }, all(says({ "lib/autonomy/hard-stops.ts": "stricter", "lib/autonomy/hard-stops.ts#a": "stricter" })));
+  });
+
   it.each<[string, Files]>([
     ["a higher spending limit", { [CAPS]: "export const DAILY_CAP_USD = 2000;\n" }],
     ["a key in the log", { "lib/b.ts": "logger.info(process.env.SESSION_SECRET);\n" }],
@@ -216,10 +247,11 @@ describe("whose answers settle it", () => {
   });
 
   it("only for the places that decide neither whose yes counts nor anything else on the list", () => {
-    expect(PLACES.filter(({ settle }) => settle).map(({ name }) => name)).toEqual(["applyHardStops", "decidePlanApproval", "decideSessionAcceptance", "decideMergeOrDeploy", "GATE_CODE_FILES", "diffHardStopPaths"]);
+    expect(PLACES.filter(({ settle }) => settle).map(({ name }) => name)).toEqual(["applyHardStops", "HARD_STOP_PATTERNS", "decidePlanApproval", "decideSessionAcceptance", "decideMergeOrDeploy", "GATE_CODE_FILES", "diffHardStopPaths"]);
+    expect(WHOLE_FILES.filter(({ settle }) => settle).map(({ path }) => path.source)).toEqual(["^lib\\/autonomy\\/hard-stops\\.ts$"]);
     expect(PLACES.every(({ settle, item }) => !settle || item === "rules")).toBe(true);
     const of = (path: string, name: string) => mustAskEffects([{ path, before: { mode: "100644", text: `function ${name}(a) {\n  return one(a);\n}` }, after: { mode: "100644", text: `function ${name}(a) {\n  return two(a);\n}` } }]).map(({ settle }) => settle);
     expect(of(POLICY, "decidePlanApproval")).toEqual([[PLAN]]);
-    for (const [path, name] of [["lib/autonomy/policy.ts", "clearStopsByOwners"], ["lib/playbooks/owner-review.ts", "combineOwnerDecisions"], ["lib/integration-review.ts", "reviewMergedChange"], ["lib/autonomy/decisions.ts", "canAnswerDecision"], ["lib/autonomy/hard-stops.ts", "namesWeakening"]]) expect(of(path, name), name).toEqual([undefined]);
+    for (const [path, name] of [["lib/autonomy/policy.ts", "clearStopsByOwners"], ["lib/playbooks/owner-review.ts", "combineOwnerDecisions"], ["lib/integration-review.ts", "reviewMergedChange"], ["lib/autonomy/decisions.ts", "canAnswerDecision"], ["lib/autonomy/decisions.ts", "answerDecision"], ["lib/logging/redaction-patterns.ts", "redactTokenShapes"], ["lib/autonomy/finished-work.ts", "reviewRecordOf"]]) expect(of(path, name), name).toEqual([undefined]);
   });
 });
