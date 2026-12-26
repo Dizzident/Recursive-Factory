@@ -137,7 +137,7 @@ beforeEach(() => {
   paths = { liveDb: join(makeTempDir("rf-replay-db-"), "live.sqlite"), liveRepo, stateDir: join(makeTempDir("rf-replay-state-"), "test") };
   vi.stubEnv("RF_SOURCE_CODE_ROOT", codeRoot);
   installOwnerTemplatesForProject(PROJECT, { enableSchedules: false });
-  security = { ...listPlaybooks({ projectIds: [PROJECT] }).find((playbook) => playbook.templateKey === "security-owner")!, model: "haiku" };
+  security = { ...listPlaybooks({ projectIds: [PROJECT] }).find((playbook) => playbook.templateKey === "security-owner")!, model: "haiku", effort: undefined, budget: { maxBudgetUsd: 0.5, maxTurns: 20, timeoutMinutes: 10 } };
   git(undefined, "init", "-q", "-b", "rf/integration", ".");
   commit(minute(1), { Dockerfile: "FROM a\n", "docs/security/policy.md": "# Policy\nOld rule.\n" }, "base");
   liveRows([
