@@ -4,7 +4,7 @@ import { developerProfileSection, parseProfileContent } from "@/lib/developer-pr
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getDeveloperProfile } from "@/lib/mock-db";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
-import { projectInstructionsSection } from "@/lib/claude/project-instructions";
+import { InstructionsUnverified, projectInstructionsSection } from "@/lib/claude/project-instructions";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
 import { buildInstructionSection, executionPromptAreas, planPromptAreas } from "@/lib/playbooks/builder-instructions";
@@ -432,15 +432,22 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
   }
   const choice = getRoleModel(input.projectId, "planner");
   // Claude does not load these files by itself in a one-shot.
-  const projectInstructions = input.checkout?.baseCommit
-    ? await projectInstructionsSection({
+  let projectInstructions: string | undefined;
+  if (input.checkout?.baseCommit) {
+    try {
+      projectInstructions = await projectInstructionsSection({
         projectId: input.projectId,
         cwd: input.checkout.cwd,
         commit: input.checkout.baseCommit,
         purpose: "The session that carries out the plan will follow them. Plan so that it can; they do not change what you may do in this step or the form of your answer.",
         mode: input.gitMode
-      })
-    : undefined;
+      });
+    } catch (error) {
+      if (!(error instanceof InstructionsUnverified)) throw error;
+      logger.warn("plan not started: the instruction files could not be checked", context);
+      return { ok: false, reason: error.message, authUnavailable: false };
+    }
+  }
   let startedAt = Date.now();
   let attempt = 0;
   const timing = () => ({

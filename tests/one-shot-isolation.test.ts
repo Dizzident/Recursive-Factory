@@ -12,7 +12,7 @@ import { presetRules } from "@/lib/autonomy/policy";
 import { waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
 import { runInvestigation } from "@/lib/claude/investigation";
 import { isolatedEnv, missingFlags } from "@/lib/claude/one-shot-isolation";
-import { buildOneShotArgs, runClaudeOneShot } from "@/lib/claude/one-shot";
+import { buildOneShotArgs, isolationOf, runClaudeOneShot } from "@/lib/claude/one-shot";
 import type { ClaudeOneShotDeps, ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
 import { runSessionReflection } from "@/lib/claude/session-reflection";
@@ -120,6 +120,30 @@ function expectIsolated(call: Call, expected: { tools: string; projectHome?: tru
 }
 
 const READ_ONLY = "Read,Grep,Glob";
+
+describe("isolationOf", () => {
+  it.each([
+    ["a call of its own", {}, true],
+    ["a call that resumes a conversation", { resumeSessionId: "c-1" }, false]
+  ])("says what the process of %s is started with", async (_what, input, privateHome) => {
+    const isolation = isolationOf(input);
+    expect(isolation.privateHome).toBe(privateHome);
+    expect(isolation.args).toEqual(expect.arrayContaining(REQUIRED_ARGS));
+    expect(isolation.env).toMatchObject(REQUIRED_ENV);
+    const { calls, run } = recorder();
+    await run({ projectId: PROJECT, prompt: "x", noTools: true, noSessionPersistence: true, ...input });
+    const [{ args, env }] = calls;
+    const start = args.indexOf(isolation.args[0]);
+    expect(args.slice(start, start + isolation.args.length + 2)).toEqual([...isolation.args, "--tools", ""]);
+    // All that the call adds to the environment it was given: these, and the three that point to the private home.
+    const given = Object.keys((await runtime()()).env);
+    const added = Object.fromEntries(Object.entries(env).filter(([name]) => !given.includes(name)));
+    const { CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_TMPDIR: tmp, ...rest } = added;
+    expect(rest).toEqual(isolation.env);
+    expect([env.HOME !== projectHome, Boolean(config), Boolean(tmp)]).toEqual([privateHome, privateHome, privateHome]);
+    if (privateHome) expect(config).toBe(join(env.HOME!, ".claude"));
+  });
+});
 
 type Run = ReturnType<typeof recorder>["run"];
 

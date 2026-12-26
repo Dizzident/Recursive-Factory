@@ -98,6 +98,11 @@ export function hasEnvironmentLogin(env: NodeJS.ProcessEnv): boolean {
   return LOGIN_VARIABLES.some((name) => Boolean(env[name]?.trim()));
 }
 
+/** The environment without any login, for a call that brings its own or needs none. */
+export function withoutLogins(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !LOGIN_VARIABLES.includes(name))) as unknown as NodeJS.ProcessEnv;
+}
+
 export interface PrivateHome {
   /** The new, empty folder, mode 0700. */
   dir: string;

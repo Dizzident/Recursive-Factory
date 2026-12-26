@@ -4,7 +4,7 @@ import { checkEscalation, checkSpend, clearFailures, failureCount, recordFailure
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
-import { projectInstructionsSection } from "@/lib/claude/project-instructions";
+import { InstructionsUnverified, projectInstructionsSection } from "@/lib/claude/project-instructions";
 import { classifyUsageLimit } from "@/lib/dispatch/usage-limit";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
@@ -455,8 +455,9 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
     const message = redactText(reason).slice(0, 2000);
     const failed = updatePlaybookRun(runId, { status: "failed", error: message, finishedAt: clock().toISOString(), ...extra });
     materials.delete(runId);
-    // A used-up subscription is not the owner's failure. The log carries a code only: the reason can quote Claude.
-    if (code !== "usage_limit") recordFailure("playbook", playbook.id);
+    // Neither a used-up subscription nor a damaged repository is the owner's failure. The log carries a code only: the
+    // reason can quote Claude.
+    if (code !== "usage_limit" && code !== "instructions_unverified") recordFailure("playbook", playbook.id);
     logger.warn("owner run failed", { ...context, failure: code });
     return { ok: false, reason: message, run: failed };
   };
@@ -594,6 +595,7 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
     logger.info("owner run end", { ...context, decision: verdict.decision });
     return { ok: true, run: finished ?? run, verdict };
   } catch (error) {
+    if (error instanceof InstructionsUnverified) return finishFailed(error.message, "instructions_unverified");
     logger.error("owner run crashed", { ...context, error: serializeError(error) });
     return finishFailed(error instanceof Error ? error.message : "The owner run crashed.", "crashed");
   }

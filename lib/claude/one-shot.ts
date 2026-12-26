@@ -124,6 +124,14 @@ function needsProjectHome(input: Pick<ClaudeOneShotInput, "resumeSessionId">): b
   return Boolean(input.resumeSessionId?.trim());
 }
 
+/**
+ * What isolates a call: `args` in this order and unbroken among its arguments, `env` in its environment, and whether it
+ * gets a private home. The call itself is built from this, so a caller can hold it against what a process is started with.
+ */
+export function isolationOf(input: Pick<ClaudeOneShotInput, "resumeSessionId">): { args: readonly string[]; env: NodeJS.ProcessEnv; privateHome: boolean } {
+  return { args: ISOLATION_ARGS, env: isolatedEnv({} as NodeJS.ProcessEnv, undefined), privateHome: !needsProjectHome(input) };
+}
+
 export function buildOneShotArgs(
   input: Pick<
     ClaudeOneShotInput,
@@ -136,7 +144,7 @@ export function buildOneShotArgs(
     "json",
     "--max-turns",
     String(input.maxTurns ?? DEFAULT_MAX_TURNS),
-    ...ISOLATION_ARGS,
+    ...isolationOf(input).args,
     // The built-in tools that exist for the run ("" for none); --allowedTools lets it use them without being asked.
     "--tools",
     ...(input.noTools ? [""] : [READ_ONLY_TOOLS.join(","), "--allowedTools", READ_ONLY_TOOLS.join(",")]),
@@ -329,7 +337,7 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
 
   const { uid, gid } = runtime;
   let home: PrivateHome | undefined;
-  if (!needsProjectHome(input)) {
+  if (isolationOf(input).privateHome) {
     try {
       home = makePrivateHome({ uid, gid });
     } catch (error) {

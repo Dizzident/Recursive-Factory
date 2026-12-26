@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Bundles the agent host, its control tool and the maintenance check into plain JavaScript, so they run with plain `node`:
+// Bundles the agent host, its control tool, the maintenance check, the review replay and the paid smoke check into plain
+// JavaScript, so they run with plain `node`:
 //
 //   node scripts/build-agent-host.mjs [outDir]      (default: dist/, also `npm run build:agent-host`)
 //
@@ -16,7 +17,14 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = resolve(root, process.argv[2] ?? "dist");
 const requireFromRoot = createRequire(resolve(root, "package.json"));
 
-const ENTRIES = { "agent-host.js": "scripts/agent-host.mjs", "agent-host-ctl.js": "scripts/agent-host-ctl.mjs", "maintenance-check.js": "scripts/maintenance-check.mjs", "replay-owner-reviews.js": "scripts/replay-owner-reviews.mjs" };
+const ENTRIES = {
+  "agent-host.js": "scripts/agent-host.mjs",
+  "agent-host-ctl.js": "scripts/agent-host-ctl.mjs",
+  "maintenance-check.js": "scripts/maintenance-check.mjs",
+  "replay-owner-reviews.js": "scripts/replay-owner-reviews.mjs",
+  // Loaded by scripts/smoke-reviewer-schemas.mjs where Rolldown is not installed.
+  "isolation-smoke.js": "lib/claude/isolation-smoke.ts"
+};
 
 /** Bare specifiers are npm packages or built-ins; "@/", relative and absolute ones are the app's own sources. */
 function isExternal(id) {

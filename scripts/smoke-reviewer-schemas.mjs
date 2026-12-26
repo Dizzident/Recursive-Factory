@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Makes small real (paid) Claude calls: two that check what the app's one-shot calls load, then one for each of the
+// Makes small real (paid) Claude calls: three that check what the app's one-shot calls load, then one for each of the
 // Playbook Reviewer, Feedback Triage and owner schemas:
 //
 //   npm run smoke:reviewer-schemas [-- --isolation-only | --record]
@@ -7,8 +7,9 @@
 // A person runs this; agent sessions must not (it spends money outside the app's ledger). See docs/PLAYBOOKS.md.
 // The host guards run first: until they pass, nothing is created, no app code is loaded and
 // claude is not started. App modules are TypeScript, so they are bundled into the run's temp directory with Rolldown
-// (as for the agent host); that is why everything but the guards is imported dynamically.
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+// (as for the agent host); that is why everything but the guards is imported dynamically. The app's image has no
+// Rolldown, but the same bundle, made when the image was built. scripts/smoke-in-container.sh runs this there.
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -28,7 +29,13 @@ function fail(line) {
 }
 
 async function loadSmoke(outDir) {
-  const { build } = await import("rolldown");
+  let build;
+  try {
+    ({ build } = await import("rolldown"));
+  } catch (error) {
+    if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+    return import(pathToFileURL(join(root, "dist", "isolation-smoke.js")).href);
+  }
   const requireFromRoot = createRequire(join(root, "package.json"));
   const file = join(outDir, "smoke.mjs");
   await build({
@@ -57,7 +64,7 @@ function both(path) {
   }
 }
 
-async function run(record, isolationOnly) {
+async function run(record, isolationOnly, userHome) {
   const temp = mkdtempSync(join(tmpdir(), "rf-smoke-"));
   try {
     // Unconditional: importing app code must never reach real data, whatever the caller's environment says.
@@ -75,6 +82,7 @@ async function run(record, isolationOnly) {
     const outcome = await runSmoke({
       record,
       isolationOnly,
+      userHome,
       sourceEnv: process.env,
       workDir,
       sanitize: {
@@ -95,12 +103,28 @@ async function run(record, isolationOnly) {
   }
 }
 
+/** The home in the user database, to plant files in. Only an empty one: it is then not a home anybody uses. */
+function throwawayHome() {
+  const { homedir: home } = userInfo();
+  try {
+    if (readdirSync(home).length === 0) return home;
+  } catch {
+    // Missing or closed to us: the same answer.
+  }
+  return undefined;
+}
+
 const args = process.argv.slice(2);
+const has = (flag) => args.includes(flag);
+const KNOWN = ["--record", "--isolation-only", "--throwaway-home"];
 const refusals = checkHostGuards({ env: process.env, repoRoot: root });
+const userHome = has("--throwaway-home") ? throwawayHome() : undefined;
 if (refusals.length > 0) {
   fail(`refused: ${refusals.join("; ")}.`);
-} else if (args.length > 1 || args.some((arg) => arg !== "--record" && arg !== "--isolation-only")) {
+} else if (args.some((arg) => !KNOWN.includes(arg)) || (has("--record") && has("--isolation-only"))) {
   fail("usage: npm run smoke:reviewer-schemas [-- --isolation-only | --record]");
+} else if (has("--throwaway-home") && !userHome) {
+  fail("refused: --throwaway-home needs an account whose home is an empty folder.");
 } else {
-  await run(args.includes("--record"), args.includes("--isolation-only"));
+  await run(has("--record"), has("--isolation-only"), userHome);
 }

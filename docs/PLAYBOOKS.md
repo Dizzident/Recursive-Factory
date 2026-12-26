@@ -48,8 +48,9 @@ with `kind` one of `attention | improvement | info`.
 ### Checking the schemas against the real CLI
 
 ```
-npm run smoke:reviewer-schemas -- --isolation-only  # only what the app's one-shot calls load: 2 calls
-npm run smoke:reviewer-schemas                      # that, then the schemas: 8 calls
+bash scripts/smoke-in-container.sh                  # everything, in a throwaway container on the server: 9 calls
+npm run smoke:reviewer-schemas -- --isolation-only  # only what the app's one-shot calls load: 3 calls
+npm run smoke:reviewer-schemas                      # that, then the schemas: 9 calls
 npm run smoke:reviewer-schemas -- --record          # the same, and write the fixtures
 ```
 
@@ -58,6 +59,13 @@ are not in the app's cost ledger and that the autopilot budgets (`lib/autonomy/g
 below do not stop a session. Sessions deny two command patterns for it (`DEFAULT_DISALLOWED_TOOLS`), which do not catch
 every way of running it, so the written rule stays.
 
+On the server, use the first form: the guards below refuse every account there that can list the app's data folder. It
+prints the cost, asks for the token (from `claude setup-token`; it is not shown) and starts a container from the app's
+image, which must have been built from the code to check. The container gets no volume, `.env` file or port and is on
+Docker's default network, not the app's, so the app has no name there; what the server publishes on its network can
+still be reached. The token goes in through standard input only. Inside, the check runs as a new account with an empty
+home, under the same guards, and the container is removed at the end or on Ctrl-C.
+
 It is the only script that is given a Claude login outside the app. The script passes `CLAUDE_CODE_OAUTH_TOKEN` or
 `ANTHROPIC_API_KEY` only to the `claude` child process and never logs them or writes them to a file.
 
@@ -65,18 +73,23 @@ Run it by hand after changing `lib/playbooks/schema.ts`, `doc-change.ts`, `joint
 Playbook Reviewer or Feedback Triage collectors, or after a Claude Code upgrade, and before switching on the Owners'
 review workflow. Run it, or `--isolation-only`, after changing `lib/claude/one-shot.ts` or
 `lib/claude/one-shot-isolation.ts` too. It is not part of `npm test` or CI: it needs a Claude login in the environment
-(`CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`) and costs money. It prints the cost first: 8 small Haiku calls with
-made-up data, each capped at $0.05, so about $0.40 at most, or 2 calls and $0.10 with `--isolation-only` (the CLI checks
+(`CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`) and costs money. It prints the cost first: 9 small Haiku calls with
+made-up data, each capped at $0.05, so about $0.45 at most, or 3 calls and $0.15 with `--isolation-only` (the CLI checks
 the cap between steps and can overshoot slightly).
 
 Before any paid call it stops unless `claude --help` lists the options the app uses that it documents, and unless the
-installed binary contains the names of the variables and settings that the CLI would ignore without a word (it says so
-when the command is only a launcher and this cannot be checked). Then come two isolation calls
-(`lib/claude/isolation-smoke.ts`), one without tools and one with the read tools, with production's arguments,
-environment and private home, in folders with planted settings, hooks, MCP server, skill, agent, command, `CLAUDE.md` or
-`AGENTS.md`, and git config, and with a planted project home. Each check has its own line, and the first call with a
-failed check is the last one. They do not cover: a call as another Unix user, a reflection that resumes a conversation,
-settings an administrator installs, plugins, or later versions of the CLI. The remaining six calls, one per playbook and
+installed binary contains the names of the variables and settings that the CLI would ignore without a word (that they are
+there does not show that they work). Then come three isolation calls (`lib/claude/isolation-smoke.ts`) with production's
+arguments, environment and private home: one without tools in an empty folder, the same call in a folder with planted
+settings, hooks, MCP server, skill, agent, command, `AGENTS.md` and git config, and one with the read tools and an added
+folder (`--add-dir`), where `CLAUDE.md` is planted. In the container the account's own home is planted too. Whether an
+instruction file was loaded is read from the size of the prompt that the CLI reports, compared with the empty folder;
+what a tool could read, from the results it reports. Neither rests on what the model says. Each check has its own line,
+and the first call with a failed check is the last isolation call. A line that begins with `NOT CONFIRMED` was not
+checked, and the run then ends with an error, as for a failure: outside the container the account's own home always is
+one. They do not cover: a reflection that resumes a conversation, settings an administrator installs, plugins, a short
+text loaded without the model naming it (under about 500 tokens, or 8,000 in the call with tools), or later versions of
+the CLI. The remaining six calls, one per playbook and
 four for the owners' schemas, get no file, shell or web tool and no MCP server, which the CLI's init event must confirm.
 Their answers must pass the app's parser with no entry dropped. They check schema shapes, not whether a full-size prompt
 fits the production budget.

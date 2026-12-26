@@ -18,7 +18,7 @@ const CHILD_ENV_NAMES = ["HOME", "PATH", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_A
 const LOGIN_ENV_NAMES = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
 export const REQUIRED_FLAGS = [
   ...ISOLATION_FLAGS,
-  ...["--tools", "--allowedTools", "--disallowedTools", "--append-system-prompt", "--json-schema", "--max-budget-usd"],
+  ...["--tools", "--allowedTools", "--disallowedTools", "--add-dir", "--append-system-prompt", "--json-schema", "--max-budget-usd"],
   ...["--model", "--effort", "--no-session-persistence", "--output-format", "--verbose"]
 ];
 export const STRUCTURED_OUTPUT_TOOL = "StructuredOutput";
@@ -148,6 +148,7 @@ export type SmokeFailureKind =
   | "turn_limit"
   | "auth"
   | "not_isolated"
+  | "not_confirmed"
   | "missing_output"
   | "dropped_entries"
   | "timeout"

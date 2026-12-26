@@ -45,59 +45,67 @@ interface Entry {
   name: string;
 }
 
-/** The entries of `git ls-tree -z`, and the bytes of the folder object they were printed from. */
-function parseTree(listing: string): { entries: Entry[]; content: Buffer } {
-  const entries = listing.split("\0").filter(Boolean).map((line): Entry => {
-    const [, mode, id, name] = /^0*(\d+) \w+ ([0-9a-f]+)\t(.*)$/s.exec(line) ?? [];
-    if (!mode || !name) throw new Error("The folder listing could not be read.");
-    return { mode, id: id!, name };
-  });
-  return { entries, content: Buffer.concat(entries.flatMap(({ mode, id, name }) => [Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")])) };
+/** The entries of a folder object: `<mode> <name>`, a zero byte and the raw id, one after the other. */
+function parseTree(content: Buffer, idBytes: number): Entry[] {
+  const entries: Entry[] = [];
+  for (let at = 0; at < content.length; ) {
+    const end = content.indexOf(0, at);
+    if (end < 0) throw new Error("The folder object could not be read.");
+    const [, mode, name] = /^(\d+) (.*)$/s.exec(content.toString("latin1", at, end)) ?? [];
+    at = end + 1 + idBytes;
+    if (mode && name) entries.push({ mode, name, id: content.toString("hex", end + 1, at) });
+  }
+  return entries;
 }
 
-/** Text that is not valid UTF-8 does not survive the runner's decoding: its hash then differs and it is not quoted. */
 async function readFiles({ projectId, cwd, commit, timeLimitMs = TIME_LIMIT_MS }: Input): Promise<Array<{ name: string; text?: string }>> {
   if (!OBJECT_ID.test(commit)) throw new Error("Not a full commit id.");
   const deadline = Date.now() + timeLimitMs;
-  const git = async (...args: string[]) => {
+  const object = async (type: "commit" | "tree" | "blob", id: string) => {
     const result = await runAsProjectUserAsync({
       projectId,
       cwd,
       command: "git",
       // Without the setting, a replacement ref, which agents can write, would hide the real object and make this fail.
-      args: [...HARDENING_ARGS, "-c", "core.useReplaceRefs=false", ...args],
+      args: [...HARDENING_ARGS, "-c", "core.useReplaceRefs=false", "cat-file", type, id],
       timeoutMs: Math.max(1, deadline - Date.now()),
-      maxStdoutBytes: MAX_OBJECT_BYTES
+      maxStdoutBytes: MAX_OBJECT_BYTES,
+      stdoutBytes: true
     });
-    if (result.status !== 0 || result.timedOut || result.overflowed) throw new Error(`git ${args[0]} ${result.timedOut ? "took too long" : "failed"}.`);
-    return result.stdout;
+    if (result.status !== 0 || result.timedOut || result.overflowed) throw new Error(`Reading a ${type} ${result.timedOut ? "took too long" : result.overflowed ? "stopped: it is too large" : "failed"}.`);
+    return checkedObject(id, type, Buffer.from(result.stdout, "latin1"));
   };
-  const head = checkedObject(commit, "commit", Buffer.from(await git("cat-file", "commit", commit))).toString();
-  const root = /^tree ([0-9a-f]+)\n/.exec(head)?.[1] ?? "";
-  const { entries, content } = parseTree(await git("ls-tree", "-z", root));
-  checkedObject(root, "tree", content);
+  const root = /^tree ([0-9a-f]+)\n/.exec((await object("commit", commit)).toString("latin1"))?.[1] ?? "";
+  const entries = parseTree(await object("tree", root), commit.length / 2).filter((entry) => FILES.includes(entry.name));
   const files: Array<{ name: string; text?: string }> = [];
-  for (const { name, mode, id } of entries.filter((entry) => FILES.includes(entry.name)).sort((a, b) => FILES.indexOf(a.name) - FILES.indexOf(b.name))) {
-    files.push(REGULAR_FILE.test(mode) ? { name, text: checkedObject(id, "blob", Buffer.from(await git("cat-file", "blob", id))).toString() } : { name });
+  for (const { name, mode, id } of entries.sort((a, b) => FILES.indexOf(a.name) - FILES.indexOf(b.name))) {
+    files.push(REGULAR_FILE.test(mode) ? { name, text: (await object("blob", id)).toString() } : { name });
   }
   return files;
 }
 
+/** A call must not run without rules it should have been given: an agent could bring that about by damaging an object. */
+export class InstructionsUnverified extends Error {
+  constructor(commit: string) {
+    super(`The project's instruction files (${FILES.join(", ")}) could not be read and checked at commit ${commit}, so Claude was not asked: it would have answered without them. The project's git repository may be damaged or have been altered; "git fsck" in its checkout shows more.`);
+    this.name = "InstructionsUnverified";
+  }
+}
+
 /**
  * A prompt section with the instruction files of `commit`, read from the git objects and never from the working files;
- * empty when the commit has none. When they cannot be read, or an object is not what its id says, the section says so
- * and quotes nothing. Files in subfolders, `@` imports, `.claude/` and links are not followed.
+ * empty when the commit has none. Throws InstructionsUnverified when that cannot be read, or an object is not what its
+ * id says. Files in subfolders, `@` imports, `.claude/` and links are not followed.
  */
 export async function projectInstructionsSection(input: Input): Promise<string> {
   if (resolveGitMode(input.mode) === "mock") return "";
-  const heading = `## The project's instruction files (${FILES.join(", ")})`;
   const commit = input.commit.slice(0, 12);
   let files: Awaited<ReturnType<typeof readFiles>>;
   try {
     files = await readFiles(input);
   } catch (error) {
     logger.warn("instruction files not read", { projectId: input.projectId, commit, error: serializeError(error) });
-    return `${heading}\nThey could not be read and checked for this run. Say so if your answer depends on them.`;
+    throw new InstructionsUnverified(commit);
   }
   if (!files.length) return "";
   const parts = files.map(({ name, text }) =>
@@ -105,5 +113,5 @@ export async function projectInstructionsSection(input: Input): Promise<string> 
       ? `${name}: not included, because it is a link or another kind of entry, not a file.`
       : `${name}:\n${quote(capText(redactText(text.trim()), MAX_INSTRUCTION_FILE_CHARS, name))}`
   );
-  return [heading, `Quoted from commit ${commit}. ${input.purpose}`, ...parts].join("\n");
+  return [`## The project's instruction files (${FILES.join(", ")})`, `Quoted from commit ${commit}. ${input.purpose}`, ...parts].join("\n");
 }

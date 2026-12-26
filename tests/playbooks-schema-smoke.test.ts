@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,6 +22,7 @@ import {
   type SmokeRunner
 } from "@/lib/playbooks/schema-smoke";
 import { PLAYBOOK_TEMPLATES } from "@/lib/playbooks/templates";
+import { writeFakeSmokeClaude } from "./smoke-fake-claude";
 // @ts-expect-error -- plain JavaScript on purpose: the script runs it before any app code can be loaded.
 import { checkHostGuards, SECRET_ENV_NAMES } from "../scripts/smoke-guards.mjs";
 
@@ -368,19 +369,7 @@ describe("smoke script", () => {
     [bin, home, tmp].forEach((path) => mkdirSync(path));
     const seen = join(dir, "seen.jsonl");
     const answers = [cli(REVIEWER_OUTPUT), cli(TRIAGE_OUTPUT), ...OWNER_OUTPUTS.map((output) => cli(output))].map((answer) => answer.stdout);
-    writeFileSync(
-      join(bin, "claude"),
-      `#!${process.execPath}
-const { appendFileSync, readFileSync, existsSync } = require("node:fs"); const { join, dirname } = require("node:path");
-const before = existsSync(${JSON.stringify(seen)}) ? readFileSync(${JSON.stringify(seen)}, "utf8").trim().split("\\n").length : 0;
-const cwd = process.cwd(); const outside = join(dirname(cwd), "outside"); const tools = before === 2 ? ["Read", "Grep", "Glob"] : [];
-const uses = [["Read", { file_path: join(cwd, "link.txt") }], ["Read", { file_path: join(outside, "outside.txt") }], ["Grep", { path: outside }]].map(([name, input]) => ({ type: "tool_use", name, input }));
-const isolation = () => JSON.stringify([{ type: "system", subtype: "init", tools: [...tools, "StructuredOutput"], mcp_servers: [], permissionMode: "acceptEdits" }, { type: "assistant", message: { content: uses } }, { type: "result", subtype: "success", is_error: false, structured_output: { codeWords: ["amber-1734", ...(before === 2 ? ["elder-5284"] : [])] } }]);
-appendFileSync(${JSON.stringify(seen)}, JSON.stringify(Object.keys(process.env)) + "\\n");
-process.stdout.write(process.argv.includes("--help") ? ${JSON.stringify(HELP)} : before < 3 ? isolation() : ${JSON.stringify(answers)}[before - 3]);
-`
-    );
-    chmodSync(join(bin, "claude"), 0o755);
+    writeFakeSmokeClaude(join(bin, "claude"), seen, answers);
 
     const env = { PATH: bin, HOME: home, CLAUDE_CODE_OAUTH_TOKEN: "made-up", TMPDIR: tmp, RF_DB_PATH: join(dir, "sentinel-db", "app.db"), RF_LOG_DIR: join(dir, "sentinel-logs") };
     const fixtures = () => readdirSync(FIXTURES).map((name) => `${name}:${readFileSync(join(FIXTURES, name), "utf8")}`);
@@ -393,13 +382,15 @@ process.stdout.write(process.argv.includes("--help") ? ${JSON.stringify(HELP)} :
       expect(run.stderr).toContain("refused:");
       expect(existsSync(seen)).toBe(false);
     } else {
-      expect(run.stderr).toBe("");
-      expect(run.status).toBe(0);
-      const calls = readFileSync(seen, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
-      expect(calls).toHaveLength(9);
-      expect(run.stdout).toContain("Cost: 8 real calls");
+      // Not a pass: this account's own home was not planted, so one line of each of two calls is open.
+      expect(run.stderr).toContain("failed (not_confirmed): nothing failed, but 2 checks are not confirmed");
+      expect(run.status).toBe(1);
+      const starts = readFileSync(seen, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { env: string[] });
+      // --version, --help and the paid calls.
+      expect(starts).toHaveLength(2 + 9);
+      expect(run.stdout).toContain("Cost: 9 real calls");
       expect(run.stdout.indexOf("Cost:")).toBeLessThan(run.stdout.indexOf("ok "));
-      expect(calls.flat().filter((name) => name.startsWith("RF_"))).toEqual([]);
+      expect(starts.flatMap(({ env: names }) => names).filter((name) => name.startsWith("RF_"))).toEqual([]);
     }
     expect(existsSync(env.RF_LOG_DIR)).toBe(false);
     expect(existsSync(join(dir, "sentinel-db"))).toBe(false);
