@@ -1,6 +1,6 @@
 # 0035. The host updater only reports
 
-- Status: accepted
+- Status: superseded by `0061-unattended-updates.md` (2026-12-26): the project owner accepted (A) and (B) below
 - Date: 2026-12-23
 
 ## Context

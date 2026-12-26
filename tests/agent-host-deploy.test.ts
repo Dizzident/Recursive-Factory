@@ -22,7 +22,9 @@ function service(name: string): string {
 describe("compose: the agent host service", () => {
   it("is built from the same image and restarts unless stopped", () => {
     const host = service("agent-host");
-    expect(host).toMatch(/image: recursive-factory:local/);
+    // The usual tag, or the one the host updater names while it replaces the host (docs/HOST_UPDATER.md).
+    expect(host).toMatch(/^ {4}image: \$\{RF_AGENT_HOST_IMAGE:-recursive-factory:local\}$/m);
+    expect(service("app")).toMatch(/^ {4}image: \$\{RF_APP_IMAGE:-recursive-factory:local\}$/m);
     expect(host).toMatch(/restart: unless-stopped/);
     expect(host).toContain('command: ["node", "dist/agent-host.js"]');
     expect(host).toMatch(/RF_ROLE: agent-host/);
@@ -54,9 +56,11 @@ describe("compose: the agent host service", () => {
     expect(service("agent-host")).not.toMatch(/ports:/);
   });
 
-  it("publishes the app's port on loopback by default, and nothing else (RF_HOST_BIND, RF_HOST_PORT)", () => {
+  it("publishes the app's port on loopback by default, and on loopback too when RF_HOST_BIND names another address", () => {
     const ports = /^ {4}ports:\n((?: {6}.*\n)+)/m.exec(service("app"))?.[1];
-    expect(ports).toBe('      - "${RF_HOST_BIND:-127.0.0.1}:${RF_HOST_PORT:-3000}:3000"\n');
+    // Compose keeps one of two entries with the same address, port and protocol, so an unset or loopback RF_HOST_BIND
+    // still publishes one address. No other address is opened.
+    expect(ports).toBe('      - "${RF_HOST_BIND:-127.0.0.1}:${RF_HOST_PORT:-3000}:3000"\n      - "127.0.0.1:${RF_HOST_PORT:-3000}:3000"\n');
     expect(service("app").match(/^ *ports:/gm)).toHaveLength(1);
   });
 
@@ -121,13 +125,13 @@ describe("the web deploy checks token isolation", () => {
   const CHECK = "exec -T app node scripts/check-git-token-isolation.mjs";
   const STATUS = "exec -T app node dist/agent-host-ctl.js status";
 
-  const NETWORK = ["ps -q app", "ps -q agent-host", "port app 3000"];
+  const NETWORK = ["ps -q app", "ps -q agent-host"];
 
   /**
    * Runs deploy-web.sh with a `docker compose`, a `docker` and a `curl` that only record and fail as told. `network`
    * makes the agent host's probes connect to the app (tests/agent-host-network.test.ts covers the check itself).
    */
-  function deploy(fails: { status?: boolean; isolation?: boolean; network?: boolean; published?: string; publishedConnects?: boolean }) {
+  function deploy(fails: { status?: boolean; isolation?: boolean; network?: boolean; published?: string; publishedConnects?: boolean; locked?: boolean }) {
     const published = fails.published ?? "127.0.0.1:3000";
     const bin = makeTempDir("rf-deploy-");
     const log = join(bin, "compose.log");
@@ -144,7 +148,6 @@ describe("the web deploy checks token isolation", () => {
         `  "${CHECK}") exit ${fails.isolation ? 1 : 0};;`,
         '  "ps -q app") echo appid;;',
         '  "ps -q agent-host") echo hostid;;',
-        `  "port app 3000") echo ${published};;`,
         "esac"
       ].join("\n")
     );
@@ -153,6 +156,7 @@ describe("the web deploy checks token isolation", () => {
       [
         'case "$*" in',
         '  *"{{.Image}}"*) echo sha256:abc;;',
+        `  "port appid 3000/tcp") echo ${published};;`,
         '  *IPAddress*) echo "rf_default 172.18.0.2";;',
         "  *Gateway*) echo 172.19.0.1;;",
         '  run*|*"registry.npmjs.org 443") echo CONNECTED;;',
@@ -162,24 +166,34 @@ describe("the web deploy checks token isolation", () => {
       ].join("\n")
     );
     fake("curl", "exit 0");
-    const result = spawnSync("bash", [resolve(root, "scripts", "deploy-web.sh")], {
+    // `flock <lock> bash ...` holds the lock on its own open of the file, as the host updater would.
+    const command = fails.locked ? ["flock", [join(bin, "deploy.lock"), "bash", resolve(root, "scripts", "deploy-web.sh")]] as const : ["bash", [resolve(root, "scripts", "deploy-web.sh")]] as const;
+    const result = spawnSync(command[0], [...command[1]], {
       env: {
         PATH: `${bin}:${process.env.PATH}`,
         COMPOSE: join(bin, "compose"),
-        DOCKER: join(bin, "docker")
+        DOCKER: join(bin, "docker"),
+        RF_DEPLOY_LOCK: join(bin, "deploy.lock")
       } as unknown as NodeJS.ProcessEnv,
       encoding: "utf8",
       timeout: 20_000
     });
-    return { status: result.status, out: result.stdout, err: result.stderr, calls: readFileSync(log, "utf8").trim().split("\n") };
+    return { status: result.status, out: result.stdout, err: result.stderr, calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] };
   }
 
   it("passes, and says Done, only when the host status and both checks pass", () => {
     const result = deploy({});
     expect(result.status).toBe(0);
-    expect(result.calls.slice(-5)).toEqual([STATUS, CHECK, ...NETWORK]);
+    expect(result.calls.slice(-4)).toEqual([STATUS, CHECK, ...NETWORK]);
     expect(result.out).toContain("Done:");
     expect(result.out).toContain("reduced, not closed");
+  });
+
+  it("changes nothing while the host updater or another deploy holds the deploy lock", () => {
+    const result = deploy({ locked: true });
+    expect(result.status).toBe(1);
+    expect(result.err).toContain("another deploy or the host updater is running");
+    expect(result.calls).toEqual([]);
   });
 
   it("passes when the agent host connects only to the address and port the project owner accepted", () => {
@@ -210,14 +224,14 @@ describe("the web deploy checks token isolation", () => {
     expect(result.status).toBe(1);
     expect(result.err).toMatch(/ALREADY LIVE and was not rolled back/);
     expect(result.err).toContain(CHECK);
-    expect(result.calls.slice(-4)).toEqual([CHECK, ...NETWORK]);
+    expect(result.calls.slice(-3)).toEqual([CHECK, ...NETWORK]);
     expect(result.out).not.toContain("Done:");
   });
 
   it("still runs the check when the host status fails, and fails", () => {
     const result = deploy({ status: true });
     expect(result.status).toBe(1);
-    expect(result.calls.slice(-4)).toEqual([CHECK, ...NETWORK]);
+    expect(result.calls.slice(-3)).toEqual([CHECK, ...NETWORK]);
     expect(result.err).toMatch(/cannot reach the agent host/);
     expect(result.out).not.toContain("Done:");
   });

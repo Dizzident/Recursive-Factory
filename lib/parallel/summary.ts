@@ -2,8 +2,8 @@ import { ciRunUrl, readCiState } from "@/lib/ci-watch/state";
 import { getWaitingBatches } from "@/lib/autonomy/dispatcher";
 import type { WaitingBatch } from "@/lib/autonomy/dispatcher";
 import { SERIAL_AREA_PREFIX } from "@/lib/dispatch/areas";
-import { readUpdaterStatus } from "@/lib/host-updater/status";
-import type { UpdaterStatus } from "@/lib/host-updater/status";
+import { readUpdaterHistory, readUpdaterStatus } from "@/lib/host-updater/status";
+import type { UpdaterHistory, UpdaterStatus } from "@/lib/host-updater/status";
 import { getProjectIntegrationState } from "@/lib/integration-state";
 import { getParentRepositoryByProjectId, getSessionById, listSessionsForProject } from "@/lib/mock-db";
 import { effectiveSessionLimit, holdsSlot, runningSessions, sessionCapacity } from "@/lib/parallel/capacity";
@@ -32,6 +32,8 @@ export interface ParallelSummary {
   ci: Array<{ branch: string; passed: boolean; commit: string; at: string; url: string; notRun?: { reason: string; url: string } }>;
   /** What the host updater last reported; it covers the whole server, so only the factory's own project has it. */
   updater: UpdaterStatus | null;
+  /** The updates the host updater made; only on the factory's own project. */
+  updaterHistory: UpdaterHistory | null;
   /** Unfinished sessions whose last `npm ci` failed: the newest few and how many there are in all. */
   failedInstalls: { total: number; newest: Array<{ id: string; title: string; durationMs: number }> };
   /** Accepted sessions and where their branch is in the integration flow. */
@@ -92,6 +94,7 @@ export function buildParallelSummary(projectId: string): ParallelSummary {
     integration: getProjectIntegrationState(projectId),
     ci: ciResults(projectId),
     updater: projectId === TEMPLATE_PROJECT_ID ? readUpdaterStatus() : null,
+    updaterHistory: projectId === TEMPLATE_PROJECT_ID ? readUpdaterHistory() : null,
     failedInstalls: failedInstalls(sessions),
     integrationSessions: sessions
       .filter((session) => session.integrationState)

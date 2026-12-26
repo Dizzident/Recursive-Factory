@@ -1335,7 +1335,7 @@ async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeo
     recommendation:
       mergePolicy === "ask"
         ? `Your policy asks before anything goes to ${parent.defaultBranch}: review the branch and merge it when you are ready. The app does not merge it.`
-        : `Your policy allows merging, but the app never merges into ${parent.defaultBranch} itself: the operator does it.`,
+        : `Your policy allows merging: the app moves ${parent.defaultBranch} to it by itself, at most hourly and never forced, once GitHub CI passed on exactly that commit (lib/auto-update/main-move.ts).`,
     link: `/projects/${projectId}`
   });
   recordAutopilotEvent({
@@ -1343,7 +1343,7 @@ async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeo
     ruleId: "merge_to_default_branch",
     kind: "recorded",
     summary: `${INTEGRATION_BRANCH} is ready (${sessions})`,
-    outcome: mergePolicy === "ask" ? `Policy is "ask": left for a person to merge into ${parent.defaultBranch}.` : `Policy is "${mergePolicy}", but the app does not merge into ${parent.defaultBranch}.`
+    outcome: mergePolicy === "ask" ? `Policy is "ask": left for a person to merge into ${parent.defaultBranch}.` : `Policy is "${mergePolicy}": the app moves ${parent.defaultBranch} itself once GitHub CI passed.`
   });
 }
 

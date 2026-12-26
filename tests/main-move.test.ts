@@ -1,0 +1,374 @@
+/**
+ * The app's move of the default branch (lib/auto-update/main-move.ts). GitHub is faked twice over: the GitHub
+ * connection and the parent repository are stand-ins, and `inspect`, `push` and `runs` are fakes, so that each refusal
+ * is shown without a network. The git side (lib/git-network.ts) is tested with real git against a local bare
+ * repository further down.
+ */
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const fake = vi.hoisted(() => {
+  vi.resetModules();
+  return { connected: true, parent: true };
+});
+
+vi.mock("@/lib/mock-db", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/mock-db")>();
+  return {
+    ...actual,
+    getParentRepositoryByProjectId: (projectId: string) =>
+      fake.parent ? { ...(actual.getParentRepositoryByProjectId(projectId) ?? {}), projectId, githubOrg: "acme", githubRepoName: "factory", defaultBranch: "main" } : undefined,
+    autopilotActorUserId: () => "u-admin",
+    getGithubAuthorization: () => (fake.connected ? { userId: "u-admin", githubOrg: "acme", accessToken: "tok-main-move-4711", scopes: [] } : undefined)
+  };
+});
+
+const { applyPolicyChange } = await import("@/lib/autonomy/policy-store");
+const { autoUpdateDigestLines } = await import("@/lib/auto-update/digest");
+const { ciStateOf, listOperatorCommits, MAIN_MOVE_INTERVAL_MS, moveMainIfReady, openMustAskQuestions, readMainMoveRecord, recordOperatorCommit } = await import("@/lib/auto-update/main-move");
+const { GATE_CODE_FILES } = await import("@/lib/autonomy/policy");
+const { diffHardStopPaths } = await import("@/lib/playbooks/owner-review");
+const { createAttentionItem, createProject, createSession, deleteProjectWithOptions, listAttentionItems, listAutopilotAudit, mainMoveKey, mainMoveRecordedKey, patchSession, readMetadataValue } = await import("@/lib/mock-db");
+const { fastForwardMain, inspectMainMove } = await import("@/lib/git-runtime");
+const { setGitRemoteUrlForTests } = await import("@/lib/git-network");
+const { makeTempDir, removeTempDirs } = await import("./temp");
+
+type Deps = NonNullable<Parameters<typeof moveMainIfReady>[1]>;
+type Run = Awaited<ReturnType<NonNullable<Deps["runs"]>>>;
+
+const sha = (n: number) => n.toString(16).padStart(40, "a");
+const MAIN = sha(1);
+const C1 = sha(2);
+const C2 = sha(3);
+const C3 = sha(4);
+const NOW = Date.parse("2026-12-20T10:00:00Z");
+
+let projectId: string;
+let pushes: Parameters<NonNullable<Deps["push"]>>[0][];
+let chain: string[];
+let passing: Set<string>;
+
+function merged(commit: string): string {
+  const session = createSession({ projectId, userId: "u-admin", initialPrompt: "work" });
+  patchSession(session.id, { integrationState: { status: "merged", mergedCommit: commit, updatedAt: new Date().toISOString() } as never });
+  return session.id;
+}
+
+function run(commit: string, extra: Partial<{ path: string; branch: string; status: string; conclusion: string | null; headRepository: string; event: string }> = {}) {
+  return { id: 1, workflowId: 1, name: "CI", status: "completed", conclusion: "success", branch: "rf/integration", headSha: commit, headRepository: "acme/factory", event: "push", createdAt: "", url: "", attempt: 1, path: ".github/workflows/ci.yml", ...extra };
+}
+
+function deps(extra: Partial<Deps> = {}): Deps {
+  return {
+    now: () => NOW,
+    inspect: () => ({ ok: true, value: { defaultTip: MAIN, sourceTip: chain.at(-1) ?? MAIN, chain } }),
+    push: (input) => {
+      pushes.push(input);
+      return { ok: true, value: null };
+    },
+    runs: async ({ headSha }) => ({ ok: true, runs: passing.has(headSha!) ? [run(headSha!), run(headSha!, { branch: "main" })] : [] }) as Run,
+    ...extra
+  };
+}
+
+beforeEach(() => {
+  fake.connected = true;
+  fake.parent = true;
+  projectId = createProject({ name: "Main move", description: "x", githubOrg: "acme", createdByUserId: "u-admin" }).id;
+  applyPolicyChange(projectId, { preset: "autonomous", overrides: {} }, "u-admin");
+  pushes = [];
+  chain = [C1, C2, C3];
+  passing = new Set([C1, C2, C3]);
+});
+
+describe("when the app moves the default branch", () => {
+  it("moves it to the newest recorded commit that passed CI, from the tip it checked, and records it", async () => {
+    const sessions = [merged(C1), merged(C2), merged(C3)];
+    expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "moved", from: MAIN, to: C3 });
+    expect(pushes).toEqual([expect.objectContaining({ projectId, githubOrg: "acme", githubRepoName: "factory", defaultBranch: "main", target: C3, expectedTip: MAIN })]);
+    expect(readMainMoveRecord(projectId)).toMatchObject({ phase: "moved", from: MAIN, to: C3, moves: [{ from: MAIN, to: C3 }] });
+    const event = listAutopilotAudit(projectId).find((entry) => entry.ruleId === "merge_to_default_branch");
+    expect(event).toMatchObject({ kind: "automatic" });
+    for (const id of sessions) expect(event!.outcome).toContain(id);
+  });
+
+  it("does nothing while the rule asks a person", async () => {
+    applyPolicyChange(projectId, { preset: "balanced", overrides: {} }, "u-admin");
+    merged(C1);
+    expect(await moveMainIfReady(projectId, deps())).toMatchObject({ state: "skipped" });
+    expect(pushes).toEqual([]);
+  });
+
+  it("tries at most once an hour, and starts the hour again when the clock went back", async () => {
+    merged(C1);
+    passing.clear();
+    expect(await moveMainIfReady(projectId, deps())).toMatchObject({ state: "waiting" });
+    passing.add(C1);
+    expect(await moveMainIfReady(projectId, deps({ now: () => NOW + MAIN_MOVE_INTERVAL_MS - 1 }))).toMatchObject({ state: "skipped", reason: "tried less than an hour ago" });
+    expect(await moveMainIfReady(projectId, deps({ now: () => NOW - 5 * MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "skipped", reason: "the clock went back" });
+    expect(await moveMainIfReady(projectId, deps({ now: () => NOW - 4.5 * MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "skipped" });
+    expect(await moveMainIfReady(projectId, deps({ now: () => NOW - 3.9 * MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "moved", to: C1 });
+    expect(pushes).toHaveLength(1);
+  });
+
+  it("waits without a GitHub connection, when GitHub cannot be read, or when nothing is new", async () => {
+    merged(C1);
+    fake.connected = false;
+    expect(await moveMainIfReady(projectId, deps())).toMatchObject({ state: "waiting", reason: expect.stringContaining("no GitHub connection") });
+    fake.connected = true;
+    const later = (hours: number) => () => NOW + hours * MAIN_MOVE_INTERVAL_MS;
+    expect(await moveMainIfReady(projectId, deps({ now: later(1), inspect: () => ({ ok: false, error: "git_failure", errorDescription: "offline" }) }))).toMatchObject({ state: "waiting" });
+    chain = [];
+    expect(await moveMainIfReady(projectId, deps({ now: later(2) }))).toMatchObject({ state: "waiting", reason: "rf/integration holds nothing new" });
+    chain = [C1];
+    expect(await moveMainIfReady(projectId, deps({ now: later(3), runs: async () => ({ ok: false, reason: "down" }) as Run }))).toMatchObject({ state: "waiting" });
+    expect(pushes).toEqual([]);
+  });
+
+  it("refuses when the next commit after main is neither an app merge nor one the operator recorded, and says so once", async () => {
+    merged(C2);
+    merged(C3);
+    expect(await moveMainIfReady(projectId, deps())).toMatchObject({ state: "refused", reason: expect.stringContaining(C1.slice(0, 12)) });
+    expect(pushes).toEqual([]);
+    const items = listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused");
+    expect(items).toHaveLength(1);
+  });
+
+  it("stops before an unrecorded step, and moves only over the recorded ones before it", async () => {
+    merged(C1);
+    merged(C3);
+    expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "moved", from: MAIN, to: C1 });
+  });
+
+  it("counts a commit the operator recorded, and only a full commit id", async () => {
+    recordOperatorCommit(projectId, C1, "  a hand fix\nof the build ");
+    merged(C2);
+    expect(() => recordOperatorCommit(projectId, C3.slice(0, 12), "short")).toThrow("40-character");
+    expect(listOperatorCommits(projectId)).toEqual([expect.objectContaining({ commit: C1, note: "a hand fix of the build" })]);
+    passing.delete(C3);
+    expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "moved", from: MAIN, to: C2 });
+  });
+
+  it.each([
+    ["no run", []],
+    ["a run still going", [{ status: "in_progress", conclusion: null }]],
+    ["a failed run", [{ conclusion: "failure" }]],
+    ["one passed and one still going", [{}, { status: "queued", conclusion: null }]],
+    ["one passed and one failed", [{}, { conclusion: "failure" }]],
+    ["only a run of a fork", [{ headRepository: "someone/factory" }]],
+    ["only another workflow", [{ path: ".github/workflows/other.yml" }]],
+    ["only a run on main", [{ branch: "main" }]],
+    ["only a pull request run", [{ event: "pull_request" }]]
+  ])("does not count CI with %s", async (_name, runs) => {
+    expect(ciStateOf(runs.map((extra) => run(C1, extra)), C1, "acme/factory")).not.toBe("success");
+    merged(C1);
+    expect(await moveMainIfReady(projectId, deps({ runs: async () => ({ ok: true, runs: runs.map((extra) => run(C1, extra)) }) as Run }))).toMatchObject({ state: "waiting" });
+    expect(pushes).toEqual([]);
+  });
+
+  it("does not count a run of another commit", () => {
+    expect(ciStateOf([run(C2)], C1, "acme/factory")).toBe("pending");
+    expect(ciStateOf([run(C1)], C1, "ACME/Factory")).toBe("success");
+  });
+
+  it("falls back to an older recorded commit when the newest has not passed CI yet", async () => {
+    merged(C1);
+    merged(C2);
+    merged(C3);
+    passing.delete(C3);
+    expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "moved", from: MAIN, to: C2 });
+  });
+
+  it("refuses on any finding of a must-ask guard, and when a guard fails", async () => {
+    merged(C1);
+    const seen: unknown[] = [];
+    const guard = (input: unknown) => {
+      seen.push(input);
+      return [{ guard: "test", reason: "a money question is open" }];
+    };
+    expect(await moveMainIfReady(projectId, deps({ guards: [guard] }))).toMatchObject({ state: "refused", reason: "a money question is open" });
+    expect(seen).toEqual([expect.objectContaining({ projectId, from: MAIN, to: C1, chain: [C1], sessionIds: [expect.stringMatching(/^s-/)] })]);
+    const failing = () => {
+      throw new Error("boom");
+    };
+    expect(await moveMainIfReady(projectId, deps({ now: () => NOW + MAIN_MOVE_INTERVAL_MS, guards: [failing] }))).toMatchObject({ state: "refused", reason: "a must-ask guard could not be run" });
+    expect(pushes).toEqual([]);
+  });
+
+  it("refuses when GitHub refuses the push, and leaves no move recorded", async () => {
+    merged(C1);
+    expect(await moveMainIfReady(projectId, deps({ push: () => ({ ok: false, error: "git_failure", errorDescription: "Refusing to move main: it moved on GitHub since it was checked." }) }))).toMatchObject({
+      state: "refused",
+      reason: expect.stringContaining("it moved on GitHub")
+    });
+    expect(readMainMoveRecord(projectId).moves ?? []).toEqual([]);
+  });
+
+  it("writes its intent before the push", async () => {
+    merged(C1);
+    let during: unknown;
+    await moveMainIfReady(projectId, deps({ push: () => ((during = readMainMoveRecord(projectId)), { ok: true, value: null }) }));
+    expect(during).toMatchObject({ phase: "pushing", from: MAIN, to: C1 });
+  });
+
+  it("puts one line in the daily digest", async () => {
+    merged(C1);
+    await moveMainIfReady(projectId, deps());
+    expect(autoUpdateDigestLines(projectId, new Date(NOW + 3600_000))).toEqual([`Automatic updates in the last day: main moved once, last to ${C1.slice(0, 7)}.`]);
+    expect(autoUpdateDigestLines(projectId, new Date(NOW + 2 * 86_400_000))).toEqual([]);
+  });
+
+  it("forgets its records with the project", async () => {
+    merged(C1);
+    recordOperatorCommit(projectId, C2, "x");
+    await moveMainIfReady(projectId, deps());
+    expect(readMetadataValue(mainMoveKey(projectId))).toBeTruthy();
+    expect(await deleteProjectWithOptions({ projectId, actorUserId: "u-admin", projectNameConfirmation: "Main move", deleteRepositories: false, gitMode: "mock" })).toMatchObject({ ok: true });
+    expect(readMetadataValue(mainMoveKey(projectId))).toBeUndefined();
+    expect(readMetadataValue(mainMoveRecordedKey(projectId))).toBeUndefined();
+  });
+
+  it("is code that needs a person to change", () => {
+    expect(GATE_CODE_FILES).toContain("lib/auto-update/main-move.ts");
+    expect(diffHardStopPaths(["lib/auto-update/main-move.ts", "lib/git-network.ts"])).toEqual(["lib/auto-update/main-move.ts", "lib/git-network.ts"]);
+  });
+});
+
+describe("the open must-ask questions guard", () => {
+  const ask = (title: string, detail: string) =>
+    createAttentionItem({ projectId, severity: "warning", title, detail }).item;
+
+  it("finds an open question only a person decides about work that would reach main", () => {
+    const session = merged(C1);
+    const input = { projectId, from: MAIN, to: C1, chain: [C1], sessionIds: [session] };
+    const item = ask(`Work from ${session} raises the budget`, "It asks to raise the daily budget to $50.");
+    // Only decisions count: mark it as one, as the decision code does.
+    expect(openMustAskQuestions(input)).toEqual([]);
+    patchDecision(item.id);
+    expect(openMustAskQuestions(input)).toEqual([expect.objectContaining({ guard: "open_must_ask_question" })]);
+  });
+
+  it("ignores a question without must-ask words, and one about other work", () => {
+    const session = merged(C1);
+    const input = { projectId, from: MAIN, to: C1, chain: [C1], sessionIds: [session] };
+    patchDecision(ask(`Work from ${session} renames a heading`, "It renames a heading on the page."));
+    patchDecision(ask("Work from s-99999 raises the budget", "It asks to raise the daily budget to $50."));
+    expect(openMustAskQuestions(input)).toEqual([]);
+  });
+
+  it("finds a question that names a commit of the move", () => {
+    const input = { projectId, from: MAIN, to: C1, chain: [C1], sessionIds: [] };
+    patchDecision(ask(`Commit ${C1.slice(0, 8)} adds a deploy key`, "It stores a deploy key in the repository."));
+    expect(openMustAskQuestions(input)).toHaveLength(1);
+  });
+});
+
+/** The guard reads decisions: `kind: "decision"` on the stored item. */
+function patchDecision(item: { id: string } | string): void {
+  const id = typeof item === "string" ? item : item.id;
+  const { getDb } = requireDb();
+  const row = getDb().prepare("SELECT json FROM records WHERE type = ? AND id = ?").get(ATTENTION, id) as { json: string };
+  const value = JSON.parse(row.json) as Record<string, unknown>;
+  getDb().prepare("UPDATE records SET json = ? WHERE type = ? AND id = ?").run(JSON.stringify({ ...value, kind: "decision" }), ATTENTION, id);
+}
+const dbModule = await import("@/lib/db/connection");
+const ATTENTION = "attention_item";
+const requireDb = () => dbModule;
+
+// Real git against a local bare repository: the mirror and its checks, without a network.
+describe.skipIf(process.getuid?.() === 0)("the git side", () => {
+  let root: string;
+  let seed: string;
+  const remote = () => join(root, "remote.git");
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+  const commit = (files: Record<string, string>, message = "change") => {
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(seed, file)), { recursive: true });
+      writeFileSync(join(seed, file), text);
+    }
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", message);
+    return git(seed, "rev-parse", "HEAD");
+  };
+  const connection = { projectId: "p-main-move-git", githubOrg: "o", githubRepoName: "r", accessToken: "tok-main-move-4711", defaultBranch: "main", mode: "real" as const };
+
+  beforeEach(() => {
+    root = makeTempDir("rf-main-move-");
+    vi.stubEnv("RF_GIT_MIRROR_ROOT", join(root, "mirrors-root"));
+    vi.stubEnv("RF_STRICT_PROJECT_USERS", "0");
+    setGitRemoteUrlForTests(() => remote());
+    git(root, "init", "--bare", "-q", "-b", "main", remote());
+    seed = join(root, "seed");
+    git(root, "init", "-q", "-b", "main", seed);
+    commit({ "README.md": "x\n", ".github/workflows/ci.yml": "ci\n" }, "first");
+    git(seed, "push", "-q", remote(), "main");
+    git(seed, "checkout", "-q", "-b", "rf/integration");
+  });
+
+  afterEach(() => {
+    setGitRemoteUrlForTests(undefined);
+    vi.unstubAllEnvs();
+    removeTempDirs();
+  });
+
+  const pushIntegration = () => git(seed, "push", "-q", "-f", remote(), "rf/integration");
+  const remoteMain = () => git(remote(), "rev-parse", "refs/heads/main");
+
+  it("reads the first-parent commits after main and fast-forwards main to one of them, never forced", () => {
+    const base = remoteMain();
+    git(seed, "checkout", "-q", "-b", "rf/session-s-1", "main");
+    commit({ "a.txt": "a\n" }, "session work");
+    git(seed, "checkout", "-q", "rf/integration");
+    git(seed, "merge", "-q", "--no-ff", "--no-edit", "rf/session-s-1");
+    const m1 = git(seed, "rev-parse", "HEAD");
+    const m2 = commit({ "b.txt": "b\n" }, "second");
+    pushIntegration();
+    const inspected = inspectMainMove({ ...connection, source: "rf/integration" });
+    expect(inspected).toEqual({ ok: true, value: { defaultTip: base, sourceTip: m2, chain: [m1, m2] } });
+    expect(fastForwardMain({ ...connection, source: "rf/integration", target: m1, expectedTip: base })).toEqual({ ok: true, value: null });
+    expect(remoteMain()).toBe(m1);
+  });
+
+  it("refuses when main moved since it was checked", () => {
+    const base = remoteMain();
+    const c = commit({ "a.txt": "a\n" });
+    pushIntegration();
+    git(seed, "push", "-q", remote(), `${c}:refs/heads/main`);
+    const result = fastForwardMain({ ...connection, source: "rf/integration", target: c, expectedTip: base });
+    expect(result).toMatchObject({ ok: false, errorDescription: expect.stringContaining("moved on GitHub") });
+  });
+
+  it("refuses a commit that does not contain main's tip", () => {
+    git(seed, "checkout", "-q", "--orphan", "other");
+    const other = commit({ "z.txt": "z\n" });
+    git(seed, "push", "-q", remote(), "other");
+    const result = fastForwardMain({ ...connection, source: "other", target: other, expectedTip: remoteMain() });
+    expect(result).toMatchObject({ ok: false, errorDescription: expect.stringContaining("does not contain its tip") });
+    expect(remoteMain()).not.toBe(other);
+  });
+
+  it("refuses a change to protected files", () => {
+    const base = remoteMain();
+    const c = commit({ ".github/workflows/ci.yml": "ci changed\n" });
+    pushIntegration();
+    const result = fastForwardMain({ ...connection, source: "rf/integration", target: c, expectedTip: base });
+    expect(result).toMatchObject({ ok: false, errorDescription: expect.stringContaining(".github") });
+    expect(remoteMain()).toBe(base);
+  });
+
+  it("refuses when main is not on rf/integration's first-parent line", () => {
+    git(seed, "checkout", "-q", "main");
+    const onMain = commit({ "m.txt": "m\n" }, "on main");
+    git(seed, "push", "-q", remote(), "main");
+    git(seed, "checkout", "-q", "rf/integration");
+    commit({ "i.txt": "i\n" }, "on integration");
+    // main enters only through the second parent.
+    git(seed, "merge", "-q", "--no-ff", "--no-edit", onMain);
+    pushIntegration();
+    const inspected = inspectMainMove({ ...connection, source: "rf/integration" });
+    expect(inspected).toMatchObject({ ok: false, errorDescription: expect.stringContaining("first-parent") });
+  });
+});

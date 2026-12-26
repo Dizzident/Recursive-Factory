@@ -74,9 +74,9 @@ fs.appendFileSync(dir + "/calls.log", tool + " " + args.filter((a) => !a.include
 const say = (text) => { process.stdout.write(text + "\\n"); process.exit(0); };
 if (tool === "compose") {
   if (args[0] === "ps") say(t.missing === args[2] ? "" : args[2] === "app" ? "appid" : "hostid");
-  if (args[0] === "port") { if (t.noPort) process.exit(1); say(t.published); }
   process.exit(0);
 }
+if (args[0] === "port") { if (t.noPort || args[1] !== "appid" || args[2] !== "3000/tcp") process.exit(1); say(t.published); }
 if (args[0] === "inspect") {
   const format = args[2];
   if (format === "{{.Image}}") say("sha256:abc");
@@ -88,7 +88,7 @@ const at = args.indexOf("-e");
 const [snippet, address, port] = args.slice(at + 1);
 const run = args[0] === "run";
 if (!run && t.exec) { process.stdout.write(t.exec.output); process.exit(t.exec.status); }
-if (!run && t.publishedExec && t.published === address + ":" + port) { process.stdout.write(t.publishedExec.output); process.exit(t.publishedExec.status); }
+if (!run && t.publishedExec && t.published.split("\\n").includes(address + ":" + port)) { process.stdout.write(t.publishedExec.output); process.exit(t.publishedExec.status); }
 const sources = run ? [args[args.indexOf("--network") + 1]] : t.hostNetworks;
 let reachable = false;
 let name = "127.0.0.1";
@@ -112,7 +112,7 @@ function fakes(topology: Topology) {
     chmodSync(join(dir, tool), 0o755);
   }
   return {
-    env: { PATH: process.env.PATH, COMPOSE: join(dir, "compose"), DOCKER: join(dir, "docker") } as unknown as NodeJS.ProcessEnv,
+    env: { PATH: process.env.PATH, COMPOSE: join(dir, "compose"), DOCKER: join(dir, "docker"), RF_DEPLOY_LOCK: join(dir, "deploy.lock") } as unknown as NodeJS.ProcessEnv,
     calls: () => readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n")
   };
 }
@@ -173,8 +173,10 @@ describe("the agent host network check", { timeout: 60_000 }, () => {
     ["inspect gives the app no address", { noAddress: true }, /FAIL: docker inspect gave no address/],
     ["inspect gives the app no network", { appNetworks: [] }, /FAIL: docker inspect gave no network/],
     ["inspect gives the agent host no gateway", { noGateway: true }, /FAIL: docker inspect gave no gateway/],
-    ["compose cannot tell the published port", { noPort: true }, /FAIL: compose could not tell/],
-    ["compose reports port 0", { published: ":0" }, /FAIL: compose gave no published address/],
+    ["docker cannot tell the published port", { noPort: true }, /FAIL: docker could not tell/],
+    ["docker reports port 0", { published: ":0" }, /FAIL: docker gave no published address/],
+    ["docker reports no address", { published: "" }, /FAIL: docker gave no published address/],
+    ["the port is published on two ports", { published: "127.0.0.1:3100\n10.67.67.251:3000" }, /FAIL: the app's port is published on more than one port/],
     ["docker exec fails", { exec: { output: "", status: 1 } }, /FAIL: .*did not run or gave no network result/],
     ["the probe times out after printing", { exec: { output: "BLOCKED ECONNREFUSED\n", status: 124 } }, /FAIL: .*did not run/],
     ["the probe prints something else", { exec: { output: "hello\n", status: 0 } }, /FAIL: .*did not run or gave no network result/],
@@ -202,6 +204,29 @@ describe("the one published address the project owner accepted", { timeout: 60_0
     // Every other probe still ran and expected what it did before.
     expect(result.out).toContain(`PASS: agent host cannot reach the app (${APP_IP} port 3000): BLOCKED`);
     expect(result.out).toContain(`PASS: agent host cannot reach the published port through its gateway (${GATEWAY} port 3100): BLOCKED`);
+  });
+
+  it("passes with the accepted address and loopback on the same port, which compose publishes when RF_HOST_BIND names it", () => {
+    const result = check({ ...ACCEPTED, published: "10.67.67.251:3100\n127.0.0.1:3100" });
+    expect(result.out).not.toContain("FAIL");
+    expect(result.status).toBe(0);
+    expect(result.out).toContain("PASS: the project owner accepted that the agent host may reach the published address (10.67.67.251 port 3100): CONNECTED");
+    // Loopback is not probed from the host: it cannot be reached from a container. The gateway probe covers the port.
+    expect(result.out).not.toContain("(127.0.0.1 port 3100)");
+    expect(result.out).toContain(`PASS: agent host cannot reach the published port through its gateway (${GATEWAY} port 3100): BLOCKED`);
+  });
+
+  it("still fails when another address is published beside loopback and connects", () => {
+    const result = check({ published: "127.0.0.1:3100\n10.67.67.250:3100", publishedReachable: true });
+    expect(result.status).toBe(1);
+    expect(result.out).toMatch(/^FAIL: agent host cannot reach the published address \(10\.67\.67\.250 port 3100\): CONNECTED$/m);
+  });
+
+  it("probes every non-loopback address, the accepted one and another", () => {
+    const result = check({ published: "10.67.67.251:3100\n10.67.67.250:3100\n127.0.0.1:3100", publishedReachable: true });
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("(10.67.67.251 port 3100): CONNECTED");
+    expect(result.out).toMatch(/^FAIL: agent host cannot reach the published address \(10\.67\.67\.250 port 3100\): CONNECTED$/m);
   });
 
   it("also passes when the accepted address is blocked", () => {

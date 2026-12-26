@@ -24,6 +24,7 @@ import {
   splitOversizedPlan,
   waitForPlanningForTests
 } from "@/lib/autonomy/dispatcher";
+import { listOperatorCommits } from "@/lib/auto-update/main-move";
 import { failureCount } from "@/lib/autonomy/guards";
 import { areNewTasksHeld, holdNewTasks, holdTasksForRollback, releaseNewTasks, ROLLBACK_HOLD_UNTIL } from "@/lib/dispatch/pause";
 import { runProjectPass } from "@/lib/dispatch/pass";
@@ -306,6 +307,20 @@ describe("going back to a version without the switch", () => {
       expect(holdOf(free.id).until).toBe(ROLLBACK_HOLD_UNTIL);
       patchImprovementTask(free.id, { dispatchState: "planning" });
       expect(run()).toMatchObject({ status: 2, stdout: expect.stringContaining("NOT YET: 1 task(s) have a plan") });
+      // The host updater's rollback: every project holds new tasks afterwards, the ones that did not before included.
+      releaseNewTasks(PROJECT);
+      patchImprovementTask(free.id, { dispatchState: undefined });
+      const holdAll = spawnSync(process.execPath, [bundle.holdForRollback, "--hold-all"], { encoding: "utf8", env: process.env, timeout: 60_000 });
+      expect(holdAll).toMatchObject({ status: 0, stdout: expect.stringContaining(`${PROJECT}: new tasks are now held.`) });
+      expect(areNewTasksHeld(PROJECT)).toBe(true);
+      expect(holdOf(free.id).until).toBe(ROLLBACK_HOLD_UNTIL);
+      // The operator's record of a commit the app may move main over (lib/auto-update/main-move.ts), bundled the same way.
+      const commit = "c".repeat(40);
+      const recorded = spawnSync(process.execPath, [bundle.recordMainCommit, PROJECT, commit, "a", "hand", "fix"], { encoding: "utf8", env: process.env, timeout: 60_000 });
+      expect(recorded).toMatchObject({ status: 0, stdout: expect.stringContaining(`${PROJECT}: recorded ${commit}`) });
+      expect(listOperatorCommits(PROJECT)).toEqual([expect.objectContaining({ commit, note: "a hand fix" })]);
+      expect(spawnSync(process.execPath, [bundle.recordMainCommit, PROJECT, "abc", "x"], { encoding: "utf8", env: process.env, timeout: 60_000 }).status).toBe(1);
+      expect(spawnSync(process.execPath, [bundle.recordMainCommit, PROJECT], { encoding: "utf8", env: process.env, timeout: 60_000 }).status).toBe(64);
     } finally {
       bundle.remove();
     }

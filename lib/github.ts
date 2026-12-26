@@ -380,6 +380,8 @@ export interface GithubWorkflowRunSummary {
   url: string;
   /** 1, or higher after the run was run again under the same id. */
   attempt: number;
+  /** The workflow file the run comes from, such as `.github/workflows/ci.yml`; empty when GitHub did not say. */
+  path?: string;
 }
 
 export type GithubReadFailure = { ok: false; reason: string; rateLimited?: true };
@@ -403,6 +405,8 @@ export async function fetchGithubWorkflowRuns(input: {
   limit?: number;
   status?: "completed";
   event?: "push";
+  /** Only runs of exactly this commit. */
+  headSha?: string;
 }): Promise<{ ok: true; runs: GithubWorkflowRunSummary[] } | GithubReadFailure> {
   const query = new URLSearchParams({ per_page: String(input.limit ?? 5) });
   for (const key of ["branch", "status", "event"] as const) {
@@ -410,6 +414,9 @@ export async function fetchGithubWorkflowRuns(input: {
     if (value) {
       query.set(key, value);
     }
+  }
+  if (input.headSha) {
+    query.set("head_sha", input.headSha);
   }
   try {
     const response = await fetch(actionsUrl(input.owner, input.name, `runs?${query.toString()}`), {
@@ -433,6 +440,7 @@ export async function fetchGithubWorkflowRuns(input: {
         created_at?: string;
         html_url?: string;
         run_attempt?: number;
+        path?: string;
       }>;
     };
     return {
@@ -449,7 +457,8 @@ export async function fetchGithubWorkflowRuns(input: {
         event: run.event ?? "",
         createdAt: run.created_at ?? "",
         url: run.html_url ?? "",
-        attempt: run.run_attempt ?? 1
+        attempt: run.run_attempt ?? 1,
+        path: typeof run.path === "string" ? run.path : ""
       }))
     };
   } catch (error) {

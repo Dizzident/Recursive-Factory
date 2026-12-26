@@ -7,6 +7,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# One deploy at a time, and none beside the host updater (docs/HOST_UPDATER.md), which takes the same lock. Run the
+# deploy from the checkout the updater deploys from, or the two do not see each other's lock.
+DEPLOY_LOCK="${RF_DEPLOY_LOCK:-.data/deploy.lock}"
+mkdir -p -- "$(dirname -- "$DEPLOY_LOCK")"
+exec 8>>"$DEPLOY_LOCK"
+if ! flock -n 8; then
+  echo "ERROR: another deploy or the host updater is running (lock $DEPLOY_LOCK). Nothing was changed; try again later." >&2
+  exit 1
+fi
+
 COMPOSE="${COMPOSE:-docker compose}"
 DRAIN_TURN_TIMEOUT="${DRAIN_TURN_TIMEOUT:-600}"
 READY_TIMEOUT="${READY_TIMEOUT:-120}"
@@ -58,4 +68,5 @@ if ! COMPOSE="$COMPOSE" "${NETWORK_CHECK[@]}"; then
   echo "        To run the check again: ${NETWORK_CHECK[*]}" >&2
   exit 1
 fi
+echo "If the host updater is installed, record this version on the server: recursive-factory-updater --record-deployed <the commit you deployed>"
 echo "Done: agent host updated, conversations resumed, agent host network check passed (path to the app reduced, not closed)."

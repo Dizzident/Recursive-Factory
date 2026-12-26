@@ -1361,3 +1361,12 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] Person: decide whether to switch the trial on, and its limits on cost
 - [ ] Before any go-live: keep must-ask questions from the delegate by another means than words; 24 of 30 (80%) in new wording got through (gap 97)
 - [ ] Person: after at least two days of the trial, decide whether the delegate may ever answer; nothing for that is built
+
+## Unattended updates (operator, 2026-12-26)
+
+- [x] The app moves `main` itself, at most hourly and never forced, over recorded merges and operator-recorded commits that passed GitHub CI, with a place for the must-ask guards (`lib/auto-update/main-move.ts`, `docs/decisions/0061-unattended-updates.md`; `tests/main-move.test.ts`)
+- [x] The host updater deploys tested `main` as the operator's account: backup, build, health checks, watch, rollback, crash recovery, pruning, held server files (`scripts/host-updater.sh`; `tests/host-updater.test.ts`)
+- [x] The app starts nothing new while the updater waits, shows the updates and their reasons, raises one notice per failure and puts one line in the digest (`lib/host-updater/`, `lib/auto-update/digest.ts`; `tests/host-updater-status.test.tsx`, `tests/host-updater-quiesce.test.ts`)
+- [x] The app also listens on 127.0.0.1 when `RF_HOST_BIND` names another address; the network check reads every published address (`docker-compose.yml`, `scripts/check-agent-host-network.sh`; `tests/agent-host-network.test.ts`)
+- [ ] Operator: deploy this version by hand once, then install the updater as in `docs/HOST_UPDATER.md`; not run from a session
+- [ ] Person: allow the app's GitHub token to push `main` if branch protection refuses it; the app raises a notice when GitHub refuses

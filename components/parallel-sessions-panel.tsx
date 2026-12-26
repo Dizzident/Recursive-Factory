@@ -1,6 +1,7 @@
 import Link from "next/link";
 
-import type { UpdaterOutcome } from "@/lib/host-updater/status";
+import { FAILURE_TEXT } from "@/lib/host-updater/status";
+import type { UpdateRecord, UpdaterOutcome } from "@/lib/host-updater/status";
 import type { ParallelSummary } from "@/lib/parallel/summary";
 import { formatSeconds, INTEGRATION_STATUS_LABELS } from "@/lib/session-status";
 
@@ -13,22 +14,50 @@ const INTEGRATION_LABEL: Record<ParallelSummary["integration"]["status"], string
 
 /** One sentence per outcome of the host updater; its colour always comes with these words. */
 export const UPDATER_MESSAGES: Record<UpdaterOutcome, { tone: "text-muted" | "text-warning" | "text-danger"; text: string }> = {
-  up_to_date: { tone: "text-muted", text: "No new version on the server." },
-  busy: { tone: "text-muted", text: "Skipped for now: the app is busy. The updater tries again in 15 minutes." },
-  integration_attention: { tone: "text-warning", text: "Waiting: the integration branch needs attention. See Integration branch above." },
+  up_to_date: { tone: "text-muted", text: "The server runs the newest tested version of main." },
+  busy: { tone: "text-muted", text: "A newer version waits until no agent turn, merge, review or planning is running. The updater looks every 5 minutes." },
+  quiescing: { tone: "text-warning", text: "A newer version waits: the app starts no new work until the running turns end, for at most 90 minutes." },
+  gave_up_waiting: { tone: "text-warning", text: "The app did not become idle in time, so it starts new work again. The updater asks again in 3 hours." },
+  updating: { tone: "text-muted", text: "The server is being updated now. The app is away for about a minute while the new version starts." },
+  rolled_back: { tone: "text-danger", text: "The last update failed and the earlier version runs again. The updater waits for a newer commit on main; the notice says why." },
+  stopped_after_failures: { tone: "text-danger", text: "Automatic updates stopped after three failed updates in a row. A person clears them on the server, see docs/HOST_UPDATER.md." },
+  needs_person: { tone: "text-warning", text: "A newer version changes files that run on the server itself. A person accepts it on the server, see docs/HOST_UPDATER.md." },
+  ci_waiting: { tone: "text-muted", text: "A newer version waits for GitHub CI to pass on exactly that commit." },
+  ci_failed: { tone: "text-warning", text: "GitHub CI did not pass on the newest commit of main, so it is not deployed. The updater waits for a newer commit." },
+  github_unreachable: { tone: "text-warning", text: "The updater could not reach GitHub, so it did nothing. It tries again in 5 minutes." },
+  switched_off: { tone: "text-warning", text: "Automatic updates are switched off on the server, see docs/HOST_UPDATER.md." },
+  policy_off: { tone: "text-muted", text: "Automatic updates are off: Deploying is set to Ask me on the Autonomy page." },
   no_record: { tone: "text-warning", text: "Waiting: the updater does not know which version is running. Record it on the server, see docs/HOST_UPDATER.md." },
-  update_waiting: { tone: "text-warning", text: "A newer version is waiting. The updater only reports: deploy it by hand, see docs/HOST_UPDATER.md." },
-  integration_unavailable: {
-    tone: "text-warning",
-    text: "The integration branch has work the server does not have yet, so the updater cannot compare the two. Update the server by hand, see docs/HOST_UPDATER.md."
-  },
+  hand_deploy_seen: { tone: "text-warning", text: "The running version was changed by hand, so the updater waits. Record it on the server, see docs/HOST_UPDATER.md." },
+  main_rewritten: { tone: "text-danger", text: "main no longer contains the running version. The updater never goes back by itself; a person decides, see docs/HOST_UPDATER.md." },
+  disk_low: { tone: "text-danger", text: "Not enough free disk space for an update, so none was started. Free some space on the server." },
   check_failed: { tone: "text-danger", text: "The updater could not check the app or the server, so it did nothing. Read its log on the server, see docs/HOST_UPDATER.md." }
 };
 
 const utcMinute = (time: string) => `${time.slice(0, 16).replace("T", " ")} UTC`;
 
-function ServerUpdates({ status }: { status: ParallelSummary["updater"] }) {
+const RESULT_TEXT: Record<UpdateRecord["result"], string> = {
+  deployed: "deployed",
+  rolled_back: "rolled back",
+  rollback_failed: "failed, and the earlier version did not come back",
+  aborted: "not started"
+};
+
+/** One line per update: when, from which commit to which, and why one did not go through. */
+function UpdateLine({ record }: { record: UpdateRecord }) {
+  const extras = [record.hostUpdated ? "agent host replaced too" : "", record.dataRestored ? `database put back to the backup; later records kept in ${record.savedCopy}` : ""].filter(Boolean);
+  return (
+    <li className={record.result === "deployed" ? "text-muted" : "text-danger"}>
+      {utcMinute(record.startedAt)}: {record.from.slice(0, 7)} to {record.to.slice(0, 7)}, {RESULT_TEXT[record.result]}
+      {record.reason ? `: ${FAILURE_TEXT[record.reason]}` : ""}
+      {extras.length ? ` (${extras.join("; ")})` : ""}
+    </li>
+  );
+}
+
+function ServerUpdates({ status, history }: { status: ParallelSummary["updater"]; history: ParallelSummary["updaterHistory"] }) {
   if (!status || status.state === "missing") return null;
+  const updates = history?.state === "history" ? history.updates.slice(0, 5) : [];
   return (
     <div>
       <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Server Updates</h3>
@@ -49,6 +78,8 @@ function ServerUpdates({ status }: { status: ParallelSummary["updater"] }) {
           </p>
         </>
       )}
+      {history?.state === "rejected" ? <p className="mt-1 text-xs text-muted">The list of updates could not be read.</p> : null}
+      {updates.length ? <ul className="mt-1 space-y-0.5 text-xs">{updates.map((record) => <UpdateLine key={record.id} record={record} />)}</ul> : null}
     </div>
   );
 }
@@ -202,7 +233,7 @@ export function ParallelSessionsPanel({ projectId, summary }: { projectId: strin
         </div>
       ) : null}
 
-      <ServerUpdates status={summary.updater} />
+      <ServerUpdates status={summary.updater} history={summary.updaterHistory} />
     </article>
   );
 }

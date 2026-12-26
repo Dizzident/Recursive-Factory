@@ -3,7 +3,7 @@
 - **Status:** proposed
 - **Date:** 2026-12-25
 
-Task it-890. Design only: nothing is built and no person has accepted any loosening below. Merging this record files its slices as tasks and accepts nothing. Would amend 0032 (merge review) and 0040 (give-way).
+Task it-890. Design only: nothing is built and no person has accepted any loosening below. **Since 2026-12-26, `0061-unattended-updates.md` replaces the default-branch fast-forward (slices 5 and 6) and the deploy window (slice 2): the project owner accepted that the app moves `main` and that the server updates itself.** Merging this record files its slices as tasks and accepts nothing. Would amend 0032 (merge review) and 0040 (give-way).
 
 ## Context
 

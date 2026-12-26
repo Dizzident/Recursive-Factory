@@ -441,7 +441,9 @@ export const GATE_CODE_FILES: readonly string[] = [
   "lib/delegate/shadow.ts",
   "lib/delegate/agreement.ts",
   "lib/integration.ts",
-  "lib/workflows/steps/delivery.ts"
+  "lib/workflows/steps/delivery.ts",
+  // Decides whether the default branch moves without a person (docs/decisions/0061-unattended-updates.md).
+  "lib/auto-update/main-move.ts"
 ];
 
 export function changesGateCode(paths: readonly string[]): boolean {

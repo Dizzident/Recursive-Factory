@@ -44,7 +44,7 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0032-review-at-integration.md` | The merged change is reviewed before `rf/integration` moves; held work is only sent back or kept out |
 | `0033-attention-repeats.md` | Repeats in the attention inbox fold on an identical title and keep the earlier text |
 | `0034-developer-profile.md` | A per-project developer profile limits languages and adds rules; it only adds strictness, and only administrators loosen it |
-| `0035-host-updater-report-only.md` | The script on the server only reports whether a newer version waits; a person still merges and deploys |
+| `0035-host-updater-report-only.md` | Superseded by 0061. The script on the server only reported whether a newer version waits |
 | `0036-team-manager.md` | A Team Manager finds stuck work; its own runs act only through a capped, closed list; it also owns the change delivery and incident workflows |
 | `0037-serialise-numbered-documents.md` | Sessions whose plans change the threat model, the decision records or an instruction file run one at a time, and integration hands back a gap or record number the branch doubled |
 | `0038-security-verdict-on-weakenings.md` | The word match on security documents is a hint; Security's verdict per file sends a weakening to a person |
@@ -58,7 +58,7 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0046-marked-reversals-and-commit-match.md` | A request marked as reversing an earlier one goes to a person; finished work is accepted on its own only when every reviewing owner saw the checked commit; nothing is merged or narrowed; since 2026-12-26 requests go back before another owner's question for a person, which is kept and asked later |
 | `0047-review-screenshots-not-built.md` | Review screenshots are not built yet: only a switch fixed to off; four weakenings are accepted for later tasks, which each need a person's approval |
 | `0048-finished-review-reuse-shadow-mode.md` | A merge review logs whether the finished-work review could have been reused; the owners are still asked and nothing is skipped |
-| `0049-release-manager.md` | Proposed, not built: an opt-in Release Manager owner does routine release work by code; each loosening is fixed off, accepted by nobody |
+| `0049-release-manager.md` | Proposed, not built: an opt-in Release Manager owner does routine release work by code; each loosening is fixed off, accepted by nobody; its fast-forward and deploy window are replaced by 0061 |
 | `0050-numbered-documents-three-at-once.md` | Up to three sessions at once may change the threat model or the decision records; instruction files still take one at a time |
 | `0051-decide-by-risk-level.md` | Proposed: trivial, moderate and serious levels with an app floor that Security can only raise; an intent document a person accepts; nothing is built or accepted yet |
 | `0052-disk-alert-per-filesystem.md` | The app's disk alert keeps one keyed item per filesystem and a closed item quiets only what it names; playbook key matching is not built |
@@ -67,3 +67,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0055-session-end-reason.md` | Why a failed session ended is stored apart from `closedReason`, so a rejected or stopped session is worded neutrally and stays restartable; the project's success rate counts it as a failure, the sessions playbook does not count a rejected plan as one |
 | `0056-change-log-words.md` | At finished work and merge review, Security's verdict can clear a change-log line that says weaken or loosen; plans still ask |
 | `0058-delegate-trial.md` | Proposed: an AI proposes answers to routine questions to measure agreement; it cannot answer and is off by default; a words check holds back only some must-ask questions, so how it treats them is measured |
+| `0061-unattended-updates.md` | The app fast-forwards `main` to tested work at most hourly, and a timer of the operator's account deploys tested `main` with backup, health checks and rollback; accepted by the project owner on 2026-12-25 and 2026-12-26 |

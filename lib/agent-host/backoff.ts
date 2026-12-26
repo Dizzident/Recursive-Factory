@@ -1,4 +1,5 @@
 import { backoffDelayMs } from "@/lib/agent-host/client";
+import { isUpdateQuiesced } from "@/lib/host-updater/quiesce";
 
 /**
  * Shared retry pacing for the app's background work (autopilot recovery, dispatcher) while the agent host is
@@ -33,9 +34,12 @@ export function noteHostReachable(): void {
   current.nextAttemptAt = 0;
 }
 
-/** False while the backoff window after an unreachable host is still open. */
+/**
+ * False while the backoff window after an unreachable host is still open, and while the host updater asks the app to
+ * start nothing new (lib/host-updater/quiesce.ts): recovery and the dispatcher then resume and start nothing.
+ */
 export function mayAttemptHostWork(now: number = Date.now()): boolean {
-  return now >= state().nextAttemptAt;
+  return now >= state().nextAttemptAt && !isUpdateQuiesced(now);
 }
 
 export function hostBackoffSnapshot(): { failures: number; nextAttemptAt: number } {
@@ -51,10 +55,13 @@ export function noteHostDraining(draining: boolean, now: number = Date.now()): v
   globalDrain.__rfHostDrainingSince = draining ? (globalDrain.__rfHostDrainingSince ?? now) : undefined;
 }
 
-/** True while the agent host is being updated and takes no message, for at most half an hour. */
+/**
+ * True while the agent host is being updated and takes no message, for at most half an hour, and while the host updater
+ * asks the app to start nothing new: no new check of finished work starts, so none sends work back to an agent.
+ */
 export function isHostDraining(now: number = Date.now()): boolean {
   const since = globalDrain.__rfHostDrainingSince;
-  return since !== undefined && now - since < MAX_DRAIN_MS;
+  return (since !== undefined && now - since < MAX_DRAIN_MS) || isUpdateQuiesced(now);
 }
 
 export function resetHostBackoffForTests(): void {

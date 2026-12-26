@@ -23,6 +23,7 @@ import { LIST_SPECS, parseListParams } from "@/lib/list-query";
 import { memberScope } from "@/lib/list-scope";
 import { getProjectById, getProjectMaxParallelSessions, getSystemSettings, listUsers, pageAuditEntries } from "@/lib/mock-db";
 import { PARALLEL_SESSIONS_NOTE } from "@/lib/parallel/limits";
+import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import { markTrialQuestionAction, savePolicyAction, saveParallelSessionsAction, setDelegateTrialAction, setDispatchPauseAction } from "./actions";
 
 const SELECT = "rf-input";
@@ -363,7 +364,9 @@ export default async function AutonomyPage({
                     <option value="ask">Ask me</option>
                     <option value="auto">Automatically</option>
                   </select>
-                  <span className="ml-2 text-xs text-muted">Saved only; the app does not merge yet.</span>
+                  <span className="ml-2 text-xs text-muted">
+                    Automatically: the app moves the main branch itself, at most hourly and never forced, to work of rf/integration that passed its checks and GitHub CI.
+                  </span>
                 </td>
               </tr>
               <tr>
@@ -373,7 +376,11 @@ export default async function AutonomyPage({
                     <option value="ask">Ask me</option>
                     <option value="auto">Automatically</option>
                   </select>
-                  <span className="ml-2 text-xs text-muted">Saved only; the app does not deploy yet.</span>
+                  <span className="ml-2 text-xs text-muted">
+                    {projectId === TEMPLATE_PROJECT_ID
+                      ? "Automatically: the server installs a newer main that passed CI by itself, once the host updater is installed. Ask me stops it."
+                      : "Saved only; the app deploys only its own server."}
+                  </span>
                 </td>
               </tr>
               <tr>

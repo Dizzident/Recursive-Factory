@@ -10,7 +10,7 @@ Recursive Factory is a web app (Next.js, React, TypeScript, SQLite) in which peo
 2. **The web app owns no conversation process.** Execution sessions run in the agent host, so a web restart or deploy does not touch them (`lib/agent-host/session-link.ts`). Short read-only one-shots still run in the app (`lib/claude/one-shot.ts`).
 3. **Project code runs as the project's Unix user** with app secrets stripped (`lib/project-user-runtime.ts`). The one exception is git that carries a GitHub key, which runs as `rf-git` and never inside a checkout (`../decisions/0010-authenticated-git-as-separate-user.md`).
 4. **Only the app talks to GitHub with credentials** (`lib/git-runtime.ts`, `lib/git-network.ts`).
-5. **Each session works in its own git worktree**; accepted work is combined on `rf/integration`. The app does not merge into the default branch (`lib/integration.ts`).
+5. **Each session works in its own git worktree**; accepted work is combined on `rf/integration` (`lib/integration.ts`). The app moves the default branch only by an unforced fast-forward to tested work of `rf/integration`, when the project's rule allows it (`lib/auto-update/main-move.ts`, `../decisions/0061-unattended-updates.md`).
 6. **The app asks a person only through decision requests** (`lib/autonomy/decisions.ts`), and hard stops always ask (`lib/autonomy/policy.ts`).
 
 ## Processes
@@ -59,7 +59,8 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 | `lib/claude/permission-requests.ts` | tool permissions with no browser attached: the owner's decision, one-time delivery, cleanup |
 | `lib/related-work.ts` | the related-work section of planner and builder prompts: other sessions' ids and planned paths, recent commit ids, no titles or subjects |
 | `app/api/changes`, `components/live-refresh.tsx` | the change check open pages poll, and the refetch when it moves (`../decisions/0029-live-refresh-change-counters.md`) |
-| `scripts/host-updater.sh`, `scripts/host-updater-state.mjs`, `lib/host-updater/` | the report-only host updater: a root script on the server, the read-only helper it runs in the app container, and the reader of its report |
+| `scripts/host-updater.sh`, `scripts/host-updater-state.mjs`, `lib/host-updater/` | the host updater: a script of the operator's account on the server that deploys tested `main` and rolls back, the read-only helper it runs in the app container, and the app's reader of its status, history and quiesce request |
+| `lib/auto-update/` | the app's move of the default branch (`main-move.ts`) and the digest line about automatic updates |
 | `lib/logging/`, `lib/scheduler.ts`, `lib/startup.ts`, `lib/feedback/` | logging, scheduled jobs, boot, user feedback |
 | `scripts/` | container entrypoint, data upgrade check, agent host, operator deploy scripts and maintenance check (`build-agent-host.mjs` bundles the host, its control tool and the check) |
 | `tests/` | Vitest suite |
@@ -74,6 +75,6 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 5. **Check**: clean tree, commits, `npm run typecheck`, `npm test`, `npm run lint` (if the project has it), then owner review (`lib/autonomy/finished-work.ts`).
 6. **Accept**: the session is completed, its branch pushed, its reflection queued (`lib/session-lifecycle.ts`).
 7. **Integrate**: with a parallel limit above 1, the branch is merged, the merged change reviewed and checked, and only then is `rf/integration` moved to it (`lib/integration.ts`, `lib/integration-review.ts`).
-8. **Merge and deploy**: a person merges into the default branch; the operator deploys (`scripts/deploy-web.sh`, `scripts/deploy-agent-host.sh`). A timer on the server may run the host updater, which only reports whether a newer version waits (`../HOST_UPDATER.md`, `../decisions/0035-host-updater-report-only.md`).
+8. **Merge and deploy**: the app fast-forwards the default branch to work that passed its checks and GitHub CI, when the rule allows it, or a person merges. The host updater on the server deploys a newer `main` that passed CI when the app is idle, and goes back after a failed check (`../HOST_UPDATER.md`, `../decisions/0061-unattended-updates.md`); the operator can still deploy by hand (`scripts/deploy-web.sh`, `scripts/deploy-agent-host.sh`).
 
 Details: `flows.md`.
