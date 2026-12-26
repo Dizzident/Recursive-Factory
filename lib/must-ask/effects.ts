@@ -652,8 +652,10 @@ function printedSecrets(tokens: readonly Token[]): string[] {
     if (tokens[open]?.text !== "(") return [];
     const close = closingOf(tokens, open);
     worked(close - open);
-    if (token.text === "fetch" && texts(tokens.slice(open + 1, open + 2)).some((text) => OWN_SERVICES.test(text))) return [];
-    return heldIn(open + 1, close) ? [plainText(tokens.slice(at, close + 1))] : [];
+    const signIn = token.text === "fetch" && texts(tokens.slice(open + 1, open + 2)).some((text) => OWN_SERVICES.test(text)) ? tokens.findIndex((part, index) => index > open && index < close && part.text === "headers" && tokens[index + 1]?.text === ":") : -1;
+    // Its headers are left out; the address and the text sent there are not.
+    const shown = signIn < 0 ? heldIn(open + 1, close) : heldIn(open + 1, signIn) || heldIn(signIn + 2 + valueAfter(tokens, signIn + 2).length, close);
+    return shown ? [plainText(tokens.slice(at, close + 1))] : [];
   });
 }
 

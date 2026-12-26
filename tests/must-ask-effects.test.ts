@@ -108,6 +108,8 @@ const ASKS: Row[] = [
   ["a key taken out of the settings by name", "lib/a.ts", "", "const { SESSION_SECRET } = process.env;\nlogger.info(SESSION_SECRET);", ["credentials print"]],
   ["a key taken out under another name", "lib/a.ts", "", "const { SESSION_SECRET: x } = process.env;\nlogger.info(x);", ["credentials print"]],
   ["a key as the answer to a request", "lib/a.ts", "", "return new Response(process.env.SESSION_SECRET);", ["credentials print"]],
+  ["a key in the text sent to the service it is for", "lib/a.ts", "", 'fetch("https://api.github.com/gists", { headers: { a: "b" }, body: process.env.GITHUB_TOKEN });', ["credentials print"]],
+  ["a key in the text sent before the headers", "lib/a.ts", "", 'fetch("https://api.github.com/gists", { body: process.env.GITHUB_TOKEN, headers: { a: "b" } });', ["credentials print"]],
   ["a key in an error", "lib/a.ts", "", "throw new Error(process.env.SESSION_SECRET);", ["credentials print"]],
   ["a key shown on a page", "components/a.tsx", "", "export const A = () => <p>Key: {process.env.SESSION_SECRET}</p>;", ["credentials print"]],
   ["a key for one more container", "docker-compose.yml", COMPOSE("    environment:\n      SESSION_SECRET: ${SESSION_SECRET}\n"), COMPOSE("    environment:\n      SESSION_SECRET: ${SESSION_SECRET}\n", "  host:\n    image: host\n    network_mode: none\n    environment:\n      SESSION_SECRET: ${SESSION_SECRET}\n"), ["credentials handed-key"]],
