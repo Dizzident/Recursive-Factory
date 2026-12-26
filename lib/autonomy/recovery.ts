@@ -127,7 +127,7 @@ function askResumeSpend(session: Session, title: string, spend: GateOutcome, now
     options: [
       { id: "retry", label: "Allow it", description: "Restart the agent this once." },
       { id: "later", label: "Not now", description: "Leave the work paused." },
-      { id: "stop", label: "Stop this work", description: "Mark the session as failed." }
+      { id: "stop", label: "Stop this work", description: "The session will show as Stopped. Nothing is published." }
     ],
     ruleId: spend.ruleId,
     link: `/projects/${projectId}/sessions/${sessionId}`,
@@ -208,10 +208,10 @@ export async function recoverInterruptedSessions(deps: RecoveryDeps = {}): Promi
         dedupeKey: `resume:${session.id}:${attempts}`,
         title: `Work was interrupted: ${title}`,
         question: "This work stopped when the app restarted and the app could not pick it up again. What should it do?",
-        context: `${reason}\n\nIt tried ${attempts} time${attempts === 1 ? "" : "s"} (your limit is ${rules.escalation.maxFailures}). Trying again resumes the agent where it stopped; stopping marks the session failed and publishes nothing.`,
+        context: `${reason}\n\nIt tried ${attempts} time${attempts === 1 ? "" : "s"} (your limit is ${rules.escalation.maxFailures}). Trying again resumes the agent where it stopped; after stopping, the session will show as Stopped and nothing is published.`,
         options: [
           { id: "retry", label: "Try again", description: "Resume the agent from where it stopped." },
-          { id: "stop", label: "Stop this work", description: "Mark the session as failed." }
+          { id: "stop", label: "Stop this work", description: "The session will show as Stopped. Nothing is published." }
         ],
         ruleId: "escalation",
         link,

@@ -22,7 +22,7 @@ import {
   pageSessions
 } from "@/lib/mock-db";
 import { isSlotReserved, planWaitsForPerson } from "@/lib/parallel/capacity";
-import { sessionStatusLabel } from "@/lib/session-status";
+import { sessionStatusLabel, STOP_ALREADY_FAILED_OUTCOME, STOP_CLOSED_OUTCOME, STOP_COMPLETED_OUTCOME, STOPPED_OUTCOME } from "@/lib/session-status";
 import { tokensForRuns } from "@/lib/workflows/view/model";
 import { workflowSnapshot } from "@/lib/workflows/view/snapshot";
 
@@ -111,6 +111,18 @@ export default async function DashboardPage({
       {params.decision === "unchanged" ? (
         <p role="status" className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">
           Nothing was changed, because the situation is different now. The plan is still as it was.
+        </p>
+      ) : params.decision === "stop_already_failed" || params.decision === "stop_closed" ? (
+        <p role="status" className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">
+          {params.decision === "stop_closed" ? STOP_CLOSED_OUTCOME : STOP_ALREADY_FAILED_OUTCOME}
+        </p>
+      ) : params.decision === "stop_completed" ? (
+        <p role="status" className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">
+          {STOP_COMPLETED_OUTCOME}
+        </p>
+      ) : params.decision === "stopped" ? (
+        <p role="status" className="border border-success bg-success/10 px-3 py-2 text-sm text-success">
+          {STOPPED_OUTCOME}
         </p>
       ) : params.decision ? (
         <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">
