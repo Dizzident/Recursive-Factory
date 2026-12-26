@@ -72,6 +72,8 @@ export const plan = guarded(async ({ run, deps }, bag) => {
   const planned = await planBatch(run.projectId, bag.launch.tasks, deps.dispatch, bag.launch.hooks);
   if (!planned.ok) {
     bag.launchResult = planned.result;
+    // Held since the batch was chosen: no plan was tried, so none failed.
+    if (planned.result.heldBack) return { status: "skipped", detail: planned.reason, endRun: true };
     return { status: "done", outcome: "failed", summary: planned.reason };
   }
   updateRun(run.id, (fresh) => void (fresh.subject.sessionId = planned.session.id));
@@ -185,7 +187,7 @@ export const checks = guarded(async (context, bag) => {
   return {
     status: "done",
     outcome: "pass",
-    summary: `${inspection.commitsAhead} commit(s) on ${inspection.branch || "(unknown)"}; ${inspection.clean ? "clean" : "unsaved changes"}; type check ${result("typecheck")}; tests ${result("tests")}; lint ${result("lint")}.`,
+    summary: `${inspection.commitsUnknown ? "an unknown number of" : inspection.commitsAhead} commit(s) on ${inspection.branch || "(unknown)"}; ${inspection.clean ? "clean" : "unsaved changes"}; type check ${result("typecheck")}; tests ${result("tests")}; lint ${result("lint")}.`,
     data
   };
 });

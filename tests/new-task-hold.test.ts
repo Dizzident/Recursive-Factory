@@ -26,6 +26,7 @@ import {
   waitForPlanningForTests
 } from "@/lib/autonomy/dispatcher";
 import { failureCount } from "@/lib/autonomy/guards";
+import { resetBackgroundJobsForTests, setBackgroundJobCapsProvider } from "@/lib/claude/background-jobs";
 import { areNewTasksHeld, holdNewTasks, holdTasksForRollback, releaseNewTasks, ROLLBACK_HOLD_UNTIL } from "@/lib/dispatch/pause";
 import { runProjectPass } from "@/lib/dispatch/pass";
 import { rollbackQuestions } from "@/lib/dispatch/rollback-questions";
@@ -38,6 +39,7 @@ import {
   getSessionById,
   incrementAutopilotCounter,
   listAttentionItems,
+  listAutopilotAudit,
   newTaskHoldKey,
   patchImprovementTask,
   patchSession,
@@ -79,6 +81,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await waitForPlanningForTests();
+  resetBackgroundJobsForTests();
   vi.unstubAllEnvs();
 });
 
@@ -158,6 +161,41 @@ describe("holding new tasks", () => {
     expect(getImprovementTask(queued.id)!.dispatchAttempts ?? 0).toBe(0);
     expect(getImprovementTask(queued.id)!.dispatchState).toBeUndefined();
     expect(getImprovementTask(queued.id)!.startApproval?.unused).toBe(true);
+  });
+
+  it("refuses a batch whose plan still waited for another when the switch was set, and gives its approval back", async () => {
+    setBackgroundJobCapsProvider(() => ({ general: 1, plan: 1 }));
+    let finish = () => {};
+    const first = vi.fn(() => new Promise<never>((resolve) => (finish = () => resolve({ ok: true, text: answerText() } as never))));
+    const [ahead, waiting] = [task(), task()];
+    patchImprovementTask(waiting.id, { startApproval: { text: "t", by: "person", unused: true } });
+    const running = launchBatch(PROJECT, [ahead], { planRunner: first, startAgent });
+    await vi.waitFor(() => expect(first).toHaveBeenCalled(), 20_000);
+    const behind = launchBatch(PROJECT, [getImprovementTask(waiting.id)!], deps);
+    await vi.waitFor(() => expect(getImprovementTask(waiting.id)!.startApproval?.unused).toBeUndefined(), 20_000);
+    holdNewTasks(PROJECT, "rework");
+    finish();
+    expect(await behind).toMatchObject({ status: "waiting", code: "tasks_held" });
+    // The one whose turn had come is finished.
+    await running;
+    expect(getImprovementTask(ahead.id)!.dispatchSessionId).toBeTruthy();
+    expect(plan).not.toHaveBeenCalled();
+    expect(failureCount("task", waiting.id)).toBe(0);
+    expect(getImprovementTask(waiting.id)).toMatchObject({ status: "queued", startApproval: { text: "t", by: "person", unused: true } });
+    expect(getImprovementTask(waiting.id)!.dispatchAttempts ?? 0).toBe(0);
+    expect(listAutopilotAudit(PROJECT, 200).some((entry) => entry.summary.startsWith("Could not plan") && entry.summary.includes(waiting.id))).toBe(false);
+  });
+
+  it("lists who set it and who released it, and a release of nothing not at all", () => {
+    const entries = () => listAutopilotAudit(PROJECT, 200).filter((entry) => entry.ruleId === "new_tasks_hold").map(({ summary, actor, kind }) => ({ summary, actor, kind }));
+    releaseNewTasks(PROJECT, "u-admin");
+    expect(entries()).toEqual([]);
+    holdNewTasks(PROJECT, "rework", "u-admin");
+    releaseNewTasks(PROJECT, "u-dev");
+    expect(entries().sort((a, b) => a.actor.localeCompare(b.actor))).toEqual([
+      { summary: "Put new tasks on hold", actor: "u-admin", kind: "recorded" },
+      { summary: "Released the hold on new tasks", actor: "u-dev", kind: "recorded" }
+    ]);
   });
 
   it("does not run a timed-out plan again", async () => {
