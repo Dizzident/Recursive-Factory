@@ -12,7 +12,7 @@ import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { createImprovementTaskFromPlaybook, deletePlaybook, getSessionById, installOwnerTemplatesForProject, listAttentionItems, listPlaybooks } from "@/lib/mock-db";
 import { parseQualityVerdict } from "@/lib/playbooks/owner-run";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
-import { JUDGED, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { JUDGED, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy, shownDiffs } from "./autonomy-helpers";
 import { makeFactoryProject } from "./playbooks-helpers";
 import { approve, changes, ownerVerdicts } from "./workflows-helpers";
 import type { Verdict } from "./workflows-helpers";
@@ -88,7 +88,7 @@ const deps = (oneShot: (input: ClaudeOneShotInput) => Promise<unknown>, files: s
   runner: fakeRunner(unreadable ? { throwOn: "git diff --name-only" } : {}).runner,
   hasScript: () => true,
   startAgent: startAgent as never,
-  owner: { change: async (): Promise<ChangeSet> => ({ files, diffs: {}, judged: JUDGED }), oneShot: oneShot as never, repoRoot: "/nonexistent" }
+  owner: { change: async (): Promise<ChangeSet> => ({ files, diffs: shownDiffs(files), judged: JUDGED }), oneShot: oneShot as never, repoRoot: "/nonexistent" }
 });
 
 const owners = () => listPlaybooks({ projectIds: [FACTORY] });

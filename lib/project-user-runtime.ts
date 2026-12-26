@@ -83,9 +83,20 @@ function numericFromHash(hash: string): number {
   return UID_MIN + (value % UID_RANGE);
 }
 
+/**
+ * The whole environment of a system command (chown, chmod, find, getent, useradd and the like). Fixed, never the app's:
+ * another process of a project's user can read the environment of one that runs as that user while it runs
+ * (docs/security/policy.md §2).
+ */
+export const SYSTEM_COMMAND_ENV = {
+  PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+  LANG: "C"
+} as unknown as NodeJS.ProcessEnv;
+
 function runSystem(command: string, args: string[], as?: { uid: number; gid: number }): { status: number | null; stdout: string; stderr: string } {
   const result = spawnSync(command, args, {
     encoding: "utf8",
+    env: SYSTEM_COMMAND_ENV,
     ...as
   });
   return {
@@ -710,7 +721,7 @@ export class FolderHandOverRefused extends Error {}
  */
 async function assertNoForeignHardLink(folder: string, uid: number): Promise<void> {
   const found = await new Promise<string>((done, fail) => {
-    execFile("find", [folder, "!", "-type", "d", "-links", "+1", "!", "-user", String(uid), "-print", "-quit"], { timeout: 10 * 60_000 }, (error, stdout) => {
+    execFile("find", [folder, "!", "-type", "d", "-links", "+1", "!", "-user", String(uid), "-print", "-quit"], { timeout: 10 * 60_000, env: SYSTEM_COMMAND_ENV }, (error, stdout) => {
       if (error) fail(new FolderHandOverRefused(`Left ${folder}: it could not be checked for hard links (${error.code ?? error.signal}).`));
       else done(stdout.trim());
     });

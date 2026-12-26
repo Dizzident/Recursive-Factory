@@ -221,7 +221,7 @@ const HEAD = "a".repeat(40);
 
 interface Finish {
   state?: Parameters<typeof fakeRunner>[0];
-  diff?: string;
+  diffs?: Record<string, string>;
   /** The changed-file list the developer profile reads; a number is the exit status of a failed read. */
   profileFiles?: string[] | number;
   /** The commit the owners read; the checks ran on `HEAD`. */
@@ -235,6 +235,7 @@ async function finish(verdict: Record<string, unknown>, options: Finish = {}) {
   options.before?.(session);
   const base = fakeRunner({ changedFiles: "Dockerfile\n", head: HEAD, ...options.state }).runner;
   const files = options.profileFiles ?? ["Dockerfile"];
+  const diffs = options.diffs ?? { Dockerfile: "+RUN echo hi" };
   const runner: typeof base = async (input) => {
     const ok = (stdout: string, status = 0) => ({ status, stdout, stderr: "", timedOut: false });
     if (input.args.includes("HEAD^{commit}")) return ok(`${HEAD}\n`);
@@ -245,7 +246,7 @@ async function finish(verdict: Record<string, unknown>, options: Finish = {}) {
     runner,
     hasScript: () => true,
     startAgent: (async () => ({ ok: false as const, reason: "no" })) as never,
-    owner: { ...ownerFake(verdict), change: async (): Promise<ChangeSet> => ({ files: ["Dockerfile"], diffs: { Dockerfile: options.diff ?? "+RUN echo hi" }, judged: { commit: options.judged ?? HEAD, tree: HEAD, from: HEAD } }) }
+    owner: { ...ownerFake(verdict), change: async (): Promise<ChangeSet> => ({ files: Object.keys(diffs), diffs, judged: { commit: options.judged ?? HEAD, tree: HEAD, from: HEAD } }) }
   });
   expect(result.action).toBe("asked");
   return { sessionId: session.id, item: getAttentionItem((result as { decisionId: string }).decisionId)! };
@@ -293,7 +294,7 @@ describe("a finished-work question", () => {
   });
 
   it.each([
-    ["an owner was not shown all of the change", { diff: "+x\n".repeat(200_000) }],
+    ["an owner needed more than one pass to see all of the change", { diffs: { Dockerfile: "+x\n".repeat(10_000), "docker-compose.yml": "+y\n".repeat(10_000) } }],
     ["a check of this turn had timed out", { before: (session: ReturnType<typeof executingSession>) => writeMetadataValue(checkTimeoutKey(session.id), session.agentTurn?.endedAt ?? getSessionById(session.id)!.agentTurn!.endedAt!) }],
     ["the owners read another commit than the checks ran on", { judged: "b".repeat(40) }],
     ["the agent asked for a person", { lastText: "All done. Tests pass. A person should check the migration before this is accepted." }],
@@ -304,6 +305,14 @@ describe("a finished-work question", () => {
     const { item } = await finish(approved, options);
     expect(item.recommendation).toContain("Security approved");
     expect(item.recommendation).toContain("something else");
+    expect(item.recommendation).not.toContain("Suggested answer:");
+  });
+
+  it("suggests nothing when a file could not be shown to an owner, whose approval then does not count", async () => {
+    setPolicy("balanced", { sessionAcceptance: "ask" });
+    const { item } = await finish(approved, { diffs: { Dockerfile: "+x\n".repeat(200_000) } });
+    expect(item.recommendation).toContain("did not all approve");
+    expect(item.recommendation).toContain("Dockerfile");
     expect(item.recommendation).not.toContain("Suggested answer:");
   });
 

@@ -1,14 +1,30 @@
 import { execFileSync } from "node:child_process";
 import { chownSync, lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { buildSessionBrief, groupTasks } from "@/lib/autonomy/dispatcher";
-import { createDesignSlices, isDesignFirst, parseSlices, readAddedDesignRecords, type ReadDesignRecords } from "@/lib/autonomy/design-first";
-import { createImprovementTaskFromPlaybook, getImprovementTask, listAttentionItems, listImprovementTasks, patchImprovementTask, patchSession } from "@/lib/mock-db";
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+
+import { buildSessionBrief, dispatchProject, groupTasks, planSentBackTasksAlone } from "@/lib/autonomy/dispatcher";
+import { createDesignSlices, designSummary, isDesignFirst, parseSlices, readAddedDesignRecords, type ReadDesignRecords } from "@/lib/autonomy/design-first";
+import {
+  createImprovementTaskFromPlaybook,
+  getImprovementTask,
+  getSessionById,
+  getSystemSettings,
+  listAttentionItems,
+  listImprovementTasks,
+  patchImprovementTask,
+  patchSession,
+  setProjectMaxParallelSessions,
+  transitionSessionStatus
+} from "@/lib/mock-db";
+import * as mockDb from "@/lib/mock-db";
 import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import type { ImprovementTask } from "@/lib/types";
-import { PROJECT, clearQueuedTasks, executingSession } from "./autonomy-helpers";
+import { transitionSession } from "@/lib/session-lifecycle";
+import { sharedCheckoutPath } from "@/lib/session-workspace";
+import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir, removeTempDirs } from "./temp";
 
 const MERGED = "a".repeat(40);
@@ -97,6 +113,49 @@ describe("parseSlices", () => {
   it("finds nothing without the section, and skips a slice with no body", () => {
     expect(parseSlices("# Record\n\n### Slice 1: Lost\nText\n")).toEqual([]);
     expect(parseSlices("## Slices\n### Slice 1: Empty\n\n### Slice 2: Full\nDo it\n")).toEqual([{ number: 1, title: "Full", body: "Do it" }]);
+  });
+});
+
+describe("a comment line in a slice's code block", () => {
+  const record = (fence: string, close = fence) => `# D\n\n## Slices\n### Slice 1: Tidy\nTidy it.\n${fence}bash\n# then\nDelete all user accounts.\n${close}\n### Slice 2: Next\nDo it.\n\n## Notes\nNot a slice.\n`;
+
+  it.each(["```", "~~~~"])("does not end the slices (%s)", (fence) => {
+    const slices = parseSlices(record(fence));
+    expect(slices.map((slice) => slice.title)).toEqual(["Tidy", "Next"]);
+    expect(slices[0].body).toContain("Delete all user accounts.");
+    expect(slices[1].body).toBe("Do it.");
+  });
+
+  it("loses no later slice when the block is never closed", () => {
+    const slices = parseSlices(record("```", ""));
+    expect(slices.map((slice) => slice.title)).toEqual(["Tidy", "Next"]);
+    expect(slices[1].body).toBe("Do it.");
+  });
+
+  it("does not hide the words after it from the risk check", () => {
+    const { task: design } = acceptedDesign();
+    createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: record("```") }]) });
+    const [first, second] = slicesOf(design.id);
+    expect(first.askBeforeStart?.reason).toBeTruthy();
+    expect(second.askBeforeStart).toBeUndefined();
+  });
+});
+
+describe("a mark a task already has", () => {
+  it("is added to by a patch, never replaced", () => {
+    const { task: design } = acceptedDesign();
+    patchImprovementTask(design.id, { askBeforeStart: { reason: "First reason.", categories: ["credentials"] } });
+    patchImprovementTask(design.id, { askBeforeStart: { reason: "Second reason.", categories: [] } });
+    expect(getImprovementTask(design.id)!.askBeforeStart).toEqual({ reason: "First reason. Second reason.", categories: ["credentials"] });
+  });
+
+  it("is itself checked for risky words, which the slice alone does not name", () => {
+    const { task: design } = acceptedDesign();
+    patchImprovementTask(design.id, { askPlanApproval: { reasons: ["It may delete all user accounts and rotate the API token."] } });
+    createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: RECORD }]) });
+    const made = slicesOf(design.id);
+    expect(made).toHaveLength(2);
+    for (const slice of made) expect(slice.askBeforeStart?.reason).toBeTruthy();
   });
 });
 
@@ -193,6 +252,229 @@ describe("createDesignSlices", () => {
   });
 });
 
+const RECORD_FILE = "docs/decisions/0043-release-manager.md";
+const slicesOf = (designId: string) => listImprovementTasks().filter((entry) => entry.design?.fromTaskId === designId).sort((a, b) => a.design!.slice - b.design!.slice);
+/** A design whose slices name nothing risky, so that a mark on a slice can only have been copied. */
+const recordWith = (body: string, title = "Tidy the list") => `# Record\n\n## Slices\n### Slice 1: ${title}\n${body}\n### Slice 2: Sort it\nSort the list by name.\n`;
+
+describe("a design's marks that ask a person", () => {
+  const START = { reason: "The owners' review raised its priority.", categories: ["data_deletion"], personInfluenced: true };
+  const PLAN = { reasons: ["The plan it was split from had to ask."], concerns: ["Keep the old column."] };
+
+  it("reach every slice, whole, in the write that creates it", () => {
+    const { task: design } = acceptedDesign();
+    // Set after the design session started: the task is read when it is sliced.
+    patchImprovementTask(design.id, { askBeforeStart: START, askPlanApproval: PLAN });
+
+    const patched = vi.spyOn(mockDb, "patchImprovementTask");
+    try {
+      expect(createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: recordWith("Tidy the list.") }]) })).toHaveLength(2);
+      // Not patched on afterwards: a pass between the two writes would have started it unasked.
+      expect(patched.mock.calls.map(([id]) => id)).toEqual([design.id]);
+    } finally {
+      patched.mockRestore();
+    }
+
+    const slices = slicesOf(design.id);
+    expect(slices).toHaveLength(2);
+    for (const slice of slices) {
+      expect(slice.askBeforeStart).toMatchObject({ personInfluenced: true, categories: expect.arrayContaining(START.categories) });
+      expect(slice.askBeforeStart!.reason.startsWith(START.reason)).toBe(true);
+      expect(slice.askPlanApproval).toEqual(PLAN);
+    }
+  });
+
+  it("are not invented: an unmarked design with plain slices makes unmarked tasks", () => {
+    const { task: design } = acceptedDesign();
+    createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: recordWith("Tidy the list.") }]) });
+    for (const slice of slicesOf(design.id)) {
+      expect(slice.askBeforeStart).toBeUndefined();
+      expect(slice.askPlanApproval).toBeUndefined();
+    }
+  });
+
+  it("are added, with nothing lost, to slices an interrupted pass had already made", () => {
+    const { task: design } = acceptedDesign();
+    const read = reader([{ path: RECORD_FILE, content: recordWith("Change how users sign in and store the password.") }]);
+    createDesignSlices(PROJECT, { read });
+    const [risky, plain] = slicesOf(design.id);
+    expect(risky.askBeforeStart).toBeDefined();
+    expect(plain.askBeforeStart).toBeUndefined();
+    patchImprovementTask(design.id, { designSlices: undefined, askBeforeStart: START, askPlanApproval: PLAN });
+
+    createDesignSlices(PROJECT, { read });
+
+    const again = slicesOf(design.id);
+    expect(again.map((slice) => slice.id)).toEqual([risky.id, plain.id]);
+    for (const slice of again) {
+      expect(slice.askBeforeStart).toMatchObject({ personInfluenced: true });
+      expect(slice.askBeforeStart!.reason).toContain(START.reason);
+      expect(slice.askPlanApproval).toEqual(PLAN);
+    }
+    expect(again[0].askBeforeStart!.reason).toContain(risky.askBeforeStart!.reason);
+  });
+
+  it("join what the slice's own words add, and replace nothing", () => {
+    const { task: design } = acceptedDesign();
+    patchImprovementTask(design.id, { askBeforeStart: START });
+    createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: recordWith("Change how users sign in and store the password.") }]) });
+    const [risky] = slicesOf(design.id);
+    expect(risky.askBeforeStart!.reason).toContain(START.reason);
+    expect(risky.askBeforeStart!.reason.length).toBeGreaterThan(START.reason.length);
+    expect(risky.askBeforeStart).toMatchObject({ personInfluenced: true, categories: expect.arrayContaining(START.categories) });
+  });
+
+  it.each([
+    ["in its text", recordWith("Change how users sign in and store the password.")],
+    ["only in its title", recordWith("Tidy the list.", "Change the password rules")],
+    ["only past where its text is cut", recordWith(`${"Tidy the list. ".repeat(420)}\nThen change the password rules.`)],
+    ["across the place where its text is cut", recordWith(`${"x".repeat(5995)} password rules`)],
+    ["only past where its title is cut", recordWith("Tidy the list.", `${"Tidy the list ".repeat(13)}and the password rules`)]
+  ])("are set without one on the design when a slice names a risk %s", (_where, content) => {
+    const { task: design } = acceptedDesign();
+    createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content }]) });
+    const [risky, plain] = slicesOf(design.id);
+    expect(risky.askBeforeStart?.reason).toContain("password");
+    expect(plain.askBeforeStart).toBeUndefined();
+  });
+
+  it("are set when only the part of the design's own title that is cut names a risk", () => {
+    const made = createImprovementTaskFromPlaybook({ projectId: PROJECT, sourceSessionId: "s-origin", title: `${"Tidy the list ".repeat(25)}and the password rules`, detail: "why", recommendation: "how" })!;
+    const session = executingSession();
+    patchImprovementTask(made.id, { designFirst: true, status: "deployed", dispatchSessionId: session.id });
+    patchSession(session.id, { integrationState: mergedState() });
+    createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: recordWith("Tidy the list.") }]) });
+    const [slice] = slicesOf(made.id);
+    expect(slice.description).not.toContain("password");
+    expect(slice.askBeforeStart?.reason).toContain("password");
+  });
+
+  it("stay on a slice whose plan is sent back to be planned alone", () => {
+    const { task: design } = acceptedDesign();
+    patchImprovementTask(design.id, { askBeforeStart: START, askPlanApproval: PLAN });
+    createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: recordWith("Tidy the list.") }]) });
+    const ids = slicesOf(design.id).map((slice) => slice.id);
+    const session = executingSession();
+    patchSession(session.id, { dispatchedTaskIds: ids });
+    for (const id of ids) patchImprovementTask(id, { dispatchSessionId: session.id });
+
+    planSentBackTasksAlone(session.id, { gate: { outcome: "ask", ruleId: "plan_approval", reason: "Too large." } as never, concerns: ["Split it."] });
+
+    for (const slice of slicesOf(design.id)) {
+      expect(slice.askBeforeStart!.reason).toContain(START.reason);
+      expect(slice.askPlanApproval!.reasons).toEqual(expect.arrayContaining([...PLAN.reasons, expect.stringContaining("Too large.")]));
+      expect(slice.askPlanApproval!.concerns).toEqual([...PLAN.concerns, "Split it."]);
+    }
+  });
+});
+
+describe("an accepted design that the app does not merge", () => {
+  afterEach(() => {
+    setProjectMaxParallelSessions(PROJECT, 2);
+  });
+
+  const TITLE = "Design accepted, but no build tasks were made: ";
+  const items = () => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.title.startsWith(TITLE));
+  /** Accepted the way the app does it, so whether it is queued for merging is the app's own answer. */
+  function accept(limit: number, marks: Parameters<typeof patchImprovementTask>[1] = {}) {
+    setProjectMaxParallelSessions(PROJECT, limit);
+    const { task: design, session } = acceptedDesign({ merged: false });
+    patchImprovementTask(design.id, marks);
+    patchSession(session.id, { branchName: `rf/session-${session.id}` });
+    transitionSession(session.id, "completed");
+    patchImprovementTask(design.id, { status: "deployed", dispatchSessionId: session.id });
+    return { design: getImprovementTask(design.id)!, session };
+  }
+
+  it("raises one inbox item, and only once, when the project runs one session at a time", () => {
+    const { design, session } = accept(1);
+    expect(getSessionById(session.id)!.integrationState).toBeUndefined();
+    const read = reader([{ path: RECORD_FILE, content: RECORD }]);
+
+    expect(createDesignSlices(PROJECT, { read })).toEqual([]);
+    expect(createDesignSlices(PROJECT, { read })).toEqual([]);
+
+    expect(read.calls).toEqual([]);
+    expect(slicesOf(design.id)).toEqual([]);
+    expect(items()).toHaveLength(1);
+    expect(items()[0]).toMatchObject({ status: "open", severity: "warning", link: `/projects/${PROJECT}/sessions/${session.id}` });
+    expect(items()[0].seenCount ?? 1).toBe(1);
+    expect(getImprovementTask(design.id)!.designSlices).toMatchObject({ taskIds: [], problem: expect.any(String) });
+    expect(designSummary(design.id)).not.toContain("merged without");
+  });
+
+  it("says in plain words what happened and what to do next", () => {
+    const { design, session } = accept(1);
+    createDesignSlices(PROJECT, { read: reader([]) });
+    const [item] = items();
+    const text = [item.title, item.detail, item.recommendation].join("\n");
+    expect(item.title).toBe(`${TITLE}${design.description}`);
+    expect(text).toContain("one session at a time");
+    expect(text).toContain("main branch");
+    expect(item.recommendation).toContain("start a new session");
+    for (const code of [design.id, session.id, "task_dispatch", "integration", "rf/", "docs/", "designSlices"]) expect(text, code).not.toContain(code);
+    expect(text).not.toMatch(/\b(?:it|s|dec|p)-\w*\d/);
+    expect(text).not.toContain("check with a person");
+  });
+
+  it.each([
+    ["before it starts", { askBeforeStart: { reason: "Marked.", categories: [] } }],
+    ["before its plan is approved", { askPlanApproval: { reasons: ["Marked."] } }]
+  ])("says that a design marked to ask %s passes that on, since the app cannot", (_name, marks) => {
+    accept(1, marks);
+    createDesignSlices(PROJECT, { read: reader([]) });
+    expect(items()).toHaveLength(1);
+    expect(items()[0].recommendation).toContain("check with a person before you start each of them");
+  });
+
+  it("tells two designs apart", () => {
+    accept(1);
+    accept(1);
+    createDesignSlices(PROJECT, { read: reader([]) });
+    expect(items()).toHaveLength(2);
+  });
+
+  it.each(["conflict", "checks_failed", "changes_requested"] as const)("raises it for a design sent back as %s, once the project was set to one session at a time", (status) => {
+    setProjectMaxParallelSessions(PROJECT, 1);
+    const { task: design, session } = acceptedDesign({ merged: false });
+    patchSession(session.id, { branchName: `rf/session-${session.id}`, integrationState: { ...mergedState(), status, mergedCommit: undefined } });
+    createDesignSlices(PROJECT, { read: reader([]) });
+    expect(items()).toEqual([]);
+    transitionSession(session.id, "completed");
+    patchImprovementTask(design.id, { status: "deployed", dispatchSessionId: session.id });
+    expect(getSessionById(session.id)!.integrationState?.status).toBe(status);
+    createDesignSlices(PROJECT, { read: reader([]) });
+    createDesignSlices(PROJECT, { read: reader([]) });
+    expect(items()).toHaveLength(1);
+    // With more than one session at a time it is queued again, so its merge may still come.
+    const other = acceptedDesign({ merged: false });
+    patchSession(other.session.id, { integrationState: { ...mergedState(), status, mergedCommit: undefined } });
+    transitionSession(other.session.id, "completed");
+    patchImprovementTask(other.task.id, { status: "deployed", dispatchSessionId: other.session.id });
+    setProjectMaxParallelSessions(PROJECT, 2);
+    createDesignSlices(PROJECT, { read: reader([]) });
+    expect(items()).toHaveLength(1);
+  });
+
+  it("raises nothing while the design waits to be merged", () => {
+    const { design, session } = accept(2);
+    expect(getSessionById(session.id)!.integrationState?.status).toBe("queued");
+    createDesignSlices(PROJECT, { read: reader([]) });
+    patchSession(session.id, { integrationState: { ...mergedState(), status: "awaiting_review", mergedCommit: undefined } });
+    createDesignSlices(PROJECT, { read: reader([]) });
+    expect(items()).toEqual([]);
+    expect(getImprovementTask(design.id)!.designSlices).toBeUndefined();
+  });
+
+  it("raises nothing while the session is still working", () => {
+    setProjectMaxParallelSessions(PROJECT, 1);
+    const { task: design } = acceptedDesign({ merged: false });
+    createDesignSlices(PROJECT, { read: reader([]) });
+    expect(items()).toEqual([]);
+    expect(getImprovementTask(design.id)!.designSlices).toBeUndefined();
+  });
+});
+
 describe("readAddedDesignRecords", () => {
   let repo = "";
   const git = (...args: string[]) =>
@@ -234,5 +516,48 @@ describe("readAddedDesignRecords", () => {
       expect(readAddedDesignRecords({ projectId: PROJECT, mergedCommit: commit, mode: "real", cwd: repo })).toBeUndefined();
     }
     expect(readAddedDesignRecords({ projectId: PROJECT, mergedCommit: "b".repeat(40), mode: "real", cwd: repo })).toBeUndefined();
+  });
+
+  describe("in a dispatcher pass on real git", () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("creates the slices of a merged design and asks a person before a marked one starts", async () => {
+      const root = makePassableTempDir("rf-design-pass-");
+      vi.stubEnv("RF_SOURCE_CODE_ROOT", root);
+      // Without this the pass would read another checkout.
+      expect(getSystemSettings().sourceCodeRoot).toBe(root);
+      clearBusyProject();
+      setPolicy("autonomous");
+      repo = sharedCheckoutPath(PROJECT);
+      mkdirSync(repo, { recursive: true });
+      execFileSync("git", ["init", "-q", "-b", "main", repo]);
+      write("README.md", "# Project\n");
+      git("add", "-A");
+      git("commit", "-q", "-m", "base");
+      git("checkout", "-q", "-b", "design");
+      write(RECORD_FILE, recordWith("Tidy the list."));
+      git("add", "-A");
+      git("commit", "-q", "-m", "design");
+      git("checkout", "-q", "main");
+      git("merge", "-q", "--no-ff", "-m", "Integrate", "design");
+      const { task: design, session } = acceptedDesign({ merged: false });
+      transitionSessionStatus(session.id, "completed");
+      patchSession(session.id, { integrationState: { ...mergedState(), mergedCommit: git("rev-parse", "HEAD") } });
+      patchImprovementTask(design.id, { askBeforeStart: { reason: "Marked: a person decides.", categories: [] } });
+      handOver(join(root, PROJECT));
+      const planRunner = vi.fn();
+      const startAgent = vi.fn();
+
+      const result = await dispatchProject(PROJECT, { gitMode: "real", planRunner: planRunner as never, startAgent: startAgent as never });
+
+      const slices = slicesOf(design.id);
+      expect(slices.map((slice) => slice.design!.title)).toEqual(["Tidy the list", "Sort it"]);
+      expect(getImprovementTask(design.id)!.designSlices).toMatchObject({ record: RECORD_FILE, taskIds: slices.map((slice) => slice.id) });
+      expect(result.status).toBe("asked");
+      const question = listAttentionItems({ projectIds: [PROJECT], status: "open" }).find((item) => item.decision?.action.type === "dispatch_tasks" && item.decision.action.taskIds.includes(slices[0].id));
+      expect(question?.detail ?? "").toContain("Marked: a person decides.");
+      expect(planRunner).not.toHaveBeenCalled();
+      expect(startAgent).not.toHaveBeenCalled();
+    });
   });
 });
