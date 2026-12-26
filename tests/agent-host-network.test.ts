@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { join, resolve } from "node:path";
@@ -119,11 +119,28 @@ function fakes(topology: Topology) {
   };
 }
 
-function runScript(script: string, topology: Topology) {
-  const { env, calls } = fakes(topology);
-  // In a copy: the deploy scripts keep the approved exposure beside the checkout.
+/**
+ * A copy of the scripts as a clean checkout of main as a stand-in GitHub has it, as scripts/check-deploy-commit.sh wants
+ * before any deploy (tests/deploy-commit-check.test.ts). The deploy scripts keep the approved exposure beside it in `.data`.
+ */
+function mainCheckout(): string {
   const checkout = makeTempDir("rf-deploy-");
   cpSync(resolve(root, "scripts"), join(checkout, "scripts"), { recursive: true });
+  writeFileSync(join(checkout, ".gitignore"), ".data/\n");
+  const repo = (...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", "-c", "init.defaultBranch=main", ...args], { cwd: checkout, stdio: "ignore" });
+  repo("init", "-q");
+  repo("add", "-A");
+  repo("commit", "-q", "-m", "main");
+  const github = join(makeTempDir("rf-github-"), "github.git");
+  repo("init", "-q", "--bare", github);
+  repo("remote", "add", "origin", github);
+  repo("push", "-q", "origin", "HEAD:refs/heads/main");
+  return checkout;
+}
+
+function runScript(script: string, topology: Topology) {
+  const { env, calls } = fakes(topology);
+  const checkout = mainCheckout();
   const result = spawnSync("bash", [join(checkout, "scripts", script)], { env, encoding: "utf8", timeout: 60_000 });
   return { status: result.status, out: result.stdout, err: result.stderr, calls: calls() };
 }
@@ -281,8 +298,7 @@ describe("the agent host deploy runs the network check", { timeout: 60_000 }, ()
 
   it("stops before it builds or pauses anything when the deploy would open more than now", () => {
     const { env, calls } = fakes(SEPARATE);
-    const checkout = makeTempDir("rf-deploy-");
-    cpSync(resolve(root, "scripts"), join(checkout, "scripts"), { recursive: true });
+    const checkout = mainCheckout();
     mkdirSync(join(checkout, ".data"));
     writeFileSync(join(checkout, ".data", "approved-exposure.json"), JSON.stringify({ id: "a".repeat(32), entries: [] }));
     for (const script of ["deploy-agent-host.sh", "deploy-web.sh"]) {
