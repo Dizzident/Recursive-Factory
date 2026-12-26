@@ -13,6 +13,8 @@ import { COLLECTORS, runCollectors } from "@/lib/playbooks/collectors";
 import { collectPlaybookRuns } from "@/lib/playbooks/collectors/playbook-runs";
 import { collectSessions } from "@/lib/playbooks/collectors/sessions";
 import { COLLECTOR_MAX_CHARS } from "@/lib/playbooks/collectors/types";
+import { findInterruptedSessions } from "@/lib/autonomy/recovery";
+import { updateRuntimeSession, upsertRuntimeSessionByComposite } from "@/lib/claude/runtime-session-repo";
 import { releaseInterruptedPlans, releaseRejectedSession, replanAfterOwnerReview } from "@/lib/autonomy/dispatcher";
 import { capText, oneLine, redactText } from "@/lib/playbooks/text";
 import {
@@ -25,6 +27,7 @@ import {
   getSessionById,
   patchImprovementTask,
   patchSession,
+  recordAgentTurn,
   recordClaudeUsage,
   recordSessionReflection,
   transitionSessionStatus,
@@ -37,6 +40,7 @@ import { makeFactoryProject, makePlaybook } from "./playbooks-helpers";
 import { makePassableTempDir, makeTempDir } from "./temp";
 
 const NOW = new Date("2026-12-21T12:00:00.000Z");
+const STALLED = "Stalled sessions (interrupted: no live Claude process and the last turn did not finish successfully)";
 const project = () => getProjectById("p-recursive-core")!;
 const context = (windowHours = 24, id = "pb-x") => ({ project: project(), playbook: { id, windowHours }, now: NOW });
 
@@ -181,8 +185,8 @@ describe("data collectors", () => {
     const output = collectSessions(context());
     expect(output).toContain("Sessions by status");
     expect(output).toContain("Success rate");
-    expect(output).toContain("Stalled sessions (executing but no live Claude process): 1");
-    expect(output).toContain("s-1201");
+    expect(output).toContain(`${STALLED}: 1`);
+    expect(output).toMatch(/^ {2}- s-1201 since \S+ \[interrupted\]: /m);
   });
 
   it("summarizes costs by day, source and playbook, and says so when there is nothing", () => {
@@ -454,15 +458,17 @@ describe("runCollectors", () => {
       initialPrompt: "Fix lib/a.ts per https://example.test/docs (v2.14.3, 290dbd1); ask dev@example.test"
     });
     transitionSessionStatus(session.id, "executing");
+    // Past the moment in which a session that just went quiet is left alone.
+    const now = new Date(Date.now() + 300_000);
     patchSession(session.id, {
-      branchPush: { status: "failed", at: NOW.toISOString(), message: "Push of rf/session-9 at 3464201 failed (/srv/app, git 2.51.0), tell ops@example.test" }
+      branchPush: { status: "failed", at: now.toISOString(), message: "Push of rf/session-9 at 3464201 failed (/srv/app, git 2.51.0), tell ops@example.test" }
     });
 
-    const { sessions } = await runCollectors(["sessions"], context());
+    const { sessions } = await runCollectors(["sessions"], { ...context(), now });
     expect(sessions).toContain(`  - ${session.id} since `);
     expect(sessions).toContain(": Fix lib/a.ts per https://example.test/docs (v2.14.3, 290dbd1); ask [REDACTED]");
-    expect(sessions).toContain(`  - push failed for ${session.id} at ${NOW.toISOString()}: Push of rf/session-9 at 3464201 failed (/srv/app, git 2.51.0), tell [REDACTED]`);
-    expect(sessions).toContain("Stalled sessions (executing but no live Claude process): 2");
+    expect(sessions).toContain(`  - push failed for ${session.id} at ${now.toISOString()}: Push of rf/session-9 at 3464201 failed (/srv/app, git 2.51.0), tell [REDACTED]`);
+    expect(sessions).toContain(`${STALLED}: 2`);
     expect(sessions).toContain("Branch push outcomes (all time): failed=1");
     expect(sessions).toMatch(/Sessions by status \(all time\): .*executing=2/);
     expect(sessions).not.toContain("dev@example.test");
@@ -571,6 +577,119 @@ describe("sessions collector: plans closed without work", () => {
     const output = collect();
     expect(output).toContain("Sessions by status (all time): completed=1, closed_without_work=1, failed=2");
     expect(output).toContain(windowLine(4, 3, 2, 1, 1));
+  });
+});
+
+describe("sessions collector: executing sessions without a live process", () => {
+  const later = () => new Date(Date.now() + 300_000);
+  const collect = (factory: ReturnType<typeof makeFactoryProject>, now = later()) =>
+    collectSessions({ project: factory, playbook: { id: "pb-x", windowHours: 24 }, now });
+
+  function executing(projectId: string, turn?: { state: "working" | "idle"; subtype?: string }) {
+    const { id } = createSession({ projectId, userId: "u-admin", initialPrompt: "Add a toggle" });
+    transitionSessionStatus(id, "executing");
+    if (turn) recordAgentTurn(id, turn);
+    return id;
+  }
+
+  function hostRow(projectId: string, appSessionId: string, hostState: "running" | "paused") {
+    const runtimeSessionId = `rt-${appSessionId}`;
+    upsertRuntimeSessionByComposite({ runtimeSessionId, userId: "u-admin", projectId, appSessionId, tabId: "t", cwd: "/w", snapshotDir: "/s", status: "active", started: true });
+    updateRuntimeSession(runtimeSessionId, { hostOwned: true, hostState });
+  }
+
+  /** Id and label of every listed session, in order. */
+  const listed = (output: string) => [...output.matchAll(/^ {2}- (\S+) since \S+ \[([^\]]+)\]: Add a toggle$/gm)].map((match) => [match[1], match[2]]);
+  const others = (held: number, idle: number, quiet: number) =>
+    `left alone on purpose (not stalled): held by the agent host (paused for a host update)=${held}, idle after a successful turn=${idle}, went quiet moments ago=${quiet}`;
+
+  it("labels a session the host paused as held, not stalled", () => {
+    const factory = makeFactoryProject();
+    const id = executing(factory.id, { state: "working" });
+    hostRow(factory.id, id, "paused");
+    const output = collect(factory);
+    expect(output).toContain(`${STALLED}: 0`);
+    expect(output).toContain(others(1, 0, 0));
+    expect(listed(output)).toEqual([[id, "held by the agent host"]]);
+  });
+
+  it("labels a session idle after a successful turn as idle, not stalled", () => {
+    const factory = makeFactoryProject();
+    const id = executing(factory.id, { state: "idle", subtype: "success" });
+    const output = collect(factory);
+    expect(output).toContain(`${STALLED}: 0`);
+    expect(output).toContain(others(0, 1, 0));
+    expect(listed(output)).toEqual([[id, "idle after a successful turn"]]);
+  });
+
+  it.each([
+    ["idle after a turn that did not succeed", { state: "idle" as const, subtype: "error_during_execution" }],
+    ["still in a turn", { state: "working" as const }]
+  ])("counts a session %s as interrupted", (_how, turn) => {
+    const factory = makeFactoryProject();
+    const id = executing(factory.id, turn);
+    const output = collect(factory);
+    expect(output).toContain(`${STALLED}: 1`);
+    expect(output).toContain(others(0, 0, 0));
+    expect(listed(output)).toEqual([[id, "interrupted"]]);
+  });
+
+  it("labels a session updated within the grace period as just quiet, not stalled", () => {
+    const factory = makeFactoryProject();
+    const id = executing(factory.id, { state: "working" });
+    const output = collect(factory, new Date());
+    expect(output).toContain(`${STALLED}: 0`);
+    expect(output).toContain(others(0, 0, 1));
+    expect(listed(output)).toEqual([[id, "went quiet moments ago"]]);
+  });
+
+  it("does not list a session whose process the host runs", () => {
+    const factory = makeFactoryProject();
+    const id = executing(factory.id, { state: "working" });
+    hostRow(factory.id, id, "running");
+    const output = collect(factory);
+    expect(output).toContain(`${STALLED}: 0`);
+    expect(output).toContain(others(0, 0, 0));
+    expect(output).not.toContain(id);
+  });
+
+  it("lists interrupted sessions before others and says how many are not shown", () => {
+    const factory = makeFactoryProject();
+    const idle = () => executing(factory.id, { state: "idle", subtype: "success" });
+    // One on each side, so the order the sessions are stored in cannot put it first by itself.
+    for (let i = 0; i < 6; i++) idle();
+    const interrupted = executing(factory.id, { state: "working" });
+    for (let i = 0; i < 6; i++) idle();
+    const output = collect(factory);
+    expect(output).toContain(`${STALLED}: 1`);
+    expect(output).toContain(others(0, 12, 0));
+    expect(listed(output)).toHaveLength(10);
+    expect(listed(output)[0]).toEqual([interrupted, "interrupted"]);
+    expect(output).toContain("  - 3 more not shown");
+  });
+
+  it("calls interrupted exactly the sessions recovery would pick up", () => {
+    const factory = makeFactoryProject();
+    const paused = executing(factory.id, { state: "working" });
+    hostRow(factory.id, paused, "paused");
+    const running = executing(factory.id, { state: "working" });
+    hostRow(factory.id, running, "running");
+    const idle = executing(factory.id, { state: "idle", subtype: "success" });
+    const failedTurn = executing(factory.id, { state: "idle", subtype: "error_max_turns" });
+    const working = executing(factory.id, { state: "working" });
+    const noTurn = executing(factory.id);
+
+    // The same sessions seen twice: past the grace period, and within it.
+    for (const [now, expected] of [[later(), [failedTurn, working, noTurn]], [new Date(), []]] as Array<[Date, string[]]>) {
+      const labelled = listed(collect(factory, now));
+      const interrupted = labelled.filter(([, label]) => label === "interrupted").map(([id]) => id);
+      const recovered = findInterruptedSessions(now).filter((session) => session.projectId === factory.id).map((session) => session.id);
+      expect([...interrupted].sort()).toEqual([...expected].sort());
+      expect(interrupted).toEqual(recovered);
+      expect(labelled).toContainEqual([paused, "held by the agent host"]);
+      expect(labelled).toContainEqual([idle, "idle after a successful turn"]);
+      expect(labelled.map(([id]) => id)).not.toContain(running);
+    }
   });
 });
 

@@ -1336,3 +1336,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] A step for the operator that holds the queue on each task before a rollback (`scripts/hold-for-rollback.mjs`, `lib/dispatch/pause.ts`; `tests/new-task-hold.test.ts`)
 - [x] Left-out findings are shown until judged; members are told of unreadable ones before they end; the result and the digest name dropped high and critical findings (`lib/playbooks/filing-cap.ts`, `lib/playbooks/left-out-notice.ts`, `lib/workflows/owners-review/dropped.ts`; `tests/quality-manager-daily.test.ts`, `tests/workflows-owners-review.test.ts`)
 - [ ] A person runs the paid smoke check of the reviewer schemas after the deploy: the owners' review now requires a severity for each finding (`npm run smoke:reviewer-schemas`)
+## it-1018: the stalled-session count matches what recovery treats as interrupted (s-1607, 2026-12-26)
+
+- [x] it-1018: the sessions collector labels each executing session with no live process (interrupted, held by the agent host, idle after a successful turn, went quiet moments ago) and counts only the interrupted ones as stalled, by the rule recovery uses (`lib/autonomy/interruption.ts`; `tests/playbooks-collectors.test.ts`)

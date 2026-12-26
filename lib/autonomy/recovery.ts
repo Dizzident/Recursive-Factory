@@ -15,6 +15,7 @@ import {
   resumeSpendRefusedOn,
   withdrawResumeSpendQuestion
 } from "@/lib/autonomy/guards";
+import { executingSessionState } from "@/lib/autonomy/interruption";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { mayAttemptHostWork } from "@/lib/agent-host/backoff";
@@ -136,32 +137,11 @@ function askResumeSpend(session: Session, title: string, spend: GateOutcome, now
   return "asked";
 }
 
-/** A session that went quiet this recently may be a person opening it right now; leave it alone for a moment. */
-const RESUME_GRACE_MS = Number(process.env.RF_AUTOPILOT_RESUME_GRACE_MS || "60000");
-
-/**
- * Executing sessions whose agent was interrupted: no live process, and not sitting idle after a finished turn.
- * Conversations the agent host owns are never interrupted by an app restart, and one it paused for an update is
- * resumed by the update flow: neither is recovered here (that would resume the same conversation twice).
- */
+/** Executing sessions whose agent was interrupted, in every project (`executingSessionState` has the rule). */
 export function findInterruptedSessions(now: Date = new Date()): Session[] {
-  const interrupted: Session[] = [];
-  for (const project of listAllProjects()) {
-    for (const session of listSessionsForProject(project.id)) {
-      if (session.status !== "executing" || hasLiveRuntimeForAppSession(session.id) || hasHostOwnedRuntimeForAppSession(session.id)) {
-        continue;
-      }
-      // An idle agent whose process went away (idle timeout) finished its turn: that is finished work, not an interruption.
-      if (session.agentTurn?.state === "idle" && session.agentTurn.subtype === "success") {
-        continue;
-      }
-      if (now.getTime() - Date.parse(session.updatedAt) < RESUME_GRACE_MS) {
-        continue;
-      }
-      interrupted.push(session);
-    }
-  }
-  return interrupted;
+  return listAllProjects().flatMap((project) =>
+    listSessionsForProject(project.id).filter((session) => executingSessionState(session, now) === "interrupted")
+  );
 }
 
 export type RecoveryOutcome = "resumed" | "asked" | "skipped";
