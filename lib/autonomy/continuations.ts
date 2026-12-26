@@ -1,4 +1,5 @@
 import { applyPolicyChange, isPolicyPreset } from "@/lib/autonomy/policy-store";
+import type { Answerer } from "@/lib/autonomy/decisions";
 import { allowSessionOverBudget, clearFailures } from "@/lib/autonomy/guards";
 import { allowOverBudget, declineTasks, dispatchApprovedTasks, holdTasksForBudget, onSessionFailed, releaseRejectedSession, releaseWaitingPlan, startOrQueueSession } from "@/lib/autonomy/dispatcher";
 import { isRestarting, RESTART_MESSAGE, restartSession } from "@/lib/autonomy/recovery";
@@ -12,6 +13,7 @@ import {
   improvementTaskProjectId,
   patchImprovementTask,
   patchSession,
+  recordSessionEnd,
   updateImprovementTaskStatus
 } from "@/lib/mock-db";
 import { approveProposalAndSchedule, rejectProposal } from "@/lib/playbooks/service";
@@ -21,10 +23,11 @@ import { handBackBranch } from "@/lib/integration-handback";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { recordSecurityChanges } from "@/lib/playbooks/owner-review";
 import { transitionSession } from "@/lib/session-lifecycle";
+import { STOP_ALREADY_FAILED_OUTCOME, STOP_CLOSED_OUTCOME, STOP_COMPLETED_OUTCOME, STOPPED_OUTCOME } from "@/lib/session-status";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
 import { emitWorkflowSignal } from "@/lib/workflows/signals";
 import { applyApprovedWorkflowChange } from "@/lib/workflows/editing";
-import type { AttentionItem, DecisionAction, DecisionOption, PolicyOverrides, Session, User } from "@/lib/types";
+import type { ActorKind, AttentionItem, DecisionAction, DecisionOption, PolicyOverrides, Session } from "@/lib/types";
 
 const logger = getLogger("autonomy.continuations");
 
@@ -40,7 +43,7 @@ export async function runDecisionContinuation(
   item: AttentionItem,
   option: DecisionOption,
   text: string | undefined,
-  user: Pick<User, "id" | "role">,
+  user: Answerer,
   /** Tests read a real repository. */
   deps: { gitMode?: GitRuntimeMode } = {}
 ): Promise<string> {
@@ -48,9 +51,11 @@ export async function runDecisionContinuation(
   switch (action.type) {
     case "approve_plan": {
       if (option.id !== "approve") {
-        return releaseRejectedSession(action.sessionId, user.id)
-          ? "Plan rejected; the session is closed and the tasks went back in the queue."
-          : "The session is no longer waiting for this plan; nothing to do.";
+        if (!releaseRejectedSession(action.sessionId, user.id)) {
+          return "The session is no longer waiting for this plan; nothing to do.";
+        }
+        recordSessionEnd(action.sessionId, "rejected");
+        return "Plan rejected; the session is closed and the tasks went back in the queue.";
       }
       const status = getSessionById(action.sessionId)?.status;
       if (status !== "approved" && status !== "executing") {
@@ -72,7 +77,7 @@ export async function runDecisionContinuation(
     case "accept_work": {
       const session = getSessionById(action.sessionId);
       if (!session || session.status !== "executing") {
-        return "The session is no longer executing; nothing to do.";
+        return (option.id !== "accept" && option.id !== "keep_going" && endedStopOutcome(session)) || "The session is no longer executing; nothing to do.";
       }
       if (option.id === "accept") {
         // Before the transition, which queues the integration that reads it.
@@ -80,7 +85,7 @@ export async function runDecisionContinuation(
         transitionSession(action.sessionId, "completed", { actorUserId: user.id });
         // The key finished-work gave the question of the session's latest turn.
         const latestTurn = item.decision!.dedupeKey === `accept:${session.id}:${session.agentTurn?.endedAt}`;
-        recordAcceptedSecurityChange(session, action, { branchUnmoved, latestTurn }, deps.gitMode);
+        recordAcceptedSecurityChange(session, action, { branchUnmoved, latestTurn, answeredByKind: item.decision!.answer?.answeredByKind }, deps.gitMode);
         return "Work accepted; the session is completed and its branch was published for review.";
       }
       if (option.id === "keep_going") {
@@ -185,7 +190,7 @@ export async function runDecisionContinuation(
     }
     case "owners_review_dispute": {
       const { answerOwnersReviewDispute } = await import("@/lib/workflows/owners-review/apply");
-      return answerOwnersReviewDispute(action.runId, item.projectId, option.id === "apply");
+      return answerOwnersReviewDispute(action.runId, item.projectId, option.id === "apply", item.decision!.answer);
     }
     case "workflow_step": {
       // The step reads the answer from the decision. The "decision_answered" event advances the run in the background,
@@ -234,7 +239,7 @@ function markPersonAccepted(session: Session, reviewedCommit: string | undefined
 function recordAcceptedSecurityChange(
   session: Session,
   action: Extract<DecisionAction, { type: "accept_work" }>,
-  state: { branchUnmoved: boolean; latestTurn: boolean },
+  state: { branchUnmoved: boolean; latestTurn: boolean; answeredByKind?: ActorKind },
   gitMode?: GitRuntimeMode
 ): void {
   try {
@@ -252,7 +257,7 @@ function recordAcceptedSecurityChange(
 async function answerResumeSpend(sessionId: string, optionId: string): Promise<string> {
   const session = getSessionById(sessionId);
   if (!session || session.status !== "executing") {
-    return "The session is no longer executing; nothing to do.";
+    return (optionId === "stop" && endedStopOutcome(session)) || "The session is no longer executing; nothing to do.";
   }
   if (optionId === "stop") {
     return stopSession(sessionId);
@@ -268,8 +273,18 @@ async function answerResumeSpend(sessionId: string, optionId: string): Promise<s
   return started.ok ? "The agent was resumed." : `Could not resume the agent: ${started.reason}`;
 }
 
+/** The answer to a Stop that finds the session already ended, so nothing is written. Closed is checked first. */
+function endedStopOutcome(session: Session | undefined): string | undefined {
+  if (session?.closedReason) return STOP_CLOSED_OUTCOME;
+  return session?.status === "failed" ? STOP_ALREADY_FAILED_OUTCOME : undefined;
+}
+
 function stopSession(sessionId: string): string {
-  transitionSession(sessionId, "failed", { errorSummary: "Stopped from a decision request." });
+  const session = getSessionById(sessionId);
+  // A question left over from before the session completed: no write, and its tasks are not given back.
+  if (session?.status === "completed") return STOP_COMPLETED_OUTCOME;
+  const ended = endedStopOutcome(session);
+  transitionSession(sessionId, "failed", { errorSummary: "Stopped from a decision request.", endReason: "stopped" });
   onSessionFailed(sessionId);
-  return "Stopped; the session is marked failed and nothing was published.";
+  return ended ?? STOPPED_OUTCOME;
 }

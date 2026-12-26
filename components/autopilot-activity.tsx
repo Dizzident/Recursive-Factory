@@ -1,13 +1,12 @@
 import type { ReactNode } from "react";
 
 import { EmptyState } from "@/components/empty-state";
-import { describeRule } from "@/lib/autonomy/labels";
+import { decidedLabel, describeActor, describeRule } from "@/lib/autonomy/labels";
 import type { AutopilotAuditEntry } from "@/lib/types";
 
-const KIND_LABEL: Record<AutopilotAuditEntry["kind"], string> = {
+const KIND_LABEL: Record<Exclude<AutopilotAuditEntry["kind"], "decision_answered">, string> = {
   automatic: "Done automatically",
   decision_requested: "Asked you",
-  decision_answered: "You decided",
   blocked: "Stopped",
   recorded: "Recorded"
 };
@@ -54,12 +53,12 @@ export function AutopilotActivity({
           {entries.map((entry) => (
             <li key={entry.id} className="border-b border-neutral-900 px-2 py-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-accent">{KIND_LABEL[entry.kind]}</span>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-accent">{entry.kind === "decision_answered" ? decidedLabel(entry.actorKind) : KIND_LABEL[entry.kind]}</span>
                 <span className="text-text">{entry.summary}</span>
                 <span className="ml-auto text-[10px] uppercase text-muted">{entry.createdAt.slice(0, 16).replace("T", " ")}</span>
               </div>
               <p className="mt-1 text-xs text-muted">
-                {entry.outcome} • {entry.actor === "autopilot" ? "Autopilot" : (users.get(entry.actor) ?? entry.actor)} • {describeRule(entry.ruleId)}
+                {entry.outcome} • {describeActor(entry, users)} • {describeRule(entry.ruleId)}
               </p>
             </li>
           ))}

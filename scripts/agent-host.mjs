@@ -30,7 +30,9 @@ const host = new AgentHost({
   socketPath: resolveAgentHostSocketPath(),
   statePath: resolveAgentHostStatePath(),
   hostVersion,
-  ownerUid: typeof process.getuid === "function" ? process.getuid() : 0
+  ownerUid: typeof process.getuid === "function" ? process.getuid() : 0,
+  // In the container's own layer: no volume is mounted at /run (docker-compose.yml), so the web app cannot see it.
+  tempRoot: "/run/rft"
 });
 
 try {

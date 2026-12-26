@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { ClaudeSessionManager } from "@/lib/claude/claude-session";
 import type { ClaudeEvent } from "@/lib/claude/types";
@@ -23,8 +23,19 @@ import {
   buildOk,
   decodeFrame,
   encodeFrame,
-  isLiveState
+  isLiveState,
+  HOST_FEATURE_MODEL
 } from "@/lib/agent-host/protocol";
+import {
+  REMOVAL_RETRY_MS,
+  createTempFolder,
+  isOwnTempFolder,
+  newTempName,
+  prepareTempRoot,
+  removeTempFolder,
+  safeTempError
+} from "@/lib/agent-host/temp-folders";
+import type { TempRecord } from "@/lib/agent-host/temp-folders";
 import type {
   HostErrorCode,
   HostInfo,
@@ -32,6 +43,7 @@ import type {
   HostSessionInfo,
   HostSessionState,
   HostSpawnOptions,
+  HostTempFolder,
   PauseReason,
   PushFrame,
   RequestFrame
@@ -59,6 +71,12 @@ export interface AgentHostOptions {
   /** Builds a conversation's environment; the default is `withProjectEnv` (no app secrets, no RF_*). */
   buildEnv?: (projectId: string, env?: NodeJS.ProcessEnv) => NodeJS.ProcessEnv;
   resolveIdentity?: (projectId: string) => { uid: number; gid: number };
+  /** Folder of the conversations' private temp folders. Unset: none are made and TMPDIR is not set. */
+  tempRoot?: string;
+  /** Removes one temp folder (tests). */
+  removeTemp?: typeof removeTempFolder;
+  /** Clock for the wait after a failed removal (tests). */
+  now?: () => number;
 }
 
 interface PersistedSession {
@@ -73,6 +91,8 @@ interface PersistedState {
   bootId: string;
   savedAt: string;
   sessions: Record<string, PersistedSession>;
+  /** Temp folders this host made and has not removed yet, by folder name. */
+  tempFolders?: Record<string, TempRecord>;
 }
 
 interface LiveSession extends PersistedSession {
@@ -144,6 +164,10 @@ export class AgentHost {
   /** Subscriptions still replaying the log (not yet following live events), by subscription id. */
   private readonly replays = new Map<string, Socket>();
   private draining = false;
+  private readonly tempFolders = new Map<string, TempRecord>();
+  /** Names of temp folders being removed right now. */
+  private readonly removing = new Set<string>();
+  private closed = false;
 
   constructor(options: AgentHostOptions) {
     this.options = options;
@@ -152,6 +176,7 @@ export class AgentHost {
   // ---- lifecycle ---------------------------------------------------------------------------------------------
 
   async start(): Promise<void> {
+    this.closed = false;
     this.loadState();
     const ownerUid = this.options.ownerUid ?? 0;
     prepareSocketDir({ socketPath: this.options.socketPath, expectedUid: ownerUid });
@@ -197,6 +222,8 @@ export class AgentHost {
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     }
     this.saveState();
+    // A removal still running writes nothing more; the next start finds its record and the app asks again.
+    this.closed = true;
   }
 
   /** Test helper and crash simulation: kills every conversation process without any bookkeeping. */
@@ -220,6 +247,7 @@ export class AgentHost {
       startedAt: new Date(this.startedAtMs).toISOString(),
       uptimeSec: Math.round((Date.now() - this.startedAtMs) / 1000),
       draining: this.draining,
+      features: [HOST_FEATURE_MODEL],
       sessions: counts
     };
   }
@@ -240,6 +268,9 @@ export class AgentHost {
     if (!state || state.version !== 1 || typeof state.sessions !== "object") {
       logger.error("state file has an unknown format, starting without it", { statePath: this.options.statePath });
       return;
+    }
+    for (const record of Object.values(state.tempFolders ?? {})) {
+      this.tempFolders.set(record.name, record);
     }
     for (const [id, persisted] of Object.entries(state.sessions)) {
       const session: LiveSession = {
@@ -269,10 +300,13 @@ export class AgentHost {
     });
   }
 
-  private saveState(): void {
+  private saveState(): boolean {
     const state: PersistedState = { version: 1, bootId: this.bootId, savedAt: nowIso(), sessions: {} };
     for (const [id, session] of this.sessions) {
       state.sessions[id] = { info: session.info, options: session.options, costBase: session.costBase };
+    }
+    if (this.tempFolders.size) {
+      state.tempFolders = Object.fromEntries(this.tempFolders);
     }
     try {
       mkdirSync(dirname(this.options.statePath), { recursive: true, mode: 0o700 });
@@ -280,8 +314,10 @@ export class AgentHost {
       writeFileSync(tempPath, JSON.stringify(state, null, 2), { encoding: "utf8", mode: 0o600 });
       chmodSync(tempPath, 0o600);
       renameSync(tempPath, this.options.statePath);
+      return true;
     } catch (error) {
       logger.error("could not save state", { statePath: this.options.statePath, error: serializeError(error) });
+      return false;
     }
   }
 
@@ -512,6 +548,8 @@ export class AgentHost {
       case "undrain":
         this.draining = false;
         return this.info();
+      case "remove_temp":
+        return this.opRemoveTemp(request.runtimeSessionId, request.projectId);
       default:
         throw new HostError("unknown_op", "Unknown operation.");
     }
@@ -562,19 +600,24 @@ export class AgentHost {
   private spawnProcess(session: LiveSession, message: string | undefined, env: Record<string, string> | undefined, resumeSessionId: string | undefined): void {
     const identity = (this.options.resolveIdentity ?? ((projectId: string) => ensureProjectUnixIdentity(projectId)))(session.info.projectId);
     const buildEnv = this.options.buildEnv ?? withProjectEnv;
+    const baseEnv = buildEnv(session.info.projectId, env as NodeJS.ProcessEnv | undefined);
+    // Set after the environment is built, so an inherited or requested TMPDIR never wins over the private folder.
+    const tempFolder = this.conversationTempFolder(session.info, identity);
     const snapshotDir = session.info.snapshotDir;
     const manager = new ClaudeSessionManager(
       {
         cwd: session.info.cwd,
         uid: identity.uid,
         gid: identity.gid,
-        env: buildEnv(session.info.projectId, env as NodeJS.ProcessEnv | undefined),
+        env: tempFolder ? { ...baseEnv, TMPDIR: tempFolder } : baseEnv,
         maxTurns: session.options.maxTurns,
         permissionMode: session.options.permissionMode,
         allowedTools: session.options.allowedTools,
         disallowedTools: session.options.disallowedTools,
         systemPrompt: session.options.systemPrompt,
         claudeBinary: session.options.claudeBinary,
+        model: session.options.model,
+        effort: session.options.effort,
         resumeSessionId,
         onStdinWrite: (payload) => appendRuntimeStdin(snapshotDir, payload as unknown as Record<string, unknown>),
         onStdoutLine: (line) => appendRuntimeStdout(snapshotDir, line)
@@ -591,6 +634,101 @@ export class AgentHost {
     if (!message?.trim()) {
       this.setState(session, "idle");
     }
+  }
+
+  /**
+   * The conversation's private temp folder: the recorded one, or a new one. Undefined when the feature is off or
+   * anything is wrong; the conversation then starts without one. The record is saved before the folder is made.
+   */
+  private conversationTempFolder(info: HostSessionInfo, identity: { uid: number; gid: number }): string | undefined {
+    const root = this.options.tempRoot;
+    if (!root) {
+      return undefined;
+    }
+    const { runtimeSessionId, appSessionId, projectId } = info;
+    const context = { projectId, sessionId: appSessionId, runtimeSessionId };
+    try {
+      prepareTempRoot(root, this.options.ownerUid ?? 0);
+      const own = Array.from(this.tempFolders.values()).filter((record) => record.runtimeSessionId === runtimeSessionId);
+      // The app removes by conversation once its app session ended, so every folder follows the current app session.
+      for (const record of own) {
+        record.appSessionId = appSessionId;
+      }
+      const current = own.find(
+        (record) => record.projectId === projectId && !record.failedAt && !this.removing.has(record.name) && isOwnTempFolder(root, record.name, identity.uid)
+      );
+      if (current) {
+        return join(root, current.name);
+      }
+      const record: TempRecord = { name: newTempName(), runtimeSessionId, appSessionId, projectId, uid: identity.uid, gid: identity.gid };
+      this.tempFolders.set(record.name, record);
+      try {
+        if (!this.saveState()) {
+          throw new Error("state not saved");
+        }
+        return createTempFolder(root, record);
+      } catch (error) {
+        this.tempFolders.delete(record.name);
+        throw error;
+      }
+    } catch (error) {
+      logger.warn("starting a conversation without a private temp folder", { ...context, error: serializeError(safeTempError(error)) });
+      return undefined;
+    }
+  }
+
+  /** Starts removing an ended conversation's temp folders in the background. The request carries ids only. */
+  private opRemoveTemp(runtimeSessionId: string, projectId: string): { started: number } {
+    const session = this.require(runtimeSessionId);
+    const root = this.options.tempRoot;
+    if (!root) {
+      throw new HostError("invalid_request", "This host has no temp folders.");
+    }
+    const records = Array.from(this.tempFolders.values()).filter((record) => record.runtimeSessionId === session.info.runtimeSessionId);
+    if (records.some((record) => record.projectId !== str(projectId))) {
+      throw new HostError("invalid_request", "The temp folder belongs to another project.");
+    }
+    if (session.manager || isLiveState(session.info.state) || session.info.state === "paused") {
+      throw new HostError("already_running", "The conversation is running or paused: its temp folder stays.");
+    }
+    const idle = records.filter((record) => !this.removing.has(record.name));
+    if (records.length && !idle.length) {
+      throw new HostError("already_running", "The temp folder is already being removed.");
+    }
+    const now = this.now();
+    const due = idle.filter((record) => !record.failedAt || now - Date.parse(record.failedAt) >= REMOVAL_RETRY_MS);
+    if (idle.length && !due.length) {
+      throw new HostError("invalid_request", "Removing the temp folder failed less than 10 minutes ago.");
+    }
+    for (const record of due) {
+      this.removing.add(record.name);
+      void this.removeTempRecord(root, record);
+    }
+    return { started: due.length };
+  }
+
+  private async removeTempRecord(root: string, record: TempRecord): Promise<void> {
+    try {
+      await (this.options.removeTemp ?? removeTempFolder)(root, this.options.ownerUid ?? 0, record);
+      this.tempFolders.delete(record.name);
+    } catch (error) {
+      record.failedAt = new Date(this.now()).toISOString();
+      logger.warn("could not remove a temp folder", {
+        projectId: record.projectId,
+        sessionId: record.appSessionId,
+        runtimeSessionId: record.runtimeSessionId,
+        error: serializeError(safeTempError(error))
+      });
+    } finally {
+      this.removing.delete(record.name);
+      if (!this.closed) {
+        this.saveState();
+      }
+    }
+  }
+
+  private now(): number {
+    return this.options.now?.() ?? Date.now();
   }
 
   private opStart(request: Extract<HostRequest, { op: "start" }>): HostSessionInfo {
@@ -796,11 +934,16 @@ export class AgentHost {
     return session.info;
   }
 
-  private opStatus(runtimeSessionId?: string): { host: HostInfo; sessions: HostSessionInfo[] } {
+  private opStatus(runtimeSessionId?: string): { host: HostInfo; sessions: HostSessionInfo[]; tempFolders?: HostTempFolder[] } {
     if (str(runtimeSessionId)) {
       return { host: this.info(), sessions: [this.require(runtimeSessionId).info] };
     }
-    return { host: this.info(), sessions: Array.from(this.sessions.values()).map((session) => session.info) };
+    const sessions = Array.from(this.sessions.values()).map((session) => session.info);
+    if (!this.options.tempRoot) {
+      return { host: this.info(), sessions };
+    }
+    const tempFolders = Array.from(this.tempFolders.values()).map(({ runtimeSessionId: id, appSessionId, projectId }) => ({ runtimeSessionId: id, appSessionId, projectId }));
+    return { host: this.info(), sessions, tempFolders };
   }
 
   private opSubscribe(socket: Socket, subscriptionId: string, request: Extract<HostRequest, { op: "subscribe" }>): { info: HostSessionInfo; fromOffset: number } {

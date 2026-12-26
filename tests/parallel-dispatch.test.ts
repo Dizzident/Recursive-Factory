@@ -37,7 +37,7 @@ const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "rs
 
 function setGlobalCap(globalMaxParallelSessions: number) {
   const current = getSystemSettings();
-  updateSystemSettings({ defaultAiModel: current.defaultAiModel, storagePath: current.sourceCodeRoot, githubAppSettings: current.githubAppSettings, globalMaxParallelSessions });
+  updateSystemSettings({ storagePath: current.sourceCodeRoot, githubAppSettings: current.githubAppSettings, globalMaxParallelSessions });
 }
 
 beforeEach(() => {

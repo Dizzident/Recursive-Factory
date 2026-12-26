@@ -166,6 +166,16 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
+  it("asks to decide from the full new input and stored values before text is cut or replaced", () => {
+    const section = sessionSection();
+    for (const rule of [
+      "When code decides something from text (Security relevance, a hard stop, redaction, which rule applies) and also shortens, cleans or overwrites that text, decide on the full new input and the stored values first, and keep the verdict.",
+      "Before finishing, list every input the decision reads and every place that cuts or replaces one, including records written by older code, and add a test for each where the deciding word is in the part cut or replaced.",
+    ]) {
+      expect(section).toContain(rule);
+    }
+  });
+
   it("asks for bypass tests on any change to authorization, approval or review gating", () => {
     const section = sessionSection();
     for (const rule of [
@@ -287,10 +297,10 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
-  it("says test files share the RF_* paths and a flaky-test fix must be shown to take effect", () => {
+  it("says test files run side by side, each with its own paths, and a flaky-test fix must be shown to take effect", () => {
     const section = sessionSection();
     for (const rule of [
-      "All test files in one `npm test` run share the same RF_* paths",
+      "`npm test` runs up to 4 test files at the same time (`vitest.config.ts`), each in its own process with its own database, RF_* paths and TMPDIR",
       "`RF_SOURCE_CODE_ROOT`, `RF_RUNTIME_DATA_ROOT` and `RF_USER_HOME_ROOT` override the matching stored system settings, so changing the setting does nothing while the variable is set.",
       '`vi.stubEnv("RF_SOURCE_CODE_ROOT", dir)`',
       "call `vi.unstubAllEnvs()` in `afterEach` or `finally`, so it runs even when the test fails.",

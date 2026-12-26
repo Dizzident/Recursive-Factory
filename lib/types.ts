@@ -1,6 +1,15 @@
 import type { OutcomeComparison } from "@/lib/playbooks/proposals";
 export type UserRole = "standard" | "power_user" | "admin";
 
+/**
+ * Who an account stands for: a person, the operator (an AI that runs the factory for the project owner) or an in-app
+ * delegate. Only a person's account can sign in. No screen or action changes it.
+ */
+export type AccountKind = "person" | "operator" | "delegate";
+
+/** What a record says about who acted: an account's kind, the app itself, or an id that no account has. */
+export type ActorKind = AccountKind | "app" | "unknown";
+
 export interface User {
   id: string;
   username: string;
@@ -8,6 +17,7 @@ export interface User {
   passwordHash: string;
   githubUsername?: string;
   role: UserRole;
+  kind: AccountKind;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -33,8 +43,34 @@ export interface Project {
   initializedByUserId?: string;
   /** How many execution sessions of this project may run at once (each in its own git worktree). Absent = default. */
   maxParallelSessions?: number;
+  /** Model and effort of the project's planner and builder. A role without an entry, or an empty one, passes no flag. */
+  roleModels?: Partial<Record<ModelRole, RoleModelSetting>>;
   createdAt: string;
   updatedAt: string;
+}
+
+/** The roles that run Claude and are not playbooks. */
+export const MODEL_ROLES = ["planner", "builder"] as const;
+export type ModelRole = (typeof MODEL_ROLES)[number];
+
+export interface ModelChoice {
+  /** Alias or full id for `claude --model`. Absent: Claude Code's own default. */
+  model?: string;
+  /** For `claude --effort`. Absent: the model's own default. */
+  effort?: PlaybookEffort;
+}
+
+export interface RoleModelSetting extends ModelChoice {
+  updatedAt?: string;
+  updatedByUserId?: string;
+  /** Claude refused this model: the role starts nothing until a person saves the setting again. */
+  refusedAt?: string;
+}
+
+/** What a run was started with. */
+export interface ModelUse extends ModelChoice {
+  /** The model Claude Code said it uses. */
+  reported?: string;
 }
 
 export interface ParentRepositorySubmodule {
@@ -104,6 +140,10 @@ export interface Session {
   claudeRuntimeSessionId?: string;
   claudeSessionId?: string;
   claudeAuthMode?: "cli_login" | "api_key" | "unavailable";
+  /** What the current plan was written with. Absent on plans from before this was recorded. */
+  planModel?: ModelUse;
+  /** What the agent's latest process was started with: a running process keeps it when the setting changes. */
+  agentModel?: ModelUse;
   /** What the agent is doing, kept across restarts so the autopilot can tell finished work from interrupted work. */
   agentTurn?: AgentTurnState;
   /** Set when the autopilot started this session from queued improvement tasks. */
@@ -135,6 +175,8 @@ export interface Session {
    * so, or it was too large and was split. Never restarted, and not counted as a failure.
    */
   closedReason?: "gave_way" | "split";
+  /** Why a failed session ended, when it was not an error. The stored status stays "failed". */
+  endReason?: "rejected" | "stopped";
   /** Builder-instruction versions an owner review accepted on this session, waiting for the session to be completed. */
   instructionCandidates?: InstructionCandidate[];
   /** Where the session's accepted branch is in the integration flow. */
@@ -346,7 +388,6 @@ export interface DocumentationNode {
 }
 
 export interface SystemSettings {
-  defaultAiModel: string;
   // Backward-compatible alias for sourceCodeRoot.
   storagePath: string;
   sourceCodeRoot: string;
@@ -855,7 +896,7 @@ export type OwnerVerdict = (
   /** `reversal`: the parser found the words that mark a request reversing an earlier one (lib/playbooks/owner-run.ts). */
   | { decision: "request_changes"; summary: string; reasons: string[]; instructionProposal?: InstructionProposalInput; reversal?: boolean }
   | { decision: "escalate"; summary: string; recommendation: string }
-) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string }>; /** Security's answer on what changed since a person accepted an earlier commit. */ sinceAcceptance?: { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string }; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string };
+) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string; changeLog?: "none_or_not_built" | "accepted" | "new_loosening" | "cannot_tell"; acceptedDecision?: string }>; /** Security's answer on what changed since a person accepted an earlier commit. */ sinceAcceptance?: { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string }; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string };
 
 export interface OwnerRunRecord {
   kind: "consult" | "review" | "plan_review" | "joint_review" | "joint_reply" | "joint_chair";
@@ -1130,8 +1171,11 @@ export interface DecisionRecord {
   reasonCodes?: string[];
   /** Whether every owner approved. No code writes it: missing means unknown, never yes. */
   ownersAllApproved?: boolean;
-  answer?: { optionId: string; text?: string; /** Whether `text` was cut before it was stored; absent on older answers. */ textCut?: boolean; answeredByUserId: string; answeredAt: string; outcome?: string };
+  answer?: { optionId: string; text?: string; /** Whether `text` was cut before it was stored; absent on older answers. */ textCut?: boolean; answeredByUserId: string; /** Set by the store from the account, never by the caller; absent on answers from before it was recorded. */ answeredByKind?: ActorKind; answeredAt: string; outcome?: string };
 }
+
+/** Characters an earlier wording's title, detail and recommendation may hold together; a longer detail is cut with `…`. */
+export const MAX_ATTENTION_VERSION_CHARS = 2000;
 
 export interface AttentionItem {
   id: string;
@@ -1152,6 +1196,8 @@ export interface AttentionItem {
   acknowledgedByUserId?: string;
   /** A notice the app raises for a playbook (digest, run that did not finish); ordinary findings never fold into it. */
   appNotice?: boolean;
+  /** Names the condition on one of the app's own alerts (`disk/data`), so a repeat updates it. Never on a playbook's item. */
+  key?: string;
   /** The shown text was redacted when it was stored, so it is not redacted again on its way into `history`. */
   textRedacted?: boolean;
   /** Runs that raised this item, counting from 1; absent means once. */
@@ -1182,7 +1228,7 @@ export interface AttentionVersion {
 }
 
 /** One Claude spend event; the costs collector aggregates these by day and source. */
-export type ClaudeUsageSource = "playbook" | "session" | "plan" | "investigation" | "reflection" | "other";
+export type ClaudeUsageSource = "playbook" | "session" | "plan" | "investigation" | "reflection" | "review_replay" | "other";
 
 export interface ClaudeUsageRecord {
   id: string;
@@ -1190,6 +1236,10 @@ export interface ClaudeUsageRecord {
   source: ClaudeUsageSource;
   /** The model alias or id the run was asked for, where the caller passed one. */
   model?: string;
+  /** The effort the run was asked for, where the caller passed one. */
+  effort?: PlaybookEffort;
+  /** Session entries add up over restarts: what earlier processes of the same entry were started with, if that differs. */
+  earlierModels?: ModelChoice[];
   costUsd: number;
   usage?: ClaudeTokenUsage;
   refId?: string;
@@ -1250,8 +1300,10 @@ export interface InterventionPolicy {
 export interface AutopilotAuditEntry {
   id: string;
   projectId: string;
-  /** "autopilot", or the user id of the human who decided. */
+  /** "autopilot", or the user id of the account that acted. */
   actor: string;
+  /** Set by the store from the account, never by the caller; absent on entries from before it was recorded. */
+  actorKind?: ActorKind;
   ruleId: string;
   kind: "automatic" | "decision_requested" | "decision_answered" | "blocked" | "recorded";
   summary: string;

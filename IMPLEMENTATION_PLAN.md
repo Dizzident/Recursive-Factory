@@ -1228,6 +1228,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## Application update it-890 (s-1520)
 
 - [x] it-890: design only, `docs/decisions/0049-release-manager.md` (proposed) with seven slices; nothing is built and no loosening is accepted by any person
+## it-968: decide from text before it is cut or replaced (s-1588, 2026-12-25)
+
+- [x] it-968: `AGENTS.md:95` asks that decisions from text use the full new input and stored values before any cut or replacement (written only; `tests/agents-instructions.test.ts:169-177`)
 ## it-967: re-take line citations to moved files (s-1587, 2026-12-25)
 
 - [x] it-967: `AGENTS.md:110` asks builders to re-take current line citations to a file whose lines their change moved (written only; `tests/agents-instructions.test.ts:378-389`)
@@ -1237,3 +1240,42 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-960: duplicate disk attention items (s-1584, 2026-12-25)
 
 - [x] it-960: added a regression test that the app's disk alert keeps one open item at 85, 95 and 96 percent (`tests/maintenance.test.ts`); the disk-alert prompt rule was not built, so playbooks can still raise duplicate disk items
+
+## it-947: Security's verdict can clear a change-log word line (s-1561, 2026-12-25)
+
+- [x] it-947: at finished work and merge review, a change-log line saying weaken or loosen is cleared when Security approves and says it loosens nothing, names an unbuilt loosening or cites a person's accepted decision the app lists; plans still ask (`tests/change-log-clearance.test.ts`, `tests/integration-review.test.ts`; decision 0056)
+- [ ] it-947: a person runs `npm run smoke:reviewer-schemas` for the two new optional verdict fields (paid call; not run by the session)
+## it-925: rejected and stopped sessions are not "Failed" (s-1569, 2026-12-26)
+
+- [x] it-925: a plan a person rejected reads "Rejected" and a Stop from a question reads "Stopped" (badge, banner, Status filter), naming nobody; failure counts unchanged (`tests/session-end-reason.test.tsx`).
+- [ ] it-925 later (needs a person's approval, gate code): labels for owners' send-backs and interrupted planning with their backfill (`lib/autonomy/dispatcher.ts`), the two "Stop this work" descriptions in `lib/autonomy/finished-work.ts`, and the workflow summaries in `lib/workflows/steps/delivery.ts`.
+## it-865: private temp folder per agent conversation (s-1576, 2026-12-25)
+
+- [x] it-865 (1): `/run/rft` in the agent host and a private `TMPDIR` per conversation; accepted by the project owner at plan approval, 2026-12-25 19:09 UTC
+- [x] it-865 (2): removal after the session ends (its row says completed or failed; a missing or unreadable row keeps the folder), one removal per folder at a time and 10 minutes between a failure and the next try; accepted in the same approval
+- [ ] it-865, person (operator): update the agent host (`scripts/deploy-agent-host.sh`, then `scripts/deploy-web.sh`), then check on the server that `/run/rft` is `drwx--x--x root` and that a finished session's folder disappears. Not done by s-1576
+- [ ] it-865, not checked: the folder-ownership test that needs root (`it.skipIf(!isRoot)` in `tests/agent-host-temp-folders.test.ts`) and a real Claude CLI with this `TMPDIR`
+## Account kinds and the operator's own account (built directly, 2026-12-25)
+
+- [x] Accounts are a person's, the operator's or a delegate's; `u-operator` cannot sign in and answers no question about going over the budget, changing the policy, or giving a playbook a larger budget or a more frequent schedule, and each decision answer and audit entry records the kind of account (data schema 33, `docs/decisions/0053-account-kinds.md`).
+- [ ] Later steps: must-ask answers count only from a person's account, and code that speaks of a person's approval reads the recorded kind (threat-model gap 89).
+
+## Models and effort per role (built directly, 2026-12-25)
+
+- [x] `/playbooks/models` shows every role with its model and effort and sets the planner's and builder's; only a person can change them, a refused model holds the role with a clear message, and each run records what it used (`tests/role-models.test.tsx`)
+- [x] Past Security reviews can be replayed on another model (`scripts/replay-owner-reviews.mjs`)
+- [ ] The agent host is updated in the same release, or sessions wait for it.
+## it-928: a repeated disk notice updates the open one (s-1568, 2026-12-25)
+
+- [x] it-928 (keys): the app's disk alert passes a key to `createAttentionItem` and updates one open item per filesystem in place
+- [x] it-928 (panel): a changed wording shows "Was: … / Now: …"
+- [x] it-928 (quiet period): a person-closed disk item quiets only the volumes it names, at its severity or lower
+- [ ] it-928 (playbook key matching): not built; not accepted
+- [x] it-928 (docs): decision record, architecture text, known gap and security change-log line
+## Application update it-964 (s-1596)
+
+- [x] it-964: planners are told, in prompt text only, to plan the stricter form by default, offer the smallest necessary weakening, say when only records would change and list changed files truthfully (`lib/claude/session-plan.ts:213-215`). Not built: the file-limit wording, the close proposal, duplicate-task matching and app-side planner checks.
+## Test files run side by side (operator, 2026-12-25)
+
+- [x] `npm test` runs up to 4 test files at the same time, each with its own database, `RF_*` paths and `TMPDIR` (`vitest.config.ts`, `tests/env-setup-lib.ts`, `tests/env-setup.ts`, `tests/global-setup.ts`; `tests/parallel-isolation.test.ts`); one at a time with `VITEST_MAX_WORKERS=1`, as root, or when an `RF_*` path is already set
+- [ ] The root runs (`scripts/ci-local.sh`, GitHub CI, `docker:test`) still run one file at a time

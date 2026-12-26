@@ -69,6 +69,10 @@ const ENTRIES: readonly Entry[] = [
   { code: "supervise_needs_owner", match: "Supervising steps needs the owner option.", sentence: "Supervising steps needs the owner option. Turn it on or clear the steps." },
   { code: "effort_unknown", match: "Unknown effort level.", sentence: "Effort level is not recognised. Choose one from the list." },
   { code: "model_invalid", match: /^Model may only contain /, sentence: "Model has characters that are not allowed. Use letters, digits and . _ : - [ ]." },
+  { code: "model_id_missing", match: "Another model was chosen without an id.", sentence: "Other model id is empty. Type the full id, or choose a model from the list." },
+  { code: "model_id_unused", match: "A model id was typed, but another choice is selected.", sentence: "A model id was typed, but the list has another choice. Choose \"Another model\", or clear the id." },
+  { code: "model_person_only", match: "Only a person can change a model or effort.", sentence: "Only a person can change a model or effort, because it can raise costs. Sign in with your own account." },
+  { code: "role_unknown", match: "Unknown role.", sentence: "That role does not exist. Reload the page and try again." },
   // validatePlaybookReferences (lib/mock-db.ts)
   { code: "project_missing", match: "Project does not exist.", sentence: "Project does not exist. Choose another project." },
   { code: "setup_record_missing", match: SETUP_RECORD_MESSAGE, sentence: SETUP_RECORD_MESSAGE },

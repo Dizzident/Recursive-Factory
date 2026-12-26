@@ -12,6 +12,7 @@ vi.mock("next/link", () => ({
 vi.mock("next/headers", () => ({ cookies: vi.fn(async () => ({ get: () => undefined, set: () => {}, delete: () => {} })) }));
 
 import { AttentionPanel } from "@/components/attention-panel";
+import { createAttentionItem } from "@/lib/mock-db";
 import type { AttentionItem } from "@/lib/types";
 
 const item: AttentionItem = {
@@ -59,5 +60,60 @@ describe("repeats in the attention panel", () => {
   it("says when older versions were not kept", () => {
     const page = html({ textUpdatedAt: item.updatedAt, versionCount: 13, history: [{ title: "t", detail: "d", severity: "info", date: item.createdAt }] });
     expect(page).toContain("Earlier versions (1, older ones not kept)");
+  });
+});
+
+describe("Was and Now in the attention panel", () => {
+  const earlier = (over: Partial<NonNullable<AttentionItem["history"]>[number]> = {}) => ({
+    title: item.title,
+    detail: "93% full",
+    severity: "warning" as const,
+    date: item.createdAt,
+    ...over
+  });
+  const count = (page: string, text: string) => page.split(text).length - 1;
+
+  it("shows the earlier description and the current one once", () => {
+    const page = html({ history: [earlier({ detail: "91% full" }), earlier()] });
+    expect(page).toContain(">Was: 93% full\nNow: 95% full</p>");
+    expect(page).toContain("whitespace-pre-line");
+    expect(count(page, "95% full")).toBe(1);
+  });
+
+  it("names the earlier title when the title changed", () => {
+    expect(html({ history: [earlier({ title: "Volume is filling up" })] })).toContain(">Was: Volume is filling up • 93% full\nNow: 95% full</p>");
+    expect(html({ history: [earlier({ title: "Old", detail: "95% full" })] })).toContain(">Was: Old • 95% full\nNow: 95% full</p>");
+  });
+
+  it.each([
+    ["the advice", { recommendation: "Prune" }],
+    ["the severity", { severity: "info" as const }]
+  ])("shows no pair when only %s changed", (_name, change) => {
+    const page = html({ history: [earlier({ detail: "95% full", ...change })] });
+    expect(page).not.toContain("Was:");
+    expect(page).toContain(">95% full</p>");
+  });
+
+  it("shows no pair when the earlier description is only the current one cut at the history cap", () => {
+    const detail = "d ".repeat(2000);
+    const cut = `${detail.slice(0, 2000 - item.title.length - "Prune".length - 1)}…`;
+    const page = html({ detail, recommendation: "Prune now", history: [earlier({ detail: cut, recommendation: "Prune" })] });
+    expect(page).not.toContain("Was:");
+  });
+
+  it("shows the pair for a short description that ends with an ellipsis of its own", () => {
+    expect(html({ history: [earlier({ detail: "95%…" })] })).toContain("Was: 95%…");
+  });
+
+  it("shows no planted token from a keyed alert or its earlier wording", () => {
+    // Planted, not a real credential.
+    const token = `ghp_${"a1B2c3D4e5".repeat(4)}`;
+    const call = { projectId: "p-recursive-core", severity: "warning" as const, title: "Alert", key: "disk/data" };
+    createAttentionItem({ ...call, detail: `one ${token}` });
+    const { item: stored } = createAttentionItem({ ...call, detail: `two ${token}` });
+    expect(stored.history).toHaveLength(1);
+    const page = renderToStaticMarkup(<AttentionPanel items={[stored]} projectNames={new Map()} />);
+    expect(page).toContain("Was: one ");
+    expect(page).not.toContain(token);
   });
 });

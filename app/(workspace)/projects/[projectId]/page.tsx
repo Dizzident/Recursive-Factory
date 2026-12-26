@@ -53,9 +53,11 @@ export default async function ProjectOverviewPage({
 
   const scope = memberScope(user);
   const sessionCount = countSessions(scope, { projectId });
-  const sessionsOf = (status: "completed" | "failed" | "executing") => countSessions(scope, { projectId, status });
+  const sessionsOf = (status: "completed" | "failed" | "executing" | "rejected" | "stopped") => countSessions(scope, { projectId, status });
   const paused = await listPausedConversations(projectId);
-  const successRate = rateOf(sessionsOf("completed"), sessionsOf("failed"));
+  // Rejected and stopped sessions are listed apart but still count as failures here.
+  const failures = sessionsOf("failed") + sessionsOf("rejected") + sessionsOf("stopped");
+  const successRate = rateOf(sessionsOf("completed"), failures);
   const repositories = listRepositoriesForProject(projectId);
   const recentSessions = pageSessions(scope, { projectId }, { limit: 5 }).items;
   const recentDocumentationNodes = listDocumentationNodes(projectId).slice(0, 5);

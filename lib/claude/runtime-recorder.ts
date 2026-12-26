@@ -11,7 +11,10 @@ import {
   updateRuntimeClaudeSessionId
 } from "@/lib/claude/runtime-session-service";
 import type { ClaudeEvent } from "@/lib/claude/types";
-import { updateSessionClaudeRuntime } from "@/lib/mock-db";
+import { isModelRefusal, reportedAnother } from "@/lib/claude/models";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import { getSessionById, patchSession, updateSessionClaudeRuntime } from "@/lib/mock-db";
+import { MODEL_REFUSED, noteRoleModelRefused } from "@/lib/role-models";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { noteAgentTurnEnded, noteAgentWorking } from "@/lib/autonomy/turns";
 
@@ -19,6 +22,19 @@ import { noteAgentTurnEnded, noteAgentWorking } from "@/lib/autonomy/turns";
 export interface RecordableManager {
   on(event: string, listener: (...args: any[]) => void): unknown;
   getClaudeSessionId(): string | undefined;
+  stop?(): Promise<void>;
+}
+
+const logger = getLogger("claude.runtime-recorder");
+
+/** Keeps which model Claude Code says it uses, so a session that got another one than asked for shows it. */
+function noteReportedModel(appSessionId: string, reported: unknown): void {
+  const session = getSessionById(appSessionId);
+  if (!session || typeof reported !== "string" || session.agentModel?.reported === reported) return;
+  patchSession(appSessionId, { agentModel: { ...session.agentModel, reported } });
+  if (reportedAnother(session.agentModel?.model, [reported])) {
+    logger.warn("claude uses another model than the one asked for", { sessionId: appSessionId, model: session.agentModel?.model, reported });
+  }
 }
 
 const recorded = new WeakSet<object>();
@@ -69,10 +85,20 @@ export function attachRuntimeRecorder(input: {
           authMode: event.auth.mode,
           runtimeSessionId
         });
+        noteReportedModel(appSessionId, event.raw?.model);
         break;
       }
       case "result": {
         dropPermissionRequests(runtimeSessionId);
+        const failed = event.raw?.is_error === true || (event.subtype !== undefined && event.subtype !== "success");
+        if (failed && isModelRefusal(event.result)) {
+          // The session is not finished and has not failed: it goes on once a person chooses another model. Its process
+          // was started with the refused one, so it ends here (recovery starts a new one when the setting is saved).
+          noteAgentTurnEnded(appSessionId, { subtype: MODEL_REFUSED, text: event.result });
+          noteRoleModelRefused(input.projectId, "builder", getSessionById(appSessionId)?.agentModel?.model);
+          void Promise.resolve(manager.stop?.()).catch((error: unknown) => logger.warn("could not stop a session whose model was refused", { sessionId: appSessionId, error: serializeError(error) }));
+          break;
+        }
         const claudeSessionId = event.claudeSessionId || manager.getClaudeSessionId();
         updateRuntimeClaudeSessionId(runtimeSessionId, claudeSessionId);
         updateSessionClaudeRuntime({ sessionId: appSessionId, claudeSessionId });

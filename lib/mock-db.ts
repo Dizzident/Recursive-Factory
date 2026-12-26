@@ -26,6 +26,7 @@ import { decryptSecret, encryptSecret, type EncryptedSecret } from "@/lib/securi
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { REDACTED } from "@/lib/logging/redaction-patterns";
 import { redactText } from "@/lib/playbooks/text";
+import { DEFAULT_ROLE_MODEL, modelChoiceErrors } from "@/lib/claude/models";
 import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
 import { changedConfigFields, sameConfig, snapshotPlaybook } from "@/lib/playbooks/snapshot";
@@ -48,7 +49,9 @@ import { TEAM_MANAGER_KEYS, TEAM_MANAGER_TEMPLATE_KEY } from "@/lib/team-manager
 import { FACTORY_ONLY_OWNER_TEMPLATE_KEYS, OWNER_TEMPLATES, QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { detectOwnershipOverlap, matchesAny, MAX_PATTERNS, parsePatterns } from "@/lib/playbooks/ownership";
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
+import { MODEL_ROLES } from "@/lib/types";
 import type {
+  ActorKind,
   Agent,
   AttentionItem,
   AttentionVersion,
@@ -99,8 +102,13 @@ import type {
   SessionTouchpoint,
   SystemSettings,
   User,
-  UserRole
+  UserRole,
+  ModelChoice,
+  ModelRole,
+  PlaybookEffort,
+  RoleModelSetting
 } from "@/lib/types";
+import { MAX_ATTENTION_VERSION_CHARS } from "@/lib/types";
 import { allowedTaskActions } from "@/lib/improvement-actions";
 
 import { emitWorkflowSignal } from "@/lib/workflows/signals";
@@ -143,8 +151,12 @@ const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const TYPE_DECISION_RULE = "decision_rule";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "32";
+export const CURRENT_DATA_SCHEMA_VERSION = "35";
 const logger = getLogger("mock-db");
+
+/** The operator's account: an AI that runs the factory for the project owner. Nobody can sign in to it. */
+export const OPERATOR_USER_ID = "u-operator";
+const OPERATOR_EMAIL = "operator@account.invalid";
 
 interface GithubRemoteRepository {
   id: string;
@@ -193,7 +205,6 @@ function normalizeSystemSettings(settings: Partial<SystemSettings> | undefined):
   const pinned = deploymentPathOverrides();
   const sourceCodeRoot = pinned.sourceCodeRoot || settings?.sourceCodeRoot || settings?.storagePath || defaultStoragePath();
   return {
-    defaultAiModel: settings?.defaultAiModel || "claude-sonnet-4",
     storagePath: sourceCodeRoot,
     sourceCodeRoot,
     runtimeDataRoot: pinned.runtimeDataRoot || settings?.runtimeDataRoot || defaultRuntimeDataRoot(),
@@ -1052,6 +1063,7 @@ function seedIfNeeded(): void {
       passwordHash: hashPassword("admin"),
       githubUsername: "recursive-admin",
       role: "admin",
+      kind: "person",
       active: true,
       createdAt: now,
       updatedAt: now
@@ -1063,6 +1075,7 @@ function seedIfNeeded(): void {
       passwordHash: hashPassword("power"),
       githubUsername: "recursive-power",
       role: "power_user",
+      kind: "person",
       active: true,
       createdAt: now,
       updatedAt: now
@@ -1074,6 +1087,7 @@ function seedIfNeeded(): void {
       passwordHash: hashPassword("dev"),
       githubUsername: "recursive-dev",
       role: "standard",
+      kind: "person",
       active: true,
       createdAt: now,
       updatedAt: now
@@ -1311,7 +1325,6 @@ function seedIfNeeded(): void {
   ];
 
   const systemSettings: SystemSettings = normalizeSystemSettings({
-    defaultAiModel: "claude-sonnet-4",
     sourceCodeRoot: defaultStoragePath(),
     runtimeDataRoot: defaultRuntimeDataRoot(),
     userHomeRoot: defaultUserHomeRoot(),
@@ -1920,6 +1933,73 @@ function applyUpgradeToV32(): void {
   // Nothing to rewrite.
 }
 
+/**
+ * v33: accounts have a kind, and the operator has an account of its own. Existing accounts are people. Answers and audit
+ * entries stored before this keep having no kind: who really made them is not known, so nothing fills it in. Safe to
+ * run twice and on an empty database: an operator account that exists is left as it is.
+ */
+function applyUpgradeToV33(): void {
+  for (const user of listUsers()) {
+    if (!user.kind) upsertRecord(TYPE_USER, user.id, { ...user, kind: "person" });
+  }
+  if (getUserById(OPERATOR_USER_ID)) return;
+  const timestamp = new Date().toISOString();
+  const operator: User = {
+    id: OPERATOR_USER_ID,
+    // "operator", unless a person already has that name.
+    username: buildUsernameFromEmail(OPERATOR_EMAIL),
+    email: OPERATOR_EMAIL,
+    // Not a hash of anything, so `verifyPassword` refuses every password.
+    passwordHash: "",
+    role: "standard",
+    kind: "operator",
+    active: true,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_USER, operator.id, operator);
+  if (operator.username !== "operator") {
+    logger.warn("the name operator is taken by a person's account; the operator account got another", { userId: operator.id, username: operator.username });
+  }
+  if (getProjectById(TEMPLATE_PROJECT_ID)) {
+    const id = nextSequentialId(TYPE_PROJECT_MEMBER, "pm-", 0);
+    upsertRecord(TYPE_PROJECT_MEMBER, id, { id, projectId: TEMPLATE_PROJECT_ID, userId: operator.id } satisfies ProjectMember);
+  }
+}
+
+/**
+ * Version 34: the planner and the builder of every project get a model and effort of their own; until now both ran on
+ * Claude Code's default. A role that has an entry keeps it, an empty one included, and no playbook is touched. Safe to
+ * run twice and on an empty database.
+ */
+function applyUpgradeToV34(): void {
+  for (const project of listAllProjects()) {
+    if (MODEL_ROLES.every((role) => project.roleModels?.[role])) continue;
+    upsertRecord(TYPE_PROJECT, project.id, {
+      ...project,
+      roleModels: { planner: { ...DEFAULT_ROLE_MODEL }, builder: { ...DEFAULT_ROLE_MODEL }, ...project.roleModels }
+    } satisfies Project);
+  }
+}
+
+/**
+ * v35: why a failed session ended (`endReason` on sessions). Backfills only `rejected`, from the audit record that
+ * releasing a rejected plan wrote for a person's answer. `updatedAt` is left alone. Older rows with no such record stay
+ * failed. Safe to run twice and on an empty database.
+ */
+function applyUpgradeToV35(): void {
+  const rejected = new Set(
+    listRecords<AutopilotAuditEntry>(TYPE_AUTOPILOT_AUDIT)
+      .filter((entry) => entry.ruleId === "plan_approval" && entry.kind === "recorded" && entry.actor !== "autopilot")
+      .filter((entry) => entry.refs?.sessionId && entry.summary === `Closed ${entry.refs.sessionId}; its tasks went back to the queue`)
+      .map((entry) => entry.refs!.sessionId)
+  );
+  for (const session of listRecords<Session>(TYPE_SESSION)) {
+    if (!rejected.has(session.id) || session.status !== "failed" || session.closedReason || session.endReason || session.reflectionStatus) continue;
+    upsertRecord(TYPE_SESSION, session.id, { ...session, endReason: "rejected" });
+  }
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -2053,6 +2133,18 @@ function applyUpgradeStep(fromVersion: number): void {
     applyUpgradeToV32();
     return;
   }
+  if (fromVersion === 32) {
+    applyUpgradeToV33();
+    return;
+  }
+  if (fromVersion === 33) {
+    applyUpgradeToV34();
+    return;
+  }
+  if (fromVersion === 34) {
+    applyUpgradeToV35();
+    return;
+  }
 
   throw new Error(`No upgrade path defined from schema version ${fromVersion}.`);
 }
@@ -2098,8 +2190,19 @@ export function listUsers(): User[] {
   return listRecords<User>(TYPE_USER);
 }
 
-function getUserById(userId: string): User | undefined {
+export function getUserById(userId: string): User | undefined {
   return getRecord<User>(TYPE_USER, userId);
+}
+
+/** The operator's or a delegate's account: it never signs in, holds no session or token and no GitHub connection. */
+export function isNonPersonAccount(userId: string): boolean {
+  const user = getUserById(userId);
+  return user !== undefined && user.kind !== "person";
+}
+
+/** What a record says about who acted, read from the stored account: a caller cannot choose it. */
+function actorKindOf(actor: string): ActorKind {
+  return actor === "autopilot" ? "app" : (getUserById(actor)?.kind ?? "unknown");
 }
 
 export function listProjectsForUser(userId: string): Project[] {
@@ -2458,6 +2561,9 @@ export function connectGithubForUserOrg(input: {
   scopes?: string[];
   accessToken?: string;
 }): GithubAuthorization {
+  if (isNonPersonAccount(input.userId)) {
+    throw new Error("Only a person's account can hold a GitHub connection.");
+  }
   const authorization: GithubAuthorization = {
     userId: input.userId,
     githubOrg: input.githubOrg,
@@ -3005,6 +3111,7 @@ export function createProject(input: {
     lastActivityAt: timestamp,
     repositorySource: input.existingRepository ? "imported" : "created",
     maxParallelSessions: defaultMaxParallelSessionsFor(id),
+    roleModels: { planner: { ...DEFAULT_ROLE_MODEL }, builder: { ...DEFAULT_ROLE_MODEL } },
     createdAt: timestamp,
     updatedAt: timestamp
   };
@@ -4126,7 +4233,7 @@ export function listSessionsAwaitingReflection(): Session[] {
 export function setSessionPlan(
   sessionId: string,
   plan: string,
-  options?: { summary?: Session["planSummary"]; refinement?: string; planCommit?: string }
+  options?: { summary?: Session["planSummary"]; refinement?: string; planCommit?: string; planModel?: Session["planModel"] }
 ): Session | undefined {
   const session = getSessionById(sessionId);
   // A saved plan approves the session again: never one the app closed.
@@ -4139,11 +4246,14 @@ export function setSessionPlan(
     plan,
     // Belongs to this plan: a new one replaces or clears it.
     planCommit: options?.planCommit,
+    planModel: options?.planModel,
     planSummary: options?.summary ?? session.planSummary,
     refinement: options?.refinement ?? session.refinement,
     // A saved plan ends the job that was writing one.
     planJob: undefined,
     status: "approved",
+    // Why an earlier attempt ended no longer applies.
+    endReason: undefined,
     updatedAt: new Date().toISOString()
   };
 
@@ -4175,6 +4285,9 @@ function recordSessionBranchPush(sessionId: string, record: Omit<SessionBranchPu
  * Pushes a completed session's branch to the project's GitHub repository for review, with the completing
  * user's GitHub connection. The agent itself never holds GitHub credentials. The default branch is never
  * pushed: commits the agent left there go to rf/session-<id> instead.
+ *
+ * The operator's or a delegate's account has no connection. Work it accepts in a project it is a member of is pushed
+ * with the connection of an active administrator, the first in `projectActors` with one. The token goes to the push only.
  */
 export function pushSessionWork(
   sessionId: string,
@@ -4187,15 +4300,25 @@ export function pushSessionWork(
   if (!session || !project || !parentRepository) {
     return undefined;
   }
-  const context = { sessionId, projectId: project.id, userId: actorUserId };
+  const forProject = isNonPersonAccount(actorUserId);
+  const lenders = forProject && hasProjectAccess(actorUserId, project.id) ? projectActors(project.id).filter((user) => user.role === "admin") : [];
+  const lender = lenders.find((user) => getGithubAuthorization(user.id, parentRepository.githubOrg));
+  const connectionUserId = forProject ? lender?.id : actorUserId;
+  const context = { sessionId, projectId: project.id, userId: actorUserId, ...(forProject ? { connectionUserId } : {}) };
 
-  const authorization = getGithubAuthorization(actorUserId, parentRepository.githubOrg);
+  const authorization = connectionUserId ? getGithubAuthorization(connectionUserId, parentRepository.githubOrg) : undefined;
   if (!authorization) {
-    logger.info("session branch push skipped", { ...context, reason: "no_github_connection" });
+    logger.info("session branch push skipped", { ...context, reason: "no_github_connection", ...(forProject ? { triedUserIds: lenders.map((user) => user.id) } : {}) });
+    const names = lenders.map((user) => user.username).join(", ");
+    const missing = !forProject
+      ? `your account has no GitHub connection for ${parentRepository.githubOrg}`
+      : hasProjectAccess(actorUserId, project.id)
+        ? `no active administrator has a GitHub connection for ${parentRepository.githubOrg}${names ? ` (looked at: ${names})` : ""}`
+        : "the account that accepted this has no GitHub connection and may not use another here";
     return recordSessionBranchPush(sessionId, {
       status: "skipped",
       reason: "no_github_connection",
-      message: `Not pushed: your account has no GitHub connection for ${parentRepository.githubOrg}.`
+      message: `Not pushed: ${missing}.`
     });
   }
 
@@ -4258,7 +4381,7 @@ export function pushSessionWork(
 export function transitionSessionStatus(
   sessionId: string,
   status: "refining" | "approved" | "executing" | "completed" | "failed",
-  options?: { errorSummary?: string; skipReflection?: boolean }
+  options?: { errorSummary?: string; skipReflection?: boolean; endReason?: Session["endReason"] }
 ): Session | undefined {
   const session = getSessionById(sessionId);
   // A plan the app closed stays closed: nothing may reopen, complete or fail it again.
@@ -4275,6 +4398,8 @@ export function transitionSessionStatus(
     ...session,
     plan: nextPlan,
     status,
+    // Set when the session first fails; a repeat failure keeps what is there, and any other status clears it.
+    endReason: status !== "failed" ? undefined : session.status === "failed" ? session.endReason : options?.endReason,
     updatedAt: new Date().toISOString()
   };
 
@@ -4292,6 +4417,16 @@ export function transitionSessionStatus(
     emitDispatchEvent(session.projectId, "session_ended");
   }
   return updated;
+}
+
+/**
+ * Records why a session that has just failed ended. Writes only when the session is failed, the app did not close it and
+ * no reason is recorded yet. It is not one of the fields `patchSession` accepts by type.
+ */
+export function recordSessionEnd(sessionId: string, endReason: NonNullable<Session["endReason"]>): void {
+  const session = getSessionById(sessionId);
+  if (!session || session.status !== "failed" || session.closedReason || session.endReason) return;
+  upsertRecord(TYPE_SESSION, sessionId, { ...session, endReason });
 }
 
 export function updateSessionClaudeRuntime(input: {
@@ -4332,7 +4467,7 @@ export function findUserByUsernameOrEmail(identifier: string): User | undefined 
 
 export function authenticateInternalUser(identifier: string, password: string): User | undefined {
   const user = findUserByUsernameOrEmail(identifier);
-  if (!user || !user.active) {
+  if (!user || !user.active || user.kind !== "person") {
     return undefined;
   }
   if (!verifyPassword(password, user.passwordHash)) {
@@ -4341,9 +4476,10 @@ export function authenticateInternalUser(identifier: string, password: string): 
   return user;
 }
 
+/** Changes a person's role. The operator's and a delegate's access is fixed, so theirs is left as it is (undefined). */
 export function updateUserRole(userId: string, role: UserRole): User | undefined {
   const user = getRecord<User>(TYPE_USER, userId);
-  if (!user) {
+  if (!user || user.kind !== "person") {
     return undefined;
   }
   const updated: User = {
@@ -4360,7 +4496,8 @@ export function inviteUser(email: string, role: UserRole): User {
   if (existing) {
     const updated: User = {
       ...existing,
-      role,
+      // Inviting the operator's address only makes a deactivated account active again.
+      role: existing.kind === "person" ? role : existing.role,
       active: true,
       updatedAt: new Date().toISOString()
     };
@@ -4375,6 +4512,7 @@ export function inviteUser(email: string, role: UserRole): User {
     email,
     passwordHash: hashPassword("changeme"),
     role,
+    kind: "person",
     active: true,
     createdAt: timestamp,
     updatedAt: timestamp
@@ -4484,7 +4622,6 @@ export function updateProjectSettings(input: {
 }
 
 export function updateSystemSettings(input: {
-  defaultAiModel: string;
   storagePath: string;
   sourceCodeRoot?: string;
   runtimeDataRoot?: string;
@@ -4502,7 +4639,6 @@ export function updateSystemSettings(input: {
 }): SystemSettings {
   const previousGlobalCap = getSystemSettings().globalMaxParallelSessions;
   const updated = normalizeSystemSettings({
-    defaultAiModel: input.defaultAiModel,
     storagePath: input.storagePath,
     sourceCodeRoot: input.sourceCodeRoot || input.storagePath,
     runtimeDataRoot: input.runtimeDataRoot,
@@ -4836,6 +4972,7 @@ export function createPlaybook(input: PlaybookInput, options?: { id?: string; te
   const normalized = normalizePlaybookInput(input);
   const id = options?.id ?? `pb-${randomBytes(6).toString("hex")}`;
   const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized, id)];
+  if ((normalized.model || normalized.effort) && options?.author && isNonPersonAccount(options.author)) errors.push(ONLY_PERSON_SETS_MODEL);
   if (errors.length) {
     return { ok: false, errors };
   }
@@ -4867,6 +5004,8 @@ export function updatePlaybook(
   // A playbook from before agents were removed keeps what it stored.
   const normalized = normalizePlaybookInput({ ...input, agentId: input.agentId ?? existing.agentId, projectId: existing.projectId });
   const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized, playbookId)];
+  const modelChanged = (normalized.model || undefined) !== (existing.model || undefined) || (normalized.effort || undefined) !== (existing.effort || undefined);
+  if (modelChanged && options?.author && isNonPersonAccount(options.author)) errors.push(ONLY_PERSON_SETS_MODEL);
   if (errors.length) {
     return { ok: false, errors };
   }
@@ -5271,7 +5410,6 @@ export const RUN_FAILURE_RECOMMENDATION = "Open the run to see what happened; ra
 export const APP_DIGEST_RECOMMENDATION = "Open the run report for the details.";
 
 const MAX_EARLIER_VERSIONS = 10;
-const MAX_VERSION_CHARS = 2000;
 const MAX_VERSION_RECOMMENDATION_CHARS = 500;
 const MAX_SEEN_RUN_IDS = 20;
 
@@ -5290,7 +5428,7 @@ function earlierVersion(item: AttentionItem): AttentionVersion {
   const recommendation = item.recommendation ? cutTo(redact(item.recommendation), MAX_VERSION_RECOMMENDATION_CHARS) : undefined;
   return {
     title,
-    detail: cutTo(redact(item.detail), MAX_VERSION_CHARS - title.length - (recommendation?.length ?? 0)),
+    detail: cutTo(redact(item.detail), MAX_ATTENTION_VERSION_CHARS - title.length - (recommendation?.length ?? 0)),
     ...(recommendation ? { recommendation } : {}),
     severity: item.severity,
     ...(item.link ? { link: item.link } : {}),
@@ -5305,6 +5443,10 @@ function withoutHistory(item: AttentionItem): AttentionItem {
   return rest;
 }
 
+/** A condition key: lowercase words separated by `/`, at most 64 characters, that redaction leaves as it is. */
+const ATTENTION_KEY = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)+$/;
+const MAX_ATTENTION_KEY_CHARS = 64;
+
 /**
  * Creates an item, or refreshes an open one instead of piling up duplicates. It folds only into an open item of the same
  * project and members-only flag, with an identical title (ignoring case), that is not a decision, and of the same origin:
@@ -5315,8 +5457,13 @@ function withoutHistory(item: AttentionItem): AttentionItem {
  * with such a title folds only into the same playbook's item with equal detail and recommendation; a notice with one
  * only into the same playbook's item.
  *
- * A playbook's refresh shows the newest text and keeps the replaced one in `history`; the app's own alerts (no
+ * A playbook's refresh shows the newest text and keeps the replaced one in `history`; the app's own keyless alerts (no
  * `sourcePlaybookId`) are overwritten as before. `createdAt` stays and severity never drops.
+ *
+ * `key` and `adoptItemId` are for the disk alert (`lib/maintenance/disk-alert.ts`) and are ignored on a playbook's call
+ * or an app notice. A keyed call never folds by title alone: it folds into the open app alert with the same key, or
+ * into the keyless `adoptItemId` item with the same title, and keeps the replaced wording in `history`. A keyless call
+ * never folds into a keyed item.
  */
 export function createAttentionItem(input: {
   projectId: string;
@@ -5330,6 +5477,10 @@ export function createAttentionItem(input: {
   membersOnly?: boolean;
   /** A notice the app raises for a playbook: the digest and a run that did not finish. */
   appNotice?: boolean;
+  /** The condition this alert reports; an invalid key is ignored. */
+  key?: string;
+  /** A keyless item from before keys existed that a keyed call takes over. */
+  adoptItemId?: string;
 }): { item: AttentionItem; created: boolean } {
   const timestamp = new Date().toISOString();
   const rawTitle = input.title.trim();
@@ -5345,16 +5496,29 @@ export function createAttentionItem(input: {
   const sameText = (item: AttentionItem) =>
     wholeTitle ||
     (item.sourcePlaybookId === input.sourcePlaybookId && (Boolean(input.appNotice) || (item.detail === detail && item.recommendation === recommendation)));
-  const duplicate = listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).find(
+  const key =
+    !fromPlaybook && !input.appNotice && input.key && input.key.length <= MAX_ATTENTION_KEY_CHARS && ATTENTION_KEY.test(input.key) && redactText(input.key) === input.key
+      ? input.key
+      : undefined;
+  const candidates = listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).filter(
     (item) =>
       item.status === "open" &&
       item.kind !== "decision" &&
       item.projectId === input.projectId &&
-      item.title.toLowerCase() === title.toLowerCase() &&
-      Boolean(item.membersOnly) === Boolean(input.membersOnly) &&
-      Boolean(item.sourcePlaybookId) === fromPlaybook &&
-      (!fromPlaybook || ((Boolean(input.appNotice) || !isNotice(item)) && sameText(item)))
+      Boolean(item.membersOnly) === Boolean(input.membersOnly)
   );
+  const sameTitle = (item: AttentionItem) => item.title.toLowerCase() === title.toLowerCase();
+  const ownAlert = (item: AttentionItem) => !item.sourcePlaybookId && !isNotice(item);
+  const duplicate = key
+    ? (candidates.find((item) => ownAlert(item) && item.key === key) ??
+      candidates.find((item) => item.id === input.adoptItemId && ownAlert(item) && !item.key && sameTitle(item)))
+    : candidates.find(
+        (item) =>
+          !item.key &&
+          sameTitle(item) &&
+          Boolean(item.sourcePlaybookId) === fromPlaybook &&
+          (!fromPlaybook || ((Boolean(input.appNotice) || !isNotice(item)) && sameText(item)))
+      );
   if (duplicate) {
     const severityRank: Record<AttentionItem["severity"], number> = { info: 0, warning: 1, critical: 2 };
     const severity = severityRank[input.severity] > severityRank[duplicate.severity] ? input.severity : duplicate.severity;
@@ -5368,7 +5532,8 @@ export function createAttentionItem(input: {
       textRedacted: true,
       updatedAt: timestamp
     };
-    if (fromPlaybook) {
+    if (fromPlaybook || key) {
+      if (key) refreshed.key = key;
       if (input.appNotice) refreshed.appNotice = true;
       if (title !== duplicate.title || detail !== duplicate.detail || recommendation !== duplicate.recommendation || severity !== duplicate.severity) {
         refreshed.title = title;
@@ -5376,6 +5541,8 @@ export function createAttentionItem(input: {
         refreshed.versionCount = (duplicate.versionCount ?? 1) + 1;
         refreshed.textUpdatedAt = timestamp;
       }
+    }
+    if (fromPlaybook) {
       const seen = duplicate.seenRunIds ?? (duplicate.sourceRunId ? [duplicate.sourceRunId] : []);
       if (!input.sourceRunId || !seen.includes(input.sourceRunId)) {
         refreshed.seenCount = (duplicate.seenCount ?? 1) + 1;
@@ -5398,6 +5565,7 @@ export function createAttentionItem(input: {
     sourcePlaybookId: input.sourcePlaybookId,
     ...(input.membersOnly ? { membersOnly: true } : {}),
     ...(input.appNotice ? { appNotice: true } : {}),
+    ...(key ? { key } : {}),
     textRedacted: true,
     ...(fromPlaybook && input.sourceRunId ? { seenRunIds: [input.sourceRunId] } : {}),
     status: "open",
@@ -5566,9 +5734,12 @@ export function recordClaudeUsage(input: {
   usage?: ClaudeTokenUsage;
   refId?: string;
   model?: string;
+  effort?: PlaybookEffort;
 }): ClaudeUsageRecord {
   const timestamp = new Date().toISOString();
   const existing = input.id ? getRecord<ClaudeUsageRecord>(TYPE_CLAUDE_USAGE, input.id) : undefined;
+  const changed = existing && (existing.model !== input.model || existing.effort !== input.effort);
+  const earlierModels = changed ? [...(existing.earlierModels ?? []), { model: existing.model, effort: existing.effort }] : existing?.earlierModels;
   const record: ClaudeUsageRecord = {
     id: input.id ?? `usage-${randomBytes(6).toString("hex")}`,
     projectId: input.projectId,
@@ -5577,6 +5748,8 @@ export function recordClaudeUsage(input: {
     usage: input.usage,
     refId: input.refId,
     model: input.model,
+    effort: input.effort,
+    ...(earlierModels ? { earlierModels } : {}),
     // Updated entries (cumulative session spend) stay on the day they began.
     createdAt: existing?.createdAt ?? timestamp,
     updatedAt: timestamp
@@ -5871,9 +6044,26 @@ export function ensureInterventionPolicy(projectId: string, options?: { actingUs
   return policy;
 }
 
-export function appendAutopilotAudit(input: Omit<AutopilotAuditEntry, "id" | "createdAt">): AutopilotAuditEntry {
+/**
+ * The accounts the app may act as in a project, best first: the one its policy names, the one that last saved the
+ * policy, then administrators. Only active people who are a member of the project or an administrator.
+ */
+function projectActors(projectId: string): User[] {
+  const stored = ensureInterventionPolicy(projectId);
+  const people = listUsers().filter((user) => user.active && user.kind === "person" && (user.role === "admin" || hasProjectAccess(user.id, projectId)));
+  const named = [stored.actingUserId, stored.updatedByUserId].flatMap((id) => people.filter((user) => user.id === id));
+  return [...new Set([...named, ...people.filter((user) => user.role === "admin")])];
+}
+
+/** The user the autopilot acts as when it completes work, so the branch is pushed with a real GitHub connection. */
+export function autopilotActorUserId(projectId: string): string | undefined {
+  return projectActors(projectId)[0]?.id;
+}
+
+export function appendAutopilotAudit(input: Omit<AutopilotAuditEntry, "id" | "createdAt" | "actorKind">): AutopilotAuditEntry {
   const entry: AutopilotAuditEntry = {
     ...input,
+    actorKind: actorKindOf(input.actor),
     id: `au-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`,
     createdAt: new Date().toISOString()
   };
@@ -5980,7 +6170,7 @@ export function createDecisionItem(input: {
  * Compare-and-set for answering: only an open decision can be answered, and the first caller wins. better-sqlite3
  * is synchronous, so the read and the write cannot interleave with another request in this process.
  */
-export function answerDecisionItem(itemId: string, answer: NonNullable<DecisionRecord["answer"]>): AttentionItem | undefined {
+export function answerDecisionItem(itemId: string, answer: Omit<NonNullable<DecisionRecord["answer"]>, "answeredByKind">): AttentionItem | undefined {
   const item = getAttentionItem(itemId);
   if (!item || item.kind !== "decision" || !item.decision || item.status !== "open") {
     return undefined;
@@ -5989,7 +6179,7 @@ export function answerDecisionItem(itemId: string, answer: NonNullable<DecisionR
     ...withoutHistory(item),
     status: "answered",
     acknowledgedByUserId: answer.answeredByUserId,
-    decision: { ...item.decision, answer },
+    decision: { ...item.decision, answer: { ...answer, answeredByKind: actorKindOf(answer.answeredByUserId) } },
     updatedAt: new Date().toISOString()
   };
   upsertRecord(TYPE_ATTENTION_ITEM, itemId, updated);
@@ -6039,9 +6229,46 @@ export function setProjectMaxParallelSessions(projectId: string, value: number):
   return updated;
 }
 
+export const ONLY_PERSON_SETS_MODEL = "Only a person can change a model or effort.";
+
+/** A person's account that can still act. An unknown id is refused, like the operator's and a delegate's account. */
+function isActivePerson(userId: string): boolean {
+  const user = getUserById(userId);
+  return user?.kind === "person" && user.active;
+}
+
+/**
+ * Sets what a project's planner or builder runs on. A stronger model costs more, so the check that a person asks is
+ * here, where every caller passes. Saving also ends the wait after a refused model.
+ */
+export function setRoleModel(projectId: string, role: ModelRole, choice: ModelChoice, userId: string): { ok: true; project: Project } | { ok: false; errors: string[] } {
+  if (!isActivePerson(userId)) return { ok: false, errors: [ONLY_PERSON_SETS_MODEL] };
+  const model = choice.model?.trim() || undefined;
+  const errors = [...((MODEL_ROLES as readonly string[]).includes(role) ? [] : ["Unknown role."]), ...modelChoiceErrors({ model, effort: choice.effort })];
+  if (errors.length) return { ok: false, errors };
+  const project = getProjectById(projectId);
+  if (!project) return { ok: false, errors: ["Project does not exist."] };
+  const timestamp = new Date().toISOString();
+  const setting: RoleModelSetting = { ...(model ? { model } : {}), ...(choice.effort ? { effort: choice.effort } : {}), updatedAt: timestamp, updatedByUserId: userId };
+  const updated: Project = { ...project, roleModels: { ...project.roleModels, [role]: setting }, updatedAt: timestamp };
+  upsertRecord(TYPE_PROJECT, projectId, updated);
+  emitDispatchEvent(projectId, "settings_changed");
+  return { ok: true, project: updated };
+}
+
+/** The app's own note that Claude refused the role's model. False when the setting is another model by now, or is already marked. */
+export function setRoleModelRefused(projectId: string, role: ModelRole, model: string | undefined): boolean {
+  const project = getProjectById(projectId);
+  const setting = project?.roleModels?.[role];
+  if (!project || setting?.model !== model || setting?.refusedAt) return false;
+  const timestamp = new Date().toISOString();
+  upsertRecord(TYPE_PROJECT, projectId, { ...project, roleModels: { ...project.roleModels, [role]: { ...setting, refusedAt: timestamp } }, updatedAt: timestamp } satisfies Project);
+  return true;
+}
+
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "waitingSince" | "closedReason">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "waitingSince" | "closedReason" | "agentModel">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
@@ -6271,9 +6498,14 @@ function sessionSegment(scope: ListScope, filters: SessionListFilters, ordered: 
   const where = segment.where;
   whereProjects(where, field("projectId"), scope, filters.projectId, ordered);
   // "closed": plans the app closed before they started. They are stored as failed, but are not failures.
-  whereEquals(where, field("status"), filters.status === "closed" ? "failed" : filters.status);
+  // "rejected" and "stopped": failed sessions that ended on purpose (`endReason`).
+  const ended = filters.status === "rejected" || filters.status === "stopped" ? filters.status : undefined;
+  whereEquals(where, field("status"), filters.status === "closed" || ended ? "failed" : filters.status);
   if (filters.status === "closed") add(where, `${field("closedReason")} IS NOT NULL`);
-  if (filters.status === "failed") add(where, `${field("closedReason")} IS NULL`);
+  if (filters.status === "failed" || ended) add(where, `${field("closedReason")} IS NULL`);
+  // An unknown value stays listed as Failed.
+  if (filters.status === "failed") add(where, `COALESCE(${field("endReason")}, '') NOT IN ('rejected', 'stopped')`);
+  if (ended) add(where, `${field("endReason")} = ?`, ended);
   if (filters.statuses) add(where, `${field("status")} IN (${filters.statuses.map(() => "?").join(", ")})`, ...filters.statuses);
   whereEquals(where, field("type"), filters.type);
   whereCreated(where, filters);

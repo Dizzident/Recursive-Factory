@@ -31,12 +31,14 @@ import {
   connectGithubForUserOrg,
   createPlaybook,
   CURRENT_DATA_SCHEMA_VERSION,
+  answerDecisionItem,
   createSession,
   getDataSchemaVersionForTests,
   getParentRepositoryByProjectId,
   getSessionById,
   getSystemSettings,
   installOwnerTemplatesForProject,
+  inviteUser,
   listAttentionItems,
   listAutopilotAudit,
   listPlaybooks,
@@ -47,6 +49,8 @@ import {
   transitionSessionStatus,
   writeMetadataValue
 } from "@/lib/mock-db";
+import { requestDecision } from "@/lib/autonomy/decisions";
+import { ownerMatches, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
 import type { SessionReviewRecord } from "@/lib/types";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
@@ -240,6 +244,53 @@ describe("the review of a merge, with real git", () => {
     expect(fake.seen[0].prompt).toContain("MERGED-LINE");
     expect(tip()).toBe(state(id).mergedCommit);
     expect(git(integrationPath(), "symbolic-ref", "HEAD")).toBe("refs/heads/rf/integration");
+  });
+
+  it.each([
+    ["clears a change-log line that loosens nothing when Security says so", { changeLog: "none_or_not_built" }, "merged"],
+    ["holds it when Security does not say what the line is", {}, "awaiting_review"]
+  ])("%s", async (_name, answer, status) => {
+    const repo = setupRepo();
+    const log = "docs/security/change-log.md";
+    write(repo, log, "# Security change log\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "change log");
+    git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, "HEAD");
+    branchWith("rf/session-a", { [log]: "# Security change log\n- 2026-12-25, s-a: neither loosens nor tightens.\n" });
+    const id = queue("rf/session-a");
+    const fake = owners({ ...APPROVE, weakeningVerdicts: [{ file: log, verdict: "does_not_weaken", reason: "Nothing is loosened.", ...answer }] });
+    await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } });
+    expect(fake.seen[0].prompt).toContain("changeLog");
+    expect(state(id).status).toBe(status);
+  });
+
+  it("no longer cites an accepted finished work after the review of the merge sent it back", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+    // Accepted by a person, with another tree on record so the merge is reviewed again.
+    const id = queue("rf/session-a", { personAccepted: true, tree: "b".repeat(40) });
+    const { item } = requestDecision({
+      projectId: PROJECT,
+      dedupeKey: `accept:${id}:t`,
+      title: "Review finished work",
+      question: "Accept it?",
+      context: "This change weakens a security policy, or may.",
+      options: [],
+      ruleId: "session_acceptance",
+      action: { type: "accept_work", sessionId: id, reviewedCommit: git(shared(), "rev-parse", "rf/session-a") }
+    });
+    answerDecisionItem(item.id, { optionId: "accept", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
+    const log = "docs/security/change-log.md";
+    const cite = async () => {
+      const verdict = { ...APPROVE, weakeningVerdicts: [{ file: log, verdict: "does_not_weaken", reason: `Accepted in ${item.id}.`, changeLog: "accepted", acceptedDecision: item.id }] };
+      const diffs = { [log]: `--- a/${log}\n+++ b/${log}\n@@ -1 +1,2 @@\n context\n+- s-a: loosens the stop, accepted.\n` };
+      const match = ownerMatches(PROJECT, [log]).find((entry) => (entry.playbook as { templateKey?: string }).templateKey === "security-owner")!;
+      handOver();
+      return (await reviewChangeAsOwner(id, match, { files: [log], diffs }, { oneShot: owners(verdict).oneShot, repoRoot: "/nonexistent", gitMode: "real" })).decision;
+    };
+    expect(await cite()).toBe("approve");
+    expect(await run({ runner: checks().runner, owner: { oneShot: owners(CHANGES).oneShot } })).toMatchObject([{ result: "changes_requested" }]);
+    expect(await cite()).toBe("escalate");
   });
 
   it("is not held to the session's folder: the reviewers read the integration worktree", async () => {
@@ -669,7 +720,7 @@ describe("the review of a merge, with real git", () => {
     const id = queue("rf/session-a");
     await run({ runner: checks().runner, owner: { oneShot: owners().oneShot } });
     const [item] = openReviews();
-    expect(await answerDecision({ itemId: item.id, user: { id: "u-nobody", role: "standard" }, optionId: "send_back" })).toEqual({ ok: false, error: "forbidden" });
+    expect(await answerDecision({ itemId: item.id, user: inviteUser("outsider@t.invalid", "standard"), optionId: "send_back" })).toEqual({ ok: false, error: "forbidden" });
     expect(state(id).status).toBe("awaiting_review");
     const stale = { ...item, decision: { ...item.decision!, action: { type: "integration_review" as const, sessionId: id, tree: "b".repeat(40) } } };
     expect(await runDecisionContinuation(stale, item.decision!.options[0], undefined, { id: "u-admin", role: "admin" })).toContain("nothing to do");

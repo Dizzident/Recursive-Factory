@@ -6,6 +6,7 @@
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { findDecisionByKey, getAttentionItem } from "@/lib/mock-db";
 import { oneLine } from "@/lib/playbooks/text";
+import { END_STEP_SENTENCES, shownEndReason } from "@/lib/session-status";
 import type { AttentionItem, Session } from "@/lib/types";
 import { deliveryRunsFor } from "@/lib/workflows/delivery";
 import { ACTIVE_RUN } from "@/lib/workflows/types";
@@ -57,7 +58,8 @@ function sentence(session: Session): string | undefined {
   const runs = deliveryRunsFor(session.id);
   const run = runs.find((entry) => ACTIVE_RUN.includes(entry.status)) ?? runs.at(-1);
   // Said only when no step has an open question: the question comes first.
-  const failed = session.status === "failed" ? "No step in progress: the session failed." : undefined;
+  const ended = shownEndReason(session);
+  const failed = session.status !== "failed" ? undefined : ended ? END_STEP_SENTENCES[ended] : "No step in progress: the session failed.";
   if (!run) return failed ?? "No workflow step recorded.";
   if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") return failed ?? ENDED_RUN[run.status];
 

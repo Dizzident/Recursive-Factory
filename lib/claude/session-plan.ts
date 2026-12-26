@@ -3,6 +3,7 @@ import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { developerProfileSection, parseProfileContent } from "@/lib/developer-profile";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getDeveloperProfile } from "@/lib/mock-db";
+import { reportedAnother } from "@/lib/claude/models";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
 import { buildInstructionSection, executionPromptAreas, planPromptAreas } from "@/lib/playbooks/builder-instructions";
@@ -17,8 +18,9 @@ import { capText, quote, redactText } from "@/lib/playbooks/text";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { readPackageScripts } from "@/lib/package-scripts";
 import type { PackageScripts } from "@/lib/package-scripts";
+import { getRoleModel, MODEL_REFUSED, noteRoleModelRefused, roleModelHold, roleModelRefusedReason } from "@/lib/role-models";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
-import type { PlanSummary, PriorWorkReference, Session, SessionContext } from "@/lib/types";
+import type { ModelUse, PlanSummary, PriorWorkReference, Session, SessionContext } from "@/lib/types";
 
 const logger = getLogger("claude.session-plan");
 
@@ -71,8 +73,8 @@ export interface SessionPlanInput {
 }
 
 export type SessionPlanResult =
-  | { ok: true; plan: StructuredPlan; planText: string; summary: PlanSummary; planCommit?: string }
-  | { ok: false; reason: string; authUnavailable: boolean; timedOut?: true };
+  | { ok: true; plan: StructuredPlan; planText: string; summary: PlanSummary; planCommit?: string; planModel?: ModelUse }
+  | { ok: false; reason: string; authUnavailable: boolean; timedOut?: true; /** Claude does not accept the planner's model: every plan would fail the same way. */ modelRefused?: true };
 
 export type OneShotRunner = (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
 
@@ -210,6 +212,9 @@ export function buildPlanPrompt(input: SessionPlanInput, packageScripts?: Packag
     "If the change limits who can see an item, list every way to read it and act on it (list, count, detail, server actions, API routes, where they exist), state who is allowed for each, and include a test that a refused user cannot act on it.",
     "Any weakened result or widened access is a choice for the approver, never an assumption. When the change moves who runs something (user, process, container or host) or drops configuration it used to obey, list each setting and value that is lost or newly reaches the new identity (registry, CA, proxy, credentials), from every config source (environment, repository, user, global and application config, command-line flags). For each one that can make a check report clean without checking, or expose a value, either plan to fail closed or name it as a weakening to accept.",
     "Put each such weakening in `summary` and in the first entries of `steps`, starting `Weakening to accept:`. Say what is weakened or widened and give the fail-closed option the approver can choose instead, by writing it in the approval conditions or sending the plan back. Include these two sentences as written: A person's acceptance is needed; only a person's approval of this plan counts as that acceptance; automatic or owner approval does not, and records such as the security change log must then say that no person has accepted it. When no person has accepted it, the builder takes the stricter fail-closed option and records the weakening as not accepted. Do not leave the weakening under `assumptions`, and do not describe it as a tightening. A change with none says nothing about this.",
+    "Plan the stricter form by default, without leaving out any of the task, its tests or its documents. Offer a weakening only when the task cannot be done without it, and offer the smallest one that does it. This removes optional offers only: every weakened result or widened access the plan makes or lets the builder make is still named as above, even if it could have been avoided.",
+    "If the task asks for a change in behaviour but the plan, built without any acceptance not yet given, would not make that change and would change only records (such as a change log, a checklist or a note that it was not built), tests, comments or documents, say so plainly in the first sentence of `summary`. A task that asks only for documents or a design is not such a case.",
+    "`filesToModify` and `changedPaths` always list every file the work creates or changes, truthfully, however large the count.",
     `In a project that has \`docs/security/change-log.md\`: ${BUILDER_RULE_CHANGE_LOG} Plan the line as its own step, not as an assumption, and do not say that no line is needed.`,
     "Inspect the code as needed, then respond with ONLY a JSON object (no prose, no code fence) of this shape:",
     "{",
@@ -416,6 +421,12 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     baseBranch: input.checkout?.baseBranch
   });
   const context = { requestId: input.requestId, projectId: input.projectId, sessionId: input.sessionId };
+  const held = roleModelHold(input.projectId, "planner");
+  if (held) {
+    logger.warn("plan refused: the planner's model was refused before", context);
+    return { ok: false, reason: held, authUnavailable: false, modelRefused: true };
+  }
+  const choice = getRoleModel(input.projectId, "planner");
   let startedAt = Date.now();
   let attempt = 0;
   const timing = () => ({
@@ -431,6 +442,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     projectId: input.projectId,
     timeoutMs: PLAN_TIMEOUT_MS,
     maxTurns: PLAN_MAX_TURNS,
+    ...choice,
     prompt: buildPlanPrompt(input, packageScripts, relatedWork),
     cwd: input.checkout?.cwd,
     jsonSchema: PLAN_SCHEMA,
@@ -465,6 +477,10 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     result = await run();
   }
 
+  if (!result.ok && result.code === MODEL_REFUSED) {
+    noteRoleModelRefused(input.projectId, "planner", choice.model);
+    return { ok: false, reason: roleModelRefusedReason("planner", choice.model), authUnavailable: false, modelRefused: true };
+  }
   if (!result.ok) {
     return { ok: false, reason: result.reason, authUnavailable: result.code === "auth_unavailable", ...(result.code === "timeout" ? { timedOut: true } : {}) };
   }
@@ -484,7 +500,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
   }
 
   logger.info("plan made", timing());
-  return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan), planCommit: input.checkout?.baseCommit };
+  return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan), planCommit: input.checkout?.baseCommit, planModel: reportedAnother(choice.model, result.models ?? []) ? { ...choice, reported: result.models![0] } : choice };
 }
 
 /** `Bash(rm *)` reads as `rm`; any other rule shape is quoted as it is. */

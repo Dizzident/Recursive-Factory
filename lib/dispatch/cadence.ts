@@ -12,6 +12,7 @@ export type ReasonCode =
   | "usage_limit"
   | "host_unreachable"
   | "start_failed"
+  | "model_refused"
   | "paused";
 
 export const MIN_INTERVAL_MS = 3 * 60_000;
@@ -33,6 +34,7 @@ export const REASON_TEXT: Record<ReasonCode, string> = {
   usage_limit: "The Claude subscription's usage limit is reached.",
   host_unreachable: "The agent host cannot be reached.",
   start_failed: "An approved session could not be started.",
+  model_refused: "Claude refused the model that is set. Choose another one under Playbooks, Models and Effort.",
   paused: "New work is paused for this project; work already under way continues."
 };
 

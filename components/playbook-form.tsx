@@ -1,6 +1,7 @@
+import { ModelFields } from "@/components/model-fields";
 import { COLLECTOR_DESCRIPTIONS } from "@/lib/playbooks/collectors";
 import { CATEGORY_LABELS, PLAYBOOK_CATEGORIES } from "@/lib/playbooks/form";
-import { PLAYBOOK_COLLECTOR_IDS, PLAYBOOK_EFFORTS } from "@/lib/types";
+import { PLAYBOOK_COLLECTOR_IDS } from "@/lib/types";
 import type { Playbook, Project } from "@/lib/types";
 
 const DEFAULTS: Pick<Playbook, "category" | "trigger" | "collectors" | "windowHours" | "budget"> = {
@@ -130,21 +131,11 @@ export function PlaybookForm({
           Data window (hours)
           <input name="windowHours" type="number" min="1" max="336" defaultValue={value.windowHours} className="rf-input mt-2" />
         </label>
-        <label className={label}>
-          Model (optional)
-          <input name="model" defaultValue={playbook?.model ?? ""} placeholder="sonnet, haiku, …" className="rf-input mt-2" />
-        </label>
-        <label className={label}>
-          Effort (optional)
-          <select name="effort" defaultValue={playbook?.effort ?? ""} className="rf-input mt-2">
-            <option value="">Default</option>
-            {PLAYBOOK_EFFORTS.map((effort) => (
-              <option key={effort} value={effort}>
-                {effort}
-              </option>
-            ))}
-          </select>
-        </label>
+      </div>
+      <div className="grid gap-4 md:grid-cols-3">
+        <ModelFields value={playbook} />
+      </div>
+      <div className="grid gap-4 md:grid-cols-4">
         <label className="flex items-end gap-2 pb-2 text-xs uppercase tracking-wider text-accent md:col-span-2">
           <input type="checkbox" name="requiresInput" defaultChecked={playbook?.requiresInput ?? false} /> Asks for a free-text input when run ({"{{input}}"})
         </label>
