@@ -32,7 +32,7 @@ import { requestDecision } from "@/lib/autonomy/decisions";
 import { answerDecisionItem, setSessionPlan } from "@/lib/mock-db";
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { makeTempDir } from "./temp";
-import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy, shownDiffs } from "./autonomy-helpers";
 import { REVIEW_RULE_INSTRUCTION } from "@/lib/integration-state";
 
 const hasScript = () => true;
@@ -61,7 +61,7 @@ function verdictsBy(map: { Architect?: Verdict; Security?: Verdict }, seen: Clau
   };
 }
 
-const change = (files: string[], diffs: Record<string, string> = {}) => async (): Promise<ChangeSet> => ({ files, diffs, judged: JUDGED });
+const change = (files: string[], diffs: Record<string, string> = {}) => async (): Promise<ChangeSet> => ({ files, diffs: shownDiffs(files, diffs), judged: JUDGED });
 const APPROVE = { decision: "approve", summary: "Fits the design." };
 /** An approval that also gives Security's verdict that the change to each file weakens nothing. */
 const approveClearing = (...files: string[]) => ({ ...APPROVE, weakeningVerdicts: files.map((file) => ({ file, verdict: "does_not_weaken", reason: "It only records." })) });
@@ -556,7 +556,7 @@ describe("the change-log follow-up", () => {
   it("asks a person when the change log is listed without a diff: it cannot be checked", async () => {
     owners();
     const session = executingSession();
-    expect((await finish(session.id, change(["Dockerfile", LOG], { Dockerfile: "+RUN echo hi" }))).action).toBe("asked");
+    expect((await finish(session.id, async () => ({ files: ["Dockerfile", LOG], diffs: { Dockerfile: "+RUN echo hi" }, judged: JUDGED }))).action).toBe("asked");
     expect(docTasks(session.id)).toHaveLength(0);
   });
 
@@ -1340,17 +1340,30 @@ describe("Security coverage of lib/mock-db.ts", () => {
       ["decrypt", hunk(DB, ["+  return decryptSecret(row);"])],
       ["redact", hunk(DB, ["-  return redactText(v);", "+  return v;"])],
       ["masking", hunk(DB, ["-  const clientIdMasked = `${id.slice(0, 4)}…`;", "+  const clientIdMasked = id;"])],
-      ["a diff cut short", "diff --git a/lib/mock-db.ts b/lib/mock-db.ts\n@@ -1,9 +1,9 @@\n+x\n"],
-      ["no diff", ""]
+      ["a diff cut short", "diff --git a/lib/mock-db.ts b/lib/mock-db.ts\n@@ -1,9 +1,9 @@\n+x\n"]
     ])("still queues one for %s", async (_name, diff) => {
       owners();
       expect(await run([DB], { [DB]: diff })).toHaveLength(1);
     });
 
+    it("asks a person about no diff, and still queues one when they accept", async () => {
+      owners();
+      const session = executingSession();
+      const result = await accept(session.id, [DB], { [DB]: "" }, { Architect: APPROVE, Security: APPROVE_LOG });
+      expect(result.action).toBe("asked");
+      expect(docTasksFor(session.id)).toHaveLength(0);
+      const answer = await answerDecision({ itemId: (result as { decisionId: string }).decisionId, user: { id: "u-admin", role: "admin" }, optionId: "accept" });
+      expect(answer.ok).toBe(true);
+      const tasks = listImprovementTasks().filter((task) => task.type === "documentation_update" && task.proposedChange?.includes(`Session ${session.id}:`));
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0].proposedChange).toContain("Security was not shown all of the change.");
+    });
+
     it("still queues one for another file Security watches, alone or beside lib/mock-db.ts", async () => {
       owners();
-      expect(await run(["Dockerfile"], {})).toHaveLength(1);
-      expect(await run(["Dockerfile", DB], plain)).toHaveLength(1);
+      const image = { Dockerfile: hunk("Dockerfile", ["+RUN echo hi"]) };
+      expect(await run(["Dockerfile"], image)).toHaveLength(1);
+      expect(await run(["Dockerfile", DB], { ...plain, ...image })).toHaveLength(1);
     });
 
     it("still queues one when the Security owner lists lib/mock-db.ts itself", async () => {
@@ -1382,9 +1395,9 @@ describe("the Architect review of a version-only package.json change", () => {
   const bumped = manifest({ dependencies: { next: "^15.2.0", "@scope/lib": "1.2.3" } });
   const bumpLines = [' "dependencies": {', '-    "next": "^15.1.0",', '+    "next": "^15.2.0",', '     "@scope/lib": "1.2.3"'];
   const bump = hunk(PKG, bumpLines);
-  const run = async (diff: string, extra: Partial<ChangeSet>, files: string[] = [PKG]) => {
+  const run = async (diff: string, extra: Partial<ChangeSet>, files: string[] = [PKG], action = "accepted") => {
     const seen: ClaudeOneShotInput[] = [];
-    expect((await accept(executingSession().id, files, { [PKG]: diff }, { Architect: APPROVE, Security: APPROVE }, seen, extra)).action).toBe("accepted");
+    expect((await accept(executingSession().id, files, shownDiffs(files, { [PKG]: diff }), { Architect: APPROVE, Security: APPROVE }, seen, extra)).action).toBe(action);
     return reviewers(seen);
   };
   const BOTH = ["Architect", "Security"];
@@ -1434,8 +1447,12 @@ describe("the Architect review of a version-only package.json change", () => {
     expect(await run(bump, pkg(manifest(), after))).toEqual(BOTH);
   });
 
+  it("runs for no diff, and a person is asked because no owner was shown it", async () => {
+    owners();
+    expect(await run("", pkg(manifest(), bumped), [PKG], "asked")).toEqual(BOTH);
+  });
+
   it.each([
-    ["no diff", ""],
     ["a diff cut short", bump.replace('     "@scope/lib": "1.2.3"\n', "")],
     ["a new file", bump.replace("index 111..222 100644", "new file mode 100644")],
     ["a deleted file", bump.replace("index 111..222 100644", "deleted file mode 100644")],

@@ -27,11 +27,11 @@ import { getDefinition, listRuns, saveDefinition, updateRun } from "@/lib/workfl
 import { listThread } from "@/lib/workflows/thread";
 import { noteAgentTurnEnded } from "@/lib/autonomy/turns";
 import { previousRound } from "@/lib/workflows/steps/delivery";
-import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy, shownDiffs } from "./autonomy-helpers";
 import { approve, changes, installOwners, ownerVerdicts } from "./workflows-helpers";
 
 const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
-const change = (...files: string[]) => async (): Promise<ChangeSet> => ({ files, diffs: {}, judged: JUDGED });
+const change = (...files: string[]) => async (): Promise<ChangeSet> => ({ files, diffs: shownDiffs(files), judged: JUDGED });
 const plan = (extra: Record<string, unknown> = {}) => async () =>
   ({ ok: true, text: JSON.stringify({ summary: "Do it", steps: ["Edit lib/a.ts"], newRepositories: [], filesToModify: 2, testSuites: 1, assumptions: [], ...extra }) }) as never;
 const task = (title: string) => createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: `r-${title.length}`, title, detail: "d", recommendation: title })!;

@@ -381,6 +381,27 @@ describe("added rules that need a person", () => {
     expect(inForce(owner.id)).toBe(before);
   });
 
+  it("needs a person's yes for the file itself when it was one of many files the owner was not shown", async () => {
+    const { architect } = owners();
+    putInForce(architect.id, ARCH_FILE, file(RULE_A));
+    const candidates = async (unshown: number) => {
+      const session = sessionChanging(ARCH_FILE, file(RULE_A, RULE_C));
+      const read = (await readSessionChange(session.id, runner))!;
+      const others = Array.from({ length: unshown }, (_, index) => `docs/architecture/none-${index}.md`);
+      const diffs = unshown ? {} : read.diffs;
+      const result = await reviewFinishedWork(session.id, runner, { oneShot: ownerVerdicts(both), repoRoot: "/nonexistent", change: async () => ({ ...read, files: [...others, ...read.files], diffs }) });
+      return { result, kept: getSessionById(session.id)!.instructionCandidates };
+    };
+    const shown = await candidates(0);
+    expect(shown.result.status).toBe("approved");
+    expect(shown.kept).toMatchObject([{ ownerId: architect.id }]);
+    expect(shown.kept![0].needsPerson).toBeFalsy();
+    // Twelve files before it: the question names ten and counts the rest, this file among them.
+    const hidden = await candidates(12);
+    expect(hidden.result).toMatchObject({ status: "escalate", summary: expect.not.stringContaining(ARCH_FILE) });
+    expect(hidden.kept).toMatchObject([{ needsPerson: true }]);
+  });
+
   it("escalates a removed rule in the delivery workflow and activates nothing without that person", async () => {
     const { architect } = owners();
     commit(ARCH_FILE, file(RULE_A, RULE_C));

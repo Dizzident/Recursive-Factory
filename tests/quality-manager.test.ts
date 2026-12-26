@@ -28,7 +28,7 @@ import { acceptance } from "@/lib/workflows/steps/delivery";
 import { getDefinition, installWorkflows, listVersions, saveDefinition } from "@/lib/workflows/store";
 import { startFromTrigger } from "@/lib/workflows/triggers";
 import type { StepDefinition, StepState } from "@/lib/workflows/types";
-import { JUDGED, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner } from "./autonomy-helpers";
+import { JUDGED, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, shownDiffs } from "./autonomy-helpers";
 import { makeFactoryProject } from "./playbooks-helpers";
 import { approve, changes, drive, ownerVerdicts } from "./workflows-helpers";
 
@@ -53,7 +53,7 @@ const deps = (oneShot: (input: ClaudeOneShotInput) => Promise<unknown>, files: s
   runner: fakeRunner().runner,
   hasScript: () => true,
   startAgent: startAgent as never,
-  owner: { change: async (): Promise<ChangeSet> => ({ files, diffs, judged: JUDGED }), oneShot: oneShot as never, repoRoot: "/nonexistent" }
+  owner: { change: async (): Promise<ChangeSet> => ({ files, diffs: shownDiffs(files, diffs), judged: JUDGED }), oneShot: oneShot as never, repoRoot: "/nonexistent" }
 });
 
 async function finish(files: string[], verdicts: Parameters<typeof ownerVerdicts>[0] = all, diffs: Record<string, string> = {}) {
