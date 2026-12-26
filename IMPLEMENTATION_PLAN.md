@@ -1287,3 +1287,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] `npm test` runs up to 4 test files at the same time, each with its own database, `RF_*` paths and `TMPDIR` (`vitest.config.ts`, `tests/env-setup-lib.ts`, `tests/env-setup.ts`, `tests/global-setup.ts`; `tests/parallel-isolation.test.ts`); one at a time with `VITEST_MAX_WORKERS=1`, as root, or when an `RF_*` path is already set
 - [ ] The root runs (`scripts/ci-local.sh`, GitHub CI, `docker:test`) still run one file at a time
+## Application update it-526 (s-1581)
+
+- [x] it-526 (panel): a project's Autonomy page shows, read-only, the commands the app runs to check finished and combined work (`tests/autonomy-check-commands-page.test.tsx`)
+- [ ] it-526 (setting): not built; not accepted. Choosing which package.json scripts count as the type check and the tests is a weakening that a person must accept first

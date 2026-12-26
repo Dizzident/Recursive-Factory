@@ -155,6 +155,39 @@ export default async function AutonomyPage({
         )}
       </form>
 
+      {/* Read-only: the commands are fixed in `inspectCheckout` (finished work) and `mergeReviewAndCheck` (combining). */}
+      <article className="rf-panel space-y-3 p-5" id="check-commands">
+        <h2 className="text-lg uppercase tracking-wider text-accent">Check commands</h2>
+        <p className="max-w-3xl text-sm text-muted">
+          When an agent reports that it has finished and all its work is committed, the app runs these commands, in this order, to check the work.
+        </p>
+        <dl className="grid gap-3 text-sm md:grid-cols-3">
+          <div>
+            <dt className="text-xs uppercase tracking-wider text-muted">Type check</dt>
+            <dd className="mt-1">
+              <code>npm run typecheck</code>
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs uppercase tracking-wider text-muted">Tests</dt>
+            <dd className="mt-1">
+              <code>npm test</code>
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs uppercase tracking-wider text-muted">Lint, if the project has it</dt>
+            <dd className="mt-1">
+              <code>npm run lint</code>
+            </dd>
+          </div>
+        </dl>
+        <ul className="max-w-3xl list-disc space-y-1 pl-5 text-sm text-muted">
+          <li>If the type check or test script is missing, the app does not accept the work on its own: a person is asked. Add the missing script to the project's package.json so that the app can run it.</li>
+          <li>When the app combines accepted work, it runs the same commands on the result and skips any whose script is missing.</li>
+          <li>The commands are the same for every project, and there is no setting to change them. What each script does is up to the project.</li>
+        </ul>
+      </article>
+
       <div className="grid gap-4 lg:grid-cols-3">
         {POLICY_PRESETS.map((preset) => {
           const description = PRESET_DESCRIPTIONS[preset];
