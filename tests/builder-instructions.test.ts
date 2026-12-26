@@ -74,6 +74,8 @@ import {
   supervisedSteps
 } from "@/lib/playbooks/builder-instructions";
 import { redactText } from "@/lib/playbooks/text";
+import { SECURITY_TEMPLATE } from "@/lib/playbooks/owner-templates";
+import { areasFromPaths } from "@/lib/dispatch/areas";
 import { MAX_WHY_CHARS, QUALITY_VERDICT_SCHEMA, VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
 import { ruleLineTopics } from "@/lib/playbooks/instruction-gate";
 import { recordInstructionCorrection } from "@/lib/playbooks/instruction-proposals";
@@ -1358,6 +1360,58 @@ describe("the security owner's instruction file in this repository", () => {
 
     expect(parseInstructions(content).errors).toEqual([]);
     expect(redactText(content)).toBe(content);
+  });
+});
+
+describe("the security owner's rules that used to fire on the change log", () => {
+  // Each of these rules had docs/security/change-log.md among its triggers until decision 0060. A change-log line came
+  // with every change Security reviews (its paths), every dependency change and every builder-instruction rule about
+  // security, so each rule now names those paths instead and must reach at least what it reached before.
+  const OLD_TRIGGERS = [
+    "docs/security/change-log.md, lib/project-user-runtime.ts, lib/git-network.ts, scripts/**",
+    "docs/security/change-log.md, lib/project-user-runtime.ts, lib/git-network.ts, lib/**, scripts/**",
+    undefined,
+    "docs/security/change-log.md",
+    "docs/security/change-log.md, lib/workflows/**, lib/owners-chat.ts, lib/playbooks/**",
+    undefined,
+    "docs/security/change-log.md, docs/security/policy.md"
+  ];
+  const SECURITY_REVIEWS = [
+    "docs/security/change-log.md",
+    "docs/security/policy.md",
+    "docs/quality/builder-instructions.md",
+    "package.json",
+    "package-lock.json",
+    "Dockerfile",
+    "docker-compose.yml",
+    ".github/workflows/ci.yml",
+    "lib/project-user-runtime.ts",
+    "lib/git-network.ts",
+    "lib/auth/session.ts",
+    "lib/logging/logger.ts",
+    "lib/owners-chat.ts",
+    "lib/playbooks/owner-review.ts",
+    "lib/workflows/templates.ts",
+    "lib/records/write.ts",
+    "app/api/x/route.ts",
+    "app/(app)/projects/actions.ts",
+    "scripts/deploy.sh"
+  ];
+
+  it("reaches every path Security reviews and every path it reached before", () => {
+    const rules = parseInstructions(readFileSync(join(process.cwd(), SEC_FILE), "utf8")).rules;
+    const owner = { ownedPaths: SECURITY_TEMPLATE.ownedPaths ?? [], reviewPaths: SECURITY_TEMPLATE.reviewPaths ?? [] };
+    expect(rules).toHaveLength(OLD_TRIGGERS.length);
+    const areaSets = [...SECURITY_REVIEWS, ...owner.reviewPaths.map((path) => path.replace(/\*\*?/g, "x"))].map((path) => areasFromPaths([path]));
+    areaSets.push(["docs"], ["docs/security"]);
+    OLD_TRIGGERS.forEach((old, index) => {
+      if (!old) return;
+      for (const areas of areaSets) {
+        const before = ruleApplies({ when: old }, owner, areas) || ruleApplies({ when: "area" }, owner, areas);
+        if (before) expect({ rule: index + 1, areas, applies: ruleApplies(rules[index], owner, areas) }).toEqual({ rule: index + 1, areas, applies: true });
+      }
+      for (const path of SECURITY_REVIEWS) expect({ rule: index + 1, path, applies: ruleApplies(rules[index], owner, areasFromPaths([path])) }).toEqual({ rule: index + 1, path, applies: true });
+    });
   });
 });
 

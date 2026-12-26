@@ -301,10 +301,13 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
-  it("no longer asks for line citations, which the owner let go on 2026-12-25 (decision 0060)", () => {
+  it("asks for line citations in reports and about security, without re-taking them later (decision 0060)", () => {
     const section = sessionSection();
-    expect(section).not.toContain("cites `file:line` on the final commit");
+    expect(section).toContain("Every claim that something is unchanged, kept or not built, in your report or in a document or code comment about security, cites `file:line` on your final commit");
+    expect(section).toContain("You need not re-take such numbers later when another change moves the lines.");
+    // The owner let the re-taking go on 2026-12-25.
     expect(section).not.toContain("for line citations of that file");
+    expect(section).not.toContain("Re-take the numbers of each moved citation");
   });
 
   it("asks planners to split off person-only steps without clearing any hard stop", () => {

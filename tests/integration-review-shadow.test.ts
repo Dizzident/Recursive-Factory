@@ -411,7 +411,8 @@ describe("what stands against reuse, the owners asked all the same", () => {
     ["a generated index", "docs/decisions/index.md", []],
     ["AGENTS.md", "AGENTS.md", [REASON.baseRuleFile]],
     ["a nested CLAUDE.md", "sub/CLAUDE.md", [REASON.baseRuleFile]],
-    ["attributes", "sub/.gitattributes", [REASON.baseRuleFile, REASON.baseProtected]],
+    // A protected file brings in Security (decision 0060), so it is in an owner's area too.
+    ["attributes", "sub/.gitattributes", [REASON.baseRuleFile, REASON.baseProtected, REASON.baseOwnerArea]],
     ["a protected file", PROTECTED, [REASON.baseProtected, REASON.baseOwnerArea]],
     ["an owner's area", "lib/auth/other.ts", [REASON.baseOwnerArea]]
   ])("a base that changed %s", async (_name, file, reasons) => {

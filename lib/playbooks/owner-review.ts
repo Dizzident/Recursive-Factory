@@ -489,7 +489,8 @@ export type OwnerMatch = ReturnType<typeof findOwnersForPaths>[number] & { codeR
 
 /**
  * The owners that review finished work changing these files, in their fixed review order: those whose paths match,
- * Security for `SECURITY_CODE_FILES`, and the Quality Manager for any file at all (it takes every non-empty change;
+ * Security for `SECURITY_CODE_FILES`, Security over every file when a protected file (`diffHardStopPaths`) changes or the
+ * session names a loosening, and the Quality Manager for any file at all (it takes every non-empty change;
  * only here, so it never reviews a plan). With `skip` (a caller that knows Security reviews this work), the Architect is left
  * out when all it would look at is a version-only package.json change that Security also sees. Never used for plans.
  */
@@ -505,6 +506,12 @@ export function ownerMatches(projectId: string, files: string[], skip?: { sessio
     if (owner.templateKey === "security-owner") {
       const added = SECURITY_CODE_FILES.filter((file) => files.includes(file) && !match?.owned.includes(file) && !match?.watched.includes(file));
       if (added.length) match = { playbook: owner, owned: match?.owned ?? [], watched: [...(match?.watched ?? []), ...added], codeRuleFiles: added };
+      // A change to a protected file brings in Security over every changed file, so the loosening comparison runs for
+      // it as well: none of the gate code is in Security's paths.
+      if (diffHardStopPaths(files).length) {
+        const seen = new Set([...(match?.owned ?? []), ...(match?.watched ?? [])]);
+        match = { ...match, playbook: owner, owned: match?.owned ?? [], watched: [...(match?.watched ?? []), ...files.filter((file) => !seen.has(file))] };
+      }
       if (!match && names) match = { playbook: owner, owned: [], watched: [...files], declaredOnly: true };
     }
     if (owner.templateKey === QUALITY_MANAGER_TEMPLATE_KEY && files.length) {

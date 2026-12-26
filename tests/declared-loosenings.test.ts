@@ -3,6 +3,8 @@
  * `loosenings`, the final report's `Loosenings:` list, and Security's comparison of both with the diff. The verdicts
  * are fakes: they show what the app does with a verdict, never what Security would answer.
  */
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
@@ -13,7 +15,7 @@ import { buildExecutionPrompt, buildPlanPrompt, formatPlanText, parsePlanRespons
 import type { StructuredPlan } from "@/lib/claude/session-plan";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { getSessionById, installOwnerTemplatesForProject, listPlaybooks, patchSession, setSessionPlan } from "@/lib/mock-db";
-import { ownerMatches, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
+import { diffHardStopPaths, ownerMatches, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
 import { parseVerdict } from "@/lib/playbooks/owner-run";
 import { DECLARED_LOOSENINGS } from "@/lib/playbooks/weakening-clearance";
 import { ITEM_CUT, LIST_CUT, declaredLoosenings, listUnder, planLoosenings, reportLoosenings, wasCut } from "@/lib/records/loosenings";
@@ -260,6 +262,44 @@ describe("a named loosening brings in Security", () => {
     const named = sessionNaming(undefined, ["the cap is 5"]);
     expect(securityMatch(named.id, [CODE])).toMatchObject({ owned: [], watched: [CODE], declaredOnly: true });
     expect(declaredLoosenings(named).report?.loosenings).toEqual(["the cap is 5"]);
+  });
+});
+
+describe("a change to a protected file brings in Security", () => {
+  // None of these is in Security's paths; each is gate code (diffHardStopPaths).
+  const PROTECTED = ["lib/playbooks/owner-review.ts", "lib/playbooks/weakening-clearance.ts", "lib/records/app-written.ts", "lib/integration.ts", "lib/autonomy/finished-work.ts"];
+
+  it.each(PROTECTED)("adds Security over every changed file when %s changes, with nothing named", (file) => {
+    const quiet = sessionNaming([], []);
+    const match = securityMatch(quiet.id, [CODE, file]);
+    expect(match).toBeDefined();
+    expect([...match!.owned, ...match!.watched].sort()).toEqual([CODE, file].sort());
+    expect(match!.declaredOnly).toBeUndefined();
+  });
+
+  it("keeps what Security already owns and adds the rest of the change", () => {
+    const quiet = sessionNaming([], []);
+    const match = securityMatch(quiet.id, ["docs/security/policy.md", "lib/integration.ts", CODE])!;
+    expect(match.owned).toContain("docs/security/policy.md");
+    expect(new Set([...match.owned, ...match.watched])).toEqual(new Set(["docs/security/policy.md", "lib/integration.ts", CODE]));
+    expect([...match.owned, ...match.watched]).toHaveLength(3);
+  });
+
+  it("asks Security for the comparison, and an approval without it does not count", async () => {
+    const session = sessionNaming([], []);
+    const diffs = { [CODE]: diffOf(CODE, "const cap = 5;"), "lib/records/app-written.ts": diffOf("lib/records/app-written.ts", "// nothing") };
+    // Security's own match, not the helper's stand-in: the protected file is what brings it in.
+    expect(securityMatch(session.id, Object.keys(diffs))).toBeDefined();
+    const { decision, prompt } = await review(session, { decision: "approve", summary: "Fine." }, diffs);
+    expect(prompt).toContain("`unnamedLoosenings`");
+    expect(decision.decision).toBe("escalate");
+    expect(decision.summary).toContain("did not compare the diff with the loosenings");
+  });
+
+  it("lists every file of the app's records and the integration code as protected", () => {
+    const records = readdirSync(join(process.cwd(), "lib/records")).filter((name) => name.endsWith(".ts")).map((name) => `lib/records/${name}`);
+    expect(records.length).toBeGreaterThan(0);
+    expect(diffHardStopPaths([...records, "lib/integration.ts"])).toEqual([...records, "lib/integration.ts"]);
   });
 });
 
