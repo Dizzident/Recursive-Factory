@@ -15,6 +15,8 @@ import {
 } from "@/lib/git-runtime";
 import type { GitRuntimeMode, RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
 import { deleteDerivedRecordsForProject, deleteDerivedRecordsForRepository } from "@/lib/git-derived-records";
+import { isAppWrittenPath } from "@/lib/records/app-written";
+import { describeDocChange } from "@/lib/playbooks/doc-change";
 import { removeGitMirrors, type GitHubRepository } from "@/lib/git-network";
 
 import { demoNow, seededIso } from "@/lib/demo-seed";
@@ -5763,6 +5765,31 @@ export function createDocumentationTask(input: {
   const title = input.title.trim().slice(0, 200);
   if (listOpenImprovementTasksForProject(input.projectId).some((task) => task.type === "documentation_update" && task.description.trim().toLowerCase() === title.toLowerCase())) {
     return undefined;
+  }
+  // Files only the app writes (decision 0060): a change to them would be refused at every merge, so it becomes a note for
+  // the app's change log instead, its text kept whole; the task keeps only the other files, and is not filed without any.
+  const appWritten = input.docChange.files.filter((file) => isAppWrittenPath(file.path));
+  if (appWritten.length) {
+    addAppLogNote({
+      projectId: input.projectId,
+      text: [
+        `An owner's documentation task (${input.ownerPlaybookId}, run ${input.runId}) proposed a change to ${appWritten.length === 1 ? "a file" : "files"} only the app writes, so that part was not filed as a task.`,
+        `Title: ${title}`,
+        `Reason: ${input.docChange.reason}`,
+        `Proposed change: ${input.proposedChange}`,
+        ...appWritten.map((file) => `${file.path}: ${file.unifiedDiff ?? file.content ?? "(no text given)"}`)
+      ].join("\n")
+    });
+    const rest = input.docChange.files.filter((file) => !isAppWrittenPath(file.path));
+    if (!rest.length) return undefined;
+    const docChange = { ...input.docChange, files: rest };
+    // A brief made from the files is made again without them, so it does not still ask for them.
+    const brief = input.proposedChange === describeDocChange(input.docChange) ? describeDocChange(docChange) : input.proposedChange;
+    input = {
+      ...input,
+      docChange,
+      proposedChange: `${brief}\n\nThe app left out ${appWritten.map((file) => file.path).join(", ")}: only the app writes ${appWritten.length === 1 ? "it" : "them"}, so do not change ${appWritten.length === 1 ? "it" : "them"}; the proposed text is kept in a note for its change log.`
+    };
   }
   const timestamp = new Date().toISOString();
   const task: ImprovementTask = {

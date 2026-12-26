@@ -49,7 +49,7 @@ import { reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import { MAX_QUESTION_CHARS } from "@/lib/playbooks/owner-run";
 import { listPersonPlanApprovals } from "@/lib/playbooks/plan-decisions";
 import { SECURITY_RECORDS_ADVICE, consultPlanOwners, describeUnavailableOwners, isSensitivePath, needsPlanningConsult } from "@/lib/playbooks/plan-owners";
-import { PROJECT, clearBusyProject, clearQueuedTasks, setPolicy } from "./autonomy-helpers";
+import { PROJECT, clearBusyProject, clearQueuedTasks, legacyDocumentationTask, setPolicy } from "./autonomy-helpers";
 
 const SECRET = "sk-ant-abcdefghijklmnopqrstuvwx";
 const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
@@ -372,7 +372,8 @@ describe("documentation batches that touch the security documents", () => {
 
   it("does not treat the change log's append instruction as incomparable", async () => {
     const { security } = owners();
-    const task = docTask({ path: "docs/security/change-log.md", unifiedDiff: "(append one entry at the top of the list)" }, security.id);
+    // A task an older version filed: the frozen log is no longer filed as a task (decision 0060).
+    const task = legacyDocumentationTask({ projectId: PROJECT, ownerPlaybookId: security.id, runId: "p-legacy", title: "Planning doc legacy", proposedChange: "Update the document.", docChange: { files: [{ path: "docs/security/change-log.md", unifiedDiff: "(append one entry at the top of the list)" }], reason: "stale" } });
     const result = await launchBatch(PROJECT, [task], { planRunner: planner().planRunner, startAgent, owner: { oneShot: claude().oneShot } });
     expect(result).toMatchObject({ plan: "approved" });
   });

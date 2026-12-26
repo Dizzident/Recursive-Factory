@@ -31,7 +31,7 @@ import type { DocumentFinding, WeakeningVerdict } from "@/lib/playbooks/weakenin
 import type { DecisionAction, Session } from "@/lib/types";
 import { saveRun } from "@/lib/workflows/store";
 import type { WorkflowRun } from "@/lib/workflows/types";
-import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, legacyDocumentationTask, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
 
 const LOG = "docs/security/change-log.md";
@@ -848,7 +848,8 @@ describe("the plan stage still asks", () => {
   ])("asks about %s", async (_name, entry) => {
     const security = listPlaybooks({ projectIds: [PROJECT] }).find((playbook) => playbook.templateKey === "security-owner")!;
     counter += 1;
-    const task = createDocumentationTask({
+    // A task an older version filed: the frozen log is no longer filed as a task (decision 0060).
+    const task = legacyDocumentationTask({
       projectId: PROJECT,
       ownerPlaybookId: security.id,
       runId: `w-${counter}`,

@@ -1363,6 +1363,19 @@ describe("the security owner's instruction file in this repository", () => {
   });
 });
 
+const PROPOSED_SECURITY = "tests/fixtures/proposed-builder-instructions/security.md";
+const PROPOSED_QUALITY = "tests/fixtures/proposed-builder-instructions/quality.md";
+
+describe("the reworded instruction files proposed for the project owner's yes", () => {
+  it.each([PROPOSED_SECURITY, PROPOSED_QUALITY])("%s parses within the size limits and holds nothing the redactor would change", (path) => {
+    const content = readFileSync(join(process.cwd(), path), "utf8");
+    expect(parseInstructions(content).errors).toEqual([]);
+    expect(redactText(content)).toBe(content);
+    // No longer asks for a change-log line.
+    expect(content).not.toContain("change-log");
+  });
+});
+
 describe("the security owner's rules that used to fire on the change log", () => {
   // Each of these rules had docs/security/change-log.md among its triggers until decision 0060. A change-log line came
   // with every change Security reviews (its paths), every dependency change and every builder-instruction rule about
@@ -1398,8 +1411,10 @@ describe("the security owner's rules that used to fire on the change log", () =>
     "scripts/deploy.sh"
   ];
 
-  it("reaches every path Security reviews and every path it reached before", () => {
-    const rules = parseInstructions(readFileSync(join(process.cwd(), SEC_FILE), "utf8")).rules;
+  it("reaches, in the proposed version, every path Security reviews and every path it reached before", () => {
+    // The reworded rules wait for the project owner's yes (decision 0060): they are filed as a task after the deploy and
+    // come into force only through that session's accepted work, so the text is kept here until then.
+    const rules = parseInstructions(readFileSync(join(process.cwd(), PROPOSED_SECURITY), "utf8")).rules;
     const owner = { ownedPaths: SECURITY_TEMPLATE.ownedPaths ?? [], reviewPaths: SECURITY_TEMPLATE.reviewPaths ?? [] };
     expect(rules).toHaveLength(OLD_TRIGGERS.length);
     const areaSets = [...SECURITY_REVIEWS, ...owner.reviewPaths.map((path) => path.replace(/\*\*?/g, "x"))].map((path) => areasFromPaths([path]));

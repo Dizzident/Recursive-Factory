@@ -10,7 +10,7 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { decideTaskDispatch } from "@/lib/autonomy/policy";
-import { createDocumentationTask, createPlaybookRun, installOwnerTemplatesForProject, listImprovementTasks, listPlaybooks, patchImprovementTask } from "@/lib/mock-db";
+import { createDocumentationTask, createPlaybookRun, installOwnerTemplatesForProject, listAppLogNotes, listImprovementTasks, listPlaybooks, patchImprovementTask } from "@/lib/mock-db";
 import { collectOwnedDocuments } from "@/lib/playbooks/collectors/owned-documents";
 import { askOwner } from "@/lib/playbooks/consult";
 import { describeDocChange } from "@/lib/playbooks/doc-change";
@@ -96,12 +96,17 @@ function securityOwner() {
 
 const documentationTasks = () => listImprovementTasks().filter((task) => task.type === "documentation_update" && task.status === "queued");
 
+/** The frozen change log is written only by the app (decision 0060): it is left out of the task and kept in a note. */
+const TASK_DOCUMENTS = DOCUMENTS.filter((doc) => doc.path !== "docs/security/change-log.md");
+
 function expectStartingDocumentsTask(task: ImprovementTask, ownerId: string) {
   expect(task).toMatchObject({ ownerApproved: true, ownerPlaybookId: ownerId, labels: ["security"] });
-  expect(task.docChange?.files.map((file) => file.path)).toEqual(PATHS);
+  expect(task.docChange?.files.map((file) => file.path)).toEqual(TASK_DOCUMENTS.map((doc) => doc.path));
   const written = filesInBrief(task.proposedChange);
-  expect([...written.keys()]).toEqual(PATHS);
-  for (const doc of DOCUMENTS) expect(written.get(doc.path)?.trimEnd()).toBe(doc.content.trimEnd());
+  expect([...written.keys()]).toEqual(TASK_DOCUMENTS.map((doc) => doc.path));
+  for (const doc of TASK_DOCUMENTS) expect(written.get(doc.path)?.trimEnd()).toBe(doc.content.trimEnd());
+  expect(task.proposedChange).toContain("The app left out docs/security/change-log.md");
+  expect(listAppLogNotes(PROJECT).map((note) => note.text).join("\n")).toContain("# Security change log");
 }
 
 beforeEach(() => clearQueuedTasks());
@@ -114,7 +119,7 @@ describe("the Security owner's starting documents", () => {
     expect(text).toContain("NO OWNED DOCUMENT EXISTS YET");
   });
 
-  it("queues one documentation task with all four documents from a consult", async () => {
+  it("queues one documentation task with the three documents an agent may write from a consult, and notes the change log", async () => {
     const owner = securityOwner();
     const result = await askOwner(PROJECT, owner.id, "Please write your documents.", { type: "system" }, {
       repoRoot: sessionWorktree(),
@@ -127,7 +132,7 @@ describe("the Security owner's starting documents", () => {
     expectStartingDocumentsTask(documentationTasks()[0], owner.id);
   });
 
-  it("queues one documentation task with all four documents from a scheduled report", () => {
+  it("queues one documentation task with the three documents an agent may write from a scheduled report, and notes the change log", () => {
     const owner = securityOwner();
     const report = parsePlaybookReport(JSON.stringify({ summary: "First run.", health: "ok", findings: [], proposedDocChange: PROPOSAL }), owner)!;
     const run = createPlaybookRun({ playbookId: owner.id, trigger: "schedule" })!;

@@ -359,7 +359,7 @@ describe("owner findings and execution prompts", () => {
       summary: "s",
       health: "degraded",
       findings: [{ severity: "warning", title: "Add auth to open action", detail: "d", recommendation: "r", kind: "improvement" }],
-      proposedDocChange: { files: [{ path: "docs/security/change-log.md", content: "# Log\n" }], reason: "Record the change" }
+      proposedDocChange: { files: [{ path: "docs/security/threat-model.md", content: "# Threat model\n" }], reason: "Record the change" }
     });
     const tasks = listImprovementTasks().filter((t) => t.projectId === project.id);
     expect(tasks.map((t) => t.type).sort()).toEqual(["application_update", "documentation_update"]);

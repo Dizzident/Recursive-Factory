@@ -42,7 +42,7 @@ import { projectTasks } from "@/lib/records/plan-status";
 import { sessionFields } from "@/lib/records/entry";
 import { LOG_PRELUDE, noteForLog, startRecords } from "@/lib/records/write";
 import type { RecordGit } from "@/lib/records/write";
-import { PROJECT, clearBusyProject } from "./autonomy-helpers";
+import { PROJECT, clearBusyProject, legacyDocumentationTask } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
 
 const shared = () => join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
@@ -846,7 +846,8 @@ describe("what replaces the record tasks", () => {
   it("closes a queued record task from an older version and keeps its whole text for the entry", () => {
     installOwnerTemplatesForProject(PROJECT, { enableSchedules: false });
     const security = listPlaybooks({ projectIds: [PROJECT] }).find((playbook) => playbook.templateKey === "security-owner")!;
-    const task = createDocumentationTask({
+    // Filed by an older version: the filing refusal of today turns such a task into a note.
+    const task = legacyDocumentationTask({
       projectId: PROJECT,
       ownerPlaybookId: security.id,
       runId: "s-77",
@@ -860,6 +861,31 @@ describe("what replaces the record tasks", () => {
     const [note] = listAppLogNotes(PROJECT);
     expect(note).toMatchObject({ sessionId: "s-77" });
     expect(note.text).toContain("rotation is routine");
+  });
+});
+
+describe("an owner's documentation task for a file only the app writes", () => {
+  const task = (files: Array<{ path: string; content?: string; unifiedDiff?: string }>, title = "Update the records") =>
+    createDocumentationTask({ projectId: PROJECT, ownerPlaybookId: "pb-security", runId: "run-1", title, proposedChange: "Owner's words.", docChange: { files, reason: "Because." } });
+
+  it.each([FROZEN_CHANGE_LOG, APP_LOG, GAPS_INDEX, DECISIONS_INDEX, "docs/records/plan-archive/x.md", "Docs/Records/change-log.md"])("becomes a note with its text kept, and no task, for %s alone", (path) => {
+    expect(task([{ path, unifiedDiff: "+ a line the owner wrote" }])).toBeUndefined();
+    const [note] = listAppLogNotes(PROJECT);
+    expect(note.text).toContain("+ a line the owner wrote");
+    expect(note.text).toContain("Owner's words.");
+    expect(note.text).toContain("Because.");
+  });
+
+  it("keeps the other files as a task, says what it left out, and notes the rest", () => {
+    const filed = task([{ path: "docs/security/policy.md", content: "# Policy\n" }, { path: FROZEN_CHANGE_LOG, content: "# Log\n" }])!;
+    expect(filed.docChange?.files.map((file) => file.path)).toEqual(["docs/security/policy.md"]);
+    expect(filed.proposedChange).toContain(`The app left out ${FROZEN_CHANGE_LOG}`);
+    expect(listAppLogNotes(PROJECT).map((note) => note.text).join("\n")).toContain("# Log");
+  });
+
+  it("files a task for other files as before, with no note", () => {
+    expect(task([{ path: "docs/security/threat-model.md", content: "x" }])?.docChange?.files).toHaveLength(1);
+    expect(listAppLogNotes(PROJECT)).toEqual([]);
   });
 });
 
