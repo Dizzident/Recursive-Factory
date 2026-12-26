@@ -1353,8 +1353,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] Faults an independent review found: wider must-ask check, one call at a time, every started call counted, budget left for work, no start while the call is not isolated (decision 0058, gap 97)
 - [x] Must-ask questions that reach the trial are measured: the delegate names the subject, later must-ask treatment counts as a miss, a person can mark an answered question (decision 0058)
 - [x] Cost counted per call, no count for a call that could not start, one call until its process has ended, left-over folders removed, audit entry for every switch
-- [ ] The one-shot isolates its calls and says how with `isolationOf` (`lib/claude/one-shot.ts`); until then the trial cannot start (`isolationMissing`, `lib/delegate/isolation.ts`)
-- [ ] The one-shot can log a failure without Claude's text, so that no log holds part of a proposal (gap 97)
+- [x] The one-shot isolates its calls and says how with `isolationOf` (`lib/claude/one-shot.ts`); the trial checks its call against that (`isolationMissing`, `lib/delegate/isolation.ts`), so a person can now switch it on
+- [ ] Person: run `scripts/smoke-in-container.sh` before switching the trial on; no real call has confirmed the isolation yet (gap 95)
+- [x] The trial beside the other changes of the day: no call while new work is paused, nothing offered that an owner left for a person in an earlier round, a question asked again counts once (decision 0058)
+- [x] The one-shot logs a failure without Claude's text, so that no log holds part of a proposal (gap 97)
 - [ ] Person: decide whether to switch the trial on, and its limits on cost
 - [ ] Before any go-live: keep must-ask questions from the delegate by another means than words; 24 of 30 (80%) in new wording got through (gap 97)
 - [ ] Person: after at least two days of the trial, decide whether the delegate may ever answer; nothing for that is built

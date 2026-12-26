@@ -95,7 +95,7 @@ export function DelegateTrial({ projectId, on, mayStart, mayStop, action, markAc
     <section className="rf-panel space-y-3 p-5" id="assistant-trial">
       <h2 className="text-lg uppercase tracking-wider text-accent">Assistant trial</h2>
       <p className="max-w-3xl text-sm text-muted">
-        An AI in the app says how it would answer routine questions. It only proposes: it answers nothing, and no setting lets it. Its proposal is shown here after the question was answered. Each proposal is a paid Claude call. The app makes at most {DELEGATE_DAY_MAX_CALLS} a day for a project, one at a time, and none while the project&apos;s budget is nearly used up or no second background slot is free.
+        An AI in the app says how it would answer routine questions. It only proposes: it answers nothing, and no setting lets it. Its proposal is shown here after the question was answered. Each proposal is a paid Claude call. The app makes at most {DELEGATE_DAY_MAX_CALLS} a day for a project, one at a time, and none while new work is paused for the project, its budget is nearly used up or no second background slot is free. Holding new tasks does not stop it.
       </p>
       <p className="max-w-3xl text-sm text-warning">
         Questions only a person may decide can reach it. The app holds back those it knows by their words, but in a review 24 of 30 such questions (80%) in other wording got through. This must be solved by another means before the assistant may ever answer.
@@ -162,7 +162,7 @@ export function DelegateTrial({ projectId, on, mayStart, mayStop, action, markAc
           </dl>
           {figures.from && figures.to ? (
             <p className="text-xs text-muted">
-              Answers from {day(figures.from)} to {day(figures.to)} UTC. Only the chosen option is compared, not the wording of a note.
+              Answers from {day(figures.from)} to {day(figures.to)} UTC. Only the chosen option is compared, not the wording of a note. Answers by the operator, which is an AI, are in these figures and have a line of their own below.
             </p>
           ) : null}
           <ul className="list-disc space-y-1 pl-5 text-sm text-muted">

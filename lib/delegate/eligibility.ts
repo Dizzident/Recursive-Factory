@@ -117,13 +117,22 @@ function factsOf(item: AttentionItem, decision: DecisionRecord): Facts | undefin
   return { tasks, session, reviews: ownerRuns(session, "review", turn) };
 }
 
+/**
+ * Whether an owner asked for a person, or could not review, in an earlier round (lib/autonomy/carried-escalations.ts). Its
+ * review is not among those since the last turn: the work went back for other requests first.
+ */
+function waitsForPerson({ action }: DecisionRecord, session: Session | undefined): boolean {
+  return Boolean(session?.carriedEscalations?.length || (action.type === "accept_work" && (action.escalations?.length || action.waiting?.length || action.points?.some((point) => point.kind !== "request"))));
+}
+
 /** Whether what the owners said makes this a routine question. */
 function ownersAllow(kind: DelegateQuestionKind, facts: Facts, item: AttentionItem): NotOfferedReason | undefined {
   if (kind !== "plan_approval" && kind !== "send_back") return undefined;
   const last = lastPerOwner(facts.reviews);
   if (!last.length || last.some((run) => !verdictOf(run))) return "owners";
-  // An owner whose review never started has no run; the question's text says so.
-  if (/\((?:unavailable|escalate)\)|\bwas not asked to review\b|\bcould not (?:be asked|be consulted|review)\b/i.test(item.detail)) return "owners";
+  if (waitsForPerson(item.decision!, facts.session)) return "owners";
+  // An owner whose review never started has no run, and the question about a held merge stores no list; the text says so.
+  if (/\((?:unavailable|escalate)\)|\basked for a person\b|\bwas not asked to review\b|\bcould not (?:be asked|be consulted|review)\b/i.test(item.detail)) return "owners";
   const verdicts = facts.reviews.map(verdictOf).filter((verdict): verdict is Verdict => verdict !== undefined);
   if (verdicts.some((verdict) => verdict.decision === "escalate")) return "owners";
   if (verdicts.some((verdict) => verdict.hardStops?.length || verdict.weakeningVerdicts?.some((entry) => entry.verdict !== "does_not_weaken") || (verdict.sinceAcceptance && verdict.sinceAcceptance.verdict !== "no_new_weakening"))) return "owner_finding";

@@ -59,7 +59,11 @@ function subjectsOf(action: DecisionAction): string[] {
   return "sessionId" in action && action.sessionId ? [action.sessionId] : [];
 }
 
-/** Proposals whose question was answered, newest first. A withdrawn question had no answer to compare with. */
+/**
+ * Proposals whose question was answered, newest first. A question the app withdrew, also because a newer one about the same
+ * commit was answered, had no answer to compare with. One that was asked and answered again, as the first answer could
+ * not be carried out, counts once, by its last answer.
+ */
 export function settledProposals(projectId: string): SettledProposal[] {
   const proposals = listDelegateProposals(projectId);
   if (!proposals.length) return [];
@@ -67,10 +71,11 @@ export function settledProposals(projectId: string): SettledProposal[] {
   const items = listAttentionItems({ projectIds: [projectId] }).filter((item) => item.kind === "decision" && item.decision);
   const open = new Set(items.filter((item) => item.status === "open").flatMap((item) => subjectsOf(item.decision!.action)));
   const byId = new Map(items.map((item) => [item.id, item]));
+  const repeated = new Set(items.filter(isSettled).map((item) => item.decision!.reopens));
   return proposals
     .flatMap((proposal) => {
       const item = byId.get(proposal.decisionId);
-      return item && isSettled(item) && !subjectsOf(item.decision!.action).some((subject) => open.has(subject)) ? [compare(proposal, item, later(proposal, item, items))] : [];
+      return item && isSettled(item) && !repeated.has(item.id) && !subjectsOf(item.decision!.action).some((subject) => open.has(subject)) ? [compare(proposal, item, later(proposal, item, items))] : [];
     })
     .sort((a, b) => b.answer.at.localeCompare(a.answer.at));
 }

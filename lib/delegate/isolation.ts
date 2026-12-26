@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, chownSync, lstatSync, mkdtempSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 
-import * as oneShot from "@/lib/claude/one-shot";
+import { buildOneShotArgs, isolationOf } from "@/lib/claude/one-shot";
 import type { ClaudeOneShotDeps } from "@/lib/claude/one-shot";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { ensureProjectUnixIdentity, resolveProjectUnixIdentity } from "@/lib/project-user-runtime";
@@ -20,45 +20,48 @@ export const ISOLATED_CALL = { noTools: true, noSessionPersistence: true } as co
 
 type Spawn = NonNullable<ClaudeOneShotDeps["spawnImpl"]>;
 
-/** What `isolationOf(input)` of the one-shot says: what cuts such a call off. The list stays there, so it cannot drift. */
-export interface OneShotIsolation {
-  /** Arguments every isolated call holds, in this order. */
-  args: readonly string[];
-  /** Variables every isolated call is given. */
-  env: Readonly<Record<string, string | undefined>>;
-  /** Whether the call gets a new home of its own instead of the project's. */
-  privateHome: boolean;
-}
+/** What `isolationOf` of the one-shot says cuts such a call off. The list stays there, so it cannot drift. */
+type Isolation = ReturnType<typeof isolationOf>;
 
-/** Undefined while the one-shot does not offer it: then nothing says that a call is isolated. */
-function offeredIsolation(): OneShotIsolation | undefined {
-  const { isolationOf } = "isolationOf" in oneShot ? (oneShot as { isolationOf?: (input: typeof ISOLATED_CALL) => OneShotIsolation }) : {};
-  return isolationOf?.(ISOLATED_CALL);
-}
+/** The other arguments a call of the trial may hold. A flag that is not here could add a folder, a tool or a setting. */
+const OWN_FLAGS = new Set(["-p", "--output-format", "--max-turns", "--append-system-prompt", "--json-schema", "--max-budget-usd", "--model", "--effort", "--no-session-persistence"]);
 
 /** What a call lacks to be isolated, empty when nothing. Without `real` it judges the call the trial would make. */
 export function isolationMissing(real?: { projectId: string; args: readonly string[]; env: NodeJS.ProcessEnv }): string[] {
-  const isolation = offeredIsolation();
-  if (!isolation?.args.length) return ["isolation by the one-shot"];
-  const args = real?.args ?? oneShot.buildOneShotArgs(ISOLATED_CALL);
-  const holds = (part: readonly string[]) => args.some((_, start) => part.every((value, index) => args[start + index] === value));
+  const isolation = isolationOf(ISOLATED_CALL);
+  if (!isolation.args.length) return ["isolation by the one-shot"];
+  const args = real?.args ?? buildOneShotArgs(ISOLATED_CALL);
+  const at = args.findIndex((_, start) => isolation.args.every((value, index) => args[start + index] === value));
+  const others = at < 0 ? [] : [...args.slice(0, at), ...args.slice(at + isolation.args.length)];
   return [
-    ...(holds(isolation.args) ? [] : ["an argument"]),
-    ...(holds(["--tools", ""]) ? [] : ['--tools ""']),
+    ...(at < 0 ? ["an argument"] : []),
+    ...(args.some((arg, index) => arg === "--tools" && args[index + 1] === "") ? [] : ['--tools ""']),
+    ...(others.some((arg) => arg.startsWith("-") && !OWN_FLAGS.has(arg)) ? ["a list of arguments without an unknown one"] : []),
+    ...(args.includes("--no-session-persistence") ? [] : ["--no-session-persistence"]),
     ...(isolation.privateHome ? [] : ["a private home"]),
     ...(real ? environmentMissing(real.projectId, real.env, isolation) : [])
   ];
 }
 
-function environmentMissing(projectId: string, env: NodeJS.ProcessEnv, isolation: OneShotIsolation): string[] {
+/** The one-shot does not vouch for what HOME and CLAUDE_CONFIG_DIR point to, so that is looked at here. */
+function environmentMissing(projectId: string, env: NodeJS.ProcessEnv, isolation: Isolation): string[] {
   const inside = (folder: string, path: string) => !relative(folder, path).startsWith("..");
   const { HOME: home, CLAUDE_CONFIG_DIR: config } = env;
   return [
     ...(Object.entries(isolation.env).every(([name, value]) => env[name] === value) ? [] : ["a variable"]),
     ...(home && !inside(resolveProjectUnixIdentity(projectId).homeDir, home) ? [] : ["a home that is not the project's"]),
+    ...(home && isEmptyFolder(home) ? [] : ["a home that is new and empty"]),
     // The CLI prefers this folder to the one in HOME.
     ...(!config || (home && inside(home, config)) ? [] : ["a settings folder in the private home"])
   ];
+}
+
+function isEmptyFolder(path: string): boolean {
+  try {
+    return readdirSync(path).length === 0;
+  } catch {
+    return false;
+  }
 }
 
 /** One call's process: refuses to start one that is not isolated, and knows whether it started and when it has ended. */

@@ -16,11 +16,13 @@ import { buildOneShotArgs, isolationOf, runClaudeOneShot } from "@/lib/claude/on
 import type { ClaudeOneShotDeps, ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
 import { runSessionReflection } from "@/lib/claude/session-reflection";
-import { createInvestigation, createSession, setPlaybookEnabled, setSessionPlan, transitionSessionStatus, updateSessionClaudeRuntime } from "@/lib/mock-db";
+import { scanProject } from "@/lib/delegate/shadow";
+import { createInvestigation, createSession, setDelegateTrial, setPlaybookEnabled, setSessionPlan, transitionSessionStatus, updateSessionClaudeRuntime } from "@/lib/mock-db";
 import { createOwnerRun, executeOwnerRun } from "@/lib/playbooks/owner-run";
 import { startPlaybookRun } from "@/lib/playbooks/runner";
 import type { OwnerRunRecord } from "@/lib/types";
-import { clearBusyProject, clearQueuedTasks } from "./autonomy-helpers";
+import { clearBusyProject, clearQueuedTasks, setPolicy } from "./autonomy-helpers";
+import { askToStart } from "./delegate-helpers";
 import { makePlaybook } from "./playbooks-helpers";
 import { FACTORY, installFactory, later, session, teamManager } from "./team-manager-helpers";
 import { makePassableTempDir, makeTempDir } from "./temp";
@@ -216,6 +218,17 @@ const CALLERS: Array<{ file: string; what: string; tools: string; start: (run: R
     tools: READ_ONLY,
     start: (run) => generateSessionPlan({ projectId: PROJECT, projectName: "Core", prompt: "Add caching", refinement: "" }, run)
   },
+  {
+    file: "lib/delegate/shadow.ts",
+    what: "a proposal of the assistant's trial",
+    tools: "",
+    start: async (run) => {
+      setPolicy("autonomous");
+      setDelegateTrial(PROJECT, true, "u-admin");
+      askToStart();
+      await scanProject(PROJECT, { runner: run });
+    }
+  },
   { file: "lib/claude/session-reflection.ts", what: "a reflection on a session that had a conversation", tools: READ_ONLY, start: (run) => runSessionReflection(endedSession("c-1"), run) }
 ];
 
@@ -236,7 +249,7 @@ describe("what every caller's Claude process is started with", () => {
   const filesWith = (pattern: RegExp) => sources().filter(({ text }) => pattern.test(text)).map(({ path }) => path).sort();
 
   it("knows every file that can start a one-shot, so a new one must be added to the list above", () => {
-    const known = [...new Set(CALLERS.map((caller) => caller.file)), "lib/claude/one-shot.ts", "lib/claude/isolation-smoke.ts", "lib/playbooks/schema-smoke.ts", "scripts/replay-owner-reviews.mjs"];
+    const known = [...new Set(CALLERS.map((caller) => caller.file)), "lib/claude/one-shot.ts", "lib/claude/isolation-smoke.ts", "lib/delegate/isolation.ts", "lib/playbooks/schema-smoke.ts", "scripts/replay-owner-reviews.mjs"];
     expect(filesWith(/\b(?:runClaudeOneShot|buildOneShotArgs)\b/)).toEqual(known.sort());
   });
 

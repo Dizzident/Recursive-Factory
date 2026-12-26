@@ -34,11 +34,11 @@ vi.mock("@/lib/access-control", async (original) => {
 });
 vi.mock("@/lib/claude/one-shot", async (original) => ({
   ...(await original<typeof import("@/lib/claude/one-shot")>()),
-  buildOneShotArgs: () => ["--cut-off", "--tools", ""],
-  isolationOf: () => (session.isolated ? { args: ["--cut-off"], env: {}, privateHome: true } : undefined),
+  buildOneShotArgs: () => [...(session.isolated ? ["--cut-off"] : []), "--tools", "", "--no-session-persistence"],
+  isolationOf: () => ({ args: ["--cut-off", "--tools", ""], env: {}, privateHome: true }),
   runClaudeOneShot: vi.fn(async (input: ClaudeOneShotInput, deps: ClaudeOneShotDeps) => {
     if (!claude.answer) return { ok: false, code: "auth_unavailable", reason: "Not logged in" };
-    const child = deps.spawnImpl!("true", ["--cut-off", "--tools", ""], { cwd: input.cwd!, env: { PATH: process.env.PATH, NODE_ENV: "test", HOME: "/private/home" }, stdio: "pipe" });
+    const child = deps.spawnImpl!("true", ["--cut-off", "--tools", "", "--no-session-persistence"], { cwd: input.cwd!, env: { PATH: process.env.PATH, NODE_ENV: "test", HOME: makeTempDir("rf-delegate-home-") }, stdio: "pipe" });
     await once(child, "close");
     return { ok: true, text: JSON.stringify({ answer: claude.answer, reason: "UNIQUE-REASON", subject: claude.subject }), costUsd: 0.2 };
   })
@@ -54,6 +54,7 @@ import { isDelegateTrialOn } from "@/lib/delegate/trial";
 import { answerDecisionItem, getAttentionItem, listAutopilotAudit, listDelegateProposals, setDelegateTrial } from "@/lib/mock-db";
 import { PROJECT, setPolicy } from "./autonomy-helpers";
 import { askToStart, task } from "./delegate-helpers";
+import { makeTempDir } from "./temp";
 
 const base = `/projects/${PROJECT}/autonomy`;
 beforeEach(() => {
@@ -86,6 +87,7 @@ describe("the assistant trial", () => {
   it("is off until an administrator starts it, is listed, and can be stopped", async () => {
     await signIn("admin");
     expect(await page()).toContain("The trial is off.");
+    expect(await page()).toContain("none while new work is paused for the project, its budget is nearly used up or no second background slot is free. Holding new tasks does not stop it.");
     expect(await post("on")).toBe(`${base}?trialSaved=1`);
     expect(isDelegateTrialOn(PROJECT)).toBe(true);
     expect(await page({ trialSaved: "1" })).toContain("The trial is on.");
@@ -155,6 +157,9 @@ describe("the assistant trial", () => {
     expect(shown).toContain("Answer by the operator: Start the work. The assistant&#x27;s proposal: Not these.");
     expect(shown).toContain("0 of 1 (0%)");
     expect(shown).toContain("1 of 1 (100%)");
+    expect(shown).toContain("Answers by the operator, which is an AI, are in these figures and have a line of their own below.");
+    expect(shown).toContain("Answered by the operator: 0 of 1 (0%)");
+    expect(shown).not.toContain("Answered by a person");
   });
 
   /** A question that is proposed on and then answered yes. */

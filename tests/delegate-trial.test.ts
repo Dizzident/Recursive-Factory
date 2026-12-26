@@ -1,6 +1,6 @@
 /** The delegate's trial (lib/delegate): it proposes, never answers, and is never offered a question a person must answer. */
 import { once } from "node:events";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,8 +14,9 @@ import { eligibilityOf } from "@/lib/delegate/eligibility";
 import { APP_SENTENCES, isProtectedFile, MUST_ASK_SUBJECTS, mustAskReason } from "@/lib/delegate/must-ask";
 import { ASK_PERSON, callHeld, DELEGATE_BUDGET_LEFT, DELEGATE_CALL_MAX_USD, DELEGATE_DAY_MAX_CALLS, DELEGATE_DAY_MAX_USD, DELEGATE_MAX_LOOKS, scanProject, START_WAIT_MAX_MS, startFailure } from "@/lib/delegate/shadow";
 import { ISOLATED_CALL, isolationMissing, makeEmptyFolder, removeLeftoverFolders } from "@/lib/delegate/isolation";
-import type { OneShotIsolation } from "@/lib/delegate/isolation";
 import { isDelegateTrialOn, isDelegateTrialOnAnywhere, offerToDelegate, offerToDelegateEverywhere } from "@/lib/delegate/trial";
+import { carryPoints, escalationNote, settleOtherQuestions } from "@/lib/autonomy/carried-escalations";
+import { holdNewTasks, pauseDispatch, resumeDispatch } from "@/lib/dispatch/pause";
 import { getDb } from "@/lib/db/connection";
 import { ensureProjectUnixIdentity, resolveProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { resolveUserHomeRoot } from "@/lib/runtime-paths";
@@ -47,14 +48,21 @@ import {
 import type { AttentionItem, OwnerVerdict } from "@/lib/types";
 import { PROJECT, setPolicy } from "./autonomy-helpers";
 import { APPROVES, PLAN, WANTS_CHANGES, askAboutHeldMerge, askAboutSendBack, askToApprovePlan, askToClose, askToGiveWay, askToStart, dispatchedSession, otherRows, review, task } from "./delegate-helpers";
+import { makeTempDir } from "./temp";
 
 /** Stands in for what the one-shot says and does to keep a call apart. The names are made up: the trial must not know them. */
-const ISOLATION: OneShotIsolation = { args: ["--cut-off", "all"], env: { CUT_OFF: "1" }, privateHome: true };
-const ISOLATED = [...ISOLATION.args, "--tools", ""];
-const ENV = { CUT_OFF: "1", HOME: "/private/home", CLAUDE_CONFIG_DIR: "/private/home/.claude" };
+const ISOLATION = { args: ["--cut-off", "all", "--tools", ""], env: { CUT_OFF: "1" }, privateHome: true };
+const ISOLATED = [...ISOLATION.args, "--no-session-persistence"];
+/** What the process is given: the variables and a new, empty home. */
+let ENV: Record<string, string>;
 type Run = (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
 type Runner = (input: ClaudeOneShotInput, deps?: ClaudeOneShotDeps) => Promise<ClaudeOneShotResult>;
 
+const log = vi.hoisted(() => ({ lines: [] as string[] }));
+vi.mock("@/lib/logging/logger", async (original) => {
+  const actual = await original<typeof import("@/lib/logging/logger")>();
+  return { ...actual, getLogger: () => Object.fromEntries(["debug", "info", "warn", "error"].map((level) => [level, (...args: unknown[]) => void log.lines.push(JSON.stringify(args))])) };
+});
 const oneShot = vi.hoisted(() => ({ run: undefined as undefined | ((input: ClaudeOneShotInput, deps?: ClaudeOneShotDeps) => Promise<ClaudeOneShotResult>), flags: [] as string[], isolation: undefined as unknown }));
 vi.mock("@/lib/claude/one-shot", async (original) => ({
   ...(await original<typeof import("@/lib/claude/one-shot")>()),
@@ -91,11 +99,27 @@ const why = (item: AttentionItem) => {
 };
 const answer = (item: AttentionItem, optionId: string, userId = "u-admin", text?: string) => answerDecisionItem(item.id, { optionId, text, answeredByUserId: userId, answeredAt: new Date().toISOString() })!;
 
+/** A program that takes any arguments and runs this. */
+function program(script: string): string {
+  const path = join(makeTempDir("rf-delegate-cli-"), "claude");
+  writeFileSync(path, `#!/bin/sh\n${script}\n`);
+  chmodSync(path, 0o755);
+  return path;
+}
+/** Everything any code gives to the logger while this runs, before it is redacted. */
+async function logged(run: () => Promise<unknown>): Promise<string> {
+  log.lines.length = 0;
+  await run();
+  return log.lines.join("\n");
+}
+
 beforeEach(() => {
   setPolicy("autonomous");
   oneShot.run = undefined;
   oneShot.flags = ISOLATED;
   oneShot.isolation = ISOLATION;
+  const home = makeTempDir("rf-delegate-home-");
+  ENV = { CUT_OFF: "1", HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude") };
 });
 afterEach(async () => {
   await waitForBackgroundJobsForTests();
@@ -411,6 +435,29 @@ describe("must-ask questions are not offered", () => {
     expect(silent("UX Designer", undefined)).toBe("owners");
   });
 
+  it("work an owner asked a person about in an earlier round, which went back for other requests first", () => {
+    const point = { ownerId: "pb-1", ownerName: "UX Designer", kind: "escalate" as const, text: "Which order is wanted?" };
+    const withAction = (extra: object) => {
+      const item = askAboutSendBack();
+      return why({ ...item, decision: { ...item.decision!, action: { ...item.decision!.action, ...extra } as never } });
+    };
+    expect(withAction({})).toBe("offered");
+    expect(withAction({ escalations: ["esc-1"] })).toBe("owners");
+    expect(withAction({ waiting: [point] })).toBe("owners");
+    expect(withAction({ points: [point] })).toBe("owners");
+    expect(withAction({ points: [{ ...point, kind: "unavailable" }] })).toBe("owners");
+    // An owner's request alone is what such a question is about.
+    expect(withAction({ points: [{ ...point, kind: "request" }] })).toBe("offered");
+    for (const ask of [askAboutSendBack, askAboutHeldMerge]) {
+      const item = ask();
+      carryPoints((item.decision!.action as { sessionId: string }).sessionId, [point]);
+      expect(why(item)).toBe("owners");
+      // Also when it no longer stands on the session: the question's text says it (lib/autonomy/carried-escalations.ts).
+      const told = ask();
+      expect(why({ ...told, detail: `${told.detail}\n\n${escalationNote([{ ...point, id: "esc-1", at: "" }])}` })).toBe("owners");
+    }
+  });
+
   it("a word in a part of a verdict that the question left out", () => {
     const reasons = ["Sort oldest first.", "Then delete the sessions table."];
     const item = askAboutSendBack({ verdicts: [["Architect", { decision: "request_changes", summary: "Not yet.", reasons }]] });
@@ -498,7 +545,8 @@ describe("it only proposes", () => {
       "@/lib/autonomy/policy": ["GATE_CODE_FILES", "changesGateCode", "detectHardStops"],
       "@/lib/autonomy/policy-store": ["loadPolicy"],
       "@/lib/claude/background-jobs": ["enqueueBackgroundJob", "hasFreeSlot"],
-      "@/lib/claude/one-shot": ["runClaudeOneShot"],
+      "@/lib/claude/one-shot": ["buildOneShotArgs", "isolationOf", "runClaudeOneShot"],
+      "@/lib/dispatch/pause": ["isDispatchPaused"],
       "@/lib/dispatch/usage-limit": ["usageLimitUnreadable", "usageLimitedUntil"],
       "@/lib/logging/logger": ["getLogger", "serializeError"],
       "@/lib/logging/redaction-patterns": ["REDACTED"],
@@ -518,12 +566,7 @@ describe("it only proposes", () => {
       ];
     };
     const folder = join(process.cwd(), "lib/delegate");
-    // The one import that is not by name: it asks whether the one-shot has `isolationOf`, and uses one other name.
-    const probe = 'import * as oneShot from "@/lib/claude/one-shot";\n';
-    for (const file of readdirSync(folder)) expect(unlisted(readFileSync(join(folder, file), "utf8").replace(file === "isolation.ts" ? probe : "\0", ""))).toEqual([]);
-    const isolation = readFileSync(join(folder, "isolation.ts"), "utf8");
-    expect(isolation).toContain(probe);
-    expect(new Set(isolation.match(/\boneShot\b(?:\.\w+| as \{ \w+)/g))).toEqual(new Set(["oneShot.buildOneShotArgs", "oneShot as { isolationOf"]));
+    for (const file of readdirSync(folder)) expect(unlisted(readFileSync(join(folder, file), "utf8"))).toEqual([]);
     // What the list is there to find.
     for (const line of ['import * as store from "@/lib/mock-db";', 'import { answerDecisionItem } from "@/lib/mock-db";', 'import { getProjectById as x } from "@/lib/mock-db";', 'const store = await import("@/lib/mock-db");', 'import store from "@/lib/mock-db";', 'const store = require("@/lib/mock-db");', 'export * from "@/lib/mock-db";', 'import { answerDecision } from "@/lib/autonomy/decisions";', 'import "@/lib/startup";']) expect(unlisted(`${line}\n`)).not.toEqual([]);
   });
@@ -641,14 +684,16 @@ describe("the call", () => {
 
 describe("a call must be cut off from what agents can write", () => {
   it.each([
-    ["a one-shot that does not say how it isolates", ISOLATED, undefined, ["isolation by the one-shot"]],
     ["a one-shot that names nothing", ISOLATED, { ...ISOLATION, args: [] }, ["isolation by the one-shot"]],
-    ["no argument of it at all", [], ISOLATION, ["an argument", '--tools ""']],
-    ["one of its arguments left out", ["--cut-off", "--tools", ""], ISOLATION, ["an argument"]],
-    ["another value for one", ["--cut-off", "some", "--tools", ""], ISOLATION, ["an argument"]],
-    ["tools left", [...ISOLATION.args, "--tools", "Read"], ISOLATION, ['--tools ""']],
+    ["no argument of it at all", ["--no-session-persistence"], ISOLATION, ["an argument", '--tools ""']],
+    ["one of its arguments left out", ["--cut-off", "--tools", "", "--no-session-persistence"], ISOLATION, ["an argument"]],
+    ["another value for one", ["--cut-off", "some", "--tools", "", "--no-session-persistence"], ISOLATION, ["an argument"]],
+    ["a one-shot whose call has tools", ["--cut-off", "--tools", "Read", "--no-session-persistence"], { ...ISOLATION, args: ["--cut-off", "--tools", "Read"] }, ['--tools ""']],
+    ["tools named a second time", [...ISOLATED, "--tools", "Read"], ISOLATION, ["a list of arguments without an unknown one"]],
+    ["another folder", [...ISOLATED, "--add-dir", "/somewhere"], ISOLATION, ["a list of arguments without an unknown one"]],
+    ["a transcript", ISOLATION.args, ISOLATION, ["--no-session-persistence"]],
     ["the project's home", ISOLATED, { ...ISOLATION, privateHome: false }, ["a private home"]]
-  ] as Array<[string, string[], OneShotIsolation | undefined, string[]]>)("%s: no call, and it says what is missing", async (_name, flags, isolation, missing) => {
+  ] as Array<[string, string[], typeof ISOLATION, string[]]>)("%s: no call, and it says what is missing", async (_name, flags, isolation, missing) => {
     on();
     const item = askToStart();
     Object.assign(oneShot, { flags, isolation });
@@ -663,13 +708,16 @@ describe("a call must be cut off from what agents can write", () => {
 
   const projectHome = () => resolveProjectUnixIdentity(PROJECT).homeDir;
   it.each([
-    ["an argument is gone", () => ({ args: ["--tools", ""] })],
-    ["the tools are back", () => ({ args: [...ISOLATION.args] })],
+    ["an argument is gone", () => ({ args: ISOLATED.slice(1) })],
+    ["the tools are back", () => ({ args: [...ISOLATED, "--allowedTools", "Read"] })],
+    ["it keeps a transcript", () => ({ args: ISOLATION.args })],
     ["a variable is gone", () => ({ env: { ...ENV, CUT_OFF: undefined } })],
     ["a variable has another value", () => ({ env: { ...ENV, CUT_OFF: "0" } })],
     ["it has no home", () => ({ env: { CUT_OFF: "1" } })],
-    ["its home is the project's", () => ({ env: { CUT_OFF: "1", HOME: projectHome() } })],
-    ["its home is in the project's", () => ({ env: { CUT_OFF: "1", HOME: join(projectHome(), "x") } })],
+    ["its home is not there", () => ({ env: { CUT_OFF: "1", HOME: join(ENV.HOME, "none") } })],
+    ["its home holds something", () => (writeFileSync(join(ENV.HOME, ".claude.json"), "{}"), { env: { CUT_OFF: "1", HOME: ENV.HOME } })],
+    ["its home is the project's", () => (mkdirSync(projectHome(), { recursive: true }), { env: { CUT_OFF: "1", HOME: projectHome() } })],
+    ["its home is in the project's", () => (mkdirSync(join(projectHome(), "x"), { recursive: true }), { env: { CUT_OFF: "1", HOME: join(projectHome(), "x") } })],
     ["its settings are the project's", () => ({ env: { ...ENV, CLAUDE_CONFIG_DIR: join(projectHome(), ".claude") } })]
   ] as Array<[string, () => { args?: string[]; env?: Record<string, string | undefined> }]>)("what is really started is checked again: %s", async (_name, change) => {
     on();
@@ -691,29 +739,46 @@ describe("a call must be cut off from what agents can write", () => {
   });
 
   const env = { NODE_ENV: "test", PATH: process.env.PATH, HOME: "/project/home", CLAUDE_CODE_OAUTH_TOKEN: "not-a-login" } as NodeJS.ProcessEnv;
-  const throughReal: Runner = (input, deps) => real.runClaudeOneShot(input, { ...deps, claudeBinary: "true", resolveRuntime: async () => ({ cwd: "/", env, auth: { mode: "cli_login" } }) });
+  const throughReal = (claudeBinary = "true"): Runner => (input, deps) => real.runClaudeOneShot(input, { ...deps, claudeBinary, resolveRuntime: async () => ({ cwd: "/", env, auth: { mode: "cli_login" } }) });
 
   it("a real one-shot that does not do what it is asked about starts nothing", async () => {
     on();
     const item = askToStart();
-    await scanProject(PROJECT, { runner: throughReal });
+    await scanProject(PROJECT, { runner: throughReal() });
     expect(stored(item)).toMatchObject({ status: "failed", why: "not_isolated", calls: [] });
   });
 
-  // Runs from the version on in which the one-shot isolates its calls and says so.
-  it.skipIf(!("isolationOf" in real))("a real one-shot that isolates passes every check", async () => {
+  /** From here on the trial asks the real one-shot. */
+  const askReal = () => Object.assign(oneShot, { isolation: real.isolationOf(ISOLATED_CALL), flags: real.buildOneShotArgs(ISOLATED_CALL) });
+
+  it("a real one-shot that isolates passes every check", async () => {
     on();
     const item = askToStart();
-    oneShot.isolation = (real as unknown as { isolationOf: (input: typeof ISOLATED_CALL) => OneShotIsolation }).isolationOf(ISOLATED_CALL);
-    oneShot.flags = real.buildOneShotArgs(ISOLATED_CALL);
+    askReal();
     expect(isolationMissing()).toEqual([]);
-    await scanProject(PROJECT, { runner: throughReal });
+    await scanProject(PROJECT, { runner: throughReal() });
+    // The program ran and said nothing.
     expect(stored(item)).toMatchObject({ status: "failed", why: "process_error", calls: [expect.any(String)] });
+  });
+
+  it.each([
+    ["an answer that ends in an error", `echo '{"type":"result","is_error":true,"result":"UNIQUE-REASON"}'`, "claude_error"],
+    ["a program that fails", "echo UNIQUE-REASON >&2; exit 1", "process_error"]
+  ])("%s: no log holds its words", async (_name, script, code) => {
+    on();
+    const item = askToStart();
+    askReal();
+    const lines = await logged(() => scanProject(PROJECT, { runner: throughReal(program(script)) }));
+    expect(stored(item)).toMatchObject({ status: "failed", why: code });
+    expect(lines).toContain("one-shot failed");
+    expect(lines).not.toContain("UNIQUE-REASON");
   });
 
   it("the list of what isolates stays in the one-shot", () => {
     const source = readFileSync(join(process.cwd(), "lib/delegate/isolation.ts"), "utf8");
-    expect(new Set(source.match(/--[a-z][a-z-]+/g))).toEqual(new Set(["--tools"]));
+    const flags = real.isolationOf(ISOLATED_CALL).args.filter((arg) => arg.startsWith("--"));
+    expect(flags.length).toBeGreaterThan(5);
+    expect(flags.filter((flag) => source.includes(`"${flag}"`))).toEqual(["--tools"]);
   });
 });
 
@@ -911,6 +976,27 @@ describe("what holds a call back", () => {
     expect(callHeld(PROJECT, noon)).toBeUndefined();
   });
 
+  it("a pause of new work, also one that cannot be read; the question is read when it ends", async () => {
+    on();
+    const item = askToStart();
+    pauseDispatch(PROJECT, "clean-up", "u-admin");
+    expect(await held()).toBe("paused");
+    writeMetadataValue(`dispatch_paused:${PROJECT}`, "yes");
+    expect(await held()).toBe("paused");
+    expect(stored(item)).toBeUndefined();
+    resumeDispatch(PROJECT);
+    await scanProject(PROJECT, { runner: claude(reply("approve")).runner });
+    expect(stored(item)!.status).toBe("proposed");
+  });
+
+  it("not a hold of new tasks: people are still asked", async () => {
+    on();
+    holdNewTasks(PROJECT, "finish first", "u-admin");
+    const item = askAboutSendBack();
+    await scanProject(PROJECT, { runner: claude(reply("keep_going", { note: "Sort oldest first." })).runner });
+    expect(stored(item)!.status).toBe("proposed");
+  });
+
   it("a used-up subscription, or a wait that cannot be read", async () => {
     on();
     askToStart();
@@ -1029,7 +1115,7 @@ describe("one call at a time, and never the last free slot", () => {
     let child: ReturnType<typeof start>;
     const runner: Runner = async (input, deps) => {
       folder = input.cwd!;
-      child = start(input, deps, { program: "sh", args: ["-c", "cat", ...ISOLATED] });
+      child = start(input, deps, { program: program("exec cat") });
       return { ok: false, code: "timeout", stopReason: "timeout", reason: "Claude did not respond" };
     };
     await scanProject(PROJECT, { runner });
@@ -1248,6 +1334,47 @@ describe("what is shown", () => {
     expect(settledProposals(PROJECT)).toEqual([]);
   });
 
+  it("a question the app closes because a newer one about the same commit was answered is not compared; the newer one is", async () => {
+    on();
+    const older = askAboutSendBack();
+    const { sessionId } = older.decision!.action as { sessionId: string };
+    const action = { type: "accept_work" as const, sessionId, reviewedCommit: "a".repeat(40), points: [] };
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.decision.action', json(?)) WHERE id = ?").run(JSON.stringify(action), older.id);
+    const newer = requestDecision({ projectId: PROJECT, dedupeKey: `${older.decision!.dedupeKey}:1`, title: older.title, question: older.decision!.question, context: older.detail, options: older.decision!.options, ruleId: "owner_review", action }).item;
+    for (let call = 0; call < 2; call += 1) await scanProject(PROJECT, { runner: claude(reply("accept")).runner });
+    expect([stored(older)!.status, stored(newer)!.status]).toEqual(["proposed", "proposed"]);
+    const answered = answer(newer, "keep_going", "u-admin", "Fix the order.");
+    // The older one is still open, about the same work.
+    expect(settledProposals(PROJECT)).toEqual([]);
+    settleOtherQuestions(answered, sessionId);
+    expect(getAttentionItem(older.id)!.status).not.toBe("open");
+    expect(settledProposals(PROJECT).map(({ proposal, agreed }) => [proposal.decisionId, agreed])).toEqual([[newer.id, false]]);
+  });
+
+  it("a question asked again, as its answer could not be carried out, counts once, by the last answer", async () => {
+    on();
+    const first = askAboutSendBack();
+    await scanProject(PROJECT, { runner: claude(reply("accept")).runner });
+    const again = reopenQuestion(answer(first, "keep_going", "u-admin", "Fix the order."), first.decision!.dedupeKey);
+    await scanProject(PROJECT, { runner: claude(reply("accept")).runner });
+    expect(stored(again)!.status).toBe("proposed");
+    answer(again, "accept", "u-operator");
+    expect(settledProposals(PROJECT).map(({ proposal }) => proposal.decisionId)).toEqual([again.id]);
+    expect(agreementOf(settledProposals(PROJECT))).toMatchObject({ compared: 1, agreed: 1, byAnswerer: { operator: { compared: 1, agreed: 1 } } });
+  });
+
+  it("an answer by the operator is never counted as a person's, whatever its role", async () => {
+    on();
+    const item = askToStart();
+    await scanProject(PROJECT, { runner: claude(reply("approve")).runner });
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.role', 'admin') WHERE type = 'user' AND id = 'u-operator'").run();
+    const operator = listUsers().find((user) => user.id === "u-operator")!;
+    expect(operator.role).toBe("admin");
+    // The way a page answers, with a caller that claims to be a person.
+    await answerDecision({ itemId: item.id, optionId: "reject", user: { ...operator, kind: "person" } as never });
+    expect(Object.keys(agreementOf(settledProposals(PROJECT)).byAnswerer)).toEqual(["operator"]);
+  });
+
   it("counts agreement by kind and by who answered, with always saying yes beside it", async () => {
     on();
     const questions = [askToStart(), askToClose(), askAboutSendBack(), askToGiveWay(), askToStart({}, [task({ change: "Delete the old database." })])];
@@ -1286,12 +1413,9 @@ describe("what is shown", () => {
   it("the answer is not logged", async () => {
     on();
     askToStart();
-    const lines: string[] = [];
-    const spies = (["log", "info", "warn", "error"] as const).map((name) => vi.spyOn(console, name).mockImplementation((...args) => void lines.push(JSON.stringify(args))));
-    const out = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => (lines.push(String(chunk)), true));
-    await scanProject(PROJECT, { runner: claude(reply("reject", { reason: "UNIQUE-REASON" })).runner });
-    [...spies, out].forEach((spy) => spy.mockRestore());
-    expect(lines.join("\n")).not.toMatch(/UNIQUE-REASON|"reject"/);
+    const lines = await logged(() => scanProject(PROJECT, { runner: claude(reply("reject", { reason: "UNIQUE-REASON" })).runner }));
+    expect(lines).toContain("the assistant's call ended");
+    expect(lines).not.toMatch(/UNIQUE-REASON|"reject"/);
   });
 });
 

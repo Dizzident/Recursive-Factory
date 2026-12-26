@@ -1,7 +1,8 @@
 /**
  * The work of the delegate's trial: for each open routine question it asks Claude for the answer it would give and
  * stores that as a proposal. Of the store it uses only read functions and the two that write and delete its own
- * proposals (tests/delegate-trial.test.ts lists every import); the call's cost is booked by the one-shot itself.
+ * proposals (tests/delegate-trial.test.ts lists every import). The one-shot itself books the call's cost and, as for any
+ * call, may tell the project once that its stored Claude login is not used.
  */
 import { estimateSessionCostUsd, projectSpend } from "@/lib/autonomy/guards";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
@@ -13,6 +14,7 @@ import type { NotOfferedReason, Offer } from "@/lib/delegate/eligibility";
 import { ISOLATED_CALL, isolationMissing, makeEmptyFolder, watchCall } from "@/lib/delegate/isolation";
 import { MUST_ASK_SUBJECTS } from "@/lib/delegate/must-ask";
 import { isDelegateTrialOn } from "@/lib/delegate/trial";
+import { isDispatchPaused } from "@/lib/dispatch/pause";
 import { usageLimitedUntil, usageLimitUnreadable } from "@/lib/dispatch/usage-limit";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { deleteDelegateProposal, getAttentionItem, getProjectById, listAttentionItems, listClaudeUsage, listDelegateProposals, saveDelegateProposal } from "@/lib/mock-db";
@@ -134,11 +136,13 @@ export function startFailure(projectId: string): { why: string; times: number; n
 // Next.js may load this module once per bundle; the one call at a time is per process.
 const running = globalThis as typeof globalThis & { __rfDelegateCall?: boolean };
 
-export type HeldReason = "off" | "not_isolated" | "busy" | "start_failed" | "no_free_slot" | "usage_limit" | "model" | "day_calls" | "day_limit" | "budget";
+export type HeldReason = "off" | "not_isolated" | "paused" | "busy" | "start_failed" | "no_free_slot" | "usage_limit" | "model" | "day_calls" | "day_limit" | "budget";
 
 /** Why no call of a trial that is on may start now, or undefined. Read right before every call. */
 export function callHeld(projectId: string, now: Date): HeldReason | undefined {
   if (isolationMissing().length) return "not_isolated";
+  // "Hold new tasks" does not count: people are still asked about work under way, and only queued tasks wait.
+  if (isDispatchPaused(projectId)) return "paused";
   if (running.__rfDelegateCall) return "busy";
   const failed = startFailure(projectId);
   if (failed && now.toISOString() < failed.nextAt) return "start_failed";
