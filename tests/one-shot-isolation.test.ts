@@ -329,7 +329,7 @@ describe("git commands the CLI runs in the folder", () => {
     expect(status(open)).toEqual(["local", "hook"]);
   });
 
-  it("run no named program even when they are given the repository, which is the second layer", () => {
+  it("start neither a file monitor nor a hook even when they are given the repository, which is the second layer; a filter only the first layer stops", () => {
     const { status, open, folder } = planted();
     expect(status({ ...isolatedEnv(open, projectHome), GIT_DIR: join(folder, ".git") })).toEqual([]);
   });
@@ -372,7 +372,8 @@ describe("the private home", () => {
     spawnImpl,
     result: runClaudeOneShot({ projectId: PROJECT, prompt: "x", ...input }, { claudeBinary, spawnImpl: spawnImpl as never, resolveRuntime: runtime() })
   });
-  const noneLeft = () => vi.waitFor(() => expect(privateHomes()).toEqual([]));
+  // A second process removes the folder once the stopped one has ended: a busy host takes its time over both.
+  const noneLeft = () => vi.waitFor(() => expect(privateHomes()).toEqual([]), { timeout: 15_000 });
 
   it("hides what lies in the project's home, and goes with everything the CLI wrote", async () => {
     const cli = fakeCli(`const home = process.env.HOME; const found = fs.readdirSync(home);

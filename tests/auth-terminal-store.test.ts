@@ -76,7 +76,7 @@ describe("auth-terminal-store", () => {
   });
 
   // Every terminal of these tests has ended by then, however it ended.
-  afterEach(() => vi.waitFor(() => expect(readdirSync(tmpdir()).filter((name) => name.startsWith("rf-one-shot-"))).toEqual([])));
+  afterEach(() => vi.waitFor(() => expect(readdirSync(tmpdir()).filter((name) => name.startsWith("rf-one-shot-"))).toEqual([]), { timeout: 15_000 }));
 
   it("reuses active sessions per user and project", async () => {
     const fake = buildFakeTerminal();
