@@ -35,6 +35,7 @@ import { checkTimeoutKey,
   patchSession,
   readMetadataValue,
   recordAgentTurn,
+  setDecisionOutcome,
   setProjectMaxParallelSessions,
   setSessionPlan,
   transitionSessionStatus,
@@ -190,6 +191,7 @@ async function answer(session: Session, optionId = "accept") {
   const item = openDecision(session)!;
   const result = await answerDecision({ itemId: item.id, user: { id: "u-admin", role: "admin" }, optionId, text: "note" });
   expect(result.ok).toBe(true);
+  return result;
 }
 
 /** A log line that says "weakening" always needs a person, so Security's approval of it becomes an escalation. */
@@ -574,7 +576,9 @@ describe("it asks again, showing what changed since", () => {
     const session = newSession();
     commit({ [CODE]: GATE_BASE.replace("two = 2", "two = 22"), [LOG]: `${read(LOG)}${WEAKENING}` }, "work");
     await turn(session, { security: APPROVE });
-    answerDecisionItem(openDecision(session)!.id, { optionId: "accept", answeredByUserId, answeredAt });
+    const item = openDecision(session)!;
+    answerDecisionItem(item.id, { optionId: "accept", answeredByUserId, answeredAt });
+    setDecisionOutcome(item.id, "Work accepted; the session is completed.");
     expect(latestAcceptance(session)).toBeUndefined();
     commit({ "tests/a.test.ts": "it();\n" });
     expect((await turn(session)).action).toBe("asked");
@@ -585,7 +589,18 @@ describe("it asks again, showing what changed since", () => {
     const { session } = await accepted();
     commit({ [CODE]: "export const changed = 1;\n" });
     await turn(session);
-    answerDecisionItem(openDecision(session)!.id, { optionId: "accept", answeredByUserId: "", answeredAt: "2031-01-01T00:00:00.000Z" });
+    const item = openDecision(session)!;
+    answerDecisionItem(item.id, { optionId: "accept", answeredByUserId: "", answeredAt: "2031-01-01T00:00:00.000Z" });
+    setDecisionOutcome(item.id, "Work accepted; the session is completed.");
+    expect(latestAcceptance(session)).toBeUndefined();
+  });
+
+  it("when a person's yes did nothing, because the session was stopped", async () => {
+    const session = newSession();
+    commit({ [CODE]: GATE_BASE.replace("two = 2", "two = 22"), [LOG]: `${read(LOG)}${WEAKENING}` }, "work");
+    await turn(session, { security: APPROVE });
+    transitionSessionStatus(session.id, "failed");
+    expect(await answer(session)).toMatchObject({ outcome: expect.stringContaining("nothing to do") });
     expect(latestAcceptance(session)).toBeUndefined();
   });
 

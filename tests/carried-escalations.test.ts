@@ -11,11 +11,12 @@ const agentStart = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: agentStart }));
 
 import { carriedEscalations, carryEscalations, carryPoints, closeTakenOver, linesForAgent, pointsOf, takeOverEarlier } from "@/lib/autonomy/carried-escalations";
+import { runDecisionContinuation } from "@/lib/autonomy/continuations";
 import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { concludeFinishedTurn, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { getDb } from "@/lib/db/connection";
-import { getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, listPlaybooks, patchSession, recordAgentTurn, setProjectMaxParallelSessions, transitionSessionStatus, withdrawDecisionItem } from "@/lib/mock-db";
+import { answerDecisionItem, getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, listPlaybooks, patchSession, recordAgentTurn, setDecisionOutcome, setProjectMaxParallelSessions, transitionSessionStatus, withdrawDecisionItem } from "@/lib/mock-db";
 import { GATE_CODE_FILES } from "@/lib/autonomy/policy";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { transitionSession } from "@/lib/session-lifecycle";
@@ -506,6 +507,36 @@ describe("only an answer to a question that showed it settles it", () => {
       withdrawDecisionItem(ask("CLOSED", {}).id);
       takeOverEarlier(session.id, "b".repeat(40), [], []);
       expect(carriedEscalations(session.id)).toEqual([]);
+    });
+
+    // Found by an adversarial review (ADV6): the first of two questions is answered while the session is stopped.
+    it.each<[string, string, string, object, boolean]>([
+      ["a person's accept", "u-admin", "accept", {}, false],
+      ["a person's note that never reached the agent", "u-admin", "keep_going", {}, false],
+      ["the operator's accept of a point that needs a person", "u-operator", "accept", { needsPerson: true }, false],
+      ["the operator's accept of a point that needs a person, although it was carried out", "u-operator", "accept", { needsPerson: true }, true],
+      ["the operator's note about one, although it reached the agent", "u-operator", "keep_going", { needsPerson: true }, true]
+    ])("is not closed by an answer that settled nothing: %s", async (_name, by, optionId, flag, carriedOut) => {
+      const session = executingSession();
+      const [A, B] = ["a".repeat(40), "b".repeat(40)];
+      const point = { ownerId: "o", ownerName: "Security", kind: "escalate" as const, text: "STILL-OPEN", commit: A, ...flag };
+      const options = ["accept", "keep_going"].map((id) => ({ id, label: id, description: "" }));
+      const ask = (key: string, reviewedCommit: string, more: object) =>
+        requestDecision({ projectId: PROJECT, dedupeKey: `accept:${session.id}:${key}`, title: key, question: "?", context: "", options, ruleId: "owner_review", action: { type: "accept_work", sessionId: session.id, reviewedCommit, ...more } }).item;
+      const answeredOne = ask("one", A, { points: [point] });
+      const other = ask("two", A, { points: [point] });
+      transitionSessionStatus(session.id, "failed");
+      const answer = answerDecisionItem(answeredOne.id, { optionId, answeredByUserId: by, answeredAt: new Date().toISOString() })!;
+      const outcome = await runDecisionContinuation(answer, options.find((option) => option.id === optionId)!, "NOTE", { id: by });
+      expect(outcome).toContain("nothing to do");
+      setDecisionOutcome(answeredOne.id, carriedOut ? (optionId === "accept" ? "Work accepted; done." : "Your note was sent to the agent.") : outcome);
+      transitionSessionStatus(session.id, "executing");
+      takeOverEarlier(session.id, B, [], []);
+      expect(carriedEscalations(session.id)).toMatchObject([{ text: "STILL-OPEN", commit: A }]);
+      const newer = ask("three", B, { points: [] });
+      askedInOrder(answeredOne, other, newer);
+      closeTakenOver(getAttentionItem(newer.id)!, session.id);
+      expect(status(other)).toBe("open");
     });
 
     it("stays open for the same commit until one of them is answered", async () => {

@@ -524,11 +524,13 @@ describe("whose acceptance counts at the merge", () => {
       const commit = "a".repeat(40);
       const record = { commit, tree: "b".repeat(40), from: "c".repeat(40), ownersApproved: false, ownerIds: [], personAccepted: true };
       const { id } = executingSession();
-      answered(id, commit, OPERATOR, "accept", { action: { points: [point] } });
+      setDecisionOutcome(answered(id, commit, OPERATOR, "accept", { action: { points: [point] } }).id, "Work accepted; done.");
       expect(acceptedBy(getSessionById(id)!, record)).toBeUndefined();
       expect(unansweredPoints(id, [point], commit)).toMatchObject([{ text: "NEEDS-PERSON." }]);
-      answered(id, commit, "u-admin", "accept", { action: { points: [point] }, at: new Date(Date.now() + 1000).toISOString() });
+      const later = answered(id, commit, "u-admin", "accept", { action: { points: [point] }, at: new Date(Date.now() + 1000).toISOString() });
       expect(acceptedBy(getSessionById(id)!, record)).toBe("person");
+      expect(unansweredPoints(id, [point], commit)).toHaveLength(1);
+      setDecisionOutcome(later.id, "Work accepted; done.");
       expect(unansweredPoints(id, [point], commit)).toEqual([]);
     });
 
@@ -1633,9 +1635,12 @@ describe("what finished work records and shows", () => {
       const result = await evaluate(session.id, tipOf(), owners(verdict).oneShot);
       if (result.action !== "asked") throw new Error(result.action);
       const item = listAttentionItems({ status: "open" }).find((entry) => entry.id === result.decisionId)!;
-      const accept = () => {
+      // As `answerDecision` does, with real git.
+      const accept = async () => {
         answerDecisionItem(item.id, { optionId: "accept", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
-        return runDecisionContinuation(getAttentionItem(item.id)!, item.decision!.options[0], undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
+        const outcome = await runDecisionContinuation(getAttentionItem(item.id)!, item.decision!.options[0], undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
+        setDecisionOutcome(item.id, outcome);
+        return outcome;
       };
       return { id: session.id, item, accept };
     }

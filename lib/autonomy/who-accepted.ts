@@ -53,15 +53,20 @@ function completingDecision(session: Pick<Session, "id" | "projectId">): Decisio
   const answered = listAttentionItems({ projectIds: [session.projectId] })
     .filter(({ decision }) => decision?.answer && decision.action.type === "accept_work" && decision.action.sessionId === session.id)
     .sort((a, b) => a.decision!.answer!.answeredAt.localeCompare(b.decision!.answer!.answeredAt));
-  const decision = (stored ? answered.find((item) => item.id === stored) : answered.filter(wasCarriedOut).at(-1))?.decision;
+  const decision = (stored ? answered.find((item) => item.id === stored) : answered.filter((item) => wasCarriedOut(item) || acceptedWithoutOutcome(item)).at(-1))?.decision;
   return decision?.answer?.optionId === "accept" ? decision : undefined;
 }
 
-/** An "accept" or a note that reached the agent, by the outcome stored with it. An "accept" without one may have been. */
-function wasCarriedOut({ decision }: AttentionItem): boolean {
-  const { optionId, outcome } = decision!.answer!;
-  return optionId === "accept" ? !outcome || outcome.startsWith(ACCEPTED_OUTCOME) : optionId === "keep_going" && Boolean(outcome?.startsWith(NOTE_SENT_OUTCOME));
+/**
+ * An "accept" that completed the session, or a note that reached the agent, by the outcome stored with it. An answer that
+ * found nothing to do, could not be sent, or has no outcome yet did nothing.
+ */
+export function wasCarriedOut({ decision }: AttentionItem): boolean {
+  const { optionId, outcome } = decision?.answer ?? {};
+  return Boolean((optionId === "accept" && outcome?.startsWith(ACCEPTED_OUTCOME)) || (optionId === "keep_going" && outcome?.startsWith(NOTE_SENT_OUTCOME)));
 }
+
+const acceptedWithoutOutcome = ({ decision }: AttentionItem): boolean => decision!.answer!.optionId === "accept" && !decision!.answer!.outcome;
 
 /**
  * Who accepted the commit this record is about, from the stored answer and not from the record alone: older code wrote

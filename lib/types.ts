@@ -1234,7 +1234,7 @@ export interface DecisionRecord {
   /** Decisions of one project and delivery window share a batch so they are shown together. */
   batchId: string;
   action: DecisionAction;
-  /** The question this one repeats, because the answer to that one could not be carried out. */
+  /** The question this one repeats, because the answer to that one could not be carried out. For the record: no code reads it. */
   reopens?: string;
   /** For a question about starting tasks: identifies what each asked for then (lib/autonomy/start-approval.ts). */
   taskTexts?: Record<string, string>;

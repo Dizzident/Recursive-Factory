@@ -13,7 +13,7 @@
 import { randomBytes } from "node:crypto";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { answererKind, questionNeedsPerson } from "@/lib/autonomy/who-accepted";
+import { answererKind, questionNeedsPerson, wasCarriedOut } from "@/lib/autonomy/who-accepted";
 import { getLogger } from "@/lib/logging/logger";
 import { createAttentionItem, getSessionById, listAttentionItems, patchAcceptQuestion, patchSession, withdrawDecisionItem } from "@/lib/mock-db";
 import { everyReason } from "@/lib/playbooks/owner-review";
@@ -91,14 +91,11 @@ const answers = (shown: readonly ReviewPoint[], point: ReviewPoint) => Boolean(p
 const settledBy = ({ item, action }: { item: AttentionItem; action: AcceptAction }): ReviewPoint[] =>
   shownBy(action).filter((point) => !point.needsPerson || answererKind(item.decision!.answer) === "person");
 
-/** Questions a person answered with "accept" or a note to the agent. One that was asked again, as the note never arrived, is not. */
-function answeredQuestions(questions: ReturnType<typeof acceptQuestions>): ReturnType<typeof acceptQuestions> {
-  const repeated = new Set(questions.map(({ item }) => item.decision!.reopens));
-  return questions.filter(({ item }) => ["accept", "keep_going"].includes(item.decision!.answer?.optionId ?? "") && !repeated.has(item.id));
-}
+/** Questions whose "accept", or note to the agent, was carried out. An answer that did nothing settles nothing (`wasCarriedOut`). */
+const answeredQuestions = (questions: ReturnType<typeof acceptQuestions>) => questions.filter(({ item }) => wasCarriedOut(item));
 
 /**
- * The points no question showed that a person answered with "accept" or a note to the agent. Only the same words about
+ * The points no question showed whose "accept", or note to the agent, was carried out. Only the same words about
  * the very same commit count. A question asked before `points` existed counts as having shown nothing.
  */
 export function unansweredPoints(sessionId: string, points: readonly ReviewPoint[], commit: string | undefined): ReviewPoint[] {
@@ -162,7 +159,7 @@ function openAboutOtherCommit(sessionId: string, commit: string | undefined): Re
  * same words, nor a request or a missing review of an owner that has now reviewed.
  */
 export function takeOverEarlier(sessionId: string, commit: string | undefined, points: readonly ReviewPoint[], decisions: readonly OwnerDecisionSummary[]): void {
-  const answered = answeredQuestions(acceptQuestions(sessionId)).flatMap(({ action }) => shownBy(action));
+  const answered = answeredQuestions(acceptQuestions(sessionId)).flatMap(settledBy);
   for (const { item, action } of openAboutOtherCommit(sessionId, commit)) {
     if (action.pointsKept) continue;
     const own = action.points!.map((point) => aboutCommit(point, action.reviewedCommit));
