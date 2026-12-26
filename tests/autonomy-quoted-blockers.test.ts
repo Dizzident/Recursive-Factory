@@ -153,11 +153,6 @@ describe("a message in which the agent asks for nothing", () => {
     expect(personRequest(inMiddleParagraph(line))).toBeDefined();
   });
 
-  it("leaves out quoted lines beside the agent's own words, in every part of the message", () => {
-    const quote = '> The app now asks when a message says "I need your decision".';
-    for (const message of [`The rule is new.\n${quote}`, inLastParagraph(quote), inMiddleParagraph(quote), `The rule reads:\n${quote}\n> It is short.\n\n${quote}\n\nIt is unchanged.`]) asksNobody(message);
-  });
-
   it.each([
     ["beside a quoted line", "The rule reads:\n> The rule.\nI need your decision."],
     ["in a code block", "The work is done.\n\n```\nI need your decision on the table.\n```\n\nAll checks pass."],
@@ -172,8 +167,11 @@ describe("a message in which the agent asks for nothing", () => {
     ["in quoted lines under words for somebody", "The work is done.\n\nFor Josh:\n> I need your decision on the table."],
     ["in quoted lines under a request", "My request to Josh is this line.\n> I need your decision on the table."],
     ["in quoted lines under a plea", "Please answer this line.\n> I need your decision on the table."],
+    ["in quoted lines under the agent's own prose", "The migration is written.\n> I need your decision on the table."],
+    ["in a line that quotes a rule", 'The rule reads:\n> It asks at "I need your decision".\n\nIt is unchanged.'],
     ["in a callout", "The work is done.\n\n> [!IMPORTANT]\n> I need your decision on the table.\n\nAll checks pass."]
-  ])("counts a request %s", (_name, message) => {
+  ])("counts a request %s, as the word match over the whole message does", (_name, message) => {
+    expect(detectHardStops(message)).toContain("agent_requested");
     expect(personRequest(message)).toContain("need your decision");
     expect(asksForPerson(message)).toBe(true);
   });
@@ -184,10 +182,25 @@ describe("a message in which the agent asks for nothing", () => {
     expect(performance.now() - started).toBeLessThan(2000);
   });
 
-  it("accepts finished work that says so, past the part of a message the app stores too", async () => {
+  it("asks a person about finished work whose agent repeats its request as a quote", async () => {
     setPolicy("autonomous");
-    const far = `Done.\n\n> It asks at "I need your decision".\n\n${"All of it was checked. ".repeat(200)}\n\nAll checks pass.`;
-    for (const text of [inMiddleParagraph(DENIAL), inLastParagraph(DENIAL), far]) {
+    const quote = "Finished the migration and the tests pass.\n\nAs I wrote above,\n> I cannot proceed without your decision on whether to drop the users table.";
+    for (const text of [quote, `${quote}\n\n${"All of it was checked. ".repeat(200)}\n\nAll checks pass.`]) {
+      const session = executingSession();
+      noteAgentTurnEnded(session.id, { subtype: "success", text });
+      const result = await evaluateFinishedSession(session.id, { runner: fakeRunner().runner, hasScript });
+      expect(result.action).toBe("asked");
+      expect(getSessionById(session.id)?.status).toBe("executing");
+    }
+  });
+
+  it("does not take a quoted line at the end for the agent being stuck, as before", () => {
+    expect(classifyAgentMessage("The work is done.\n\nIt is committed.\n\nThe rule reads:\n> I need your decision.")).toBe("done");
+  });
+
+  it("accepts finished work that says so", async () => {
+    setPolicy("autonomous");
+    for (const text of [inMiddleParagraph(DENIAL), inLastParagraph(DENIAL)]) {
       const session = executingSession();
       noteAgentTurnEnded(session.id, { subtype: "success", text });
       await evaluateFinishedSession(session.id, { runner: fakeRunner().runner, hasScript });

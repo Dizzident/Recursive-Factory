@@ -253,7 +253,7 @@ export function classifyAgentMessage(text: string | undefined): AgentMessageKind
   // A blocker is said up front or at the end. The body of a long final report describes the work and the app ("a release
   // needs a person's approval"), which matched as a blocker four times on finished sessions; quoted lines are not the
   // agent speaking either.
-  const paragraphs = agentWords(message);
+  const paragraphs = agentWords(message).map((paragraph) => paragraph.split("\n").filter((line) => !/^\s*>/.test(line)).join("\n").trim()).filter(Boolean);
   const lastParagraph = paragraphs[paragraphs.length - 1] ?? message;
   const spoken = paragraphs.length > 2 ? `${paragraphs[0]}\n\n${lastParagraph}` : paragraphs.join("\n\n");
   if (BLOCKER_PATTERN.test(spoken) || detectHardStops(spoken).includes("agent_requested")) {
@@ -831,10 +831,12 @@ export async function concludeFinishedTurn(
   /** The agent's own request for a person: a hard stop, also where what an owner said is why the question is asked now. */
   const agentStops: HardStopCategory[] = agentRequestedPerson(turn) ? ["agent_requested"] : [];
   const request = agentStops.length ? requestOfMessage(turn.lastText ?? "") : undefined;
-  const requestNote = request ? `\n\n${whereItAsks(request)}What the agent said, which asks for a person:\n"${request}"` : "";
+  const noteOf = (words: string | undefined) => (words ? `\n\n${whereItAsks(words)}What the agent said, which asks for a person:\n"${words}"` : "");
   /** `fromPoints`: the reason only repeats what the owners said. */
   const askForDecision = async (reason: string, rule: string, more: string, fromPoints = false): Promise<FinishedWorkResult> => {
     const ruleId = agentStops.length && !rule.startsWith("hard_stop:") ? "hard_stop:agent_requested" : rule;
+    // Also a report of leftovers beside an owner's question, which is no hard stop alone.
+    const asks = ruleId === "hard_stop:agent_requested" ? requestOfMessage(turn.lastText ?? "") : request;
     const reviewed = await record();
     if (!reviewed) return moveOn();
     takeOverEarlier(sessionId, reviewed.reviewedCommit, points, review.status === "none" ? [] : review.decisions);
@@ -842,7 +844,7 @@ export async function concludeFinishedTurn(
     // Why an earlier acceptance does not count, with only what changed since it; without a comparison, the usual text too.
     const shown = carry?.why ? [describeRefusal(carry), ...(carry.comparison.ok ? [] : [more])].filter(Boolean).join("\n\n") : more;
     const heldNote = touchesProtected() && getSessionById(sessionId)?.integrationState?.personMustAccept ? `\n\n${HELD_BEFORE}` : "";
-    const text = `${reason}${heldNote}\n\n${plainChecks(inspection, timedOutThisTurn)}${requestNote}${shown ? `\n\n${shown}` : ""}${waiting.note}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`;
+    const text = `${reason}${heldNote}\n\n${plainChecks(inspection, timedOutThisTurn)}${noteOf(asks)}${shown ? `\n\n${shown}` : ""}${waiting.note}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`;
     // An answer settles everything the review left open, so everything is there to read.
     const context = `${text}${unshownNote(text, review)}`;
     const { item, created } = requestDecision({
@@ -854,7 +856,7 @@ export async function concludeFinishedTurn(
       options: acceptOptions(),
       ruleId,
       link,
-      action: { ...acceptAction, ...reviewed, ...waiting.action, points, ...otherReason(fromPoints ? "" : reason), ...(request ? { agentAsked: true as const, request } : {}) },
+      action: { ...acceptAction, ...reviewed, ...waiting.action, points, ...otherReason(fromPoints ? "" : reason), ...(asks ? { agentAsked: true as const, request: asks } : {}) },
       // Every caller asks because something other than the policy holds the work: no answer is suggested.
       basis: { owners: ownerAdvice, reason }
     });
@@ -1093,7 +1095,7 @@ export async function concludeFinishedTurn(
   }
   // A timed-out check's output is only the timeout report, which the list of checks already holds.
   const printed = (name: CheckName, output: string | undefined) => Boolean(output) && inspection[name] === "failed" && !inspection.timedOut?.includes(name);
-  const text = `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${requestNote}${printed("typecheck", inspection.typecheckOutput) ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
+  const text = `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${noteOf(request)}${printed("typecheck", inspection.typecheckOutput) ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
       printed("tests", inspection.testsOutput) ? `\n\nTest output:\n${inspection.testsOutput}` : ""
     }${printed("lint", inspection.lintOutput) ? `\n\nLint output:\n${inspection.lintOutput}` : ""}${escalation}${ownerNote}${waiting.note}${profile.note ? `\n\n${profile.note}` : ""}`;
   const { item, created } = requestDecision({

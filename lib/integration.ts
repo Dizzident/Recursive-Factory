@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { carryEscalations, linesForAgent } from "@/lib/autonomy/carried-escalations";
-import { requestDecision } from "@/lib/autonomy/decisions";
+import { reopenQuestion, requestDecision } from "@/lib/autonomy/decisions";
 import { answererKind, MERGED_BY_HAND } from "@/lib/autonomy/who-accepted";
 import { checkRetrySpend } from "@/lib/autonomy/guards";
 import { checkTimeoutMessage, defaultCheckoutRunner, summarizeCheckOutput } from "@/lib/autonomy/finished-work";
@@ -13,7 +13,7 @@ import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { findMergeOverrides, pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
-import { holdForUnanswered, reviewMergedChange } from "@/lib/integration-review";
+import { holdForUnanswered, reviewMergedChange, whoMergedIt } from "@/lib/integration-review";
 import { appWrittenChanges, appWrittenHandBack } from "@/lib/records/app-written";
 import { changedFiles, startRecords } from "@/lib/records/write";
 import type { MergeFacts } from "@/lib/records/entry";
@@ -906,6 +906,13 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   const branchTip = git(["--no-replace-objects", "rev-parse", "--verify", `refs/heads/${branch}^{commit}`]);
   /** Git found nothing to combine: a person can then state that the work was merged by hand. */
   const present = mode !== "mock" && mergedCommit === before && branchTip.ok ? { commit: branchTip.value.stdout.trim(), integration: before } : undefined;
+  const plainGit = (args: string[]) => {
+    const result = git(args);
+    return result.ok
+      ? { status: 0, stdout: result.value.stdout, stderr: "", timedOut: false }
+      : { status: result.completed?.status ?? 1, stdout: result.completed?.stdout ?? "", stderr: result.errorDescription, timedOut: false };
+  };
+  const hold = (review: Extract<MergeReview, { verdict: "hold" }>, guarded: string[] | undefined) => holdForPerson(session, tree, review, guarded, present, present && whoMergedIt({ session, before, git: plainGit }, present.commit));
   if (mode !== "mock") {
     const treeRead = git(["rev-parse", "--verify", `${mergedCommit}^{tree}`]);
     tree = treeRead.ok ? treeRead.value.stdout.trim() : "";
@@ -927,21 +934,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     }
     let review: MergeReview;
     try {
-      review = await reviewMergedChange({
-        session,
-        path,
-        before,
-        merged: mergedCommit,
-        tree,
-        keptBoth,
-        owner: deps.owner,
-        git: (args) => {
-          const result = git(args);
-          return result.ok
-            ? { status: 0, stdout: result.value.stdout, stderr: "", timedOut: false }
-            : { status: result.completed?.status ?? 1, stdout: result.completed?.stdout ?? "", stderr: result.errorDescription, timedOut: false };
-        }
-      });
+      review = await reviewMergedChange({ session, path, before, merged: mergedCommit, tree, keptBoth, owner: deps.owner, git: plainGit });
     } catch (error) {
       logger.error("integration review threw", { ...context, error: serializeError(error) });
       review = { verdict: "hold", summary: "The review of the merge could not run.", concerns: ["The review of the merge could not run."] };
@@ -958,7 +951,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     if (review.verdict === "hold") {
       const guarded = protectedInMerge(git, before, mergedCommit);
       restore();
-      return holdForPerson(session, tree, review, guarded, present);
+      return hold(review, guarded);
     }
     ({ broughtInBy, acceptedCommit, workCommit } = review);
     // The checks run on the merge commit, whatever the review left checked out.
@@ -1013,7 +1006,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   if (tree && unanswered) {
     const guarded = protectedInMerge(git, before, mergedCommit!);
     restore();
-    return holdForPerson(session, tree, unanswered, guarded, present);
+    return hold(unanswered, guarded);
   }
   // The app's entry for this merge, in a commit on top of it made from stored objects only (lib/records/write.ts), so
   // the branch moves to the merge and its entry at once. Only files the app writes differ between the two.
@@ -1119,7 +1112,7 @@ function byHandNote(present: { commit: string; integration: string } | undefined
 }
 
 /** The work waits for a person, out of the queue, so it is neither reviewed again nor in the way of other sessions. */
-function holdForPerson(session: Session, tree: string, review: Extract<MergeReview, { verdict: "hold" }>, guarded: string[] | undefined, present?: { commit: string; integration: string }): IntegrationOutcome {
+function holdForPerson(session: Session, tree: string, review: Extract<MergeReview, { verdict: "hold" }>, guarded: string[] | undefined, present?: { commit: string; integration: string }, madeBy?: { commit: string; name: string }): IntegrationOutcome {
   const projectId = session.projectId;
   // Marked when it is held, not when a person answers: a session resumed without an answer is held work too.
   setState(session, { status: "awaiting_review", heldTree: tree, message: review.summary.split("\n")[0].slice(0, 300), reviewRequests: review.concerns, personMustAccept: true, ...NO_HANDBACK_INFO });
@@ -1137,7 +1130,7 @@ function holdForPerson(session: Session, tree: string, review: Extract<MergeRevi
       options: [
         { id: "send_back", label: "Send it back", description: follows.sendBack },
         { id: "keep_out", label: "Keep it out", description: follows.keepOut },
-        ...(present ? [{ id: MERGED_BY_HAND, label: "Already merged by hand", description: `You state that commit ${present.commit.slice(0, 12)} was merged into ${INTEGRATION_BRANCH} by hand. The work counts as merged on your word.` }] : [])
+        ...(present ? [{ id: MERGED_BY_HAND, label: "Already merged by hand", description: `You state that commit ${present.commit.slice(0, 12)} was merged into ${INTEGRATION_BRANCH} by hand. The work counts as merged on your word. ${madeBy ? `Git names "${madeBy.name}" as the one who made the merge commit ${madeBy.commit.slice(0, 12)}; whoever makes a commit chooses that name.` : "The app found no merge commit that brought it in."}` }] : [])
       ],
       ruleId: "owner_review",
       link: `/projects/${projectId}/sessions/${session.id}`,
@@ -1199,8 +1192,11 @@ function recordMergedByHand(session: Session, item: AttentionItem | undefined, d
   const branch = git(["rev-parse", "--verify", `refs/heads/${handBackBranch(session)}^{commit}`]);
   const isIn = branch.ok && branch.value.stdout.trim() === present.commit && git(["merge-base", "--is-ancestor", present.commit, `refs/heads/${INTEGRATION_BRANCH}`]).ok;
   if (!isIn) {
-    enqueueIntegration(session.id);
-    return `Nothing was recorded: the branch or ${INTEGRATION_BRANCH} is no longer as the question said. The app looks at the merge again.`;
+    const changed = `Nothing was recorded: the branch or ${INTEGRATION_BRANCH} is no longer as the question said.`;
+    if (enqueueIntegration(session.id)) return `${changed} The app looks at the merge again.`;
+    // Integration is switched off, so nothing would ask again, and "Retry integration" is not offered for held work.
+    reopenQuestion(item, `integration_review:${session.id}:${session.integrationState!.heldTree}`);
+    return `${changed} Sessions are not combined in this project now, so the same question is asked again.`;
   }
   const statement = { commit: present.commit, integration: present.integration, statedByUserId: answer.answeredByUserId, statedAt: answer.answeredAt, decisionId: item.id };
   setState(session, { status: "merged", mergedCommit: undefined, mergedByHand: statement, message: `Merged by hand, as a person stated: commit ${present.commit}.`, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined });

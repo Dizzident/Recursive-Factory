@@ -29,6 +29,7 @@ import { MAX_REASON_CHARS } from "@/lib/playbooks/owner-run";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { REVIEW_METHOD } from "@/lib/playbooks/review-reuse";
+import { cleanRepositoryText } from "@/lib/plan-drift";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import type { Session, SessionReviewRecord } from "@/lib/types";
@@ -368,17 +369,12 @@ function listChange(git: MergeReviewInput["git"], from: string, to: string): Cha
  * Merging rf/integration into a branch that is in it already only moves the branch there; then the work is the last commit
  * the app asked about that is not on that line itself, and the accepted commit must hold it. The caller has refused grafts and shallow history already (`findMergeOverrides`).
  */
-function whatBroughtIn({ session, before, git }: MergeReviewInput, head: string): { broughtInBy: string; acceptedCommit: string; workCommit: string } | { why: string } {
-  const lines = (args: string[]) => {
-    const result = git(["--no-replace-objects", ...args]);
-    return result.status === 0 ? result.stdout.trim().split(/\s+/).filter(Boolean) : [];
-  };
-  const line = lines(["rev-list", "--first-parent", before]);
-  const commit = line.includes(head) ? reviewedCommits(session).filter((entry) => !line.includes(entry)).at(-1) : head;
-  if (!line.length || !commit) return { why: "no merge brought it in" };
-  const after = new Set(lines(["rev-list", "--ancestry-path", `${commit}..${before}`]));
-  const merge = line.filter((entry) => after.has(entry)).at(-1);
-  if (!merge) return { why: "no merge brought it in" };
+function whatBroughtIn(input: MergeReviewInput, head: string): { broughtInBy: string; acceptedCommit: string; workCommit: string } | { why: string } {
+  const { session, before, git } = input;
+  const lines = linesOf(git);
+  const found = mergeOf(input, head);
+  if (!found) return { why: "no merge brought it in" };
+  const { line, commit, after, merge } = found;
   // The person accepted `head`: a yes to a commit without the work says nothing about it.
   if (head !== commit && !after.has(head)) return { why: `the commit a person accepted, ${head.slice(0, 12)}, does not hold the work the app last asked about, ${commit.slice(0, 12)}` };
   const other = listSessionsForProject(session.projectId).find((entry) => entry.id !== session.id && entry.integrationState?.mergedCommit === merge);
@@ -395,6 +391,30 @@ function whatBroughtIn({ session, before, git }: MergeReviewInput, head: string)
   const left = work.filter((path) => !still.includes(path) || (missing.includes(path) && !(brought.includes(path) && kept.includes(path))));
   if (left.length) return { why: `these files are as they were before the merge ${merge.slice(0, 12)}: ${left.slice(0, MAX_NAMED_FILES).join(", ")}${left.length > MAX_NAMED_FILES ? `, and ${left.length - MAX_NAMED_FILES} more` : ""}` };
   return { broughtInBy: merge, acceptedCommit: head, workCommit: commit };
+}
+
+const linesOf = (git: MergeReviewInput["git"]) => (args: string[]): string[] => {
+  const result = git(["--no-replace-objects", ...args]);
+  return result.status === 0 ? result.stdout.trim().split(/\s+/).filter(Boolean) : [];
+};
+
+/** The commit on rf/integration's own line that brought in the work of `head`, if one did. */
+function mergeOf({ session, before, git }: Pick<MergeReviewInput, "session" | "before" | "git">, head: string): { line: string[]; commit: string; after: Set<string>; merge: string } | undefined {
+  const lines = linesOf(git);
+  const line = lines(["rev-list", "--first-parent", before]);
+  const commit = line.includes(head) ? reviewedCommits(session).filter((entry) => !line.includes(entry)).at(-1) : head;
+  if (!line.length || !commit) return undefined;
+  const after = new Set(lines(["rev-list", "--ancestry-path", `${commit}..${before}`]));
+  const merge = line.filter((entry) => after.has(entry)).at(-1);
+  return merge ? { line, commit, after, merge } : undefined;
+}
+
+/** Who made the commit that brought in the work of `head`, by the name git has. Whoever makes a commit chooses that name. */
+export function whoMergedIt(input: Pick<MergeReviewInput, "session" | "before" | "git">, head: string): { commit: string; name: string } | undefined {
+  const commit = mergeOf(input, head)?.merge;
+  const result = commit ? input.git(["--no-replace-objects", "log", "-1", "--no-show-signature", "--format=%cn", commit]) : undefined;
+  const name = result?.status === 0 ? redactText(cleanRepositoryText(result.stdout.trim())).slice(0, 100) : "";
+  return commit && name ? { commit, name } : undefined;
 }
 
 async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: OwnerMatch[]): Promise<OwnerDecisionSummary[]> {

@@ -933,6 +933,18 @@ describe("work that only a person may accept", () => {
         expect(carriedEscalations(s.id)).toEqual([]);
       });
 
+      it("in the question that is asked because an owner and a report of leftovers both name a person", async () => {
+        const s = executingSession();
+        const text = "Done.\n\nLeftovers: /home/x/tmp.abc could not be removed because rm is denied.\n\nAll checks pass.";
+        const item = asked(await round(s.id, BOTH, { lastText: text }));
+        expect(item.decision!.ruleId).toBe("hard_stop:agent_requested");
+        expect(item.detail).toContain(text);
+        expect(item.decision!.action).toMatchObject({ agentAsked: true, request: text });
+        expect(await noteBy(ADMIN, item, "accept")).toMatchObject({ ok: true });
+        expect(getSessionById(s.id)!.status).toBe("completed");
+        expect(carriedEscalations(s.id)).toEqual([]);
+      });
+
       it.each([
         ["a heading", "## I need your decision\n\nDropping it DELETES-DATA."],
         ["a list with blank lines", "I need your decision on:\n\n- keep the name\n\n- DELETES-DATA"],
