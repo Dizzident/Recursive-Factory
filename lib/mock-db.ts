@@ -27,10 +27,10 @@ import { getLogger, serializeError } from "@/lib/logging/logger";
 import { REDACTED } from "@/lib/logging/redaction-patterns";
 import { redactText } from "@/lib/playbooks/text";
 import { DEFAULT_ROLE_MODEL, modelChoiceErrors } from "@/lib/claude/models";
-import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
+import { NEW_PLAYBOOK_COSTS, normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
 import { changedConfigFields, sameConfig, snapshotPlaybook } from "@/lib/playbooks/snapshot";
-import { presetRules } from "@/lib/autonomy/policy";
+import { presetRules, proposalRaisesSpend } from "@/lib/autonomy/policy";
 import { decodeCursor, encodeCursor, likePattern, nextDay, pageSize } from "@/lib/list-query";
 import type { Cursor, ListFilters, Page, PageRequest } from "@/lib/list-query";
 import type { ListScope } from "@/lib/list-scope";
@@ -4969,11 +4969,30 @@ export function getPlaybook(playbookId: string): Playbook | undefined {
   return getRecord<Playbook>(TYPE_PLAYBOOK, playbookId);
 }
 
+type PlaybookCosts = Pick<Playbook, "budget" | "trigger" | "enabled">;
+
+/** What the playbook costs when nobody chose anything: its template's settings, or those a new playbook starts with. */
+function defaultPlaybookCosts(templateKey: string | undefined): PlaybookCosts {
+  return [...PLAYBOOK_TEMPLATES, ...OWNER_TEMPLATES].find((template) => template.templateKey === templateKey) ?? NEW_PLAYBOOK_COSTS;
+}
+
+const currentCosts = ({ budget, trigger }: PlaybookCosts) => ({ budgetMaxUsd: budget.maxBudgetUsd, maxTurns: budget.maxTurns, timeoutMinutes: budget.timeoutMinutes, trigger });
+
+/** A larger budget, or more turns or time. */
+const raisesLimits = (after: PlaybookCosts, before: PlaybookCosts) => proposalRaisesSpend({ field: "budget", value: after.budget }, currentCosts(before));
+
+/** Larger limits, a schedule that runs more often, or a schedule that is switched on. */
+function raisesPlaybookCost(after: PlaybookCosts, before: PlaybookCosts): boolean {
+  return raisesLimits(after, before) || proposalRaisesSpend({ field: "schedule", value: after.trigger }, currentCosts(before)) || (after.enabled && !before.enabled && after.trigger.kind === "cron");
+}
+
 export function createPlaybook(input: PlaybookInput, options?: { id?: string; templateKey?: string; author?: string }): PlaybookValidation {
   const normalized = normalizePlaybookInput(input);
   const id = options?.id ?? `pb-${randomBytes(6).toString("hex")}`;
   const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized, id)];
   if ((normalized.model || normalized.effort) && options?.author && isNonPersonAccount(options.author)) errors.push(ONLY_PERSON_SETS_MODEL);
+  // An owner's limits are what the owners' review may spend on it, so this holds for an owner as for any playbook.
+  if (!errors.length && options?.author && isNonPersonAccount(options.author) && raisesPlaybookCost(normalized, defaultPlaybookCosts(options.templateKey))) errors.push(ONLY_PERSON_RAISES_COST);
   if (errors.length) {
     return { ok: false, errors };
   }
@@ -5007,7 +5026,12 @@ export function updatePlaybook(
   const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized, playbookId)];
   const modelChanged = (normalized.model || undefined) !== (existing.model || undefined) || (normalized.effort || undefined) !== (existing.effort || undefined);
   if (modelChanged && options?.author && isNonPersonAccount(options.author)) errors.push(ONLY_PERSON_SETS_MODEL);
-  if (normalized.budget.maxBudgetUsd > existing.budget.maxBudgetUsd && options?.author && isNonPersonAccount(options.author)) errors.push(ONLY_PERSON_RAISES_COST);
+  if (!errors.length && options?.author && isNonPersonAccount(options.author)) {
+    // An owner reviews changes, and with documents of its own it takes part in the owners' review: its limits are spent
+    // there too, so limits a person raised for something else do not count.
+    const joins = (normalized.owner === true && !existing.owner) || (Boolean(normalized.ownedPaths?.length) && !existing.ownedPaths?.length);
+    if (raisesPlaybookCost(normalized, existing) || (joins && raisesLimits(normalized, defaultPlaybookCosts(existing.templateKey)))) errors.push(ONLY_PERSON_RAISES_COST);
+  }
   if (errors.length) {
     return { ok: false, errors };
   }
