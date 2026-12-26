@@ -1289,8 +1289,8 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] The root runs (`scripts/ci-local.sh`, GitHub CI, `docker:test`) still run one file at a time
 ## it-1011: the start-up check's change-log line (s-1603, 2026-12-26)
 
-- [x] it-1011: the 2026-12-23 change-log line about `scripts/bootstrap-project-users.mjs` says it is a weakening in part that no person has accepted yet, and states what is let through (`docs/security/change-log.md`; wording only, no code change)
-- [ ] it-1011 (person): accept or reject the 2026-12-23 loosening of the start-up check. If accepted, who and when are added to that change-log line. If rejected, a separate task makes the check stricter, for example by stopping when the database lists no projects but project folders exist on disk. Neither is built.
+- [x] it-1011: a new 2026-12-26 change-log line says that the 2026-12-23 change to `scripts/bootstrap-project-users.mjs` is a weakening in part that no person has accepted, and states what is let through; the 2026-12-23 line is left as it was (`docs/security/change-log.md`; wording only, no code change)
+- [ ] it-1011 (person): accept or reject the 2026-12-23 loosening of the start-up check. If accepted, a new change-log line says who accepted it and when. If rejected, a separate task makes the check stricter, for example by stopping when the database lists no projects but project folders exist on disk. Neither is built.
 ## it-1010: the secrets scan keeps its line numbers (s-1602, 2026-12-26)
 
 - [x] it-1010: secrets scan findings print as `line N of <file> (pattern)`, so the unchanged final redaction no longer hides the line number when the file name holds a secret word (`tests/owners-security.test.ts`)
