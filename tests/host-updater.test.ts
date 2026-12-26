@@ -234,9 +234,9 @@ describe("before an update", () => {
     const sha = commit({ "lib/feature.ts": "export const x = 4;\n" });
     ci({ sha: deployedSha }, { sha: deployedSha, branch: "main" });
     expect(pass()).toBe("ci_waiting");
-    const call = curlCalls().at(-1)!;
-    expect(call).toContain(`https://api.github.com/repos/example/factory/actions/runs?head_sha=${sha}&event=push&per_page=100`);
-    expect(call.toLowerCase()).not.toMatch(/authorization|token/);
+    const calls = curlCalls();
+    expect(calls.some((call) => call.includes(`https://api.github.com/repos/example/factory/actions/runs?head_sha=${sha}&event=push&per_page=100`))).toBe(true);
+    for (const call of calls) expect(call.toLowerCase()).not.toMatch(/authorization|token/);
   });
 
   it("does nothing while the Deploying rule asks a person, or the server's switch is off", () => {

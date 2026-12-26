@@ -460,6 +460,79 @@ ci_state() { # <commit>
   }
   python3 -I -S -c "$CI_PY" "$1" "$GITHUB_REPO" "$CI_WORKFLOW" "$BRANCH" <<<"$out" 2>/dev/null || echo unreachable
 }
+is_failed() { grep -qxF -- "$1" "$STATE_DIR/failed" 2>/dev/null; }
+# held files and links between <from> and <to>, one per line; fails when git cannot tell
+held_between() {
+  local files links
+  files="$(held_changes "$1" "$2")" || return 1
+  links="$(link_changes "$1" "$2")" || return 1
+  printf '%s' "$files${links:+${files:+$'\n'}$links}"
+}
+# main can move again between two passes, or while one waits. The candidate is the newest commit of main's first-parent
+# line after the deployed one that passed CI, was never rolled back, and holds no change a person must accept; the tip
+# first. When the tip is not such a commit, one more request lists the recent push runs and the line is walked back
+# from the tip (at most 200 commits). Sets: candidate (empty when none), tip_state (the tip's own reason: rolled_back,
+# needs_person, success, pending, failed or unreachable) and held (the tip's held files, for the log).
+tip_state=""
+held=""
+base=""
+base_for() { # <commit>: sets base, the deployed commit or a person's accepted commit between it and <commit>
+  local accepted
+  accepted="$(get accepted)"
+  base="$REC_COMMIT"
+  if [[ "$accepted" =~ ^[0-9a-f]{40}$ ]] && git_ merge-base --is-ancestor "$REC_COMMIT" "$accepted" && git_ merge-base --is-ancestor "$accepted" "$1"; then
+    base="$accepted"
+  fi
+}
+choose_candidate() { # <tip>
+  local tip="$1" out list c state h
+  candidate=""
+  held=""
+  base_for "$tip"
+  held="$(held_between "$base" "$tip")" || die "git could not list the changed files"
+  if is_failed "$tip"; then
+    tip_state=rolled_back
+  elif [[ -n "$held" ]]; then
+    tip_state=needs_person
+  else
+    tip_state="$(ci_state "$tip")"
+  fi
+  if [[ "$tip_state" == success ]]; then
+    candidate="$tip"
+    return 0
+  fi
+  [[ "$tip_state" != unreachable ]] || return 0
+  out="$(curl_ --proto =https -H "Accept: application/vnd.github+json" "$API_URL/repos/$GITHUB_REPO/actions/runs?event=push&per_page=100" | head -c 2000000)" || return 0
+  list="$(git_ rev-list --first-parent --max-count=200 "$REC_COMMIT..$tip")" || die "git could not list the commits of $BRANCH"
+  while read -r c; do
+    [[ "$c" =~ ^[0-9a-f]{40}$ && "$c" != "$tip" ]] || continue
+    is_failed "$c" && continue
+    state="$(python3 -I -S -c "$CI_PY" "$c" "$GITHUB_REPO" "$CI_WORKFLOW" "$BRANCH" <<<"$out" 2>/dev/null)" || state=unreachable
+    [[ "$state" == success ]] || continue
+    base_for "$c"
+    h="$(held_between "$base" "$c")" || die "git could not list the changed files"
+    [[ -z "$h" ]] || continue
+    log "the newest commit of $BRANCH, ${tip:0:12}, is not ready ($tip_state): taking ${c:0:12}, the newest one that is"
+    candidate="$c"
+    return 0
+  done <<<"$list"
+}
+# The time the updater began waiting for <candidate>, or for an earlier candidate it contains: main moving on while the
+# updater waits for an idle app does not start the wait again. Sets waiting_since and writes "waiting".
+waiting_since=""
+note_waiting() { # <candidate> <now>
+  local w c s
+  w="$(get waiting)"
+  waiting_since="$2"
+  if [[ "$w" =~ ^([0-9a-f]{40})\ ([0-9]+)$ ]]; then
+    c="${BASH_REMATCH[1]}"
+    s="${BASH_REMATCH[2]}"
+    if ((s <= $2)) && { [[ "$c" == "$1" ]] || git_ merge-base --is-ancestor "$c" "$1"; }; then
+      waiting_since="$s"
+    fi
+  fi
+  put waiting "$1 $waiting_since"
+}
 free_gb() { # the least free space, in GB, of docker's folder and the state folder
   local root a b
   root="$(docker_ 30 info --format '{{.DockerRootDir}}')" || return 1
@@ -903,15 +976,11 @@ undo_before_switch() {
 }
 # The app was busy right before the switch: back to the earlier commit and wait again; not a failure of the commit.
 yield_back() {
-  local waiting t
+  local t
   git_ checkout --quiet --detach "$P_from" || log "the deploy checkout could not be put back to $P_from"
-  waiting="$(get waiting)"
   t="$(now)"
-  if ! [[ "$waiting" =~ ^$P_to\ ([0-9]+)$ ]] || ((BASH_REMATCH[1] > t)); then
-    waiting="$P_to $t"
-    put waiting "$waiting"
-  fi
-  if ((t - ${waiting##* } >= (QUIESCE_AFTER_MINUTES + QUIESCE_LIMIT_MINUTES) * 60)); then
+  note_waiting "$P_to" "$t"
+  if ((t - waiting_since >= (QUIESCE_AFTER_MINUTES + QUIESCE_LIMIT_MINUTES) * 60)); then
     release
     put cooldown "$((t + COOLDOWN_MINUTES * 60))"
     drop phase
@@ -1126,11 +1195,33 @@ if ! git_ fetch --quiet --no-tags --no-recurse-submodules "$REMOTE_URL" "+refs/h
   report github_unreachable
   exit 0
 fi
-candidate="$(git_ rev-parse --quiet --verify "refs/updater/$BRANCH^{commit}")" && [[ "$candidate" =~ ^[0-9a-f]{40}$ ]] || die "the fetched branch could not be read"
-if [[ "$candidate" == "$REC_COMMIT" ]]; then
-  candidate=""
+tip="$(git_ rev-parse --quiet --verify "refs/updater/$BRANCH^{commit}")" && [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || die "the fetched branch could not be read"
+if [[ "$tip" == "$REC_COMMIT" ]]; then
   release
   report up_to_date
+  exit 0
+fi
+# Never backwards, and never over history that main no longer has.
+if ! git_ merge-base --is-ancestor "$REC_COMMIT" "$tip"; then
+  candidate="$tip"
+  release
+  report main_rewritten
+  exit 0
+fi
+choose_candidate "$tip"
+if [[ -z "$candidate" ]]; then
+  # Nothing newer is ready: the status names the tip and why it waits.
+  candidate="$tip"
+  [[ -z "$held" ]] || log "held files changed since $base: $(printf '%s' "$held" | tr '\n' ' ' | head -c 500)"
+  case "$tip_state" in
+    # Never the same commit again by itself.
+    rolled_back) release; report rolled_back ;;
+    needs_person) release; report needs_person ;;
+    pending) release; report ci_waiting ;;
+    failed) release; report ci_failed ;;
+    # An unreachable GitHub keeps a request to the app as it is: the next pass decides with an answer.
+    *) report github_unreachable ;;
+  esac
   exit 0
 fi
 new_schema="$(schema_at "$candidate")"
@@ -1138,49 +1229,6 @@ old_schema="$(schema_at "$REC_COMMIT")"
 if [[ -n "$new_schema" && -n "$old_schema" ]]; then
   if [[ "$new_schema" == "$old_schema" ]]; then schema_changed=false; else schema_changed=true; fi
 fi
-# Never backwards, and never over history that main no longer has.
-if ! git_ merge-base --is-ancestor "$REC_COMMIT" "$candidate"; then
-  release
-  report main_rewritten
-  exit 0
-fi
-# Never the same commit again by itself.
-if grep -qxF -- "$candidate" "$STATE_DIR/failed" 2>/dev/null; then
-  release
-  report rolled_back
-  exit 0
-fi
-base="$REC_COMMIT"
-accepted="$(get accepted)"
-if [[ "$accepted" =~ ^[0-9a-f]{40}$ ]] && git_ merge-base --is-ancestor "$REC_COMMIT" "$accepted" && git_ merge-base --is-ancestor "$accepted" "$candidate"; then
-  base="$accepted"
-fi
-held="$(held_changes "$base" "$candidate")" || die "git could not list the changed files"
-links="$(link_changes "$base" "$candidate")" || die "git could not list the changed files"
-held="$held${links:+$'\n'$links}"
-if [[ -n "$held" ]]; then
-  log "held files changed since $base: $(printf '%s' "$held" | tr '\n' ' ' | head -c 500)"
-  release
-  report needs_person
-  exit 0
-fi
-case "$(ci_state "$candidate")" in
-  success) ;;
-  pending)
-    release
-    report ci_waiting
-    exit 0
-    ;;
-  failed)
-    release
-    report ci_failed
-    exit 0
-    ;;
-  *)
-    report github_unreachable
-    exit 0
-    ;;
-esac
 
 app_state || die "the app's state could not be read"
 if [[ "$S_DEPLOY" != auto ]]; then
@@ -1190,13 +1238,9 @@ if [[ "$S_DEPLOY" != auto ]]; then
 fi
 if [[ -n "$S_BUSY" ]]; then
   log "busy=$S_BUSY"
-  waiting="$(get waiting)"
   t="$(now)"
-  if ! [[ "$waiting" =~ ^$candidate\ ([0-9]+)$ ]] || ((BASH_REMATCH[1] > t)); then
-    put waiting "$candidate $t"
-    waiting="$candidate $t"
-  fi
-  since="${waiting##* }"
+  note_waiting "$candidate" "$t"
+  since="$waiting_since"
   if read_quiesce; then
     # A clock that went back, or a wait past its limit: the app starts work again, and is not asked again for a while.
     if ((t >= Q_UNTIL || t < Q_SINCE || t >= Q_SINCE + QUIESCE_LIMIT_MINUTES * 60)); then
@@ -1234,7 +1278,7 @@ if ! quiesce_active; then
   app_state || die "the app's state could not be read"
   if [[ -n "$S_BUSY" ]]; then
     log "busy=$S_BUSY"
-    put waiting "$candidate $(now)"
+    note_waiting "$candidate" "$(now)"
     report quiescing
     exit 0
   fi
