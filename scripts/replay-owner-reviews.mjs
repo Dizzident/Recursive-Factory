@@ -121,9 +121,9 @@ const WHY = {
 
 let code = 0;
 try {
-  const { checkReplay, openReplay, readResults, replayReport, runBatch, DEFAULT_ALWAYS } = await import("@/lib/playbooks/review-replay");
+  const { checkReplay, copyLoginRecord, openReplay, readResults, replayReport, runBatch, DEFAULT_ALWAYS } = await import("@/lib/playbooks/review-replay");
   const { runClaudeOneShot } = await import("@/lib/claude/one-shot");
-  const { ISOLATION_FLAGS } = await import("@/lib/claude/one-shot-isolation");
+  const { ISOLATION_FLAGS, missingFlags } = await import("@/lib/claude/one-shot-isolation");
   const { ensureProjectUnixIdentity, withProjectEnv } = await import("@/lib/project-user-runtime");
   const always = (values.sessions ?? DEFAULT_ALWAYS.join(",")).split(",").map((id) => id.trim()).filter(Boolean);
   const frozen = openReplay({ name: values.name, projectId: values.project, ownerTemplateKey: values.owner, model: values.model, effort: values.effort, always, perRunTurns: 40, perRunMinutes: 20, ...limits }, paths);
@@ -136,8 +136,9 @@ try {
     const identity = ensureProjectUnixIdentity(values.project);
     const help = spawnSync("claude", ["--help"], { encoding: "utf8", env: withProjectEnv(values.project), uid: identity.uid, gid: identity.gid, cwd: privateCode, timeout: 60_000 });
     if (help.status !== 0) throw new Error("claude --help did not run.");
-    const missing = [...REQUIRED_FLAGS, ...ISOLATION_FLAGS].filter((flag) => !help.stdout.includes(flag));
+    const missing = missingFlags(help.stdout, [...REQUIRED_FLAGS, ...ISOLATION_FLAGS]);
     if (missing.length) throw new Error(`This Claude CLI does not list ${missing.join(", ")}.`);
+    copyLoginRecord(values.project, paths);
     const spawnImpl = (command, args, options) => (child = spawn(command, args, options));
     const oneShot = (input) => runClaudeOneShot(input, { spawnImpl });
     const outcome = await runBatch({ frozen, paths, batch, oneShot, stopRequested: () => asked, onResult: (result) => print(line(result)) });

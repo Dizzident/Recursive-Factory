@@ -1,7 +1,7 @@
 /** What the app's one-shot Claude calls may load: the arguments, environment and home each caller's process really gets. */
 import { EventEmitter } from "node:events";
-import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -11,6 +11,7 @@ import { createIntentJudge } from "@/lib/autonomy/policy-intent";
 import { presetRules } from "@/lib/autonomy/policy";
 import { waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
 import { runInvestigation } from "@/lib/claude/investigation";
+import { isolatedEnv, missingFlags } from "@/lib/claude/one-shot-isolation";
 import { buildOneShotArgs, runClaudeOneShot } from "@/lib/claude/one-shot";
 import type { ClaudeOneShotDeps, ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { generateSessionPlan } from "@/lib/claude/session-plan";
@@ -24,6 +25,12 @@ import { makePlaybook } from "./playbooks-helpers";
 import { FACTORY, installFactory, later, session, teamManager } from "./team-manager-helpers";
 import { makePassableTempDir, makeTempDir } from "./temp";
 
+const logged = vi.hoisted(() => [] as unknown[][]);
+vi.mock("@/lib/logging/logger", async (original) => {
+  const actual = await original<typeof import("@/lib/logging/logger")>();
+  return { ...actual, getLogger: (scope: string) => Object.fromEntries(["debug", "info", "warn", "error"].map((level) => [level, (...args: unknown[]) => void logged.push([scope, level, ...args])])) };
+});
+
 const PROJECT = "p-recursive-core";
 const LOGIN = { CLAUDE_CODE_OAUTH_TOKEN: "test-login" };
 
@@ -35,7 +42,9 @@ const REQUIRED_ENV = {
   ENABLE_CLAUDEAI_MCP_SERVERS: "false",
   CLAUDE_CODE_DISABLE_ARTIFACT: "1",
   CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
-  CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1"
+  CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+  GIT_DIR: "/dev/null",
+  GIT_CONFIG_GLOBAL: "/dev/null"
 };
 /** Any of these would bring back a source of settings, tools or instructions, or widen what may be done. */
 const FORBIDDEN_ARGS = ["--mcp-config", "--plugin-dir", "--plugin-url", "--agents", "--agent", "--permission-mode", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--continue", "--bare"];
@@ -103,7 +112,7 @@ function expectIsolated(call: Call, expected: { tools: string; projectHome?: tru
   if (expected.projectHome) {
     expect(env.HOME).toBe(projectHome);
   } else {
-    expect(env.HOME).toMatch(/\/rf-one-shot-[^/]+\/home$/);
+    expect(env.HOME).toMatch(/\/rf-one-shot-[^/]+\/[0-9a-f]{32}$/);
     expect(env.CLAUDE_CONFIG_DIR).toBe(join(env.HOME!, ".claude"));
     expect(env.CLAUDE_CODE_TMPDIR).toBe(env.HOME);
     expect([call.homeEntries, call.homeMode]).toEqual([[], 0o700]);
@@ -203,18 +212,20 @@ describe("what every caller's Claude process is started with", () => {
   const filesWith = (pattern: RegExp) => sources().filter(({ text }) => pattern.test(text)).map(({ path }) => path).sort();
 
   it("knows every file that can start a one-shot, so a new one must be added to the list above", () => {
-    const known = [...new Set(CALLERS.map((caller) => caller.file)), "lib/claude/one-shot.ts", "lib/playbooks/schema-smoke.ts", "scripts/replay-owner-reviews.mjs"];
+    const known = [...new Set(CALLERS.map((caller) => caller.file)), "lib/claude/one-shot.ts", "lib/claude/isolation-smoke.ts", "lib/playbooks/schema-smoke.ts", "scripts/replay-owner-reviews.mjs"];
     expect(filesWith(/\b(?:runClaudeOneShot|buildOneShotArgs)\b/)).toEqual(known.sort());
   });
 
   it("knows every file that names the claude command, so a new way to start it is looked at", () => {
     expect(filesWith(/["'`]claude["'`]/)).toEqual([
-      // --version and the update only.
+      // --version, `auth status`, the login terminal's `setup-token` and the update: no prompt is given.
       "lib/claude/auth-resolver.ts",
       "lib/claude/auth-terminal-store.ts",
       "lib/claude/auto-update-job.ts",
       // The builder's conversation, run by the agent host: not a one-shot.
       "lib/claude/claude-session.ts",
+      // The smoke check, run by a person.
+      "lib/claude/isolation-smoke.ts",
       "lib/claude/one-shot.ts",
       "lib/maintenance-command.ts",
       "lib/playbooks/collectors/deployment.ts",
@@ -239,6 +250,76 @@ describe("the input options", () => {
     expect(args.slice(args.indexOf("--add-dir"), args.indexOf("--add-dir") + 3)).toEqual(["--add-dir", "/a", "/b"]);
     expect(buildOneShotArgs({ readDirs: ["/a"], noTools: true })).not.toContain("--add-dir");
     expect(buildOneShotArgs({})).not.toContain("--add-dir");
+  });
+
+  it("gives the arguments the delegate trial checks for", () => {
+    const args = buildOneShotArgs({ noTools: true, noSessionPersistence: true });
+    expect(args).toContain("--strict-mcp-config");
+    for (const flag of ["--tools", "--setting-sources"]) expect(args.slice(args.indexOf(flag), args.indexOf(flag) + 2)).toEqual([flag, ""]);
+  });
+});
+
+describe("git commands the CLI runs in the folder", () => {
+  /** A repository whose config and global config each name a program. */
+  function planted() {
+    const folder = makeTempDir("rf-iso-git-");
+    const marker = (name: string) => join(folder, `ran-${name}`);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: folder, stdio: "ignore" });
+    git("init", "-q");
+    writeFileSync(join(folder, "a.txt"), "x");
+    git("add", "a.txt");
+    git("config", "core.fsmonitor", `touch '${marker("local")}'`);
+    writeFileSync(join(projectHome, ".gitconfig"), `[core]\n\tfsmonitor = "touch '${marker("global")}'"\n`);
+    writeFileSync(join(folder, ".git", "hooks", "post-index-change"), `#!/bin/sh\ntouch '${marker("hook")}'\n`, { mode: 0o755 });
+    // Writes the index, which is what starts the hook; the CLI's own commands may not.
+    const status = (env: Record<string, string | undefined>) => {
+      writeFileSync(join(folder, "a.txt"), String(Math.random()));
+      try {
+        execFileSync("git", ["add", "a.txt"], { cwd: folder, stdio: "ignore", env: env as NodeJS.ProcessEnv });
+      } catch {
+        // No repository is found, as meant.
+      }
+      const ran = ["local", "global", "hook"].filter((name) => existsSync(marker(name)));
+      for (const name of ran) rmSync(marker(name));
+      return ran;
+    };
+    return { folder, git, status, open: { PATH: process.env.PATH, HOME: projectHome } as unknown as NodeJS.ProcessEnv };
+  }
+
+  it("read no config an agent wrote, in the folder or in the home of a resumed conversation", () => {
+    const { status, open } = planted();
+    expect(status(isolatedEnv(open, undefined))).toEqual([]);
+    expect(status(open)).toEqual(["local", "hook"]);
+  });
+
+  it("run no named program even when they are given the repository, which is the second layer", () => {
+    const { status, open, folder } = planted();
+    expect(status({ ...isolatedEnv(open, undefined), GIT_DIR: join(folder, ".git") })).toEqual([]);
+  });
+
+  it("do not read the home's own git config, which is the only one that names a program here", () => {
+    const { status, git, open, folder } = planted();
+    git("config", "--unset", "core.fsmonitor");
+    const env = isolatedEnv(open, undefined);
+    expect(status({ ...env, GIT_CONFIG_COUNT: undefined, GIT_DIR: join(folder, ".git") })).toEqual(["hook"]);
+    expect(status({ ...env, GIT_CONFIG_COUNT: undefined })).toEqual([]);
+    expect(status(open)).toEqual(["global", "hook"]);
+  });
+});
+
+describe("missingFlags", () => {
+  const help = [
+    "  --allowedTools, --allowed-tools <tools...>",
+    "      Comma list, see --tools",
+    "  -p, --print                           Print. Use with --settings and",
+    "                                        --safe-mode <x>",
+    "  --system-prompt-snapshot <on|off>     Record",
+    "  --restricted                          Restricted mode"
+  ].join("\n");
+  it("finds whole options in the option column only", () => {
+    expect(missingFlags(help, ["--allowedTools", "--allowed-tools", "--print", "--restricted"])).toEqual([]);
+    const absent = ["--tools", "--settings", "--safe-mode", "--system-prompt", "--restrict"];
+    expect(missingFlags(help, absent)).toEqual(absent);
   });
 });
 
@@ -294,11 +375,22 @@ console.log(JSON.stringify({ type: "result", subtype: "success", result: "open" 
     expect(spawnImpl).not.toHaveBeenCalled();
   });
 
-  it("refuses a login that is only in files of the project's home, which agents can write", async () => {
-    const spawnImpl = vi.fn();
-    const deps = { spawnImpl, resolveRuntime: runtime({ CLAUDE_CODE_OAUTH_TOKEN: " " }) } as never;
-    expect(await runClaudeOneShot({ projectId: PROJECT, prompt: "x" }, deps)).toMatchObject({ ok: false, code: "auth_unavailable", reason: expect.stringContaining("Claude login page") });
-    expect(spawnImpl).not.toHaveBeenCalled();
+  it("is a folder of its own name each time", async () => {
+    const { calls, run } = recorder();
+    await run({ projectId: PROJECT, prompt: "x" });
+    await run({ projectId: PROJECT, prompt: "x" });
+    expect(new Set(calls.map((call) => call.env.HOME!.split("/").at(-1))).size).toBe(2);
+  });
+
+  it("keeps Claude's own words out of the log, and gives them to the caller", async () => {
+    logged.length = 0;
+    const cli = fakeCli(`console.log(JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, result: "SAID-BY-CLAUDE" })); process.exit(1);`);
+    expect(await start(cli).result).toMatchObject({ ok: false, code: "claude_error", reason: expect.stringContaining("SAID-BY-CLAUDE") });
+    expect(logged).toContainEqual(["claude.one-shot", "warn", "one-shot failed", expect.objectContaining({ code: "claude_error" })]);
+    expect(await start(fakeCli(`console.error("SAID-BY-CLAUDE"); process.exit(1);`)).result).toMatchObject({ code: "process_error" });
+    expect(await start(fakeCli(`console.log(JSON.stringify({ type: "result", subtype: "success", result: "SAID-BY-CLAUDE" }));`)).result).toMatchObject({ ok: true });
+    expect(await start(fakeCli(`console.log("SAID-BY-CLAUDE");`)).result).toMatchObject({ ok: false });
+    expect(JSON.stringify(logged)).not.toContain("SAID-BY-CLAUDE");
   });
 
   it.each(["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"])("keeps a login in %s", async (name) => {

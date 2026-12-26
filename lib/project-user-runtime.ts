@@ -359,7 +359,8 @@ export function ensureProjectUnixIdentity(projectId: string): ProjectUnixIdentit
   return identity;
 }
 
-export function withProjectEnv(projectId: string, baseEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+/** `storedLogin: false` leaves out the token file in the project's home, which its agents can write. */
+export function withProjectEnv(projectId: string, baseEnv?: NodeJS.ProcessEnv, options: { storedLogin?: boolean } = {}): NodeJS.ProcessEnv {
   const identity = ensureProjectUnixIdentity(projectId);
   const merged: NodeJS.ProcessEnv = {
     ...stripAppSecrets({ ...process.env, ...(baseEnv || {}) }),
@@ -370,7 +371,7 @@ export function withProjectEnv(projectId: string, baseEnv?: NodeJS.ProcessEnv): 
 
   // A project's own Claude login wins; otherwise the deployment-wide CLAUDE_CODE_OAUTH_TOKEN (from
   // `claude setup-token`) lets every project use the operator's Claude account without a per-project login.
-  const storedToken = readProjectClaudeOAuthToken(identity);
+  const storedToken = options.storedLogin === false ? undefined : readProjectClaudeOAuthToken(identity);
   if (storedToken) {
     merged.CLAUDE_CODE_OAUTH_TOKEN = storedToken;
   } else if (!merged.CLAUDE_CODE_OAUTH_TOKEN?.trim()) {

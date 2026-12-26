@@ -2,15 +2,15 @@ import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 
-import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
-import { hasEnvironmentLogin, isolatedEnv, ISOLATION_ARGS, makePrivateHome, MCP_TOOLS } from "@/lib/claude/one-shot-isolation";
+import { isolatedEnv, ISOLATION_ARGS, makePrivateHome, MCP_TOOLS } from "@/lib/claude/one-shot-isolation";
 import type { PrivateHome } from "@/lib/claude/one-shot-isolation";
+import { resolveOneShotLogin } from "@/lib/claude/one-shot-login";
 import { modelRefusal, modelRefusedSentence, modelSettingsSentence, reportedAnother } from "@/lib/claude/models";
 import type { ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSystemSettings, recordClaudeUsage } from "@/lib/mock-db";
 import { makeProjectDirectory } from "@/lib/project-files";
-import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
+import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import type { ClaudeTokenUsage, ClaudeUsageSource, PlaybookEffort } from "@/lib/types";
 
 const logger = getLogger("claude.one-shot");
@@ -22,8 +22,6 @@ const DENIED_TOOLS = ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "Web
 
 const DEFAULT_MAX_TURNS = 15;
 const DEFAULT_TIMEOUT_MS = 180_000;
-const FILE_LOGIN_ONLY =
-  "The Claude login of this project is only in files its agents can write, and the app's own Claude calls do not read those. Sign in again on the project's Claude login page, or set CLAUDE_CODE_OAUTH_TOKEN for the app.";
 
 export interface ClaudeOneShotInput {
   projectId: string;
@@ -108,25 +106,13 @@ export interface ClaudeOneShotDeps {
   claudeBinary?: string;
 }
 
-/** Resolves cwd, Unix identity and auth for a project exactly as the live stream route does. */
+/** The folder, Unix identity and login of a project's call. The login is chosen more strictly than for a session. */
 async function resolveProjectRuntime(projectId: string): Promise<ClaudeOneShotRuntime> {
   const settings = getSystemSettings();
   const cwd = join(settings.sourceCodeRoot, projectId, "repo");
   const identity = ensureProjectUnixIdentity(projectId);
   makeProjectDirectory(identity, cwd);
-  const auth = await resolveClaudeRuntimeAuth({
-    env: withProjectEnv(projectId),
-    uid: identity.uid,
-    gid: identity.gid,
-    cwd
-  });
-  return {
-    cwd,
-    uid: identity.uid,
-    gid: identity.gid,
-    env: withProjectEnv(projectId, auth.env),
-    auth: auth.info
-  };
+  return { cwd, uid: identity.uid, gid: identity.gid, ...resolveOneShotLogin(projectId, identity) };
 }
 
 /**
@@ -344,11 +330,6 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
   const { uid, gid } = runtime;
   let home: PrivateHome | undefined;
   if (!needsProjectHome(input)) {
-    if (!hasEnvironmentLogin(runtime.env)) {
-      // Never the project's home instead: an agent could bring that about by removing the stored token.
-      logger.warn("auth unavailable", { ...context, reason: "the login is only in files of the project's home" });
-      return { ok: false, code: "auth_unavailable", reason: FILE_LOGIN_ONLY };
-    }
     try {
       home = makePrivateHome({ uid, gid });
     } catch (error) {
@@ -429,7 +410,8 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
       if (result.ok) {
         logger.info("one-shot end", { ...context, durationMs, costUsd: result.costUsd, claudeSessionId: result.claudeSessionId });
       } else {
-        logger.warn("one-shot failed", { ...context, durationMs, code: result.code, reason: result.reason });
+        // Not the reason: it can hold Claude's own words. The caller gets it.
+        logger.warn("one-shot failed", { ...context, durationMs, code: result.code, stopReason: result.stopReason });
       }
       resolve(result);
     };

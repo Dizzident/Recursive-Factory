@@ -14,6 +14,7 @@ import { getHostClient, HostRequestError } from "@/lib/agent-host/client";
 import { isLiveState } from "@/lib/agent-host/protocol";
 import { endAuthTerminalSessionsForProject } from "@/lib/claude/auth-terminal-store";
 import { hasProjectJobs } from "@/lib/claude/background-jobs";
+import { forgetProjectLogin } from "@/lib/claude/one-shot-login";
 import { resolveRuntimeSessionsRoot } from "@/lib/claude/runtime-session-log";
 import { deleteRuntimeSession, listRuntimeSessionsForProject } from "@/lib/claude/runtime-session-repo";
 import { destroyRuntimeManager } from "@/lib/claude/session-store";
@@ -158,6 +159,7 @@ const STEPS: Array<[ProjectCleanupStep, (cleanup: ProjectCleanup) => void | Prom
     "home",
     async (cleanup) => {
       if (!cleanup.leave?.home) await removeProjectFolder(cleanup, cleanup.homeRoot, cleanup.homePath);
+      forgetProjectLogin(cleanup.projectId);
     }
   ],
   [

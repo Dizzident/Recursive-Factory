@@ -48,8 +48,9 @@ with `kind` one of `attention | improvement | info`.
 ### Checking the schemas against the real CLI
 
 ```
-npm run smoke:reviewer-schemas              # check only
-npm run smoke:reviewer-schemas -- --record  # also write the fixtures
+npm run smoke:reviewer-schemas -- --isolation-only  # only what the app's one-shot calls load: 2 calls
+npm run smoke:reviewer-schemas                      # that, then the schemas: 8 calls
+npm run smoke:reviewer-schemas -- --record          # the same, and write the fixtures
 ```
 
 **This check is run by a person. Agent sessions must not run it**, with or without `--record`: it makes paid calls that
@@ -62,20 +63,29 @@ It is the only script that is given a Claude login outside the app. The script p
 
 Run it by hand after changing `lib/playbooks/schema.ts`, `doc-change.ts`, `joint-review.ts` or `verdict-schema.ts`, the
 Playbook Reviewer or Feedback Triage collectors, or after a Claude Code upgrade, and before switching on the Owners'
-review workflow. It is not part of `npm test` or CI: it needs a Claude login and costs money.
-It makes seven small Haiku calls (a probe, one per playbook and four for the owners' schemas) with made-up data, each
-capped at $0.05, so about $0.35
-at most (the CLI checks the cap between steps and can overshoot slightly). Claude gets no file, shell or web tool and no
-MCP server; the script stops unless `claude --help` lists the flags it needs and the CLI's own init event confirms this.
-The answers must pass `parsePlaybookReport` with no entry dropped. It checks schema shapes, not tool use or whether a
-full-size prompt fits the production budget.
+review workflow. Run it, or `--isolation-only`, after changing `lib/claude/one-shot.ts` or
+`lib/claude/one-shot-isolation.ts` too. It is not part of `npm test` or CI: it needs a Claude login in the environment
+(`CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`) and costs money. It prints the cost first: 8 small Haiku calls with
+made-up data, each capped at $0.05, so about $0.40 at most, or 2 calls and $0.10 with `--isolation-only` (the CLI checks
+the cap between steps and can overshoot slightly).
+
+Before any paid call it stops unless `claude --help` lists the options the app uses that it documents, and unless the
+installed binary contains the names of the variables and settings that the CLI would ignore without a word (it says so
+when the command is only a launcher and this cannot be checked). Then come two isolation calls
+(`lib/claude/isolation-smoke.ts`), one without tools and one with the read tools, with production's arguments,
+environment and private home, in folders with planted settings, hooks, MCP server, skill, agent, command, `CLAUDE.md` or
+`AGENTS.md`, and git config, and with a planted project home. Each check has its own line, and the first call with a
+failed check is the last one. They do not cover: a call as another Unix user, a reflection that resumes a conversation,
+settings an administrator installs, plugins, or later versions of the CLI. The remaining six calls, one per playbook and
+four for the owners' schemas, get no file, shell or web tool and no MCP server, which the CLI's init event must confirm.
+Their answers must pass the app's parser with no entry dropped. They check schema shapes, not whether a full-size prompt
+fits the production budget.
 
 It refuses to start, with no override, when: it runs as root; `/srv/recursive-factory/data`, `/srv/recursive-factory/logs`
 or `/run/secrets` can be listed or traversed; `SESSION_SECRET`, `APP_ENCRYPTION_KEY`, `GITHUB_CLIENT_SECRET`,
 `GITHUB_TOKEN` or `GH_TOKEN` is set; the repository's `.env` or `/proc/1/environ` can be opened; or a check fails
-unexpectedly. The Claude CLI receives only `HOME`, `PATH`, `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY`, and the fixed
-switches every one-shot gets (`lib/claude/one-shot-isolation.ts`). Its arguments are those of a production call without tools,
-so it also shows whether the installed CLI accepts them.
+unexpectedly. The Claude CLI receives only `PATH`, `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY`, and the home and
+variables every one-shot gets (`isolatedEnv`, `lib/claude/one-shot-isolation.ts`), not your own home.
 
 `--record` writes `result-reviewer-report.json` and `result-triage-report.json` in `tests/fixtures/claude-cli/`, only
 when every case passed. Only the final result object is kept. Account, organization, email, user id, billing and

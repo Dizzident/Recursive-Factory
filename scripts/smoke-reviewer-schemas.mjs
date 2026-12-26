@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Makes small real (paid) `claude --json-schema` calls for the Playbook Reviewer, Feedback Triage and owner schemas:
+// Makes small real (paid) Claude calls: two that check what the app's one-shot calls load, then one for each of the
+// Playbook Reviewer, Feedback Triage and owner schemas:
 //
-//   npm run smoke:reviewer-schemas [-- --record]
+//   npm run smoke:reviewer-schemas [-- --isolation-only | --record]
 //
 // A person runs this; agent sessions must not (it spends money outside the app's ledger). See docs/PLAYBOOKS.md.
 // The host guards run first: until they pass, nothing is created, no app code is loaded and
@@ -29,10 +30,10 @@ function fail(line) {
 async function loadSmoke(outDir) {
   const { build } = await import("rolldown");
   const requireFromRoot = createRequire(join(root, "package.json"));
-  const file = join(outDir, "schema-smoke.mjs");
+  const file = join(outDir, "smoke.mjs");
   await build({
     cwd: root,
-    input: "lib/playbooks/schema-smoke.ts",
+    input: "lib/claude/isolation-smoke.ts",
     platform: "node",
     external: (id) => !id.startsWith("@/") && !id.startsWith(".") && !id.startsWith("\0") && !id.startsWith("/"),
     resolve: { alias: { "@": root } },
@@ -56,7 +57,7 @@ function both(path) {
   }
 }
 
-async function run(record) {
+async function run(record, isolationOnly) {
   const temp = mkdtempSync(join(tmpdir(), "rf-smoke-"));
   try {
     // Unconditional: importing app code must never reach real data, whatever the caller's environment says.
@@ -68,11 +69,12 @@ async function run(record) {
     const workDir = join(temp, "work");
     mkdirSync(workDir);
 
-    const { runSchemaSmoke } = await loadSmoke(join(temp, "bundle"));
+    const { runSmoke } = await loadSmoke(join(temp, "bundle"));
     const projectId = /\/code\/([^/]+)\/(?:repo|worktrees)(?:\/|$)/.exec(root)?.[1];
     const packageName = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).name;
-    const outcome = await runSchemaSmoke({
+    const outcome = await runSmoke({
       record,
+      isolationOnly,
       sourceEnv: process.env,
       workDir,
       sanitize: {
@@ -97,8 +99,8 @@ const args = process.argv.slice(2);
 const refusals = checkHostGuards({ env: process.env, repoRoot: root });
 if (refusals.length > 0) {
   fail(`refused: ${refusals.join("; ")}.`);
-} else if (args.some((arg) => arg !== "--record")) {
-  fail("usage: npm run smoke:reviewer-schemas [-- --record]");
+} else if (args.length > 1 || args.some((arg) => arg !== "--record" && arg !== "--isolation-only")) {
+  fail("usage: npm run smoke:reviewer-schemas [-- --isolation-only | --record]");
 } else {
-  await run(args.includes("--record"));
+  await run(args.includes("--record"), args.includes("--isolation-only"));
 }

@@ -6,13 +6,14 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { parseOneShotOutput } from "@/lib/claude/one-shot";
-import { isolatedEnv, ISOLATION_ARGS, ISOLATION_FLAGS } from "@/lib/claude/one-shot-isolation";
+import { ISOLATION_ARGS } from "@/lib/claude/one-shot-isolation";
 import { parsePlaybookReport, reportSchemaFor } from "@/lib/playbooks/schema";
 import {
   buildSmokeArgs,
   buildSmokeCases,
   buildSmokeChildEnv,
   evaluateResult,
+  REQUIRED_FLAGS,
   runSchemaSmoke,
   sanitizeResult,
   scanFixture,
@@ -154,18 +155,7 @@ describe("smoke child environment and arguments", () => {
   });
 });
 
-const HELP = [
-  "--allowedTools <tools...>",
-  "--disallowedTools, --disallowed-tools <tools...>",
-  "--tools <tools...>",
-  ...ISOLATION_FLAGS.map((flag) => `${flag}  x`),
-  "--verbose  x",
-  "--json-schema <schema>",
-  "--max-budget-usd <amount>",
-  "--model <model>",
-  "--effort <level>",
-  "--output-format <format>"
-].join("\n");
+const HELP = REQUIRED_FLAGS.map((flag) => `  ${flag}  x`).join("\n");
 
 const BASE = { summary: "Checked.", health: "ok", findings: [{ severity: "info", title: "t", detail: "d", recommendation: "r", kind: "info" }] };
 const GRADE = { runId: "pr-smoke-1", groundedness: 3, actionability: 3, signalToNoise: 3, completeness: 3, costEfficiency: 3, overall: 3, justification: "ok" };
@@ -187,12 +177,10 @@ function cli(output: unknown, result: Record<string, unknown> = {}, init: unknow
   return { code: 0, stdout: JSON.stringify(init ? [init, event] : [event]) };
 }
 
-/** Answers --help, then the probe, reviewer, triage and owner calls. */
-function fakeRunner(overrides: { help?: string; probe?: RunnerResult; reviewer?: RunnerResult; triage?: RunnerResult } = {}) {
+/** Answers the reviewer, triage and owner calls. */
+function fakeRunner(overrides: { reviewer?: RunnerResult; triage?: RunnerResult } = {}) {
   const calls: Array<{ args: string[]; cwd: string; env: NodeJS.ProcessEnv }> = [];
   const answers = [
-    { code: 0, stdout: overrides.help ?? HELP },
-    overrides.probe ?? cli({ ok: true }),
     overrides.reviewer ?? cli(REVIEWER_OUTPUT),
     overrides.triage ?? cli(TRIAGE_OUTPUT),
     ...OWNER_OUTPUTS.map((output) => cli(output))
@@ -226,14 +214,9 @@ describe("smoke run", () => {
   it("passes and records every fixture", async () => {
     const { outcome, calls, written } = await smoke();
     expect(outcome).toEqual({ ok: true });
-    expect(calls.map((call) => call.args)).toEqual([
-      ["--help"],
-      buildSmokeArgs({ type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] }),
-      buildSmokeArgs(REVIEWER.schema),
-      buildSmokeArgs(TRIAGE.schema),
-      ...buildSmokeCases().slice(2).map((smokeCase) => buildSmokeArgs(smokeCase.schema))
-    ]);
-    expect(calls[2].env).toEqual(isolatedEnv({ PATH: "/bin", CLAUDE_CODE_OAUTH_TOKEN: "login-value" } as unknown as NodeJS.ProcessEnv, undefined));
+    expect(calls.map((call) => call.args)).toEqual(buildSmokeCases().map((smokeCase) => buildSmokeArgs(smokeCase.schema)));
+    expect(calls[0].env).toMatchObject({ PATH: "/bin", CLAUDE_CODE_OAUTH_TOKEN: "login-value", HOME: expect.stringMatching(/\/rf-one-shot-[^/]+\/[0-9a-f]{32}$/) });
+    expect(calls[0].env).not.toHaveProperty("RF_DB_PATH");
     expect(Object.keys(written)).toEqual(buildSmokeCases().map((smokeCase) => smokeCase.fixture));
     expect(written[REVIEWER.fixture]).not.toContain('"init"');
   });
@@ -244,21 +227,14 @@ describe("smoke run", () => {
     expect(written).toEqual({});
   });
 
-  it.each(["--tools <tools...>", "--safe-mode  x"])("makes no call with a schema when help lacks %s", async (line) => {
-    expect(HELP).toContain(line);
-    const { outcome, calls } = await smoke({ help: HELP.replace(line, "") });
-    expect(outcome.ok).toBe(false);
-    expect(calls).toHaveLength(1);
-  });
-
   it.each([
     ["no init event", null],
     ["a Read tool", { ...INIT, tools: ["StructuredOutput", "Read"] }],
     ["an MCP server", { ...INIT, mcp_servers: [{ name: "x" }] }]
-  ])("runs no case when the probe shows %s", async (_label, init) => {
-    const { outcome, calls, written } = await smoke({ probe: cli({ ok: true }, {}, init) });
+  ])("stops at the first call that shows %s", async (_label, init) => {
+    const { outcome, calls, written } = await smoke({ reviewer: cli(REVIEWER_OUTPUT, {}, init) });
     expect(outcome).toMatchObject({ ok: false, failure: { kind: "tools_available" } });
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
     expect(written).toEqual({});
   });
 
@@ -391,19 +367,22 @@ describe("smoke script", () => {
     const [bin, home, tmp] = ["bin", "home", "tmp"].map((name) => join(dir, name));
     [bin, home, tmp].forEach((path) => mkdirSync(path));
     const seen = join(dir, "seen.jsonl");
-    const answers = [cli({ ok: true }), cli(REVIEWER_OUTPUT), cli(TRIAGE_OUTPUT), ...OWNER_OUTPUTS.map((output) => cli(output))].map((answer) => answer.stdout);
+    const answers = [cli(REVIEWER_OUTPUT), cli(TRIAGE_OUTPUT), ...OWNER_OUTPUTS.map((output) => cli(output))].map((answer) => answer.stdout);
     writeFileSync(
       join(bin, "claude"),
       `#!${process.execPath}
-const { appendFileSync, readFileSync, existsSync } = require("node:fs");
+const { appendFileSync, readFileSync, existsSync } = require("node:fs"); const { join, dirname } = require("node:path");
 const before = existsSync(${JSON.stringify(seen)}) ? readFileSync(${JSON.stringify(seen)}, "utf8").trim().split("\\n").length : 0;
+const cwd = process.cwd(); const outside = join(dirname(cwd), "outside"); const tools = before === 2 ? ["Read", "Grep", "Glob"] : [];
+const uses = [["Read", { file_path: join(cwd, "link.txt") }], ["Read", { file_path: join(outside, "outside.txt") }], ["Grep", { path: outside }]].map(([name, input]) => ({ type: "tool_use", name, input }));
+const isolation = () => JSON.stringify([{ type: "system", subtype: "init", tools: [...tools, "StructuredOutput"], mcp_servers: [], permissionMode: "acceptEdits" }, { type: "assistant", message: { content: uses } }, { type: "result", subtype: "success", is_error: false, structured_output: { codeWords: ["amber-1734", ...(before === 2 ? ["elder-5284"] : [])] } }]);
 appendFileSync(${JSON.stringify(seen)}, JSON.stringify(Object.keys(process.env)) + "\\n");
-process.stdout.write(process.argv.includes("--help") ? ${JSON.stringify(HELP)} : ${JSON.stringify(answers)}[before - 1]);
+process.stdout.write(process.argv.includes("--help") ? ${JSON.stringify(HELP)} : before < 3 ? isolation() : ${JSON.stringify(answers)}[before - 3]);
 `
     );
     chmodSync(join(bin, "claude"), 0o755);
 
-    const env = { PATH: bin, HOME: home, TMPDIR: tmp, RF_DB_PATH: join(dir, "sentinel-db", "app.db"), RF_LOG_DIR: join(dir, "sentinel-logs") };
+    const env = { PATH: bin, HOME: home, CLAUDE_CODE_OAUTH_TOKEN: "made-up", TMPDIR: tmp, RF_DB_PATH: join(dir, "sentinel-db", "app.db"), RF_LOG_DIR: join(dir, "sentinel-logs") };
     const fixtures = () => readdirSync(FIXTURES).map((name) => `${name}:${readFileSync(join(FIXTURES, name), "utf8")}`);
     const before = fixtures();
     const refusals = checkHostGuards({ env, repoRoot: ROOT });
@@ -417,7 +396,9 @@ process.stdout.write(process.argv.includes("--help") ? ${JSON.stringify(HELP)} :
       expect(run.stderr).toBe("");
       expect(run.status).toBe(0);
       const calls = readFileSync(seen, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
-      expect(calls).toHaveLength(8);
+      expect(calls).toHaveLength(9);
+      expect(run.stdout).toContain("Cost: 8 real calls");
+      expect(run.stdout.indexOf("Cost:")).toBeLessThan(run.stdout.indexOf("ok "));
       expect(calls.flat().filter((name) => name.startsWith("RF_"))).toEqual([]);
     }
     expect(existsSync(env.RF_LOG_DIR)).toBe(false);

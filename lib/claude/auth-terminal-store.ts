@@ -7,6 +7,7 @@ import {
   sanitizeClaudeTerminalDebugText,
   writeProjectClaudeOAuthToken
 } from "@/lib/claude/oauth-token-store";
+import { recordProjectLogin } from "@/lib/claude/one-shot-login";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 
 const logger = getLogger("claude.auth-terminal");
@@ -212,6 +213,7 @@ function captureOAuthToken(record: AuthTerminalSessionRecord, chunk: string): vo
       uid: record.uid,
       gid: record.gid
     });
+    recordProjectLogin(record.session.projectId, token);
   } catch (error) {
     // This runs in the terminal's output handler: a throw here would stop the app.
     logger.error("could not store the captured Claude login", {

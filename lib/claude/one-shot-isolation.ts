@@ -3,6 +3,7 @@
 // servers, plugins, skills, custom agents, CLAUDE.md, AGENTS.md, memory) is switched off by the arguments and the
 // environment below, and the CLI gets a new, empty home for each call. A flag the CLI does not know ends the call with an
 // error; nothing here retries without it. What stays open is in docs/security/threat-model.md, Known gaps.
+import { randomBytes } from "node:crypto";
 import { chmodSync, chownSync, mkdirSync, mkdtempSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,6 +39,11 @@ export const ISOLATION_ARGS: readonly string[] = [
 /** The flags among them, for a script that checks `claude --help` before it spends money. */
 export const ISOLATION_FLAGS = ISOLATION_ARGS.filter((arg) => arg.startsWith("--"));
 
+/** Which of `flags` the help text does not list as an option of its own; a mention in a description does not count. */
+export function missingFlags(help: string, flags: readonly string[]): string[] {
+  return flags.filter((flag) => !new RegExp(`^ {0,4}(?:-{1,2}[\\w-]+, )*${flag}(?=[\\s,=<\\[]|$)`, "m").test(help));
+}
+
 /** Matches the tools of every MCP server, which the lists of built-in tools do not name. */
 export const MCP_TOOLS = "mcp__*";
 
@@ -54,8 +60,31 @@ const ISOLATION_ENV: Readonly<Record<string, string>> = {
   CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1"
 };
 
+/**
+ * For the git commands the CLI runs by itself. The call's folder is a checkout whose git config agents can write, and
+ * git runs programs named there (`core.fsmonitor`, filters, hooks). `GIT_DIR` points at nothing, so git finds no
+ * repository and reads no config of one. The rest holds for a git that is given a repository all the same.
+ */
+const GIT_SETTINGS = [
+  ["core.fsmonitor", "false"],
+  ["core.hooksPath", "/dev/null"]
+];
+const GIT_ENV: Readonly<Record<string, string>> = {
+  GIT_DIR: "/dev/null",
+  // The home of a resumed conversation is the project's, with a .gitconfig agents can write.
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_COUNT: String(GIT_SETTINGS.length),
+  ...Object.fromEntries(GIT_SETTINGS.flatMap(([key, value], index) => [[`GIT_CONFIG_KEY_${index}`, key], [`GIT_CONFIG_VALUE_${index}`, value]]))
+};
+
+/**
+ * Names the CLI ignores without a word when it does not know them, unlike a flag. The smoke check looks for them in the
+ * installed CLI (lib/claude/isolation-smoke.ts).
+ */
+export const SILENT_NAMES = [...Object.keys(ISOLATION_ENV), "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_TMPDIR", "pluginConfigs", "instructionFiles", "managed-only", "cc-plugin-agents-md"];
+
 /** Variables through which a login reaches the CLI without a file in the home. */
-const LOGIN_VARIABLES = [
+export const LOGIN_VARIABLES = [
   "CLAUDE_CODE_OAUTH_TOKEN",
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
@@ -64,7 +93,7 @@ const LOGIN_VARIABLES = [
   "CLAUDE_CODE_USE_FOUNDRY"
 ];
 
-/** Whether the login is in the environment. One that is only in files of the project's home does not reach the call. */
+/** Whether the environment holds a login. */
 export function hasEnvironmentLogin(env: NodeJS.ProcessEnv): boolean {
   return LOGIN_VARIABLES.some((name) => Boolean(env[name]?.trim()));
 }
@@ -78,12 +107,13 @@ export interface PrivateHome {
 
 /**
  * A home for one call. The outer folder belongs to the app and is new, so no agent can have put anything in the inner
- * one before the call or can swap it; only the app's user may list the outer one. The inner one belongs to the project's
- * user, who runs the call: another process of that user that learns the path can write into it while the call runs.
+ * one before the call or can swap it. Only the app's user may list the outer one, and the inner name cannot be guessed.
+ * The inner one belongs to the project's user, who runs the call: another process of that user can still learn the path
+ * from the running call's environment (/proc) and write into it.
  */
 export function makePrivateHome(owner: Partial<FileOwner>): PrivateHome {
   const outer = mkdtempSync(join(tmpdir(), "rf-one-shot-"));
-  const dir = join(outer, "home");
+  const dir = join(outer, randomBytes(16).toString("hex"));
   const user: FileOwner = { uid: owner.uid ?? process.getuid?.() ?? 0, gid: owner.gid ?? process.getgid?.() ?? 0 };
   const removeFolders = () => {
     rmdirSync(dir);
@@ -116,6 +146,7 @@ export function isolatedEnv(env: NodeJS.ProcessEnv, home: string | undefined): N
   return {
     ...env,
     ...ISOLATION_ENV,
+    ...GIT_ENV,
     // HOME for the rest the CLI and the programs it starts look up there; CLAUDE_CONFIG_DIR because it would win over HOME.
     ...(home ? { HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), CLAUDE_CODE_TMPDIR: home } : {})
   };

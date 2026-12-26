@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { enqueueBackgroundJob, waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
+import { projectLoginKey, recordProjectLogin } from "@/lib/claude/one-shot-login";
 import { resolveRuntimeSessionSnapshotDir } from "@/lib/claude/runtime-session-log";
 import { listRuntimeSessionsForProject, upsertRuntimeSessionByComposite } from "@/lib/claude/runtime-session-repo";
 import { getDb } from "@/lib/db/connection";
@@ -16,6 +17,7 @@ import {
   getProjectCleanup,
   getSystemSettings,
   connectGithubForUserOrg,
+  readMetadataValue,
   saveProjectCleanup
 } from "@/lib/mock-db";
 import { queuePlanJob } from "@/lib/plan-job";
@@ -100,6 +102,7 @@ function seed(name = "Doomed") {
   host.groups.set(planned.username, planned.gid);
   const remove = (deleteRepositories = false, actorUserId = "u-admin") =>
     deleteProjectWithOptions({ projectId: project.id, actorUserId, projectNameConfirmation: name, deleteRepositories, deleteRemoteRepository: async () => ({ ok: true }) });
+  recordProjectLogin(project.id, "made-up");
   // Needed when the box is checked.
   connectGithubForUserOrg({ userId: "u-admin", githubOrg: "recursive-factory", accessToken: "gho_test" });
   return { id: project.id, ...planned, snapshotDir, remove };
@@ -127,6 +130,7 @@ describe("deleting a project", () => {
     expect(cleanupState(await doomed.remove(true))).toBe("done");
     expect([doomed.homePath, doomed.codePath].map((path) => existsSync(path))).toEqual([false, false]);
     expect(getProjectCleanup(doomed.id)).toBeUndefined();
+    expect(readMetadataValue(projectLoginKey(doomed.id))).toBe("");
     expect(createProject({ name: "Doomed", description: "d", githubOrg: "recursive-factory", createdByUserId: "u-admin" }).id).toBe(doomed.id);
   });
 

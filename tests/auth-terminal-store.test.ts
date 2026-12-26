@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { makePassableTempDir } from "./temp";
+
 interface FakeTerminal {
   pid: number;
   onData: (cb: (chunk: string) => void) => void;
@@ -174,6 +176,29 @@ describe("auth-terminal-store", () => {
     expect(fake.writes).toEqual(["yes"]);
     expect(fake.resizes).toEqual([{ cols: 120, rows: 40 }]);
     expect(fake.kills).toContain("SIGTERM");
+  });
+
+  it("records the token it saves, so that the app's own calls accept it and no other", async () => {
+    vi.stubEnv("RF_USER_HOME_ROOT", makePassableTempDir("rf-auth-homes-"));
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", undefined);
+    vi.stubEnv("ANTHROPIC_API_KEY", undefined);
+    try {
+      const fake = buildFakeTerminal();
+      fakeSpawn.mockReturnValue(fake.terminal);
+      const store = await import("@/lib/claude/auth-terminal-store");
+      const { resolveOneShotLogin } = await import("@/lib/claude/one-shot-login");
+      const { writeProjectClaudeOAuthToken } = await import("@/lib/claude/oauth-token-store");
+      const { ensureProjectUnixIdentity } = await import("@/lib/project-user-runtime");
+      const identity = ensureProjectUnixIdentity("p-saved");
+      const token = `sk-ant-oat01-${"s".repeat(30)}`;
+      store.createOrReuseAuthTerminalSession({ userId: "u-saved", projectId: "p-saved", uid: identity.uid, gid: identity.gid, cwd: "/", env: { HOME: identity.homeDir } as unknown as NodeJS.ProcessEnv });
+      fake.emitData(`Your token: ${token}\r\n`);
+      expect(resolveOneShotLogin("p-saved", identity)).toMatchObject({ auth: { mode: "cli_login" }, env: { CLAUDE_CODE_OAUTH_TOKEN: token } });
+      writeProjectClaudeOAuthToken({ ...identity, token: `sk-ant-oat01-${"p".repeat(30)}` });
+      expect(resolveOneShotLogin("p-saved", identity).auth.mode).toBe("unavailable");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("expires idle sessions and cleans them up", async () => {

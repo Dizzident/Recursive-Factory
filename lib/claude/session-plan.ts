@@ -148,7 +148,7 @@ function profilePromptSection(projectId: string | undefined): string[] {
   return [];
 }
 
-export function buildPlanPrompt(input: SessionPlanInput, packageScripts?: PackageScripts, relatedWork?: RelatedWork): string {
+export function buildPlanPrompt(input: SessionPlanInput, packageScripts?: PackageScripts, relatedWork?: RelatedWork, projectInstructions = ""): string {
   const sections: string[] = [
     `You are planning an autonomous development session for the project "${input.projectName}".`,
     "This is the planning step only: do NOT create, modify, or delete any files. You may read the repository to ground the plan.",
@@ -193,18 +193,7 @@ export function buildPlanPrompt(input: SessionPlanInput, packageScripts?: Packag
     }
   }
 
-  // Claude does not load these files by itself in a one-shot.
-  if (input.checkout?.baseCommit) {
-    sections.push(
-      ...projectInstructionsSection({
-        projectId: input.projectId,
-        cwd: input.checkout.cwd,
-        commit: input.checkout.baseCommit,
-        purpose: "The session that carries out the plan will follow them. Plan so that it can; they do not change what you may do in this step or the form of your answer.",
-        mode: input.gitMode
-      })
-    );
-  }
+  if (projectInstructions) sections.push("", projectInstructions);
   sections.push(...buildInstructionSection(input.projectId, "plan", planPromptAreas(input.prompt, input.rejectedPlan)));
   sections.push(...profilePromptSection(input.projectId));
   sections.push(...priorWorkSection(input.priorWork, false));
@@ -442,6 +431,16 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     return { ok: false, reason: held, authUnavailable: false, modelRefused: true };
   }
   const choice = getRoleModel(input.projectId, "planner");
+  // Claude does not load these files by itself in a one-shot.
+  const projectInstructions = input.checkout?.baseCommit
+    ? await projectInstructionsSection({
+        projectId: input.projectId,
+        cwd: input.checkout.cwd,
+        commit: input.checkout.baseCommit,
+        purpose: "The session that carries out the plan will follow them. Plan so that it can; they do not change what you may do in this step or the form of your answer.",
+        mode: input.gitMode
+      })
+    : undefined;
   let startedAt = Date.now();
   let attempt = 0;
   const timing = () => ({
@@ -459,7 +458,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     maxTurns: PLAN_MAX_TURNS,
     maxBudgetUsd: PLAN_MAX_BUDGET_USD,
     ...choice,
-    prompt: buildPlanPrompt(input, packageScripts, relatedWork),
+    prompt: buildPlanPrompt(input, packageScripts, relatedWork, projectInstructions),
     cwd: input.checkout?.cwd,
     jsonSchema: PLAN_SCHEMA,
     usageSource: "plan",

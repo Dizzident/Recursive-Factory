@@ -1,9 +1,10 @@
 // Real-CLI smoke check of the reviewer and triage output schemas (scripts/smoke-reviewer-schemas.mjs, see
-// docs/PLAYBOOKS.md). The run gives Claude no file, shell or web tool, and checks that before any case runs.
+// docs/PLAYBOOKS.md). These calls give Claude no file, shell or web tool, and each is checked for that. What a call may
+// load is checked before them, in lib/claude/isolation-smoke.ts.
 import { spawn } from "node:child_process";
 
 import { buildOneShotArgs, parseOneShotOutput } from "@/lib/claude/one-shot";
-import { isolatedEnv, ISOLATION_FLAGS } from "@/lib/claude/one-shot-isolation";
+import { isolatedEnv, ISOLATION_FLAGS, makePrivateHome } from "@/lib/claude/one-shot-isolation";
 import { redactClaudeOAuthTokens } from "@/lib/claude/oauth-token-store";
 import { isSecretKey, redactTokenShapes } from "@/lib/logging/redaction-patterns";
 import { JOINT_CHAIR_SCHEMA, JOINT_REPLY_SCHEMA, JOINT_REVIEW_SCHEMA, parseJointChair, parseJointReply, parseJointReview } from "@/lib/playbooks/joint-review";
@@ -15,10 +16,14 @@ import { stripAppSecrets } from "@/lib/project-user-runtime";
 
 const CHILD_ENV_NAMES = ["HOME", "PATH", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
 const LOGIN_ENV_NAMES = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
-const REQUIRED_FLAGS = [...ISOLATION_FLAGS, "--tools", "--verbose", "--json-schema", "--max-budget-usd", "--model", "--effort", "--disallowedTools", "--output-format"];
-const STRUCTURED_OUTPUT_TOOL = "StructuredOutput";
+export const REQUIRED_FLAGS = [
+  ...ISOLATION_FLAGS,
+  ...["--tools", "--allowedTools", "--disallowedTools", "--append-system-prompt", "--json-schema", "--max-budget-usd"],
+  ...["--model", "--effort", "--no-session-persistence", "--output-format", "--verbose"]
+];
+export const STRUCTURED_OUTPUT_TOOL = "StructuredOutput";
 const CALL_TIMEOUT_MS = 180_000;
-const LIMITS = { maxTurns: 5, maxBudgetUsd: 0.05, model: "haiku", effort: "low" as const };
+export const LIMITS = { maxTurns: 5, maxBudgetUsd: 0.05, model: "haiku", effort: "low" as const };
 
 /** Only these variables reach the Claude CLI; process.env is never passed on. */
 export function buildSmokeChildEnv(source: Record<string, string | undefined>): NodeJS.ProcessEnv {
@@ -142,6 +147,7 @@ export type SmokeFailureKind =
   | "budget"
   | "turn_limit"
   | "auth"
+  | "not_isolated"
   | "missing_output"
   | "dropped_entries"
   | "timeout"
@@ -152,7 +158,7 @@ export interface SmokeFailure {
   message: string;
 }
 
-function failure(kind: SmokeFailure["kind"], message: string): SmokeFailure {
+export function failure(kind: SmokeFailure["kind"], message: string): SmokeFailure {
   return { kind, message: oneLine(redactClaudeOAuthTokens(message), 200) };
 }
 
@@ -193,13 +199,28 @@ export const spawnRunner: SmokeRunner = (command, args, { env, cwd, stdin }) =>
     child.stdin.end(stdin);
   });
 
-type Json = Record<string, unknown>;
+/** One call as production starts it: a private home, and the environment from lib/claude/one-shot-isolation.ts. */
+export async function callIsolated(
+  runner: SmokeRunner,
+  command: string,
+  args: string[],
+  { env, cwd, stdin }: { env: NodeJS.ProcessEnv; cwd: string; stdin: string }
+): Promise<RunnerResult & { privateHome: string }> {
+  const home = makePrivateHome({});
+  try {
+    return { ...(await runner(command, args, { env: isolatedEnv(env, home.dir), cwd, stdin })), privateHome: home.dir };
+  } finally {
+    await home.remove();
+  }
+}
+
+export type Json = Record<string, unknown>;
 
 function isObject(value: unknown): value is Json {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function parseEvents(stdout: string): Json[] {
+export function parseEvents(stdout: string): Json[] {
   try {
     const parsed: unknown = JSON.parse(stdout.trim());
     return (Array.isArray(parsed) ? parsed : [parsed]).filter(isObject);
@@ -226,7 +247,7 @@ function checkInit(events: Json[]): SmokeFailure | undefined {
 }
 
 /** Turns one call into the CLI's final result object, or into a failure that carries no CLI text. */
-function readCall(call: RunnerResult): { ok: true; result: Json } | { ok: false; failure: SmokeFailure } {
+export function readCall(call: RunnerResult, checkEvents: (events: Json[]) => SmokeFailure | undefined = checkInit): { ok: true; result: Json } | { ok: false; failure: SmokeFailure } {
   const fail = (kind: SmokeFailureKind, message: string) => ({ ok: false as const, failure: failure(kind, message) });
   if (call.failedToStart) {
     return fail("cli_error", "Could not start the claude command.");
@@ -239,7 +260,7 @@ function readCall(call: RunnerResult): { ok: true; result: Json } | { ok: false;
   if (!result) {
     return fail("cli_error", `Claude exited with code ${String(call.code)} without a result.`);
   }
-  const init = checkInit(events);
+  const init = checkEvents(events);
   if (init) {
     return { ok: false, failure: init };
   }
@@ -408,28 +429,15 @@ export interface SmokeOptions {
   command?: string;
 }
 
-export async function runSchemaSmoke(options: SmokeOptions): Promise<{ ok: true } | { ok: false; failure: SmokeFailure }> {
+export type SmokeOutcome = { ok: true } | { ok: false; failure: SmokeFailure };
+
+/** One call per schema. Call it through `runSmoke` (lib/claude/isolation-smoke.ts), which first checks what costs nothing. */
+export async function runSchemaSmoke(options: SmokeOptions): Promise<SmokeOutcome> {
   const runner = options.runner ?? spawnRunner;
   const command = options.command ?? "claude";
-  const env = isolatedEnv(buildSmokeChildEnv(options.sourceEnv), undefined);
-  const call = (args: string[], stdin: string) => runner(command, args, { env, cwd: options.workDir, stdin });
+  const env = buildSmokeChildEnv(options.sourceEnv);
+  const call = (args: string[], stdin: string) => callIsolated(runner, command, args, { env, cwd: options.workDir, stdin });
   const stop = (result: SmokeFailure) => ({ ok: false as const, failure: result });
-
-  const help = await call(["--help"], "");
-  const missing = REQUIRED_FLAGS.filter((flag) => !new RegExp(`(^|[\\s,])${flag}(?=[\\s,<=]|$)`, "m").test(help.stdout));
-  if (help.code !== 0 || missing.length > 0) {
-    return stop(failure("cli_error", `claude --help failed or lacks: ${missing.join(" ") || "nothing"}.`));
-  }
-
-  const probeSchema = { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] };
-  const probe = readCall(await call(buildSmokeArgs(probeSchema), 'Schema check. Return "ok" set to true.'));
-  if (!probe.ok) {
-    return stop(probe.failure);
-  }
-  if (!isObject(probe.result.structured_output)) {
-    return stop(failure("missing_output", "probe: structured output did not work without tools."));
-  }
-  options.report("probe: ok (no tools, no MCP servers)");
 
   const loginValues = LOGIN_ENV_NAMES.map((name) => env[name] ?? "");
   const fixtures: Array<{ fileName: string; content: string }> = [];
