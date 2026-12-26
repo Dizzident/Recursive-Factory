@@ -3,7 +3,7 @@
  * tests/host-updater-harness.ts. What a cut at every single step leaves is in tests/host-updater-cuts.ts.
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -34,6 +34,7 @@ import {
   lastUpdate,
   logText,
   newer,
+  notices,
   now,
   origin,
   outcome,
@@ -961,6 +962,33 @@ describe("every way a pass ends leaves a report", () => {
     expect(outcome()).toBe("nothing_running");
     expect(docker().ups ?? []).toEqual([]);
     expect(docker().backups).toEqual([]);
+    // The person learns it outside the app: a desktop notice, at most one an hour.
+    expect(notices()).toEqual([{ a: expect.arrayContaining(["--urgency=critical", "Recursive Factory is not running"]), bus: expect.stringMatching(/^unix:path=\/run\/user\/\d+\/bus$/) }]);
+    setNow(START + 30 * 60);
+    expect(run().status).toBe(3);
+    expect(notices()).toHaveLength(1);
+    setNow(START + 61 * 60);
+    expect(run().status).toBe(3);
+    expect(notices()).toHaveLength(2);
+  });
+
+  it("refuses a copy of .env in the deploy checkout, or a link to another file than ENV_FILE", () => {
+    install();
+    newer();
+    const env = join(checkout, ".env");
+    renameSync(env, at("moved-link"));
+    writeFileSync(env, "SESSION_SECRET=copy\n", { mode: 0o600 });
+    expect(run().status).toBe(1);
+    expect(outcome()).toBe("check_failed");
+    expect(logText()).toContain("never a copy");
+    expect(run(["--record-deployed", deployedSha]).err).toContain("never a copy");
+    renameSync(env, at("copy.env"));
+    symlinkSync(at("copy.env"), env);
+    expect(run().status).toBe(1);
+    expect(docker().backups).toEqual([]);
+    // Without ENV_FILE a link is enough; a copy never is.
+    writeConfig({ ENV_FILE: undefined });
+    expect(pass()).toBe("up_to_date");
   });
 });
 

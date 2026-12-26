@@ -92,6 +92,7 @@ BRANCH=main
 FACTORY_PROJECT_ID=p-recursive-factory
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/recursive-factory-updater"
 DATA_DIR=""
+ENV_FILE=""
 REMOTE_URL=""
 API_URL=https://api.github.com
 IMAGE_REPO=recursive-factory
@@ -111,7 +112,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   key="${BASH_REMATCH[1]}"
   value="${BASH_REMATCH[2]}"
   case "$key" in
-    DEPLOY_CHECKOUT | STATE_DIR | DATA_DIR) [[ "$value" =~ ^/[A-Za-z0-9._/-]+$ && "$value" != *..* ]] || die "$key must be an absolute path" ;;
+    DEPLOY_CHECKOUT | STATE_DIR | DATA_DIR | ENV_FILE) [[ "$value" =~ ^/[A-Za-z0-9._/-]+$ && "$value" != *..* ]] || die "$key must be an absolute path" ;;
     COMPOSE_PROJECT) [[ "$value" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "COMPOSE_PROJECT is not a compose project name" ;;
     GITHUB_REPO) [[ "$value" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$ ]] || die "GITHUB_REPO must be owner/name" ;;
     HOST_PORT) [[ "$value" =~ ^[1-9][0-9]{0,4}$ ]] || die "HOST_PORT is not a port" ;;
@@ -172,6 +173,16 @@ fi
 STATUS_DIR="$DATA_DIR/updater-status"
 if [[ -d "$DATA_DIR" && ! -L "$DATA_DIR" && ! -e "$STATUS_DIR" && ! -L "$STATUS_DIR" ]]; then mkdir -m 700 -- "$STATUS_DIR"; fi
 private_to_us "$DATA_DIR" && private_to_us "$STATUS_DIR" || die "DATA_DIR and its updater-status folder must be folders of this user that others cannot write: $DATA_DIR"
+# Compose reads the one .env that exists: in the deploy checkout only a link to ENV_FILE (when set), never a copy, so
+# that no secret lies in two places and a change to the live file counts.
+env_link_ok() {
+  local env="$DEPLOY_CHECKOUT/.env"
+  if [[ -n "$ENV_FILE" ]]; then
+    [[ -L "$env" && "$(readlink -- "$env")" == "$ENV_FILE" && -f "$ENV_FILE" && ! -L "$ENV_FILE" ]] && private_to_us "$ENV_FILE"
+  else
+    [[ -L "$env" || ! -e "$env" ]]
+  fi
+}
 # The mounted folders are this user's and never links: looked at again before every container starts.
 mounts_ok() {
   private_to_us "$DATA_DIR" && private_to_us "$STATUS_DIR" || return 1
@@ -851,7 +862,23 @@ conclude() {
 nothing_running() {
   report nothing_running
   echo "host-updater: no version of the app is running; a person must deploy by hand (docs/HOST_UPDATER.md)" >&2
+  desktop_notice "Recursive Factory is not running" "No version of the app runs, and the updater starts none by itself. A person deploys by hand: docs/HOST_UPDATER.md."
   exit 3
+}
+# A notice on the desktop of this account, outside the app, for when the app cannot show one: at most one an hour.
+# Best effort: without notify-send or a desktop session nothing is shown, and the unit's failure and the log remain.
+desktop_notice() { # <title> <text>
+  local t last
+  t="$(now)"
+  last="$(number notified)"
+  ((t < last || t - last >= 3600)) || return 0
+  put notified "$t"
+  if ! command -v notify-send >/dev/null 2>&1; then
+    log "no notify-send on this server: no desktop notice"
+    return 0
+  fi
+  clean DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus" timeout 10 notify-send --urgency=critical --app-name="Recursive Factory" -- "$1" "$2" >/dev/null 2>&1 ||
+    log "the desktop notice could not be shown"
 }
 
 # Back to the earlier version, step by step, each step safe to repeat: the newer version holds new tasks while it still
@@ -1186,6 +1213,7 @@ case "$command" in
     sha="$(resolve "$argument")"
     [[ "$(git_ rev-parse --quiet --verify HEAD)" == "$sha" ]] || die "the deploy checkout is not at $sha: check it out there first"
     [[ -z "$(git_ status --porcelain --untracked-files=normal)" ]] || die "the deploy checkout is not clean"
+    env_link_ok || die "the deploy checkout's .env must be a link to ENV_FILE (or, without ENV_FILE, a link or absent), never a copy"
     app="$(container_of app)" && app_image="$(image_of "$app")" || die "no running app container in the compose project"
     host="$(container_of agent-host)" && host_image="$(image_of "$host")" || die "no running agent-host container in the compose project"
     docker_ 60 tag "$app_image" "$(tag_of "$app_image")" >/dev/null && docker_ 60 tag "$host_image" "$(tag_of "$host_image")" >/dev/null || die "the running images could not be tagged"
@@ -1248,6 +1276,7 @@ fi
 [[ "$(git_ rev-parse --quiet --verify HEAD)" == "$REC_COMMIT" ]] || die "the deploy checkout is not at the recorded version $REC_COMMIT"
 status="$(git_ status --porcelain --untracked-files=normal)" || die "git status failed in the deploy checkout"
 [[ -z "$status" ]] || die "the deploy checkout is not clean"
+env_link_ok || die "the deploy checkout's .env must be a link to ENV_FILE (or, without ENV_FILE, a link or absent), never a copy"
 
 
 if ! git_ fetch --quiet --no-tags --no-recurse-submodules "$REMOTE_URL" "+refs/heads/$BRANCH:refs/updater/$BRANCH"; then

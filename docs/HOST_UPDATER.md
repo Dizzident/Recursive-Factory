@@ -20,7 +20,8 @@ This is the riskiest update: it is done by hand, once, by the operator. Today th
    ```bash
    git clone https://github.com/<owner>/Recursive-Factory.git ~/rf-deploy
    git -C ~/rf-deploy checkout --detach C
-   ln -s /home/josh/Recursive-Factory/.env ~/rf-deploy/.env   # one .env, unchanged; compose reads it
+   ln -s /home/josh/Recursive-Factory/.env ~/rf-deploy/.env   # one .env, unchanged; compose reads it through the link
+   stat -c '%U %a' /home/josh/Recursive-Factory/.env         # must be your account, and not writable by group or others
    chmod go-w ~/rf-deploy ~/rf-deploy/.git
    ```
 4. **The status folder.** Docker created `/home/josh/Recursive-Factory/.data/updater-status` as root when the app started, so the updater cannot write it. It is empty; replace it with one of your own (`.data` is yours, so no root is needed). Do this right before the deploy in step 5, which mounts the new folder:
@@ -48,6 +49,7 @@ This is the riskiest update: it is done by hand, once, by the operator. Today th
    ```
    DEPLOY_CHECKOUT=/home/josh/rf-deploy
    DATA_DIR=/home/josh/Recursive-Factory/.data
+   ENV_FILE=/home/josh/Recursive-Factory/.env
    COMPOSE_PROJECT=P
    GITHUB_REPO=<owner>/Recursive-Factory
    HOST_PORT=3100
@@ -76,6 +78,7 @@ This is the riskiest update: it is done by hand, once, by the operator. Today th
 | `GITHUB_REPO` | `owner/name` on GitHub, for the CI results (read without a credential: the repository is public) | required |
 | `HOST_PORT` | the app's port (`RF_HOST_PORT` in `.env`); the login page is checked on `127.0.0.1` there | required |
 | `DATA_DIR` | the host folder with `logs`, `updater-status` and `deploy.lock`; must exist, belong to this account and not be writable by others | `<DEPLOY_CHECKOUT>/.data` |
+| `ENV_FILE` | the one `.env` compose reads; `<DEPLOY_CHECKOUT>/.env` must then be a link to exactly this path, and the file must belong to this account and not be writable by others. Without it, `.env` in the checkout may only be a link or absent. A copy is always refused | none |
 | `BRANCH` | the branch the server deploys from | `main` |
 | `REMOTE_URL` | where `main` is fetched from, without a credential | `https://github.com/<GITHUB_REPO>.git` |
 | `FACTORY_PROJECT_ID` | the factory's own project | `p-recursive-factory` |
@@ -136,13 +139,13 @@ The timer looks every 5 minutes. When `main` has a newer commit:
 
 ## When something fails
 
-Any failed check goes back: the newer version holds new tasks in every project, the app stops (if it does not stop, the database is left alone and updates stop), the checkout goes back to the earlier commit, the database goes back to the backup **only if its data version changed** (what the newer version wrote is kept as `backups/failed-<time>-<commit>.sqlite` in the data volume, and never deleted by the updater), the earlier image writes the holds into the database, the earlier app starts with new tasks held, the earlier agent host comes back if the new one may have replaced it, and the network check runs again. If the database cannot be put back, the earlier image's own script does not hold new tasks in every project (exit 0, tried twice), or the earlier version does not start, the newer version starts again with its holds written first, so that one of them runs, and updates stop. If its holds cannot be written or it does not start either, no version runs: the pass reports `nothing_running` and fails, so `systemctl --user status recursive-factory-updater` shows it failed with the reason in the journal, and later passes start nothing until a person deploys by hand. The page lists the update with its reason, and one notice says what happened and what to do. The commit is never tried again by itself. A cut at any step (crash, restart, power cut) is finished or undone by the next pass.
+Any failed check goes back: the newer version holds new tasks in every project, the app stops (if it does not stop, the database is left alone and updates stop), the checkout goes back to the earlier commit, the database goes back to the backup **only if its data version changed** (what the newer version wrote is kept as `backups/failed-<time>-<commit>.sqlite` in the data volume, and never deleted by the updater), the earlier image writes the holds into the database, the earlier app starts with new tasks held, the earlier agent host comes back if the new one may have replaced it, and the network check runs again. If the database cannot be put back, the earlier image's own script does not hold new tasks in every project (it must end with 0; it is tried twice), or the earlier version does not start, the newer version starts again with its holds written first, so that one of them runs, and updates stop. If its holds cannot be written or it does not start either, no version runs: the pass reports `nothing_running` and fails, a critical desktop notice "Recursive Factory is not running" appears on this account's desktop (`notify-send`, at most one an hour, while a desktop session runs), `systemctl --user status recursive-factory-updater` shows it failed with the reason in the journal, and later passes start nothing until a person deploys by hand. The page lists the update with its reason, and one notice says what happened and what to do. The commit is never tried again by itself. A cut at any step (crash, restart, power cut) is finished or undone by the next pass.
 
 | Message (outcome) | What to do |
 |---|---|
 | The last update failed … (`rolled_back`) | Read the notice. New tasks are held in every project: release the hold on the Autonomy page once you have looked. If the database was put back, records written by the newer version are only in the saved copy. A newer commit on `main` is tried by itself. |
 | Automatic updates stopped after three failed updates (`stopped_after_failures`) | Find out why, then `recursive-factory-updater --clear-failures`. After a failed rollback, first check that the app runs and which version (`docker compose ps`), deploy by hand if needed, then `--record-deployed`. |
-| No version of the app was running (`nothing_running`) | Deploy by hand (above), then `--record-deployed`. The updater starts nothing by itself. |
+| No version of the app was running (`nothing_running`; also a desktop notice "Recursive Factory is not running", at most hourly) | Deploy by hand (above), then `--record-deployed`. The updater starts nothing by itself. |
 | … changes files that run on the server itself (`needs_person`) | Read the change: `git -C ~/rf-deploy diff <recorded>..<commit> -- 'docker-compose*.yml' 'compose*.yml' 'Dockerfile*' .dockerignore '.env*' '*/.env*' scripts .github .data`, and `git -C ~/rf-deploy diff --raw <recorded>..<commit> \| grep -E ' (120000\|160000) '` for links and submodules. A link or anything tracked under `.data` should be refused. If you accept it: `recursive-factory-updater --accept <commit>`. Even then nothing starts while a mounted folder is a link or others can write it (`unsafe_mounts`). |
 | A deploy by hand is running (`hand_deploy_running`) | Nothing: the updater waits until the deploy lock is free. If it stays, find the process that holds `DATA_DIR/deploy.lock` (`fuser`). |
 | The running version was changed by hand (`hand_deploy_seen`) | `--record-deployed <commit>` after making the checkout match. |

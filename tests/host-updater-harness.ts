@@ -125,6 +125,7 @@ export const dockerCalls = () =>
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line) as { a: string[]; app?: string; host?: string; env: string[] });
+export const notices = () => (existsSync(at("notify.log")) ? readFileSync(at("notify.log"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { a: string[]; bus?: string }) : []);
 export const curlCalls = () => (existsSync(at("curl.log")) ? readFileSync(at("curl.log"), "utf8").split("\n").filter(Boolean) : []);
 export const now = () => Number(readFileSync(at("now"), "utf8"));
 export const setNow = (seconds: number) => writeFileSync(at("now"), `${seconds}\n`);
@@ -165,8 +166,8 @@ export function listedRuns(...runs: Run[]): void {
   writeFileSync(at("runs.json"), saved);
 }
 
-export function writeConfig(extra: Record<string, string> = {}): void {
-  const values: Record<string, string> = {
+export function writeConfig(extra: Record<string, string | undefined> = {}): void {
+  const values: Record<string, string | undefined> = {
     DEPLOY_CHECKOUT: checkout,
     COMPOSE_PROJECT: "recursive-factory",
     GITHUB_REPO: "example/factory",
@@ -175,9 +176,10 @@ export function writeConfig(extra: Record<string, string> = {}): void {
     REMOTE_URL: origin,
     WATCH_MINUTES: "3",
     SCHEDULER_WAIT_SECONDS: "120",
+    ENV_FILE: at("live.env"),
     ...extra
   };
-  writeFileSync(at("updater.conf"), `# test\n${Object.entries(values).map(([key, value]) => `${key}=${value}`).join("\n")}\n`);
+  writeFileSync(at("updater.conf"), `# test\n${Object.entries(values).filter(([, value]) => value !== undefined).map(([key, value]) => `${key}=${value}`).join("\n")}\n`);
   chmodSync(at("updater.conf"), 0o600);
 }
 
@@ -377,7 +379,8 @@ if (a[0] === "image" && a[1] === "rm") {
 fail();
 `
   );
-  for (const name of ["date", "sleep", "curl", "docker"]) chmodSync(at("bin", name), 0o755);
+  writeFileSync(at("bin", "notify-send"), `#!${node}\nrequire("fs").appendFileSync(${JSON.stringify(at("notify.log"))}, JSON.stringify({ a: process.argv.slice(2), bus: process.env.DBUS_SESSION_BUS_ADDRESS }) + "\\n");\n`);
+  for (const name of ["date", "sleep", "curl", "docker", "notify-send"]) chmodSync(at("bin", name), 0o755);
 }
 
 /** A fresh server: origin with one commit, the checkout at it, the old app and agent host running, the fakes. */
@@ -403,7 +406,9 @@ export function setupUpdater(): void {
   expect(cloned.status, cloned.stderr).toBe(0);
   gitIn(checkout, "checkout", "-q", "--detach", deployedSha);
   chmodSync(checkout, 0o755);
-  writeFileSync(join(checkout, ".env"), "SESSION_SECRET=planted-env-secret\n");
+  // The live .env lives elsewhere; the deploy checkout has a link to it (ENV_FILE), never a copy.
+  writeFileSync(at("live.env"), "SESSION_SECRET=planted-env-secret\n", { mode: 0o600 });
+  symlinkSync(at("live.env"), join(checkout, ".env"));
   fakes();
   writeFileSync(at("updater.sh"), source.replace("FIXED_PATH=/usr/local/sbin", `FIXED_PATH=${at("bin")}:/usr/local/sbin`));
   chmodSync(at("updater.sh"), 0o755);
