@@ -1133,6 +1133,9 @@ export interface DecisionRecord {
   answer?: { optionId: string; text?: string; /** Whether `text` was cut before it was stored; absent on older answers. */ textCut?: boolean; answeredByUserId: string; answeredAt: string; outcome?: string };
 }
 
+/** Characters an earlier wording's title, detail and recommendation may hold together; a longer detail is cut with `…`. */
+export const MAX_ATTENTION_VERSION_CHARS = 2000;
+
 export interface AttentionItem {
   id: string;
   /** Absent on playbook items ("info"); "decision" items are asked of the user and answered, not acknowledged. */
@@ -1152,6 +1155,8 @@ export interface AttentionItem {
   acknowledgedByUserId?: string;
   /** A notice the app raises for a playbook (digest, run that did not finish); ordinary findings never fold into it. */
   appNotice?: boolean;
+  /** Names the condition on one of the app's own alerts (`disk/data`), so a repeat updates it. Never on a playbook's item. */
+  key?: string;
   /** The shown text was redacted when it was stored, so it is not redacted again on its way into `history`. */
   textRedacted?: boolean;
   /** Runs that raised this item, counting from 1; absent means once. */

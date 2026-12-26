@@ -1,4 +1,4 @@
-# 0052. Security's verdict can clear a change-log line that says weaken or loosen
+# 0053. Security's verdict can clear a change-log line that says weaken or loosen
 
 - Status: accepted
 - Date: 2026-12-25
@@ -17,6 +17,6 @@ A line of `docs/security/change-log.md` saying "weaken" or "loosen" asked a pers
 
 ## Consequences
 
-- A wrong or steered answer lets a loosening through without a person (threat-model gap 88). This is a weakening.
+- A wrong or steered answer lets a loosening through without a person (threat-model gap 89). This is a weakening.
 - Security's prompt gets a new text channel: notes and question lines of those decisions. This is a weakening in part.
 - Large or redacted changes, and reviews whose notes or earlier rounds are long, still ask.
