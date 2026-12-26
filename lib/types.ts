@@ -1,6 +1,15 @@
 import type { OutcomeComparison } from "@/lib/playbooks/proposals";
 export type UserRole = "standard" | "power_user" | "admin";
 
+/**
+ * Who an account stands for: a person, the operator (an AI that runs the factory for the project owner) or an in-app
+ * delegate. Only a person's account can sign in. No screen or action changes it.
+ */
+export type AccountKind = "person" | "operator" | "delegate";
+
+/** What a record says about who acted: an account's kind, the app itself, or an id that no account has. */
+export type ActorKind = AccountKind | "app" | "unknown";
+
 export interface User {
   id: string;
   username: string;
@@ -8,6 +17,7 @@ export interface User {
   passwordHash: string;
   githubUsername?: string;
   role: UserRole;
+  kind: AccountKind;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -1132,7 +1142,7 @@ export interface DecisionRecord {
   reasonCodes?: string[];
   /** Whether every owner approved. No code writes it: missing means unknown, never yes. */
   ownersAllApproved?: boolean;
-  answer?: { optionId: string; text?: string; /** Whether `text` was cut before it was stored; absent on older answers. */ textCut?: boolean; answeredByUserId: string; answeredAt: string; outcome?: string };
+  answer?: { optionId: string; text?: string; /** Whether `text` was cut before it was stored; absent on older answers. */ textCut?: boolean; answeredByUserId: string; /** Set by the store from the account, never by the caller; absent on answers from before it was recorded. */ answeredByKind?: ActorKind; answeredAt: string; outcome?: string };
 }
 
 /** Characters an earlier wording's title, detail and recommendation may hold together; a longer detail is cut with `…`. */
@@ -1257,8 +1267,10 @@ export interface InterventionPolicy {
 export interface AutopilotAuditEntry {
   id: string;
   projectId: string;
-  /** "autopilot", or the user id of the human who decided. */
+  /** "autopilot", or the user id of the account that acted. */
   actor: string;
+  /** Set by the store from the account, never by the caller; absent on entries from before it was recorded. */
+  actorKind?: ActorKind;
   ruleId: string;
   kind: "automatic" | "decision_requested" | "decision_answered" | "blocked" | "recorded";
   summary: string;

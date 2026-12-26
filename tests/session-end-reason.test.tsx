@@ -357,6 +357,26 @@ describe("counts", () => {
     expect(await read()).toEqual(before);
   });
 
+  it("differ between the project's success rate and the sessions playbook", async () => {
+    const collected = () => collectSessions({ project: { id: PROJECT }, playbook: { windowHours: 24 }, now: new Date() } as never);
+    const rate = async () => renderToStaticMarkup(await ProjectOverviewPage({ params, searchParams: Promise.resolve({}) })).match(/Success Rate[\s\S]{0,200}?>(\d+%|—)</)?.[1];
+    const failures = () => Number(/(\d+) failed while working/.exec(collected())![1]);
+    const start = failures();
+
+    // The demo project's one finished session and no failure yet.
+    const before = await rate();
+    await rejectedOnPage();
+    const afterRejection = await rate();
+    expect(afterRejection).not.toBe(before);
+    expect(failures()).toBe(start);
+    expect(collected()).toContain("closed_without_work=1");
+
+    await stopped();
+    expect(await rate()).not.toBe(afterRejection);
+    expect(failures()).toBe(start + 1);
+    expect(collected()).toContain("closed_without_work=1");
+  });
+
   it("carries the label to the project overview and the new-session page", async () => {
     const id = await rejectedOnPage();
     expect(getSessionById(id)?.endReason).toBe("rejected");
@@ -415,7 +435,7 @@ describe("the reply to a Stop", () => {
   });
 });
 
-describe("the upgrade to 33", () => {
+describe("the upgrade to 34", () => {
   /** A failed session with a release record, as before the reason was stored. */
   function old(fields: Partial<Session> = {}, record: { actor?: string; ruleId?: string; kind?: string; summary?: string; ref?: string } = {}) {
     const id = errored();
@@ -436,7 +456,7 @@ describe("the upgrade to 33", () => {
   }
   const clearReflection = (id: string) => void patchSession(id, { reflectionStatus: undefined } as never);
   const upgrade = () => {
-    writeMetadataValue("data_schema_version", "32");
+    writeMetadataValue("data_schema_version", "33");
     runDataUpgrades();
     expect(getDataSchemaVersionForTests()).toBe(CURRENT_DATA_SCHEMA_VERSION);
   };

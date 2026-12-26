@@ -1242,6 +1242,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-925: a plan a person rejected reads "Rejected" and a Stop from a question reads "Stopped" (badge, banner, Status filter), naming nobody; failure counts unchanged (`tests/session-end-reason.test.tsx`).
 - [ ] it-925 later (needs a person's approval, gate code): labels for owners' send-backs and interrupted planning with their backfill (`lib/autonomy/dispatcher.ts`), the two "Stop this work" descriptions in `lib/autonomy/finished-work.ts`, and the workflow summaries in `lib/workflows/steps/delivery.ts`.
+## Account kinds and the operator's own account (built directly, 2026-12-25)
+
+- [x] Accounts are a person's, the operator's or a delegate's; `u-operator` cannot sign in and answers no question about going over the budget, changing the policy, or giving a playbook a larger budget or a more frequent schedule, and each decision answer and audit entry records the kind of account (data schema 33, `docs/decisions/0053-account-kinds.md`).
+- [ ] Later steps: must-ask answers count only from a person's account, and code that speaks of a person's approval reads the recorded kind (threat-model gap 89).
 ## it-928: a repeated disk notice updates the open one (s-1568, 2026-12-25)
 
 - [x] it-928 (keys): the app's disk alert passes a key to `createAttentionItem` and updates one open item per filesystem in place

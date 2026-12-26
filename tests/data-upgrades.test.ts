@@ -263,6 +263,7 @@ describe("v15: the Security owner reviews lib/git-network.ts", () => {
 
     getDb().prepare("DELETE FROM records").run();
     upgradeFromV14();
-    expect(getDb().prepare("SELECT COUNT(*) AS count FROM records").get()).toEqual({ count: 0 });
+    // The operator's account (v33) is the only record a later step adds.
+    expect(getDb().prepare("SELECT type, id FROM records").all()).toEqual([{ type: "user", id: "u-operator" }]);
   });
 });

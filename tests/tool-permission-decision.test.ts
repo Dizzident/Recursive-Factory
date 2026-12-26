@@ -27,6 +27,7 @@ import { getDb } from "@/lib/db/connection";
 import {
   createSession,
   findDecisionByKey,
+  inviteUser,
   listAttentionItems,
   listAutopilotAudit,
   pageAttentionItems,
@@ -230,7 +231,7 @@ describe("raising the question", () => {
 describe("who may answer", () => {
   it("only the conversation's owner, not another member or an administrator", async () => {
     const { c, item } = await asked();
-    for (const stranger of [OTHER, ADMIN, user("u-nobody", "admin")]) {
+    for (const stranger of [OTHER, ADMIN, inviteUser("outsider@t.invalid", "admin")]) {
       expect(canAnswerDecision(stranger, item)).toBe(false);
       expect(await answer(item, stranger)).toEqual({ ok: false, error: "forbidden" });
       expect((await browserAnswer(c, false, stranger)).status).toBe(403);

@@ -45,6 +45,12 @@ export const END_SENTENCES: Record<NonNullable<Session["endReason"]>, string> = 
   stopped: "It was stopped."
 };
 
+/** The session page header's line, for the same two. */
+export const END_STEP_SENTENCES: Record<NonNullable<Session["endReason"]>, string> = {
+  rejected: "No step in progress: the plan was rejected.",
+  stopped: "No step in progress: the session was stopped."
+};
+
 /** The answer after a Stop, by the state the session was in before it. */
 export const STOPPED_OUTCOME = "Stopped; the session shows as Stopped and nothing was published.";
 export const STOP_ALREADY_FAILED_OUTCOME = "This session had already ended as failed; nothing new was published.";
