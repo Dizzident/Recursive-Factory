@@ -1,8 +1,8 @@
 // Removal of the conversations' temp folders: the host's refusals, the removal as the folder's user, and the app's
 // decision that a session ended. Every root is inside a temp directory of the test; nothing is made under /run.
 import { spawn } from "node:child_process";
-import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -59,6 +59,10 @@ function own(path: string) {
   if (isRoot) chownSync(path, USER.uid, USER.gid);
 }
 
+/** Fixed names, not `newTempName`'s: what the host makes now, and what it made before it-1015. */
+const NAME = "0123456789abcdef";
+const OLD_NAME = "0123456789abcdef0123456789abcdef";
+
 describe("removing one temp folder", () => {
   it("removes files and locked sub folders, and leaves what a link inside points at", async () => {
     const { root, record, path } = folder();
@@ -95,13 +99,47 @@ describe("removing one temp folder", () => {
     await expect(removeTempFolder(root, uid, record)).resolves.toBeUndefined();
   });
 
-  it("refuses a record name that is not one it makes", async () => {
-    const { root, record } = folder();
-    const outside = join(root, "..", "victim");
-    mkdirSync(outside);
-    own(outside);
-    await expect(removeTempFolder(root, uid, { ...record, name: "../victim" })).rejects.toThrow("bad_name");
-    expect(existsSync(outside)).toBe(true);
+  it.each([
+    ["16 characters", NAME],
+    ["32 characters, made by an older host", OLD_NAME]
+  ])("removes a folder with a name of %s, and counts it as removed when it is gone", async (_name, name) => {
+    const { root, record, path } = folder({ name });
+    writeFileSync(join(path, "file"), "x");
+    own(join(path, "file"));
+    await removeTempFolder(root, uid, record);
+    expect(existsSync(path)).toBe(false);
+    await expect(removeTempFolder(root, uid, record)).resolves.toBeUndefined();
+  });
+
+  // Each name leads to a folder of the right user with a file in it, so that no later check in `removeTempFolder` stops
+  // the removal. For the path out of the root the delete helper would refuse too, with another error.
+  it.each([
+    ["15 characters", "a".repeat(15)],
+    ["17 characters", "a".repeat(17)],
+    ["24 characters", "a".repeat(24)],
+    ["31 characters", "a".repeat(31)],
+    ["33 characters", "a".repeat(33)],
+    ["uppercase hex", NAME.toUpperCase()],
+    ["a letter that is not hex", `${NAME.slice(1)}g`],
+    ["a newline after a valid name", `${NAME}\n`],
+    ["a path out of the root", "../victim"]
+  ])("refuses a record name with %s", async (_name, name) => {
+    const { root, record, path } = folder({ name });
+    writeFileSync(join(path, "file"), "x");
+    own(join(path, "file"));
+    await expect(removeTempFolder(root, uid, record)).rejects.toThrow("bad_name");
+    expect(readdirSync(path)).toEqual(["file"]);
+  });
+
+  it.each([
+    ["is empty", ""],
+    ["goes back up after a valid name", `${NAME}/..`]
+  ])("refuses a record name that %s, which would be the root itself", async (_name, name) => {
+    const { root, record, path } = folder({ name: NAME });
+    writeFileSync(join(path, "file"), "x");
+    own(join(path, "file"));
+    await expect(removeTempFolder(root, uid, { ...record, name })).rejects.toThrow("bad_name");
+    expect(readdirSync(path)).toEqual(["file"]);
   });
 
   it("refuses a root that is no longer as it was made", async () => {
@@ -195,6 +233,27 @@ describe("agent host: remove_temp", () => {
     expect(existsSync(path)).toBe(false);
     expect(resolveIdentity).not.toHaveBeenCalled();
     await expect(remove(host, runtimeSessionId)).resolves.toEqual({ started: 0 });
+  });
+
+  it("removes a folder that an older host recorded under a 32-character name", async () => {
+    const { host, root, path, runtimeSessionId } = await endedConversation();
+    await host.close();
+    const old = join(dirname(path), OLD_NAME);
+    renameSync(path, old);
+    const state = JSON.parse(readFileSync(host.statePath, "utf8"));
+    const [record] = Object.values(state.tempFolders) as TempRecord[];
+    state.tempFolders = { [OLD_NAME]: { ...record, name: OLD_NAME } };
+    writeFileSync(host.statePath, JSON.stringify(state));
+
+    const next = await startTestHost({ dir: host.dir, tempRoot: root });
+    expect(records(next).map(({ name }) => name)).toEqual([OLD_NAME]);
+    await expect(remove(next, runtimeSessionId)).resolves.toEqual({ started: 1 });
+    await waitUntil(() => !existsSync(old), 5000, "the folder to go");
+    await forgotten(next);
+    expect(logged.filter(([, message]) => message === "could not remove a temp folder")).toEqual([]);
+    // Nothing is left to ask for: neither the app's next pass nor a restart tries again.
+    expect((await next.client.status()).tempFolders).toEqual([]);
+    await expect(remove(next, runtimeSessionId)).resolves.toEqual({ started: 0 });
   });
 
   it("refuses an unknown conversation", async () => {

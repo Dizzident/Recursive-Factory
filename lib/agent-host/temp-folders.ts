@@ -14,7 +14,7 @@ export const TEMP_FOLDER_MODE = 0o700;
 /** A failed removal is not tried again sooner than this. */
 export const REMOVAL_RETRY_MS = 10 * 60 * 1000;
 const CHMOD_TIMEOUT_MS = 5 * 60 * 1000;
-const NAME_PATTERN = /^[0-9a-f]{32}$/;
+const NAME_PATTERN = /^(?:[0-9a-f]{16}|[0-9a-f]{32})$/;
 
 /** What the host remembers about a folder it made. `failedAt` is the last failed removal. */
 export interface TempRecord {
@@ -71,7 +71,7 @@ export function prepareTempRoot(root: string, ownerUid: number): void {
 }
 
 export function newTempName(): string {
-  return randomBytes(16).toString("hex");
+  return randomBytes(8).toString("hex");
 }
 
 /** A new folder for one conversation. Fails when the name exists. */

@@ -25,7 +25,7 @@ export interface TestHost {
 const open = new Set<TestHost>();
 
 export async function startTestHost(overrides: Partial<AgentHostOptions> & { dir?: string } = {}): Promise<TestHost> {
-  // Short: an agent session's TMPDIR is long (/run/rft/<32 hex>), and a socket path has a small length limit.
+  // Short: an agent session's TMPDIR is long (/run/rft/<16 hex>), and a socket path has a small length limit.
   const dir = overrides.dir ?? makeTempDir("rf-ah-");
   const socketPath = overrides.socketPath ?? join(dir, "run", "agent-host.sock");
   const statePath = overrides.statePath ?? join(dir, "state", "state.json");
