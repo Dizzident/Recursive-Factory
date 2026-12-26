@@ -4,10 +4,10 @@
  * One advance of a run at a time; ready steps of a run execute in parallel.
  */
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
+import { requestDecisionAgain } from "@/lib/autonomy/decisions";
 import { answeredSentence } from "@/lib/autonomy/labels";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { getAttentionItem, sumClaudeUsage } from "@/lib/mock-db";
+import { getAttentionItem, sumClaudeUsage, withdrawDecisionItem } from "@/lib/mock-db";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import { decideWithOwner } from "@/lib/workflows/owner";
 import type { OwnerChoice } from "@/lib/workflows/owner";
@@ -336,7 +336,8 @@ async function escalate(runId: string, step: StepDefinition, to: string, reasons
     });
     return reset;
   }
-  const { item } = requestDecision({
+  // The step's own question, answered in the same round, has the same key.
+  const { item } = requestDecisionAgain({
     projectId: run.projectId,
     dedupeKey: `workflow:${runId}:${step.id}:${state.rounds}`,
     title: `A workflow keeps failing: ${run.title}`,
@@ -411,7 +412,8 @@ export function cancelRun(runId: string, userId: string): boolean {
     for (const step of fresh.steps) {
       const state = fresh.states[step.id];
       if (!finished(state)) {
-        if (state.ref?.decisionId) withdrawDecision(fresh.projectId, `workflow:${runId}:${step.id}:${state.rounds}`);
+        const asked = state.ref?.decisionId ? getAttentionItem(state.ref.decisionId) : undefined;
+        if (asked?.decision?.action.type === "workflow_step") withdrawDecisionItem(asked.id);
         fresh.states[step.id] = { ...state, status: "skipped", skip: "cancelled", detail: "The run was cancelled.", awaitingPerson: false };
       }
     }

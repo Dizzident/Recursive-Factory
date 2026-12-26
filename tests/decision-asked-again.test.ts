@@ -1,0 +1,449 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+vi.mock("@/lib/claude/background-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/claude/background-runtime")>()),
+  startAgentInBackground: vi.fn(async () => ({ ok: false, reason: "no agent in tests" }))
+}));
+// Every plan here comes from a fake runner; this keeps any other call away from a real `claude`.
+vi.mock("@/lib/claude/one-shot", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/claude/one-shot")>()),
+  runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" }))
+}));
+
+import { ANSWER_SETTLES_MS, isQuestionKey } from "@/lib/autonomy/decision-keys";
+import { answerDecision, requestDecision, requestDecisionAgain } from "@/lib/autonomy/decisions";
+import type { DecisionDraft } from "@/lib/autonomy/decisions";
+import { dispatchApprovedTasks, dispatchProject, waitForPlanningForTests } from "@/lib/autonomy/dispatcher";
+import { clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
+import { loadPolicy } from "@/lib/autonomy/policy-store";
+import { shownAdvice } from "@/lib/autonomy/recommendation";
+import { routeProposal } from "@/lib/autonomy/proposals";
+import { recoverInterruptedSessions } from "@/lib/autonomy/recovery";
+import { startAgentInBackground } from "@/lib/claude/background-runtime";
+import { pauseDispatch } from "@/lib/dispatch/pause";
+import {
+  answerDecisionItem,
+  createImprovementTaskFromPlaybook,
+  createPlaybookRun,
+  getAttentionItem,
+  getImprovementTask,
+  getSessionById,
+  listAttentionItems,
+  patchImprovementTask,
+  transitionSessionStatus,
+  withdrawDecisionItem
+} from "@/lib/mock-db";
+import { createProposalsFromReport } from "@/lib/playbooks/proposals";
+import { sessionStepSentence } from "@/lib/session-step";
+import type { AttentionItem } from "@/lib/types";
+import { ensureDeliveryRun } from "@/lib/workflows/delivery";
+import { advanceRun, cancelRun, startRun } from "@/lib/workflows/engine";
+import type { StepContext } from "@/lib/workflows/engine";
+import { ask } from "@/lib/workflows/steps/generic";
+import { clarify, releaseOutcome } from "@/lib/workflows/steps/process";
+import { getRun, updateRun } from "@/lib/workflows/store";
+import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, setPolicy } from "./autonomy-helpers";
+import { makePlaybook } from "./playbooks-helpers";
+import { changes, customDefinition, installOwners, ownerVerdicts, reviewLoopSteps } from "./workflows-helpers";
+
+const admin = { id: "u-admin", role: "admin" as const };
+const LONG_AGO = () => new Date(Date.now() - ANSWER_SETTLES_MS - 60_000).toISOString();
+const open = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.kind === "decision");
+/** The answer is stored and nothing carries it out, as when the app stops in between. */
+const answerOnly = (item: AttentionItem, optionId: string, answeredAt = LONG_AGO()) => answerDecisionItem(item.id, { optionId, answeredByUserId: "u-admin", answeredAt });
+
+function task(title: string) {
+  return createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: `r-${title}`, title, detail: title, recommendation: title })!;
+}
+
+const failing = () => vi.fn(async () => ({ ok: false as const, code: "claude_error" as const, reason: "The planner broke." }));
+const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "rs-1", alreadyRunning: false }));
+
+beforeEach(() => {
+  clearBusyProject();
+  clearQueuedTasks();
+  vi.mocked(startAgentInBackground).mockClear();
+});
+
+describe("asking again under a key", () => {
+  const draft = (): DecisionDraft => ({
+    projectId: PROJECT,
+    dedupeKey: "block:1",
+    title: "t",
+    question: "q",
+    context: "c",
+    options: [{ id: "approve", label: "Yes", description: "d" }],
+    ruleId: "escalation",
+    action: { type: "dispatch_tasks", taskIds: ["none"] }
+  });
+
+  it("reuses an open question, and asks a new one after each answered or withdrawn one", () => {
+    const first = requestDecisionAgain(draft());
+    expect(first.created).toBe(true);
+    expect(requestDecisionAgain(draft())).toMatchObject({ created: false, item: { id: first.item.id } });
+    answerOnly(first.item, "approve", new Date().toISOString());
+    const second = requestDecisionAgain(draft());
+    expect(second).toMatchObject({ created: true, item: { decision: { dedupeKey: "block:1:1" } } });
+    expect(requestDecisionAgain(draft())).toMatchObject({ created: false, item: { id: second.item.id } });
+    withdrawDecisionItem(second.item.id);
+    expect(requestDecisionAgain(draft())).toMatchObject({ created: true, item: { decision: { dedupeKey: "block:1:2" } } });
+    expect(open()).toHaveLength(1);
+  });
+
+  it("waits for a recent answer only where the caller says it may still be carried out", () => {
+    const { item } = requestDecision(draft());
+    answerOnly(item, "approve", new Date().toISOString());
+    expect(requestDecisionAgain(draft(), { mayBeInProgress: true })).toMatchObject({ created: false, item: { id: item.id } });
+    expect(requestDecisionAgain(draft()).created).toBe(true);
+  });
+
+  it("knows the keys of one question from those of another", () => {
+    expect(["a:1", "a:1:2", "a:12", "a:1:x", "a"].map((key) => isQuestionKey(key, "a:1"))).toEqual([true, true, false, false, false]);
+  });
+});
+
+describe("work that keeps failing", () => {
+  const block = (id: string) => {
+    patchImprovementTask(id, { dispatchAttempts: loadPolicy(PROJECT).rules.escalation.maxFailures, holdUntil: undefined });
+  };
+
+  it("is asked about after every new block, once each, however many passes look", async () => {
+    const { id } = task("Tidy lib/a.ts");
+    const deps = { planRunner: failing(), startAgent };
+    const seen = new Set<string>();
+    for (let round = 0; round < 3; round += 1) {
+      block(id);
+      for (let pass = 0; pass < 3; pass += 1) await dispatchProject(PROJECT, deps);
+      expect(open()).toHaveLength(1);
+      expect(getImprovementTask(id)!.dispatchState).toBe("blocked");
+      seen.add(open()[0].id);
+      expect(await answerDecision({ itemId: open()[0].id, user: admin, optionId: "approve" })).toMatchObject({ ok: true });
+      await waitForPlanningForTests();
+      expect(getImprovementTask(id)!.dispatchState).toBeUndefined();
+      expect(open()).toHaveLength(0);
+    }
+    expect(seen.size).toBe(3);
+    expect(deps.planRunner).not.toHaveBeenCalled();
+  });
+
+  it("goes back to the queue when it is approved while new work is paused", async () => {
+    const { id } = task("Tidy lib/a.ts");
+    recordFailure("task", id);
+    block(id);
+    await dispatchProject(PROJECT, { planRunner: failing(), startAgent });
+    pauseDispatch(PROJECT, "u-admin");
+    expect(await dispatchApprovedTasks([id])).toMatchObject({ status: "waiting", code: "paused" });
+    expect(getImprovementTask(id)).toMatchObject({ status: "queued", dispatchAttempts: 0 });
+    expect(getImprovementTask(id)!.dispatchState).toBeUndefined();
+    expect(failureCount("task", id)).toBe(0);
+  });
+
+  it("leaves a declined task declined when it is approved while new work is paused", async () => {
+    const { id } = task("Tidy lib/a.ts");
+    patchImprovementTask(id, { dispatchState: "declined" });
+    pauseDispatch(PROJECT, "u-admin");
+    await dispatchApprovedTasks([id]);
+    expect(getImprovementTask(id)!.dispatchState).toBe("declined");
+  });
+
+  it("asks again when the answer was lost or the question withdrawn, not while an answer is fresh or after a no", async () => {
+    const { id } = task("Tidy lib/a.ts");
+    const deps = { planRunner: failing(), startAgent };
+    block(id);
+    await dispatchProject(PROJECT, deps);
+    const [first] = open();
+    answerOnly(first, "approve", new Date().toISOString());
+    await dispatchProject(PROJECT, deps);
+    expect(open()).toHaveLength(0);
+    expect(getImprovementTask(id)!.dispatchState).toBe("blocked");
+
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + ANSWER_SETTLES_MS + 1000 });
+    try {
+      for (let pass = 0; pass < 3; pass += 1) await dispatchProject(PROJECT, deps);
+      expect(open()).toHaveLength(1);
+      expect(open()[0].id).not.toBe(first.id);
+      withdrawDecisionItem(open()[0].id);
+      await dispatchProject(PROJECT, deps);
+      expect(open()).toHaveLength(1);
+      answerOnly(open()[0], "reject", new Date().toISOString());
+      vi.setSystemTime(Date.now() + ANSWER_SETTLES_MS + 1000);
+      await dispatchProject(PROJECT, deps);
+      expect(open()).toHaveLength(0);
+      expect(getImprovementTask(id)!.dispatchState).toBe("blocked");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a blocked task no pass may touch", () => {
+  const about = (id: string, dedupeKey: string, ruleId: string) =>
+    requestDecision({
+      projectId: PROJECT,
+      dedupeKey,
+      title: "t",
+      question: "q",
+      context: "c",
+      options: [{ id: "approve", label: "Yes", description: "d" }],
+      ruleId,
+      action: { type: "dispatch_tasks", taskIds: [id] }
+    }).item;
+
+  it("stays blocked when nothing was ever asked about it, or only a budget question was answered since a no", async () => {
+    const never = task("Tidy lib/a.ts").id;
+    const refused = task("Tidy lib/b.ts").id;
+    for (const id of [never, refused]) patchImprovementTask(id, { dispatchState: "blocked" });
+    answerOnly(about(refused, "one", "escalation"), "reject", new Date(Date.parse(LONG_AGO()) - 1000).toISOString());
+    answerOnly(about(refused, "two", "spend"), "approve");
+    await dispatchProject(PROJECT, { planRunner: failing(), startAgent });
+    for (const id of [never, refused]) expect(getImprovementTask(id)!.dispatchState).toBe("blocked");
+  });
+
+  it("stays blocked while its question is open, whatever was answered before", async () => {
+    const { id } = task("Tidy lib/a.ts");
+    patchImprovementTask(id, { dispatchState: "blocked" });
+    answerOnly(about(id, "one", "escalation"), "approve");
+    about(id, "two", "escalation");
+    const planRunner = failing();
+    await dispatchProject(PROJECT, { planRunner, startAgent });
+    expect(getImprovementTask(id)!.dispatchState).toBe("blocked");
+    expect(planRunner).not.toHaveBeenCalled();
+  });
+});
+
+describe("a start a person approved", () => {
+  const guided = () => setPolicy("guided");
+
+  it("is asked about again when it ended without a session, but not while the answer is fresh", async () => {
+    guided();
+    const { id } = task("Tidy lib/a.ts");
+    const deps = { planRunner: failing(), startAgent };
+    expect(await dispatchProject(PROJECT, deps)).toMatchObject({ status: "asked" });
+    const [first] = open();
+    answerOnly(first, "approve", new Date().toISOString());
+    await dispatchProject(PROJECT, deps);
+    expect(open()).toHaveLength(0);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + ANSWER_SETTLES_MS + 1000 });
+    try {
+      for (let pass = 0; pass < 3; pass += 1) await dispatchProject(PROJECT, deps);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(open()).toHaveLength(1);
+    expect(open()[0].id).not.toBe(first.id);
+    expect(open()[0].decision!.action).toEqual({ type: "dispatch_tasks", taskIds: [id] });
+  });
+
+  it("is not asked about while a budget question about the same task is open", async () => {
+    guided();
+    const { id } = task("Tidy lib/a.ts");
+    const { item: spend } = requestDecision({
+      projectId: PROJECT,
+      dedupeKey: `spend:${id}:day`,
+      title: "Over budget",
+      question: "q",
+      context: "c",
+      options: [{ id: "approve", label: "Yes", description: "d" }],
+      ruleId: "spend",
+      action: { type: "dispatch_tasks", taskIds: [id] }
+    });
+    expect(await dispatchProject(PROJECT, { planRunner: failing(), startAgent })).toMatchObject({ status: "asked", decisionIds: [spend.id] });
+    expect(open()).toHaveLength(1);
+  });
+});
+
+describe("an agent that keeps failing to resume", () => {
+  it("is asked about again after Try again, once, and not while the answer is fresh", async () => {
+    const session = executingSession({ idle: false });
+    const start = vi.fn(async () => ({ ok: false as const, reason: "Claude is not signed in" }));
+    const max = loadPolicy(PROJECT).rules.escalation.maxFailures;
+    const now = new Date(Date.now() + 10 * 60_000);
+    const failAll = async () => {
+      for (let attempt = 0; attempt <= max; attempt += 1) await recoverInterruptedSessions({ start, now });
+    };
+    await failAll();
+    const [first] = open();
+    answerOnly(first, "retry", new Date().toISOString());
+    clearFailures("resume", session.id);
+    await failAll();
+    expect(open()).toHaveLength(0);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + ANSWER_SETTLES_MS + 1000 });
+    try {
+      await failAll();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(open()).toHaveLength(1);
+    expect(open()[0]).toMatchObject({ decision: { action: { type: "resume_session", sessionId: session.id } } });
+    expect(open()[0].id).not.toBe(first.id);
+  });
+});
+
+describe("an answer the agent never got", () => {
+  function questionAbout(sessionId: string, kind: "accept" | "agent_question", endedAt = getSessionById(sessionId)!.agentTurn!.endedAt): AttentionItem {
+    return requestDecision({
+      projectId: PROJECT,
+      dedupeKey: `${kind}:${sessionId}:${endedAt}`,
+      title: "Finished?",
+      question: "q",
+      context: "c",
+      options: [
+        { id: kind === "accept" ? "keep_going" : "answer", label: "Say", description: "d", needsText: true },
+        { id: "stop", label: "Stop", description: "d" }
+      ],
+      ruleId: kind === "accept" ? "session_acceptance" : "agent_question",
+      membersOnly: true,
+      action: kind === "accept" ? { type: "accept_work", sessionId } : { type: "agent_question", sessionId }
+    }).item;
+  }
+  const outcomeOf = (item: AttentionItem) => getAttentionItem(item.id)!.decision!.answer!.outcome;
+
+  it.each([
+    ["accept", "keep_going"],
+    ["agent_question", "answer"]
+  ] as const)("leaves the %s question open again, each time", async (kind, optionId) => {
+    const session = executingSession();
+    const first = questionAbout(session.id, kind);
+    await answerDecision({ itemId: first.id, user: admin, optionId, text: "Go on" });
+    expect(outcomeOf(first)).toContain("The question is open again");
+    expect(open()).toHaveLength(1);
+    expect(open()[0]).toMatchObject({ title: first.title, detail: first.detail, membersOnly: true, decision: { action: first.decision!.action, options: first.decision!.options } });
+    expect(open()[0].decision!.answer).toBeUndefined();
+    expect(shownAdvice(open()[0])).toBe(first.recommendation);
+
+    vi.mocked(startAgentInBackground).mockRejectedValueOnce(new Error("host is gone"));
+    const second = open()[0];
+    await answerDecision({ itemId: second.id, user: admin, optionId, text: "Go on" });
+    expect(open()).toHaveLength(1);
+    expect(open()[0].id).not.toBe(second.id);
+
+    vi.mocked(startAgentInBackground).mockResolvedValueOnce({ ok: true, runtimeSessionId: "rs", alreadyRunning: false });
+    await answerDecision({ itemId: open()[0].id, user: admin, optionId, text: "Go on" });
+    expect(open()).toHaveLength(0);
+  });
+
+  it("asks nothing when the session has moved on since", async () => {
+    const session = executingSession();
+    const older = questionAbout(session.id, "accept", "2026-01-01T00:00:00.000Z");
+    await answerDecision({ itemId: older.id, user: admin, optionId: "keep_going", text: "Go on" });
+    expect(open()).toHaveLength(0);
+    expect(outcomeOf(older)).toBe("Could not reach the agent: no agent in tests");
+  });
+
+  it("asks nothing when the session ended while the answer was sent", async () => {
+    const session = executingSession();
+    const first = questionAbout(session.id, "accept");
+    vi.mocked(startAgentInBackground).mockImplementationOnce(async () => (transitionSessionStatus(session.id, "failed"), { ok: false, reason: "stopped" }));
+    await answerDecision({ itemId: first.id, user: admin, optionId: "keep_going", text: "Go on" });
+    expect(open()).toHaveLength(0);
+  });
+
+  it("shows the reopened question on the session", async () => {
+    const session = executingSession();
+    const run = ensureDeliveryRun(getSessionById(session.id)!)!;
+    const first = questionAbout(session.id, "accept");
+    updateRun(run.id, (fresh) => {
+      for (const step of fresh.steps) fresh.states[step.id] = { status: step.id === "acceptance" ? "running" : "done", attempts: 1, rounds: 0, ...(step.id === "acceptance" ? { ref: { decisionId: first.id } } : {}) };
+      fresh.status = "waiting";
+    });
+    expect(sessionStepSentence(getSessionById(session.id)!)).toContain("waiting for an answer");
+    await answerDecision({ itemId: first.id, user: admin, optionId: "keep_going", text: "Go on" });
+    expect(getAttentionItem(first.id)!.status).toBe("answered");
+    expect(sessionStepSentence(getSessionById(session.id)!)).toContain("waiting for an answer");
+  });
+});
+
+describe("a proposal whose change could not be applied", () => {
+  it("is asked about again some time after the answer", () => {
+    setPolicy("guided");
+    const reviewer = makePlaybook({ projectId: PROJECT, name: "Reviewer" });
+    const target = makePlaybook({ projectId: PROJECT, name: "Target" });
+    const run = createPlaybookRun({ playbookId: reviewer.id, trigger: "manual" })!;
+    const { created } = createProposalsFromReport(
+      run,
+      [{ playbookId: target.id, change: { field: "instructions", value: "Be even briefer." }, rationale: "Too long.", impact: 4, evidence: 4, risk: 1, effort: 1 }] as never,
+      new Set([target.id])
+    );
+    expect(routeProposal(created[0])).toBe("asked");
+    const [first] = open();
+    answerOnly(first, "approve", new Date().toISOString());
+    routeProposal(created[0]);
+    expect(open()).toHaveLength(0);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + ANSWER_SETTLES_MS + 1000 });
+    try {
+      routeProposal(created[0]);
+      routeProposal(created[0]);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(open()).toHaveLength(1);
+    expect(open()[0].id).not.toBe(first.id);
+  });
+});
+
+describe("a workflow step that asks again", () => {
+  const start = (key: string) => {
+    installOwners();
+    return startRun({ definition: customDefinition(reviewLoopSteps(0)), trigger: { kind: "manual", key }, title: "Test run" }).run;
+  };
+  const design = { status: "done" as const, outcome: "pass" as const, attempts: 1, rounds: 0, data: { confidence: "low" } };
+
+  it.each([
+    ["ask", ask],
+    ["clarify", clarify],
+    ["release outcome", releaseOutcome]
+  ] as const)("%s: opens a new question after a reset, and one only", async (_name, handler) => {
+    const run = start("k-handlers");
+    const step = { ...run.steps.find((entry) => entry.id === "combine")!, needs: ["prepare"] };
+    run.states.prepare = design as never;
+    run.states.post_deploy = { ...design, outcome: "failed" } as never;
+    const context = () => ({ run, step, state: { status: "waiting", attempts: 0, rounds: 0 }, deps: {}, bag: {}, thread: () => "", remember: () => undefined, now: new Date() }) as unknown as StepContext;
+    const asked = async () => ((await handler(context())) as { ref: { decisionId: string } }).ref.decisionId;
+    const first = await asked();
+    expect(await asked()).toBe(first);
+    answerOnly(getAttentionItem(first)!, "stop");
+    const second = await asked();
+    expect(second).not.toBe(first);
+    expect(open().map((item) => item.id)).toEqual([second]);
+  });
+
+  it("escalates under a new question when its own was answered, and cancelling withdraws that one", async () => {
+    const run = start("k-escalate");
+    const own = requestDecision({
+      projectId: PROJECT,
+      dedupeKey: `workflow:${run.id}:combine:0`,
+      title: "t",
+      question: "q",
+      context: "c",
+      options: [{ id: "stop", label: "Stop", description: "d" }],
+      ruleId: "escalation",
+      action: { type: "workflow_step", runId: run.id, stepId: "combine" }
+    }).item;
+    answerOnly(own, "stop");
+    const oneShot = ownerVerdicts({ architect: () => changes("Still wrong"), security: () => changes("Still wrong") });
+    await advanceRun(run.id, { deps: { owner: { oneShot }, ownerDecide: async () => ({ decision: "ask", summary: "A person should choose." }) } });
+    expect(getRun(run.id)!.status).toBe("waiting");
+    expect(open()).toHaveLength(1);
+    expect(open()[0].id).not.toBe(own.id);
+    cancelRun(run.id, "u-admin");
+    expect(open()).toHaveLength(0);
+  });
+
+  it("cancelling leaves a question that is not the workflow's own open", () => {
+    const run = start("k-cancel");
+    const { item } = requestDecision({
+      projectId: PROJECT,
+      dedupeKey: "plan:s-1",
+      title: "t",
+      question: "q",
+      context: "c",
+      options: [{ id: "approve", label: "Yes", description: "d" }],
+      ruleId: "plan_approval",
+      action: { type: "dispatch_tasks", taskIds: ["none"] }
+    });
+    updateRun(run.id, (fresh) => void (fresh.states.combine.ref = { decisionId: item.id }));
+    cancelRun(run.id, "u-admin");
+    expect(getAttentionItem(item.id)!.status).toBe("open");
+  });
+});

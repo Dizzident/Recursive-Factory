@@ -206,7 +206,7 @@ export interface PlanJob {
   error?: string;
   /** The failure was a missing Claude login. */
   authUnavailable?: boolean;
-  /** The plan reached its spending cap: only a person proposes it again. */
+  /** The plan reached its spending cap or turn limit: only a person proposes it again. */
   stoppedAtCap?: boolean;
 }
 

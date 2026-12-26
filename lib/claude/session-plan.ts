@@ -74,7 +74,7 @@ export interface SessionPlanInput {
 
 export type SessionPlanResult =
   | { ok: true; plan: StructuredPlan; planText: string; summary: PlanSummary; planCommit?: string; planModel?: ModelUse }
-  | { ok: false; reason: string; authUnavailable: boolean; timedOut?: true; /** Stopped at PLAN_MAX_BUDGET_USD: another plan of the same work would likely cost as much and stop again. */ stoppedAtCap?: { costUsd?: number }; /** Claude does not accept the planner's model: every plan would fail the same way. */ modelRefused?: true };
+  | { ok: false; reason: string; authUnavailable: boolean; timedOut?: true; /** Another plan of the same work would likely cost as much and stop again. */ stoppedAtCap?: PlanCap; /** Claude does not accept the planner's model: every plan would fail the same way. */ modelRefused?: true };
 
 export type OneShotRunner = (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
 
@@ -487,12 +487,14 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     if (waits) return { ok: false, reason: waits, authUnavailable: false, modelRefused: true };
   }
   if (result.ok) noteRoleModelWorked(input.projectId, "planner", choice.model, new Date(startedAt).toISOString());
-  if (!result.ok && result.stopReason === "budget") {
+  if (!result.ok && (result.stopReason === "budget" || result.stopReason === "turns")) {
+    const { stopReason: cap, costUsd } = result;
+    const cost = costUsd === undefined ? "" : ` It cost $${costUsd.toFixed(2)}.`;
     return {
       ok: false,
-      reason: `The planner was stopped at its spending cap of $${PLAN_MAX_BUDGET_USD} for one plan, so there is no plan.${result.costUsd === undefined ? "" : ` It cost $${result.costUsd.toFixed(2)}.`} Split the work into smaller parts, or choose a cheaper model or less effort for the planner under Playbooks, Models and Effort.`,
+      reason: `The planner was stopped at its ${describePlanCap(cap)} for one plan, so there is no plan.${cost} Split the work into smaller parts, or choose another model or less effort for the planner under Playbooks, Models and Effort.`,
       authUnavailable: false,
-      stoppedAtCap: { ...(result.costUsd === undefined ? {} : { costUsd: result.costUsd }) }
+      stoppedAtCap: { cap, ...(costUsd === undefined ? {} : { costUsd }) }
     };
   }
   if (!result.ok) {
@@ -642,4 +644,14 @@ export function initialExecutionPrompt(
     return "";
   }
   return buildExecutionPrompt(session, disallowedTools, drift);
+}
+
+/** Which limit of one planner run ended it without a plan, and what the run cost when that is known. */
+export interface PlanCap {
+  cap: "budget" | "turns";
+  costUsd?: number;
+}
+
+export function describePlanCap(cap: PlanCap["cap"]): string {
+  return cap === "budget" ? `spending cap of $${PLAN_MAX_BUDGET_USD}` : `limit of ${PLAN_MAX_TURNS} turns`;
 }

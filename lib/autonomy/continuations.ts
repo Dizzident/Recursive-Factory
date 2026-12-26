@@ -1,4 +1,6 @@
 import { applyPolicyChange, isPolicyPreset } from "@/lib/autonomy/policy-store";
+import { isQuestionKey } from "@/lib/autonomy/decision-keys";
+import { reopenQuestion } from "@/lib/autonomy/decisions";
 import type { Answerer } from "@/lib/autonomy/decisions";
 import { allowSessionOverBudget, clearFailures } from "@/lib/autonomy/guards";
 import { allowOverBudget, declineTasks, dispatchApprovedTasks, holdTasksForBudget, onSessionFailed, releaseRejectedSession, releaseWaitingPlan, startOrQueueSession } from "@/lib/autonomy/dispatcher";
@@ -80,15 +82,14 @@ export async function runDecisionContinuation(
         const branchUnmoved = markPersonAccepted(session, action.reviewedCommit, deps.gitMode);
         transitionSession(action.sessionId, "completed", { actorUserId: user.id });
         // The key finished-work gave the question of the session's latest turn.
-        const latestTurn = item.decision!.dedupeKey === `accept:${session.id}:${session.agentTurn?.endedAt}`;
+        const latestTurn = isQuestionKey(item.decision!.dedupeKey, `accept:${session.id}:${session.agentTurn?.endedAt}`);
         recordAcceptedSecurityChange(session, action, { branchUnmoved, latestTurn, answeredByKind: item.decision!.answer?.answeredByKind }, deps.gitMode);
         return "Work accepted; the session is completed and its branch was published for review.";
       }
       if (option.id === "keep_going") {
         // Sent back: what was approved no longer stands.
         patchSession(action.sessionId, { reviewRecord: undefined });
-        const started = await startAgentInBackground({ sessionId: action.sessionId, message: text });
-        return started.ok ? "Your note was sent to the agent." : `Could not reach the agent: ${started.reason}`;
+        return tellAgent(item, `accept:${action.sessionId}`, action.sessionId, text, "Your note was sent to the agent.");
       }
       return stopSession(action.sessionId);
     }
@@ -98,8 +99,7 @@ export async function runDecisionContinuation(
     }
     case "agent_question": {
       if (option.id === "answer") {
-        const started = await startAgentInBackground({ sessionId: action.sessionId, message: text });
-        return started.ok ? "Your answer was sent to the agent." : `Could not reach the agent: ${started.reason}`;
+        return tellAgent(item, `agent_question:${action.sessionId}`, action.sessionId, text, "Your answer was sent to the agent.");
       }
       return stopSession(action.sessionId);
     }
@@ -204,6 +204,29 @@ export async function runDecisionContinuation(
     case "record_only":
       return `Noted. The app does not ${action.topic === "merge" ? "merge" : "deploy"} yet, so nothing else happened.`;
   }
+}
+
+/**
+ * Sends an answer to the agent. When it does not arrive nothing sends it later, and the turn it is about is never looked
+ * at again, so the question is opened once more, while the session still waits after that same turn.
+ */
+async function tellAgent(item: AttentionItem, key: string, sessionId: string, text: string | undefined, sent: string): Promise<string> {
+  const askAgain = (): boolean => {
+    const session = getSessionById(sessionId);
+    const base = `${key}:${session?.agentTurn?.endedAt}`;
+    if (session?.status !== "executing" || !isQuestionKey(item.decision!.dedupeKey, base)) return false;
+    reopenQuestion(item, base);
+    return true;
+  };
+  let started: Awaited<ReturnType<typeof startAgentInBackground>>;
+  try {
+    started = await startAgentInBackground({ sessionId, message: text });
+  } catch (error) {
+    askAgain();
+    throw error;
+  }
+  if (started.ok) return sent;
+  return `Could not reach the agent: ${started.reason}${askAgain() ? " The question is open again; your text was not kept in it." : ""}`;
 }
 
 /**

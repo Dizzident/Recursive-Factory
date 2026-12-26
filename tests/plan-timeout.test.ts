@@ -301,8 +301,12 @@ describe("the one retry of a timed-out first plan", () => {
   });
 });
 
-describe("a plan that reaches its spending cap", () => {
-  const capped = { ok: false as const, code: "claude_error" as const, stopReason: "budget" as const, costUsd: 5.03, reason: "Claude did not finish successfully: the run hit its spend limit (error_max_budget_usd)" };
+const stopped = (stopReason: "budget" | "turns", reason: string) => ({ ok: false as const, code: "claude_error" as const, stopReason, costUsd: 5.03, reason: `Claude did not finish successfully: ${reason}` });
+
+describe.each([
+  ["spending cap", "spending cap of $5", stopped("budget", "the run hit its spend limit (error_max_budget_usd)")],
+  ["turn limit", "limit of 50 turns", stopped("turns", "the run hit its turn limit (error_max_turns)")]
+])("a plan that reaches its %s", (_name, limit, capped) => {
   const questions = (id: string) => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.decision?.action.type === "dispatch_tasks" && item.detail.includes(id));
   const uncounted = (id: string) => {
     expect(getImprovementTask(id)!.dispatchAttempts ?? 0).toBe(0);
@@ -319,7 +323,7 @@ describe("a plan that reaches its spending cap", () => {
     expect(planRunner).toHaveBeenCalledTimes(1);
     expect(questions(id)).toHaveLength(1);
     expect(questions(id)[0].detail).toContain("It cost $5.03.");
-    expect(questions(id)[0].detail).toContain("spending cap of $5");
+    expect(questions(id)[0].detail).toContain(limit);
     expect(getImprovementTask(id)).toMatchObject({ status: "queued", dispatchState: "blocked" });
     // "Allow it" on a budget question was for the plan that is spent.
     expect(getImprovementTask(id)!.spendApprovedAt).toBeUndefined();
@@ -355,7 +359,7 @@ describe("a plan that reaches its spending cap", () => {
       expect(questions(id)).toHaveLength(0);
       uncounted(id);
     }
-    expect(listAutopilotAudit(PROJECT)).toContainEqual(expect.objectContaining({ summary: expect.stringContaining("reached the spending cap of $5"), outcome: expect.stringContaining("It cost $5.03") }));
+    expect(listAutopilotAudit(PROJECT)).toContainEqual(expect.objectContaining({ summary: expect.stringContaining(`reached its ${limit}`), outcome: expect.stringContaining("It cost $5.03") }));
 
     await dispatchProject(PROJECT, { planRunner, startAgent });
     // One plan a task: the next one covers a single one of them.

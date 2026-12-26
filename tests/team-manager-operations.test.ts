@@ -246,7 +246,7 @@ describe("the operation list", () => {
 
     const costly = ready("retry_plan");
     patchSession(costly.request.targetId as string, { planJob: { ...getSessionById(costly.request.targetId as string)!.planJob!, stoppedAtCap: true } });
-    expect(await runOperation(costly.request, ctx())).toEqual({ ok: false, reason: "Its plan reached the spending cap; a person decides." });
+    expect(await runOperation(costly.request, ctx())).toEqual({ ok: false, reason: "Its plan reached the limit of one plan; a person decides." });
 
     const manual = ready("retry_plan");
     await runOperation(manual.request, ctx());

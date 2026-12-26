@@ -1,7 +1,8 @@
 import { SETUP_RECORD_MESSAGE } from "@/lib/setup-record";
 import { AUTOPILOT_ACTOR, recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { createDesignSlices, designBriefLines, isDesignFirst, sliceBriefLines } from "@/lib/autonomy/design-first";
-import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
+import { answerMayBeInProgress } from "@/lib/autonomy/decision-keys";
+import { requestDecision, requestDecisionAgain, withdrawDecision } from "@/lib/autonomy/decisions";
 import { namesWeakening } from "@/lib/autonomy/hard-stops";
 import { assessedRisk } from "@/lib/autonomy/recommendation";
 import type { AdviceBasis } from "@/lib/autonomy/recommendation";
@@ -42,8 +43,8 @@ import { mayAttemptHostWork } from "@/lib/agent-host/backoff";
 import { releaseHostConversations } from "@/lib/agent-host/release";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { runInPlanLane } from "@/lib/claude/background-jobs";
-import { generateSessionPlan, PLAN_MAX_BUDGET_USD } from "@/lib/claude/session-plan";
-import type { OneShotRunner, SessionPlanResult } from "@/lib/claude/session-plan";
+import { describePlanCap, generateSessionPlan, PLAN_MAX_BUDGET_USD } from "@/lib/claude/session-plan";
+import type { OneShotRunner, PlanCap, SessionPlanResult } from "@/lib/claude/session-plan";
 import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
@@ -518,7 +519,7 @@ export interface PlanFacts {
   advice?: AdviceBasis;
   /** Set by the owner review when a reviewer marked a reversal: the plan is not split and planned again by itself. */
   reversal?: boolean;
-  /** A revision reached the planner's spending cap: sent back, its tasks are planned one by one. */
+  /** A revision reached the planner's spending cap or turn limit: sent back, its tasks are planned one by one. */
   revisionStoppedAtCap?: boolean;
 }
 
@@ -651,14 +652,13 @@ function recordPriorWork(projectId: string, sessionId: string, priorWork: readon
   }
 }
 
-const planCapKey = (taskId: string) => `plan-cap:${taskId}`;
-
 /**
- * A plan reached the planner's spending cap. The same plan again would likely cost as much and stop again, so it is never
- * retried as it is and nothing counts as a failure: several tasks go back to be planned one by one, and for one task a
- * person is asked at once. A going-over-budget answer was for this plan, so it is used up.
+ * A plan reached the planner's spending cap or turn limit. The same plan again would likely cost as much and stop again,
+ * so it is never retried as it is and nothing counts as a failure: several tasks go back to be planned one by one, and
+ * for one task a person is asked at once. A going-over-budget answer was for this plan, so it is used up.
  */
-function afterPlanCap(projectId: string, taskIds: string[], costUsd: number | undefined): DispatchResult {
+function afterPlanCap(projectId: string, taskIds: string[], { cap, costUsd }: PlanCap): DispatchResult {
+  const limit = describePlanCap(cap);
   const cost = costUsd === undefined ? "Its cost was not reported" : `It cost $${costUsd.toFixed(2)}`;
   // Declined, merged or taken elsewhere while the plan was written: left as it is.
   const tasks = taskIds.map((id) => getImprovementTask(id)).filter((task): task is ImprovementTask => task?.status === "queued" && !task.dispatchSessionId && task.dispatchState !== "declined");
@@ -672,22 +672,19 @@ function afterPlanCap(projectId: string, taskIds: string[], costUsd: number | un
       projectId,
       ruleId: "task_dispatch",
       kind: "automatic",
-      summary: `Split ${taskIds.join(", ")}: one plan for all of them reached the spending cap of $${PLAN_MAX_BUDGET_USD}`,
+      summary: `Split ${taskIds.join(", ")}: one plan for all of them reached its ${limit}`,
       outcome: `${cost}, and there is no plan. ${ids ? `${ids} will be planned one by one.` : "None of the tasks is still waiting."}`,
       refs: { taskIds: taskIds.join(",") }
     });
-    return { status: "waiting", reason: "One plan for all of these tasks reached its spending cap, so they are planned one by one.", code: "held" };
+    return { status: "waiting", reason: "One plan for all of these tasks reached its limit, so they are planned one by one.", code: "held" };
   }
   const [task] = tasks;
   if (!task) return { status: "idle", reason: "the tasks are no longer queued" };
-  patchImprovementTask(task.id, { dispatchState: "blocked", spendApprovedAt: undefined });
-  incrementAutopilotCounter(planCapKey(task.id));
-  const { item } = requestDecision({
+  const { item } = requestDecisionAgain({
     projectId,
-    // A new question for each plan that reached the cap: an answered one is never asked again.
-    dedupeKey: `${planCapKey(task.id)}:${getAutopilotCounter(planCapKey(task.id))}`,
-    title: `Its plan reached the spending cap: ${task.description.slice(0, 80)}`,
-    question: `The planner was stopped at its spending cap of $${PLAN_MAX_BUDGET_USD} for one plan, so there is no plan. Plan it again?`,
+    dedupeKey: `plan-cap:${task.id}`,
+    title: `Its plan reached the limit of one plan: ${task.description.slice(0, 80)}`,
+    question: `The planner was stopped at its ${limit} for one plan, so there is no plan. Plan it again?`,
     context: `Task ${task.id}: ${task.description}\n\n${cost}. Another plan can cost up to about $${PLAN_MAX_BUDGET_USD} more and may stop at the same point. It is likelier to finish when the task asks for less, or when the planner has a cheaper model or less effort (Playbooks, Models and Effort).`,
     options: [
       { id: "approve", label: "Plan it again", description: `Spend up to about $${PLAN_MAX_BUDGET_USD} on another plan for this task.` },
@@ -695,8 +692,9 @@ function afterPlanCap(projectId: string, taskIds: string[], costUsd: number | un
     ],
     ruleId: "escalation",
     action: { type: "dispatch_tasks", taskIds: [task.id] },
-    basis: { reason: "A plan for this task reached the spending cap, and the app does not pay for the same plan again on its own." }
+    basis: { reason: "A plan for this task reached the limit of one plan, and the app does not pay for the same plan again on its own." }
   });
+  patchImprovementTask(task.id, { dispatchState: "blocked", spendApprovedAt: undefined });
   return { status: "asked", decisionIds: [item.id], code: "decision_pending" };
 }
 
@@ -708,7 +706,7 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
   const brief = buildSessionBrief(tasks);
   const { result: planResult, owners, priorWork } = await makePlan(projectId, tasks, brief, deps);
   if (!planResult.ok && planResult.stoppedAtCap) {
-    return { ok: false, result: afterPlanCap(projectId, taskIds, planResult.stoppedAtCap.costUsd), reason: planResult.reason };
+    return { ok: false, result: afterPlanCap(projectId, taskIds, planResult.stoppedAtCap), reason: planResult.reason };
   }
   if (!planResult.ok) {
     const limit = noteUsageLimit(planResult.reason);
@@ -1546,6 +1544,27 @@ function taskIdsBeingPlanned(projectId: string): Set<string> {
   return new Set([...batchesBeingPlanned].filter((batch) => batch.projectId === projectId).flatMap((batch) => batch.taskIds));
 }
 
+/**
+ * A blocked task whose question was answered "go ahead" some time ago or withdrawn, with none open since: the start got
+ * lost (the app stopped in between), or the task was blocked again without a question. It goes back to the queue, where
+ * it is planned, or asked about again when it still fails too often. The caller holds the lock.
+ */
+function releaseAnsweredBlocks(projectId: string): void {
+  const blocked = listImprovementTasks("queued").filter((task) => task.dispatchState === "blocked" && !task.dispatchSessionId && improvementTaskProjectId(task) === projectId);
+  if (!blocked.length) return;
+  const questions = listAttentionItems({ projectIds: [projectId] }).filter((item) => item.kind === "decision" && item.decision?.action.type === "dispatch_tasks");
+  for (const task of blocked) {
+    const about = questions.filter((item) => item.decision!.action.type === "dispatch_tasks" && item.decision!.action.taskIds.includes(task.id));
+    if (about.some((item) => item.status === "open" || answerMayBeInProgress(item))) continue;
+    // "Not now" on a budget question is no answer about the block. A withdrawn question got none.
+    const asked = about.filter((item) => item.decision!.ruleId !== "spend");
+    const last = asked.flatMap((item) => item.decision!.answer ?? []).sort((a, b) => a.answeredAt.localeCompare(b.answeredAt)).at(-1);
+    if (!asked.length || (last && last.optionId !== "approve")) continue;
+    patchImprovementTask(task.id, { dispatchState: undefined });
+    logger.warn("a blocked task had no open question; it goes back to the queue", { projectId, taskId: task.id });
+  }
+}
+
 /** Clears planning marks that no live batch owns (the app restarted while they were planned). The caller holds the lock. */
 function clearStalePlanningMarks(projectId: string): void {
   const live = taskIdsBeingPlanned(projectId);
@@ -1726,6 +1745,7 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     recordWaitingBatches(projectId, []);
     return { status: "waiting", reason: "new work is paused for this project", code: "paused" };
   }
+  releaseAnsweredBlocks(projectId);
   try {
     // Merged designs become slice tasks before the queue is read, so a slice can be planned in this pass.
     createDesignSlices(projectId, { mode: deps.gitMode });
@@ -1774,8 +1794,9 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
   const asked: ImprovementTask[] = [];
   for (const task of queued) {
     if ((task.dispatchAttempts ?? 0) >= max || failureCount("task", task.id) >= max) {
-      patchImprovementTask(task.id, { dispatchState: "blocked" });
-      const { item } = requestDecision({
+      // Every earlier question about it was answered or withdrawn, or the task would not be here: it is blocked anew. It is
+      // marked after asking, so it cannot be blocked without a question.
+      const { item } = requestDecisionAgain({
         projectId,
         dedupeKey: `escalate:task:${task.id}`,
         title: `Work keeps failing: ${task.description.slice(0, 80)}`,
@@ -1789,6 +1810,7 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
         action: { type: "dispatch_tasks", taskIds: [task.id] },
         basis: { reason: "Work on this improvement failed too often for the app to try again on its own." }
       });
+      patchImprovementTask(task.id, { dispatchState: "blocked" });
       decisionIds.push(item.id);
       continue;
     }
@@ -1936,7 +1958,11 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     const requeues = batch.tasks.reduce((total, task) => total + getAutopilotCounter(requeuedKey(task.id)), 0);
     // After "Not now" on a budget question the earlier "Start the work" answer is used up: the count makes a new question.
     const budgetHolds = ids.reduce((total, id) => total + failureCount("spend_hold", id), 0);
-    const { item } = requestDecision({
+    // Its "Start the work" may have been answered already: the budget question starts it.
+    const spendQuestion = findOpenSpendQuestion(projectId, (action) => action.type === "dispatch_tasks" && action.taskIds.some((id) => ids.includes(id)));
+    // Still waiting here some time after "Start the work" means that start ended without a session (a failed plan, a
+    // pause, a restart), so the answer is used up.
+    const item = spendQuestion ?? requestDecisionAgain({
       projectId,
       // A task a person kept or requeued may have dropped out of the earlier answer: ask once more.
       dedupeKey: `dispatch:${ids.join(",")}${batch.tasks.some((task) => task.triageKept) ? ":kept" : ""}${budgetHolds ? `:budget${budgetHolds}` : ""}${attempts ? `:again${attempts}` : ""}${requeues ? `:requeued${requeues}` : ""}`,
@@ -1952,7 +1978,7 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
       ruleId: gate.ruleId,
       action: { type: "dispatch_tasks", taskIds: ids },
       basis: { reason: gate.reason }
-    });
+    }, { mayBeInProgress: true }).item;
     decisionIds.push(item.id);
   }
   if (decisionIds.length) {
@@ -2108,6 +2134,13 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
   }
   // New work is paused: the tasks stay queued, and the dispatcher takes them up when the pause ends.
   if (isDispatchPaused(projectId)) {
+    // A blocked task is not looked at by any pass, so the answer unblocks it now.
+    for (const id of taskIds) {
+      const task = getImprovementTask(id);
+      if (task?.status !== "queued" || task.dispatchSessionId || task.dispatchState !== "blocked") continue;
+      patchImprovementTask(id, { dispatchState: undefined, dispatchAttempts: 0, holdUntil: undefined, holdReason: undefined });
+      clearFailures("task", id);
+    }
     return { status: "waiting", reason: "new work is paused for this project; the tasks stay queued", code: "paused" };
   }
   // The tasks are chosen and marked under the lock; the planning, which takes minutes, runs after it is let go.

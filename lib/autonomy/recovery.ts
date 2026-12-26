@@ -1,5 +1,5 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { requestDecision } from "@/lib/autonomy/decisions";
+import { requestDecision, requestDecisionAgain } from "@/lib/autonomy/decisions";
 import {
   allowSessionOverBudget,
   budgetQuestionKey,
@@ -203,7 +203,8 @@ export async function recoverInterruptedSessions(deps: RecoveryDeps = {}): Promi
 
     const askForHelp = (reason: string) => {
       const attempts = failureCount("resume", session.id);
-      requestDecision({
+      // "Try again" clears the count, so the same number comes back when it fails as often again.
+      requestDecisionAgain({
         projectId: session.projectId,
         dedupeKey: `resume:${session.id}:${attempts}`,
         title: `Work was interrupted: ${title}`,
@@ -216,7 +217,7 @@ export async function recoverInterruptedSessions(deps: RecoveryDeps = {}): Promi
         ruleId: "escalation",
         link,
         action: { type: "resume_session", sessionId: session.id }
-      });
+      }, { mayBeInProgress: true });
     };
 
     if (checkEscalation(rules, "resume", session.id).outcome === "ask") {

@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { requestDecision } from "@/lib/autonomy/decisions";
+import { latestQuestion } from "@/lib/autonomy/decision-keys";
+import { requestDecisionAgain } from "@/lib/autonomy/decisions";
 import { GATE_CODE_FILES } from "@/lib/autonomy/policy";
 import { compareWithAcceptance, latestAcceptance } from "@/lib/autonomy/acceptance-carry";
 import type { CarryReview, Comparison } from "@/lib/autonomy/acceptance-carry";
@@ -16,7 +17,6 @@ import type { InstructionVersion } from "@/lib/playbooks/instruction-gate";
 import {
   createAttentionItem,
   createDocumentationTask,
-  findDecisionByKey,
   getParentRepositoryByProjectId,
   getPlaybook,
   getSessionById,
@@ -1358,17 +1358,20 @@ function queuedRecordTasks(projectId: string, approvedTaskIds?: readonly string[
   });
 }
 
-const askedToRun = (projectId: string, taskId: string) => findDecisionByKey(projectId, `recorded_change:${taskId}`)?.decision?.answer?.optionId === "approve";
+const askedToRun = (projectId: string, taskId: string) => latestQuestion(projectId, `recorded_change:${taskId}`).latest?.decision?.answer?.optionId === "approve";
 
 /**
  * Asks once whether a record task should run, and holds it until the answer. `found` is what the log showed; `line` says
- * whether it has the session's line. Returns the open question, if there is one.
+ * whether it has the session's line. Returns the open question, if there is one. "Do not run it" stands while the task is
+ * declined; one a person put back in the queue since is asked about again.
  */
 function askAboutRecordTask(projectId: string, { task, sessionId }: { task: ImprovementTask; sessionId: string }, found: string, line: boolean): string | undefined {
   logger.info("asking a person about a record task", { projectId, sessionId, taskId: task.id, lineFound: line });
-  const { item } = requestDecision({
+  const key = `recorded_change:${task.id}`;
+  const standing = task.dispatchState === "declined" ? latestQuestion(projectId, key).latest : undefined;
+  const item = standing ?? requestDecisionAgain({
     projectId,
-    dedupeKey: `recorded_change:${task.id}`,
+    dedupeKey: key,
     title: `${line ? "Already recorded?" : "Cannot check:"} ${task.description}`.slice(0, 120),
     question: line
       ? "The security change log already has a line for this session. Should the task to record it still run?"
@@ -1381,7 +1384,7 @@ function askAboutRecordTask(projectId: string, { task, sessionId }: { task: Impr
     ruleId: "task_dispatch",
     link: `/improvement-pipeline?taskId=${encodeURIComponent(task.id)}&filter=all`,
     action: { type: "dispatch_tasks", taskIds: [task.id] }
-  });
+  }).item;
   patchImprovementTask(task.id, { dispatchState: item.status === "open" ? "blocked" : "declined" });
   return item.status === "open" ? item.id : undefined;
 }

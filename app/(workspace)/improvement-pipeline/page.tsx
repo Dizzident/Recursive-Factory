@@ -33,7 +33,7 @@ import { approvePlaybookProposalAction, rejectPlaybookProposalAction, updateTask
 const REQUEUED_NOTES: Record<NonNullable<ImprovementTask["requeuedAfter"]>, string> = {
   gave_way: "Waiting again: its plan made way for more urgent work.",
   split: "Waiting again: its plan touched too many parts of the code, so its tasks were sent back to be planned separately.",
-  plan_cap: "Waiting again: the plan for its group reached the spending cap of one plan, so its tasks were sent back to be planned separately."
+  plan_cap: "Waiting again: the plan for its group reached the limit of one plan, so its tasks were sent back to be planned separately."
 };
 
 function requeuedNote(task: ImprovementTask): string | undefined {
