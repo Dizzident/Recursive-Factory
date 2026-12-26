@@ -6,6 +6,7 @@ import { requestDecision, requestDecisionAgain, withdrawDecision } from "@/lib/a
 import { namesWeakening } from "@/lib/autonomy/hard-stops";
 import { assessedRisk } from "@/lib/autonomy/recommendation";
 import type { AdviceBasis } from "@/lib/autonomy/recommendation";
+import { startIsApproved, textsOf } from "@/lib/autonomy/start-approval";
 import { findPriorWork } from "@/lib/autonomy/prior-work";
 import { triageQueue } from "@/lib/autonomy/queue-triage";
 import { createIntentJudge, describeIntentFinding } from "@/lib/autonomy/policy-intent";
@@ -473,6 +474,7 @@ function askBatchSpend(projectId: string, tasks: ImprovementTask[], spend: GateO
     ],
     ruleId: spend.ruleId,
     action: { type: "dispatch_tasks", taskIds: ids },
+    taskTexts: textsOf(tasks),
     basis: { reason: spend.reason }
   });
   return { status: "asked", decisionIds: [item.id], code: "spend_limit" };
@@ -503,7 +505,12 @@ export async function launchBatch(
       return askBatchSpend(projectId, tasks, spend);
     }
   }
-  for (const task of tasks) if (task.askBeforeStart) incrementAutopilotCounter(askedStartKey(task.id));
+  for (const task of tasks) {
+    if (task.askBeforeStart) incrementAutopilotCounter(askedStartKey(task.id));
+    // Used by this start; one left from an earlier start is not this one's.
+    const approval = getImprovementTask(task.id)?.startApproval;
+    if (approval) patchImprovementTask(task.id, { startApproval: approval.unused ? { text: approval.text } : undefined });
+  }
   return launchDelivery(projectId, tasks, deps, hooks);
 }
 
@@ -664,7 +671,7 @@ function afterPlanCap(projectId: string, taskIds: string[], { cap, costUsd }: Pl
   const tasks = taskIds.map((id) => getImprovementTask(id)).filter((task): task is ImprovementTask => task?.status === "queued" && !task.dispatchSessionId && task.dispatchState !== "declined");
   if (taskIds.length > 1) {
     for (const task of tasks) {
-      patchImprovementTask(task.id, { planAlone: true, spendApprovedAt: undefined, requeuedAfter: "plan_cap" });
+      patchImprovementTask(task.id, { planAlone: true, spendApprovedAt: undefined, requeuedAfter: "plan_cap", ...partStartApproval(task) });
       incrementAutopilotCounter(requeuedKey(task.id));
     }
     const ids = tasks.map((task) => task.id).join(",");
@@ -692,6 +699,7 @@ function afterPlanCap(projectId: string, taskIds: string[], { cap, costUsd }: Pl
     ],
     ruleId: "escalation",
     action: { type: "dispatch_tasks", taskIds: [task.id] },
+    taskTexts: textsOf([task]),
     basis: { reason: "A plan for this task reached the limit of one plan, and the app does not pay for the same plan again on its own." }
   });
   patchImprovementTask(task.id, { dispatchState: "blocked", spendApprovedAt: undefined });
@@ -1230,6 +1238,11 @@ function carriedText(text: string): string {
   return truncateAtSentence(redactText(text), 1200);
 }
 
+/** The approval that started a split plan covers each of its tasks once more: the same work is not asked about per task. */
+function partStartApproval({ startApproval }: ImprovementTask): Pick<ImprovementTask, "startApproval"> {
+  return startApproval ? { startApproval: { text: startApproval.text, unused: true } } : {};
+}
+
 /** Whether the parts of a split plan must ask. */
 function partsAsk(gate: PlanGate): boolean {
   return gate.forParts?.ask ?? gate.outcome === "ask";
@@ -1276,7 +1289,7 @@ export function splitOversizedPlan(sessionId: string, review: Pick<PlanReviewPha
   }
   const requeue = () => {
     for (const task of tasks) {
-      patchImprovementTask(task.id, { status: "queued", dispatchSessionId: undefined, holdUntil: undefined, holdReason: undefined, requeuedAfter: "split" });
+      patchImprovementTask(task.id, { status: "queued", dispatchSessionId: undefined, holdUntil: undefined, holdReason: undefined, requeuedAfter: "split", ...partStartApproval(task) });
       incrementAutopilotCounter(requeuedKey(task.id));
     }
   };
@@ -1321,8 +1334,9 @@ function withdrawGiveWayQuestion(session: Pick<Session, "id" | "projectId">): vo
   incrementAutopilotCounter(giveWayCountKey(session.id));
 }
 
-/** Whether a queued task starts without asking: not held, not failing, and the dispatch gate says so. */
+/** Whether a queued task starts without asking: its start was approved, or the dispatch gate says so. */
 function startGate(policy: ReturnType<typeof loadPolicy>, task: ImprovementTask): GateOutcome {
+  if (startIsApproved(task)) return { outcome: "auto", ruleId: "task_dispatch", reason: "Starting it was approved." };
   return askFirstGate([task]) ?? decideTaskDispatch(policy.rules, { type: task.type, priority: taskPriority(task), ownerApproved: task.ownerApproved }, { hardStops: task.ownerApproved ? detectHardStops(`${task.description}\n${task.proposedChange}`) : undefined });
 }
 
@@ -1808,6 +1822,7 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
         ],
         ruleId: "escalation",
         action: { type: "dispatch_tasks", taskIds: [task.id] },
+        taskTexts: textsOf([task]),
         basis: { reason: "Work on this improvement failed too often for the app to try again on its own." }
       });
       patchImprovementTask(task.id, { dispatchState: "blocked" });
@@ -1977,6 +1992,7 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
       ],
       ruleId: gate.ruleId,
       action: { type: "dispatch_tasks", taskIds: ids },
+      taskTexts: textsOf(batch.tasks),
       basis: { reason: gate.reason }
     }, { mayBeInProgress: true }).item;
     decisionIds.push(item.id);
@@ -2124,9 +2140,22 @@ export function releaseRejectedSession(sessionId: string, actorUserId: string, n
 
 /**
  * Continues a dispatch a person approved: the task_dispatch gate is skipped, the plan gate still applies, and the budget is
- * checked unless going over it was allowed.
+ * checked unless going over it was allowed. `tryAgain`: the answer was to "Work keeps failing"; only that one clears the
+ * count of failures, so approving a repeated start cannot keep work from reaching the limit. `texts`: what the tasks
+ * asked for when the question was raised.
  */
-export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDeps = {}): Promise<DispatchResult> {
+export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDeps = {}, approval: { tryAgain?: boolean; texts?: Record<string, string> } = {}): Promise<DispatchResult> {
+  const unblock = (id: string) => {
+    const text = approval.texts?.[id];
+    patchImprovementTask(id, {
+      dispatchState: undefined,
+      holdUntil: undefined,
+      holdReason: undefined,
+      startApproval: text ? { text, unused: true } : undefined,
+      ...(approval.tryAgain ? { dispatchAttempts: 0 } : {})
+    });
+    if (approval.tryAgain) clearFailures("task", id);
+  };
   const first = taskIds.map((id) => getImprovementTask(id)).find((task) => task?.status === "queued");
   const projectId = first ? improvementTaskProjectId(first) : undefined;
   if (!projectId) {
@@ -2134,12 +2163,11 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
   }
   // New work is paused: the tasks stay queued, and the dispatcher takes them up when the pause ends.
   if (isDispatchPaused(projectId)) {
-    // A blocked task is not looked at by any pass, so the answer unblocks it now.
+    // A pass looks at no blocked task, so the answer unblocks it now. The approval stays with the tasks until then.
     for (const id of taskIds) {
       const task = getImprovementTask(id);
-      if (task?.status !== "queued" || task.dispatchSessionId || task.dispatchState !== "blocked") continue;
-      patchImprovementTask(id, { dispatchState: undefined, dispatchAttempts: 0, holdUntil: undefined, holdReason: undefined });
-      clearFailures("task", id);
+      if (task?.status !== "queued" || task.dispatchSessionId || task.dispatchState === "declined" || task.dispatchState === "planning") continue;
+      unblock(id);
     }
     return { status: "waiting", reason: "new work is paused for this project; the tasks stay queued", code: "paused" };
   }
@@ -2165,10 +2193,7 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
       }
       return { status: "idle", reason: "the tasks are no longer queued" } satisfies DispatchResult;
     }
-    for (const task of tasks) {
-      patchImprovementTask(task.id, { dispatchState: undefined, dispatchAttempts: 0, holdUntil: undefined, holdReason: undefined });
-      clearFailures("task", task.id);
-    }
+    for (const task of tasks) unblock(task.id);
     const fresh = tasks.map((task) => getImprovementTask(task.id)!);
     // Planned without the lock, approved work takes a planning slot like a pass's batch (planOutsideLock), so a pass
     // meanwhile cannot plan past the session limit. A person's approval may still go over it: the slot is counted, not
@@ -2196,7 +2221,7 @@ export function holdTasksForBudget(projectId: string, taskIds: string[], now: Da
     monthly ? Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) : Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)
   ).toISOString();
   for (const id of taskIds) {
-    patchImprovementTask(id, { holdUntil: until, holdReason: "spend" });
+    patchImprovementTask(id, { holdUntil: until, holdReason: "spend", startApproval: undefined });
     recordFailure("spend_hold", id);
   }
   return until;
@@ -2204,6 +2229,6 @@ export function holdTasksForBudget(projectId: string, taskIds: string[], now: Da
 
 export function declineTasks(taskIds: string[]): void {
   for (const id of taskIds) {
-    patchImprovementTask(id, { dispatchState: "declined" });
+    patchImprovementTask(id, { dispatchState: "declined", startApproval: undefined });
   }
 }

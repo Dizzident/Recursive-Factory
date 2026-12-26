@@ -14,14 +14,16 @@ vi.mock("@/lib/claude/one-shot", async (importOriginal) => ({
 import { ANSWER_SETTLES_MS, isQuestionKey } from "@/lib/autonomy/decision-keys";
 import { answerDecision, requestDecision, requestDecisionAgain } from "@/lib/autonomy/decisions";
 import type { DecisionDraft } from "@/lib/autonomy/decisions";
-import { dispatchApprovedTasks, dispatchProject, waitForPlanningForTests } from "@/lib/autonomy/dispatcher";
+import { declineTasks, dispatchApprovedTasks, dispatchProject, holdTasksForBudget, waitForPlanningForTests } from "@/lib/autonomy/dispatcher";
 import { clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { shownAdvice } from "@/lib/autonomy/recommendation";
 import { routeProposal } from "@/lib/autonomy/proposals";
 import { recoverInterruptedSessions } from "@/lib/autonomy/recovery";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
-import { pauseDispatch } from "@/lib/dispatch/pause";
+import { runClaudeOneShot } from "@/lib/claude/one-shot";
+import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
+import { pauseDispatch, resumeDispatch } from "@/lib/dispatch/pause";
 import {
   answerDecisionItem,
   createImprovementTaskFromPlaybook,
@@ -32,6 +34,7 @@ import {
   listAttentionItems,
   patchImprovementTask,
   transitionSessionStatus,
+  updateImprovementTaskStatus,
   withdrawDecisionItem
 } from "@/lib/mock-db";
 import { createProposalsFromReport } from "@/lib/playbooks/proposals";
@@ -133,7 +136,7 @@ describe("work that keeps failing", () => {
     block(id);
     await dispatchProject(PROJECT, { planRunner: failing(), startAgent });
     pauseDispatch(PROJECT, "u-admin");
-    expect(await dispatchApprovedTasks([id])).toMatchObject({ status: "waiting", code: "paused" });
+    expect(await dispatchApprovedTasks([id], {}, { tryAgain: true })).toMatchObject({ status: "waiting", code: "paused" });
     expect(getImprovementTask(id)).toMatchObject({ status: "queued", dispatchAttempts: 0 });
     expect(getImprovementTask(id)!.dispatchState).toBeUndefined();
     expect(failureCount("task", id)).toBe(0);
@@ -250,6 +253,202 @@ describe("a start a person approved", () => {
     });
     expect(await dispatchProject(PROJECT, { planRunner: failing(), startAgent })).toMatchObject({ status: "asked", decisionIds: [spend.id] });
     expect(open()).toHaveLength(1);
+  });
+});
+
+/** Questions about starting tasks; a plan may ask on its own. */
+const starts = () => open().filter((item) => item.decision!.action.type === "dispatch_tasks");
+const approve = async (item: AttentionItem) => {
+  expect(await answerDecision({ itemId: item.id, user: admin, optionId: "approve" })).toMatchObject({ ok: true });
+  await waitForPlanningForTests();
+};
+/** The planner of approved work and of later passes; how many tasks each plan covered. */
+function planner(answer: (input: ClaudeOneShotInput, tasks: number) => ClaudeOneShotResult) {
+  const plans: number[] = [];
+  const planRunner = async (input: ClaudeOneShotInput) => {
+    if (input.usageSource !== "plan") return { ok: false as const, code: "claude_error" as const, reason: "no consult" };
+    const tasks = [...input.prompt.matchAll(/^Task \S+ \(/gm)].length;
+    plans.push(tasks);
+    return answer(input, tasks);
+  };
+  vi.mocked(runClaudeOneShot).mockImplementation(planRunner);
+  return { plans, deps: { planRunner, startAgent } };
+}
+const broken = { ok: false as const, code: "claude_error" as const, reason: "The planner broke." };
+const planOf = (changedPaths: string[]) => ({ ok: true as const, text: JSON.stringify({ summary: "Do it", steps: ["Work"], newRepositories: [], filesToModify: 1, changedPaths, testSuites: 1, assumptions: [] }) });
+
+describe("approving a start that keeps failing", () => {
+  it("reaches the failure limit; only Try again clears the count", async () => {
+    setPolicy("guided");
+    const { id } = task("Tidy lib/a.ts");
+    const { plans, deps } = planner(() => broken);
+    const max = loadPolicy(PROJECT).rules.escalation.maxFailures;
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    try {
+      for (let failed = 1; failed <= max; failed += 1) {
+        await dispatchProject(PROJECT, deps);
+        expect(starts()[0].title).not.toContain("Work keeps failing");
+        await approve(starts()[0]);
+        expect(plans).toHaveLength(failed);
+        expect(getImprovementTask(id)!.dispatchAttempts).toBe(failed);
+        expect(failureCount("task", id)).toBe(failed);
+        vi.setSystemTime(Date.now() + 24 * 60 * 60_000);
+      }
+      await dispatchProject(PROJECT, deps);
+      expect(starts()).toHaveLength(1);
+      expect(starts()[0].title).toContain("Work keeps failing");
+      await approve(starts()[0]);
+      expect(plans).toHaveLength(max + 1);
+      expect(getImprovementTask(id)!.dispatchAttempts).toBe(1);
+      expect(failureCount("task", id)).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the parts of an approved batch", () => {
+  const capped = (stopReason: "budget" | "turns") => ({ ...broken, stopReason, costUsd: 5 });
+  const many = planOf(Array.from({ length: 14 }, (_, index) => `lib/part-${index}.ts`));
+  const batch = (first = "Tidy lib/a.ts", second = "Also tidy lib/a.ts") => [task(first).id, task(second).id];
+  /** One question about both tasks is approved, and their common plan is split. */
+  async function splitApproved(ids: string[], whole: ClaudeOneShotResult, part: ClaudeOneShotResult = planOf(["lib/a.ts"])) {
+    const used = planner((_input, tasks) => (tasks > 1 ? whole : part));
+    await dispatchProject(PROJECT, used.deps);
+    expect(starts()).toHaveLength(1);
+    expect(starts()[0].decision!.action).toMatchObject({ taskIds: expect.arrayContaining(ids) });
+    await approve(starts()[0]);
+    expect(used.plans).toEqual([2]);
+    for (const id of ids) expect(getImprovementTask(id)).toMatchObject({ status: "queued", planAlone: true });
+    return used;
+  }
+  beforeEach(() => setPolicy("guided"));
+
+  it.each([
+    ["the $5 cap", capped("budget")],
+    ["the 50-turn limit", capped("turns")],
+    ["too many code areas", many]
+  ])("start without another question after a split at %s", async (_name, whole) => {
+    const ids = batch();
+    const { plans, deps } = await splitApproved(ids, whole);
+    await dispatchProject(PROJECT, deps);
+    expect(starts()).toHaveLength(0);
+    expect(plans[1]).toBe(1);
+    expect(ids.map((id) => getImprovementTask(id)!.status).sort()).toContain("testing");
+  });
+
+  it("ask when they changed since the question, when a task names a hard stop, and for a task that was not in it", async () => {
+    const [changed, flagged] = batch();
+    const { plans, deps } = await splitApproved([changed, flagged], capped("budget"));
+    patchImprovementTask(changed, { reflectionText: "Also delete the old one." });
+    patchImprovementTask(flagged, { askBeforeStart: { reason: "It names a safety topic.", categories: ["policy_change"] } });
+    task("Tidy lib/other.ts");
+    await dispatchProject(PROJECT, deps);
+    expect(plans).toHaveLength(1);
+    expect(starts()).toHaveLength(1);
+  });
+
+  it("ask when the task changed between the question and its answer", async () => {
+    const ids = batch();
+    const { plans, deps } = planner((_input, tasks) => (tasks > 1 ? capped("budget") : planOf(["lib/a.ts"])));
+    await dispatchProject(PROJECT, deps);
+    for (const id of ids) patchImprovementTask(id, { reflectionText: "Changed." });
+    await approve(starts()[0]);
+    await dispatchProject(PROJECT, deps);
+    expect(plans).toEqual([2]);
+    expect(starts()).toHaveLength(1);
+  });
+
+  it.each([
+    ["its text", "Purge the old data in lib/a.ts", undefined],
+    ["why it always asks", "Tidy lib/a.ts", { reason: "It names a safety topic.", categories: ["policy_change"] }]
+  ])("ask when a hard stop was there from the start, in %s", async (_name, title, askBeforeStart) => {
+    const ids = [task(title).id, task("Also tidy lib/a.ts and rotate the API key").id];
+    if (askBeforeStart) for (const id of ids) patchImprovementTask(id, { askBeforeStart });
+    const { plans, deps } = await splitApproved(ids, capped("budget"));
+    await dispatchProject(PROJECT, deps);
+    expect(plans).toEqual([2]);
+    expect(starts()).toHaveLength(1);
+  });
+
+  it("use the approval once: a part whose own plan fails is asked about", async () => {
+    const ids = batch();
+    const { plans, deps } = await splitApproved(ids, capped("budget"), broken);
+    for (let pass = 0; pass < 3; pass += 1) await dispatchProject(PROJECT, deps);
+    expect(plans).toEqual([2, 1, 1]);
+    for (const id of ids) patchImprovementTask(id, { holdUntil: undefined });
+    await dispatchProject(PROJECT, deps);
+    expect(plans).toEqual([2, 1, 1]);
+    expect(starts()).toHaveLength(1);
+  });
+
+  it("carry no approval when the batch started by itself, not even one from an earlier start", async () => {
+    setPolicy("autonomous");
+    const ids = batch();
+    for (const id of ids) patchImprovementTask(id, { startApproval: { text: "earlier" } });
+    const { deps } = planner(() => capped("budget"));
+    await dispatchProject(PROJECT, deps);
+    for (const id of ids) {
+      expect(getImprovementTask(id)!.planAlone).toBe(true);
+      expect(getImprovementTask(id)!.startApproval).toBeUndefined();
+    }
+  });
+});
+
+describe("a start approved while new work is paused", () => {
+  async function approvedInPause() {
+    setPolicy("guided");
+    const { id } = task("Tidy lib/a.ts");
+    const { plans, deps } = planner(() => planOf(["lib/a.ts"]));
+    await dispatchProject(PROJECT, deps);
+    patchImprovementTask(id, { dispatchAttempts: 1 });
+    pauseDispatch(PROJECT, "u-admin");
+    await approve(starts()[0]);
+    expect(plans).toHaveLength(0);
+    expect(getImprovementTask(id)!.dispatchAttempts).toBe(1);
+    resumeDispatch(PROJECT);
+    return { id, plans, deps };
+  }
+
+  it("is carried out after the pause, without another question", async () => {
+    const { id, plans, deps } = await approvedInPause();
+    await dispatchProject(PROJECT, deps);
+    expect(plans).toHaveLength(1);
+    expect(starts()).toHaveLength(0);
+    expect(getImprovementTask(id)!.status).toBe("testing");
+  });
+
+  it.each([
+    ["the task changed", (id: string) => void patchImprovementTask(id, { ownerNotes: ["Do more."] })],
+    ["it was held for the budget since", (id: string) => (holdTasksForBudget(PROJECT, [id]), void patchImprovementTask(id, { holdUntil: undefined }))],
+    ["a person closed and requeued it since", (id: string) => (updateImprovementTaskStatus(id, "rejected"), void updateImprovementTaskStatus(id, "queued"))]
+  ])("does not start by itself when %s", async (_name, change) => {
+    const { id, plans, deps } = await approvedInPause();
+    change(id);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + ANSWER_SETTLES_MS + 1000 });
+    try {
+      await dispatchProject(PROJECT, deps);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(plans).toHaveLength(0);
+    expect(starts()).toHaveLength(1);
+  });
+
+  it("leaves a task alone that is being planned", async () => {
+    const { id } = task("Tidy lib/a.ts");
+    patchImprovementTask(id, { dispatchState: "planning" });
+    pauseDispatch(PROJECT, "u-admin");
+    await dispatchApprovedTasks([id]);
+    expect(getImprovementTask(id)!.dispatchState).toBe("planning");
+  });
+
+  it("does not start when it was declined since", async () => {
+    const { id, plans, deps } = await approvedInPause();
+    declineTasks([id]);
+    expect(getImprovementTask(id)!.startApproval).toBeUndefined();
+    await dispatchProject(PROJECT, deps);
+    expect(plans).toHaveLength(0);
   });
 });
 

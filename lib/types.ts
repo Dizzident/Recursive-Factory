@@ -520,6 +520,11 @@ export interface ImprovementTask {
   requeuedAfter?: "gave_way" | "split" | "plan_cap";
   /** A person allowed going over the budget once for this task; cleared when a session is created for it. */
   spendApprovedAt?: string;
+  /**
+   * A question about starting this task was approved. `text` identifies what the task asked for then; `unused` until a
+   * plan is started on it, and again when that plan is split into its tasks (lib/autonomy/start-approval.ts).
+   */
+  startApproval?: { text: string; unused?: true };
   /** What the owners still asked for when a plan for this task ran out of revisions; the next plan's brief carries it. */
   ownerNotes?: string[];
   /** How many plans for this task the owners sent back after their revisions ran out; at the limit a person is asked. */
@@ -1173,6 +1178,8 @@ export interface DecisionRecord {
   /** Decisions of one project and delivery window share a batch so they are shown together. */
   batchId: string;
   action: DecisionAction;
+  /** For a question about starting tasks: identifies what each asked for then (lib/autonomy/start-approval.ts). */
+  taskTexts?: Record<string, string>;
   /** Why it stopped, where one `ruleId` covers several cases. No code writes it: missing means unknown. */
   reasonCodes?: string[];
   /** Whether every owner approved. No code writes it: missing means unknown, never yes. */

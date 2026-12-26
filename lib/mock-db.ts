@@ -4665,6 +4665,7 @@ function writeImprovementTaskStatus(task: ImprovementTask, status: ImprovementTa
     status,
     // Any status a person or the app sets ends a pending "already fixed?" question.
     suspectedFixedByTaskId: undefined,
+    startApproval: undefined,
     // Back to the queue means "do this after all": triage must not merge or flag it again.
     ...(status === "queued" && task.status !== "queued" ? { mergedIntoTaskId: undefined, closedAsFixedByTaskId: undefined, triageKept: true } : {}),
     updatedAt: new Date().toISOString()
@@ -6279,7 +6280,7 @@ function addAskPlanApproval(current: ImprovementTask["askPlanApproval"], added: 
 
 export function patchImprovementTask(
   taskId: string,
-  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "planTimeoutHoldUntil" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart" | "askPlanApproval" | "planAlone" | "gaveWayAt" | "requeuedAfter" | "designFirst" | "designSlices">>
+  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "planTimeoutHoldUntil" | "spendApprovedAt" | "startApproval" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart" | "askPlanApproval" | "planAlone" | "gaveWayAt" | "requeuedAfter" | "designFirst" | "designSlices">>
 ): ImprovementTask | undefined {
   const task = getImprovementTask(taskId);
   if (!task) {

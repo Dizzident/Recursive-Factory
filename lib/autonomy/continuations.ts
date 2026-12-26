@@ -127,7 +127,8 @@ export async function runDecisionContinuation(
       if (overBudget) {
         allowOverBudget(action.taskIds);
       }
-      const result = await dispatchApprovedTasks(action.taskIds);
+      const tryAgain = action.taskIds.length === 1 && isQuestionKey(item.decision!.dedupeKey, `escalate:task:${action.taskIds[0]}`);
+      const result = await dispatchApprovedTasks(action.taskIds, {}, { tryAgain, texts: item.decision!.taskTexts });
       return result.status === "dispatched"
         ? `Work planned as session ${result.sessionId}.`
         : result.status === "failed"

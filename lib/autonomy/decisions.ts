@@ -45,6 +45,8 @@ export interface DecisionDraft {
   link?: string;
   severity?: AttentionItem["severity"];
   action: DecisionAction;
+  /** For a question about starting tasks: what each asked for (`textsOf`, lib/autonomy/start-approval.ts). */
+  taskTexts?: Record<string, string>;
   /** Shown to, and answered by, project members only, administrators included. */
   membersOnly?: boolean;
   /** What the advice shown with the question rests on; without it, no answer is suggested. */
@@ -89,7 +91,8 @@ export function requestDecision(draft: DecisionDraft): { item: AttentionItem; cr
       ruleId: draft.ruleId,
       dedupeKey: draft.dedupeKey,
       batchId: batchIdFor(draft.projectId, delivery),
-      action: draft.action
+      action: draft.action,
+      ...(draft.taskTexts ? { taskTexts: draft.taskTexts } : {})
     }
   });
   recordAutopilotEvent({
