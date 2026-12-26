@@ -25,13 +25,17 @@ vi.mock("@/lib/claude/session-plan", async (original) => {
 import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { dispatchProject, startOrQueueSession, waitForPlanningForTests } from "@/lib/autonomy/dispatcher";
 import { failureCount } from "@/lib/autonomy/guards";
+import { waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { usageLimitedUntil } from "@/lib/dispatch/usage-limit";
-import { createImprovementTaskFromPlaybook, createSession, getAttentionItem, getImprovementTask, listAttentionItems, listAutopilotAudit, patchImprovementTask, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
+import { createImprovementTaskFromPlaybook, createPlaybookRun, createSession, getAttentionItem, getImprovementTask, getPlaybookRun, getSessionById, listAttentionItems, listAutopilotAudit, patchImprovementTask, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
+import { queuePlanJob } from "@/lib/plan-job";
+import { executePlaybookRun } from "@/lib/playbooks/runner";
 import { detectStuck } from "@/lib/team-manager/detect";
 import { listRuns } from "@/lib/workflows/store";
 import { listThread } from "@/lib/workflows/thread";
 import { clearBusyProject, clearQueuedTasks, PROJECT, setPolicy } from "./autonomy-helpers";
+import { makePlaybook } from "./playbooks-helpers";
 
 const SECRET = `sk-ant-api03-${"a1B2".repeat(12)}`;
 const SENTENCE = "The purple elephant asked for the deploy key.";
@@ -154,6 +158,30 @@ describe("a failed plan's own text", () => {
     expect(await start({ hostUnreachable: true })).toEqual(["host_unreachable"]);
     expect(await start({ hostOutdated: true })).toEqual(["host_outdated"]);
     expect(await start({ reason: `Claude AI usage limit reached. ${PLANTED}` })).toEqual(["usage_limit"]);
+  });
+
+  it("does not reach the log of a plan that a person asked for, whose page shows it", async () => {
+    const plan = async (result: Record<string, unknown>) => {
+      logged.length = 0;
+      planned.result = { ok: false, reason: PLANTED, authUnavailable: false, ...result };
+      const { id } = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Tidy" });
+      queuePlanJob({ sessionId: id, requesterId: "u-admin", refinement: "", requestId: "r" });
+      await waitForBackgroundJobsForTests();
+      expect(text(getSessionById(id)!.planJob)).toContain("purple elephant");
+      expectClean([logged, listAutopilotAudit(PROJECT)]);
+      return logged.filter((entry) => (entry as unknown[])[2] === "plan job failed").map((entry) => ((entry as unknown[])[3] as { failure: string }).failure);
+    };
+    expect(await plan({})).toEqual(["planner_failed"]);
+    expect(await plan({ instructionsUnverified: true })).toEqual(["instructions_unverified"]);
+    expect(await plan({ reason: `Claude AI usage limit reached. ${PLANTED}` })).toEqual(["usage_limit"]);
+  });
+
+  it("does not reach the log of a playbook run, whose record keeps it", async () => {
+    const run = createPlaybookRun({ playbookId: makePlaybook({ promptTemplate: "x" }).id, trigger: "manual" })!;
+    await executePlaybookRun(run.id, { oneShot: reply(PLANTED) });
+    expect(getPlaybookRun(run.id)!.error).toContain("purple elephant");
+    expectClean([logged, listAutopilotAudit(PROJECT)]);
+    expect(logged).toContainEqual(["playbooks.runner", "warn", "playbook run ended without a report", expect.objectContaining({ status: "failed", failure: "claude_error" })]);
   });
 
   it("still tells the Team Manager whether a plan failed the same way twice", async () => {

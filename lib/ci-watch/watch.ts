@@ -236,6 +236,7 @@ async function reportFailure(repo: Repo, pass: Pass, branch: string, run: Github
   if (existing && Date.parse(run.createdAt) <= Date.parse(existing.updatedAt)) return "done";
   const task = createImprovementTaskFromPlaybook({
     projectId: repo.projectId,
+    sourceSessionId: CI_WATCH_SOURCE,
     title: `Fix failing CI on ${branch} (${key.slice(0, 8)})`,
     detail: "CI watch: GitHub Actions reported this failure. No model read the run before this task was queued.",
     recommendation: [

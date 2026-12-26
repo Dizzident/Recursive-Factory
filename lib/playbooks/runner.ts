@@ -160,12 +160,13 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
   updatePlaybookRun(runId, { status: "running", startedAt: startedAt.toISOString(), versionNumber: getCurrentPlaybookVersionNumber(playbook.id) });
   logger.info("playbook run start", context);
 
-  const fail = (status: PlaybookRunStatus, error: string, extra: Partial<PlaybookRun> = {}, record?: string) => {
+  const fail = (status: PlaybookRunStatus, failure: string, error: string, extra: Partial<PlaybookRun> = {}, record?: string) => {
     const reason = redactText(error).slice(0, MAX_ERROR_CHARS);
-    // The reason gives way to the record, so a long one cannot cut it off. The log line carries the reason alone.
+    // The reason gives way to the record, so a long one cannot cut it off. The log line carries a code only: the reason can
+    // quote Claude.
     const message = record ? `${reason.slice(0, MAX_ERROR_CHARS - record.length - 1)} ${redactText(record)}` : reason;
     const finished = updatePlaybookRun(runId, { status, error: message, finishedAt: clock().toISOString(), ...extra });
-    logger.warn("playbook run ended without a report", { ...context, status, error: reason });
+    logger.warn("playbook run ended without a report", { ...context, status, failure });
     onPlaybookRunFinished(playbook.id, { start: deps.startReview });
     emitWorkflowSignal({ kind: "playbook_run_finished", projectId: playbook.projectId, runId });
     try {
@@ -178,7 +179,7 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
   try {
     const project = getProjectById(playbook.projectId);
     if (!project || !hasUsableSetupRecord(playbook.projectId, playbook.agentId, "exists")) {
-      fail("failed", !project ? "The project no longer exists." : SETUP_RECORD_MESSAGE);
+      fail("failed", !project ? "missing_project" : "missing_setup_record", !project ? "The project no longer exists." : SETUP_RECORD_MESSAGE);
       return;
     }
 
@@ -254,13 +255,13 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
               failed: [...failedCollectors]
             })
           : undefined;
-      fail(statusForFailure(result), result.reason, { costUsd: result.costUsd, usage: result.usage, claudeSessionId: result.claudeSessionId, turnsUsed: result.numTurns }, record);
+      fail(statusForFailure(result), result.code, result.reason, { costUsd: result.costUsd, usage: result.usage, claudeSessionId: result.claudeSessionId, turnsUsed: result.numTurns }, record);
       return;
     }
 
     const report = parsePlaybookReport(result.text, playbook);
     if (!report) {
-      fail("failed", "Claude finished, but the answer was not a valid playbook report.", {
+      fail("failed", "invalid_output", "Claude finished, but the answer was not a valid playbook report.", {
         costUsd: result.costUsd,
         usage: result.usage,
         claudeSessionId: result.claudeSessionId,
@@ -288,6 +289,6 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
     logger.info("playbook run end", { ...context, health: report.health, findings: report.findings.length, costUsd: result.costUsd, ...applied });
   } catch (error) {
     logger.error("playbook run crashed", { ...context, error: serializeError(error) });
-    fail("failed", error instanceof Error ? error.message : "The playbook run crashed.");
+    fail("failed", "crashed", error instanceof Error ? error.message : "The playbook run crashed.");
   }
 }

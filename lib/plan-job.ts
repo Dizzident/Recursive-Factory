@@ -7,8 +7,9 @@
 import { randomUUID } from "node:crypto";
 
 import { enqueueBackgroundJob, processBootTimeIso } from "@/lib/claude/background-jobs";
-import { generateSessionPlan } from "@/lib/claude/session-plan";
+import { generateSessionPlan, planFailureCode } from "@/lib/claude/session-plan";
 import type { SessionPlanResult } from "@/lib/claude/session-plan";
+import { classifyUsageLimit } from "@/lib/dispatch/usage-limit";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   checkoutProjectRepositories,
@@ -165,7 +166,7 @@ async function runPlanJob(sessionId: string, jobId: string, requestId: string): 
     // Nothing is awaited between this check and the write.
     if (!stillWanted(sessionId, jobId)) return;
     if (!result.ok) {
-      logger.info("plan job failed", { ...context, planError: result.reason, authUnavailable: result.authUnavailable });
+      logger.info("plan job failed", { ...context, failure: planFailureCode(result, Boolean(classifyUsageLimit(result.reason)), checkout && !checkout.ok) });
       fail(sessionId, jobId, result.reason, { ...(result.authUnavailable ? { authUnavailable: true } : {}), ...(result.stoppedAtCap ? { stoppedAtCap: true } : {}) });
       return;
     }

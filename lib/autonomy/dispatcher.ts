@@ -49,7 +49,7 @@ import { mayAttemptHostWork } from "@/lib/agent-host/backoff";
 import { releaseHostConversations } from "@/lib/agent-host/release";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { runInPlanLane } from "@/lib/claude/background-jobs";
-import { describePlanCap, generateSessionPlan, PLAN_MAX_BUDGET_USD } from "@/lib/claude/session-plan";
+import { describePlanCap, generateSessionPlan, PLAN_MAX_BUDGET_USD, planFailureCode } from "@/lib/claude/session-plan";
 import type { OneShotRunner, PlanCap, SessionPlanResult } from "@/lib/claude/session-plan";
 import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
@@ -453,7 +453,7 @@ export function titleOfBatch(tasks: ImprovementTask[]): string {
 
 /**
  * Why no plan may be made for these tasks now, whoever asks for it: the project holds new tasks, or a slice comes before
- * the slices it is built on (no full stop: it ends a sentence). `launchBatch` checks it last, so on every path to a start.
+ * the slices it is built on (no full stop: it ends a sentence). `launchBatch` checks it before the spend check, on every path to a start.
  */
 function startIsHeldBack(projectId: string, tasks: readonly ImprovementTask[]): { reason: string; code: ReasonCode } | undefined {
   if (areNewTasksHeld(projectId)) return { reason: NEW_TASKS_HELD_REASON.replace(/\.$/, ""), code: "tasks_held" };
@@ -747,8 +747,8 @@ const PLAN_FAILURE_SENTENCES = {
 
 function describePlanFailure(planned: Extract<SessionPlanResult, { ok: false }>, limited: boolean, noCheckout?: true): { failure: string; said: string } {
   // This reason is one of the app's own sentences (lib/role-models.ts), and it names the setting a person has to change.
-  if (planned.modelRefused && !limited) return { failure: "model_refused", said: planned.reason };
-  const failure = limited ? "usage_limit" : planned.timedOut ? "timeout" : planned.authUnavailable ? "auth_unavailable" : noCheckout ? "no_checkout" : planned.instructionsUnverified ? "instructions_unverified" : "planner_failed";
+  const failure = planFailureCode(planned, limited, noCheckout);
+  if (failure === "model_refused") return { failure, said: planned.reason };
   return { failure, said: `${PLAN_FAILURE_SENTENCES[failure]} The delivery run of these tasks holds the details.` };
 }
 

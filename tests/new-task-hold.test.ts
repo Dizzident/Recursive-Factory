@@ -245,15 +245,19 @@ describe("going back to a version without the switch", () => {
     expect([free, heldLong, heldShort].map((entry) => started(entry.id))).toEqual([true, false, false]);
   });
 
-  it("gives the holds back when the switch is set again, and the switch then holds the tasks", async () => {
-    const free = task();
+  it("keeps the queue held for the rollback when the switch is set again, and gives the holds back on release", async () => {
+    const [free, heldLong] = [task(), task()];
+    const long = inDays(9);
+    patchImprovementTask(heldLong.id, { holdUntil: long, holdReason: "spend" });
     holdNewTasks(PROJECT, "rework");
     holdTasksForRollback(PROJECT);
-    writeMetadataValue(newTaskHoldKey(PROJECT), "");
     holdNewTasks(PROJECT, "again");
-    expect(holdOf(free.id).until).toBeUndefined();
-    await wholePass();
+    expect([free, heldLong].map((entry) => holdOf(entry.id).until)).toEqual([ROLLBACK_HOLD_UNTIL, ROLLBACK_HOLD_UNTIL]);
+    const backAgain = await withoutTheSwitch();
     expect(started(free.id)).toBe(false);
+    backAgain();
+    releaseNewTasks(PROJECT);
+    expect([free, heldLong].map((entry) => holdOf(entry.id).until)).toEqual([undefined, long]);
   });
 
   it("leaves a hold that the earlier version or a person changed meanwhile", () => {

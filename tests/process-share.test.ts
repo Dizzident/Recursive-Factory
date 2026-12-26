@@ -65,6 +65,10 @@ describe("what counts as a process task", () => {
 
   it("never counts a fix of the CI watch, whatever it names", () => {
     expect(of("Change AGENTS.md", { sourceSessionId: CI_WATCH_SOURCE })).toBe(false);
+    // A task whose maker names no source is not taken for one of the CI watch.
+    const unnamed = task("Change AGENTS.md", { runId: undefined });
+    expect(unnamed.sourceSessionId).toBe("app");
+    expect(isProcessTask(unnamed)).toBe(true);
     expect(of("Change AGENTS.md", { labels: ["ci-watch"] })).toBe(false);
   });
 

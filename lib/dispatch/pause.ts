@@ -69,9 +69,8 @@ export function areNewTasksHeld(projectId: string): boolean {
 }
 
 export function holdNewTasks(projectId: string, reason: string, byUserId?: string, now: Date = new Date()): DispatchPause {
-  const hold = switchOn(newTaskHoldKey(projectId), reason, byUserId, now);
-  restoreHolds(projectId);
-  return hold;
+  // The tasks keep the holds of `holdTasksForRollback`: setting the switch again does not call a rollback off.
+  return switchOn(newTaskHoldKey(projectId), reason, byUserId, now);
 }
 
 export function releaseNewTasks(projectId: string): void {
@@ -107,7 +106,7 @@ export interface RollbackHold {
 /**
  * For the operator, before going back to a version without the switch, which would start the whole queue: writes the
  * switch as a hold on each queued task, which every version understands, and keeps the hold each had. The switch stays
- * set. Those holds come back when the switch is next set or released (`restoreHolds`). Undefined while the switch is off.
+ * set. Those holds come back only when the switch is released (`restoreHolds`). Undefined while the switch is off.
  * Safe to run twice; `scripts/hold-for-rollback.mjs` runs it.
  */
 export function holdTasksForRollback(projectId: string): RollbackHold | undefined {

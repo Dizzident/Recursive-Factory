@@ -5660,7 +5660,7 @@ export function listOpenImprovementTasksForProject(projectId: string): Improveme
  */
 export function createImprovementTaskFromPlaybook(input: {
   projectId: string;
-  /** The playbook run that raised it; without one the CI watch did. */
+  /** The playbook run that raised it. */
   runId?: string;
   title: string;
   detail: string;
@@ -5675,7 +5675,7 @@ export function createImprovementTaskFromPlaybook(input: {
   askBeforeStart?: ImprovementTask["askBeforeStart"];
   /** A task with this key already exists: it is returned, whatever its status, and nothing is created. */
   reviewKey?: string;
-  /** Where the task came from when no playbook run raised it, for example the design session of a slice task. */
+  /** Where it came from when no playbook run raised it: a design session, or `CI_WATCH_SOURCE` (the CI watch only). */
   sourceSessionId?: string;
   /** For a slice of a merged design (lib/autonomy/design-first.ts), stored in the same write as the task. */
   design?: ImprovementTask["design"];
@@ -5695,7 +5695,7 @@ export function createImprovementTaskFromPlaybook(input: {
   const timestamp = new Date().toISOString();
   const task: ImprovementTask = {
     id: nextImprovementTaskId(),
-    sourceSessionId: input.runId ? `playbook-run:${input.runId}` : input.sourceSessionId ?? CI_WATCH_SOURCE,
+    sourceSessionId: input.runId ? `playbook-run:${input.runId}` : input.sourceSessionId ?? "app",
     ...(input.runId ? { sourcePlaybookRunId: input.runId } : {}),
     projectId: input.projectId,
     type: "application_update",

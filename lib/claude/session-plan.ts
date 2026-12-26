@@ -676,3 +676,13 @@ export interface PlanCap {
 export function describePlanCap(cap: PlanCap["cap"]): string {
   return cap === "budget" ? `spending cap of $${PLAN_MAX_BUDGET_USD}` : `limit of ${PLAN_MAX_TURNS} turns`;
 }
+
+/** Why there is no plan, as a fixed word for logs and audit entries: the reason itself can be Claude's or the CLI's own text. */
+export function planFailureCode(planned: Extract<SessionPlanResult, { ok: false }>, limited: boolean, noCheckout?: boolean) {
+  if (limited) return "usage_limit";
+  if (planned.modelRefused) return "model_refused";
+  if (planned.timedOut) return "timeout";
+  if (planned.authUnavailable) return "auth_unavailable";
+  if (noCheckout) return "no_checkout";
+  return planned.instructionsUnverified ? "instructions_unverified" : "planner_failed";
+}

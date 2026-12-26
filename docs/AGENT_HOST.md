@@ -299,8 +299,8 @@ the web app, while the newer version still runs:
 
 On the earlier version no button releases these tasks. Approving an open question about starting one of them does: that ends its
 hold, there as here. After the newer version is back,
-the switch is still set: releasing it, or setting it again, gives each task the hold it had before, unless that hold was changed
-meanwhile. The same goes when the rollback is called off.
+the switch is still set: releasing it gives each task the hold it had before, unless that hold was changed meanwhile. Setting it
+again does not. To call the rollback off, release the switch, and set it again if the queue must still wait.
 
 An image from before the script was added has no `dist/hold-for-rollback.js`, and does not need it: it does not know the switch.
 
