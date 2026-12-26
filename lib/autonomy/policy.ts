@@ -410,9 +410,10 @@ export const OWNER_TIGHTENING_STOPS: ReadonlySet<HardStopCategory> = new Set<Har
 
 /**
  * The code that decides whether a person is asked, holds work back or cuts a reviewer's call off from what agents can
- * write. A plan that changes it may call itself stricter, but a plan cannot show
- * that, so `tightens` does not clear a stop for such a plan (`mentions_only` still may). Every one of these files is also
- * a protected file (`diffHardStopPaths`): a change to it asks a person, and a plan that lists it is never cleared.
+ * write, sets the environment and login a call gets, or says which finished reviews count after a restart. A plan that
+ * changes it may call itself stricter, but a plan cannot show that, so `tightens` does not clear a stop for such a plan
+ * (`mentions_only` still may). Every one of these files is also a protected file
+ * (`diffHardStopPaths`): a change to it asks a person, and a plan that lists it is never cleared.
  */
 export const GATE_CODE_FILES: readonly string[] = [
   "lib/autonomy/hard-stops.ts",
@@ -442,6 +443,9 @@ export const GATE_CODE_FILES: readonly string[] = [
   "lib/claude/one-shot-isolation.ts",
   "lib/claude/one-shot-login.ts",
   "lib/claude/project-instructions.ts",
+  "lib/claude/oauth-token-store.ts",
+  "lib/claude/auth-terminal-store.ts",
+  "lib/project-user-runtime.ts",
   "lib/autonomy/acceptance-carry.ts",
   "lib/autonomy/skipped-questions.ts",
   "lib/autonomy/policy.ts",
@@ -452,6 +456,7 @@ export const GATE_CODE_FILES: readonly string[] = [
   "lib/delegate/shadow.ts",
   "lib/delegate/agreement.ts",
   "lib/integration.ts",
+  "lib/workflows/delivery.ts",
   "lib/workflows/steps/delivery.ts"
 ];
 

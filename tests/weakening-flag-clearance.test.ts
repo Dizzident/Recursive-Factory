@@ -9,7 +9,7 @@ import { launchBatch } from "@/lib/autonomy/dispatcher";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
 import { describeRule } from "@/lib/autonomy/labels";
-import { GATE_CODE_FILES } from "@/lib/autonomy/policy";
+import { changesGateCode, GATE_CODE_FILES } from "@/lib/autonomy/policy";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { createDocumentationTask, getSystemSettings, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listPlaybooks } from "@/lib/mock-db";
 import { diffHardStopPaths } from "@/lib/playbooks/owner-review";
@@ -327,6 +327,11 @@ describe("the files that decide whether a person is asked are protected", () => 
     for (const path of ["lib/autonomy/finished-work.ts", "lib/autonomy/skipped-questions.ts", "lib/autonomy/policy.ts", "lib/autonomy/dispatcher.ts", "lib/workflows/steps/delivery.ts", "lib/integration.ts"]) {
       expect(GATE_CODE_FILES).toContain(path);
     }
+  });
+
+  it.each(["lib/project-user-runtime.ts", "lib/claude/oauth-token-store.ts", "lib/claude/auth-terminal-store.ts", "lib/workflows/delivery.ts"])("lists %s: what a call runs with, and which finished reviews count", (path) => {
+    expect(diffHardStopPaths([path])).toEqual([path]);
+    expect(changesGateCode([path])).toBe(true);
   });
 
   it.each([

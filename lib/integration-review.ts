@@ -175,7 +175,7 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   }
   if (heldBefore && alreadyIn) {
     const found = whatBroughtIn(input, commit!);
-    logger.info("held work a person accepted is in rf/integration already", { ...context, commit, ...found });
+    logger.info("held work a person accepted has nothing to combine", { ...context, commit, countsAsMerged: "broughtInBy" in found });
     if ("broughtInBy" in found) return { verdict: "pass", ...found };
     return hold(`A person accepted this work and its branch adds no commit to rf/integration, but the app cannot tell that the work is in it: ${found.why}. It is not counted as merged.`);
   }

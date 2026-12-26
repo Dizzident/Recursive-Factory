@@ -1,6 +1,6 @@
 # 0058. The delegate runs as a trial that only proposes
 
-- **Status:** proposed. The project owner, a person, approved a trial that only recommends, in chat on 2026-12-25 at about 23:55 UTC. The operator, an AI, wrote this from its notes of that chat; there is no decision id in the app. They accepted its cost, up to $5 a day, in chat on 2026-12-26 at about 13:45 UTC, passed on the same way. The rest of this design was not named to them. Switching it on stays a person's step; it is off.
+- **Status:** proposed. The project owner, a person, approved a trial that only recommends, in chat on 2026-12-25 at about 23:55 UTC. The operator, an AI, wrote this from its notes of that chat; there is no decision id in the app. The cost of up to $5 a day was offered to them on 2026-12-26 apart from the seven decisions they answered at 13:31 UTC, and what they wrote about cost was "use as many credits as you eantq" (their typing), which the operator, an AI, takes as covering it; there is no other answer about the cost. The rest of this design was not named to them. Switching it on stays a person's step; it is off.
 - **Date:** 2026-12-26
 
 **Context.** The app still asks many routine questions that an AI with the same facts could answer. Before anyone decides whether it may, the project owner wants to know how often it would give the same answer as the person or the operator who answers now.
