@@ -2,7 +2,7 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { normalizeOverrides, POLICY_PRESETS, resolvePolicy } from "@/lib/autonomy/policy";
 import type { ResolvedPolicy } from "@/lib/autonomy/policy";
 import { getLogger } from "@/lib/logging/logger";
-import { ensureInterventionPolicy, hasProjectAccess, saveInterventionPolicy, listAllProjects } from "@/lib/mock-db";
+import { ensureInterventionPolicy, getUserById, hasProjectAccess, saveInterventionPolicy, listAllProjects } from "@/lib/mock-db";
 import type { InterventionPolicy, PolicyOverrides, PolicyPreset, User } from "@/lib/types";
 
 const logger = getLogger("autonomy.policy-store");
@@ -33,8 +33,14 @@ export interface PolicyChange {
   overrides: PolicyOverrides;
 }
 
-/** Applies a change without an authorization check: callers (the server action, an answered decision) have done theirs. */
+/**
+ * Applies a change. Callers (the server action, an answered decision) have checked who may; that it is a person's
+ * account is checked here again, because the rules hold the spending limits and what the app does without asking.
+ */
 export function applyPolicyChange(projectId: string, change: PolicyChange, actorUserId: string): InterventionPolicy {
+  if (getUserById(actorUserId)?.kind !== "person") {
+    throw new Error("Only a person can change the spending limits and rules of a project.");
+  }
   const existing = ensureInterventionPolicy(projectId);
   const saved = saveInterventionPolicy({
     ...existing,

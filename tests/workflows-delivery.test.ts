@@ -661,7 +661,9 @@ describe("the owners' reviews must all have judged the checked commit", () => {
   it("asks when HEAD moved under reviews kept from before a restart", async () => {
     const session = await reviewed();
     expect(await restart(session, NEW)).toMatchObject({ action: "asked" });
-    expect(asked().detail).toContain(OTHER);
+    // What nobody judged could hold a secret that accepting it would push: only a person may accept it (decision 0062).
+    expect(asked().detail).toContain("could not read all of what this work changes");
+    expect(asked().decision!.mustAsk?.length).toBeGreaterThan(0);
   });
 
   it("asks and records no owner approval when a stored review names no commit", async () => {

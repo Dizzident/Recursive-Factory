@@ -22,6 +22,8 @@ import {
   setDecisionOutcome,
   withdrawDecisionItem
 } from "@/lib/mock-db";
+import type { MustAskEffect } from "@/lib/must-ask/effects";
+import { needsPersonToChoose } from "@/lib/must-ask/gate";
 import { MAX_APPROVAL_NOTE_CHARS } from "@/lib/playbooks/plan-decisions";
 import { proposalRaisesCost } from "@/lib/playbooks/proposals";
 import { redactText } from "@/lib/playbooks/text";
@@ -53,6 +55,8 @@ export interface DecisionDraft {
   membersOnly?: boolean;
   /** What the advice shown with the question rests on; without it, no answer is suggested. */
   basis?: AdviceBasis;
+  /** What on the owner's must-ask list a yes would let happen. */
+  mustAsk?: MustAskEffect[];
 }
 
 export const APPROVE_OPTION: DecisionOption = { id: "approve", label: "Approve", description: "Go ahead." };
@@ -92,8 +96,11 @@ export function requestDecision(draft: DecisionDraft): { item: AttentionItem; cr
       options: draft.options,
       ruleId: draft.ruleId,
       dedupeKey: draft.dedupeKey,
-      batchId: batchIdFor(draft.projectId, delivery),
+      // Nothing else waits for what only the owner may decide, so those questions come together, one group a day, also
+      // the daily one about work that waits before main. A stopped update is asked about at once.
+      batchId: draft.ruleId.startsWith("must_ask:") && (draft.action.type !== "record_only" || draft.action.topic === "main_door") ? `${batchIdFor(draft.projectId, "digest")}:must-ask` : batchIdFor(draft.projectId, delivery),
       action: draft.action,
+      ...(draft.mustAsk?.length ? { mustAsk: draft.mustAsk } : {}),
       ...(draft.taskTexts ? { taskTexts: draft.taskTexts } : {})
     }
   });
@@ -181,7 +188,8 @@ function decidesSpending(item: AttentionItem): boolean {
  * a workflow change an administrator, a tool permission the conversation's owner (no administrator override).
  * Questions about spending are for people only: the operator's and a delegate's answer is refused whatever its option,
  * and the question stays open. The account is read from the store: a role or kind the caller passes counts for
- * nothing, and an account that is switched off or does not exist answers nothing.
+ * nothing, and an account that is switched off or does not exist answers nothing. Which option lets something on the
+ * must-ask list happen is checked when it is chosen (`answerDecision`): sending such work back is open to all of them.
  */
 export function canAnswerDecision(caller: Answerer, item: AttentionItem): boolean {
   const user = getUserById(caller.id);
@@ -192,6 +200,10 @@ export function canAnswerDecision(caller: Answerer, item: AttentionItem): boolea
     return false;
   }
   if (user.kind !== "person" && decidesSpending(item)) {
+    return false;
+  }
+  // Work that waits before main: the operator may undo it, a delegate answers nothing (only a person may allow it).
+  if (user.kind === "delegate" && item.decision.action.type === "record_only" && item.decision.action.topic === "main_door") {
     return false;
   }
   if (item.decision.action.type === "tool_permission") {
@@ -217,6 +229,33 @@ const isSliceQuestion = (item: AttentionItem): boolean => item.decision?.action.
 /** The person who asked for a workflow change may approve it only when there is no other active administrator. */
 function isOwnRequest(userId: string, action: DecisionAction): boolean {
   return action.type === "workflow_change" && action.requestedByUserId === userId && listUsers().some((user) => user.role === "admin" && user.active && user.id !== userId);
+}
+
+/** Why this account may not give this one answer, where it may answer the question. Read by `answerDecision` and by the page that offers the answers. */
+function whyOptionRefused(userId: string, item: AttentionItem, optionId: string): { error: "forbidden" | "needs_person"; why: string } | undefined {
+  const { action } = item.decision!;
+  if (optionId === "approve" && isOwnRequest(userId, action)) {
+    return { error: "forbidden", why: "You asked for this change, so another administrator decides about it." };
+  }
+  const kind = getUserById(userId)?.kind;
+  if (kind === "person") {
+    return undefined;
+  }
+  // Its yes would not count at the merge, and the work would be held there. Sending the work back or stopping it approves
+  // nothing, so other accounts than a person's may still do that.
+  const why = action.type === "integration_review" && optionId === MERGED_BY_HAND ? "It records a person's own statement that the work was merged by hand." : optionId === "accept" ? whyPersonAccepts(item.decision) : undefined;
+  if (why) return { error: "needs_person", why };
+  // A yes to something on the owner's must-ask list, or an answer only a person gives (gate.ts).
+  return needsPersonToChoose(item, optionId, kind) ? { error: "forbidden", why: "Only a person may choose this answer." } : undefined;
+}
+
+/** What to say in place of an answer's button when this account may not give the answer; undefined when it may. */
+export function whyCannotAnswer(userId: string, item: AttentionItem, optionId: string): string | undefined {
+  if (!canAnswerDecision({ id: userId }, item)) {
+    return "Your account may not answer this question.";
+  }
+  const refused = whyOptionRefused(userId, item, optionId);
+  return refused && (refused.error === "needs_person" ? `Only a person can give this answer. ${refused.why}` : refused.why);
 }
 
 export type AnswerResult =
@@ -249,17 +288,16 @@ export async function answerDecision(input: {
   if (!option) {
     return { ok: false, error: "invalid_option" };
   }
-  if (option.id === "approve" && isOwnRequest(input.user.id, item.decision.action)) {
+  const refused = whyOptionRefused(input.user.id, item, option.id);
+  if (refused?.error === "needs_person") {
+    logger.info("an answer was refused: only a person may give it", { projectId: item.projectId, decisionId: item.id, userId: input.user.id });
+    return { ok: false, error: refused.error, why: refused.why };
+  }
+  if (refused) {
     return { ok: false, error: "forbidden" };
   }
-  // Its yes would not count at the merge, and the work would be held there. Sending the work back or stopping it approves
-  // nothing, so other accounts than a person's may still do that.
-  const person = getUserById(input.user.id)?.kind === "person";
-  const states = item.decision.action.type === "integration_review" && option.id === MERGED_BY_HAND;
-  const why = person ? undefined : states ? "It records a person's own statement that the work was merged by hand." : option.id === "accept" ? whyPersonAccepts(item.decision) : undefined;
-  if (why) {
-    logger.info("an answer was refused: only a person may give it", { projectId: item.projectId, decisionId: item.id, userId: input.user.id });
-    return { ok: false, error: "needs_person", why };
+  if (option.id === "approve" && isOwnRequest(input.user.id, item.decision.action)) {
+    return { ok: false, error: "forbidden" };
   }
   // Free text goes on to an agent or a log: anything that looks like a secret is stripped first.
   const redacted = input.text ? redactText(input.text.trim()) : undefined;

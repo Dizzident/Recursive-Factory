@@ -114,7 +114,7 @@ const options = (extra: Partial<ReplayOptions> = {}): ReplayOptions => ({
   name: "test", projectId: PROJECT, ownerTemplateKey: "security-owner", model: MODEL, effort: "high", limit: 50, always: [], ceilingUsd: 100, perRunUsd: 1.5, perRunTurns: 40, perRunMinutes: 20, ...extra
 });
 
-const APPROVE = { decision: "approve", summary: "New approval." };
+const APPROVE = { decision: "approve", summary: "New approval.", unnamedLoosenings: [] };
 function reviewer(answer: Partial<ClaudeOneShotResult> | ((input: ClaudeOneShotInput) => Partial<ClaudeOneShotResult>) = {}) {
   const seen: Array<ClaudeOneShotInput & { file: string }> = [];
   const oneShot = async (input: ClaudeOneShotInput) => {
@@ -410,7 +410,7 @@ describe("the bundled script", () => {
     vi.stubEnv("RF_USER_HOME_ROOT", homes);
     writeProjectClaudeOAuthToken({ ...ensureProjectUnixIdentity(PROJECT), token });
     const env = { CLAUDE_CODE_OAUTH_TOKEN: "", RF_USER_HOME_ROOT: homes, APP_ENCRYPTION_KEY: "made-up" };
-    expect(startWith(claude, env).stdout).toContain("was saved before the app kept a record of the logins it saves");
+    expect(startWith(claude, env).stdout).toContain("the app has no record of saving");
     expect(claude.calls()).toEqual([]);
     vi.stubEnv("APP_ENCRYPTION_KEY", "made-up");
     recordProjectLogin(PROJECT, token);

@@ -3,7 +3,7 @@ import { compareWithAcceptance, latestAcceptance, refusalToCarry, stillAt, verif
 import type { Comparison } from "@/lib/autonomy/acceptance-carry";
 import { isHostDraining } from "@/lib/agent-host/backoff";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { carriedEscalations, carryAgentRequest, carryEscalations, carryOpenRequests, carryPoints, carryUnshown, closeTakenOver, escalationNote, escalationsOf, linesForAgent, pointsOf, reportUnansweredEscalations, requestOfMessage, settleMissingReviews, takeOverEarlier, unansweredPoints, unshownNote } from "@/lib/autonomy/carried-escalations";
+import { carriedEscalations, carryAgentRequest, carryEscalations, carryOpenRequests, carryPoints, carryUnshown, closeTakenOver, escalationNote, escalationsOf, linesForAgent, linesForReviews, pointsOf, quotedLines, reportUnansweredEscalations, requestOfMessage, settleMissingReviews, takeOverEarlier, unansweredPoints, unshownNote } from "@/lib/autonomy/carried-escalations";
 import { APPROVE_OPTION, requestDecision } from "@/lib/autonomy/decisions";
 import { checkRetrySpend, clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
 import { agentWords, decideSessionAcceptance, detectHardStops, personRequest } from "@/lib/autonomy/policy";
@@ -16,7 +16,13 @@ import type { ProfileItem } from "@/lib/developer-profile";
 import { buildHandBackMessage, handBackDetail, INTEGRATION_BRANCH, isCommitId, isHandedBack } from "@/lib/integration-state";
 import { handBackBranch, refreshHandBack } from "@/lib/integration-handback";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
-import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, readJudgedChange, recordSecurityChanges, securityReviewOf } from "@/lib/playbooks/owner-review";
+import type { MustAskEffect } from "@/lib/must-ask/effects";
+import { describeMustAsk, mustAskRule, openMustAsk, takesEffectWhenPushed } from "@/lib/must-ask/gate";
+import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
+import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
+import { MAX_READ_BYTES } from "@/lib/must-ask/read";
+import { reportLoosenings } from "@/lib/records/loosenings";
+import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, isSessionWords, ownersToSettle, readJudgedChange, recordSecurityChanges, securityReviewOf } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -152,7 +158,8 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
   const sinceStart = session?.baseCommit ? await git(["rev-list", "--count", `${session.baseCommit}..HEAD`]) : undefined;
   const remoteAhead = sinceStart?.status === 0 ? sinceStart : await git(["rev-list", "--count", `origin/${defaultBranch}..HEAD`]);
   const localAhead = remoteAhead.status === 0 ? remoteAhead : await git(["rev-list", "--count", `${defaultBranch}..HEAD`]);
-  const commitsAhead = localAhead.status === 0 ? Number(localAhead.stdout.trim()) || 0 : 0;
+  const counted = localAhead.status === 0 && /^\d+$/.test(localAhead.stdout.trim());
+  const commitsAhead = counted ? Number(localAhead.stdout.trim()) : 0;
   const status = await git(["status", "--porcelain"]);
   const dirtyFiles = status.status === 0 ? status.stdout.split("\n").map((line) => line.trim()).filter(Boolean) : ["(status unavailable)"];
   const clean = status.status === 0 && dirtyFiles.length === 0;
@@ -162,6 +169,7 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
     branch,
     defaultBranch,
     commitsAhead,
+    ...(counted ? {} : { commitsUnknown: true as const }),
     clean,
     dirtyFiles,
     onDefaultBranch: branch === defaultBranch,
@@ -213,6 +221,9 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
   return inspection;
 }
 
+/** Whether there may be saved work. A count that failed is not a count of none. */
+const mayHaveCommits = (inspection: CheckoutInspection): boolean => inspection.commitsAhead > 0 || inspection.commitsUnknown === true;
+
 export type AgentMessageKind = "question" | "blocker" | "done";
 
 const BLOCKER_PATTERN =
@@ -224,7 +235,7 @@ const QUESTION_PATTERN = /\b(should i|shall i|do you want|would you like|which (
  * a long brief that names many documents kept unrelated work waiting behind it (s-1230 held back three sessions).
  */
 async function recordChangedAreas(session: Session, inspection: CheckoutInspection, deps: FinishedWorkDeps): Promise<string[] | undefined> {
-  if (inspection.commitsAhead <= 0) return [];
+  if (!mayHaveCommits(inspection)) return [];
   const runner = deps.runner ?? defaultCheckoutRunner;
   const git = (base: string) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args: ["diff", "--name-only", "--no-renames", `${base}...HEAD`], timeoutMs: GIT_TIMEOUT_MS });
   try {
@@ -285,7 +296,7 @@ function plainChecks(inspection: CheckoutInspection, timedOutEarlier: boolean): 
   };
   return [
     `Branch: ${inspection.branch || "(unknown)"}`,
-    `Saved changes (commits) ahead of ${inspection.defaultBranch}: ${inspection.commitsAhead}`,
+    `Saved changes (commits) ahead of ${inspection.defaultBranch}: ${inspection.commitsUnknown ? "could not be counted" : inspection.commitsAhead}`,
     `Unsaved changes: ${inspection.clean ? "none" : inspection.dirtyFiles.slice(0, 5).join(", ")}`,
     `Type check: ${word("typecheck")}`,
     `Tests: ${word("tests")}`,
@@ -437,9 +448,10 @@ async function isAtApprovedCommit(session: Session, deps: FinishedWorkDeps): Pro
 }
 
 /** What an accept question shows of the owners' questions that still wait, and the ids its answer settles. */
-function waitingEscalations(sessionId: string): { note: string; action: { escalations?: string[]; waiting?: ReviewPoint[] } } {
+function waitingEscalations(sessionId: string): { /** All of it. */ note: string; /** What the owners said, and apart from it the session's own words. */ owners: string; session: string; action: { escalations?: string[]; waiting?: ReviewPoint[] } } {
   const entries = carriedEscalations(sessionId);
-  return entries.length ? { note: `\n\n${escalationNote(entries)}`, action: { escalations: entries.map((entry) => entry.id), waiting: entries.map(({ ownerId, ownerName, kind, text, commit, needsPerson, ownQuestion }) => ({ ownerId, ownerName, kind, text, ...(commit ? { commit } : {}), ...(needsPerson ? { needsPerson } : {}), ...(ownQuestion ? { ownQuestion } : {}) })) } } : { note: "", action: {} };
+  const noteOn = (some: typeof entries) => (some.length ? `\n\n${escalationNote(some)}` : "");
+  return entries.length ? { note: noteOn(entries), owners: noteOn(entries.filter((entry) => !isSessionWords(entry))), session: noteOn(entries.filter(isSessionWords)), action: { escalations: entries.map((entry) => entry.id), waiting: entries.map(({ ownerId, ownerName, kind, text, commit, needsPerson, calledOrdinary }) => ({ ownerId, ownerName, kind, text, ...(commit ? { commit } : {}), ...(needsPerson ? { needsPerson } : {}), ...(calledOrdinary ? { calledOrdinary } : {}) })) } } : { note: "", owners: "", session: "", action: {} };
 }
 
 /** The agent's own request for a person, anywhere in its last message: a hard stop. */
@@ -448,7 +460,7 @@ const agentRequestedPerson = (turn: FinishedTurn): boolean => personRequest(turn
 /** Points a reader of a long message at the part that asks; the whole message follows it. */
 const whereItAsks = (message: string): string => {
   const part = message.length > 1200 ? personRequest(message) : undefined;
-  return part ? `Where it asks:\n"${part}"\n\n` : "";
+  return part ? `Where it asks:\n${quotedLines(part)}\n\n` : "";
 };
 
 export type TurnCheck = { proceed: false; result: FinishedWorkResult } | { proceed: true; inspection: CheckoutInspection };
@@ -478,7 +490,7 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
         messageKind === "question"
           ? "The agent working on this stopped to ask you something. What should it do?"
           : "The agent working on this says it cannot continue without a person. What should it do?",
-      context: `${stuck ? whereItAsks(said) : ""}What the agent said:\n"${stuck ? said : said.slice(-1200)}"\n\nThe app cannot answer this for you. Your answer is sent to the agent and it carries on.`,
+      context: `${stuck ? whereItAsks(said) : ""}What the agent said:\n${quotedLines(stuck ? said : said.slice(-1200))}\n\nThe app cannot answer this for you. Your answer is sent to the agent and it carries on.`,
       options: [
         { id: "answer", label: "Answer the agent", description: "Send your answer and let the agent continue.", needsText: true },
         { id: "stop", label: "Stop this work", description: "Mark the session as failed. Nothing is published." }
@@ -490,6 +502,10 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
     log.info("agent question raised", { decisionId: item.id, created, kind: messageKind });
     return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
   }
+
+  // The lists Security compares with the diff (decision 0060). A later report without them leaves the last ones standing.
+  const reported = reportLoosenings(turn.lastText, turn.endedAt ?? "");
+  if (reported) patchSession(sessionId, { reportedLoosenings: reported });
 
   const policy = loadPolicy(projectId);
 
@@ -823,12 +839,16 @@ export async function concludeFinishedTurn(
   };
   /** Work whose files cannot be told counts. */
   const touchesProtected = () => inspection.changedFiles === undefined || diffHardStopPaths([...(review.status === "none" ? [] : (review.files ?? [])), ...inspection.changedFiles]).length > 0;
+  /** What accepting this work would publish that needs a person's yes; every question about it carries these. */
+  let published: MustAskEffect[] = [];
+  /** What else it does on the list, asked at the merge or before main: named in a question about a protected file. */
+  let later: MustAskEffect[] = [];
   /** The agent's own request for a person: a hard stop, also where what an owner said is why the question is asked now. */
   const agentStops: HardStopCategory[] = agentRequestedPerson(turn) ? ["agent_requested"] : [];
   const request = agentStops.length ? requestOfMessage(turn.lastText ?? "") : undefined;
-  const noteOf = (words: string | undefined) => (words ? `\n\n${whereItAsks(words)}What the agent said, which asks for a person:\n"${words}"` : "");
+  const noteOf = (words: string | undefined) => (words ? `\n\n${whereItAsks(words)}What the agent said, which asks for a person:\n${quotedLines(words)}` : "");
   /** `fromPoints`: the reason only repeats what the owners said. */
-  const askForDecision = async (reason: string, rule: string, more: string, fromPoints = false): Promise<FinishedWorkResult> => {
+  const askForDecision = async (reason: string, rule: string, more: string, fromPoints = false, mustAsk: MustAskEffect[] = published): Promise<FinishedWorkResult> => {
     const ruleId = agentStops.length && !rule.startsWith("hard_stop:") ? "hard_stop:agent_requested" : rule;
     // Also a report of leftovers beside an owner's question, which is no hard stop alone.
     const asks = ruleId === "hard_stop:agent_requested" ? requestOfMessage(turn.lastText ?? "") : request;
@@ -839,15 +859,19 @@ export async function concludeFinishedTurn(
     // Why an earlier acceptance does not count, with only what changed since it; without a comparison, the usual text too.
     const shown = carry?.why ? [describeRefusal(carry), ...(carry.comparison.ok ? [] : [more])].filter(Boolean).join("\n\n") : more;
     const heldNote = touchesProtected() && getSessionById(sessionId)?.integrationState?.personMustAccept ? `\n\n${HELD_BEFORE}` : "";
-    const text = `${reason}${heldNote}\n\n${plainChecks(inspection, timedOutThisTurn)}${noteOf(asks)}${shown ? `\n\n${shown}` : ""}${waiting.note}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`;
-    // An answer settles everything the review left open, so everything is there to read.
-    const context = `${text}${unshownNote(text, review)}`;
+    // Not only "protected files": what it changes on the list is named, although it is asked again later.
+    const laterNote = touchesProtected() && later.length ? `\n\nIt also does this on the list of what you decide yourself, which is asked again at the merge or before main whatever you answer here:\n${[...new Set(later.map(({ what }) => redactText(what)))].map((what) => `- ${what}`).join("\n")}` : "";
+    const text = `${reason}${heldNote}${laterNote}\n\n${plainChecks(inspection, timedOutThisTurn)}${shown ? `\n\n${shown}` : ""}${waiting.owners}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`;
+    // An answer settles everything the review left open, so everything is there to read. The agent's words come last, so
+    // that a long message buries nothing an owner said and cannot stand in for it.
+    const context = `${text}${unshownNote(text, review)}${waiting.session}${noteOf(asks)}`;
     const { item, created } = requestDecision({
       projectId,
       dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
-      title: `Review finished work: ${title}`,
-      question: "The agent says it has finished. Do you want to accept its work?",
-      context,
+      title: mustAsk.length ? `Needs your yes (${MUST_ASK_ITEMS[mustAsk[0].item]}): ${title}` : `Review finished work: ${title}`,
+      question: mustAsk.length ? "Accepting this finished work publishes its branch on GitHub, and it holds something you asked to decide yourself. Should it go ahead?" : "The agent says it has finished. Do you want to accept its work?",
+      ...(mustAsk.length ? { mustAsk } : {}),
+      context: mustAsk.length ? `${describeMustAsk(mustAsk)}\n\n${context}` : context,
       options: acceptOptions(),
       ruleId,
       link,
@@ -889,6 +913,10 @@ export async function concludeFinishedTurn(
     }
   }
 
+  // What it does on the must-ask list is asked at the merge or at the door to main (B8, decision 0062), except what is out
+  // once its branch is pushed, which accepting it does: a secret in the code, or a file that could not be read. Any
+  // question from here on carries it, so only a person can accept; where nothing else asks, it is asked on its own.
+  if (inspection.commitsAhead > 0) ({ published, later } = await mustAskBeforeAcceptance(getSessionById(sessionId)!, inspection, review, deps));
   profile = await checkDeveloperProfile(getSessionById(sessionId)!, inspection, deps);
 
   let ownerNote = "";
@@ -944,14 +972,17 @@ export async function concludeFinishedTurn(
       // Requests go first; what another owner left for a person travels with them. It is stored before the agent starts,
       // so nothing that happens to the session loses it, and every later question shows it. So does the agent's own request.
       if (agentStops.length) carryAgentRequest(sessionId, turn.lastText!);
-      const sent = [...review.reasons, ...linesForAgent(carryEscalations(sessionId, escalated))];
+      const waiting = carryEscalations(sessionId, escalated);
+      const sent = [...review.reasons, ...linesForAgent(waiting)];
+      // What the owners' next review reads as asked for by the reviews (`previousRound`, lib/workflows/steps/delivery.ts).
+      const reasonsSent = [...review.reasons, ...linesForReviews(waiting)];
       const attempts = recordFailure("owner_review", sessionId);
       if (attempts <= policy.rules.escalation.maxFailures && !overBudget) {
         forgetApproval(sessionId);
         const started = await (deps.startAgent ?? startAgentInBackground)({ sessionId, message: buildOwnerHandBackMessage(sent) });
         if (started.ok) {
-          recordAutopilotEvent({ projectId, ruleId: "owner_review", kind: "automatic", summary: `Sent ${sessionId} back to the owners' requested changes`, outcome: sent.join(" | "), refs: { sessionId } });
-          return { action: "owner_changes_requested", sessionId, reasons: sent };
+          recordAutopilotEvent({ projectId, ruleId: "owner_review", kind: "automatic", summary: `Sent ${sessionId} back to the owners' requested changes`, outcome: reasonsSent.join(" | "), refs: { sessionId } });
+          return { action: "owner_changes_requested", sessionId, reasons: reasonsSent };
         }
         log.warn("could not hand work back to its session", { reason: started.reason });
       }
@@ -981,7 +1012,7 @@ export async function concludeFinishedTurn(
   // A review by the Quality Manager alone counts as none here: it takes every change, so it does not show that an owner
   // of the changed files looked.
   const noAreaReview = review.status === "none" || review.decisions.every((decision) => decision.reviewsEverything);
-  if (inspection.commitsAhead > 0 && inspection.changedFiles === undefined && noAreaReview) {
+  if (mayHaveCommits(inspection) && inspection.changedFiles === undefined && noAreaReview) {
     return await askForDecision(UNREADABLE_FILES, "hard_stop:policy_change", ownerNote);
   }
 
@@ -990,7 +1021,7 @@ export async function concludeFinishedTurn(
   }
 
   // "Send it back" promised a person the decision: without this an automatic acceptance could combine the reworked work.
-  if (getSessionById(sessionId)?.integrationState?.personMustAccept && inspection.commitsAhead > 0) {
+  if (getSessionById(sessionId)?.integrationState?.personMustAccept && mayHaveCommits(inspection)) {
     return await askForDecision("This work was sent back after the review of the merge, so a person accepts it.", "owner_review", ownerNote);
   }
 
@@ -1041,6 +1072,9 @@ export async function concludeFinishedTurn(
     );
   }
 
+  if (gate.outcome === "auto" && actor && published.length) {
+    return await askForDecision("It holds something that is out as soon as its branch is pushed to GitHub, which accepting it does.", mustAskRule(published), ownerNote);
+  }
   if (gate.outcome === "auto" && actor) {
     // The branch is what gets published: it must still be where it was compared.
     if (carried && carry!.comparison.ok && !(await stillAt(getSessionById(sessionId)!, carry!.comparison.head, deps.runner ?? defaultCheckoutRunner))) {
@@ -1082,7 +1116,7 @@ export async function concludeFinishedTurn(
   takeOverEarlier(sessionId, reviewed.reviewedCommit, points, review.status === "none" ? [] : review.decisions);
   const waiting = waitingEscalations(sessionId);
   // Nothing was saved and nothing is left over: the agent may have found the task already done.
-  const nothingSaved = inspection.commitsAhead <= 0 && inspection.clean;
+  const nothingSaved = !mayHaveCommits(inspection) && inspection.clean;
   let reason = gate.outcome === "auto" ? "The app has no user to publish the branch as, so it cannot accept this on its own." : gate.reason;
   for (const name of inspection.timedOut ?? []) {
     const label = CHECK_LABEL[name].toLowerCase();
@@ -1090,15 +1124,15 @@ export async function concludeFinishedTurn(
   }
   // A timed-out check's output is only the timeout report, which the list of checks already holds.
   const printed = (name: CheckName, output: string | undefined) => Boolean(output) && inspection[name] === "failed" && !inspection.timedOut?.includes(name);
-  const text = `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${noteOf(request)}${printed("typecheck", inspection.typecheckOutput) ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
+  const text = `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${printed("typecheck", inspection.typecheckOutput) ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
       printed("tests", inspection.testsOutput) ? `\n\nTest output:\n${inspection.testsOutput}` : ""
-    }${printed("lint", inspection.lintOutput) ? `\n\nLint output:\n${inspection.lintOutput}` : ""}${escalation}${ownerNote}${waiting.note}${profile.note ? `\n\n${profile.note}` : ""}`;
+    }${printed("lint", inspection.lintOutput) ? `\n\nLint output:\n${inspection.lintOutput}` : ""}${escalation}${ownerNote}${waiting.owners}${profile.note ? `\n\n${profile.note}` : ""}`;
   const { item, created } = requestDecision({
     projectId,
     dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
     title: `Review finished work: ${title}`,
     question: "The agent says it has finished. Do you want to accept its work?",
-    context: `${text}${unshownNote(text, review)}`,
+    context: `${text}${unshownNote(text, review)}${waiting.session}${noteOf(request)}`,
     options: acceptOptions(nothingSaved),
     ruleId: gate.ruleId,
     link,
@@ -1139,6 +1173,36 @@ export async function concludeFinishedTurn(
   closeTakenOver(item, sessionId);
   log.info("finished work needs a decision", { decisionId: item.id, created, rule: gate.ruleId });
   return { action: "asked", sessionId, decisionId: item.id, created, gate, inspection };
+}
+
+/**
+ * What on the must-ask list this work does that is out as soon as its branch is pushed (`takesEffectWhenPushed`), with no
+ * person's yes: it is asked now, before the work can be accepted. Everything else is asked at the merge or at the door
+ * to main. The owners may also settle a change to an approval rule here, on the commit they judged (decision 0057,
+ * settle.ts); that counts once they settle it again on the exact merge. Measured on the commit the checks ran on; any
+ * other counts as a change that cannot be read.
+ */
+async function mustAskBeforeAcceptance(session: Session, inspection: CheckoutInspection, review: OwnerGateResult, deps: FinishedWorkDeps): Promise<{ published: MustAskEffect[]; later: MustAskEffect[] }> {
+  const runner = deps.runner ?? defaultCheckoutRunner;
+  let judged = review.status === "none" ? undefined : review.judged;
+  try {
+    judged ??= await readJudgedChange(session.id, runner);
+  } catch (error) {
+    logger.warn("could not tell which commits finished work consists of", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
+  }
+  const git = (args: string[]) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args, timeoutMs: GIT_TIMEOUT_MS, maxStdoutBytes: MAX_READ_BYTES });
+  const change = judged && judged.commit === inspection.commit ? { from: judged.from, to: judged.commit } : undefined;
+  const mustAsk = await openMustAsk(session, git, change);
+  if (mustAsk.length && change && review.status === "approved") {
+    try {
+      const question = await settleQuestion(session, git, change);
+      if (question) leftForOwner({ session, mustAsk, question, owners: ownersToSettle(session.projectId, question.files), decisions: review.decisions, where: "Finished work" });
+    } catch (error) {
+      logger.warn("could not let the owners settle a change to an approval rule", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
+    }
+  }
+  // A person's yes has taken an effect out already; the owners settle none of these (settle.ts settles places only).
+  return { published: mustAsk.filter((effect) => takesEffectWhenPushed(effect)), later: mustAsk.filter((effect) => !takesEffectWhenPushed(effect)) };
 }
 
 /** Whether an earlier acceptance of this session counts for this turn's commit; undefined when there is none. */

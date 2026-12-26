@@ -1,5 +1,5 @@
 import { applyPolicyChange, isPolicyPreset } from "@/lib/autonomy/policy-store";
-import { settleAgentQuestion, settleOtherQuestions, settleShown } from "@/lib/autonomy/carried-escalations";
+import { keepForPerson, settleAgentQuestion, settleOtherQuestions, settleShown } from "@/lib/autonomy/carried-escalations";
 import { ACCEPTED_OUTCOME, answererKind, NOTE_SENT_OUTCOME } from "@/lib/autonomy/who-accepted";
 import { isQuestionKey } from "@/lib/autonomy/decision-keys";
 import { reopenQuestion } from "@/lib/autonomy/decisions";
@@ -219,12 +219,17 @@ export async function runDecisionContinuation(
     case "tool_permission":
       return option.id === "deny" ? denyFromDecision(action) : "Only Deny can be answered here; nothing was sent.";
     case "record_only":
+      if (action.topic === "main_door") {
+        const [{ answerMainDoor }, { answerIntegrationReview, scheduleIntegration }] = await Promise.all([import("@/lib/must-ask/main-door"), import("@/lib/integration")]);
+        return answerMainDoor(item, option.id, scheduleIntegration, (sessionId, tree, choice) => answerIntegrationReview(sessionId, tree, choice));
+      }
+      if (item.decision!.ruleId === "must_ask:access") return option.id === "allow" ? "Allowed; the next update may go ahead." : "Not allowed; updates stay stopped until the setting is taken back.";
       return `Noted. The app does not ${action.topic === "merge" ? "merge" : "deploy"} yet, so nothing else happened.`;
   }
 }
 
 /**
- * Sends an answer to the agent. When it does not arrive nothing sends it later, and the turn it is about is never looked
+ * Sends an answer to the agent, after what it leaves for a person was kept. When it does not arrive nothing sends it later, and the turn it is about is never looked
  * at again, so the question is opened once more, while the session still waits after that same turn.
  */
 async function tellAgent(item: AttentionItem, key: string, sessionId: string, text: string | undefined, sent: string, onSent?: () => void): Promise<string> {
@@ -235,6 +240,7 @@ async function tellAgent(item: AttentionItem, key: string, sessionId: string, te
     reopenQuestion(item, base);
     return true;
   };
+  keepForPerson(item);
   let started: Awaited<ReturnType<typeof startAgentInBackground>>;
   try {
     started = await startAgentInBackground({ sessionId, message: text });

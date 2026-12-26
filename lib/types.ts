@@ -1,3 +1,4 @@
+import type { MustAskEffect } from "@/lib/must-ask/effects";
 import type { OutcomeComparison } from "@/lib/playbooks/proposals";
 export type UserRole = "standard" | "power_user" | "admin";
 
@@ -192,6 +193,8 @@ export interface Session {
   reviewRecord?: SessionReviewRecord;
   /** The question about finished work whose "accept" completed the session; null when none did. Absent on sessions completed by older code. */
   completedByDecisionId?: string | null;
+  /** The `Built:` and `Loosenings:` lists of the latest final report that had them (lib/records/loosenings.ts; redacted). */
+  reportedLoosenings?: { turnEndedAt: string; built?: string[]; loosenings: string[] };
   /** Owners' questions for a person that went back to the agent with other owners' requests, until a person is asked. */
   carriedEscalations?: CarriedEscalation[];
   /** The last `npm ci` the app ran in the session's worktree. */
@@ -276,22 +279,25 @@ export interface CarriedEscalation {
   ownerName: string;
   /**
    * `unavailable`: the review did not run or did not count. `request`: it asked for changes that nobody was shown. Both are
-   * settled when that owner reviews a later round.
+   * settled when that owner reviews a later round, unless `needsPerson`.
    */
   kind: "escalate" | "unavailable" | "request";
   /** Redacted: what the owner said, with its recommendation. */
   text: string;
   /** The commit that review was about, when it could be told. */
   commit?: string;
-  /** Only a person's answer settles it: the owner found a hard stop or a weakened security policy, or the question itself needed a person. */
+  /** Only a person's answer settles it. Only ever added. An `escalate` with neither mark, from older code, counts as this one (`pointNeedsPerson`). */
   needsPerson?: true;
-  /** The owner itself asked for a person, was shown everything, and nothing in it needs one: the operator's answer to it counts at the merge. */
-  ownQuestion?: true;
+  /**
+   * The owner itself called its question ordinary, with no loosening and no hard stop, and was shown everything: the
+   * operator may answer it. A mark under the older name `ownQuestion` was given for less, and is not read.
+   */
+  calledOrdinary?: true;
   at: string;
 }
 
 /** One thing an owner said that is not an approval, as a question shows it. */
-export type ReviewPoint = Pick<CarriedEscalation, "ownerId" | "ownerName" | "kind" | "text" | "commit" | "needsPerson" | "ownQuestion">;
+export type ReviewPoint = Pick<CarriedEscalation, "ownerId" | "ownerName" | "kind" | "text" | "commit" | "needsPerson" | "calledOrdinary">;
 
 export interface IntegrationState {
   status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "changes_requested" | "awaiting_review" | "escalated";
@@ -301,11 +307,21 @@ export interface IntegrationState {
   personMustAccept?: boolean;
   /**
    * A person kept the work out, or it could not be sent back to the agent: it is held, whatever owners answer on a retry,
-   * until a person accepts it as finished work.
+   * until it is accepted again as finished work, by a person (`mayReaccept`, lib/must-ask/gate.ts).
    */
   reacceptanceRequired?: boolean;
+  /** How often a merge of this session was held; absent on work held before this was counted. Never starts again. */
+  holds?: number;
+  /** The owners who did not approve when it was held. Kept for the record; only a person's acceptance lifts a hold. */
+  objectedOwnerIds?: string[];
   /** `awaiting_review`: the merged tree the open decision is about. */
   heldTree?: string;
+  /**
+   * `awaiting_review`: what on the owner's must-ask list would take effect at this merge, with no person's yes. Asked in the
+   * day's one question about work that waits (lib/must-ask/main-door.ts, decision 0062); the merge waits for that answer.
+   * Counts only while `tree` is `heldTree`: a later hold of another kind leaves it behind.
+   */
+  mustAskHeld?: { tree: string; effects: MustAskEffect[] };
   /** Merge attempts that were sent back to the session (conflict or failing checks). */
   attempts: number;
   /** A person retried the integration after an escalation: later hand-backs are held to the spend budget. */
@@ -853,12 +869,14 @@ export type AttentionSeverity = "info" | "warning" | "critical";
 
 export interface PlaybookFinding {
   severity: AttentionSeverity;
-  /** An owner rated it high, or gave no rating that can be read; `severity` then says "warning". */
+  /** The report rated it "high", which `severity` cannot say (an owner's then says "warning"), or an owner gave no rating that can be read (`severity` then says "info"). */
   high?: true;
   title: string;
   detail: string;
   recommendation: string;
   kind: PlaybookFindingKind;
+  /** The notice the report says this is the same condition as. A claim: `lib/notices/findings.ts` decides. */
+  sameNotice?: string;
 }
 
 export const GRADE_CRITERIA = ["groundedness", "actionability", "signalToNoise", "completeness", "costEfficiency"] as const;
@@ -974,13 +992,33 @@ export interface HardStopFinding {
   reason: string;
 }
 
+/** An owner's judgment of what a change does to one place that decides when a person is asked (lib/must-ask/settle.ts). */
+export interface PlaceVerdict {
+  /** `path#name`, as the app listed it. */
+  place: string;
+  verdict: "stricter" | "changes_no_decision" | "other";
+  reason: string;
+}
+
 export type OwnerVerdict = (
   | { decision: "approve"; summary: string }
   /** `reversal`: the parser found the words that mark a request reversing an earlier one (lib/playbooks/owner-run.ts). */
   /** `moreReasons`: the reasons past the number that is sent back; a person is shown them too. */
   | { decision: "request_changes"; summary: string; reasons: string[]; moreReasons?: string[]; instructionProposal?: InstructionProposalInput; reversal?: boolean }
   | { decision: "escalate"; summary: string; recommendation: string }
-) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string; changeLog?: "none_or_not_built" | "accepted" | "new_loosening" | "cannot_tell"; acceptedDecision?: string }>; /** Security's answer on what changed since a person accepted an earlier commit. */ sinceAcceptance?: { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string }; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string };
+) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string; changeLog?: "none_or_not_built" | "accepted" | "new_loosening" | "cannot_tell"; acceptedDecision?: string }>; /** Security's comparison of the diff with the loosenings the session named: those it found unnamed (absent: not given). */ unnamedLoosenings?: Array<{ what: string; exploitable: "yes" | "no" | "unsure" }>; /** Security's answer on what changed since a person accepted an earlier commit. */ sinceAcceptance?: { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string }; /** Verdicts on changed approval rules, when the material lists some. */ placeVerdicts?: PlaceVerdict[]; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string; /** What it said its question to a person is, read strictly (`parseQuestion`, lib/playbooks/owner-run.ts). */ question?: OwnerQuestion };
+
+/**
+ * `ordinary`: the owner itself called its question ordinary and listed no hard stop, and no words of it name one.
+ * `loosening`: what it listed as made weaker: nothing, only what it calls harmless, or more than that, which includes an
+ * answer that cannot be read. An approval or a request for changes without the field at all says nothing.
+ * `namesStop`: it listed a hard stop, or that list cannot be read.
+ */
+export interface OwnerQuestion {
+  ordinary: boolean;
+  loosening: "none" | "harmless" | "some";
+  namesStop?: true;
+}
 
 export interface OwnerRunRecord {
   kind: "consult" | "review" | "plan_review" | "joint_review" | "joint_reply" | "joint_chair";
@@ -1216,6 +1254,29 @@ export type DecisionAction =
   | { type: "apply_proposal"; proposalId: string }
   | { type: "policy_change"; patch: Record<string, unknown>; requestedByUserId: string }
   | { type: "record_only"; topic: "merge" | "deploy"; sessionId?: string }
+  /**
+   * Combined work that waits before `main` for the owner's yes (lib/must-ask/main-door.ts). `main` and `tip`: the two
+   * commits compared when it was asked. `files`: the files of its effects. `culprits`: the merges that brought them in.
+   */
+  | {
+      type: "record_only";
+      topic: "main_door";
+      main: string;
+      tip: string;
+      /** The UTC day it was asked for, YYYY-MM-DD; absent in questions of older code. Once one of a day is answered, the rest waits for the next day's. */
+      day?: string;
+      /** Of all groups together. */
+      files: string[];
+      culprits: string[];
+      /** One entry per group of merges, numbered from 0 in the question; "undo-<n>" undoes group n and allows the rest. Absent in questions asked before the daily question held several groups. */
+      groups?: Array<{
+        files: string[];
+        culprits: string[];
+        fingerprints: string[];
+        /** A merge that waits for this answer, not combined yet: "undo-<n>" keeps it out, any other answer that allows it lets it be combined. */
+        held?: { sessionId: string; tree: string };
+      }>;
+    }
   /** Later slices wait for one that will not be merged; carried out by lib/autonomy/slice-order.ts. `taskIds`: the waiting ones. */
   | { type: "record_only"; topic: "earlier_slice"; sessionId: string; fromTaskId: string; skip: SkippedSlice[]; taskIds: string[] }
   /** Items the owners disagree about that involve a hard stop (lib/workflows/owners-review). */
@@ -1258,7 +1319,7 @@ export interface DecisionRecord {
   /** Decisions of one project and delivery window share a batch so they are shown together. */
   batchId: string;
   action: DecisionAction;
-  /** The question this one repeats, because the answer to that one could not be carried out. For the record: no code reads it. */
+  /** The question this one repeats, because the answer to that one could not be carried out. The delegate's trial reads it, to count such a question once (lib/delegate/agreement.ts). */
   reopens?: string;
   /** For a question about starting tasks: identifies what each asked for then (lib/autonomy/start-approval.ts). */
   taskTexts?: Record<string, string>;
@@ -1266,6 +1327,8 @@ export interface DecisionRecord {
   reasonCodes?: string[];
   /** Whether every owner approved. No code writes it: missing means unknown, never yes. */
   ownersAllApproved?: boolean;
+  /** What on the owner's must-ask list the work would do (lib/must-ask); only a person's yes lets it happen. */
+  mustAsk?: MustAskEffect[];
   answer?: { optionId: string; text?: string; /** Whether `text` was cut before it was stored; absent on older answers. */ textCut?: boolean; answeredByUserId: string; /** Set by the store from the account, never by the caller; absent on answers from before it was recorded. */ answeredByKind?: ActorKind; answeredAt: string; outcome?: string };
 }
 
@@ -1289,27 +1352,50 @@ export interface AttentionItem {
   membersOnly?: boolean;
   /** Only a person's account may acknowledge or dismiss it (`resolveAttentionItem`, lib/mock-db.ts). */
   personOnly?: boolean;
-  status: "open" | "acknowledged" | "dismissed" | "answered";
+  /** "cleared": the app closed it because its own test shows that the condition is over (`closed.reason`). */
+  status: "open" | "acknowledged" | "dismissed" | "answered" | "cleared";
   acknowledgedByUserId?: string;
+  /** Who closed it last, when and why; absent on items closed before this was recorded. */
+  closed?: { at: string; /** "app", or the user's id. */ by: string; reason: string };
+  /** What happened to the notice, oldest first, the last 20. Kept when it is closed. */
+  events?: NoticeEvent[];
+  /** The app's test found the condition over at this time; the notice closes when a later test agrees. */
+  clearSince?: string;
+  /** The condition ended after a person had closed the notice, so its return opens it again at once. */
+  clearedAt?: string;
   /** A notice the app raises for a playbook (digest, run that did not finish); ordinary findings never fold into it. */
   appNotice?: boolean;
-  /** Names the condition on one of the app's own alerts (`disk/data`), so a repeat updates it. Never on a playbook's item. */
+  /** Names the condition on one of the app's own alerts (`disk/data`, `claude/login`), so a repeat updates it. Never on a playbook's item. */
   key?: string;
   /** The shown text was redacted when it was stored, so it is not redacted again on its way into `history`. */
   textRedacted?: boolean;
-  /** Runs that raised this item, counting from 1; absent means once. */
+  /** Runs that raised this item, counting from 1; on a keyed alert, hours in which the app saw it. Absent means once. */
   seenCount?: number;
   lastSeenAt?: string;
   /** The last runs that raised it, so one run is counted once. */
   seenRunIds?: string[];
-  /** When a repeat last changed the shown text. */
+  /** The report rated it high, which `severity` cannot say: it is never listed only in a rollup. */
+  high?: boolean;
+  /** The app's notice that lists this one, which stays open (`lib/notices/rollup.ts`). */
+  rollupId?: string;
+  /** On the disk alert: the app's own cleanup freed nothing in its last pass, so only a person can. */
+  needsPerson?: boolean;
+  /** When a repeat last changed the shown text, or was added to the later reports. */
   textUpdatedAt?: string;
   /** Wordings the item has had, the shown one included. */
   versionCount?: number;
-  /** Earlier wordings, oldest first, redacted and capped; dropped when the item is acknowledged, dismissed or answered. */
+  /** Earlier wordings, and later reports that never replaced the shown text (`joined`), oldest first, redacted and capped; dropped when a person closes an item without a `key`. */
   history?: AttentionVersion[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface NoticeEvent {
+  at: string;
+  what: "closed" | "reopened" | "raised";
+  /** "app", a user's id or the id of the playbook whose report raised the severity. */
+  by: string;
+  note: string;
 }
 
 /** A wording an open item had before a repeat replaced it. */
@@ -1320,8 +1406,10 @@ export interface AttentionVersion {
   severity: AttentionSeverity;
   link?: string;
   sourceRunId?: string;
-  /** When this wording became the item's text. */
+  /** When this wording became the item's text, or when it was reported. */
   date: string;
+  /** A later report of the same condition by the same playbook: it was never the item's text. */
+  joined?: boolean;
 }
 
 /** One Claude spend event; the costs collector aggregates these by day and source. */

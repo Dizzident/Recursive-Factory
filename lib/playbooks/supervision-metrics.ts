@@ -1,5 +1,6 @@
 import { answererKind } from "@/lib/autonomy/who-accepted";
 import { listAttentionItems, listAutopilotAudit, listPlaybooks, listSessionsForProject } from "@/lib/mock-db";
+import { noticeDigestLines } from "@/lib/notices/user-list";
 import { supervisedSteps } from "@/lib/playbooks/builder-instructions";
 
 /**
@@ -36,8 +37,15 @@ function describe(label: string, counts: SupervisionCounts): string {
   return `- ${label}: ${counts.sessions} sessions; ${counts.planRevisions} plan revisions${each(counts.planRevisions)}, ${counts.sendBacks} finished-work send-backs${each(counts.sendBacks)}, ${counts.personDecisions} person decisions${each(counts.personDecisions)}.`;
 }
 
-/** The lines the orchestrator's daily digest ends with; none for a project without supervising owners. */
+/**
+ * What the orchestrator's daily digest ends with: first what only the user can do and what the app closed, then, for a
+ * project with supervising owners, how often work had to be corrected.
+ */
 export function supervisionDigestLines(projectId: string, now: Date = new Date()): string[] {
+  return [...noticeDigestLines(projectId, now), ...correctionDigestLines(projectId, now)];
+}
+
+function correctionDigestLines(projectId: string, now: Date): string[] {
   const owners = listPlaybooks({ projectIds: [projectId] }).filter((playbook) => supervisedSteps(playbook).length);
   if (!owners.length) return [];
   const end = new Date(now.getTime() + 1).toISOString();

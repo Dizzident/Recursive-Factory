@@ -8,6 +8,7 @@ import { readModelFields } from "@/lib/claude/models";
 import { errorCodes } from "@/lib/error-messages";
 import { getLogger } from "@/lib/logging/logger";
 import { getAttentionItem, getPlaybook, getPlaybookRun, hasProjectAccess, markReferenceExample, removeReferenceExample, listReferenceExamples, resolveAttentionItem } from "@/lib/mock-db";
+import { rollUpNotices } from "@/lib/notices/rollup";
 import { parseGradeForm, setHumanGrade } from "@/lib/playbooks/grading";
 import { canAccessPlaybookProject, canManagePlaybooks } from "@/lib/playbooks/access";
 import { parsePlaybookForm } from "@/lib/playbooks/form";
@@ -142,6 +143,8 @@ async function resolveAttention(formData: FormData, status: "acknowledged" | "di
       redirect("/dashboard?error=access_denied");
     }
     resolveAttentionItem(item.id, status, actor.id);
+    // A place is free: the next notice the rollup lists stands on its own.
+    if (item.sourcePlaybookId) rollUpNotices(item.projectId, item.sourcePlaybookId, new Date());
     setMeta({ itemId: item.id, projectId: item.projectId, status });
     redirect(safeNextPath(String(formData.get("returnTo") || "")) ?? "/dashboard");
   });

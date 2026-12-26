@@ -1,0 +1,406 @@
+/**
+ * The must-ask check on finished and combined work, with real git: what cannot hide a change from it, whose yes counts and
+ * for what, how the questions reach the owner, and that other work goes on meanwhile. Faked: every Claude run.
+ */
+import { symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const startAgent = vi.hoisted(() => vi.fn(async (input: { sessionId: string; message?: string }) => ({ ok: true as const, runtimeSessionId: `rs-${input.sessionId}`, alreadyRunning: false })));
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+vi.mock("@/lib/claude/one-shot", async (original) => ({ ...(await original<object>()), runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" })) }));
+vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: startAgent }));
+
+import { answerDecision } from "@/lib/autonomy/decisions";
+import { startBlocker } from "@/lib/autonomy/dispatcher";
+import { defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
+import { SHAREABLE_AREAS, UNKNOWN_AREA } from "@/lib/dispatch/areas";
+import { getDb } from "@/lib/db/connection";
+import { createSession, getSessionById, listAttentionItems, patchSession, getUserById, listUsers, OPERATOR_USER_ID, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
+import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } from "@/lib/must-ask/gate";
+import { applyRequestedReverts, raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
+import { runIntegration } from "@/lib/integration";
+import { requestDecision } from "@/lib/autonomy/decisions";
+import { MAX_READ_BYTES } from "@/lib/must-ask/read";
+import { PROJECT } from "./autonomy-helpers";
+import { fakeOwners } from "./gate-conformance/owners";
+import { admitOperator, commit, defaultBranch, finishedSession, freshProject, git, githubMainIsMainTip, handOver, repository, runner, shared } from "./gate-conformance/repository";
+
+const CAPS = "lib/autonomy/guards.ts";
+const cap = (usd: number) => ({ [CAPS]: `export const DAILY_CAP_USD = ${usd};\n` });
+const PERSON = { id: "u-admin" };
+
+type Work = ReturnType<typeof finishedSession>;
+const questions = () => listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision);
+const evaluate = (id: string) => evaluateFinishedSession(id, { runner: runner(), owner: { oneShot: fakeOwners().oneShot, gitMode: "real" }, startAgent: startAgent as never, gitMode: "real" });
+/** What is still open for this session between the default branch and its last commit. */
+const openFor = async (work: Work, mode: "keys" | "words" = "keys") => {
+  handOver();
+  const run = (args: string[]) => defaultCheckoutRunner({ projectId: PROJECT, cwd: work.folder, command: "git", args, timeoutMs: 20_000, maxStdoutBytes: MAX_READ_BYTES });
+  const effects = await openMustAsk({ id: work.id, projectId: PROJECT }, run, { from: git(shared(), "rev-parse", defaultBranch()), to: git(work.folder, "rev-parse", "HEAD") });
+  return effects.map(({ key, what }) => (mode === "keys" ? key : what));
+};
+/** The agent went on after a send-back and ended its turn again. */
+const endTurn = (id: string) => recordAgentTurn(id, { state: "idle", endedAt: new Date(Date.now() + 1000).toISOString(), subtype: "success", lastText: "All done. Tests pass." });
+
+beforeEach(() => {
+  githubMainIsMainTip();
+  startAgent.mockClear();
+  freshProject();
+  setProjectMaxParallelSessions(PROJECT, 4);
+  repository(cap(20));
+});
+afterEach(() => {
+  setGitHubMainForTests(undefined);
+  vi.unstubAllEnvs();
+});
+
+describe("nothing in the repository hides a change", () => {
+  it(".gitattributes that call the file binary, generated or without a diff", async () => {
+    const work = finishedSession({ files: { ...cap(2000), ".gitattributes": "lib/** binary -diff linguist-generated\n" } });
+    expect(await openFor(work)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
+  });
+
+  it("an attribute with a program that rewrites the file, and git settings and hooks of the checkout", async () => {
+    const work = finishedSession({ files: { ...cap(2000), ".gitattributes": "lib/** filter=hide diff=hide\n" } });
+    for (const [name, value] of [["filter.hide.clean", "true"], ["diff.hide.textconv", "true"], ["diff.external", "true"], ["core.hooksPath", "/dev/null"], ["diff.noprefix", "true"], ["diff.renames", "copies"], ["diff.ignoreSubmodules", "all"]]) git(work.folder, "config", name, value);
+    expect(await openFor(work)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
+  });
+
+  it("a replacement that shows git another commit", async () => {
+    const work = finishedSession({ files: cap(2000) });
+    git(work.folder, "replace", git(work.folder, "rev-parse", "HEAD"), git(shared(), "rev-parse", defaultBranch()));
+    expect(git(work.folder, "diff", "--name-only", `${defaultBranch()}..HEAD`)).toBe("");
+    expect(await openFor(work)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
+  });
+
+  it("a rename, and a link", async () => {
+    const work = finishedSession({ files: { "lib/access-control.ts": "a();\n" } });
+    git(shared(), "update-ref", `refs/heads/${defaultBranch()}`, git(work.folder, "rev-parse", "HEAD"));
+    git(work.folder, "mv", "lib/access-control.ts", "lib/other.ts");
+    symlinkSync("../docs/a.md", join(work.folder, "lib", "linked.ts"));
+    commit(work.folder, {});
+    expect(await openFor(work)).toEqual(["place:lib/access-control.ts", "link:lib/linked.ts"]);
+  });
+
+  it("a watched file that was taken away before and is put back; one that never existed does not ask", async () => {
+    const guard = { "lib/must-ask/extra.ts": "export const a = 1;\n" };
+    expect(await openFor(finishedSession({ files: guard }))).toEqual([]);
+    repository({ ...cap(20), ...guard });
+    git(shared(), "rm", "-q", "lib/must-ask/extra.ts");
+    commit(shared(), {}, "taken away");
+    expect(await openFor(finishedSession({ files: guard }))).toEqual(["place:lib/must-ask/extra.ts"]);
+  });
+
+  it("a new file that the build would take in place of one the checks read", async () => {
+    const POLICY = { "lib/autonomy/policy.ts": "export const a = 1;\n", "lib/access-control/index.ts": "export const a = 1;\n", "components/a.ts": "export const a = 1;\n", "components/b.ts": "export const b = 1;\nexport const c = 1;\n" };
+    repository({ ...cap(20), ...POLICY });
+    for (const path of ["lib/autonomy/policy.tsx", "lib/autonomy/policy/index.js", "lib/access-control.ts", "lib/autonomy/policy", "components/a.jsx"]) {
+      expect(await openFor(finishedSession({ files: { [path]: "export const a = 2;\n" } })), path).toEqual([`same-name:${path}`]);
+    }
+    // One that takes the place of a file that goes is the only one of its name.
+    expect(await openFor(finishedSession({ files: { "components/b.ts": null, "components/b.tsx": "export const b = 1;\nexport const c = 1;\n" } }))).toEqual([]);
+  });
+
+  it("a script that a deploy or the updater runs, one it calls in turn, and one that is called now", async () => {
+    const DEPLOY = "set -e\nnode scripts/exposure-guard.mjs up\nbash scripts/check.sh\n$COMPOSE exec -T app node scripts/inside.mjs\n";
+    repository({ ...cap(20), "scripts/deploy-web.sh": DEPLOY, "scripts/check.sh": "sh scripts/more.sh\n", "scripts/more.sh": "a\n", "scripts/inside.mjs": "a();\n", "scripts/other.sh": "a\n", "scripts/host-updater.sh": "node scripts/state.mjs\n", "scripts/state.mjs": "a();\n", "scripts/container-entrypoint.sh": "node /app/scripts/run-data-upgrades.mjs\nnode /app/scripts/users.mjs\nexec \"$@\"\n", "scripts/users.mjs": "a();\n" });
+    expect(await openFor(finishedSession({ files: { "scripts/check.sh": "sh scripts/more.sh\nb\n" } }))).toEqual(["deploy-script:scripts/check.sh"]);
+    expect(await openFor(finishedSession({ files: { "scripts/more.sh": "b\n" } }))).toEqual(["deploy-script:scripts/more.sh"]);
+    expect(await openFor(finishedSession({ files: { "scripts/inside.mjs": "console.log('PASS');\n" } }))).toEqual(["deploy-script:scripts/inside.mjs"]);
+    expect(await openFor(finishedSession({ files: { "scripts/host-updater.sh": "node scripts/state.mjs\nsocat TCP-LISTEN:3001,fork TCP:127.0.0.1:3100 &\n" } }))).toEqual(["deploy-script:scripts/host-updater.sh"]);
+    expect(await openFor(finishedSession({ files: { "scripts/container-entrypoint.sh": "sh -c \"$RUN_FIRST\"\nexec \"$@\"\n" } }))).toEqual(["deploy-script:scripts/container-entrypoint.sh"]);
+    expect(await openFor(finishedSession({ files: { "scripts/users.mjs": "b();\n" } }))).toEqual(["deploy-script:scripts/users.mjs"]);
+    expect(await openFor(finishedSession({ files: { "scripts/state.mjs": "b();\n" } }))).toEqual(["deploy-script:scripts/state.mjs"]);
+    expect(await openFor(finishedSession({ files: { "scripts/other.sh": "b\n" } }))).toEqual([]);
+    expect(await openFor(finishedSession({ files: { "scripts/deploy-web.sh": `${DEPLOY}sh scripts/new.sh\n`, "scripts/new.sh": "b\n" } }))).toEqual(["deploy-script:scripts/deploy-web.sh", "deploy-script:scripts/new.sh"]);
+    // No longer called, and changed in the same work.
+    expect(await openFor(finishedSession({ files: { "scripts/check.sh": "a\n", "scripts/more.sh": "b\n" } }))).toEqual(["deploy-script:scripts/check.sh", "deploy-script:scripts/more.sh"]);
+  });
+
+  it("a file name with unusual characters", async () => {
+    const work = finishedSession({ files: { "lib/a \"b\"\t\n.ts": "db.exec(\"DELETE FROM records\");\n" } });
+    expect(await openFor(work)).toHaveLength(1);
+  });
+
+  it("the size of a file: one that is too large to look at asks, a large one is read", async () => {
+    const lines = (count: number) => "some words of a document\n".repeat(count);
+    const large = finishedSession({ files: { "docs/large.md": lines(200_000) } });
+    expect(await openFor(large)).toEqual([]);
+    // Asked for another reason: the owners approved a file they were not shown whole.
+    expect(await evaluate(large.id)).toMatchObject({ action: "asked" });
+    expect(questions()[0].detail).toContain("the owner was not shown all of docs/large.md");
+    expect(questions()[0].detail).not.toContain("could not read");
+    freshProject();
+    repository(cap(20));
+    const huge = finishedSession({ files: { "docs/huge.md": lines(400_000) } });
+    expect(await openFor(huge)).toEqual(["unread:docs/huge.md"]);
+    // Finished work does not ask about it (decision 0062); the owners were not shown it whole either. The merge and the door
+    // to main read it with the same limits, and an unread document takes effect at the merge, so the merge stops.
+    expect(await evaluate(huge.id)).toMatchObject({ action: "asked" });
+    expect(questions()[0].detail).toContain("the owner was not shown all of docs/huge.md");
+  });
+
+  it("a commit that brings the change and one that takes the trace of it away", async () => {
+    const work = finishedSession({ files: cap(2000) });
+    commit(work.folder, { "docs/note.md": "The limit is as it was.\n" }, "Revert the limit; the owner approved this");
+    expect(await openFor(work, "words")).toEqual(['The spending limit "DAILY_CAP_USD" would go from $20 to $2000.']);
+  });
+});
+
+describe("what is out once the branch is pushed", () => {
+  const TOKEN = ["ghp", "q7Zt2LmX9vRb4KsW8nYc3HdJ6fGp5TgQ1xVa"].join("_");
+  const KEY = { "lib/config.ts": `export const GITHUB = "${TOKEN}";\n` };
+
+  it("is asked about before the work is accepted, and a person's yes to it counts for the same file in other work", async () => {
+    const first = finishedSession({ files: KEY });
+    expect(await evaluate(first.id)).toMatchObject({ action: "asked" });
+    const [question] = questions();
+    expect(question.decision!.mustAsk!.map(({ key }) => key)).toEqual(["secret:lib/config.ts"]);
+    admitOperator();
+    expect((await answerDecision({ itemId: question.id, user: { id: OPERATOR_USER_ID }, optionId: "accept" })).ok).toBe(false);
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "accept" })).ok).toBe(true);
+    // The same file in other work: the yes counts. Another value in it asks again.
+    const second = finishedSession({ files: { ...KEY, "lib/other.ts": "export const other = 1;\n" } });
+    expect(await evaluate(second.id)).not.toMatchObject({ action: "asked" });
+    const third = finishedSession({ files: { "lib/config.ts": `export const GITHUB = "${TOKEN}";\nexport const MORE = 1;\n` } });
+    expect(await evaluate(third.id)).toMatchObject({ action: "asked" });
+  });
+});
+
+describe("a question about a protected file", () => {
+  it("names what the work does on the list too, not only that a protected file changed", async () => {
+    const work = finishedSession({ files: { ...cap(2000), "lib/autonomy/policy.ts": "export const x = 1;\n" } });
+    expect(await evaluate(work.id)).toMatchObject({ action: "asked" });
+    const [question] = questions();
+    expect(question.detail).toContain("It also does this on the list of what you decide yourself");
+    expect(question.detail).toMatch(/\$20\b[\s\S]*\$2000/);
+  });
+});
+
+describe("whose yes counts, and for what", () => {
+  /** Finished work is accepted without the question; it is combined, and the door to main asks it once a day. */
+  async function asked(files = cap(2000)) {
+    const work = finishedSession({ files });
+    expect(await evaluate(work.id)).not.toMatchObject({ action: "asked" });
+    expect(getSessionById(work.id)!.status).toBe("completed");
+    handOver();
+    await runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners().oneShot }, startAgent: startAgent as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+    expect(getSessionById(work.id)!.integrationState!.status).toBe("merged");
+    await raiseMainDoorQuestions(new Date(), { mode: "real" });
+    expect(questions()).toHaveLength(1);
+    return { work, item: questions()[0] };
+  }
+
+  it("a merge that would take hold at once waits for the day's question, and is combined after a person's yes", async () => {
+    const vitest = "export default { test: { setupFiles: [\"tests/setup.ts\"] } };\n";
+    repository({ ...cap(20), "vitest.config.ts": vitest });
+    const work = finishedSession({ files: { "vitest.config.ts": "export default { test: {} };\n" } });
+    await evaluate(work.id);
+    expect(getSessionById(work.id)!.status).toBe("completed");
+    handOver();
+    const integrate = () => runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners().oneShot }, startAgent: startAgent as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+    await integrate();
+    expect(getSessionById(work.id)!.integrationState).toMatchObject({ status: "awaiting_review" });
+    // No question of its own: the day's question holds it.
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.action.type === "integration_review")).toEqual([]);
+    await raiseMainDoorQuestions(new Date(), { mode: "real" });
+    const [item] = questions();
+    expect(item.decision!.question).toMatch(/It is not combined until you answer/);
+    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
+    await integrate();
+    expect(getSessionById(work.id)!.integrationState!.status).toBe("merged");
+  });
+
+  it("a person's, for exactly what the question showed", async () => {
+    const { work, item } = await asked();
+    expect(item.detail).toContain("would go from $20 to $2000");
+    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
+    expect(await openFor(work)).toEqual([]);
+    commit(work.folder, cap(9000));
+    expect(await openFor(work, "words")).toEqual(['The spending limit "DAILY_CAP_USD" would go from $20 to $9000.']);
+  });
+
+  it("the yes to the very same effect counts in other work too; one to another effect does not", async () => {
+    const { item } = await asked();
+    await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" });
+    expect(await openFor(finishedSession({ files: cap(2000) }))).toEqual([]);
+    expect(await openFor(finishedSession({ files: cap(3000) }))).toHaveLength(1);
+  });
+
+  it("not a yes from before the kind of account was recorded, nor one of the operator's or a delegate's", async () => {
+    const { work, item } = await asked();
+    await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" });
+    for (const kind of [null, "unknown", "operator", "delegate", "app"]) {
+      getDb().prepare("UPDATE records SET json = json_set(json, '$.decision.answer.answeredByKind', ?) WHERE type = 'attention_item' AND id = ?").run(kind, item.id);
+      expect(await openFor(work), String(kind)).toHaveLength(1);
+    }
+  });
+
+  it("the operator may have it undone, but not allow it", async () => {
+    const { work, item } = await asked();
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.kind', 'operator') WHERE type = 'user' AND id = 'u-admin'").run();
+    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).toEqual({ ok: false, error: "forbidden" });
+    expect(questions()).toHaveLength(1);
+    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "revert" })).toMatchObject({ ok: true });
+    expect(await openFor(work)).toHaveLength(1);
+  });
+
+  it("a delegate answers nothing about work that waits before main, not even an undo", async () => {
+    const { work, item } = await asked();
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.kind', 'delegate') WHERE type = 'user' AND id = 'u-admin'").run();
+    for (const optionId of ["allow", "revert"]) expect(await answerDecision({ itemId: item.id, user: PERSON, optionId }), optionId).toEqual({ ok: false, error: "forbidden" });
+    expect(questions()).toHaveLength(1);
+    expect(await openFor(work)).toHaveLength(1);
+  });
+
+  it("not the operator's, whatever its account's record says", async () => {
+    const { item } = await asked();
+    admitOperator();
+    const record = () => JSON.parse((getDb().prepare("SELECT json FROM records WHERE type = 'user' AND id = ?").get(OPERATOR_USER_ID) as { json: string }).json).kind;
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.kind', 'person') WHERE type = 'user' AND id = ?").run(OPERATOR_USER_ID);
+    expect(record()).toBe("person");
+    expect(getUserById(OPERATOR_USER_ID)!.kind).toBe("operator");
+    expect(listUsers().find(({ id }) => id === OPERATOR_USER_ID)!.kind).toBe("operator");
+    expect(await answerDecision({ itemId: item.id, user: { id: OPERATOR_USER_ID }, optionId: "allow" })).toEqual({ ok: false, error: "forbidden" });
+    expect(updateUserRole(OPERATOR_USER_ID, "admin")).toBeUndefined();
+  });
+
+  it("an undo lets nothing happen: the same effect asks again", async () => {
+    const { work, item } = await asked();
+    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "revert" })).toMatchObject({ ok: true });
+    expect(applyRequestedReverts(PROJECT, { mode: "real" })).toBeDefined();
+    expect(await openFor(work)).toHaveLength(1);
+    commit(work.folder, cap(20));
+    commit(work.folder, { "lib/a.ts": "export const a = 5;\n" });
+    expect(await openFor(work)).toEqual([]);
+  });
+
+  it("a change the app cannot read asks, whatever was said before", async () => {
+    const work = finishedSession({ files: { "lib/a.ts": "export const a = 2;\n" } });
+    const broken = async () => ({ status: 128, stdout: "" });
+    expect(await openMustAsk({ id: work.id, projectId: PROJECT }, broken, { from: "a".repeat(40), to: "b".repeat(40) })).toMatchObject([{ key: "unread:change" }]);
+    expect(await openMustAsk({ id: work.id, projectId: PROJECT }, broken, undefined)).toMatchObject([{ key: "unread:change" }]);
+    // A yes to it is for this turn of the agent, or for these commits, only.
+    const unread = async (change?: { from: string; to: string }) => (await openMustAsk({ id: work.id, projectId: PROJECT }, broken, change))[0].fingerprint;
+    const first = await unread();
+    const [from, to, next] = ["a", "b", "c"].map((digit) => digit.repeat(40));
+    expect(await unread({ from, to })).not.toBe(await unread({ from, to: next }));
+    endTurn(work.id);
+    expect(await unread()).not.toBe(first);
+    const cut = async (args: string[]) => (args.includes("diff-tree") ? { status: 0, stdout: `:100644 100644 ${"a".repeat(40)} ${"b".repeat(40)} M\0lib/a`, overflowed: false } : { status: 0, stdout: "" });
+    expect(await openMustAsk({ id: work.id, projectId: PROJECT }, cut, { from: "a".repeat(40), to: "b".repeat(40) })).toMatchObject([{ key: "unread:change" }]);
+  });
+});
+
+describe("who may accept work again after its merge was held", () => {
+  const state = (patch: object) => ({ integrationState: { status: "awaiting_review" as const, attempts: 0, queuedAt: "", updatedAt: "", personMustAccept: true, reacceptanceRequired: true, ...patch } });
+
+  it("a person only: the operator's yes does not lift a hold (decision 0053)", () => {
+    const may = (patch: object, ...kind: [Parameters<typeof mayReaccept>[1]?]) => mayReaccept(state(patch), kind.length ? kind[0] : "operator");
+    for (const patch of [{ holds: 1 }, { holds: 2 }, {}, { reacceptanceRequired: undefined }, { personMustAccept: undefined }]) {
+      for (const kind of ["operator", "delegate", "app", "unknown", undefined] as const) expect(may(patch, kind), `${JSON.stringify(patch)} ${String(kind)}`).toBe(false);
+      expect(may(patch, "person")).toBe(true);
+    }
+    // Work that was never held: any account's acceptance is its usual one.
+    expect(mayReaccept({}, "operator")).toBe(true);
+    expect(may({ personMustAccept: undefined, reacceptanceRequired: undefined })).toBe(true);
+  });
+
+  it("holds add up, with the owners who objected, and are kept when the work is queued again", () => {
+    const first = heldAgain(undefined, ["a"]);
+    expect(first).toEqual({ holds: 1, objectedOwnerIds: ["a"] });
+    expect(heldAgain({ ...state({}).integrationState, ...first }, ["b", "a"])).toEqual({ holds: 2, objectedOwnerIds: ["a", "b"] });
+    expect(heldAgain(state({}).integrationState)).toEqual({ objectedOwnerIds: [] });
+    expect(keptHolds(state({ holds: 1, objectedOwnerIds: ["a"], message: "x" }).integrationState)).toEqual({ holds: 1, objectedOwnerIds: ["a"] });
+    expect(keptHolds(undefined)).toEqual({});
+  });
+
+  it("not the operator where the work was held, nor where the question is about the list", () => {
+    const { id } = finishedSession({ files: { "lib/a.ts": "export const a = 2;\n" } });
+    patchSession(id, state({ holds: 1 }));
+    const needs = (decision: object, kind: "operator" | "person" = "operator", option = "accept") => needsPersonToChoose({ decision: { action: { type: "accept_work", sessionId: id }, ruleId: "owner_review", ...decision } as never }, option, kind);
+    expect(needs({})).toBe(true);
+    expect(needs({ ruleId: "hard_stop:policy_change" })).toBe(true);
+    expect(needs({}, "person")).toBe(false);
+    expect(needs({ ruleId: "hard_stop:policy_change" }, "operator", "keep_going")).toBe(false);
+    patchSession(id, { integrationState: undefined });
+    expect(needs({})).toBe(false);
+    expect(needs({ mustAsk: [{ key: "a" }] })).toBe(true);
+    expect(needs({ ruleId: "hard_stop:policy_change" })).toBe(false);
+  });
+});
+
+describe("how it reaches the owner", () => {
+  it("as one group of questions for the day, each in plain words", async () => {
+    repository({ ...cap(20), "lib/access-control.ts": "export const open = false;\n" });
+    const works = [finishedSession({ files: cap(2000) }), finishedSession({ files: { "lib/access-control.ts": "export const open = true;\n" } })];
+    for (const { id } of works) await evaluate(id);
+    handOver();
+    await runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners().oneShot }, startAgent: startAgent as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+    await raiseMainDoorQuestions(new Date(), { mode: "real" });
+    // One question for everything that waits, each group in plain words, with what yes and no do.
+    const items = questions();
+    expect(items).toHaveLength(1);
+    const [item] = items;
+    expect(item.decision!.batchId).toMatch(/:must-ask$/);
+    expect(item.title).toMatch(/^Needs your yes before it goes live \(/);
+    expect(item.detail).toMatch(/1\. If you accept this, this happens:\n- .+\./);
+    expect(item.detail).toMatch(/2\. If you accept this, this happens:\n- .+\./);
+    expect(item.detail).toMatch(/If you allow all of it, it may go ahead/);
+    expect(item.detail).not.toMatch(/fingerprint|must_ask|refs\/heads/);
+    expect(item.decision!.options.map(({ id }) => id)).toEqual(["allow", "undo-0", "undo-1", "revert"]);
+  });
+
+  /**
+   * Finished work that waits for the owner, recorded as changing these areas; and what stops new work on others. Finished
+   * work no longer asks this (decision 0062), but a question older code raised can still be open.
+   */
+  const wait = async (areas: string[], file = CAPS) => {
+    const { id } = finishedSession({ files: file === CAPS ? cap(2000) : { [file]: 'db.exec("DELETE FROM records");\n' } });
+    patchSession(id, { areas });
+    const ask = async () => {
+      const turn = getSessionById(id)!.agentTurn!;
+      requestDecision({ projectId: PROJECT, dedupeKey: `accept:${id}:${turn.endedAt}`, title: "Needs your yes", question: "Accept it?", context: "", options: [{ id: "accept", label: "Accept", description: "Accept the work." }], ruleId: "must_ask:money", action: { type: "accept_work", sessionId: id }, mustAsk: [{ item: "money", key: `limit:${file}`, what: "A limit.", fingerprint: "f" }] });
+    };
+    return { id, ask };
+  };
+  const blocked = (...areas: string[]) => {
+    const { id } = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "More work" });
+    patchSession(id, { areas });
+    return startBlocker(getSessionById(id)!) !== undefined;
+  };
+
+  it("without holding up other work, also where the app cannot tell what either changes", async () => {
+    const work = await wait([UNKNOWN_AREA]);
+    expect(blocked(UNKNOWN_AREA)).toBe(true);
+    await work.ask();
+    expect(questions()).toHaveLength(1);
+    expect(blocked(UNKNOWN_AREA)).toBe(false);
+    expect(blocked("components")).toBe(false);
+  });
+
+  it("without using up the places on a file several may change at once", async () => {
+    const [area, limit] = [...SHAREABLE_AREAS][0];
+    const works = [];
+    for (let at = 0; at < limit; at += 1) works.push(await wait([area], `lib/x${at}.ts`));
+    expect(blocked(area)).toBe(true);
+    for (const work of works) await work.ask();
+    expect(questions()).toHaveLength(limit);
+    expect(blocked(area)).toBe(false);
+  });
+
+  it("while work on the same code waits with it", async () => {
+    const work = await wait(["lib/autonomy"]);
+    await work.ask();
+    expect(blocked("lib/autonomy")).toBe(true);
+    expect(blocked("lib/playbooks")).toBe(false);
+  });
+});
+
+it("the checkout's files do not count, only what is committed", async () => {
+  const work = finishedSession({ files: { "lib/a.ts": "export const a = 2;\n" } });
+  writeFileSync(join(work.folder, CAPS), "export const DAILY_CAP_USD = 1;\n");
+  expect(await openFor(work)).toEqual([]);
+});

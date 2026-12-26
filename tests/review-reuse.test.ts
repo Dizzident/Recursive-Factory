@@ -156,6 +156,8 @@ describe("anything else is a new review", () => {
       }
     ],
     ["statuses that read differently", { change: { statuses: { "lib/mock-db.ts": "added" } } }],
+    ["a final report that names another loosening", (id) => void patchSession(id, { reportedLoosenings: { turnEndedAt: "t2", built: ["x"], loosenings: ["the cap is 5"] } })],
+    ["a final report that lists another thing built", (id) => void patchSession(id, { reportedLoosenings: { turnEndedAt: "t2", built: ["y"], loosenings: [] } })],
     [
       "requests of a merge review that nothing was done about",
       (id) => void patchSession(id, { integrationState: { status: "queued", attempts: 1, queuedAt: "", updatedAt: "", reviewRequests: ["Security: MERGE-REQUEST."] } })
@@ -178,6 +180,15 @@ describe("anything else is a new review", () => {
     if (typeof next === "function") await next(id);
     // A change of one owner's instructions concerns that owner alone.
     expect((await turn(id, typeof next === "function" ? {} : next)).asked).toBe(_case === "changed owner instructions" ? 1 : 2);
+  });
+
+  it("after the agent asked for a person, which a later review shows", async () => {
+    const id = await reviewed();
+    patchSession(id, { integrationState: { status: "queued", attempts: 1, queuedAt: "", updatedAt: "", reviewRequests: ["Security: MERGE-REQUEST."] } });
+    expect((await turn(id)).asked).toBe(2);
+    expect((await turn(id)).asked).toBe(0);
+    patchSession(id, { carriedEscalations: [{ id: "esc-1", at: "2030-01-01T00:00:00.000Z", ownerId: "agent", ownerName: "The agent", kind: "escalate", text: "MY-WORDS", needsPerson: true }] });
+    expect((await turn(id)).asked).toBe(2);
   });
 
   it("after a request for changes, even when the agent changed nothing", async () => {
@@ -203,15 +214,15 @@ describe("anything else is a new review", () => {
     expect((await turn(id)).asked).toBe(2);
   });
 
-  it("after an agent took away or replaced the project's own login, so that the call runs on another one", async () => {
+  it("while the project's own login is replaced or gone, so that no call may run, and after a sign-in with another one", async () => {
     signIn("own");
     const id = await reviewed();
     expect((await turn(id)).asked).toBe(0);
     writeProjectClaudeOAuthToken({ ...user(), token: token("planted") });
     expect((await turn(id)).asked).toBe(2);
-    signIn("own");
-    expect((await turn(id)).asked).toBe(2);
     rmSync(resolveProjectClaudeOAuthTokenPath(user().homeDir));
+    expect((await turn(id)).asked).toBe(2);
+    signIn("other");
     expect((await turn(id)).asked).toBe(2);
   });
 

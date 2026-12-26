@@ -63,7 +63,8 @@ const ISOLATION_ENV: Readonly<Record<string, string>> = {
 /**
  * For the git commands the CLI runs by itself. The call's folder is a checkout whose git config agents can write, and
  * git runs programs named there (`core.fsmonitor`, filters, hooks). `GIT_DIR` points at nothing, so git finds no
- * repository and reads no config of one. The rest holds for a git that is given a repository all the same.
+ * repository and reads no config of one. The rest holds for a git that is given a repository all the
+ * same, for the monitor and hooks only: against a filter there is `GIT_DIR` alone.
  */
 const GIT_SETTINGS = [
   ["core.fsmonitor", "false"],

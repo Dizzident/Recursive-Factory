@@ -4,9 +4,11 @@ Owner: Architect. One short record per significant decision. These first records
 
 ## Format
 
-File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted`, `superseded by NNNN`, `proposed`), **Date**, **Context**, **Decision**, **Consequences**. A decision is changed by a new record that supersedes it.
+File `NNNN-short-name.md` for the records numbered before 2026-12-26; a new record is `<session id>-<n>-short-name.md` (for example `s-1610-1-cache-design.md`), so two sessions never take the same name (decision 0060). Each has: title, **Status** (`accepted`, `superseded by NNNN`, `proposed`), **Date**, **Context**, **Decision**, **Consequences**. A decision is changed by a new record that supersedes it. A part of one may be changed by a dated paragraph in the record itself ("Changed on") that says who accepted it, as in 0032, 0046 and 0053. Every number from 0001 to 0065 has its file.
 
 ## Index
+
+[`index.md`](index.md), which the app writes at each merge, lists every record. The table below, with a one-line summary of each, was kept by hand until 2026-12-26 and is no longer added to.
 
 | Record | Decision |
 |---|---|
@@ -41,7 +43,7 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0029-live-refresh-change-counters.md` | Open pages poll per-project change counters and refetch when they move |
 | `0030-quality-manager-owner.md` | A Quality Manager tries to break every finished change; its findings need evidence and its approval replaces nobody's |
 | `0031-tool-permission-decisions.md` | A tool permission with no browser attached becomes an owner-only decision that can only deny |
-| `0032-review-at-integration.md` | The merged change is reviewed before `rf/integration` moves; held work is only sent back or kept out |
+| `0032-review-at-integration.md` | The merged change is reviewed before `rf/integration` moves; held work is sent back or kept out. Two ways to end held work as merged without the app's merge were added on 2026-12-26; no person has accepted them |
 | `0033-attention-repeats.md` | Repeats in the attention inbox fold on an identical title and keep the earlier text |
 | `0034-developer-profile.md` | A per-project developer profile limits languages and adds rules; it only adds strictness, and only administrators loosen it |
 | `0035-host-updater-report-only.md` | Superseded by 0061. The script on the server only reported whether a newer version waits |
@@ -62,9 +64,16 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0050-numbered-documents-three-at-once.md` | Up to three sessions at once may change the threat model or the decision records; instruction files still take one at a time |
 | `0051-decide-by-risk-level.md` | Proposed: trivial, moderate and serious levels with an app floor that Security can only raise; an intent document a person accepts; nothing is built or accepted yet |
 | `0052-disk-alert-per-filesystem.md` | The app's disk alert keeps one keyed item per filesystem and a closed item quiets only what it names; playbook key matching is not built |
-| `0053-account-kinds.md` | Accounts are a person's, the operator's or a delegate's; the operator cannot sign in and answers no question about going over the budget, changing the policy, or giving a playbook a larger budget or a more frequent schedule, and its accepted work is pushed with an administrator's connection; since 2026-12-26 its yes to finished work is never a person's and overrides only an owner's own ordinary question (accepted by the project owner), and is refused where the work needs a person |
+| `0053-account-kinds.md` | Accounts are a person's, the operator's or a delegate's; the operator cannot sign in and answers no question about going over the budget, changing the policy, or giving a playbook a larger budget or a more frequent schedule, and its accepted work is pushed with an administrator's connection; since 2026-12-26 its yes to finished work is never a person's and stands in only for an owner that itself called its question ordinary (accepted by the project owner), and is refused where the work needs a person |
 | `0054-private-temp-folders.md` | Each agent conversation gets a private temp folder in the agent host, removed after its session ends; two weakenings accepted by a person on 2026-12-25 |
 | `0055-session-end-reason.md` | Why a failed session ended is stored apart from `closedReason`, so a rejected or stopped session is worded neutrally and stays restartable; the project's success rate counts it as a failure, the sessions playbook does not count a rejected plan as one |
 | `0056-change-log-words.md` | At finished work and merge review, Security's verdict can clear a change-log line that says weaken or loosen; plans still ask |
-| `0058-delegate-trial.md` | Proposed: an AI proposes answers to routine questions to measure agreement; it cannot answer and is off by default; a words check holds back only some must-ask questions, so how it treats them is measured |
+| `0057-must-ask-by-effect.md` | The owner's must-ask list is checked by what a change does: refused where the effect happens (pushes, spending limits, upgrades, deploys), else read from the changed code; only a person's yes to that very effect counts, but all owners together may settle a change that only makes one of six approval rules stricter; the operator may accept held work once |
+| `0058-delegate-trial.md` | Proposed and built, off by default, not accepted as a whole: an AI proposes answers to routine questions to measure agreement; it cannot answer; a words check holds back only some must-ask questions, so how it treats them is measured |
+| `0059-notices-by-condition.md` | A notice belongs to a condition: the app closes what its own tests show is over, a playbook's finding never rewords a notice, joins only its own and is shown there, one playbook has at most 10 notices besides critical and high ones and one that lists the rest, and what only the user can do is one list of the app's own notices; no person has accepted it |
+| `0060-app-writes-its-records.md` | The app writes one change-log entry per merge from its records; `docs/security/change-log.md` is frozen; an agent's change to a file only the app writes is refused |
 | `0061-unattended-updates.md` | The app fast-forwards `main` to tested work at most hourly, and a timer of the operator's account deploys tested `main` with backup, health checks and rollback; accepted by the project owner on 2026-12-25 and 2026-12-26 |
+| `0062-must-ask-at-the-door-to-main.md` | Proposed: finished work is not asked about must-ask matters; what takes effect before any deploy holds the merge, the rest waits before `main` (`mayGoToMain`), all of it asked in one question a day; deploys build only `main` as GitHub has it; a person's yes counts for that very effect wherever it comes up; a rejected effect is undone on `rf/integration` by a commit the app makes |
+| `0063-isolated-one-shot-calls.md` | The app's own Claude calls load nothing from the project and run on its login only when the app recorded it; a changed or missing login refuses the call. Proposed and built, accepted by nobody |
+| `0064-limits-on-queued-work.md` | "Hold new tasks", at most a quarter of the starts for work on the factory itself, and five smaller owner tasks a day; none of them is a safety check. Proposed and built; only the five tasks were accepted |
+| `0065-reuse-of-unchanged-reviews.md` | An owner is not asked again about exactly the same finished work |

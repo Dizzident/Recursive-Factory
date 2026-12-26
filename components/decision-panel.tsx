@@ -5,6 +5,7 @@ import { WorkflowHistoryLink } from "@/components/workflow-history-link";
 
 import { answerDecisionAction } from "@/app/(workspace)/autonomy/actions";
 import { EmptyState } from "@/components/empty-state";
+import { whyCannotAnswer } from "@/lib/autonomy/decisions";
 import { describeRule } from "@/lib/autonomy/labels";
 import { shownAdvice } from "@/lib/autonomy/recommendation";
 import { whyPersonAccepts } from "@/lib/autonomy/who-accepted";
@@ -35,12 +36,15 @@ function WaitsForPerson({ item }: { item: AttentionItem }) {
 export function DecisionPanel({
   items,
   projectNames,
+  viewerId,
   returnTo = "/dashboard",
   total,
   children
 }: {
   items: AttentionItem[];
   projectNames: Map<string, string>;
+  /** Who reads the page: an answer this account may not give is not offered. */
+  viewerId: string;
   returnTo?: string;
   /** Questions in all pages, when `items` is one page. */
   total?: number;
@@ -81,7 +85,13 @@ export function DecisionPanel({
                       <p className="mt-1 whitespace-pre-line text-muted">{shownAdvice(item)}</p>
                     </div>
                     <div className="mt-3 space-y-2">
-                      {item.decision?.options.map((option) => (
+                      {item.decision?.options.map((option) => {
+                        const refused = whyCannotAnswer(viewerId, item, option.id);
+                        return refused ? (
+                        <p key={option.id} className="text-xs text-warning">
+                          {option.label}: {refused}
+                        </p>
+                        ) : (
                         <form key={option.id} action={answerDecisionAction} className="flex flex-wrap items-center gap-2">
                           <input type="hidden" name="itemId" value={item.id} />
                           <input type="hidden" name="optionId" value={option.id} />
@@ -108,7 +118,8 @@ export function DecisionPanel({
                           </button>
                           {!option.needsText ? <span className="text-xs text-muted">{option.description}</span> : null}
                         </form>
-                      ))}
+                        );
+                      })}
                     </div>
                     {item.link ? (
                       <Link href={item.link} className="mt-3 inline-block text-xs uppercase tracking-wider text-muted hover:text-accent">

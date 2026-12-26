@@ -179,7 +179,21 @@ describe("a message in which the agent asks for nothing", () => {
   it("reads a very long message in a moment", () => {
     const started = performance.now();
     expect(personRequest("password ".repeat(20_000))).toBeUndefined();
-    expect(performance.now() - started).toBeLessThan(2000);
+    // Some 0.1 s; a search that slows down with the square of the length takes minutes. Only that is caught here.
+    expect(performance.now() - started).toBeLessThan(20_000);
+  });
+
+  it("keeps a long message that says the agent is stuck, but asks nobody, whole", () => {
+    const session = executingSession({ idle: false });
+    const text = `I am unable to proceed: the staging database is missing.\n\n${"It was checked. ".repeat(400)}\n\nAll checks pass.`;
+    expect(personRequest(text)).toBeUndefined();
+    noteAgentTurnEnded(session.id, { subtype: "success", text });
+    const kept = getSessionById(session.id)!.agentTurn!.lastText!;
+    expect(kept).toBe(text);
+    expect(classifyAgentMessage(kept)).toBe("blocker");
+    // One that says neither keeps its end only.
+    noteAgentTurnEnded(session.id, { subtype: "success", text: text.replace("I am unable to proceed", "It went well") });
+    expect(getSessionById(session.id)!.agentTurn!.lastText!.length).toBeLessThanOrEqual(4000);
   });
 
   it("asks a person about finished work whose agent repeats its request as a quote", async () => {

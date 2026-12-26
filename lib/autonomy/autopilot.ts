@@ -6,6 +6,8 @@ import { recoverInterruptedSessions } from "@/lib/autonomy/recovery";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { noteUnjudgedFindings } from "@/lib/playbooks/left-out-notice";
 import { resumeIntegrations } from "@/lib/integration";
+import { raiseDeployQuestion } from "@/lib/must-ask/deploy-request";
+import { raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
 import { sweepFinishedWorktrees } from "@/lib/session-workspace";
 import { tickWorkflows } from "@/lib/workflows/controller";
 
@@ -49,6 +51,9 @@ export function runAutopilotScan(): Promise<ScanSummary | undefined> {
     const proposals = routePendingProposals();
     const started = await startWaitingSessions();
     resumeIntegrations();
+    raiseDeployQuestion();
+    // Once a day per project: what waits on rf/integration before main for the owner's yes.
+    await raiseMainDoorQuestions().catch((error) => logger.error("could not ask about work that waits before main", { error: serializeError(error) }));
     // Workflow runs waiting for something whose signal was lost (or that a restart interrupted).
     await tickWorkflows();
     noteUnjudgedFindings();

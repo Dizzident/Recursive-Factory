@@ -111,7 +111,7 @@ export default async function ImprovementPipelinePage({
       {held.map(({ project, hold }) => (
         <p key={project.id} role="status" className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">
           New tasks of {project.name} are on hold{hold.since ? ` since ${new Date(hold.since).toLocaleString()}` : ""}: no queued task is started, also one added later.{" "}
-          <a href={`/projects/${encodeURIComponent(project.id)}/autonomy#hold-tasks`} className="text-accent">
+          <a href={`/projects/${encodeURIComponent(project.id)}/autonomy#hold-tasks`} className="text-accent underline">
             Autonomy settings
           </a>
         </p>
@@ -201,7 +201,7 @@ export default async function ImprovementPipelinePage({
                   </div>
                 </>
               )}
-              {sliceWait ? <p className="text-xs text-muted">{sliceWait}</p> : null}
+              {sliceWait ? <p className="text-xs text-muted">{selectedTask.dispatchState === "declined" ? "This task was turned down, so nothing starts it." : sliceWait}</p> : null}
               <TriageDetail task={selectedTask} mayRequeue={Boolean(actions?.requeue)} />
               {selectedTask.type === "playbook_update" ? <PlaybookUpdateDetail task={selectedTask} /> : null}
               <div className="flex flex-wrap gap-2">

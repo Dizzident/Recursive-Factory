@@ -1,5 +1,5 @@
-import { spawn, spawnSync } from "node:child_process";
-import { accessSync, chmodSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { accessSync, chmodSync, constants, cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -93,7 +93,8 @@ describe("deploy scripts", () => {
 
   it("the web deploy recreates only the app container", () => {
     const script = read("scripts/deploy-web.sh");
-    expect(script).toMatch(/up -d --no-deps --force-recreate app/);
+    expect(script).toMatch(/^UP=\(up -d --no-deps --force-recreate app\)$/m);
+    expect(script).toMatch(/^\$COMPOSE "\$\{UP\[@\]\}"$/m);
     expect(script).not.toMatch(/force-recreate agent-host/);
     expect(script).not.toMatch(/\bdown\b/);
     expect(script).not.toMatch(/restart agent-host/);
@@ -102,7 +103,8 @@ describe("deploy scripts", () => {
   it("the host deploy drains and pauses first, then recreates the host, then resumes, and stops on failure", () => {
     const script = read("scripts/deploy-agent-host.sh");
     const drain = script.indexOf('ctl drain');
-    const recreate = script.indexOf("force-recreate agent-host");
+    expect(script).toMatch(/^UP=\(up -d --no-deps --force-recreate agent-host\)$/m);
+    const recreate = script.indexOf('$COMPOSE "${UP[@]}"');
     const ready = script.indexOf("ctl wait-ready");
     const resume = script.indexOf("ctl resume-all");
     expect(drain).toBeGreaterThan(-1);
@@ -148,6 +150,9 @@ describe("the web deploy checks token isolation", () => {
         `  "${CHECK}") exit ${fails.isolation ? 1 : 0};;`,
         '  "ps -q app") echo appid;;',
         '  "ps -q agent-host") echo hostid;;',
+        `  "port app 3000") echo ${published};;`,
+        '  "ps -q") echo appid;;',
+        `  "config --format json") echo '{"services":{"app":{"networks":{"default":null}}},"networks":{"default":{"name":"rf_default"}}}';;`,
         "esac"
       ].join("\n")
     );
@@ -159,6 +164,7 @@ describe("the web deploy checks token isolation", () => {
         `  "port appid 3000/tcp") echo ${published};;`,
         '  *IPAddress*) echo "rf_default 172.18.0.2";;',
         "  *Gateway*) echo 172.19.0.1;;",
+        `  "inspect appid") echo '[{"Config":{"Labels":{"com.docker.compose.service":"app"}},"NetworkSettings":{"Networks":{"rf_default":{}}}}]';;`,
         '  run*|*"registry.npmjs.org 443") echo CONNECTED;;',
         ...(fails.publishedConnects ? [`  exec*"${published.replace(":", " ")}") echo CONNECTED;;`] : []),
         `  exec*) echo ${fails.network ? "CONNECTED" : '"BLOCKED ECONNREFUSED"'};;`,
@@ -166,8 +172,21 @@ describe("the web deploy checks token isolation", () => {
       ].join("\n")
     );
     fake("curl", "exit 0");
+    // In a copy: the script keeps the approved exposure beside the checkout.
+    cpSync(resolve(root, "scripts"), join(bin, "checkout", "scripts"), { recursive: true });
+    // A clean checkout of main as a stand-in GitHub has it, as scripts/check-deploy-commit.sh wants (tests/deploy-commit-check.test.ts).
+    const checkout = join(bin, "checkout");
+    const repo = (...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", "-c", "init.defaultBranch=main", ...args], { cwd: checkout, stdio: "ignore" });
+    writeFileSync(join(checkout, ".gitignore"), "compose.log\n");
+    repo("init", "-q");
+    repo("add", "-A");
+    repo("commit", "-q", "-m", "main");
+    repo("init", "-q", "--bare", join(bin, "github.git"));
+    repo("remote", "add", "origin", join(bin, "github.git"));
+    repo("push", "-q", "origin", "HEAD:refs/heads/main");
+    const script = join(bin, "checkout", "scripts", "deploy-web.sh");
     // `flock <lock> bash ...` holds the lock on its own open of the file, as the host updater would.
-    const command = fails.locked ? ["flock", [join(bin, "deploy.lock"), "bash", resolve(root, "scripts", "deploy-web.sh")]] as const : ["bash", [resolve(root, "scripts", "deploy-web.sh")]] as const;
+    const command = fails.locked ? ["flock", [join(bin, "deploy.lock"), "bash", script]] as const : ["bash", [script]] as const;
     const result = spawnSync(command[0], [...command[1]], {
       env: {
         PATH: `${bin}:${process.env.PATH}`,

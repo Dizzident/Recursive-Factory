@@ -4,6 +4,15 @@ import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+/** What GitHub says of a commit: that rf/integration has it, unless a test sets something else (tests/git-network.test.ts reads a real one). */
+const onGitHub = vi.hoisted(() => ({ answer: "yes" as "yes" | "no" | "left out" | "unreadable", asked: [] as string[] }));
+vi.mock("@/lib/git-runtime", async (original) => ({
+  ...(await original<object>()),
+  isOnGitHub: ({ commit }: { commit: string }) => {
+    onGitHub.asked.push(commit);
+    return onGitHub.answer === "unreadable" ? { ok: false, error: "git_failure", errorDescription: "no network" } : { ok: true, value: onGitHub.answer === "left out" ? { leftOut: [".github/workflows/x.yml"] } : onGitHub.answer === "yes" };
+  }
+}));
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 const agentStart = vi.hoisted(() => vi.fn(async (input: { sessionId: string; message?: string }) => ({ ok: true as const, runtimeSessionId: `rs-${input.sessionId}`, alreadyRunning: false })));
 vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: agentStart }));
@@ -11,11 +20,12 @@ vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await orig
 import { runDecisionContinuation } from "@/lib/autonomy/continuations";
 import { answerDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { carryPoints, unansweredPoints } from "@/lib/autonomy/carried-escalations";
-import { acceptedBy, ownersOperatorAnswered, personAcceptedCommit } from "@/lib/autonomy/who-accepted";
+import { acceptedBy, ownersOperatorAnswered, personAcceptedCommit, waitsForPerson } from "@/lib/autonomy/who-accepted";
 import { checkFinishedTurn, defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
+import { eligibilityOf } from "@/lib/delegate/eligibility";
 import { enqueueIntegration, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
 import { holdForUnanswered, reviewMergedChange } from "@/lib/integration-review";
 import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
@@ -45,6 +55,7 @@ import {
   getSystemSettings,
   installOwnerTemplatesForProject,
   integrationHeadKey,
+  readMetadataValue,
   inviteUser,
   listAttentionItems,
   listAutopilotAudit,
@@ -181,7 +192,7 @@ const state = (id: string) => getSessionById(id)!.integrationState!;
 const openReviews = () => listAttentionItems({ status: "open" }).filter((item) => item.decision?.action.type === "integration_review");
 
 type Verdict = Record<string, unknown> | (() => never);
-const APPROVE = { decision: "approve", summary: "Fine." };
+const APPROVE = { decision: "approve", summary: "Fine.", unnamedLoosenings: [] };
 const CHANGES = { decision: "request_changes", summary: "No.", reasons: ["Add the missing check."] };
 const ESCALATE = { decision: "escalate", summary: "A person should look.", recommendation: "Look." };
 
@@ -236,7 +247,7 @@ function watching(look: () => void, failing?: { script: string; timedOut?: boole
 /** Every run of the integration: first hand over what the test wrote since its last git command. */
 const run = (deps: IntegrationDeps = {}) => {
   handOver();
-  return runIntegration(PROJECT, { mode: "real", hasScript: () => true, startAgent: agentStart as never, ...deps });
+  return runIntegration(PROJECT, { mode: "real", hasScript: () => true, startAgent: agentStart as never, push: (() => ({ ok: false, error: "git_failure", errorDescription: "not in this test" })) as never, ...deps });
 };
 
 beforeEach(() => {
@@ -286,7 +297,7 @@ describe("whose acceptance counts at the merge", () => {
   /** An owner of the changed file. */
   const asker = () => ownerMatches(PROJECT, [AUTH])[0].playbook.id;
   /** The question of an owner that asked for a person about nothing that needs one. */
-  const owned = (commit: string, more: object = {}) => ({ ownerId: asker(), ownerName: "Security", kind: "escalate" as const, text: "OWNER-ASKS.", commit, ownQuestion: true as const, ...more });
+  const owned = (commit: string, more: object = {}) => ({ ownerId: asker(), ownerName: "Security", kind: "escalate" as const, text: "OWNER-ASKS.", commit, calledOrdinary: true as const, ...more });
   /** Accepted by older code, which wrote a person's acceptance whoever answered. */
   function acceptedBefore(by: string, files: Record<string, string>, more: Parameters<typeof answered>[4] = {}) {
     setupRepo();
@@ -341,7 +352,6 @@ describe("whose acceptance counts at the merge", () => {
     const other = { waiting: [{ ownerId: "x", ownerName: "Architect", kind: "request", text: "R.", commit: "d".repeat(40) }] };
     it.each<[string, Parameters<typeof operatorAnswered>[0], Parameters<typeof operatorAnswered>[1]?]>([
       ["the question showed none", () => []],
-      ["the app asked it, not the owner", (commit) => [owned(commit, { ownQuestion: undefined })]],
       ["an owner's request for changes is open beside it", (commit) => [owned(commit), owned(commit, { kind: "request", text: "R." })]],
       ["a review could not run", (commit) => [owned(commit), owned(commit, { kind: "unavailable", text: "U." })]],
       ["an earlier request is still open", (commit) => [owned(commit)], { action: other }],
@@ -354,6 +364,14 @@ describe("whose acceptance counts at the merge", () => {
       const { result, asked } = await merge(ESCALATE);
       expect(result).toBe("held");
       expect(asked).toBeGreaterThan(0);
+    });
+
+    it.each<[string, object]>([
+      ["did not call its question ordinary, also in a question of older code", { calledOrdinary: undefined }],
+      ["said it needs a person", { needsPerson: true }]
+    ])("holds the work for a person, without asking anybody, where the owner %s", async (_name, more) => {
+      await operatorAnswered((commit) => [owned(commit, more)]);
+      expect(await merge(APPROVE)).toEqual({ result: "held", asked: 0 });
     });
 
     it("never stands in for a point that needs a person, whatever else the point says", async () => {
@@ -457,6 +475,20 @@ describe("whose acceptance counts at the merge", () => {
     const { result, asked } = await merge(ESCALATE);
     expect(result).toBe("held");
     expect(asked).toBeGreaterThan(0);
+  });
+
+  it("holds a protected file a person accepted while the commit was reviewed again, although every owner approves the merge", async () => {
+    setupRepo();
+    branchWith("rf/session-a", GUARDED);
+    const { id } = executingSession();
+    const record = recordFor("rf/session-a", { ownersApproved: true, ownerIds: ownerIds(), acceptedDuringRecheck: true, personAccepted: true });
+    patchSession(id, { branchName: "rf/session-a", reviewRecord: record });
+    transitionSessionStatus(id, "completed", { decisionId: answered(id, record.commit, "u-admin").id });
+    enqueueIntegration(id);
+    const { result, asked } = await merge();
+    expect(result).toBe("held");
+    expect(asked).toBeGreaterThan(0);
+    expect(openReviews()[0].detail).toContain("protected files");
   });
 
   it("counts a person's yes as before, for a protected file too", async () => {
@@ -598,6 +630,25 @@ describe("whose acceptance counts at the merge", () => {
       expect(detail).not.toMatch(/person has to accept/);
     });
 
+    it("leaves the recorded position of rf/integration alone when work that was never held had nothing to combine", async () => {
+      const { id } = await accepted("u-admin", PLAIN);
+      git(shared(), "branch", "rf/integration", "rf/session-a");
+      const at = "c".repeat(40);
+      writeMetadataValue(integrationHeadKey(PROJECT), at);
+      expect(await merge()).toMatchObject({ result: "merged" });
+      expect(state(id)).toMatchObject({ status: "merged" });
+      expect(state(id).mergedCommit).toBeUndefined();
+      expect(readMetadataValue(integrationHeadKey(PROJECT))).toBe(at);
+    });
+
+    it("waits for a person when neither the question's commit nor the one being combined is known", async () => {
+      const { id } = await accepted("u-admin", PLAIN, {}, HELD);
+      getDb().prepare("UPDATE records SET json = json_remove(json, '$.decision.action.reviewedCommit') WHERE json_extract(json, '$.decision.action.sessionId') = ?").run(id);
+      const session = getSessionById(id)!;
+      expect(waitsForPerson(session, true, undefined)).toBe(true);
+      expect(waitsForPerson(session, false, undefined)).toBe(false);
+    });
+
     it("is reviewed again and combined after a person's yes", async () => {
       const { id } = await accepted("u-admin", PLAIN, {}, { integrationState: { ...HELD.integrationState, reacceptanceRequired: true } });
       expect(state(id).reacceptanceRequired).toBeUndefined();
@@ -635,10 +686,16 @@ describe("whose acceptance counts at the merge", () => {
         const [{ result }] = await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } });
         return { result, asked: fake.seen.length };
       };
+      beforeEach(() => {
+        Object.assign(onGitHub, { answer: "yes", asked: [] });
+        connectGithubForUserOrg({ userId: autopilotActorUserId(PROJECT)!, githubOrg: getParentRepositoryByProjectId(PROJECT)!.githubOrg, accessToken: "token" });
+      });
       const stays = async (id: string, why: string) => {
         const before = tip();
         expect(await attempt()).toEqual({ result: "held", asked: 0 });
         expect(openReviews()[0].detail).toContain(why);
+        // Not a question the delegate's trial is given, as the app really asks it.
+        expect(eligibilityOf(openReviews()[0])).toEqual({ offered: false, why: "kind" });
         expect(state(id)).toMatchObject({ status: "awaiting_review", personMustAccept: true });
         expect(state(id).mergedCommit).toBeUndefined();
         expect(tip()).toBe(before);
@@ -658,6 +715,33 @@ describe("whose acceptance counts at the merge", () => {
         expect(getDb().prepare("SELECT value FROM metadata WHERE key = ?").get(integrationHeadKey(PROJECT))).toEqual({ value: "UNTOUCHED" });
         expect(getProjectIntegrationState(PROJECT).mergedSessionIds).toContain(id);
         expect(listAutopilotAudit(PROJECT).filter((entry) => entry.summary === `${id} was in rf/integration already`)).toMatchObject([{ outcome: expect.stringContaining(made.slice(0, 8)) }]);
+      });
+
+      it.each<[string, () => void, string]>([
+        ["does not have that merge", () => void (onGitHub.answer = "no"), "rf/integration on GitHub does not have the commit"],
+        ["has only a copy of it", () => void (onGitHub.answer = "left out"), "without .github/workflows/x.yml, which the app does not push and a person applies to main by hand (this clears once rf/integration on GitHub has them)"],
+        ["cannot be read", () => void (onGitHub.answer = "unreadable"), "could not read rf/integration on GitHub"],
+        ["is not connected", () => void getDb().prepare("DELETE FROM records WHERE type = 'github_authorization'").run(), "it has no GitHub connection"]
+      ])("stays held while GitHub %s, and says so", async (_name, change, why) => {
+        const { id } = await accepted("u-admin", OWN, {}, HELD);
+        const made = byHand();
+        change();
+        await stays(id, why);
+        expect(onGitHub.asked[0] ?? made).toBe(made);
+        expect(openReviews()[0].detail).toContain("so the work is not counted as merged");
+        expect(openReviews()[0].detail).toContain('"Already merged by hand" records nothing');
+      });
+
+      it("leaves the commit a push goes by where the app's last own merge put it", async () => {
+        await accepted("u-admin", OWN, {}, HELD);
+        byHand();
+        plainCommit();
+        const own = git(shared(), "rev-parse", defaultBranch());
+        saveProjectIntegrationState(PROJECT, { ...getProjectIntegrationState(PROJECT), head: own });
+        const push = vi.fn();
+        expect((await run({ runner: checks().runner, push: push as never }))[0]).toMatchObject({ result: "merged" });
+        expect(getProjectIntegrationState(PROJECT)).toMatchObject({ head: own, status: "attention" });
+        expect(push).not.toHaveBeenCalled();
       });
 
       it("counts a merge by hand that resolved a conflict", async () => {
@@ -808,6 +892,7 @@ describe("whose acceptance counts at the merge", () => {
           const id = await acceptTip();
           const r = await attempt();
           expect(r.result).toBe("held");
+          expect(openReviews()[0].detail).toContain("a part of the work was in it before the merge");
         });
         it("is held when another session's merge dropped a part of the work", async () => {
           setupRepo();
@@ -824,6 +909,7 @@ describe("whose acceptance counts at the merge", () => {
           const id = await acceptTip();
           const r = await attempt();
           expect(r.result).toBe("held");
+          expect(openReviews()[0].detail).toContain("a part of the work was in it before the merge");
         });
         it("is held when a file was there before the merge and was taken out later", async () => {
           const { id } = await accepted("u-admin", OWN, {}, HELD);
@@ -839,6 +925,7 @@ describe("whose acceptance counts at the merge", () => {
           });
           const r = await attempt();
           expect(r.result).toBe("held");
+          expect(openReviews()[0].detail).toContain("these files are as they were before the merge");
         });
         it("does not record a merge of another session as the one of a session that combined nothing", async () => {
           const { id } = await accepted("u-admin", OWN, {}, HELD);
@@ -864,6 +951,7 @@ describe("whose acceptance counts at the merge", () => {
           await runDecisionContinuation(first, first.decision!.options[0], undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
           const r = await attempt();
           expect(r.result).toBe("held");
+          expect(openReviews()[0].detail).toContain("> I need your decision on X");
         });
       });
 
@@ -896,6 +984,57 @@ describe("whose acceptance counts at the merge", () => {
           for (const key of ["mergedCommit", "acceptedCommit", "personMustAccept", "reacceptanceRequired", "heldTree"] as const) expect(state(id)[key]).toBeUndefined();
           expect(getProjectIntegrationState(PROJECT).mergedSessionIds).toContain(id);
           expect(tip()).toBe(at);
+        });
+
+        it.each([["no", "does not have the commit"], ["left out", "has only a copy of"], ["unreadable", "could not read rf/integration on GitHub"]] as const)("records nothing while GitHub says %s, says so before and after, and asks again", async (answer, why) => {
+          const { id } = await accepted("u-admin", OWN, {}, HELD);
+          byHand("--ff-only");
+          onGitHub.answer = answer;
+          await attempt();
+          const [item] = openReviews();
+          expect(item.detail).toContain(why);
+          expect(await carryOut(item, "merged_by_hand")).toContain("Nothing was recorded");
+          expect(state(id).mergedByHand).toBeUndefined();
+          expect(state(id)).toMatchObject({ status: "queued", personMustAccept: true });
+          await attempt();
+          expect(openReviews()).toHaveLength(1);
+          onGitHub.answer = "yes";
+          expect(await carryOut(openReviews()[0], "merged_by_hand")).toContain("Recorded as your statement");
+        });
+
+        it("leaves the commit a push goes by as it was", async () => {
+          await accepted("u-admin", OWN, {}, HELD);
+          byHand("--ff-only");
+          await attempt();
+          saveProjectIntegrationState(PROJECT, { ...getProjectIntegrationState(PROJECT), head: "e".repeat(40) });
+          await carryOut(openReviews()[0], "merged_by_hand");
+          expect(getProjectIntegrationState(PROJECT).head).toBe("e".repeat(40));
+        });
+
+        it("names the protected files, also ones only the merge changed, and a branch that is not where the app last asked", async () => {
+          const { id } = await accepted("u-admin", { [AUTH]: "export const a = 'MINE';\n" }, {}, HELD);
+          byHand();
+          onTop(() => {
+            write(shared(), PROTECTED, "export const t = 'SLIPPED-IN';\n");
+            git(shared(), "commit", "-q", "-a", "--amend", "--no-edit");
+          });
+          carryPoints(id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "OPEN-POINT" }]);
+          await attempt();
+          const asked = git(shared(), "rev-parse", "rf/session-a");
+          expect(openReviews()[0].detail).toContain(`It changes protected files, which always need a person: ${PROTECTED}.`);
+          expect(openReviews()[0].detail).not.toContain("last asked about another commit");
+          await carryOut(openReviews()[0], "keep_out");
+          git(shared(), "update-ref", "refs/heads/rf/session-a", tip());
+          enqueueIntegration(id, { resetAttempts: true });
+          await attempt();
+          expect(openReviews()[0].detail).toContain(`The app last asked about another commit, ${asked}`);
+        });
+
+        it("says that it cannot tell the protected files where no merge brought it in", async () => {
+          await accepted("u-admin", OWN, {}, HELD);
+          byHand("--ff-only");
+          await attempt();
+          expect(openReviews()[0].detail).toContain("could not tell whether this work changes protected files");
         });
 
         it("takes that statement from nobody but a person, and leaves the question open", async () => {
@@ -1087,10 +1226,7 @@ describe("the review of a merge, with real git", () => {
     expect(git(integrationPath(), "symbolic-ref", "HEAD")).toBe("refs/heads/rf/integration");
   });
 
-  it.each([
-    ["clears a change-log line that loosens nothing when Security says so", { changeLog: "none_or_not_built" }, "merged"],
-    ["holds it when Security does not say what the line is", {}, "awaiting_review"]
-  ])("%s", async (_name, answer, status) => {
+  it("refuses a change-log line before any owner is asked, since the change log is frozen", async () => {
     const repo = setupRepo();
     const log = "docs/security/change-log.md";
     write(repo, log, "# Security change log\n");
@@ -1099,10 +1235,10 @@ describe("the review of a merge, with real git", () => {
     git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, "HEAD");
     branchWith("rf/session-a", { [log]: "# Security change log\n- 2026-12-25, s-a: neither loosens nor tightens.\n" });
     const id = queue("rf/session-a");
-    const fake = owners({ ...APPROVE, weakeningVerdicts: [{ file: log, verdict: "does_not_weaken", reason: "Nothing is loosened.", ...answer }] });
-    await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } });
-    expect(fake.seen[0].prompt).toContain("changeLog");
-    expect(state(id).status).toBe(status);
+    const fake = owners({ ...APPROVE, weakeningVerdicts: [{ file: log, verdict: "does_not_weaken", reason: "Nothing is loosened.", changeLog: "none_or_not_built" }] });
+    expect(await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } })).toMatchObject([{ result: "changes_requested" }]);
+    expect(fake.seen).toHaveLength(0);
+    expect(state(id).message).toContain("only the app writes");
   });
 
   it("no longer cites an accepted finished work after the review of the merge sent it back", async () => {

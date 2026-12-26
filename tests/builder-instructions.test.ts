@@ -55,6 +55,7 @@ import {
   getPlaybook,
   getSessionById,
   installOwnerTemplatesForProject,
+  listAppLogNotes,
   listAttentionItems,
   listImprovementTasks,
   listInstructionProposals,
@@ -81,8 +82,9 @@ import {
   ruleApplies,
   supervisedSteps
 } from "@/lib/playbooks/builder-instructions";
-import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
 import { redactText } from "@/lib/playbooks/text";
+import { SECURITY_TEMPLATE } from "@/lib/playbooks/owner-templates";
+import { areasFromPaths } from "@/lib/dispatch/areas";
 import { MAX_WHY_CHARS, QUALITY_VERDICT_SCHEMA, VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
 import { ruleLineTopics } from "@/lib/playbooks/instruction-gate";
 import { recordInstructionCorrection } from "@/lib/playbooks/instruction-proposals";
@@ -664,7 +666,9 @@ describe("activation", () => {
     });
 
     it("are looked for when the app starts", () => {
-      expect(readFileSync(join(process.cwd(), "lib/startup.ts"), "utf8")).toMatch(/^ {2}reportInstructionsWithoutPerson\(\);$/m);
+      // In the function every start runs, not in one that nothing may call.
+      const [, body] = /^export function ensureApplicationRuntimeStarted\(\): void \{\n([\s\S]*?)^\}$/m.exec(readFileSync(join(process.cwd(), "lib/startup.ts"), "utf8"))!;
+      expect(body).toMatch(/^ {2}reportInstructionsWithoutPerson\(\);$/m);
     });
   });
 
@@ -735,7 +739,8 @@ describe("the feedback loop", () => {
     hit(security.id, "s-3", "2026-12-29T00:00:00.000Z");
     hit(security.id, "s-4", "2026-12-29T00:00:00.000Z");
     expect(tasks()).toHaveLength(1);
-    expect(tasks()[0]).toMatchObject({ ownerApproved: true, ownerPlaybookId: security.id, docChange: { files: [{ path: SEC_FILE }, { path: "docs/security/change-log.md" }] } });
+    expect(tasks()[0]).toMatchObject({ ownerApproved: true, ownerPlaybookId: security.id, docChange: { files: [{ path: SEC_FILE }] } });
+    expect(listAppLogNotes(PROJECT).filter((note) => note.text.includes(`Task ${tasks()[0].id} was queued`))).toHaveLength(1);
     expect(tasks()[0].proposedChange).toContain("- [when: always] Add a change-log line with every dependency change. (why: Security sent it back)");
     expect(listInstructionProposals({ ownerPlaybookId: security.id })).toMatchObject([{ status: "queued", taskId: tasks()[0].id }]);
   });
@@ -1042,7 +1047,7 @@ describe("the feedback loop", () => {
       onIntegration(content);
       recur(security.id);
       expect(tasks()).toHaveLength(0);
-      expect(consolidations()).toMatchObject([{ description: `Make room for new builder instructions in ${SEC_FILE}`, ownerPlaybookId: security.id, docChange: { files: [{ path: SEC_FILE }, { path: "docs/security/change-log.md" }] } }]);
+      expect(consolidations()).toMatchObject([{ description: `Make room for new builder instructions in ${SEC_FILE}`, ownerPlaybookId: security.id, docChange: { files: [{ path: SEC_FILE }] } }]);
       const change = consolidations()[0].proposedChange;
       expect(change).toContain(ADDED);
       expect(change).toContain(`${MAX_OWNER_CHARS} characters`);
@@ -1139,16 +1144,17 @@ describe("the feedback loop", () => {
       correct(keeper.id, { rule: PLAIN, why: `Old code must not start; ${tail}.` });
       expect(only().status).toBe("open");
       correct(keeper.id, { rule: "Number the rows.", why: "Readers skim." });
-      expect(tasks()[0].docChange!.files.map((entry) => entry.path)).toEqual([SEC_FILE, "docs/security/change-log.md"]);
+      expect(tasks()[0].docChange!.files.map((entry) => entry.path)).toEqual([SEC_FILE]);
+      expect(listAppLogNotes(PROJECT).filter((note) => note.text.includes(`Task ${tasks()[0].id} was queued`))).toHaveLength(1);
     });
 
-    it("holds a rule whose reason names something Security reviews, and asks for the line when it fits", () => {
+    it("holds a rule whose reason names something Security reviews, and notes it for the app's log when it fits", () => {
       const { architect } = owners();
       correct(architect.id, { rule: PLAIN, why: `A cached password stays; ${tail}.` });
       expect(only().status).toBe("open");
-      onIntegration("# Security change log\n", "docs/security/change-log.md");
       correct(architect.id, { rule: "Number the rows.", why: "A cached password stays." });
-      expect(tasks()[0].docChange!.files).toHaveLength(2);
+      expect(tasks()[0].docChange!.files).toHaveLength(1);
+      expect(listAppLogNotes(PROJECT).filter((note) => note.text.includes(`Task ${tasks()[0].id} was queued`))).toHaveLength(1);
     });
 
     it("reads the paths the project's own Security owner watches", () => {
@@ -1285,18 +1291,21 @@ describe("the feedback loop", () => {
     const keepsChangeLog = () => onIntegration("# Security change log\n", LOG);
     const task = () => [...tasks(), ...consolidations()][0];
     const changed = () => task().docChange!.files.map((entry) => entry.path);
+    // The app notes such a rule for its own change log (decision 0060); the task asks the agent for no line.
+    const noted = () => listAppLogNotes(PROJECT).filter((note) => note.text.includes(`Task ${task().id} was queued`));
     const asks = (path: string) => {
-      expect(changed()).toEqual([path, LOG]);
-      expect(task().proposedChange).toContain(BUILDER_RULE_CHANGE_LOG);
-      expect(task().proposedChange).toContain("`- YYYY-MM-DD, <session id>: what changed; why it is acceptable`");
-      expect(task().proposedChange).toContain("`rf/session-<id>`");
-      expect(task().proposedChange).toContain(`Change only \`${path}\` and \`${LOG}\`.`);
-      expect(task().proposedChange).not.toContain("Change only that file");
+      expect(changed()).toEqual([path]);
+      expect(task().proposedChange).not.toContain(LOG);
+      expect(task().proposedChange).toContain("Change only that file.");
+      expect(noted()).toHaveLength(1);
+      expect(noted()[0].text).toContain("the rule concerns Security. It is prompt text only and changes no code, access or gate");
+      expect(noted()[0].text).toContain(path);
     };
     const asksNothing = () => {
       expect(changed()).toEqual([ARCH_FILE]);
       expect(task().proposedChange).not.toContain(LOG);
       expect(task().proposedChange).toContain("Change only that file.");
+      expect(noted()).toHaveLength(0);
     };
 
     it("is asked of a Security rule, with or without a change log yet", () => {
@@ -1340,10 +1349,10 @@ describe("the feedback loop", () => {
       asksNothing();
     });
 
-    it("is not asked of another owner's rule in a project without a change log", () => {
+    it("is noted for another owner's rule in a project without a change log too", () => {
       const { architect } = owners();
       correct(architect.id, { rule: "Never log a secret." });
-      asksNothing();
+      asks(ARCH_FILE);
     });
 
     it.each([
@@ -1524,6 +1533,73 @@ describe("the security owner's instruction file in this repository", () => {
 
     expect(parseInstructions(content).errors).toEqual([]);
     expect(redactText(content)).toBe(content);
+  });
+});
+
+const PROPOSED_SECURITY = "tests/fixtures/proposed-builder-instructions/security.md";
+const PROPOSED_QUALITY = "tests/fixtures/proposed-builder-instructions/quality.md";
+
+describe("the reworded instruction files proposed for the project owner's yes", () => {
+  it.each([PROPOSED_SECURITY, PROPOSED_QUALITY])("%s parses within the size limits and holds nothing the redactor would change", (path) => {
+    const content = readFileSync(join(process.cwd(), path), "utf8");
+    expect(parseInstructions(content).errors).toEqual([]);
+    expect(redactText(content)).toBe(content);
+    // No longer asks for a change-log line.
+    expect(content).not.toContain("change-log");
+  });
+});
+
+describe("the security owner's rules that used to fire on the change log", () => {
+  // Each of these rules had docs/security/change-log.md among its triggers until decision 0060. A change-log line came
+  // with every change Security reviews (its paths), every dependency change and every builder-instruction rule about
+  // security, so each rule now names those paths instead and must reach at least what it reached before.
+  const OLD_TRIGGERS = [
+    "docs/security/change-log.md, lib/project-user-runtime.ts, lib/git-network.ts, scripts/**",
+    "docs/security/change-log.md, lib/project-user-runtime.ts, lib/git-network.ts, lib/**, scripts/**",
+    undefined,
+    "docs/security/change-log.md",
+    "docs/security/change-log.md, lib/workflows/**, lib/owners-chat.ts, lib/playbooks/**",
+    undefined,
+    "docs/security/change-log.md, docs/security/policy.md"
+  ];
+  const SECURITY_REVIEWS = [
+    "docs/security/change-log.md",
+    "docs/security/policy.md",
+    "docs/quality/builder-instructions.md",
+    "package.json",
+    "package-lock.json",
+    "Dockerfile",
+    "docker-compose.yml",
+    ".github/workflows/ci.yml",
+    "lib/project-user-runtime.ts",
+    "lib/git-network.ts",
+    "lib/auth/session.ts",
+    "lib/logging/logger.ts",
+    "lib/owners-chat.ts",
+    "lib/playbooks/owner-review.ts",
+    "lib/workflows/templates.ts",
+    "lib/records/write.ts",
+    "app/api/x/route.ts",
+    "app/(app)/projects/actions.ts",
+    "scripts/deploy.sh"
+  ];
+
+  it("reaches, in the proposed version, every path Security reviews and every path it reached before", () => {
+    // The reworded rules wait for the project owner's yes (decision 0060): they are filed as a task after the deploy and
+    // come into force only through that session's accepted work, so the text is kept here until then.
+    const rules = parseInstructions(readFileSync(join(process.cwd(), PROPOSED_SECURITY), "utf8")).rules;
+    const owner = { ownedPaths: SECURITY_TEMPLATE.ownedPaths ?? [], reviewPaths: SECURITY_TEMPLATE.reviewPaths ?? [] };
+    expect(rules).toHaveLength(OLD_TRIGGERS.length);
+    const areaSets = [...SECURITY_REVIEWS, ...owner.reviewPaths.map((path) => path.replace(/\*\*?/g, "x"))].map((path) => areasFromPaths([path]));
+    areaSets.push(["docs"], ["docs/security"]);
+    OLD_TRIGGERS.forEach((old, index) => {
+      if (!old) return;
+      for (const areas of areaSets) {
+        const before = ruleApplies({ when: old }, owner, areas) || ruleApplies({ when: "area" }, owner, areas);
+        if (before) expect({ rule: index + 1, areas, applies: ruleApplies(rules[index], owner, areas) }).toEqual({ rule: index + 1, areas, applies: true });
+      }
+      for (const path of SECURITY_REVIEWS) expect({ rule: index + 1, path, applies: ruleApplies(rules[index], owner, areasFromPaths([path])) }).toEqual({ rule: index + 1, path, applies: true });
+    });
   });
 });
 

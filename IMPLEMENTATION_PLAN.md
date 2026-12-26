@@ -1,5 +1,13 @@
 # Recursive Factory Implementation Plan
 
+<!-- app-written status: start. The app writes this part from its task records at each merge; a change to it is refused. -->
+## Status
+
+Written by the app from its task records at each merge (decision 0060); a change to this part is refused. Sections whose every item was done are kept, unchanged, in `docs/records/plan-archive/`.
+
+The app writes the task counts and the open tasks here at the next merge.
+<!-- app-written status: end -->
+
 ## User Context
 - Source of truth is `SPEC.md`.
 - Repository contains a functional Next.js implementation plus Mowgli screen mockups under `screens/*.tsx`.
@@ -45,76 +53,6 @@
 
 ## Implementation Tasks (By User Journey)
 
-### 1) Administrator Setup and User Management
-- [x] Implement internal OAuth login screen and post-login routing
-- [x] Implement global route guard for unauthenticated access
-- [x] Implement role-based route restrictions for `/admin`, `/agents`, `/improvement-pipeline`
-- [x] Implement admin dashboard with user management tab
-- [x] Implement invite user modal with email validation and role selection
-- [x] Implement edit user role modal and deactivate action
-- [x] Implement system settings tab and save feedback states
-- [x] Seed internal users with default credentials (`admin/admin`) and disable automatic third-party onboarding
-
-### 2) Project Initialization and GitHub Integration
-- [x] Implement projects list view with status/activity/repository link
-- [x] Implement create project modal with required field validation
-- [x] Implement GitHub org/account selector and permission checkbox requirement
-- [x] Implement create project flow that initializes parent repository metadata
-- [x] Implement redirect to new project overview on success
-
-### 2.1) Internal OAuth 2.0 Authorization Server
-- [x] Implement `GET /api/oauth/authorize` with redirect-based login continuation
-- [x] Implement `POST /api/oauth/token` for authorization code and refresh grants
-- [x] Implement PKCE verification (`plain` and `S256`) for authorization code exchange
-- [x] Implement refresh-token rotation and access token expiration behavior
-- [x] Implement `POST /api/oauth/introspect` and `GET /api/oauth/userinfo` endpoints
-- [x] Add automated tests for code exchange, PKCE verification, and refresh-token rotation
-
-### 3) Autonomous Development Session
-- [x] Implement project overview screen with stats/actions/recent lists
-- [x] Implement session creator with agent selection, prompt, context linking
-- [x] Implement session runner refinement mode (chat back-and-forth)
-- [x] Implement plan approval panel (approve/reject)
-- [x] Implement execution mode with streaming terminal-style logs
-- [x] Implement completed/failed states with banners and next actions
-- [x] Implement role-gated “View Full Log” action
-
-### 4) Post-Session Reflection and Improvement
-- [x] Implement session-end hook in app logic (on completed/failed transition)
-- [x] Persist reflection output on session records
-- [x] Generate improvement tasks from reflection data
-- [x] Implement improvement queue with filters and detail view
-- [x] Implement approve/reject/manual deployment actions and status transitions
-
-### 5) Investigation and Deep Dive
-- [x] Implement investigation query UI with scope selector
-- [x] Implement streamed results view with syntax-highlighted snippets
-- [x] Implement export report as markdown
-- [x] Implement close/reset workflow
-
-### 6) Agent Management (Power User)
-- [x] Implement agents list/details split view
-- [x] Implement create agent modal (v1.0.0 initialization)
-- [x] Implement editable prompt/tools fields and draft state
-- [x] Implement save version note modal and version history updates
-- [x] Implement run test suite simulation with success/failure feedback
-
-### 7) Project Detail Areas
-- [x] Implement project sessions list with status/agent filters
-- [x] Implement repositories list and repository detail tabs
-- [x] Implement session touchpoint linkage in repository sessions tab
-- [x] Implement documentation wiki read-only split view
-- [x] Implement markdown rendering and breadcrumb path navigation
-- [x] Implement project settings modal (API key/docs sync/external access) and persist project-level settings
-- [x] Implement session context linking (previous sessions/repositories + scope toggles) and persist on session records
-
-### 8) Shared UX and Quality
-- [x] Build main navigation, project sub-navigation, profile menu, and global footer
-- [x] Implement status badges, toasts, empty states, loading states, and error states
-- [x] Ensure desktop/mobile responsive behavior for core screens
-- [x] Add minimal tests for access control and key journey transitions
-- [x] Add basic seed data and utilities for deterministic demo behavior
-
 ### 9) UI Parity Remediation (Mockups -> Implemented App)
 - [ ] Create route-to-screen parity matrix (all screens and mock states)
 - [x] Add global visual tokens for terminal theme (colors, typography, borders, glow, clip corners)
@@ -136,96 +74,6 @@
 - [x] Update `/agents` to match `AgentManagementScreen.tsx` states
 - [x] Update `/admin` to match `AdminDashboardScreen.tsx` tabs/modals
 - [ ] Add visual regression snapshots (desktop + mobile) for critical screens
-
-### 10) Persistence and Secure GitHub App Settings
-- [x] Migrate app data access from in-memory structures to SQLite using `better-sqlite3`
-- [x] Enforce runtime database separation between app/dev and test execution
-- [x] Add encrypted-at-rest storage for GitHub OAuth app credentials
-- [x] Add Projects page settings modal for GitHub credentials (`admin` + `power_user`)
-- [x] Add `GET/PUT /api/settings/github-app` endpoint for settings retrieval and updates
-- [x] Update GitHub OAuth/connect flows to read credentials from secure application storage
-
-### 11) Project Deletion Safety Flow
-- [x] Add two-step delete dialog with exact project-name confirmation in Project Settings
-- [x] Add optional `Delete repositories` toggle defaulted to off in delete flow
-- [x] Add confirmation-step consequence messaging based on repository deletion toggle
-- [x] Add `DELETE /api/projects/:projectId` endpoint with validation and error mapping
-- [x] Add transactional project deletion domain logic with role + membership checks
-- [x] Add optional remote repository teardown (parent + modules) with failure-safe abort behavior
-- [x] Add tests for local-only deletion, remote deletion, authorization, and failure rollback
-
-### 12) New Project Initialization Gate and Kickoff Chat
-- [x] Persist project-level initialization prompt metadata and helper logic for parent-only projects
-- [x] Gate project overview/sessions with a prominent Initialize Project flow
-- [x] Add mock Claude chat-style initialization page for kickoff prompt submission
-- [x] Enforce `/sessions/new` redirect until project initialization is complete
-- [x] Add tests for initialization required/complete behavior across repository states
-
-### 13) Two-Phase Initialization With Repo Suggestion and Mock Files
-- [x] Add deterministic repository-name suggestion from kickoff prompt
-- [x] Split initialization into kickoff submission and final completion steps
-- [x] Create module repository on completion and persist selected repository reference on project
-- [x] Generate and persist mock `CLAUDE.md`, `AGENTS.md`, and `implementation_plan.md` file records
-- [x] Materialize generated mock files during repository checkout
-- [x] Expand tests for two-phase gating and generated-file checkout output
-
-### 14) Admin Repository Deletion Flow
-- [x] Add domain deletion logic for child repositories with admin-only guard and typed-name confirmation
-- [x] Add `DELETE /api/projects/:projectId/repositories/:repoId` endpoint with error mapping
-- [x] Add repository detail danger-zone UI and modal delete dialog for admins
-- [x] Add optional remote GitHub repository deletion checkbox in dialog
-- [x] Ensure child deletion updates parent submodule registry
-- [x] Add domain + API tests for repository deletion success/failure paths
-
-### 15) Runtime Git Checkout and Submodule Orchestration
-- [x] Add runtime git service for project layout, parent clone/update, submodule add/sync, and parent commit/push
-- [x] Materialize parent repository under `<storagePath>/<projectId>/repo` during project initialization
-- [x] Apply transactional child repository orchestration (remote create, local submodule add, parent commit/push, rollback on failure)
-- [x] Migrate legacy `modules/*` submodule paths to root-level paths during child creation workflows
-- [x] Update checkout API/domain flow to default to configured system storage path and return expanded checkout metadata
-- [x] Add/adjust integration tests for runtime checkout path creation and legacy submodule migration
-
-### 16) Child Repository Deletion Git Submodule Sync
-- [x] Remove child submodule from checked-out parent repository during child deletion
-- [x] Commit and push parent repository after submodule removal with deterministic commit message
-- [x] Require GitHub authorization for parent git sync even when remote child deletion is disabled
-- [x] Abort DB deletion on git sync failure and return `git_failure`
-- [x] Add API mapping and UI generic error handling for internal deletion failures
-- [x] Expand deletion tests for auth requirement, git failure rollback, and API `git_failure` mapping
-
-### 17) Robust Structured Logging and Retention
-- [x] Add centralized logger with scoped API (`getLogger`) and request context support
-- [x] Add file + console transports with daily rotation and 14-day retention
-- [x] Add metadata redaction and stable error serialization helpers
-- [x] Add host-persisted Docker log bind mounts and log environment defaults
-- [x] Migrate server/runtime call sites from `console.*` to structured logger usage
-- [x] Add request lifecycle logging to high-traffic API routes and server actions
-- [x] Update `AGENTS.md` with required logging style and policy
-
-### 18) Project-Scoped Claude Max Login Terminal
-- [x] Add terminal dependencies (`@xterm/xterm`, `@xterm/addon-fit`, `node-pty`) and integrate xterm global styles
-- [x] Add project-scoped Claude login access guard (`admin` + `power_user`) for API routes and page
-- [x] Implement in-memory PTY auth terminal store with one-session-per-user/project reuse
-- [x] Implement PTY session idle timeout expiration + cleanup and explicit session end operation
-- [x] Add API routes for terminal session start, stream, input, resize, verify, and session end
-- [x] Add Project Settings launch action for Claude Max sign-in and success/error banners
-- [x] Add dedicated `/projects/[projectId]/claude-login` xterm UI with bottom verification button
-- [x] Restrict terminal command surface to `claude auth login` under project Unix identity
-- [x] Extend auth resolver probe options with `uid`, `gid`, `cwd` support
-- [x] Update `/api/claude/stream` auth resolution to use project user env/identity context
-- [x] Add tests for resolver passthrough, terminal store lifecycle, and new Claude login API guards/status handling
-- [x] Run verification: `npm run build`
-- [x] Run verification: `npm test`
-- [x] Run verification: `npm run docker:build`
-- [x] Run verification: `npm run docker:up`
-
-### 19) Maintenance Pass (2026-12-21)
-- [x] Replace raw `console.error` calls in `app/components/claude-auth-terminal.tsx` with the client logger
-- [x] Remove obsolete `next lint` script (removed in Next.js 16; no ESLint configured)
-- [x] Update dependencies within declared semver ranges (Next 16.5, React 19.3, better-sqlite3 12.11, vitest 4.1) and clear `npm audit` findings
-- [x] Refresh `CURRENT_STATUS.md` and the technical stack summary
-- [x] Run verification: `npm run typecheck`, `npm test`, `npm run build`, `npm run docker:build`, `npm run docker:test`, deploy container (host port now configurable via `RF_HOST_PORT`, default 3000)
-
 
 ### 20) Replace Simulated Features With Real Claude Calls
 - [x] Add reusable read-only one-shot Claude runner (`lib/claude/one-shot.ts`): project cwd + Unix identity + auth resolution, read-only tools, timeout, structured logs
@@ -258,17 +106,6 @@
 - [x] Add `runLoggedAction` helper so every server action emits request lifecycle logs (redirect/not-found recorded with status, not as errors)
 - [x] Tests that unauthorized callers cannot invoke privileged actions or forge identity (`tests/server-action-auth.test.ts`), verified to fail when guards are removed
 - [ ] Rate-limit or audit-log denied privileged actions (optional follow-up)
-
-### 22) Dependency and Platform Upgrades (2026-12-21)
-- [x] Container base `node:22-bookworm-slim` -> `node:24-trixie-slim`; always pull the base image on build (local + CI)
-- [x] CI actions: checkout v7, setup-buildx v4, upload-artifact v7
-- [x] `@types/node` aligned with the Node 24 runtime; npm `allowScripts` approvals for native modules (better-sqlite3, node-pty)
-- [x] vitest 4 -> 5; better-sqlite3 12 -> 13 (N-API) and `@types/better-sqlite3` 9
-- [x] TypeScript 5.9 -> 7.1 (`baseUrl` removed; confirmed `next build` still fails on type errors)
-- [x] Tailwind 3 -> 4 via the official upgrade tool, verified by full-page screenshot diffs of 16 screens against the v3 build
-  - No v3 compatibility shims: added a `border` theme color for the `border-border` class (it never existed under v3 and only showed the default gray); buttons keep a pointer cursor as an explicit design rule
-  - Accepted differences: no phantom gap above forms that start with a hidden input (matches the mockups), 2px shorter session table rows (v4 relative line heights)
-- [x] Run verification: typecheck, `npm test`, `npm run build`, `npm run docker:build`, `npm run docker:test`, deploy container
 
 ### 23) Self-Hosting: the factory working on its own repository (2026-12-21)
 - [x] Import an existing GitHub repository as a project (no remote created; deleting the project never deletes the remote)
@@ -312,21 +149,6 @@ See `docs/PLAYBOOKS.md`. Not part of `SPEC.md`.
 - [ ] Next: email / Slack notifications for attention items (in-app only for now)
 - [ ] Next: DevOps actions beyond read-only checks (restart, rollback, cleanup)
 - [x] Playbook version history: done in section 26
-
-## 25) Improvement queue (2026-12-21)
-
-- [x] it-503: test suite is hermetic (global setup points RF_* paths at a per-run temp dir; Docker/CI values kept)
-- [x] it-504: AGENTS.md section "Working in a Recursive Factory session"
-- [x] it-505: execution prompt tells the agent to check for already-finished work before starting
-- [x] it-507: session environment notes (no RF_* / secrets, npm ci, git identity, verify CLI flags) in AGENTS.md
-- [x] it-508: re-submitted tasks are reported as done when the work and passing tests already exist
-- [x] it-511: redactText hardened against a shared corpus (tests/fixtures/redaction-corpus.ts), patterns shared with the logger (lib/logging/redaction-patterns.ts), app_logs collector passes structured summaries only
-- [x] it-510: real CLI results recorded with Claude Code 2.1.353 in tests/fixtures/claude-cli/ (normal, --json-schema, budget-stopped) drive the one-shot parsing tests; they showed a budget-stopped run reports zero tokens in `usage`, so token counts now come from `modelUsage`. Recorded by the operator: the `claude` command an agent runs inside a session has no login
-- [x] it-509: no-browser render tests for /playbooks, /playbooks/new, /playbooks/[id] and the attention panel (tests/playbooks-pages.test.tsx)
-
-- [x] it-540: session status labels live in `lib/session-status.ts`
-  - [x] Shared label map used by the badge, sessions filter, dashboard, project page and new-session page
-  - [x] Tests: every status has a label and the displays use it (`tests/session-status.test.tsx`)
 
 ### 26) Playbook self-improvement loop (2026-12-21)
 Not part of `SPEC.md`; see `docs/PLAYBOOKS.md` ("The self-improvement loop"). Branch `rf/playbook-self-improvement`, built on `rf/it-510-cli-fixtures`.
@@ -523,13 +345,6 @@ Remaining (what was not done or not verified)
 - [ ] Known limit: answering a decision that starts work waits for a pass of the same project that is already planning
 - [ ] Known limit (unchanged): if the work of an approved "Start work on queued improvements" question fails to plan, the same question is not asked again
 
-### 31b) Agent session rules (it-512, it-513, it-519, it-533, it-543)
-- [x] it-512: AGENTS.md session section asks for `npm run typecheck` and `npm test` before committing and no test artifacts left behind
-- [x] it-513: AGENTS.md session section says `rm` and `sudo` are denied; a test keeps this in step with `DEFAULT_DISALLOWED_TOOLS`
-- [x] it-543: AGENTS.md session section says to grep `lib/mock-db.ts` for existing helpers before adding an exported one, keeping their hashing, encryption and redaction
-- [x] it-519: AGENTS.md session section says to prefer Write/Edit and to verify that scripted edits and heredoc files were applied
-- [x] it-533: AGENTS.md session section says to keep debug scratch files out of the working tree in private `mktemp -d` directories without secrets, and to typecheck after each file of a multi-file edit
-
 ### 33b) Owner documents (2026-12-22)
 Documentation only; see `docs/OWNERS.md`. Branch `rf/owner-docs`.
 
@@ -566,114 +381,6 @@ Not done or not verified:
 - [ ] Cancel also stops the run's session and playbook runs
 - [ ] Prune or index old runs and thread messages
 
-## 34. Improvement queue (2026-12-22)
-
-- [x] it-527: deleting a project removes its intervention policy, autopilot audit entries and failure counters (decision items were already removed with its attention items; now covered by a test)
-- [x] it-557: the running-session view returns Session status values (`pending_input`), and the dashboard no longer converts them
-- [x] it-579: the test run uses one per-run temp root (`rf-run-*`) as TMPDIR and removes it afterwards
-- [x] it-570: `AGENTS.md` says to check for test leftovers with a private TMPDIR, counted by prefix, instead of listing the shared /tmp
-- [x] it-569: a test run fails when anything is left in its per-run TMPDIR; tests create directories with `makeTempDir` (`tests/temp.ts`, removed after each test) and await the children they start
-- [x] it-571: every session's execution prompt asks for typecheck and tests before each commit, no leftover artifacts, and names the denied commands from the same list as `--disallowedTools`; `rm` and `sudo` are always denied
-- [x] it-588: the GitHub token is given only to git running as the separate `rf-git` user in private mirrors (`lib/git-network.ts`, decision 0010). Not verified: the two-user isolation check (`scripts/check-git-token-isolation.mjs`), Docker build and deployment (operator)
-- [x] it-559: already in place through it-557; only the unused `RunningSessionView` type in `lib/types.ts`, which still said `pending`, was removed
-
-## it-560: see a regression-guard test fail
-
-- [x] The session execution prompt asks agents to see a new regression-guard test fail before claiming it guards something
-
-## Improvement tasks from s-1213
-
-- [x] it-553: the agent host runs a compiled bundle (already in place: `scripts/build-agent-host.mjs`, `dist/agent-host.js`; not verified in real Docker)
-- [x] it-555: replay reads through the event-log offset index (already in place: `lib/claude/event-log-index.ts`)
-- [x] it-554: paused conversation alert for project members, and paused/resuming state on the project and session pages
-
-## Improvement tasks from s-1213: working rules
-
-- [x] it-551: `AGENTS.md` warns that parallel sessions can take the same data schema version: version-agnostic assertions, self-contained steps, and a renumber check after merging `rf/integration`
-- [x] it-552: the execution prompt asks for a commit per plan phase and a one-line status before long tool runs, keeping the secret and hard-stop limits
-
-## Improvement tasks from s-1209 and s-1210
-
-- [x] it-517: `docs/PLAYBOOKS.md` states that only the `standard`, `power_user` and `admin` roles exist (no read-only project role; a role that is read-only would need its own approved task), with an exhaustive role test
-- [x] it-518: `docs/PLAYBOOKS.md` lists where `redactText` is applied; a test checks that ordinary session text survives redaction while email addresses are removed
-- [x] it-521: the failure-triggered review runner test injects `startReview` and no longer launches a real reviewer run
-
-## Improvement tasks from s-1215, s-1214 and s-1217
-
-- [x] it-539: the planner is told which of the root `package.json` test, typecheck and lint scripts exist, and names the missing ones
-- [x] it-542: the planner is asked to confirm file names in the base code and to write "verify on the base branch" instead of schema version or plan section numbers
-- [x] it-558: proof that a new regression test can fail (already in place under it-560; no change)
-
-## Improvement tasks from s-1226 and s-1230: temp directories
-
-- [x] it-582, it-601, it-604: already in place through it-579 and it-569; no test code changed. Verified 2026-12-22: the full suite (1220 passed, 3 skipped) left nothing in a private TMPDIR, and typecheck passed (lint: 0 errors, 4 warnings)
-- [x] it-608: already in place through it-579 and it-569; no test code changed. Verified 2026-12-22: the full suite (1235 passed, 3 skipped) left nothing in a private TMPDIR, and typecheck passed (lint: 0 errors, 4 warnings)
-- [x] it-618: already in place through it-579 and it-569 (the redirect is in `tests/global-setup.ts`, so none was added to `tests/env-setup-lib.ts`); no test code changed. Verified 2026-12-22: the full suite (1235 passed, 3 skipped) left nothing in a private TMPDIR, and typecheck passed (lint: 0 errors, 4 warnings)
-
-## it-589: environment of maintenance commands
-
-- [x] `runAllowlistedCommand` (Claude auto-update, deployment version check, npm audit) passes only an allowlisted environment to npm and claude (`tests/scheduler-command-env.test.ts`). Not done: npm still runs as root and `@latest` is not pinned; not verified in the container; deployment (operator)
-
-## it-633: one script for the test leftover check
-
-- [x] `npm run test:leftovers` (`scripts/check-test-leftovers.mjs`) runs the tests in a private TMPDIR and fails on failed tests or leftovers; `AGENTS.md` points at it (`tests/check-test-leftovers.test.ts`). Run by hand: CI and the finished-work checks are unchanged
-
-## Improvement tasks from s-1273
-
-- [x] it-623: sessions deny two command patterns for the paid smoke check, and `AGENTS.md` names it. The patterns are not a wall, and are live only after the operator redeploys the app and agent host
-- [x] it-655: false positive. `scanTextForSecrets` on `lib/claude/oauth-token-store.ts` matches only line 5 ("secret-named key with a literal value"); nothing to move or rotate, no code change
-- [x] it-661: the planner is told to follow the repository's agent instructions for verification steps and not to add steps that contradict them
-- [x] it-681: npm scripts named in returned plan steps that the plan copy's root `package.json` lacks are noted as assumptions (plain text match; nothing is rewritten or blocked)
-
-## Improvement tasks from s-1275
-
-- [x] it-639: the execution prompt says to see a regression test fail by writing it before the fix, or another way that never weakens a safety check in the working tree, else to report it as not seen to fail
-- [x] it-645: `AGENTS.md` says saved test output goes in a second `mktemp -d` directory
-- [x] it-673: the reflection prompt asks to check the integration checkout for an existing fix before listing an application improvement. Not tried with a real Claude run; the 10-turn limit is unchanged; projects without an integration checkout get "could not be checked"
-- [x] it-677: the send-back message asks for an ancestor check against `rf/integration` and the SHA merged
-
-All four are instructions to agents: tests check the wording, nothing enforces it.
-
-## Improvement tasks from s-1240
-
-- [x] it-622: `AGENTS.md` says a session may or may not have a Claude login, forbids real `claude` calls from a session and plans them as a step a person runs (`tests/agents-instructions.test.ts`). A written rule only; nothing enforces it
-
-## Improvement tasks from s-1228 and s-1234
-
-- [x] it-610: `AGENTS.md` says to print only the tail of saved test output and to check the test command's own exit status. The proposed before-and-after /tmp comparison was deliberately left out: `AGENTS.md` forbids listing /tmp
-- [x] it-613: `AGENTS.md` asks for a security change-log line in the same commit; the app skips its follow-up task when the session's diff already adds its own line (`tests/owners-review.test.ts`)
-
-## Improvement tasks from s-1249 and playbook run pr-0mxyap1bf01i0274
-
-- [x] it-640: only project members can acknowledge or dismiss `membersOnly` attention items, administrators included (`resolveAttention`, `tests/playbooks-actions.test.ts`)
-- [x] it-654: false positive; the other five flagged actions in `app/(workspace)/playbooks/actions.ts` check the caller, no handler changed for this task:
-  - `acknowledgeAttentionAction`: `resolveAttention` (signed-in user and project check, tightened by it-640)
-  - `gradeRunAction`, `markReferenceExampleAction`: `requireManager` and `runForManager`
-  - `removeReferenceExampleAction`, `restorePlaybookVersionAction`: `requireManager` and `playbookForManager`
-
-The authorization scan does not know these helpers and will keep flagging the handlers; `scanAuthz` is unchanged.
-
-## Improvement tasks from s-1232, s-1234 and s-1244: temp directories
-
-- [x] it-586, it-612, it-626: already in place through it-579 and it-569 (`tests/global-setup.ts`, `tests/temp.ts`, `tests/setup.ts`, `isolateTempDir` in `tests/agent-host-harness.ts`, `tests/temp-guard.test.ts`); no test code changed. Verified 2026-12-22: the full suite (1296 passed, 3 skipped) passed with its leftover check on the per-run TMPDIR, and typecheck passed (lint: 0 errors, 4 warnings)
-
-## it-644: leftover check sees the agent-host core and stream test files
-
-- [x] it-644: `isolateTempDir` is removed; the harness's users create directories with `makeTempDir`, including the stream test's mocked workspace (`tests/temp-guard.test.ts` guards this). The first full run after the change reported no leftovers, so there was nothing further to fix
-
-## it-664: progress notes at set points
-
-- [x] it-664: the execution prompt asks for a one-line status message after each commit and before any full test run, replacing the request before long tool runs. Instruction wording only; not tried in a real Claude run, and not live until the operator redeploys
-
-## Improvement tasks from s-1249: planning prompt and testing note
-
-- [x] it-641: the planning prompt asks a change that limits who sees an item to list every read and write path, who is allowed for each, and a refusal test for acting on it (`tests/session-plan.test.ts`). Instruction wording only; nothing checks the returned plan, and not tried in a real Claude run
-- [x] it-642: `AGENTS.md` says the test database is reset in `beforeEach`, what page render tests mock, and to run the tests that import a changed shared page (`tests/agents-instructions.test.ts`). A written rule only
-
-## Improvement task from s-1294: security claims and agent-writable paths
-
-- [x] it-696: `AGENTS.md` says to assume an agent can change a path it can write between a root check and use, and before finishing to verify absolute security claims against the code, state remaining races or exceptions and record them as threat-model known gaps (`tests/agents-instructions.test.ts` checks only that the text is there). A written rule only: the app does not enforce it, and it has not been tried in a real Claude run
-
 ## Improvement tasks from s-1251: owner notes and shared-log conflicts
 
 - [x] it-670: owner review text is cut between sentences with a visible marker, one reason may be 2,000 characters and a task keeps 36 owner notes (`truncateAtSentence`, `tests/owner-notes-truncation.test.ts`). The s-1251 cut is assumed to be the old 600-character limit; not reproduced from that run
@@ -681,16 +388,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [ ] it-653: non-root app user and published port. Proposal only (`docs/proposals/non-root-app.md`): a person and the Security owner decide; the port is the operator's change
 - [ ] it-671: unprivileged user for the Claude update and npm audit. Task plan only (`docs/proposals/maintenance-user.md`): someone has to queue it
 
-## Improvement tasks it-657, it-658, it-660, it-663 (s-1301)
-
-- [x] it-657, it-660: `syncPlaybookSchedules` also removes stored `playbook:` schedule rows nothing wants; run history is kept (`tests/playbooks-schedule.test.ts`)
-- [x] it-658: the review collector places proposals and ungraded runs first and shares the 24,000 characters by need; config text gets what is left (`tests/playbooks-review-cap.test.ts`)
-- [x] it-663: redaction keeps the user `git` in an SSH remote with a repository path, a loosening approved by a person (`tests/playbooks-redaction.test.ts`, security policy §5, threat-model gap 25)
-## Improvement tasks from s-1284 and s-1283: scan helpers and the weakening check
-
-- [x] it-690: `scanAuthz` counts a call to a same-file `function` helper only when that helper's own body makes a recognised check, and reads only the handler's own body with comments and literals blanked (`tests/owners-security.test.ts`). Helper chains, arrow-function and imported helpers, and `.tsx` helpers stay flagged
-- it-694: declined by the deciding person (2026-12-22); the weakening check and decision 0012's threat-model rule are unchanged
-- [x] it-707: `AGENTS.md` asks a change-log line for a weakening to say so and name who accepted it and when (or that no person has yet), and any count or "all X do Y" claim to show how it was measured or list the items (`tests/agents-instructions.test.ts`). Guidance only; the app does not check it
 ## Improvement tasks from s-1287: integration conflicts, reflection cost, queue triage
 
 - [x] it-646 / it-650: the conflict log entry names the session, branches and files (playbook log summaries pass a restricted subset), worktree sessions merge `rf/integration` before reporting done, and `run-data-upgrades.mjs` shares the schema dispatch area. The merge step is a written rule only
@@ -699,38 +396,12 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] Owner notes: every task status change requires membership of the task's project
 - [ ] A person: merge `rf/integration` into main once it is clean and deploy; compare real reflection cost and accepted tasks before and after
 
-## Improvement task it-706 (s-1305): commits gated on the checks
-
-- [x] it-706: the execution prompt's before-commit rule asks for typecheck and tests to be chained to the commit with `&&`, never separated by `;` or by only printing the exit code (`tests/session-plan.test.ts`). Instruction wording only; nothing checks how a commit was made, not tried in a real Claude run, and not live until the operator redeploys
-
 ## Improvement tasks it-674, it-678, it-679, it-683 (s-1303)
 
 - [x] it-674: send-back messages name the `rf/integration` commit and, for conflicts, the files as of that commit; the completion check also refuses grafts, shallow checkouts, replace refs and a missing saved commit (`lib/integration-handback.ts`, `tests/integration-handback.test.ts`)
 - [x] it-678: an operator check runs the Claude auto-update once in the deployed container and confirms the npm prefix (`scripts/maintenance-check.mjs`, README, `tests/maintenance-check.test.ts`)
 - [x] it-679, it-683: queued tasks that look already done get a verify-first note from deployed tasks, ticked plan entries and commit subjects; nothing is closed or skipped (`lib/autonomy/prior-work.ts`, `tests/prior-work.test.ts`). Closing without a session needs a person's written confirmation, as a separate change
 - [ ] A person: after deploying, run `docker compose exec app node dist/maintenance-check.js`
-## Improvement task it-711 (s-1311): integration conflicts on the plan and security documents
-
-- [x] it-711: `AGENTS.md` asks a session to edit only its own task's plan checkboxes and to append Known gaps without renumbering; tests check both rules, the gap numbering, and that integration never resolves the threat model or host safety list itself. The checkbox and gap rules are written only, not enforced by the app, and threat-model conflicts can still happen and go back to the session
-
-## Improvement task it-680 (s-1313): commands that wait on stdin
-
-- [x] it-680: the session notes in `AGENTS.md` say not to run a command that reads stdin with nothing feeding it, to run multi-step scripts with `< /dev/null`, and to give each step of a long loop its own `timeout` (`tests/agents-instructions.test.ts`). Written rule only; not enforced by the app and not tried in a real Claude run
-
-## Application update it-701 (s-1315): the integration merge and agent-writable git config
-
-- [x] it-701: the integration merge refuses while git config or `.git/info/attributes` can replace how files combine, keeps the session queued and asks a person
-- [x] it-701: the merge command pins the remaining merge settings and reads `.gitattributes` from the committed tree
-- [x] it-701: threat model, policy, flows, decision 0003, parallel-sessions note and change log updated
-
-## Application updates it-665 and it-666 (s-1321): git mirror cleanup and review of lib/git-network.ts
-
-- [x] it-665: deleting a project or repository, and rolling back a failed creation or import, removes its git mirrors (`lib/git-network.ts`, `tests/git-mirror-removal.test.ts`). Not verified with two real users or in the deployed container
-- [x] it-666: the Security owner reviews `lib/git-network.ts` (template and data upgrade), and the git runtime risk and area patterns name it
-
-## it-716: redaction time on long text (s-1326)
-
-- [x] it-716: `redactText` and the log token shapes redact 1 MB of unbroken text quickly, with the same output as before (`tests/playbooks-redaction-performance.test.ts`)
 ## Application update it-712 (s-1322): GitHub CI watch
 
 - [x] it-712: scheduled read-only CI watch of `rf/integration` and the default branch, one deduplicated fix task per failing test set with marked excerpts, result on the project page, deployment collector reads both branches (`lib/ci-watch/`, `lib/untrusted-text.ts`, `tests/ci-watch*.test.*`)
@@ -740,54 +411,15 @@ The authorization scan does not know these helpers and will keep flagging the ha
 
 - [x] it-697: review pushes leave out `.github/**` and CODEOWNERS changes, a person is asked to apply them, and the worktree is kept until the default branch has them (`lib/git-protected-paths.ts`, `lib/held-files-decision.ts`, `tests/git-protected-push.test.ts`, `tests/held-files.test.ts`). Not tried against real GitHub
 - [ ] it-697, for a person: after deploy, re-run `scripts/check-git-token-isolation.mjs` (not run) and confirm GitHub accepts the first real filtered push
-## Application update it-516 (s-1331): cleanup in commit chains
-
-- [x] it-516: `AGENTS.md` says never to put `rm` or other cleanup in a command chain that commits (`tests/agents-instructions.test.ts`). A written rule only; nothing enforces it
-
-## Application update it-698 (s-1329): links in project folders
-
-- [x] it-698: the git identity, token file, checkout materialisation, submodule file work, working-directory creation and plan reader run as the project user (`lib/project-files.ts`, `tests/project-file-links.test.ts`). Remaining root reads and the rollback delete are in threat-model gap 23; the user switch is only tested as root (CI), not on the live host
-## Application update it-528 (s-1332): budget check before resumes and plans
-
-- [x] it-528: dispatched plans, plan revisions and recovery resumes check the budget and ask a person when over it; "Allow it" covers one revision or restart (`lib/autonomy/{guards,dispatcher,recovery,continuations,turns}.ts`). Not covered: a person's own plan request, "Try again" and the agent host's resume. Tried with fakes only
-## Application update it-724 (s-1336): linear glued JWT rule for CI excerpts
-
-- [x] it-724: CI excerpts redact glued JWTs with a linear rule (`GLUED_TOKEN_SHAPE_PATTERNS`), compared with the earlier rule by a seeded differential test and timed on 1 MB inputs
-## Application update it-667 (s-1335): automated token isolation check
-
-- [x] it-667: the two-user token isolation check runs after every `scripts/deploy-web.sh` run and in CI on a fresh temporary root (`scripts/check-git-token-isolation.mjs`, `scripts/git-token-isolation-layout.mjs`, `tests/git-token-isolation.test.ts`, threat-model gap 1). Not verified: the real CI run, the real deploy run (operator), the Docker build and the root-only tests
-
 ## Application update it-713 (s-1323): UX Designer owner
 
 - [x] it-713: UX Designer owner (`docs/design/**`, weekly check, UX review step, data schema v17, mockup hard stop, route-path plan routing; `tests/ux-designer-owner.test.ts`, `tests/ux-designer-workflow.test.ts`, `docs/decisions/0021-ux-designer-owner.md`). Tested with fakes only
 - [ ] it-713, later: the owner's first real run proposes `docs/design/**` (needs a real Claude call); visual checks of rendered pages and the joint owners' review are separate tasks
 
-## Application updates it-567, it-581, it-587, it-593 (s-1341)
-
-- [x] it-581: "I'm blocked" (straight or curly apostrophe) and "I am blocked" count as an agent asking for a person
-- [x] it-587: remove the never-applied `maxLines` risk limit
-- [x] it-593: finished work runs `npm run lint`
-- [x] it-593: integration and CI run `npm run lint`
-- [x] it-567: closed sentence forms replace the hard-stop exception lists
 ## Application update it-730 (s-1349): derived-commit records survive a restart
 
 - [x] it-730: derived review-commit records are kept in the app database and the mirror refs are rebuilt from them before a review push is compared (`lib/git-derived-records.ts`, `tests/git-protected-push.test.ts`, `tests/git-derived-records.test.ts`)
 - [ ] it-730, for a person: after deploy, confirm the token isolation check passed (`scripts/check-git-token-isolation.mjs`) and that GitHub accepts a real filtered push; a branch whose tip is already an unrecorded derived commit may need one more "ours" merge
-## Scaffolding update it-729 (s-1348): check approval conditions before reporting done
-
-- [x] it-729: the execution prompt carries the approver's note and asks for a condition-by-condition check against code and tests; optional conditions input on plan approval (`tests/plan-conditions.test.ts`, `tests/autonomy-actions.test.tsx`)
-
-## it-728: npm audit as the project user
-
-- [x] it-728: the Security audit runs `npm audit` as the project's user with the maintenance environment, on a copy of the committed package files; every failure reads as unknown (`tests/npm-audit-project-user.test.ts`). Not done: a real audit in the deployed container and the token-isolation recheck (operator)
-## Scaffolding update it-733 (s-1354): check citations and "all" claims by search
-
-- [x] it-733: `AGENTS.md` session rules ask to search cited files and the whole set before committing citations or "all", "only", "none" or "except" claims; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts`)
-
-## Scaffolding update it-732 (s-1353): finished-work reviewers see the verified approval note in full
-
-- [x] it-732: owners reviewing finished work see each approval note from the decision records up to 4000 characters, quoted; a cut note turns an approval into a question; the plan step's text is left out of their workflow notes (`tests/owners-review.test.ts`, `tests/workflows-delivery.test.ts`)
-
 ## Application update it-714 (s-1330): Owners' joint review
 
 - [x] it-714: owners' chat record, storage (data schema v19) and members-only panel on the project page
@@ -795,57 +427,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [x] it-714: joint review, reply and chair owner calls; `owners-review` workflow (ships switched off), limits in code
 - [x] it-714: tests with fakes, documents and security records
 - [ ] it-714, for a person: run `npm run smoke:reviewer-schemas`; only after it passes switch the workflow on, then read the first run's output
-## Scaffolding update it-736 (s-1356): plans put weakenings to the approver as a choice
-
-- [x] it-736: the planning prompt asks for any weakened result or widened access as an explicit approver choice with a fail-closed option, which the builder is to take when no person has accepted it (`tests/session-plan.test.ts`). Wording only: nothing checks that the planner did so, and a `Weakening to accept:` line is not itself a reason to ask a person (it-752); not tried in a real Claude run; not live until the operator redeploys.
-## Scaffolding update it-749 (s-1357): read the code before documenting what it does
-
-- [x] it-749: `AGENTS.md` session rules ask to read the code paths before committing a document line about what app code does or does not do, `Enforced by` cells included; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts` checks only the wording)
-
-## Application update it-758 (s-1362): record that the containers run as root
-
-- [x] it-758: the containers running as root are an open threat-model Known gap, with a test of the facts it states (`tests/container-root-gap.test.ts`). Only the record and its test: accepting the risk is a person's decision, and the narrower-privilege helper stays with the it-653 line
-
-## Application update it-766 (s-1365): the container gap's test checks all the compose facts
-
-- [x] it-766: `tests/container-root-gap.test.ts` also fails if the agent host gains an app secret, an `env_file` or settings from elsewhere, or if it or the app loses the data, code or homes mount, or the app's database leaves the data volume. Test only; gap 39 is unchanged
-
-## Scaffolding update it-767 (s-1367): what a change-log line for a builder instruction must state
-
-- [x] it-767: `AGENTS.md` session rules say what a change-log line for a new or changed `builder-instructions.md` rule must state; a written rule only, not enforced by the app (`tests/agents-instructions.test.ts` checks only the wording)
-
-## Application update it-719 (s-1340): no record task for a session the change log already has
-
-- [x] it-719: no `Record security change from <session>` task is created, and a queued one is closed or put to a person before dispatch, when the change log on `rf/integration` already has that session's line (`lib/playbooks/owner-review.ts`, `lib/autonomy/dispatcher.ts`)
-## Scaffolding update it-768 (s-1368): plans include the change-log line for Security builder instructions
-
-- [x] it-768: `AGENTS.md`, the planner prompt and the Security planning consult say a Security builder instruction needs a change-log line in the same commit (wording only; `tests/agents-instructions.test.ts`, `tests/session-plan.test.ts`, `tests/owners-planning.test.ts`)
-
-## Application updates it-754, it-755 (s-1366): fewer reflections under backlog, disk maintenance
-
-- [x] it-754: reflect on every other completed session while the backlog is large; a person's retry is never skipped by it (schema v20; `tests/session-reflection.test.ts`, `tests/server-action-auth.test.ts`)
-- [x] it-755: `disk_maintenance` removes `node_modules` from finished worktrees and raises a disk alert at 85% (`tests/maintenance.test.ts`, `tests/project-files-remove.test.ts`; the log sweep was declined by the approver and is not built)
-## Application updates it-530, it-531, it-532 (s-1333): integration state, deletion cleanup, install cost
-
-- [x] it-530: the session page shows the integration state and waiting reason, with a retry button after an escalation
-- [x] it-531: deleting a project removes its session and integration worktrees, and a squash-merged `rf/integration` is reset
-- [x] it-532: each worktree's `npm ci` duration and outcome is recorded, and failures are shown on the project page
-
-## Scaffolding update it-771 (s-1369): every failure path of a limiting condition
-
-- [x] it-771: the execution prompt asks, for each condition that limits what may happen without a person, what the code does on an unreadable input and a thrown check on every calling path, with tests (written rule only, not enforced by the app; `tests/plan-conditions.test.ts` checks only the wording)
-
-## Application update it-544 (s-1343): owner review at the integration step
-
-- [x] it-544: the merged change is reviewed on a detached copy before any check, and `rf/integration` moves only after review and checks pass
-- [x] it-544: skipped only for a matching approved result; held work is sent back or kept out; schema 24
-- [x] it-544: a retry holds work a person kept out, or that never reached the agent, until a person accepts it as finished work
-- [x] it-544: flows, overview, data model, decision 0032, security policy, threat model gap 54 and change log updated
-- [x] it-544: the real-git tests of the integration review also run as root (fixtures handed to the project's user, own code root per test); no real root run was done, only runs as a normal user
-## Scaffolding update it-772 (s-1370): what fills the code volume
-
-- [x] it-772: the Deployment Check totals the Recursive Factory project's own code folders and home by category (all-project totals not built: no person accepted them)
-
 ## Application updates it-534, it-535, it-536, it-617 (s-1346): live lists, deletion cleanup, GitHub disconnect, planning in the background
 
 - [x] it-534: open pages refetch when sessions, decisions, attention items or runs change (`tests/change-counters.test.ts`, `tests/live-refresh.test.tsx`; not checked in a browser)
@@ -854,21 +435,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [ ] it-535, person: after deploy, delete a throwaway project and check as root that its user, group and home are gone, and a kept code folder is root 0700
 - [x] it-536: a user can disconnect their own GitHub accounts (`tests/github-disconnect.test.tsx`, fake `fetch`)
 - [ ] it-536, person: after deploy, disconnect a throwaway GitHub connection and check at GitHub that the token was revoked
-## Scaffolding update it-759 (s-1364): the published port
-
-- [x] it-759: the app's port is published on 127.0.0.1 by default, `RF_HOST_BIND` opens it, and the container report flags any entry it reads under `ports:` that does not read as loopback (approved by the project owner, decision dec-c5f38eb0690d; takes effect at the operator's web deploy, not built or deployed here)
-- [x] it-759, accepted weakening of the exposure check: a variable with a loopback default is only noted, not flagged, and `.env` can open the port without the report seeing it (threat-model gap 48; accepted 2026-12-23 by Claude acting as operator)
-
-## Improvement it-773 (s-1380): the published-port check says when it could not verify
-
-- [x] it-773: the container report says `could not verify` when it cannot fully read what the compose setup publishes (text check, threat-model gap 48; no real Docker check from the session).
-## Application update it-756 (s-1377): merge before changing the dispatcher
-
-- [x] it-756: `AGENTS.md` asks builders to merge `rf/integration` before their first change to `lib/autonomy/dispatcher.ts` (written rule only, not enforced by the app; `tests/agents-instructions.test.ts` checks only the wording)
-
-## Application update it-737 (s-1372): menu on narrow screens
-
-- [x] it-737: below `md` a header "Menu" button opens the role-filtered links, Account and Sign Out (`components/mobile-menu.tsx`, `tests/mobile-menu.test.tsx`; appearance, layering and screen reader behaviour not checked in a browser).
 ## Application updates it-738, it-742, it-743, it-745 (s-1373): screen states and error messages
 
 - [x] it-738: the route error and loading screens and the auto-verified note use theme colours and square corners (`tests/workspace-screen-states.test.tsx`; not checked in a browser)
@@ -898,10 +464,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [ ] it-751, person: run the file as root and check that nothing is skipped and all tests pass (`bash scripts/ci-local.sh`, or `gh workflow run CI --ref <branch>`); not run as root in the session
 - [ ] it-751, follow-up: the same for `tests/integration-handback.test.ts`, `tests/git-worktrees.test.ts`, `tests/session-workspace.test.ts` and the other real-git files that skip as root (`grep -n 'skipIf(process.getuid' tests/*.ts`)
 
-## Application update it-780 (s-1385): real status readouts in the page frame
-
-- [x] it-780: the header chip and footer show online, degraded or unknown from the agent host check (`lib/frame-status.ts`) and the version from `package.json`; the made-up latency and memory figures are removed (`tests/frame-status.test.tsx`)
-
 ## Application updates it-740, it-741 (s-1376): focus ring and disabled buttons
 
 - [x] it-740: keyboard focus on `rf-input` and every `rf-button-*` style shows a 2px offset accent ring
@@ -915,20 +477,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 - [ ] it-583, person: apply the held `.github/workflows/ci.yml` change by hand, with the merge (until then a GitHub CI run fails, because the image it builds is the shipped one, with no lint or test tools; use `bash scripts/ci-local.sh`)
 - [ ] it-583, person: run `bash scripts/ci-local.sh` and `docker compose run --rm --build test`, then deploy with `scripts/deploy-web.sh` and `scripts/deploy-agent-host.sh`
 
-## Application update it-584 (s-1396): hook dependencies in useClaude
-
-- [x] it-584: the three lint reports were about a type key named `error`, not the state; the payload type is module-level and `react-hooks/exhaustive-deps` is an error (`tests/use-claude-callbacks.test.tsx`, `tests/lint-config.test.ts`)
-## Application update it-781 (s-1398): accent colour decision recorded
-
-- [x] it-781: `docs/design/design-system.md` cites commit 966472e as the owner's decision for the cyan accent and says a running session stays green; no colour, code or mockup changed
-
-## Application update it-803 (s-1412): the SQLite type package is a development dependency
-
-- [x] it-803: `@types/better-sqlite3` is under `devDependencies`; of the type packages only `@types/triple-beam` stays in the pruned tree (`tests/dockerfile-stages.test.ts`)
-## Application update it-792 (s-1404): user journeys for the release check
-
-- [x] it-792: `docs/quality/user-journeys.md` written from the journeys of `SPEC.md` and the code, with covering tests or "not covered"; no code changed
-
 ## Application update it-785 (s-1413): host updater, report-only form
 
 - [x] it-785: `scripts/host-updater.sh` and `scripts/host-updater-state.mjs` report whether a newer version waits; no build, fetch, backup, main-move or deploy code (`tests/host-updater.test.ts`, `tests/host-updater-state.test.ts`)
@@ -938,11 +486,6 @@ The authorization scan does not know these helpers and will keep flagging the ha
 ## Application update it-805 (s-1420): CI watch and a job log that answers 404
 
 - [ ] it-805, person: not built. Stopping the retry is a weakening that no person has accepted; CI watch still retries. To build it, a person records an acceptance, then it is planned again.
-
-## Application updates it-522 and it-523 (s-1410): feedback tests, stored outcome checks, report links
-
-- [x] it-522: the check-in prompt is tested in jsdom: shown, dismissed, "What went wrong?", cooldown and never twice (`tests/feedback-widget.test.tsx`)
-- [x] it-523: a proposal keeps its last outcome check (`outcomeCheck`); "Report a problem" is also on the dashboard, projects, improvement pipeline, playbooks, agents and admin pages
 
 ## Application update it-725: Team Manager (s-1410)
 
@@ -981,31 +524,11 @@ The word check refuses some rules the request lists ("logs through getLogger", "
 - [ ] it-814, person: run as root (`bash scripts/ci-local.sh`, or CI on the branch), check that nothing in `tests/integration-branch.test.ts` is skipped or fails, and compare its time with 365 s on the server and 1,117 s on GitHub
 - [ ] it-814, person: after the deploy (web app and agent host), rerun the token-isolation check of threat-model gap 1 on the live server
 
-## Application update it-720 (s-1395): integration conflicts on the threat model
-
-- [x] it-720: integration hands back a duplicate threat-model gap or decision-record number the branch brought in, and planned sessions that change the threat model, the decision records or the same instruction file run one at a time
-## Application update it-819 (s-1426): CI-watch fix tasks carry counts and durations
-
-- [x] it-819: a CI-watch fix task carries error group sizes over every failure read, durations of listed tests and their files, and completeness notes, as numbers only (`lib/ci-watch/excerpts.ts`); checked against Vitest 5.1.2 output from a local run, not against a real root CI run
-## Application update it-636 (s-1425): owner reviewers and redaction markers
-
-- [x] it-636: finished-work reviews say that a "[REDACTED]" marker is the redactor's output, and escalate instead of sending work back for one (fail-closed form; the looser wording is not accepted by a person and not built)
-
 ## Application updates it-723 and it-786 (s-1401): Security's weakening verdict, and carrying an acceptance forward
 
 - [x] it-723: the word match on security documents is a hint; Security's verdict per file sends a weakening to a person, hard cases always ask, and every file that decides to skip asking is protected (`lib/playbooks/weakening-clearance.ts`, decision 0038)
 - [x] it-786: a person's acceptance carries forward to a later commit of the same session only under the accepted conditions (docs/decisions/0039). Built and switched off until it-812 is on rf/integration.
 - [ ] it-723, person: run `npm run smoke:reviewer-schemas` (paid) to check the new `weakeningVerdicts` field against the real model, and read the first cleared flags in the attention item
-## Application update it-835 (s-1432): rejecting a plan and cancelling a run say what they end
-
-- [x] it-835: "Reject" on a session it closes ("Reject and Close Session") and "Cancel Run" on a workflow run are danger buttons with a waiting label and a sentence saying what stops
-## Application update it-825 (s-1431): what a security change-log line and policy text must contain
-
-- [x] it-825: one rule in `docs/security/builder-instructions.md`, with the six older reasons shortened to fit its size limit; it is written text only, no check of it in the app is known, and it takes effect only when a person accepts the new version
-
-## Application update it-718 (s-1440): a timed-out finished-work check is reported as a timeout
-
-- [x] it-718, fail-closed form: a finished-work check stopped at its time limit is reported as a timeout with elapsed time and host load, and that turn is never accepted automatically (data schema 28). The re-run is not built: its loosening is not accepted
 ## Pending, not added: Security builder rules it-810, it-813, it-823, it-837 (s-1446)
 
 - [ ] it-810 (ip-18): the rule is NOT added to `docs/security/builder-instructions.md`; it is pending and not in force
@@ -1071,44 +594,17 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] it-632, it-816, person (project owner): to have them built, have them planned again and approve that plan yourself in the app, with a note accepting both weakenings. Carry over the conditions of the 2026-12-24 note: no second removal of a folder while one is running, and at least 10 minutes before a failed removal is tried again
 - [x] it-862 (s-1465): the sessions collector counts plans closed without work apart from sessions that failed while working, and leaves them out of its success rate (`tests/playbooks-collectors.test.ts`; the project page's success rate tile is unchanged)
 
-## it-831: pipeline actions by task state (s-1457, 2026-12-24)
-
-- [x] it-831: Approve, Reject and Requeue are shown and accepted only in the task states that allow them (`lib/improvement-actions.ts`, `tests/improvement-actions.test.tsx`)
-
 ## it-779: agents removed (s-1457, 2026-12-24)
 
 - [x] it-779: the Agents page, pickers and stored prompts are removed; fixed base instructions replace them, the refusals are kept, schema 31, and the Autonomy page has "Pause new work" / "Resume" (`tests/agent-removal.test.ts`, `tests/dispatch-pause-action.test.tsx`)
 - [x] it-779, reflection's base instruction: built; acceptance as recorded in `docs/security/change-log.md` (approval of 2026-12-24 14:59 UTC; `tests/session-reflection.test.ts`)
 - [ ] it-779, person (project owner): Security asks that it-779 is not marked deployed while items (3) and (5) of its change-log line (the refusals and the `/agents` rule, both kept) are not built, until they are built or a person accepts leaving them out
-## it-824: a test that reaches each new refusal (s-1476, 2026-12-24)
-
-- [x] it-824: `AGENTS.md` asks, before work is reported done, for a named test that reaches each new refusal or check and fails in a throwaway copy with only that check removed, or for the check to be listed as untested (prompt text only; `tests/agents-instructions.test.ts` checks the wording is there)
-- [x] it-868 (s-1478): an instruction proposal becomes a task only when the owner's committed `builder-instructions.md` has room for the line; a full file gets it-853's consolidation task, an unreadable one is held with a notice (`tests/builder-instructions.test.ts`)
-- [x] it-870 (s-1477): a delivery start on tasks a live run is still planning ends as cancelled and names that run, instead of failing and counting a failed plan (`lib/workflows/planning-claims.ts`, `tests/workflows-delivery.test.ts`)
-
 ## it-821: the host updater runs git as the checkout's owner (s-1479, 2026-12-24)
 
 - [x] it-821: `scripts/host-updater.sh` runs git as the deploy checkout's non-root owner, without the `safe.directory` override, and refuses a root-owned checkout (`tests/host-updater.test.ts`)
 - [ ] it-821 (operator): reinstall the script on the server and check one real pass there (the owner can read everything and `git status` prints no warnings); not run from a session
 - [x] it-628 (s-1485): the unused session status `pending_input` is removed (data schema 30 moves existing rows to `refining`); the dashboard counts and lists executing sessions only (`tests/pending-input-upgrade.test.ts`, `tests/session-status.test.tsx`)
 
-## it-866: fix every case of a reviewer's rule (s-1494, 2026-12-24)
-
-- [x] it-866: the owners' send-back and the `changes_requested` hand-back ask the builder to name the rule behind each point, fix and test its other cases in its own change and list what it searched (prompt text only; `tests/review-send-back-rule.test.ts`)
-
-## Planning limits and retry (it-861, s-1481)
-
-- [x] it-861: every planner run logs its duration, including a timed-out, failed, thrown or unparseable one
-- [x] it-861: planner limits of 600 s and 30 turns (accepted by the project owner on 2026-12-24)
-- [x] it-861: one immediate retry of a timed-out dispatched first plan, only if the pause, usage-limit and budget checks still allow it (accepted by the project owner on 2026-12-24)
-- [x] it-861, person: review the edit of `lib/autonomy/dispatcher.ts` (`mayRetryPlan`); accepted by the project owner on 2026-12-25
-
-## it-545: record the security change log for human-accepted work (s-1480, 2026-12-25)
-
-- [x] Save the Security owner's review facts with the finished-work question (`securityReview`).
-- [x] On "Accept the work", queue a record task in fixed wording that asks before it starts; owner-approved only when Security approved the accepted commit and the branch has not moved.
-- [x] Redact Security's summary on the automatic path; recognise unapproved record tasks only while open.
-- [x] Tests (`tests/security-change-log-accepted.test.ts`) and documents.
 ## it-845: unreadable CI job logs (s-1488, 2026-12-25)
 
 - [x] it-845: an unreadable job log is warned with the job id and a filtered error name and code, and counted as an `unknown` result (`tests/ci-watch-github.test.ts`, `tests/ci-watch.test.ts`)
@@ -1125,38 +621,14 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-818 slice 1a: stored decision rules (reject and always ask only), deterministic matching and limits, create and revoke checks; nothing calls it and nothing answers (decision 0044, `tests/decision-rules.test.ts`)
 - [ ] it-818 slice 1b, not built: the answers on the decision card, the rules list with Revoke (paged and capped, decision 0017) and the dashboard view
 - [ ] it-818 slice 1c, not built: any answering path. It first needs a person's recorded acceptance, then pause, budget, usage-limit, agent-host backoff and session-slot checks and a shared test that a rule is not a person
-## it-885: record the s-1477 overlap weakening (s-1500, 2026-12-25)
-
-- [x] it-885: the three overlap effects of s-1477 are recorded as threat-model gap 75 and one change-log line, as not accepted by a person; a person must decide (documents only; no code or test changed)
-## it-880: change-log lines that say a change weakens nothing (s-1486, 2026-12-25)
-
-- [x] it-880: closed on the fail-closed path. No wording rule was added and no existing rule reworded; the word check and its double ask stay. The proposed weakening is recorded as not accepted (`docs/security/change-log.md`) and the unchecked claim as threat-model gap 71 (documents only; no code or test changed)
-
-## it-894: three `AGENTS.md` rules against the common send-backs (s-1503, 2026-12-25)
-
-- [x] it-894: `AGENTS.md` session rules say not to report work done with uncommitted changes, to cite `file:line` for every unchanged, kept or not-built claim, and to put a person-only step in its own task or fail-closed step so the others can be built without waiting (not "and accepted"). Written rules only; `tests/agents-instructions.test.ts` checks only their wording, and no hard stop is changed (`lib/autonomy/policy.ts:389-396`). The requested "or revert it" was not built (`AGENTS.md:109`): it discards work, and no person accepted it.
 ## it-564: quoted blocker phrases in an agent's final message (s-1491, 2026-12-25)
 
 - [x] it-564 (fail-closed): tests lock in that a quoted blocker phrase still asks a person, at each of the four reads of the final message (`tests/autonomy-quoted-blockers.test.ts`); no detection change, and the record says so (`docs/security/change-log.md`)
 - [ ] it-564 (the quote exception): **not accepted by any person and not built**; it is the project owner's decision
-## it-901: "integration duplicate numbers" (s-1511, 2026-12-25)
-
-- [x] it-901: tests only, no production code changed. The message is the duplicate-number check from it-720 (`integrateOne` in `lib/integration.ts`) handing a branch back; agents choose the numbers, the app allocates none. Two sessions integrated in one window end with different gap and decision-record numbers. The suggested next number is not reserved: two branches can be told the same one, and the later is handed back once more (`tests/integration-branch.test.ts`)
-## it-886: change-log evidence names its commit (s-1508, 2026-12-25)
-
-- [x] it-886: only the commit-naming sentence was added to the change-log rule in `AGENTS.md`. The repeated redoing of evidence each time `rf/integration` moves is not stopped: the part that would stop it was not built, and no person has accepted it (`docs/security/change-log.md`).
-- [x] it-600 (s-1484): a change request marked as reversing an earlier one asks a person (finished work, workflow, merge, plan); nothing is merged
-- [x] it-600 (s-1484): finished work is accepted on its own only when every reviewing owner was shown the checked commit
-- [x] it-600 (s-1484): tests, flows.md, OWNERS.md, data-model.md, decision 0046, threat-model gaps and change-log line
-
 ## it-915: trial a cheaper reflection model (s-1521, 2026-12-25)
 
 - [x] it-915: each reflection run records its requested model on the session (every run is kept, a retry included) and on the usage record; the `costs` collector splits reflection cost and outcomes by model.
 - [ ] it-915 (the trial): not run. `docker-compose.yml` does not pass `RF_REFLECTION_MODEL` to the app, and that weakening is not accepted by any person.
-## it-599: owner reviewers read the judged tree (s-1501, 2026-12-25)
-
-- [x] it-599: a finished-work owner review runs in the session's folder only when it is at the judged commit and clean, before and after every run; otherwise a person is asked and nothing is sent back (`docs/decisions/0045-what-owner-reviewers-read.md`). The throwaway copy per review was not accepted and not built.
-
 ## it-849: a partial owner review never counts as full coverage (s-1492, 2026-12-25)
 
 - [x] it-849: a consult that did not get the whole brief is listed as partial and asks a person
@@ -1165,24 +637,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-849: documents, change log and threat model
 - [x] it-849 (sent back): an owner's earlier requests stay with split parts when it then approves only a cut plan
 - [ ] it-849 (wider consult input): **not accepted by any person and not built**
-## it-910: change-log file lists name the session's own commits (s-1515, 2026-12-25)
-
-- [x] it-910: the file-list rule was built in `AGENTS.md` and as a Quality Manager builder rule, with hand changes in merge commits included. It loosens the it-886 one-commit rule in part; the project owner accepted this on 2026-12-25 (`docs/security/change-log.md`). The builder rule is not in force until the instruction gate accepts it.
-
-## it-933: known-gap clashes in the hand-back message (s-1540, 2026-12-25)
-
-- [x] it-933: the duplicate-number hand-back gives each old-to-new known-gap number and a command that lists the branch's own added lines. The app renumbers and writes nothing.
-## it-924: Pending Approvals counts only open questions (s-1539, 2026-12-25)
-
-- [x] it-924: the Dashboard card counts the open questions "Needs your decision" lists for the viewer; queued tasks, plans waiting to start and plans to approve in Sessions are a small line under Running Sessions (`tests/dashboard-pending.test.tsx`).
-
-## it-944: One final rf/integration merge and check (s-1547, 2026-12-25)
-
-- [x] it-944: worktree builders are asked to do the final `rf/integration` merge and check once per request, not to chase a moving branch, except for work the app sent back to update (`tests/session-plan.test.ts`).
-
-## it-899: Instruction tasks ask for the change-log line and keep whole reasons (s-1506, 2026-12-25)
-
-- [x] it-899: a proposed rule's reason is cut only after a whole sentence (or a clause, for non-Security rules) or held with a notice, and instruction tasks ask for the security change-log line when the rule concerns Security (`tests/builder-instructions.test.ts`).
 ## it-715: screenshots of the main pages for reviews (s-1552, 2026-12-25)
 
 - [x] it-715: a switch fixed to off (`lib/screenshots/switch.ts`) and a test of repository text; no renderer
@@ -1212,35 +666,11 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-703: the related-work section of planner, build and follow-up prompts adds two advice sentences: name a partly overlapping session and the shared paths; the list is no reason to reduce any safeguard (`lib/related-work.ts`, `tests/related-work.test.ts`; not tried with a real model)
 - [ ] it-703 (other sessions' task descriptions in the prompt): not built; not accepted
 - [ ] it-703 (asking the plan to drop or narrow covered parts): not built; not accepted
-## Application update it-699 (s-1562)
-
-- [x] it-699: the `--no-renames` fix was already present in both changed-file readers; only the regression test `tests/protected-file-rename.test.ts` was added
-
 ## it-892: reuse of the finished-work review at a merge (s-1510, 2026-12-25)
 
 - [x] it-892 (shadow mode): a merge review logs whether the finished-work review could have been reused; nothing is skipped (`lib/integration-review.ts:137-139`, `tests/integration-review-shadow.test.ts`, `docs/decisions/0048-finished-review-reuse-shadow-mode.md`)
 - [ ] it-892 (reusing the review on a moved base): not built; not accepted (`lib/integration-review.ts:137-139`)
 - [ ] it-892 (an earlier acceptance covering protected files): not built; not accepted (`lib/integration-review.ts:134`, `:158`)
-## Application update it-950 (s-1572)
-
-- [x] it-950: fail-closed form only: no builder rule was changed and the new rule was not added (shortening not accepted by any person); added a format test for the Architect's instruction file
-
-## Application update it-890 (s-1520)
-
-- [x] it-890: design only, `docs/decisions/0049-release-manager.md` (proposed) with seven slices; nothing is built and no loosening is accepted by any person
-## it-968: decide from text before it is cut or replaced (s-1588, 2026-12-25)
-
-- [x] it-968: `AGENTS.md:95` asks that decisions from text use the full new input and stored values before any cut or replacement (written only; `tests/agents-instructions.test.ts:169-177`)
-## it-967: re-take line citations to moved files (s-1587, 2026-12-25)
-
-- [x] it-967: `AGENTS.md:110` asks builders to re-take current line citations to a file whose lines their change moved (written only; `tests/agents-instructions.test.ts:378-389`)
-## Application update it-918 (s-1533)
-
-- [x] it-918: first-use refusal without SESSION_SECRET in production is tested; a start-time refusal is not delivered.
-## it-960: duplicate disk attention items (s-1584, 2026-12-25)
-
-- [x] it-960: added a regression test that the app's disk alert keeps one open item at 85, 95 and 96 percent (`tests/maintenance.test.ts`); the disk-alert prompt rule was not built, so playbooks can still raise duplicate disk items
-
 ## it-947: Security's verdict can clear a change-log word line (s-1561, 2026-12-25)
 
 - [x] it-947: at finished work and merge review, a change-log line saying weaken or loosen is cleared when Security approves and says it loosens nothing, names an unbuilt loosening or cites a person's accepted decision the app lists; plans still ask (`tests/change-log-clearance.test.ts`, `tests/integration-review.test.ts`; decision 0056)
@@ -1266,6 +696,15 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] Accounts are a person's, the operator's or a delegate's; `u-operator` cannot sign in and answers no question about going over the budget, changing the policy, or giving a playbook a larger budget or a more frequent schedule, and each decision answer and audit entry records the kind of account (data schema 33, `docs/decisions/0053-account-kinds.md`).
 - [ ] Later steps: must-ask answers count only from a person's account, and code that speaks of a person's approval reads the recorded kind (threat-model gap 89).
 
+## The must-ask list, checked by effect (built directly, 2026-12-25)
+
+- [x] Finished work and merges that would do something on `docs/security/must-ask.md` wait for a person's yes; pushes, spending limits, data upgrades and deploys refuse it where it happens (`lib/must-ask/`, `scripts/exposure-guard.mjs`, decision 0057). The operator's yes never counts as a person's at the merge.
+- [x] A playbook schedule that runs more often counts as spending more whatever cron fields it uses.
+- [ ] A spending limit for scheduled playbook runs: not built; the project owner decides (threat-model gap 109).
+- [x] All owners together, Security included, may settle a change that only makes one of six approval rules stricter or changes no decision; each one is on a daily list (`lib/must-ask/settle.ts`).
+- [x] The operator may accept work once after its merge was held; a second hold, a hard stop or the list takes a person (`mayReaccept`, `lib/must-ask/gate.ts`). Replaced on 2026-12-26 at the join with batch 1 by decision 0053: only a person lifts a hold.
+- [ ] Held work that changes protected files combined on the owners' approval alone: not built; the project owner decides.
+- [ ] A real review with the new `placeVerdicts` field in the verdict schemas: not run, a person runs it (`npm run smoke:reviewer-schemas`).
 ## Models and effort per role (built directly, 2026-12-25)
 
 - [x] `/playbooks/models` shows every role with its model and effort and sets the planner's and builder's; only a person can change them, a refused model holds the role with a clear message, and each run records what it used (`tests/role-models.test.tsx`)
@@ -1286,9 +725,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-928 (quiet period): a person-closed disk item quiets only the volumes it names, at its severity or lower
 - [ ] it-928 (playbook key matching): not built; not accepted
 - [x] it-928 (docs): decision record, architecture text, known gap and security change-log line
-## Application update it-964 (s-1596)
-
-- [x] it-964: planners are told, in prompt text only, to plan the stricter form by default, offer the smallest necessary weakening, say when only records would change and list changed files truthfully (`lib/claude/session-plan.ts:213-215`). Not built: the file-limit wording, the close proposal, duplicate-task matching and app-side planner checks.
 ## Test files run side by side (operator, 2026-12-25)
 
 - [x] `npm test` runs up to 4 test files at the same time, each with its own database, `RF_*` paths and `TMPDIR` (`vitest.config.ts`, `tests/env-setup-lib.ts`, `tests/env-setup.ts`, `tests/global-setup.ts`; `tests/parallel-isolation.test.ts`); one at a time with `VITEST_MAX_WORKERS=1`, as root, or when an `RF_*` path is already set
@@ -1297,20 +733,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-1011: a new 2026-12-26 change-log line says that the 2026-12-23 change to `scripts/bootstrap-project-users.mjs` is a weakening in part that no person has accepted, and states what is let through; the 2026-12-23 line is left as it was (`docs/security/change-log.md`; wording only, no code change)
 - [ ] it-1011 (person): accept or reject the 2026-12-23 loosening of the start-up check. If accepted, a new change-log line says who accepted it and when. If rejected, a separate task makes the check stricter, for example by stopping when the database lists no projects but project folders exist on disk. Neither is built.
-## it-1016: the authorization scan keeps its line numbers (s-1605, 2026-12-26)
-
-- [x] it-1016: authorization scan findings print as `line N of <file> (handler)`, so the unchanged final redaction no longer hides the line number when the file's own name holds a secret word (`tests/owners-security.test.ts`)
-## it-1010: the secrets scan keeps its line numbers (s-1602, 2026-12-26)
-
-- [x] it-1010: secrets scan findings print as `line N of <file> (pattern)`, so the unchanged final redaction no longer hides the line number when the file name holds a secret word (`tests/owners-security.test.ts`)
-- [x] it-1010 (docs): `docs/OWNERS.md` and one line in `docs/security/change-log.md`. Not changed: the authorization scan still prints `file:line`
-
-## Four improvement tasks: it-939, it-902, it-904, it-942 (s-1578, 2026-12-26)
-
-- [x] it-939: system commands run as a project user, or as root on a project path, get a fixed `PATH` and `LANG` only (`SYSTEM_COMMAND_ENV`, `lib/project-user-runtime.ts`; `scripts/bootstrap-project-users.mjs`); Known gap 80 closed
-- [x] it-902: build tasks made from a design carry its two "ask a person" marks, and their full wording gets the risky-words check (`lib/autonomy/design-first.ts`; `tests/design-first.test.ts`)
-- [x] it-904: an accepted design that is never merged (the project runs one session at a time, also when that was set after its merge was sent back) raises one inbox item with what to do next (`lib/autonomy/design-first.ts`; `tests/design-first.test.ts`). The app does not make the build tasks itself
-- [x] it-942: an owner's approval of finished work counts only when it was shown the whole diff of every file in its area, in up to four passes; otherwise a person is asked and the files are named (`lib/playbooks/owner-review.ts`, `lib/workflows/steps/delivery.ts`; `tests/owner-review-passes.test.ts`). The review of a merge is unchanged
 ## Application update it-526 (s-1581)
 
 - [x] it-526 (panel): a project's Autonomy page shows, read-only, the commands the app runs to check finished and combined work (`tests/autonomy-check-commands-page.test.tsx`)
@@ -1336,9 +758,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] A step for the operator that holds the queue on each task before a rollback (`scripts/hold-for-rollback.mjs`, `lib/dispatch/pause.ts`; `tests/new-task-hold.test.ts`)
 - [x] Left-out findings are shown until judged; members are told of unreadable ones before they end; the result and the digest name dropped high and critical findings (`lib/playbooks/filing-cap.ts`, `lib/playbooks/left-out-notice.ts`, `lib/workflows/owners-review/dropped.ts`; `tests/quality-manager-daily.test.ts`, `tests/workflows-owners-review.test.ts`)
 - [ ] A person runs the paid smoke check of the reviewer schemas after the deploy: the owners' review now requires a severity for each finding (`npm run smoke:reviewer-schemas`)
-## it-1018: the stalled-session count matches what recovery treats as interrupted (s-1607, 2026-12-26)
-
-- [x] it-1018: the sessions collector labels each executing session with no live process (interrupted, held by the agent host, idle after a successful turn, went quiet moments ago) and counts only the interrupted ones as stalled, by the rule recovery uses (`lib/autonomy/interruption.ts`; `tests/playbooks-collectors.test.ts`)
 ## Owner send-backs, unchanged work and held merges: items B1 to B3 of the review of 2026-12-26 (operator)
 
 - [x] B1: owners' requests go back before another owner's question for a person, which is stored, travels with the work and is asked later; unfinished work goes back under every policy; work without commits offers "Already done" (`lib/autonomy/carried-escalations.ts`, `lib/autonomy/finished-work.ts`, `lib/integration.ts`; `tests/carried-escalations.test.ts`)
@@ -1364,10 +783,17 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] The three items above from the third look at the joined builds, person: accept or reject them. The second is a loosening, and so is the third in part (`docs/security/change-log.md`, 2026-12-26, operator)
 - [ ] Follow-up F1 of the fourth look: a cap on the stored message that asks for a person, which keeps the part that asks and counts as not shown whole (`lib/autonomy/turns.ts`)
 - [ ] Follow-up F2 of the fourth look: a person who reads a kept request in the question about held work can settle it there, without a round of the agent (`lib/integration-review.ts`, `lib/integration.ts`)
-- [ ] Follow-up F4 of the fourth look: redacting a text twice gives the same as once, so a stored message keeps no secret that a second pass would remove (`lib/playbooks/text.ts`)
+- [x] Follow-up F4 of the fourth look: redacting a text twice gives the same as once, so a stored message keeps no secret that a second pass would remove (`lib/playbooks/text.ts`)
 - [ ] Follow-up F5 of the fourth look: the operator's yes is not refused for a request a person has answered when that answer could not start the agent (`lib/autonomy/who-accepted.ts`)
 - [ ] Follow-up F7 of the fourth look: a long report that only names leftovers or something for a person is kept whole too, not only its last 4,000 characters (`lib/autonomy/turns.ts`)
-- [ ] B1 to B3, person: accept or reject the change before it is combined. It touches protected files, and B1 replaces part of it-600 (`docs/security/change-log.md`, 2026-12-26, operator)
+- [ ] B1 to B3, person: accept or reject the change before it is combined. It touches protected files, and B1 replaces part of it-600 (`docs/security/change-log.md`, 2026-12-26, operator). Accepted in chat on 2026-12-26 at 13:31 UTC, as the operator reports: requests go back first, unchanged work is not reviewed twice, at most five smaller owner tasks a day, whose yes counts at a merge, and that the owners may settle a loosening Security calls not exploitable when no owner disagrees (`docs/decisions/0046-marked-reversals-and-commit-match.md`)
+- [x] Findings of the owners' review of the first batch: an owner's question is ordinary only when its owner says so in its answer; what needs a person never loses that mark; a changed or missing project login refuses the call; "Already merged by hand" and work found in `rf/integration` count only when GitHub has the commit; no left-out finding ends by age or length; a design that counts as merged without a merge commit gets no tasks and one notice that says what to do (`docs/security/change-log.md`, 2026-12-26, operator)
+- [x] Findings of the owners' second look at the first batch: any loosening an owner lists beside a question needs a person, in every part of a review; a copy on GitHub without a commit's protected files is not enough; ten more files are protected; the notice about a stored login closes after a sign-in; redaction and the hard-stop check hold for very long and repeated texts; the change log is split into short lines (`docs/security/change-log.md`, 2026-12-26, operator)
+- [ ] Loosenings of 2026-12-26 that wait for a person, each to be accepted or refused by name: (a) "Already merged by hand" ends held work on a person's word (gap 99); (b) held work that a person accepted and that is in `rf/integration` already ends as merged (gap 99); (c) the agent and later reviewers read another owner's concern before a person has answered it (gap 77), and later reviewers what the agent asked a person; (d) files that hold parts of a safeguard are not protected (gap 98); (e) findings that got no task reach later owner reviews as text (gap 40)
+- [ ] More loosenings of 2026-12-26 that wait for a person, each to be accepted or refused by name. Security, the Architect and the Quality Manager asked for that, so the owners' review settled none: (f) a missing review waits one round like a question; (g) unfinished work goes back without asking under a policy where a person accepts all work; (h) an acceptance given while a review of the same commit runs can stand; (i) one plain sentence that denies the need for a person is not read as a request; (j) the operator's answer lets a slice go on without a lost one; (k) CI fixes and Security's improvements skip the 25% share; (l) an owner's rating "medium", and other letter cases of the known ratings, is read as what it says and not as high, so such a finding can wait (`readLevel`, `lib/playbooks/filing-cap.ts`); (m) a changed settings file alone brings no new review of unchanged work (gap 96); (n) a review that a missing or refused login stopped does not count towards the failures after which an owner is switched off; (o) what the comparison of unchanged work leaves out: the agent's closing message, the results of checks and other reviews, and the live folder (gap 96); (p) text of questions that only a person may decide can reach the prompt of the delegate's trial, once it is switched on (gap 97)
+- [ ] Later tasks of that look: the quality signals show one commit where a session has several (`lib/playbooks/collectors/quality-signals.ts`); small wording on screens, and texts that say "a person" where the operator may have answered (`lib/integration.ts`); showing a person what an owner listed as made weaker, and other words for a list that cannot be read; Security's review of the unprotected files of gap 98 that only the Quality Manager reads; the owners' own design and quality documents
+- [ ] Later task of that look: keep a loosening that an owner lists in a request for changes when the work goes back in an ordinary round (gap 77)
+- [ ] Follow-ups of the owners' review: a kind of question of its own for a design slice; a marker for a conversation the host paused; splitting 0046, 0053 and `docs/architecture/flows.md`; moving the parts of safeguards out of `lib/mock-db.ts` into a protected file (gap 98); what an agent wrote into `rf/integration` is pushed with the app's next merge, so the check of GitHub only delays it (gaps 24 and 99)
 ## The delegate's trial, proposals only (operator, 2026-12-26)
 
 - [x] Proposals for routine questions, stored beside the answer, with agreement shown on the Autonomy page (`lib/delegate`, `docs/decisions/0058-delegate-trial.md`; `tests/delegate-trial.test.ts`, `tests/delegate-trial-page.test.tsx`)
@@ -1381,6 +807,33 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] Person: decide whether to switch the trial on, and its limits on cost
 - [ ] Before any go-live: keep must-ask questions from the delegate by another means than words; 24 of 30 (80%) in new wording got through (gap 97)
 - [ ] Person: after at least two days of the trial, decide whether the delegate may ever answer; nothing for that is built
+## B12: notices belong to a condition (operator, 2026-12-26)
+
+- [x] B12: the app raises, updates and closes notices it can test itself, by key (`lib/notices/checks.ts`, `lib/maintenance/disk-alert.ts`; `docs/decisions/0059-notices-by-condition.md`; `tests/notices.test.ts`)
+- [x] B12: a playbook finding never rewords a notice; it joins only one of its own playbook, with the same title apart from numbers or naming the same thing, and its text is shown there (`lib/notices/same-condition.ts`, `components/attention-panel.tsx`)
+- [x] B12: the Team Manager's existing call hints which open notices look alike; the daily digest and the dashboard show what only the user can do, from the app's own notices only, and what agents reported apart (`lib/notices/user-list.ts`)
+- [ ] B12, person: after the deploy, close the old notices that `scripts/list-replaced-notices.mjs` lists
+- [x] B12: at most 10 notices of a playbook stand on their own besides critical and high ones; one notice lists the rest (`lib/notices/rollup.ts`)
+- [x] B12: the app's lines come first in the digest and in a failed run's notice, and agents' lines are marked (`lib/playbooks/text.ts`)
+- [ ] B12, person: decide whether installed playbooks get the new sentence in place of "Do not repeat what a previous run already flagged"; their stored prompts are unchanged
+- [ ] B12, person: confirm with a real call how the CLI marks a login that Claude refuses, so that `lib/claude/one-shot.ts` can pass it on (`docs/decisions/0059-notices-by-condition.md`)
+- [ ] B12, person: accept or refuse the three weakenings in part named in `docs/security/change-log.md`
+
+### B8 and B9 of the 2026-12-26 plan: the door to main, and loosenings the owners settle (operator/b8-guards)
+
+- [x] Must-ask hits wait before `main` and are asked once a day; what takes effect before any deploy holds the merge; a secret or an unreadable file is asked before acceptance (decision 0062)
+- [x] `mayGoToMain({ projectId, commit, main })` for the updates builder; a person's yes counts until the effect changes; an undo is a revert commit the app makes on `rf/integration`
+- [x] The owners settle a loosening Security judges not exploitable when no owner disagrees, recorded and on the day's list (`docs/security/policy.md` section 7)
+- [ ] Person: accept or reject how B8 and B9 are built, and the weakenings named in `docs/security/change-log.md` for 2026-12-26 (operator, B8 and B9)
+- [ ] The updates builder passes `main` as read from GitHub, and moves `main` only to a commit the door allows
+- [x] One question a day for everything that waits before `main`: "Allow all" and "Undo <n> only, allow the rest" (a person's), "Undo all" (also the operator's; a delegate answers none); `.github/` and scripts other than `scripts/ci-local.sh` wait before `main` (`lib/must-ask/when.ts`)
+- [x] Fewer false hits: a statement that only tells the queue, and time limits added to a started process, ask no more (gap 118); the owners settle only `stricter`, `changes_no_decision` is built but off (`NO_EFFECT_SETTLES`)
+- [x] Joined with batch 1 (7e67b062) and `rf/integration` (af6013bb); my gaps are 100 to 117
+- [x] A merge held because it takes hold at once waits for the day's one question, which also holds it; after that day's answer, for the next day's
+- [x] The daily question, the undo and `dist/main-door.js` read `main` from GitHub (`lib/git-network.ts`); both deploy scripts build only `main` as GitHub has it, or a named rollback (`scripts/check-deploy-commit.sh`; gap 119)
+- [x] Review fixes: narrower log-line and time-limit rules, joined key texts, older settlements only under today's rules, "allow it" only for the reviewed commit, presetRules/sanitizeRules/HARD_STOPS no longer settled; "looked at, no effect" built but off
+- [ ] Person: say yes or no to switching on "looked at, no effect" (`NO_EFFECT_SETTLES`, `lib/must-ask/settle.ts`; a loosening)
+- [x] At the join with the alerts branch (gap 100 there): renumbered the guards' Known gaps 100-118 to 101-119, now `docs/security/known-gaps/101.md` to `119.md`, with every reference to them (decisions 0057 and 0062, `docs/security/must-ask.md`, the guards' lines in `docs/security/change-log.md`, gap 14)
 
 ## Unattended updates (operator, 2026-12-26)
 
@@ -1395,12 +848,12 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] Second round: while the updater waits, no merge, scheduled job, playbook run, workflow step or planning job starts (`lib/scheduler.ts`, `lib/integration.ts`, `lib/playbooks/runner.ts`, `lib/workflows/engine.ts`, `lib/plan-job.ts`; `tests/update-quiesce-gates.test.ts`)
 - [x] Second round: every step saved first and safe to repeat, the earlier version starts with the holds in its database, nothing_running, kept copies of failed versions, every pass reports (`scripts/host-updater.sh`; `tests/host-updater-crash.test.ts`, `tests/host-updater-crash-back.test.ts`)
 - [x] Second round: the first installation on the live server, step by step, with its own checkout (`docs/HOST_UPDATER.md`)
-- [ ] Join, at the merge with the alerts' and the guards' branches: the updater's Known gap 100 becomes 119 (`docs/security/threat-model.md` and the gap list in line 5 of `docs/security/change-log.md`); on this branch alone 119 would leave a skip that `tests/threat-model-gaps.test.ts` refuses
 - [x] Third round: the updater takes the newest ready commit of main that contains the deployed one when the tip is not ready, and a move of main keeps its wait (`scripts/host-updater.sh`; `tests/host-updater-moves.test.ts`)
 - [x] Third round: links read by position, the earlier version never started without its holds, failures reported before a deploy by hand, `hand_deploy_running`, copies counted after a failed rollback (`scripts/host-updater.sh`, `lib/host-updater/status.ts`; `tests/host-updater.test.ts`)
 - [x] Third round: the deploy checkout's `.env` is only a link to the live file (`ENV_FILE`), and a desktop notice says when no version runs (`scripts/host-updater.sh`; `tests/host-updater.test.ts`)
 - [x] Fourth round: the walk never takes a commit whose files main changed again, asks GitHub at most twice a pass and reports `github_unreachable` when GitHub fails during it; holds count only with `HOLD-ALL-OK`; `.env` checked before every container start (`scripts/host-updater.sh`, `scripts/hold-for-rollback.mjs`; `tests/host-updater-moves.test.ts`, `tests/host-updater.test.ts`, `tests/new-task-hold.test.ts`)
 - [x] Join: merged the join base 061501e2; the first install deploys the commit `main` is at on GitHub, as the guards' deploy commit check requires (`docs/HOST_UPDATER.md`)
+- [x] Join with the guards (4e70ecfc, which holds batch 1, the records work B7 and the guards): the updater's Known gap is `docs/security/known-gaps/120.md` (the alerts keep 100, the guards 101 to 119); its change-log line sits below B7's two lines in the frozen `docs/security/change-log.md`
 - [ ] Person: decide when to delete the saved copies of failed versions (`failed-*.sqlite`); the updater keeps them and the page shows their size
 
 ## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)

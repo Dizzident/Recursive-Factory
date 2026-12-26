@@ -44,13 +44,12 @@ import {
   setSessionPlan,
   transitionSessionStatus
 } from "@/lib/mock-db";
-import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
 import { askOwner } from "@/lib/playbooks/consult";
 import { reviewPlanWithOwners } from "@/lib/playbooks/owner-review";
 import { MAX_QUESTION_CHARS } from "@/lib/playbooks/owner-run";
 import { listPersonPlanApprovals } from "@/lib/playbooks/plan-decisions";
-import { consultPlanOwners, describeUnavailableOwners, isSensitivePath, needsPlanningConsult } from "@/lib/playbooks/plan-owners";
-import { PROJECT, clearBusyProject, clearQueuedTasks, setPolicy } from "./autonomy-helpers";
+import { SECURITY_RECORDS_ADVICE, consultPlanOwners, describeUnavailableOwners, isSensitivePath, needsPlanningConsult } from "@/lib/playbooks/plan-owners";
+import { PROJECT, clearBusyProject, clearQueuedTasks, legacyDocumentationTask, setPolicy } from "./autonomy-helpers";
 
 const SECRET = "sk-ant-abcdefghijklmnopqrstuvwx";
 const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
@@ -163,7 +162,7 @@ describe("which batches consult", () => {
     expect(run.owner?.asker).toEqual({ type: "dispatcher" });
   });
 
-  it("tells Security, and no other owner, that a Security builder instruction needs a change-log line", async () => {
+  it("tells Security, and no other owner, that agents write no change-log line and loosenings are named in the plan", async () => {
     owners();
     const fake = claude();
     const brief = `Change the sandbox in lib/project-user-runtime.ts and the schema in lib/mock-db.ts. ${"More detail. ".repeat(1000)}`;
@@ -172,11 +171,12 @@ describe("which batches consult", () => {
     const sent = (who: string) => listPlaybookRuns(owners()[who === "Security" ? "security" : "architect"].id).find((run) => run.owner?.kind === "consult")!.owner!.question!;
     const security = sent("Security");
     const [intro, work] = security.split("\n## Work\n");
-    expect(intro).toContain(`In a project that has \`docs/security/change-log.md\`: ${BUILDER_RULE_CHANGE_LOG} Do not advise that no line is needed.`);
+    expect(intro).toContain(SECURITY_RECORDS_ADVICE);
+    expect(intro).not.toMatch(/adds a line to `docs\/security\/change-log\.md`/);
     expect(work).toMatch(/…\[work truncated: \d+ more characters omitted\]$/);
     expect(security.length).toBeLessThanOrEqual(MAX_QUESTION_CHARS);
-    expect(fake.consults.find((input) => whoIs(input) === "Security")!.prompt).toContain(BUILDER_RULE_CHANGE_LOG);
-    expect(sent("Architect")).not.toContain(BUILDER_RULE_CHANGE_LOG);
+    expect(fake.consults.find((input) => whoIs(input) === "Security")!.prompt).toContain(SECURITY_RECORDS_ADVICE);
+    expect(sent("Architect")).not.toContain(SECURITY_RECORDS_ADVICE);
     expect(sent("Architect")).toContain("## Work\nChange the sandbox");
   });
 
@@ -185,7 +185,7 @@ describe("which batches consult", () => {
     const brief = "Change the sandbox in lib/project-user-runtime.ts and the schema in lib/mock-db.ts.";
     await consultPlanOwners({ projectId: PROJECT, brief, asker: "planner" }, { oneShot: claude().oneShot });
     const sent = (id: string) => listPlaybookRuns(id).find((run) => run.owner?.kind === "consult" && run.owner.question?.endsWith(brief))!.owner!.question!;
-    const added = `In a project that has \`docs/security/change-log.md\`: ${BUILDER_RULE_CHANGE_LOG} Do not advise that no line is needed.\n`;
+    const added = `${SECURITY_RECORDS_ADVICE}\n`;
     expect(sent(owners().security.id).replace(added, "")).toBe(sent(owners().architect.id));
   });
 
@@ -372,7 +372,8 @@ describe("documentation batches that touch the security documents", () => {
 
   it("does not treat the change log's append instruction as incomparable", async () => {
     const { security } = owners();
-    const task = docTask({ path: "docs/security/change-log.md", unifiedDiff: "(append one entry at the top of the list)" }, security.id);
+    // A task an older version filed: the frozen log is no longer filed as a task (decision 0060).
+    const task = legacyDocumentationTask({ projectId: PROJECT, ownerPlaybookId: security.id, runId: "p-legacy", title: "Planning doc legacy", proposedChange: "Update the document.", docChange: { files: [{ path: "docs/security/change-log.md", unifiedDiff: "(append one entry at the top of the list)" }], reason: "stale" } });
     const result = await launchBatch(PROJECT, [task], { planRunner: planner().planRunner, startAgent, owner: { oneShot: claude().oneShot } });
     expect(result).toMatchObject({ plan: "approved" });
   });

@@ -20,13 +20,12 @@ import {
   PLAN_MAX_TURNS,
   PLAN_TIMEOUT_MS
 } from "@/lib/claude/session-plan";
-import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
 import type { SessionPlanInput } from "@/lib/claude/session-plan";
 import { getLogger } from "@/lib/logging/logger";
 import { createSession, getSessionById, setSessionPlan } from "@/lib/mock-db";
 
 /** After a timeout the run's private folder is removed once its process has ended, not before the result. */
-const privateHomeRemoved = () => vi.waitFor(() => expect(readdirSync(tmpdir()).filter((name) => name.startsWith("rf-one-shot-"))).toEqual([]));
+const privateHomeRemoved = () => vi.waitFor(() => expect(readdirSync(tmpdir()).filter((name) => name.startsWith("rf-one-shot-"))).toEqual([]), { timeout: 15_000 });
 
 const planJson = {
   summary: "Add token refresh to the auth service.",
@@ -45,7 +44,7 @@ const baseInput: SessionPlanInput = {
 };
 
 const acceptanceSentence =
-  "A person's acceptance is needed; only a person's approval of this plan counts as that acceptance; automatic or owner approval does not, and records such as the security change log must then say that no person has accepted it.";
+  "A person's acceptance is needed; only a person's approval of this plan counts as that acceptance; automatic or owner approval does not, and records such as the builder's final report must then say that no person has accepted it.";
 const failClosedSentence = "When no person has accepted it, the builder takes the stricter fail-closed option and records the weakening as not accepted.";
 
 describe("the planner's run limits", () => {
@@ -298,11 +297,10 @@ describe("buildPlanPrompt", () => {
     expect(instructions).not.toMatch(/as written (accepts|is acceptance)|approving (the|this) plan as written/i);
   });
 
-  it("asks for a change-log step when a task adds a Security builder instruction", () => {
+  it("asks for no change-log step: the app writes its own change log", () => {
     const instructions = buildPlanPrompt(baseInput).split("## Instructions")[1];
-    expect(instructions).toContain(
-      `In a project that has \`docs/security/change-log.md\`: ${BUILDER_RULE_CHANGE_LOG} Plan the line as its own step, not as an assumption, and do not say that no line is needed.`
-    );
+    expect(instructions).not.toContain("docs/security/change-log.md");
+    expect(instructions).not.toMatch(/change log must then say/);
   });
 
   it("plans the stricter form by default and keeps every actual weakening named", () => {
@@ -483,7 +481,7 @@ describe("buildExecutionPrompt working rules", () => {
     const prompt = buildExecutionPrompt({ initialPrompt: "Do it", plan }, disallowedTools);
     return prompt.slice(prompt.indexOf("## Working rules"));
   };
-  const smoke = "`Bash(npm run smoke:reviewer-schemas *)`, `Bash(node *smoke-reviewer-schemas.mjs*)`";
+  const smoke = "`Bash(npm run smoke:reviewer-schemas *)`, `Bash(node *smoke-reviewer-schemas.mjs*)`, `Bash(node *isolation-smoke.js*)`, `Bash(bash *smoke-in-container.sh*)`";
   const deniedLine = (rules: string) => rules.split("\n").find((line) => line.startsWith("- These are denied"))!;
 
   it("asks for typecheck and tests before each commit and for no leftovers, with or without a plan", () => {

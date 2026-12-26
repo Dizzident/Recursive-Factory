@@ -21,7 +21,7 @@ const KEY_HEADER = `-----BEGIN ${"PRIVATE"} KEY-----`;
 const KEY_FOOTER = `-----END ${"PRIVATE"} KEY-----`;
 const POLICY = "docs/security/policy.md";
 const LOG = "docs/security/change-log.md";
-const APPROVE = { decision: "approve", summary: "Fine." };
+const APPROVE = { decision: "approve", summary: "Fine.", unnamedLoosenings: [] };
 const MARKER_RULE =
   '"[REDACTED]" in this material is the output of this app\'s redactor and may not be what the file says. Where you would report a marker as a code defect or a syntax error, do not send the work back for it: escalate and say that content is hidden. If your verdict depends on what it hides, say so and escalate. Do not guess, look for or repeat a hidden value.';
 const FILE_RULE =
@@ -339,6 +339,26 @@ describe("a plan's second review", () => {
     // The plan's cut is made once, so its marker states the true amount.
     expect(seen[0]).toContain("plan truncated: 61000 more characters omitted");
     expect(seen[0]).not.toContain("material truncated");
+  });
+});
+
+describe("an approval of a plan that lists what is made weaker", () => {
+  const question = (loosenings: unknown) => ({ kind: "ordinary", loosenings, hardStops: [] });
+  it.each<[string, unknown, string]>([
+    ["does not count when it does not call it harmless", question([{ what: "A limit is gone.", harmless: false, reason: "" }]), "needs_user"],
+    ["stands when it calls all of it harmless", question([{ what: "A limit is gone.", harmless: true, reason: "Nobody reaches it." }]), "approved"],
+    ["does not count when it says so in words", question("A limit is gone."), "needs_user"],
+    ["stands when it lists nothing", question([]), "approved"],
+    ["stands when it does not say", undefined, "approved"]
+  ])("%s", async (_name, given, status) => {
+    const owner = securityOwner();
+    const result = await reviewPlanWithOwners(
+      { projectId: PROJECT, sessionId: executingSession().id, planText: "Change a label.", brief: "b", riskReasons: [], objectors: [{ ownerId: owner.id, ownerName: owner.name, reasons: ["Say why."] }] },
+      { repoRoot: "/nonexistent", oneShot: async () => ({ ok: true, text: JSON.stringify({ ...APPROVE, question: given }), costUsd: 0.01 }) }
+    );
+    expect(result.status).toBe(status);
+    // Nothing for the app to revise the plan with: it is asked about.
+    if (status === "needs_user") expect(result).not.toHaveProperty("reasons");
   });
 });
 

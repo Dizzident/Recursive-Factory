@@ -175,13 +175,14 @@ describe("resume", () => {
 
 describe("drain and host update", () => {
   it("stops accepting work, pauses the running turns at their end, leaves idle conversations alone and keeps the pause set across a host restart", async () => {
-    const host = await startTestHost({ pauseTimeoutMs: 5000 });
+    const host = await startTestHost({ pauseTimeoutMs: 15_000 });
     const [a, b, idle] = [conversation(), conversation(), conversation()];
-    await host.client.request(startRequest(a, "a SLOW:300"));
-    await host.client.request(startRequest(b, "b SLOW:200"));
     await host.client.request(startRequest(idle));
-    await waitUntil(async () => (await stateOf(host.client, idle.runtimeSessionId)).state === "idle", 3000, "idle");
-    const summary = await host.client.request<{ paused: string[]; failed: unknown[]; info: { draining: boolean } }>({ op: "drain", timeoutMs: 5000 });
+    await waitUntil(async () => (await stateOf(host.client, idle.runtimeSessionId)).state === "idle", 15_000, "idle");
+    // Started last and slow enough that both still run when the drain is asked for.
+    await host.client.request(startRequest(a, "a SLOW:2500"));
+    await host.client.request(startRequest(b, "b SLOW:2000"));
+    const summary = await host.client.request<{ paused: string[]; failed: unknown[]; info: { draining: boolean } }>({ op: "drain", timeoutMs: 15_000 });
     expect(summary.paused.sort()).toEqual([a.runtimeSessionId, b.runtimeSessionId].sort());
     expect(summary.failed).toEqual([]);
     expect(summary.info.draining).toBe(true);

@@ -1,10 +1,10 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
 // The threat model has a Known gap that describes how the containers run. A failure here means those facts
-// changed: update that gap in docs/security/threat-model.md (and its change log) together with this test.
+// changed: update that gap in docs/security/known-gaps/ together with this test.
 
 const read = (path: string) => readFileSync(join(process.cwd(), path), "utf8");
 const dockerfile = read("Dockerfile");
@@ -68,9 +68,9 @@ describe("containers running as root (threat model Known gap)", () => {
     expect(differences(dockerfile, compose)).toEqual([]);
   });
 
-  it("is recorded under Known gaps", () => {
-    const gaps = read("docs/security/threat-model.md").split("\n## Known gaps\n")[1]?.split("\n## ")[0] ?? "";
-    const items = gaps.split(/^(?=\d+\.\s)/m);
+  it("is recorded as a known gap", () => {
+    const folder = join(process.cwd(), "docs/security/known-gaps");
+    const items = readdirSync(folder).filter((name) => name.endsWith(".md") && name !== "index.md").map((name) => readFileSync(join(folder, name), "utf8"));
     expect(items.filter((item) => item.replace(/^\d+\.\s+/, "").startsWith(GAP_TITLE))).toHaveLength(1);
   });
 

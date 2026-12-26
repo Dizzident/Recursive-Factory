@@ -1,6 +1,6 @@
 // The `disk_maintenance` job: the disk alert, leftover trash, then finished worktrees' node_modules. A step that fails
 // does not stop the others.
-import { checkDiskUsage } from "@/lib/maintenance/disk-alert";
+import { checkDiskUsage, noteCleanup } from "@/lib/maintenance/disk-alert";
 import type { DiskUsage } from "@/lib/maintenance/disk-alert";
 import { emptyTrash, sweepNodeModules } from "@/lib/maintenance/node-modules-sweep";
 import type { SweepDeps } from "@/lib/maintenance/node-modules-sweep";
@@ -14,12 +14,13 @@ const globalMaintenance = globalThis as typeof globalThis & { __rfDiskMaintenanc
 export async function runDiskMaintenance(deps: SweepDeps & { usage?: DiskUsage } = {}): Promise<boolean> {
   const context = logRequestStart(logger, { route: "job:disk_maintenance", method: "JOB" });
   let failed = 0;
-  const step = async (name: string, run: () => unknown) => {
+  const step = async <T>(name: string, run: () => T | Promise<T>): Promise<T | undefined> => {
     try {
-      await run();
+      return await run();
     } catch (error) {
       failed += 1;
       logRequestError(logger, context, error, { step: name });
+      return undefined;
     }
   };
   // Before the busy check: a long cleanup must not silence the alert.
@@ -30,8 +31,9 @@ export async function runDiskMaintenance(deps: SweepDeps & { usage?: DiskUsage }
   }
   globalMaintenance.__rfDiskMaintenanceBusy = true;
   try {
-    await step("trash", () => emptyTrash(deps));
-    await step("node_modules", () => sweepNodeModules(deps));
+    const emptied = await step("trash", () => emptyTrash(deps));
+    const swept = await step("node_modules", () => sweepNodeModules(deps));
+    await step("disk_notice", () => noteCleanup((emptied ?? 0) + (swept?.length ?? 0)));
   } finally {
     globalMaintenance.__rfDiskMaintenanceBusy = false;
     logRequestEnd(logger, context, failed ? 500 : 200, { failedSteps: failed });

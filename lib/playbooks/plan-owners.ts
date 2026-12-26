@@ -9,7 +9,6 @@ import { join } from "node:path";
 import { assessPlanRisk } from "@/lib/autonomy/policy";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
 import { askOwner, listConsultableOwners } from "@/lib/playbooks/consult";
 import { ownersForPlan } from "@/lib/playbooks/owner-review";
 import { UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
@@ -129,11 +128,15 @@ function buildQuestion(brief: string, paths: readonly string[], riskReasons: rea
   return withWork(`${intro}\n`, intro.length, brief);
 }
 
-/** The same question with the change-log sentence above the work, which is capped again to make room for it. */
+/** What replaces the change-log line agents once wrote (decision 0060), so that no consult advises one. */
+export const SECURITY_RECORDS_ADVICE =
+  "Agents write no change-log line: the app records each merge in its own change log and refuses a change to `docs/security/change-log.md`, which is frozen. Advise naming every loosening in the plan's `loosenings` instead, and say which of them need a person's acceptance.";
+
+/** The same question with the records sentence above the work, which is capped again to make room for it. */
 function buildSecurityQuestion(brief: string, paths: readonly string[], riskReasons: readonly string[]): ConsultQuestion {
   const heading = "\n\n## Work\n";
   const before = `${questionIntro(paths, riskReasons)}\n`.slice(0, -heading.length);
-  const intro = `${before}\nIn a project that has \`docs/security/change-log.md\`: ${BUILDER_RULE_CHANGE_LOG} Do not advise that no line is needed.${heading}`;
+  const intro = `${before}\n${SECURITY_RECORDS_ADVICE}${heading}`;
   return withWork(intro, intro.length, brief);
 }
 

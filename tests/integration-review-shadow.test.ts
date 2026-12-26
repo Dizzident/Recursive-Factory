@@ -142,7 +142,7 @@ function owners() {
   const seen: ClaudeOneShotInput[] = [];
   const oneShot = async (input: ClaudeOneShotInput) => {
     seen.push(input);
-    return { ok: true as const, text: JSON.stringify({ decision: "approve", summary: "Fine." }), costUsd: 0.01 };
+    return { ok: true as const, text: JSON.stringify({ decision: "approve", summary: "Fine.", unnamedLoosenings: [] }), costUsd: 0.01 };
   };
   return { seen, oneShot };
 }
@@ -348,8 +348,8 @@ describe("what stands against reuse, the owners asked all the same", () => {
     await expectAsked(reviewed({ [field]: "" }), [REASON.noRecord]);
   });
 
-  it("work held before", async () => {
-    const trial = reviewed();
+  it("work held before, that a person accepted since", async () => {
+    const trial = reviewed({ personAccepted: true });
     patchSession(trial.id, { integrationState: { status: "queued", queuedAt: new Date().toISOString(), attempts: 0, personMustAccept: true } as never });
     // Held work is looked at only after a person accepted this commit.
     const { item } = requestDecision({ projectId: PROJECT, dedupeKey: `accept:${trial.id}:t`, title: "t", question: "?", context: "", options: [], ruleId: "owner_review", action: { type: "accept_work", sessionId: trial.id, reviewedCommit: git(shared(), "rev-parse", BRANCH) } });
@@ -416,9 +416,11 @@ describe("what stands against reuse, the owners asked all the same", () => {
   it.each([
     ["a document", "docs/notes/rule.md", [REASON.baseRuleFile]],
     ["the change log", "docs/security/change-log.md", [REASON.baseRuleFile, REASON.baseOwnerArea]],
+    ["a generated index", "docs/decisions/index.md", []],
     ["AGENTS.md", "AGENTS.md", [REASON.baseRuleFile]],
     ["a nested CLAUDE.md", "sub/CLAUDE.md", [REASON.baseRuleFile]],
-    ["attributes", "sub/.gitattributes", [REASON.baseRuleFile, REASON.baseProtected]],
+    // A protected file brings in Security (decision 0060), so it is in an owner's area too.
+    ["attributes", "sub/.gitattributes", [REASON.baseRuleFile, REASON.baseProtected, REASON.baseOwnerArea]],
     ["a protected file", PROTECTED, [REASON.baseProtected, REASON.baseOwnerArea]],
     ["an owner's area", "lib/auth/other.ts", [REASON.baseOwnerArea]]
   ])("a base that changed %s", async (_name, file, reasons) => {

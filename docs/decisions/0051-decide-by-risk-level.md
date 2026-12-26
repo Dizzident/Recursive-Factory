@@ -9,7 +9,7 @@ This record changes no code and puts nothing into force. No person has accepted 
 
 The project owner (a person, in chat, 2026-12-25 about 20:40 UTC) set the goal: the factory should understand its user's intent well enough to run as independently as possible. On a new project it only needs to learn that intent and store it as part of what the orchestrator and the owners are told, each passing the relevant parts on to those under them. The source reflection of task it-962 reports 152 questions to a person for 40 merged sessions (85 owner reviews, 34 hard stops) and 13 merges combined by hand; these counts were not re-measured. It names as needless the word "weaken" in a change-log line, cut review material and a one-line change to a protected file. The goal accepts no particular weakening.
 
-Today no code gives a change one of these levels, and there is no intent document (a search of `lib`, `docs` and `tests` for one found none). Three gates decide whether a person is asked: the plan gate (`reviewBatchPlan` and `gatePlanWithoutReview`, `lib/autonomy/dispatcher.ts`), finished work (`concludeFinishedTurn`, `lib/autonomy/finished-work.ts`) and the merge review (`reviewMergedChange`, `lib/integration-review.ts:149`).
+Today no code gives a change one of these levels, and there is no intent document (a search of `lib`, `docs` and `tests` for one found none). Three gates decide whether a person is asked: the plan gate (`reviewBatchPlan` and `gatePlanWithoutReview`, `lib/autonomy/dispatcher.ts`), finished work (`concludeFinishedTurn`, `lib/autonomy/finished-work.ts`) and the merge review (`reviewMergedChange`, `lib/integration-review.ts:156`).
 
 ## Decision
 
@@ -35,7 +35,7 @@ Trivial acceptance runs only after the weakening check and the hard stops of pol
 
 The host safety list holds rules, not a list of files. So the set is this fixed list, spelled out in the level code. A change to any of them asks a person.
 
-- Every path `diffHardStopPaths` returns (`lib/playbooks/owner-review.ts:168-185`): `GATE_CODE_FILES` (`lib/autonomy/policy.ts:418-463`), `docs/security/policy.md`, `docs/security/host-safety-list.md`, `lib/autonomy/policy-store.ts`, `lib/autonomy/policy-intent.ts`, `lib/autonomy/hard-stops.ts`, `lib/autonomy/dispatcher.ts`, `lib/playbooks/owner-review.ts`, `lib/playbooks/builder-instructions.ts`, `lib/playbooks/instruction-gate.ts`, `lib/workflows/templates.ts`, `lib/workflows/loosening.ts`, `lib/integration-review.ts`, `screens/**` and any `.gitattributes`.
+- Every path `diffHardStopPaths` returns (`lib/playbooks/owner-review.ts:193-208`): `GATE_CODE_FILES` (`lib/autonomy/policy.ts:419-482`), `docs/security/policy.md`, `docs/security/host-safety-list.md`, `lib/autonomy/policy-store.ts`, `lib/autonomy/policy-intent.ts`, `lib/autonomy/hard-stops.ts`, `lib/autonomy/dispatcher.ts`, `lib/playbooks/owner-review.ts`, `lib/playbooks/builder-instructions.ts`, `lib/playbooks/instruction-gate.ts`, `lib/workflows/templates.ts`, `lib/workflows/loosening.ts`, `lib/integration-review.ts`, `screens/**` and any `.gitattributes`.
 - Session deny rules `lib/claude/claude-session.ts`, and any `.claude/settings*.json` (the repository has none today).
 - Project users `lib/project-user-runtime.ts`.
 - `scripts/container-entrypoint.sh` and `docker-compose.yml`.
@@ -167,7 +167,7 @@ Not fully closed; each slice adds its own to `../security/threat-model.md`:
 
 ### Slice 1: Level model, recorded and not enforced
 
-Changes: new `lib/autonomy/risk-level.ts` computes the app's floor with a reason per rule, reusing `diffHardStopPaths`, `changesGateCode` and `classifyDiffPolicyChange`, and holds the protected set. It is added to `GATE_CODE_FILES`, to Security's `reviewPaths` and to `SECURITY_CODE_FILES` (`lib/playbooks/owner-review.ts:331`). The three gates compute and store the level on the session. No outcome changes, also when the computation throws (stored as unknown). The level is stored and not logged, and not put through `recordAutopilotEvent`; if a level field is logged, that is a logging change that asks a person.
+Changes: new `lib/autonomy/risk-level.ts` computes the app's floor with a reason per rule, reusing `diffHardStopPaths`, `changesGateCode` and `classifyDiffPolicyChange`, and holds the protected set. It is added to `GATE_CODE_FILES`, to Security's `reviewPaths` and to `SECURITY_CODE_FILES` (`lib/playbooks/owner-review.ts:360`). The three gates compute and store the level on the session. No outcome changes, also when the computation throws (stored as unknown). The level is stored and not logged, and not put through `recordAutopilotEvent`; if a level field is logged, that is a logging change that asks a person.
 
 Files: `lib/autonomy/risk-level.ts`, `lib/autonomy/policy.ts`, `lib/playbooks/owner-review.ts`, `lib/playbooks/owner-templates.ts`, `lib/autonomy/dispatcher.ts`, `lib/autonomy/finished-work.ts`, `lib/integration-review.ts`, `lib/types.ts`, `tests/risk-level.test.ts`, `docs/security/policy.md`, `docs/security/threat-model.md`, `docs/security/change-log.md`, `docs/architecture/flows.md`, `IMPLEMENTATION_PLAN.md`.
 
@@ -177,7 +177,7 @@ Owner documents: policy §1 (the new gate-code file), threat model, flows. Chang
 
 ### Slice 2: Intent document storage and page
 
-Changes: versioned intent record per project; save and person-only accept actions with the checks of "Access to the intent document"; page; data upgrade one above the version on the base (34 today, `lib/mock-db.ts:155`); size bound and redaction; removal when the project is deleted. The new module joins `GATE_CODE_FILES`. The deletion cleanup changes what deleting does, so this slice asks a person under the deletion stop; it is not `mentions_only` and not trivial. It also asks under the access stop. It lists a protected file, so owners can clear no stop. If a person does not approve, nothing of this slice is built, slices 3 and 7 stay unbuilt and nothing passes as moderate.
+Changes: versioned intent record per project; save and person-only accept actions with the checks of "Access to the intent document"; page; data upgrade one above the version on the base (`CURRENT_DATA_SCHEMA_VERSION`, `lib/mock-db.ts`); size bound and redaction; removal when the project is deleted. The new module joins `GATE_CODE_FILES`. The deletion cleanup changes what deleting does, so this slice asks a person under the deletion stop; it is not `mentions_only` and not trivial. It also asks under the access stop. It lists a protected file, so owners can clear no stop. If a person does not approve, nothing of this slice is built, slices 3 and 7 stay unbuilt and nothing passes as moderate.
 
 Files: `lib/project-intent.ts`, `lib/mock-db.ts`, `lib/types.ts`, `scripts/run-data-upgrades.mjs`, `lib/autonomy/policy.ts`, `app/(workspace)/projects/[projectId]/intent/page.tsx`, `app/(workspace)/projects/[projectId]/intent/actions.ts`, `app/(workspace)/projects/[projectId]/autonomy/page.tsx`, `tests/project-intent.test.ts`, `docs/architecture/data-model.md`, `docs/security/policy.md`, `docs/security/threat-model.md`, `docs/security/change-log.md`, `IMPLEMENTATION_PLAN.md`.
 

@@ -5,6 +5,7 @@ import { execFile, spawn, spawnSync } from "node:child_process";
 
 import { readProjectClaudeOAuthToken } from "@/lib/claude/oauth-token-store";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { assertNoForcedPush } from "@/lib/must-ask/push-guard";
 import { buildMaintenanceEnv } from "@/lib/maintenance-command";
 import { createProjectFile, emptyProjectFolder } from "@/lib/project-files";
 import { resolveSourceCodeRoot, resolveUserHomeRoot } from "@/lib/runtime-paths";
@@ -291,6 +292,8 @@ export interface RunAsProjectUserInput {
   stdoutFd?: number;
   /** Kills the command after this long. Without it there is no limit. */
   timeoutMs?: number;
+  /** The command fails when it prints more. Without it Node's own limit of 1 MiB applies. */
+  maxOutputBytes?: number;
 }
 
 export function resolveProjectUnixIdentity(projectId: string): ProjectUnixIdentity {
@@ -400,6 +403,7 @@ export function runAsProjectUser(input: RunAsProjectUserInput): {
     gid: identity.gid,
     input: input.input,
     ...(input.timeoutMs === undefined ? {} : { timeout: input.timeoutMs, killSignal: "SIGKILL" as const }),
+    ...(input.maxOutputBytes === undefined ? {} : { maxBuffer: input.maxOutputBytes }),
     ...(input.stdoutFd === undefined ? {} : { stdio: ["pipe", input.stdoutFd, "pipe"] as const })
   });
   return {
@@ -450,7 +454,8 @@ export function resolveGitNetworkIdentity(): { uid: number; gid: number; separat
 
 /**
  * Runs `git` (nothing else) as the git user with an environment built from scratch. The key travels only in that
- * environment, never in the arguments. Callers are lib/git-network.ts; its cwd is never a project checkout.
+ * environment, never in the arguments. Callers are lib/git-network.ts; its cwd is never a project checkout. A forced
+ * push is refused here, whoever asks for it.
  */
 export function runAsGitNetworkUser(input: {
   args: string[];
@@ -460,6 +465,7 @@ export function runAsGitNetworkUser(input: {
   input?: string;
   stdoutFd?: number;
 }): { status: number | null; stdout: string; stderr: string; error?: Error } {
+  assertNoForcedPush(input.args);
   const identity = resolveGitNetworkIdentity();
   const env: Record<string, string> = {};
   for (const name of GIT_NETWORK_ENV_NAMES) {

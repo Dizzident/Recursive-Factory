@@ -7,7 +7,7 @@ import { getAttentionItem, getSessionById, listPlaybooks } from "@/lib/mock-db";
 import { CLOSED_SENTENCES } from "@/lib/session-status";
 import { isSlotReserved } from "@/lib/parallel/capacity";
 import { QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
-import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, withIntegrationRequests } from "@/lib/playbooks/owner-review";
+import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, settleWeakeningByOwners, withIntegrationRequests } from "@/lib/playbooks/owner-review";
 import { REVIEW_METHOD, reviewUnlessUnchanged } from "@/lib/playbooks/review-reuse";
 import type { ChangeSet, OwnerDecisionSummary, OwnerGateResult, PreviousRound } from "@/lib/playbooks/owner-review";
 import { claimPlanning, releasePlanningClaims } from "@/lib/workflows/planning-claims";
@@ -16,7 +16,7 @@ import { listThread } from "@/lib/workflows/thread";
 import { ancestorsOf } from "@/lib/workflows/validate";
 import type { DeliveryBag } from "@/lib/workflows/delivery";
 import type { StepContext, StepHandler, StepResult } from "@/lib/workflows/engine";
-import type { StepDefinition, ThreadMessage } from "@/lib/workflows/types";
+import type { StepDefinition, StepState, ThreadMessage } from "@/lib/workflows/types";
 import type { JudgedChange, Session } from "@/lib/types";
 
 /** An unexpected error fails the step and is rethrown to whoever called into the pipeline. */
@@ -72,6 +72,8 @@ export const plan = guarded(async ({ run, deps }, bag) => {
   const planned = await planBatch(run.projectId, bag.launch.tasks, deps.dispatch, bag.launch.hooks);
   if (!planned.ok) {
     bag.launchResult = planned.result;
+    // Held since the batch was chosen: no plan was tried, so none failed.
+    if (planned.result.heldBack) return { status: "skipped", detail: planned.reason, endRun: true };
     return { status: "done", outcome: "failed", summary: planned.reason };
   }
   updateRun(run.id, (fresh) => void (fresh.subject.sessionId = planned.session.id));
@@ -185,7 +187,7 @@ export const checks = guarded(async (context, bag) => {
   return {
     status: "done",
     outcome: "pass",
-    summary: `${inspection.commitsAhead} commit(s) on ${inspection.branch || "(unknown)"}; ${inspection.clean ? "clean" : "unsaved changes"}; type check ${result("typecheck")}; tests ${result("tests")}; lint ${result("lint")}.`,
+    summary: `${inspection.commitsUnknown ? "an unknown number of" : inspection.commitsAhead} commit(s) on ${inspection.branch || "(unknown)"}; ${inspection.clean ? "clean" : "unsaved changes"}; type check ${result("typecheck")}; tests ${result("tests")}; lint ${result("lint")}.`,
     data
   };
 });
@@ -251,7 +253,7 @@ export const ownerReview = guarded(async (context, bag) => {
   const securityReviews = run.steps.some((entry) => entry.uses === "delivery.owner_review" && entry.params?.templateKey === "security-owner" && upstream.has(entry.id));
   const skip = securityReviews ? { sessionId, change, log: selects(step.params?.templateKey, "architect-owner") } : undefined;
   const ownSteps = new Set<string>(OWN_STEP_KEYS.filter((key) => hasOwnReviewStep(run.steps, key)));
-  const matches = ownerMatches(run.projectId, change.files, skip).filter((match) => selects(step.params?.templateKey, (match.playbook as { templateKey?: string }).templateKey, ownSteps));
+  const matches = ownerMatches(run.projectId, change.files, skip, sessionId).filter((match) => selects(step.params?.templateKey, (match.playbook as { templateKey?: string }).templateKey, ownSteps));
   if (!matches.length) return { status: "skipped", detail: `${step.role}: nothing in the change needs this review.`, silent: true };
   const decisions: OwnerDecisionSummary[] = [];
   // The plan step says the plan's text, which its planner wrote: reviewers get what a person said from the records only.
@@ -268,13 +270,23 @@ export const ownerReview = guarded(async (context, bag) => {
     outcome: combined.status === "changes_requested" ? "request_changes" : combined.status === "escalate" ? "escalate" : "pass",
     summary: decisions.map((decision) => `${decision.ownerName} ${decision.decision.replace("_", " ")}: ${decision.summary}`).join("\n"),
     reasons: combined.status === "changes_requested" ? combined.reasons : undefined,
-    data: { method: REVIEW_METHOD, decisions, files: change.files, judged: change.judged, runIds: decisions.flatMap((decision) => decision.passRunIds ?? decision.runId ?? []) }
+    data: { method: REVIEW_METHOD, decisions, files: change.files, judged: change.judged, mustAskFree: change.mustAskFree === true, runIds: decisions.flatMap((decision) => decision.passRunIds ?? decision.runId ?? []) }
   };
 });
 
 function sameJudged(judged: ReadonlyArray<JudgedChange | undefined>): JudgedChange | undefined {
   const [first] = judged;
   return first && judged.every((other) => other?.commit === first.commit && other.tree === first.tree && other.from === first.from) ? first : undefined;
+}
+
+/**
+ * Whether an owner review step gave its owner's answer, or was not needed: one that was blocked, cancelled, failed or has
+ * not finished is an owner who did not answer, so the owners settle no loosening (policy.md section 7).
+ */
+export function ownerAnswered(state: Pick<StepState, "status" | "skip" | "outcome"> | undefined): boolean {
+  if (!state) return false;
+  if (state.status === "skipped") return state.skip === "not_needed" || state.skip === "unavailable";
+  return state.status === "done" && state.outcome !== "failed";
 }
 
 export const acceptance = guarded(async (context, bag) => {
@@ -291,14 +303,20 @@ export const acceptance = guarded(async (context, bag) => {
   const decisions: OwnerDecisionSummary[] = [];
   const files = new Set<string>();
   let unreadable = false;
+  // Whether every review read a change that does nothing on the must-ask list that no person answered.
+  let mustAskFree = true;
+  // Whether every owner review upstream gave its answer: one that was blocked, cancelled or failed is an owner who did not.
+  let everyOwnerAnswered = true;
   // What each owner step judged; the reviews only count as approval of one commit when all judged the same.
   const judged: Array<JudgedChange | undefined> = [];
   // Where "*others" stands in for the Quality Manager, a blocked or cancelled one leaves it unasked too.
   const standsIn = !hasOwnReviewStep(context.run.steps, QUALITY_MANAGER_TEMPLATE_KEY) && listPlaybooks({ projectIds: [context.run.projectId] }).some((playbook) => playbook.templateKey === QUALITY_MANAGER_TEMPLATE_KEY);
   for (const review of reviews) {
-    const data = review.state.data as { decisions?: OwnerDecisionSummary[]; files?: string[]; unreadable?: boolean; judged?: JudgedChange } | undefined;
+    const data = review.state.data as { decisions?: OwnerDecisionSummary[]; files?: string[]; unreadable?: boolean; judged?: JudgedChange; mustAskFree?: boolean } | undefined;
     if (data?.decisions?.length) judged.push(data.judged);
+    if (data?.decisions?.length && data.mustAskFree !== true) mustAskFree = false;
     unreadable ||= Boolean(data?.unreadable);
+    if (!ownerAnswered(review.state)) everyOwnerAnswered = false;
     decisions.push(...(data?.decisions ?? []));
     data?.files?.forEach((file) => files.add(file));
     // A review that crashed or ran out of budget is never an approval; nor is a UX or Quality review that was blocked or
@@ -310,8 +328,12 @@ export const acceptance = guarded(async (context, bag) => {
     }
   }
   // The same order whichever review finished first.
-  const order = ownerMatches(run.projectId, [...files]).map((match) => match.playbook.id);
+  const order = ownerMatches(run.projectId, [...files], undefined, sessionId).map((match) => match.playbook.id);
   decisions.sort((a, b) => order.indexOf(a.ownerId) - order.indexOf(b.ownerId));
+  // The owners settle a loosening Security judged not exploitable when none of them disagrees (policy.md section 7), and
+  // only about one commit that every review judged.
+  const one = sameJudged(judged);
+  if (!unreadable && everyOwnerAnswered) settleWeakeningByOwners(decisions, { projectId: run.projectId, sessionId, where: "Finished work", commit: one?.commit, mustAskFree: mustAskFree && Boolean(one) });
   const review: OwnerGateResult = unreadable
     ? { status: "escalate", decisions: [], summary: "The app could not read what this work changed, so the owners could not review it.", recommendation: "Look at the session's branch yourself." }
     : decisions.length

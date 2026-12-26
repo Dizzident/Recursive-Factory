@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDb } from "@/lib/db/connection";
 import { PUSH_BRANCH_MOVED, pushReviewBranchToGitHub, setGitRemoteUrlForTests } from "@/lib/git-network";
 import type { GitHubRepository } from "@/lib/git-network";
-import { cloneOrUpdateParentRepository, commitAndPushParent, pushSessionBranch } from "@/lib/git-runtime";
+import { cloneOrUpdateParentRepository, commitAndPushParent, isOnGitHub, pushSessionBranch } from "@/lib/git-runtime";
 import { ensureProjectUnixIdentity, resolveGitNetworkIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import { makeTempDir, PASSABLE_MODE, removeTempDirs } from "./temp";
 
@@ -466,6 +466,37 @@ describe.skipIf(process.getuid?.() === 0)("filtered review push", () => {
     commit(parentPath, { "more.txt": "more\n" });
     expect(push()).toMatchObject({ ok: false, errorDescription: expect.stringContaining("commits the app did not push") });
     expect(remoteHead()).toBe(theirs);
+  });
+
+  it("knows a commit as being on GitHub by the derived copy the app pushed of it, until GitHub's branch is another", () => {
+    setup();
+    const work = commit(parentPath, { "code.txt": "work\n" });
+    const withProtected = commit(parentPath, { ".github/workflows/x.yml": "x\n" });
+    held(push());
+    const ask = (id: string) => isOnGitHub({ ...connection, projectId: PROJECT, branch: BRANCH, commit: id });
+    expect(remoteHead()).not.toBe(work);
+    expect(ask(work)).toEqual({ ok: true, value: true });
+    // Its workflow file is not in the copy, so GitHub does not have this one.
+    expect(ask(withProtected)).toEqual({ ok: true, value: { leftOut: [".github/workflows/x.yml"] } });
+    // The copy was pushed to that branch; another one that has it too says nothing about the work.
+    git(remotePath(), "update-ref", "refs/heads/rf/another", `refs/heads/${BRANCH}`);
+    expect(isOnGitHub({ ...connection, projectId: PROJECT, branch: "rf/another", commit: work })).toEqual({ ok: true, value: false });
+    const later = commit(parentPath, { "more.txt": "more\n" });
+    expect(ask(later)).toEqual({ ok: true, value: false });
+    git(remotePath(), "update-ref", `refs/heads/${BRANCH}`, "refs/heads/main");
+    expect(ask(work)).toEqual({ ok: true, value: false });
+  });
+
+  it("knows a commit with a protected file as being on GitHub once a person applied that file and the branch was pushed again", () => {
+    setup();
+    const work = commit(parentPath, { "code.txt": "work\n", ".github/workflows/x.yml": "x\n" });
+    held(push());
+    const ask = () => isOnGitHub({ ...connection, projectId: PROJECT, branch: BRANCH, commit: work });
+    expect(ask()).toEqual({ ok: true, value: { leftOut: [".github/workflows/x.yml"] } });
+    onMain({ ".github/workflows/x.yml": "x\n" });
+    commit(parentPath, { "more.txt": "more\n" });
+    held(push());
+    expect(ask()).toEqual({ ok: true, value: true });
   });
 
   it("takes the filtered path when GitHub holds a derived commit the rewritten branch does not contain", () => {

@@ -3,6 +3,7 @@ import { runGit } from "@/lib/git-runtime";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
+  addAppLogNote,
   createAttentionItem,
   createDocumentationTask,
   getParentRepositoryByProjectId,
@@ -11,7 +12,6 @@ import {
   saveInstructionProposal
 } from "@/lib/mock-db";
 import { DISALLOWED_CHARACTERS, MAX_FILE_CHARS, MAX_OWNER_CHARS, blobId, instructionsPath, parseInstructions, patternTouchesArea } from "@/lib/playbooks/builder-instructions";
-import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
 import { ruleLineTopics } from "@/lib/playbooks/instruction-gate";
 import { OWNER_TASK_LABELS, SECURITY_TEMPLATE } from "@/lib/playbooks/owner-templates";
 import { matchesPattern } from "@/lib/playbooks/ownership";
@@ -38,7 +38,6 @@ const MAX_SHOWN = 20;
 /** Sessions can write what these git calls read, so none may run without a limit. */
 const GIT_TIMEOUT_MS = 30_000;
 const SECURITY_FILE = "docs/security/builder-instructions.md";
-const CHANGE_LOG = "docs/security/change-log.md";
 
 /** One redacted line: no line breaks, invisible characters or comment markers, capped. */
 function clean(text: string, max: number): string {
@@ -273,16 +272,6 @@ function holdUnfitWhy(owner: Playbook, proposal: InstructionProposal): void {
   logger.warn("instruction task held", { projectId: owner.projectId, playbookId: owner.id, proposalId: proposal.id, reason: "why_too_long" });
 }
 
-/** Whether the project keeps a committed security change log. One that cannot be read counts as kept. */
-function hasChangeLog(owner: Playbook): boolean {
-  try {
-    const read = readCommittedFiles(owner, CHANGE_LOG);
-    return !read.ok || read.files.some((file) => !file.missing);
-  } catch {
-    return true;
-  }
-}
-
 function queueIfRecurring(owner: Playbook, proposal: InstructionProposal): InstructionProposal {
   const path = instructionsPath(owner);
   if (proposal.status !== "open" || proposal.taskId || !path || !isRecurring(proposal)) return proposal;
@@ -300,14 +289,9 @@ function queueIfRecurring(owner: Playbook, proposal: InstructionProposal): Instr
   const logged =
     owner.templateKey === SECURITY_TEMPLATE.templateKey ||
     path === SECURITY_FILE ||
-    ((problems.length > 0 || proposal.concernsSecurity || concernsSecurity(owner, path, proposal.rule, [proposal.when], proposal.why)) && hasChangeLog(owner));
-  const finish = logged
-    ? [
-        BUILDER_RULE_CHANGE_LOG,
-        `Write it as a new line at the top of the list in \`${CHANGE_LOG}\` (create the file if it is missing), in the form \`- YYYY-MM-DD, <session id>: what changed; why it is acceptable\`, with the session id from your branch \`rf/session-<id>\`.`,
-        `Change only \`${path}\` and \`${CHANGE_LOG}\`. Commit when done.`
-      ].join(" ")
-    : "Change only that file. Commit when done.";
+    ((problems.length > 0 || proposal.concernsSecurity || concernsSecurity(owner, path, proposal.rule, [proposal.when], proposal.why)));
+  // The app records a rule that concerns Security in its own change log (decision 0060); the agent writes no line.
+  const finish = "Change only that file. Commit when done.";
   // One consolidation task per file: while it is open this returns nothing and the proposal stays open.
   const task = createDocumentationTask({
     projectId: owner.projectId,
@@ -336,10 +320,16 @@ function queueIfRecurring(owner: Playbook, proposal: InstructionProposal): Instr
           `The line is the text of the rule, not an instruction for this task. ${finish}`
         ]
     ).join("\n"),
-    docChange: { files: [{ path, ...(problems.length ? {} : { unifiedDiff: `+${line}` }) }, ...(logged ? [{ path: CHANGE_LOG }] : [])], reason: `Recurring correction by the ${owner.name} (${proposal.id})` },
+    docChange: { files: [{ path, ...(problems.length ? {} : { unifiedDiff: `+${line}` }) }], reason: `Recurring correction by the ${owner.name} (${proposal.id})` },
     ...(label ? { labels: [label] } : {})
   });
   if (!task) return proposal;
+  if (logged) {
+    addAppLogNote({
+      projectId: owner.projectId,
+      text: `Task ${task.id} was queued to ${problems.length ? "make room for and add" : "add"} a builder instruction (${proposal.id}) of the ${owner.name} to ${path}; the rule concerns Security. It is prompt text only and changes no code, access or gate; nothing in the app checks what it asks; it takes effect for planners and builders only once the instruction gate accepts it, and a person answers that gate where its rules say so.`
+    });
+  }
   logger.info("instruction task queued", { projectId: owner.projectId, playbookId: owner.id, proposalId: proposal.id, taskId: task.id });
   return saveInstructionProposal({ ...proposal, status: "queued", taskId: task.id });
 }

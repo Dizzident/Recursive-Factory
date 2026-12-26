@@ -25,8 +25,10 @@ import { setDispatchPauseAction } from "@/app/(workspace)/projects/[projectId]/a
 import AutonomyPage from "@/app/(workspace)/projects/[projectId]/autonomy/page";
 import PipelinePage from "@/app/(workspace)/improvement-pipeline/page";
 import { loginWithInternalOAuth } from "@/lib/auth";
-import { areNewTasksHeld, getDispatchPause, getNewTaskHold, holdNewTasks, isDispatchPaused, pauseDispatch } from "@/lib/dispatch/pause";
-import { createProject, writeMetadataValue } from "@/lib/mock-db";
+import { areNewTasksHeld, getDispatchPause, getNewTaskHold, holdNewTasks, isDispatchPaused, pauseDispatch, releaseNewTasks } from "@/lib/dispatch/pause";
+import { createImprovementTaskFromPlaybook, createProject, patchImprovementTask, writeMetadataValue } from "@/lib/mock-db";
+import { dispatchProject } from "@/lib/autonomy/dispatcher";
+import { clearQueuedTasks } from "./autonomy-helpers";
 
 const PROJECT = "p-recursive-core";
 
@@ -90,6 +92,30 @@ describe("hold new tasks", () => {
     expect(areNewTasksHeld(outside)).toBe(true);
   });
 
+  it("the queue page says why a slice waits, and that a question is open only while one is", async () => {
+    await signIn("admin");
+    clearQueuedTasks();
+    const slice = (number: number) => {
+      const made = createImprovementTaskFromPlaybook({ projectId: PROJECT, sourceSessionId: "s-x", title: `Slice ${number}`, detail: "d", recommendation: "r" })!;
+      return patchImprovementTask(made.id, { design: { fromTaskId: "it-design", slice: number, record: "docs/decisions/x.md" } as never })!.id;
+    };
+    const [one, two] = [slice(1), slice(2)];
+    const shown = async () => renderToStaticMarkup(await PipelinePage({ searchParams: Promise.resolve({ filter: "queued", taskId: two }) }));
+    expect(await shown()).toContain(`Waiting for slice 1 of the same design (${one})`);
+    patchImprovementTask(one, { dispatchState: "declined" });
+    holdNewTasks(PROJECT, "rework");
+    await dispatchProject(PROJECT);
+    expect(await shown()).toContain("Waiting for slice 1 of the same design, which will not be merged by itself");
+    expect(await shown()).not.toContain("An open question asks");
+    expect(await shown()).toContain("Nothing starts until you decide whether to go on without it.");
+    releaseNewTasks(PROJECT);
+    await dispatchProject(PROJECT);
+    expect(await shown()).toContain("An open question asks whether to go on without it.");
+    patchImprovementTask(two, { dispatchState: "declined" });
+    expect(await shown()).toContain("This task was turned down, so nothing starts it.");
+    expect(await shown()).not.toContain("An open question asks");
+  });
+
   it("shows a hold on the queue page to the project's members only", async () => {
     const outside = createProject({ name: "Outside", description: "o", githubOrg: "acme", createdByUserId: "u-nobody" }).id;
     const queue = async () => renderToStaticMarkup(await PipelinePage({ searchParams: Promise.resolve({}) }));
@@ -129,7 +155,7 @@ describe("pause new work", () => {
     const html = await page();
     expect(html).not.toContain(">Resume<");
     expect(html).toContain("Only an administrator of this project can change this.");
-    expect(await page({ error: "pause_forbidden" })).toContain("Only an administrator of this project can pause or resume new work.");
+    expect(await page({ error: "pause_forbidden" })).toContain("Only an administrator of this project can pause, resume, hold or release.");
     expect(html).toContain("New work is paused");
   });
 

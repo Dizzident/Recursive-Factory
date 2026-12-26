@@ -15,6 +15,8 @@ import {
 } from "@/lib/git-runtime";
 import type { GitRuntimeMode, RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
 import { deleteDerivedRecordsForProject, deleteDerivedRecordsForRepository } from "@/lib/git-derived-records";
+import { isAppWrittenPath } from "@/lib/records/app-written";
+import { describeDocChange } from "@/lib/playbooks/doc-change";
 import { removeGitMirrors, type GitHubRepository } from "@/lib/git-network";
 
 import { demoNow, seededIso } from "@/lib/demo-seed";
@@ -25,7 +27,12 @@ import { deploymentPathOverrides, resolveRuntimeDataRoot, resolveSourceCodeRoot,
 import { decryptSecret, encryptSecret, type EncryptedSecret } from "@/lib/security/secrets";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { REDACTED } from "@/lib/logging/redaction-patterns";
-import { redactText } from "@/lib/playbooks/text";
+import { allowedMustAsk } from "@/lib/must-ask/answers";
+import upgradeLosses from "@/lib/must-ask/upgrade-losses.json";
+import { lossesFingerprint } from "@/lib/must-ask/upgrade-losses";
+import { backUpBeforeUpgrade, guardUpgradeStep } from "@/lib/must-ask/upgrade-guard";
+import { mayBeCut, withoutNumbers } from "@/lib/notices/same-condition";
+import { inQuotes, redactLines, redactText } from "@/lib/playbooks/text";
 import { DEFAULT_ROLE_MODEL, modelChoiceErrors } from "@/lib/claude/models";
 import { NEW_PLAYBOOK_COSTS, normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
@@ -55,6 +62,7 @@ import type {
   Agent,
   AttentionItem,
   AttentionVersion,
+  NoticeEvent,
   ChangeVersion,
   ClaudeUsageRecord,
   ReflectionRun,
@@ -590,6 +598,9 @@ export const mainMoveRecordedKey = (projectId: string) => `main_move_recorded:${
 
 /** Metadata key of the carried acceptances a daily digest has listed (lib/autonomy/skipped-questions.ts). */
 export const carriedDigestKey = (projectId: string) => `carried_acceptance_digest:${projectId}`;
+/** The day the door to main last asked about waiting work, and the undos the owner asked for (lib/must-ask/main-door.ts). */
+export const mainDoorDayKey = (projectId: string) => `must-ask:main-door-day:${projectId}`;
+export const mainDoorRevertsKey = (projectId: string) => `must-ask:reverts:${projectId}`;
 
 /** `sourceSessionId` of tasks the CI watch raises. Their text quotes CI logs, so fewer people see it. */
 export const CI_WATCH_SOURCE = "ci-watch";
@@ -1031,6 +1042,39 @@ function getSecret(settingKey: string): string | undefined {
     logger.warn("stored secret unreadable with the current APP_ENCRYPTION_KEY; re-enter it", { settingKey, error: serializeError(error) });
     return undefined;
   }
+}
+
+/** A stored value and whether it can be decrypted. Names only: neither the value nor anything about it. */
+export interface StoredSecretState {
+  kind: "setting" | "github";
+  /** The setting's key, or the GitHub organisation. */
+  name: string;
+  /** The account that holds the GitHub connection. */
+  userId?: string;
+  readable: boolean;
+}
+
+/**
+ * Tries to decrypt every stored setting and GitHub token and says which could be read; the decrypted text is dropped at
+ * once. Throws when encryption itself does not work here (for example no key), so that is not taken for a bad record.
+ */
+export function listStoredSecretStates(): StoredSecretState[] {
+  if (decryptSecret(encryptSecret("self-test")) !== "self-test") throw new Error("Encryption does not work.");
+  const readable = (secret: EncryptedSecret) => {
+    try {
+      decryptSecret(secret);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const settings = db().prepare("SELECT setting_key, ciphertext, iv, auth_tag, version FROM secure_settings ORDER BY setting_key").all() as Array<{ setting_key: string; ciphertext: string; iv: string; auth_tag: string; version: number }>;
+  return [
+    ...settings.map((row): StoredSecretState => ({ kind: "setting", name: row.setting_key, readable: readable({ ciphertext: row.ciphertext, iv: row.iv, authTag: row.auth_tag, version: row.version }) })),
+    ...listRecords<StoredGithubAuthorization>(TYPE_GITHUB_AUTH).flatMap((stored): StoredSecretState[] =>
+      stored.accessTokenEncrypted ? [{ kind: "github", name: stored.githubOrg, userId: stored.userId, readable: readable(stored.accessTokenEncrypted) }] : []
+    )
+  ];
 }
 
 function syncParentRepository(project: Project): void {
@@ -2175,6 +2219,14 @@ function applyUpgradeStep(fromVersion: number): void {
   throw new Error(`No upgrade path defined from schema version ${fromVersion}.`);
 }
 
+/** Whether a person said yes, in this app's own project, to exactly what the list enters for this step, and nothing else is gone. */
+function personAllowedUpgrade(stepName: string, losses: string[]): boolean {
+  const entered = (upgradeLosses as Record<string, string[] | undefined>)[stepName] ?? [];
+  if (!losses.every((loss) => entered.includes(loss))) return false;
+  const asked = listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).filter(({ projectId }) => projectId === TEMPLATE_PROJECT_ID);
+  return allowedMustAsk(asked).some(({ fingerprint }) => fingerprint === lossesFingerprint(stepName, entered));
+}
+
 export function runDataUpgrades(): void {
   ensureMetadataTableExists();
   const targetVersion = parseSchemaVersion(CURRENT_DATA_SCHEMA_VERSION);
@@ -2188,6 +2240,8 @@ export function runDataUpgrades(): void {
   if (readVersion() === targetVersion) {
     return;
   }
+  const backup = backUpBeforeUpgrade(db(), targetVersion);
+  if (backup) logger.info("database copied before its upgrade", { path: backup, toVersion: targetVersion });
 
   // Several processes can open a database that is behind: the build's page-data workers share one new file, and the
   // app and the agent host share the live one. Each step runs with the write lock held (an immediate transaction) and
@@ -2198,7 +2252,7 @@ export function runDataUpgrades(): void {
     if (currentVersion >= targetVersion) {
       return false;
     }
-    applyUpgradeStep(currentVersion);
+    guardUpgradeStep(db(), currentVersion + 1, () => applyUpgradeStep(currentVersion), personAllowedUpgrade);
     setMetadata(METADATA_DATA_SCHEMA_VERSION, String(currentVersion + 1));
     return true;
   });
@@ -2212,12 +2266,18 @@ export function getDataSchemaVersionForTests(): string | undefined {
   return getMetadata(METADATA_DATA_SCHEMA_VERSION);
 }
 
+/** The operator's account is never a person's, whatever its record says: an update of the data could have changed it. */
+function withFixedKind(user: User): User {
+  return user.id === OPERATOR_USER_ID && user.kind !== "operator" ? { ...user, kind: "operator" } : user;
+}
+
 export function listUsers(): User[] {
-  return listRecords<User>(TYPE_USER);
+  return listRecords<User>(TYPE_USER).map(withFixedKind);
 }
 
 export function getUserById(userId: string): User | undefined {
-  return getRecord<User>(TYPE_USER, userId);
+  const user = getRecord<User>(TYPE_USER, userId);
+  return user && withFixedKind(user);
 }
 
 /** The operator's or a delegate's account: it never signs in, holds no session or token and no GitHub connection. */
@@ -4512,7 +4572,7 @@ export function authenticateInternalUser(identifier: string, password: string): 
 
 /** Changes a person's role. The operator's and a delegate's access is fixed, so theirs is left as it is (undefined). */
 export function updateUserRole(userId: string, role: UserRole): User | undefined {
-  const user = getRecord<User>(TYPE_USER, userId);
+  const user = getUserById(userId);
   if (!user || user.kind !== "person") {
     return undefined;
   }
@@ -4584,7 +4644,7 @@ export function changeUserPassword(input: {
   currentPassword: string;
   newPassword: string;
 }): { ok: true } | { ok: false; error: "user_not_found" | "invalid_current_password" | "password_too_short" | "password_unchanged" | "password_is_default" } {
-  const user = getRecord<User>(TYPE_USER, input.userId);
+  const user = getUserById(input.userId);
   if (!user || !user.active) {
     return { ok: false, error: "user_not_found" };
   }
@@ -4605,7 +4665,7 @@ export function changeUserPassword(input: {
 }
 
 export function deactivateUser(userId: string): User | undefined {
-  const user = getRecord<User>(TYPE_USER, userId);
+  const user = getUserById(userId);
   if (!user) {
     return undefined;
   }
@@ -5150,6 +5210,8 @@ function deletePlaybookDataForProject(projectId: string): void {
   deleteMetadata(integrationHeadKey(projectId));
   deleteMetadata(mainMoveKey(projectId));
   deleteMetadata(mainMoveRecordedKey(projectId));
+  deleteMetadata(mainDoorDayKey(projectId));
+  deleteMetadata(mainDoorRevertsKey(projectId));
   for (const playbook of listPlaybooks({ projectIds: [projectId] })) {
     deletePlaybook(playbook.id);
   }
@@ -5190,6 +5252,10 @@ function deleteAutonomyDataForProject(projectId: string, sessionIds: Set<string>
   if (!options?.keepAudit) {
     for (const entry of listRecords<AutopilotAuditEntry>(TYPE_AUTOPILOT_AUDIT).filter((row) => row.projectId === projectId)) {
       deleteRecord(TYPE_AUTOPILOT_AUDIT, entry.id);
+    }
+    // The app's change log goes with the audit list, and is kept with it.
+    for (const type of ["app_log_entry", "app_log_note"]) {
+      for (const row of listRecords<{ id: string; projectId: string }>(type).filter((entry) => entry.projectId === projectId)) deleteRecord(type, row.id);
     }
   }
   deleteRecord(TYPE_INTERVENTION_POLICY, projectId);
@@ -5451,6 +5517,14 @@ export function listAttentionItems(filter?: { projectIds?: string[]; status?: At
     .sort((a, b) => severityRank[a.severity] - severityRank[b.severity] || (b.textUpdatedAt ?? b.createdAt).localeCompare(a.textUpdatedAt ?? a.createdAt));
 }
 
+/** The project's open notices, most severe first, without decisions; closed ones are not even read. */
+export function listOpenNotices(projectId: string): AttentionItem[] {
+  const rows = db()
+    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'attention_item' AND ${field("status")} = 'open' AND ${field("projectId")} = ? AND COALESCE(${field("kind")}, 'info') <> 'decision' ORDER BY ${ATTENTION_RANK} DESC, r.created_at DESC`)
+    .all(projectId) as Row[];
+  return rows.map(parseJson<AttentionItem>);
+}
+
 /**
  * Attention items visible to a user: admins see every project, others the projects they are a member of. Items flagged
  * `membersOnly` are shown to project members only, administrators included.
@@ -5462,7 +5536,7 @@ export function listAttentionItemsForUser(userId: string, status?: AttentionItem
   }
   const memberOf = new Set(listProjectsForUser(userId).map((project) => project.id));
   const projectIds = user.role === "admin" ? undefined : Array.from(memberOf);
-  return listAttentionItems({ projectIds, status }).filter((item) => !item.membersOnly || memberOf.has(item.projectId));
+  return listAttentionItems({ projectIds, status }).filter((item) => (!item.membersOnly || memberOf.has(item.projectId)) && !item.rollupId);
 }
 
 export function countOpenAttentionForUser(userId: string): number {
@@ -5473,6 +5547,14 @@ export function countOpenAttentionForUser(userId: string): number {
 export const RUN_FAILURE_RECOMMENDATION = "Open the run to see what happened; raise the budget or timeout if it was cut off.";
 /** The same for the digest the app composes when the orchestrator's report has none. */
 export const APP_DIGEST_RECOMMENDATION = "Open the run report for the details.";
+
+/** Keys of the notices that list what is over a playbook's number of open notices (lib/notices/rollup.ts). */
+export const ROLLUP_KEY_PREFIX = "agent-notices/";
+
+/** All of the changes, or none when one throws. */
+export function inTransaction<T>(work: () => T): T {
+  return db().transaction(work)();
+}
 
 const MAX_EARLIER_VERSIONS = 10;
 const MAX_VERSION_RECOMMENDATION_CHARS = 500;
@@ -5502,10 +5584,82 @@ function earlierVersion(item: AttentionItem): AttentionVersion {
   };
 }
 
-/** A closed item keeps its counts and shown wording, not the earlier ones. */
+/** A closed item keeps its counts and shown wording, not the earlier ones; a keyed one keeps them for its return, and later reports stay. */
 function withoutHistory(item: AttentionItem): AttentionItem {
-  const { history: _history, seenRunIds: _seenRunIds, ...rest } = item;
-  return rest;
+  if (item.key) return item;
+  const { history, seenRunIds: _seenRunIds, ...rest } = item;
+  // A later report was never the shown text, so the closed item would not hold its words anywhere else.
+  const reports = history?.filter((version) => version.joined) ?? [];
+  return reports.length ? { ...rest, history: reports } : rest;
+}
+
+const MAX_NOTICE_EVENTS = 20;
+
+/** Adds to what happened to a notice. */
+export function withNoticeEvent(item: AttentionItem, event: NoticeEvent): AttentionItem {
+  return { ...item, events: [...(item.events ?? []), event].slice(-MAX_NOTICE_EVENTS) };
+}
+
+/** A closed notice whose condition came back: open again, with the record of how it was closed. */
+export function reopenedNotice(item: AttentionItem, severity: AttentionItem["severity"], by: string, at: string): AttentionItem {
+  const { closed, acknowledgedByUserId: _closedBy, clearSince: _clearSince, clearedAt: _clearedAt, ...rest } = item;
+  const was = closed ? `It was closed on ${closed.at.slice(0, 16).replace("T", " ")} UTC (${closed.reason})` : `It was ${item.status} on ${item.updatedAt.slice(0, 16).replace("T", " ")} UTC`;
+  return withNoticeEvent(
+    { ...rest, status: "open", severity, textUpdatedAt: at, updatedAt: at },
+    { at, what: "reopened", by, note: `${was} and was ${item.severity} then.` }
+  );
+}
+
+/**
+ * When a notice holds too many texts: first the older of two that differ only in numbers goes, then the oldest of the
+ * least severe, and never the last one. `versionCount` still counts it, so the page can say how many are left out.
+ */
+function keptTexts(history: AttentionVersion[]): AttentionVersion[] {
+  const kept = [...history];
+  const rank = { info: 0, warning: 1, critical: 2 } as const;
+  const words = (version: AttentionVersion) => withoutNumbers(`${version.title}\n${version.detail}\n${version.recommendation ?? ""}`);
+  while (kept.length > MAX_EARLIER_VERSIONS) {
+    const older = kept.findIndex((version, index) => kept.slice(index + 1).some((later) => words(later) === words(version)));
+    const least = Math.min(...kept.slice(0, -1).map((version) => rank[version.severity]));
+    kept.splice(older >= 0 ? older : kept.findIndex((version) => rank[version.severity] === least), 1);
+  }
+  return kept;
+}
+
+/**
+ * One more report of an open notice by the playbook that filed it. The title, description and advice shown stay, and a more
+ * severe report raises the severity. A report that says word for word the same is only counted; any other goes into the
+ * history with its source, and the page shows it. Where redaction or a length limit changed one of the texts, the words
+ * that differ may be gone, so it is not taken for the same.
+ */
+export function addReport(
+  item: AttentionItem,
+  report: Pick<AttentionVersion, "title" | "detail" | "recommendation" | "severity" | "link" | "sourceRunId"> & { high?: boolean },
+  at: string
+): AttentionItem {
+  const given = { title: report.title.trim(), detail: report.detail, recommendation: report.recommendation ?? "" };
+  const title = redactText(given.title).slice(0, MAX_ATTENTION_TITLE_CHARS);
+  const detail = redactText(given.detail);
+  const recommendation = redactText(given.recommendation);
+  const changed = title !== given.title || detail !== given.detail || recommendation !== given.recommendation || mayBeCut(given);
+  const says = (version: Pick<AttentionVersion, "title" | "detail" | "recommendation">) =>
+    !changed &&
+    !`${version.title}${version.detail}${version.recommendation ?? ""}`.includes(REDACTED) &&
+    version.title.toLowerCase() === title.toLowerCase() &&
+    version.detail === detail &&
+    (version.recommendation ?? "") === recommendation;
+  const rank = { info: 0, warning: 1, critical: 2 } as const;
+  const seen = item.seenRunIds ?? (item.sourceRunId ? [item.sourceRunId] : []);
+  let next: AttentionItem = { ...item, ...(report.high ? { high: true } : {}), updatedAt: at };
+  if (report.sourceRunId === undefined || !seen.includes(report.sourceRunId)) {
+    next = { ...next, seenCount: (item.seenCount ?? 1) + 1, lastSeenAt: at, ...(report.sourceRunId ? { seenRunIds: [...seen, report.sourceRunId].slice(-MAX_SEEN_RUN_IDS) } : {}) };
+  }
+  if (rank[report.severity] > rank[item.severity]) {
+    next = withNoticeEvent({ ...next, severity: report.severity }, { at, what: "raised", by: item.sourcePlaybookId ?? "app", note: `From ${item.severity} to ${report.severity}, by the report ${inQuotes(title, MAX_ATTENTION_TITLE_CHARS)}${report.sourceRunId ? ` of ${report.sourceRunId}` : ""}.` });
+  }
+  if (says(item) || item.history?.some((version) => version.joined && says(version))) return next;
+  const version = earlierVersion({ ...item, title, detail, recommendation, severity: report.severity, link: report.link, sourceRunId: report.sourceRunId, textRedacted: true, textUpdatedAt: at });
+  return { ...next, textUpdatedAt: at, versionCount: (item.versionCount ?? 1) + 1, history: keptTexts([...(item.history ?? []), { ...version, joined: true }]) };
 }
 
 /** A condition key: lowercase words separated by `/`, at most 64 characters, that redaction leaves as it is. */
@@ -5525,10 +5679,14 @@ const MAX_ATTENTION_KEY_CHARS = 64;
  * A playbook's refresh shows the newest text and keeps the replaced one in `history`; the app's own keyless alerts (no
  * `sourcePlaybookId`) are overwritten as before. `createdAt` stays and severity never drops.
  *
- * `key` and `adoptItemId` are for the disk alert (`lib/maintenance/disk-alert.ts`) and are ignored on a playbook's call
+ * `key` is for the disk alert (`lib/maintenance/disk-alert.ts`) and the notice about a stored Claude login
+ * (`lib/claude/one-shot-login.ts`), `adoptItemId` for the disk alert. Both are ignored on a playbook's call
  * or an app notice. A keyed call never folds by title alone: it folds into the open app alert with the same key, or
  * into the keyless `adoptItemId` item with the same title, and keeps the replaced wording in `history`. A keyless call
  * never folds into a keyed item.
+ *
+ * A call that would have folded into an item the app itself closed (`cleared`) opens that item again, with what happened
+ * to it; so does a keyed call for the closed `reopenItemId` item with its key. Any other closed item stays closed.
  */
 export function createAttentionItem(input: {
   projectId: string;
@@ -5544,21 +5702,26 @@ export function createAttentionItem(input: {
   personOnly?: boolean;
   /** A notice the app raises for a playbook: the digest and a run that did not finish. */
   appNotice?: boolean;
+  /** The report rated it high. */
+  high?: boolean;
   /** The condition this alert reports; an invalid key is ignored. */
   key?: string;
   /** A keyless item from before keys existed that a keyed call takes over. */
   adoptItemId?: string;
+  /** The closed item with this call's key that opens again when none is open. */
+  reopenItemId?: string;
 }): { item: AttentionItem; created: boolean } {
   const timestamp = new Date().toISOString();
   const rawTitle = input.title.trim();
   const title = redactText(rawTitle).slice(0, MAX_ATTENTION_TITLE_CHARS);
-  const detail = redactText(input.detail);
+  const detail = input.appNotice ? redactLines(input.detail) : redactText(input.detail);
   const recommendation = input.recommendation === undefined ? undefined : redactText(input.recommendation);
   const fromPlaybook = Boolean(input.sourcePlaybookId);
   // Items stored before `appNotice` existed are known by the app's own title and advice together.
   const isNotice = (item: AttentionItem) =>
     Boolean(item.appNotice) ||
     ((item.recommendation === RUN_FAILURE_RECOMMENDATION || item.recommendation === APP_DIGEST_RECOMMENDATION) && /^(Playbook run did not finish: |Daily digest)/.test(item.title));
+  const ordinary = fromPlaybook && !input.appNotice;
   const wholeTitle = title === rawTitle && rawTitle.length < MAX_ATTENTION_TITLE_CHARS && !rawTitle.includes(REDACTED);
   const sameText = (item: AttentionItem) =>
     wholeTitle ||
@@ -5567,53 +5730,60 @@ export function createAttentionItem(input: {
     !fromPlaybook && !input.appNotice && input.key && input.key.length <= MAX_ATTENTION_KEY_CHARS && ATTENTION_KEY.test(input.key) && redactText(input.key) === input.key
       ? input.key
       : undefined;
-  const candidates = listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).filter(
+  const inScope = listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).filter(
     (item) =>
-      item.status === "open" &&
       item.kind !== "decision" &&
       item.projectId === input.projectId &&
       Boolean(item.membersOnly) === Boolean(input.membersOnly) &&
       Boolean(item.personOnly) === Boolean(input.personOnly)
   );
   const sameTitle = (item: AttentionItem) => item.title.toLowerCase() === title.toLowerCase();
+  const takes = (item: AttentionItem) => !item.key && item.sourcePlaybookId === input.sourcePlaybookId && (!fromPlaybook || (isNotice(item) === Boolean(input.appNotice) && sameText(item)));
   const ownAlert = (item: AttentionItem) => !item.sourcePlaybookId && !isNotice(item);
-  const duplicate = key
-    ? (candidates.find((item) => ownAlert(item) && item.key === key) ??
-      candidates.find((item) => item.id === input.adoptItemId && ownAlert(item) && !item.key && sameTitle(item)))
-    : candidates.find(
-        (item) =>
-          !item.key &&
-          sameTitle(item) &&
-          Boolean(item.sourcePlaybookId) === fromPlaybook &&
-          (!fromPlaybook || ((Boolean(input.appNotice) || !isNotice(item)) && sameText(item)))
-      );
-  if (duplicate) {
+  const matching = (candidates: AttentionItem[]) =>
+    key
+      ? (candidates.find((item) => ownAlert(item) && item.key === key) ??
+        candidates.find((item) => item.id === input.adoptItemId && ownAlert(item) && !item.key && sameTitle(item)))
+      : (candidates.find((item) => sameTitle(item) && takes(item)) ?? (ordinary ? candidates.find((item) => withoutNumbers(item.title) === withoutNumbers(title) && takes(item)) : undefined));
+  const duplicate = matching(inScope.filter((item) => item.status === "open"));
+  const returning = duplicate
+    ? undefined
+    : ((key ? inScope.find((item) => item.id === input.reopenItemId && ownAlert(item) && item.key === key) : undefined) ??
+      matching(inScope.filter((item) => item.status === "cleared").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))));
+  const earlier = duplicate ?? returning;
+  if (duplicate && ordinary) {
+    const joined = addReport(duplicate, { title: input.title, detail: input.detail, recommendation: input.recommendation, severity: input.severity, high: input.high, link: input.link, sourceRunId: input.sourceRunId }, timestamp);
+    upsertRecord(TYPE_ATTENTION_ITEM, joined.id, joined);
+    return { item: joined, created: false };
+  }
+  if (earlier) {
     const severityRank: Record<AttentionItem["severity"], number> = { info: 0, warning: 1, critical: 2 };
-    const severity = severityRank[input.severity] > severityRank[duplicate.severity] ? input.severity : duplicate.severity;
+    const severity = returning || severityRank[input.severity] > severityRank[earlier.severity] ? input.severity : earlier.severity;
+    const { clearSince: _clearSince, ...current } = returning ? reopenedNotice(returning, severity, input.sourcePlaybookId ?? "app", timestamp) : earlier;
     const refreshed: AttentionItem = {
-      ...duplicate,
+      ...current,
       severity,
       detail,
       recommendation,
-      link: input.link ?? duplicate.link,
-      sourceRunId: input.sourceRunId ?? duplicate.sourceRunId,
+      link: input.link ?? earlier.link,
+      sourceRunId: input.sourceRunId ?? earlier.sourceRunId,
       textRedacted: true,
       updatedAt: timestamp
     };
-    if (fromPlaybook || key) {
+    if (fromPlaybook || key || returning) {
       if (key) refreshed.key = key;
       if (input.appNotice) refreshed.appNotice = true;
-      if (title !== duplicate.title || detail !== duplicate.detail || recommendation !== duplicate.recommendation || severity !== duplicate.severity) {
+      if (title !== earlier.title || detail !== earlier.detail || recommendation !== earlier.recommendation || severity !== earlier.severity) {
         refreshed.title = title;
-        refreshed.history = [...(duplicate.history ?? []), earlierVersion(duplicate)].slice(-MAX_EARLIER_VERSIONS);
-        refreshed.versionCount = (duplicate.versionCount ?? 1) + 1;
+        refreshed.history = [...(earlier.history ?? []), earlierVersion(earlier)].slice(-MAX_EARLIER_VERSIONS);
+        refreshed.versionCount = (earlier.versionCount ?? 1) + 1;
         refreshed.textUpdatedAt = timestamp;
       }
     }
-    if (fromPlaybook) {
-      const seen = duplicate.seenRunIds ?? (duplicate.sourceRunId ? [duplicate.sourceRunId] : []);
+    if (fromPlaybook || returning) {
+      const seen = earlier.seenRunIds ?? (earlier.sourceRunId ? [earlier.sourceRunId] : []);
       if (!input.sourceRunId || !seen.includes(input.sourceRunId)) {
-        refreshed.seenCount = (duplicate.seenCount ?? 1) + 1;
+        refreshed.seenCount = (earlier.seenCount ?? 1) + 1;
         refreshed.lastSeenAt = timestamp;
         if (input.sourceRunId) refreshed.seenRunIds = [...seen, input.sourceRunId].slice(-MAX_SEEN_RUN_IDS);
       }
@@ -5634,6 +5804,7 @@ export function createAttentionItem(input: {
     ...(input.membersOnly ? { membersOnly: true } : {}),
     ...(input.personOnly ? { personOnly: true } : {}),
     ...(input.appNotice ? { appNotice: true } : {}),
+    ...(input.high ? { high: true } : {}),
     ...(key ? { key } : {}),
     textRedacted: true,
     ...(fromPlaybook && input.sourceRunId ? { seenRunIds: [input.sourceRunId] } : {}),
@@ -5648,15 +5819,44 @@ export function createAttentionItem(input: {
 export function resolveAttentionItem(itemId: string, status: "acknowledged" | "dismissed", userId: string): AttentionItem | undefined {
   const item = getAttentionItem(itemId);
   // Decision requests are answered (lib/autonomy/decisions.ts), never acknowledged or dismissed away.
-  if (!userId || !item || item.kind === "decision") {
+  // A rollup lists open notices that the inbox shows nowhere else: it closes only when they are gone.
+  if (!userId || !item || item.kind === "decision" || (item.key?.startsWith(ROLLUP_KEY_PREFIX) && listOpenNotices(item.projectId).some((listed) => listed.rollupId === item.id))) {
     return undefined;
   }
   if (item.personOnly && getUserById(userId)?.kind !== "person") {
     return undefined;
   }
-  const updated: AttentionItem = { ...withoutHistory(item), status, acknowledgedByUserId: userId, updatedAt: new Date().toISOString() };
+  const at = new Date().toISOString();
+  const reason = `${status} in the app`;
+  const updated: AttentionItem = withNoticeEvent(
+    { ...withoutHistory(item), rollupId: undefined, status, acknowledgedByUserId: userId, closed: { at, by: userId, reason }, updatedAt: at },
+    { at, what: "closed", by: userId, note: reason }
+  );
   upsertRecord(TYPE_ATTENTION_ITEM, itemId, updated);
   return updated;
+}
+
+/**
+ * The only way app code changes a stored notice outside `createAttentionItem` and a person's `resolveAttentionItem`
+ * (lib/notices/). It refuses, by throwing, a change to a decision, to what a notice is (project, origin, key, members-only
+ * flag, first date) or says (title, description, advice), a lower severity, opening a closed notice, any closed status
+ * but "cleared", and a closing with no reason.
+ */
+export function changeNotice(itemId: string, change: (item: AttentionItem) => AttentionItem | undefined): AttentionItem | undefined {
+  const item = getAttentionItem(itemId);
+  if (!item) return undefined;
+  if (item.kind === "decision") throw new Error("A decision is not a notice.");
+  const next = change(item);
+  if (!next) return undefined;
+  const fixed = ["id", "projectId", "kind", "decision", "key", "membersOnly", "personOnly", "sourcePlaybookId", "appNotice", "createdAt", "title", "detail", "recommendation"] as const;
+  if (fixed.some((field) => next[field] !== item[field])) throw new Error("A notice keeps what it is.");
+  const rank = { info: 0, warning: 1, critical: 2 } as const;
+  if (rank[next.severity] < rank[item.severity]) throw new Error("A notice's severity is not lowered.");
+  if (next.status !== item.status && !(next.status === "cleared" && item.status === "open" && next.closed?.by === "app" && next.closed.reason.trim())) {
+    throw new Error("The app closes an open notice only as cleared, with a reason.");
+  }
+  upsertRecord(TYPE_ATTENTION_ITEM, itemId, next);
+  return next;
 }
 
 /**
@@ -5666,7 +5866,21 @@ export function resolveAttentionItem(itemId: string, status: "acknowledged" | "d
 export function closeSystemAlert(itemId: string): void {
   const item = getAttentionItem(itemId);
   if (item?.membersOnly && item.kind !== "decision" && item.status === "open") {
-    upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...withoutHistory(item), status: "acknowledged", updatedAt: new Date().toISOString() });
+    const at = new Date().toISOString();
+    const reason = "The conversation it names is no longer paused.";
+    upsertRecord(
+      TYPE_ATTENTION_ITEM,
+      itemId,
+      withNoticeEvent({ ...withoutHistory(item), status: "acknowledged", closed: { at, by: "app", reason }, updatedAt: at }, { at, what: "closed", by: "app", note: reason })
+    );
+  }
+}
+
+/** System only: closes the project's open alert with this key, whose cause is gone, recording no user. Only the app's own alerts have a key. */
+export function closeKeyedAlert(projectId: string, key: string): void {
+  for (const item of listRecords<AttentionItem>(TYPE_ATTENTION_ITEM)) {
+    if (item.projectId !== projectId || item.key !== key || item.kind === "decision" || item.status !== "open") continue;
+    upsertRecord(TYPE_ATTENTION_ITEM, item.id, { ...withoutHistory(item), status: "acknowledged", updatedAt: new Date().toISOString() });
   }
 }
 
@@ -5773,6 +5987,37 @@ export function createDocumentationTask(input: {
   const title = input.title.trim().slice(0, 200);
   if (listOpenImprovementTasksForProject(input.projectId).some((task) => task.type === "documentation_update" && task.description.trim().toLowerCase() === title.toLowerCase())) {
     return undefined;
+  }
+  // Files only the app writes (decision 0060): a change to them would be refused at every merge, so it becomes a note for
+  // the app's change log instead, its text kept whole; the task keeps only the other files, and is not filed without any.
+  // A malformed change (no list of files) files as before; one that names a single file names it in `path`.
+  const listed: NonNullable<ImprovementTask["docChange"]>["files"] = Array.isArray(input.docChange.files)
+    ? input.docChange.files
+    : typeof (input.docChange as { path?: unknown }).path === "string"
+      ? [{ path: (input.docChange as unknown as { path: string }).path }]
+      : [];
+  const appWritten = listed.filter((file) => typeof file?.path === "string" && isAppWrittenPath(file.path));
+  if (appWritten.length) {
+    addAppLogNote({
+      projectId: input.projectId,
+      text: [
+        `An owner's documentation task (${input.ownerPlaybookId}, run ${input.runId}) proposed a change to ${appWritten.length === 1 ? "a file" : "files"} only the app writes, so that part was not filed as a task.`,
+        `Title: ${title}`,
+        `Reason: ${input.docChange.reason}`,
+        `Proposed change: ${input.proposedChange}`,
+        ...appWritten.map((file) => `${file.path}: ${file.unifiedDiff ?? file.content ?? "(no text given)"}`)
+      ].join("\n")
+    });
+    const rest = listed.filter((file) => !(typeof file?.path === "string" && isAppWrittenPath(file.path)));
+    if (!rest.length) return undefined;
+    const docChange = { ...input.docChange, files: rest };
+    // A brief made from the files is made again without them, so it does not still ask for them.
+    const brief = input.proposedChange === describeDocChange(input.docChange) ? describeDocChange(docChange) : input.proposedChange;
+    input = {
+      ...input,
+      docChange,
+      proposedChange: `${brief}\n\nThe app left out ${appWritten.map((file) => file.path).join(", ")}: only the app writes ${appWritten.length === 1 ? "it" : "them"}, so do not change ${appWritten.length === 1 ? "it" : "them"}; the proposed text is kept in a note for its change log.`
+    };
   }
   const timestamp = new Date().toISOString();
   const task: ImprovementTask = {
@@ -6376,7 +6621,7 @@ export function clearRoleSettingsFailures(projectId: string, role: ModelRole, mo
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "carriedEscalations" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "carriedEscalations" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt" | "reportedLoosenings">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
@@ -6879,7 +7124,9 @@ function attentionSegment(scope: ListScope, filters: AttentionListFilters, order
   whereEquals(where, field("severity"), filters.type);
   if (filters.kind) add(where, `COALESCE(${field("kind")}, 'info') ${filters.kind === "decision" ? "=" : "<>"} 'decision'`);
   whereCreated(where, filters);
-  whereSearch(where, filters, [field("title"), field("detail"), field("recommendation")]);
+  whereSearch(where, filters, [field("title"), field("detail"), field("recommendation"), "r.id", field("rollupId")]);
+  // What a rollup lists is counted and shown as that one notice, and found by a search or by its own severity.
+  if (!filters.q && !filters.type) add(where, `${field("rollupId")} IS NULL`);
   segment.keys = [{ sql: ATTENTION_RANK, desc: true, shape: "n" }, { sql: ATTENTION_CHANGED, desc: true, shape: "s" }, CREATED_DESC[1]!];
   return segment;
 }
@@ -6887,6 +7134,20 @@ function attentionSegment(scope: ListScope, filters: AttentionListFilters, order
 /** Most severe first, then newest; an item whose text a repeat changed counts from that change. */
 export function pageAttentionItems(scope: ListScope, filters: AttentionListFilters, page: PageRequest): Page<AttentionItem> {
   return pageSegments([attentionSegment(scope, filters, true)], page, parseJson<AttentionItem>);
+}
+
+/** Every open notice with a key, which only the app's own have, in the viewer's scope; there are few, so they are not paged. */
+export function listOpenAppNotices(scope: ListScope): AttentionItem[] {
+  const segment = attentionSegment(scope, { status: "open", kind: "info" }, true);
+  add(segment.where, `${field("key")} IS NOT NULL`);
+  const items: AttentionItem[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = pageSegments([segment], { limit: 100, cursor }, parseJson<AttentionItem>);
+    items.push(...page.items);
+    cursor = page.nextCursor;
+  } while (cursor);
+  return items;
 }
 
 export function countAttentionItems(scope: ListScope, filters: AttentionListFilters): number {
@@ -6960,7 +7221,7 @@ export const WHO_STOPS_DELEGATE = "Only a person or the operator can switch the 
 export const DELEGATE_NOT_ISOLATED = "The assistant's trial cannot start: its call would not be cut off from the project's files.";
 
 let delegateCallLacks: (() => readonly string[]) | undefined;
-/** Set by lib/delegate/isolation.ts, which this file cannot import. While nothing has set it, the trial cannot start. */
+/** Set by lib/delegate/isolation.ts, which this file cannot import. While nothing has set it, the trial cannot start. Not on globalThis on purpose: a second copy of this module without it refuses. */
 export function setDelegateIsolationCheck(missing: () => readonly string[]): void {
   delegateCallLacks = missing;
 }
@@ -7049,4 +7310,91 @@ export function resetDatabaseForTests(): void {
   db().prepare("DELETE FROM claude_permission_requests").run();
   db().prepare("DELETE FROM claude_runtime_sessions").run();
   initializeStorage();
+}
+
+// --- The app's own change log (lib/records, decision 0060): entries and notes, written by the app only ---
+
+const TYPE_APP_LOG_ENTRY = "app_log_entry";
+const TYPE_APP_LOG_NOTE = "app_log_note";
+
+/**
+ * One entry of the app's change log as the app rendered it. `pending`: rendered, not yet in a commit that rf/integration
+ * holds; `written`: in `recordCommit`, which the app moved rf/integration to; `not_landed`: the branch did not move to
+ * the commit that held it, so another entry describes that merge when it happens. `head` is where rf/integration was
+ * left (the record commit, or the merge when no record commit could be made).
+ */
+export interface AppLogEntryRecord {
+  id: string;
+  projectId: string;
+  sessionId?: string;
+  status: "pending" | "written" | "not_landed" | "database_only";
+  rendered: string;
+  mergeCommit?: string;
+  recordCommit?: string;
+  head?: string;
+  /** The notes this merge's commit writes (all its entries), saved on its own entry: once that landed, they never wait again. */
+  noteIds?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Facts for the next entry, in the app's own sentences; a note may quote text someone else wrote (a closed record task's
+ * change), which the entry then writes as an escaped value like any other.
+ */
+export interface AppLogNoteRecord {
+  id: string;
+  projectId: string;
+  sessionId?: string;
+  text: string;
+  /** The entry that wrote it; absent while it waits. */
+  entryId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function saveAppLogEntry(entry: Omit<AppLogEntryRecord, "createdAt" | "updatedAt">): AppLogEntryRecord {
+  const timestamp = new Date().toISOString();
+  const existing = getRecord<AppLogEntryRecord>(TYPE_APP_LOG_ENTRY, entry.id);
+  const saved: AppLogEntryRecord = { ...entry, createdAt: existing?.createdAt ?? timestamp, updatedAt: timestamp };
+  upsertRecord(TYPE_APP_LOG_ENTRY, saved.id, saved);
+  return saved;
+}
+
+/** Oldest first. */
+export function listAppLogEntries(projectId: string): AppLogEntryRecord[] {
+  return listRecords<AppLogEntryRecord>(TYPE_APP_LOG_ENTRY)
+    .filter((row) => row.projectId === projectId)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+}
+
+export function addAppLogNote(input: { projectId: string; sessionId?: string; text: string }): AppLogNoteRecord {
+  const timestamp = new Date().toISOString();
+  const note: AppLogNoteRecord = { id: `aln-${randomUUID()}`, projectId: input.projectId, ...(input.sessionId ? { sessionId: input.sessionId } : {}), text: input.text, createdAt: timestamp, updatedAt: timestamp };
+  upsertRecord(TYPE_APP_LOG_NOTE, note.id, note);
+  return note;
+}
+
+/** Oldest first; with `waiting`, only the notes no entry has written yet. */
+export function listAppLogNotes(projectId: string, options: { waiting?: boolean } = {}): AppLogNoteRecord[] {
+  return listRecords<AppLogNoteRecord>(TYPE_APP_LOG_NOTE)
+    .filter((row) => row.projectId === projectId && (!options.waiting || !row.entryId))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+}
+
+/** With `from`, only notes still marked for that entry change: another merge may have taken a note since. */
+export function markAppLogNotes(noteIds: readonly string[], entryId: string | undefined, from?: string): void {
+  for (const id of noteIds) {
+    const note = getRecord<AppLogNoteRecord>(TYPE_APP_LOG_NOTE, id);
+    if (note && (from === undefined || note.entryId === from)) upsertRecord(TYPE_APP_LOG_NOTE, id, { ...note, entryId, updatedAt: new Date().toISOString() });
+  }
+}
+
+/** Notes marked for entries that never landed wait again, for the next entry. */
+export function releaseAppLogNotes(projectId: string, entryIds: readonly string[]): void {
+  if (!entryIds.length) return;
+  const ids = new Set(entryIds);
+  for (const note of listRecords<AppLogNoteRecord>(TYPE_APP_LOG_NOTE).filter((entry) => entry.projectId === projectId && entry.entryId && ids.has(entry.entryId))) {
+    upsertRecord(TYPE_APP_LOG_NOTE, note.id, { ...note, entryId: undefined, updatedAt: new Date().toISOString() });
+  }
 }

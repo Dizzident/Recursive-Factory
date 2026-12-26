@@ -43,11 +43,21 @@ export function offerToDelegate(projectId: string): boolean {
   }
 }
 
+/** False also when the projects could not be read: the regular look asks again. */
 export function isDelegateTrialOnAnywhere(): boolean {
-  return listAllProjects().some((project) => isDelegateTrialOn(project.id));
+  return withProjects((projects) => projects.some((project) => isDelegateTrialOn(project.id))) ?? false;
 }
 
-/** The five-minute look at every project whose trial is on. */
+/** The five-minute look at every project whose trial is on. Never throws: after a call nothing would catch it. */
 export function offerToDelegateEverywhere(): number {
-  return listAllProjects().filter((project) => offerToDelegate(project.id)).length;
+  return withProjects((projects) => projects.filter((project) => offerToDelegate(project.id)).length) ?? 0;
+}
+
+function withProjects<T>(read: (projects: ReturnType<typeof listAllProjects>) => T): T | undefined {
+  try {
+    return read(listAllProjects());
+  } catch (error) {
+    logger.warn("could not look at the projects for the assistant's trial", { error: serializeError(error) });
+    return undefined;
+  }
 }

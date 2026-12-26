@@ -54,6 +54,7 @@ import { describePlanCap, generateSessionPlan, PLAN_MAX_BUDGET_USD, planFailureC
 import type { OneShotRunner, PlanCap, SessionPlanResult } from "@/lib/claude/session-plan";
 import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
+import { waitsForOwner } from "@/lib/must-ask/gate";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
 import { isPlanJobActive } from "@/lib/plan-job";
 import { MAX_MATERIAL_CHARS } from "@/lib/playbooks/owner-run";
@@ -291,7 +292,9 @@ export function startBlocker(session: Session): string | undefined {
     return describeCapacityShortfall(capacity);
   }
   const areas = sessionAreas(session);
-  const others = activeSessions(session.projectId, session.id);
+  // Finished work that waits for the owner may wait a day. Only work known to change the same code waits with it, and a
+  // file that several sessions may change at once (SHAREABLE_AREAS) does not count.
+  const others = activeSessions(session.projectId, session.id).filter((other) => !waitsForOwner(other) || sharesArea(areas, sessionAreas(other).filter((area) => !SHAREABLE_AREAS.has(area))));
   const conflict = firstConflict(areas, others.map((other) => sessionAreas(other)));
   if (conflict) {
     const other = others[conflict.index];
@@ -444,6 +447,8 @@ export type DispatchResult = (
   code?: ReasonCode;
   /** A moment the answer is known to change (a hold or a limit ends). */
   until?: string;
+  /** Held when the plan's turn came: nothing was started, and an approval used up for it is given back. */
+  heldBack?: true;
 };
 
 export function titleOfBatch(tasks: ImprovementTask[]): string {
@@ -454,7 +459,7 @@ export function titleOfBatch(tasks: ImprovementTask[]): string {
 
 /**
  * Why no plan may be made for these tasks now, whoever asks for it: the project holds new tasks, or a slice comes before
- * the slices it is built on (no full stop: it ends a sentence). `launchBatch` checks it before the spend check, on every path to a start.
+ * the slices it is built on (no full stop: it ends a sentence). `launchBatch` checks it before the spend check, on every path to a start, and `makePlan` once more when the plan's turn comes.
  */
 function startIsHeldBack(projectId: string, tasks: readonly ImprovementTask[]): { reason: string; code: ReasonCode } | undefined {
   if (areNewTasksHeld(projectId)) return { reason: NEW_TASKS_HELD_REASON.replace(/\.$/, ""), code: "tasks_held" };
@@ -530,13 +535,26 @@ export async function launchBatch(
       return askBatchSpend(projectId, tasks, spend);
     }
   }
+  const usedUp = new Map<string, ImprovementTask["startApproval"]>();
   for (const task of tasks) {
     if (task.askBeforeStart) incrementAutopilotCounter(askedStartKey(task.id));
     // Used by this start; one left from an earlier start is not this one's.
     const approval = getImprovementTask(task.id)?.startApproval;
+    if (approval?.unused) usedUp.set(task.id, approval);
     if (approval) patchImprovementTask(task.id, { startApproval: approval.unused ? { ...approval, unused: undefined } : undefined });
   }
-  return launchDelivery(projectId, tasks, deps, hooks);
+  const result = await launchDelivery(projectId, tasks, deps, hooks);
+  // Held when its turn came (`makePlan`): nothing was started, so the approval is as unused as before.
+  if (result.heldBack) {
+    for (const [id, startApproval] of usedUp) {
+      const task = getImprovementTask(id);
+      // Every answer about its start since then, "Not now" included, replaced or removed what was left: that one stands.
+      const left = task?.startApproval;
+      const unanswered = left?.text === startApproval!.text && left.by === startApproval!.by && left.policy === startApproval!.policy;
+      if (task?.status === "queued" && unanswered) patchImprovementTask(id, { startApproval });
+    }
+  }
+  return result;
 }
 
 /** What a plan says about its own risk, kept with the run so the later phases can reassess it after a restart. */
@@ -572,6 +590,8 @@ interface MadePlan {
   result: SessionPlanResult;
   /** Set when there is no plan because no copy of the code could be prepared. */
   noCheckout?: true;
+  /** Set when the tasks may not start any more now that their turn has come. */
+  heldBack?: NonNullable<ReturnType<typeof startIsHeldBack>>;
   owners?: PlanningOwners;
   priorWork?: PriorWorkReference[];
 }
@@ -624,6 +644,9 @@ function makePlan(
   const failed = (reason: string): MadePlan => ({ result: { ok: false, reason, authUnavailable: false } });
   // Plans run in their own lane of the background job queue, so they never wait behind long playbook runs.
   return runInPlanLane(`plan:${projectId}:${tasks.map((task) => task.id).join(",")}`, projectId, async (): Promise<MadePlan> => {
+    // Read again: the plan may have waited for others since the batch was chosen. A revision belongs to work under way.
+    const heldBack = revision ? undefined : startIsHeldBack(projectId, tasks);
+    if (heldBack) return { ...failed(heldBack.reason), heldBack };
     const held = roleModelHold(projectId, "planner");
     if (held) return { result: { ok: false, reason: held, authUnavailable: false, modelRefused: true } };
     // Prepared when the plan's turn comes, so it reads the latest accepted work.
@@ -767,7 +790,8 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
   const actor = autopilotActorUserId(projectId)!;
   const allowedOverBudget = tasks.every((task) => task.spendApprovedAt);
   const brief = buildSessionBrief(tasks);
-  const { result: planResult, noCheckout, owners, priorWork } = await makePlan(projectId, tasks, brief, deps);
+  const { result: planResult, noCheckout, heldBack, owners, priorWork } = await makePlan(projectId, tasks, brief, deps);
+  if (heldBack) return { ok: false, result: { status: "waiting", ...heldBack, heldBack: true }, reason: heldBack.reason };
   if (!planResult.ok && planResult.stoppedAtCap) {
     return { ok: false, result: afterPlanCap(projectId, taskIds, planResult.stoppedAtCap), reason: planResult.reason };
   }

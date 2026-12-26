@@ -4,14 +4,12 @@
  * offered. Reads records only; it changes nothing and answers nothing.
  */
 import { isQuestionKey } from "@/lib/autonomy/decision-keys";
-import { mustAskReason } from "@/lib/delegate/must-ask";
+import { MAX_QUESTION_CHARS, mustAskReason } from "@/lib/delegate/must-ask";
 import type { MustAskReason } from "@/lib/delegate/must-ask";
 import { getImprovementTask, getPlaybook, getSessionById, improvementTaskProjectId, listActiveDecisionRules, listPlaybookRunsForProject } from "@/lib/mock-db";
 import { quote, redactText } from "@/lib/playbooks/text";
 import type { AttentionItem, DecisionRecord, DelegateQuestionKind, ImprovementTask, OwnerVerdict, PlaybookRun, Session } from "@/lib/types";
 
-/** Longer material is not cut: the delegate would judge a part as if it were the whole. */
-export const MAX_QUESTION_CHARS = 100_000;
 /** A run stores at most this many file names (lib/playbooks/owner-review.ts): at the limit some may be missing. */
 const MAX_RUN_FILES = 50;
 
@@ -41,8 +39,7 @@ export function routineKind(decision: Pick<DecisionRecord, "action" | "ruleId" |
       return ruleId === "plan_approval" ? "plan_approval" : undefined;
     case "accept_work":
       return ruleId === "owner_review" && !action.instructionVersions?.length && !hasSafetyConcern(action) ? "send_back" : undefined;
-    case "integration_review":
-      return ruleId === "owner_review" ? "send_back" : undefined;
+    // Not a merge that was held: its question always says what a person does by hand, and one of its answers is a person's own statement.
     default:
       return undefined;
   }
@@ -109,11 +106,10 @@ function factsOf(item: AttentionItem, decision: DecisionRecord): Facts | undefin
     // The question quotes the plan it asks about.
     return item.detail.includes(session.plan) ? { tasks, session, reviews: lastPerOwner(ownerRuns(session, "plan_review", "")) } : undefined;
   }
-  // Reviews since the agent's last turn ended: those of this finished work, and of its merge.
+  // Reviews since the agent's last turn ended.
   const turn = session.agentTurn?.endedAt;
   if (!turn) return undefined;
   if (action.type === "accept_work" && !isQuestionKey(decision.dedupeKey, `accept:${session.id}:${turn}`)) return undefined;
-  if (action.type === "integration_review" && (session.integrationState?.status !== "awaiting_review" || session.integrationState.heldTree !== action.tree)) return undefined;
   return { tasks, session, reviews: ownerRuns(session, "review", turn) };
 }
 
@@ -131,11 +127,11 @@ function ownersAllow(kind: DelegateQuestionKind, facts: Facts, item: AttentionIt
   const last = lastPerOwner(facts.reviews);
   if (!last.length || last.some((run) => !verdictOf(run))) return "owners";
   if (waitsForPerson(item.decision!, facts.session)) return "owners";
-  // An owner whose review never started has no run, and the question about a held merge stores no list; the text says so.
+  // An owner whose review never started has no run; the text says so.
   if (/\((?:unavailable|escalate)\)|\basked for a person\b|\bwas not asked to review\b|\bcould not (?:be asked|be consulted|review)\b/i.test(item.detail)) return "owners";
   const verdicts = facts.reviews.map(verdictOf).filter((verdict): verdict is Verdict => verdict !== undefined);
   if (verdicts.some((verdict) => verdict.decision === "escalate")) return "owners";
-  if (verdicts.some((verdict) => verdict.hardStops?.length || verdict.weakeningVerdicts?.some((entry) => entry.verdict !== "does_not_weaken") || (verdict.sinceAcceptance && verdict.sinceAcceptance.verdict !== "no_new_weakening"))) return "owner_finding";
+  if (verdicts.some((verdict) => verdict.hardStops?.length || verdict.question?.loosening === "some" || verdict.question?.namesStop || verdict.weakeningVerdicts?.some((entry) => entry.verdict !== "does_not_weaken") || (verdict.sinceAcceptance && verdict.sinceAcceptance.verdict !== "no_new_weakening"))) return "owner_finding";
   if (verdicts.some((verdict) => verdict.decision === "request_changes" && (verdict.instructionProposal || verdict.reversal))) return "owner_finding";
   if (kind === "plan_approval") {
     // Each approval must be listed in the question, so one given for an earlier version of the plan does not count.
@@ -200,6 +196,7 @@ export function eligibilityOf(item: AttentionItem): Eligibility {
   ];
   const mustAsk = mustAskReason({ texts, titles: [item.title], files, ownerNames: reviews.map((run) => getPlaybook(run.playbookId)?.name ?? "") });
   if (mustAsk) return no(mustAsk);
+  // With its headings and marks it is longer than the texts that `mustAskReason` measured.
   const material = materialOf(item, decision, facts);
   return material.length > MAX_QUESTION_CHARS ? no("too_long") : { offered: true, kind, material };
 }

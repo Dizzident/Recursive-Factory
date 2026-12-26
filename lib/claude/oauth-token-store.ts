@@ -44,17 +44,21 @@ export function resolveProjectClaudeOAuthTokenPath(homeDir: string): string {
   return join(homeDir, ".claude", OAUTH_TOKEN_FILE);
 }
 
+/** Whether anything stands where the project's login is stored, whatever it is. Only a clear "no such file" is a no. Nothing is opened. */
+export function hasStoredClaudeOAuthToken(homeDir: string): boolean {
+  try {
+    lstatSync(resolveProjectClaudeOAuthTokenPath(homeDir));
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
 /** The token file is in the project's home, so it is read and written only as the project's user. */
 export function readProjectClaudeOAuthToken(owner: { homeDir: string; uid: number; gid: number }): string | undefined {
   const path = resolveProjectClaudeOAuthTokenPath(owner.homeDir);
-  try {
-    // Only spares a process when there is no token; nothing is opened here.
-    lstatSync(path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return undefined;
-    }
-  }
+  // Only spares a process when there is no token.
+  if (!hasStoredClaudeOAuthToken(owner.homeDir)) return undefined;
 
   try {
     const raw = readProjectFile(owner, path, { maxBytes: MAX_TOKEN_FILE_BYTES })?.trim();

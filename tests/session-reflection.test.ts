@@ -244,10 +244,10 @@ describe("runSessionReflection", () => {
       mkdirSync(trial, { recursive: true });
       writeFileSync(join(trial, "fix.txt"), "unchecked\n");
 
-      const seen: Array<{ prompt: string; content?: string }> = [];
+      const seen: Array<{ prompt: string; content?: string; readDirs?: string[] }> = [];
       const runner = vi.fn(async (input: ClaudeOneShotInput) => {
         const path = /code in `([^`]+)`/.exec(input.prompt)?.[1];
-        seen.push({ prompt: input.prompt, content: path ? readFileSync(join(path, "fix.txt"), "utf8") : undefined });
+        seen.push({ prompt: input.prompt, readDirs: input.readDirs, content: path ? readFileSync(join(path, "fix.txt"), "utf8") : undefined });
         return { ok: true as const, text: JSON.stringify(reflectionJson), costUsd: 0.01 };
       });
       const reflect = async () => {
@@ -277,6 +277,8 @@ describe("runSessionReflection", () => {
       expect(seen[2]!.prompt).toContain("You are not given a rf/integration checkout");
       expect(seen[2]!.prompt).not.toContain(trial);
       expect(getSessionById(sessionId)!.reflectionStatus).toBe("completed");
+      // Claude can read only the folders the call names: without this it could not look into the checkout it is told of.
+      expect(seen.map((call) => call.readDirs)).toEqual([undefined, [checkout], undefined]);
     } finally {
       vi.unstubAllEnvs();
     }

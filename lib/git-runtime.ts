@@ -6,6 +6,8 @@ import {
   cloneFromGitHub,
   fastForwardDefaultBranchOnGitHub,
   fetchBranchFromGitHub,
+  gitHubBranchHolds,
+  readBranchFromGitHub,
   githubRemoteUrl,
   inspectDefaultBranchMove,
   mirrorDefaultHasHeld,
@@ -13,7 +15,7 @@ import {
   PUSH_BRANCH_MOVED,
   pushReviewBranchToGitHub
 } from "@/lib/git-network";
-import type { DefaultBranchMove, GitNetworkContext } from "@/lib/git-network";
+import type { DefaultBranchMove, GitHubHolds, GitNetworkContext } from "@/lib/git-network";
 import {
   isSafeRelativePath,
   makeProjectDirectory,
@@ -123,14 +125,15 @@ function isNetworkCommand(args: string[]): boolean {
   return NETWORK_COMMANDS.has(args[0]) || (args[0] === "submodule" && (args[1] === "add" || args[1] === "update"));
 }
 
-function spawnCheckoutGit(projectId: string, cwd: string, args: string[], options: { input?: string; stdoutFd?: number; timeoutMs?: number } = {}) {
+function spawnCheckoutGit(projectId: string, cwd: string, args: string[], options: { input?: string; stdoutFd?: number; timeoutMs?: number; maxOutputBytes?: number; env?: Record<string, string> } = {}) {
+  const { env, ...rest } = options;
   return runAsProjectUser({
     projectId,
     command: "git",
     args: [...HARDENING_ARGS, ...args],
     cwd,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-    ...options
+    env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" },
+    ...rest
   });
 }
 
@@ -168,7 +171,11 @@ export function runGit(input: {
   input?: string;
   /** Kills git after this long, and the call fails. Without it there is no limit. */
   timeoutMs?: number;
+  /** The call fails when git prints more. Without it the limit is 1 MiB. */
+  maxOutputBytes?: number;
   mode?: GitRuntimeMode;
+  /** Extra variables for git, for example `GIT_GRAFT_FILE=/dev/null` to read history without grafts. */
+  env?: Record<string, string>;
 }): RuntimeResult<{ stdout: string; stderr: string }> | RuntimeFailure {
   return runGitCommand(input);
 }
@@ -241,6 +248,26 @@ export function findMergeOverrides(input: { projectId: string; cwd: string; mode
   return { ok: true, found };
 }
 
+/** Whether a branch on GitHub holds a commit (lib/git-network.ts). Nothing in a checkout is read or written. */
+export function isOnGitHub(input: {
+  projectId: string;
+  githubOrg: string;
+  githubRepoName: string;
+  branch: string;
+  commit: string;
+  accessToken: string;
+  mode?: GitRuntimeMode;
+}): RuntimeResult<GitHubHolds> | RuntimeFailure {
+  if (resolveMode(input.mode) === "mock") {
+    return { ok: true, value: true };
+  }
+  return gitHubBranchHolds(networkContext(input.projectId, input.accessToken), {
+    repository: { owner: input.githubOrg, name: input.githubRepoName },
+    branch: input.branch,
+    commit: input.commit
+  });
+}
+
 export const SAFE_BRANCH_NAME = /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9._/-]{1,200}(?<![./])$/;
 
 /** Updates `origin/<branch>` in a checkout from GitHub. */
@@ -263,13 +290,35 @@ export function fetchRemoteBranch(input: {
   });
 }
 
+/** The commit GitHub's branch is at now, with its history brought into the checkout. Never a ref read before. */
+export function readRemoteBranchTip(input: {
+  projectId: string;
+  cwd: string;
+  githubOrg: string;
+  githubRepoName: string;
+  branch: string;
+  accessToken: string;
+  mode?: GitRuntimeMode;
+}): RuntimeResult<string> | RuntimeFailure {
+  if (resolveMode(input.mode) === "mock") {
+    return { ok: false, error: "git_failure", errorDescription: "GitHub is not read in mock mode." };
+  }
+  return readBranchFromGitHub(networkContext(input.projectId, input.accessToken), {
+    repository: { owner: input.githubOrg, name: input.githubRepoName },
+    checkoutPath: input.cwd,
+    branch: input.branch
+  });
+}
+
 function runGitCommand(input: {
   projectId: string;
   cwd: string;
   args: string[];
   input?: string;
   timeoutMs?: number;
+  maxOutputBytes?: number;
   mode?: GitRuntimeMode;
+  env?: Record<string, string>;
 }): RuntimeResult<{ stdout: string; stderr: string }> | RuntimeFailure {
   const mode = resolveMode(input.mode);
   if (mode === "mock") {
@@ -280,7 +329,7 @@ function runGitCommand(input: {
     return { ok: false, error: "git_failure", errorDescription: `"git ${input.args[0]}" cannot run in a checkout.` };
   }
 
-  const processResult = spawnCheckoutGit(input.projectId, input.cwd, input.args, { input: input.input, timeoutMs: input.timeoutMs });
+  const processResult = spawnCheckoutGit(input.projectId, input.cwd, input.args, { input: input.input, timeoutMs: input.timeoutMs, maxOutputBytes: input.maxOutputBytes, env: input.env });
   if (processResult.error || processResult.status !== 0) {
     const stderr = (processResult.stderr || "").trim();
     const stdout = (processResult.stdout || "").trim();

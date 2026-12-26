@@ -198,9 +198,9 @@ async function answer(session: Session, optionId = "accept") {
 const WEAKENING = "- 2026-12-24, s-a: a weakening of the util.\n";
 
 /** The session does its work (code and such a log line), is asked about, and a person accepts it. */
-async function accepted(files: Record<string, string> = {}) {
+async function accepted(files: Record<string, string> = {}, options: { log?: boolean } = {}) {
   const session = newSession();
-  const commitId = commit({ [CODE]: GATE_BASE.replace("two = 2", "two = 22"), [LOG]: `${read(LOG)}${WEAKENING}`, ...files }, "work");
+  const commitId = commit({ [CODE]: GATE_BASE.replace("two = 2", "two = 22"), ...(options.log === false ? {} : { [LOG]: `${read(LOG)}${WEAKENING}` }), ...files }, "work");
   const first = await turn(session, { security: APPROVE });
   expect(first.action).toBe("asked");
   await answer(session);
@@ -514,8 +514,9 @@ describe("it asks again, showing what changed since", () => {
     const { session, commitId } = await accepted();
     commit({ "tests/a.test.ts": "it();\n" });
     write(".git/info/grafts", `${git("rev-parse", "HEAD")}\n`);
-    // The session's changed files cannot be told either, so the acceptance is not weighed at all.
-    expect(await expectAsked(session, "The agent says it has finished")).not.toContain("Not carried over");
+    // The session's changed files cannot be told either, so the acceptance is not weighed at all, and what cannot be read
+    // might hold a secret that accepting it publishes: only a person may accept it (decision 0062).
+    expect(await expectAsked(session, "could not read all of what this work changes")).not.toContain("Not carried over");
     handOver();
     expect(await compareWithAcceptance({ session, accepted: commitId, head: git("rev-parse", "HEAD"), runner, mode: "real" })).toMatchObject({ ok: false });
   });
@@ -604,6 +605,14 @@ describe("it asks again, showing what changed since", () => {
     expect(latestAcceptance(session)).toBeUndefined();
   });
 
+  it("when the latest yes is the operator's", async () => {
+    const { session } = await accepted();
+    commit({ [CODE]: "export const changed = 1;\n" });
+    await turn(session);
+    answerDecisionItem(openDecision(session)!.id, { optionId: "accept", answeredByUserId: "u-operator", answeredAt: "2031-01-01T00:00:00.000Z" });
+    expect(latestAcceptance(session)).toBeUndefined();
+  });
+
   it("when the policy asks for every acceptance", async () => {
     const { session } = await accepted();
     commit({ "tests/a.test.ts": "it();\n" });
@@ -654,7 +663,8 @@ describe("work that touches a protected file is never carried", () => {
   });
 
   it("so the person's answer combines it, rather than the merge holding it", async () => {
-    const { session } = await accepted({ [GATE]: GATE_BASE.replace("two = 2", "two = 22") });
+    // No change-log line: the change log is frozen, and a merge that changes it is refused (decision 0060).
+    const { session } = await accepted({ [GATE]: GATE_BASE.replace("two = 2", "two = 22") }, { log: false });
     commit({ "tests/a.test.ts": "it();\n" });
     expect((await turn(session)).action).toBe("asked");
     // answerDecision reads git in the test mode, so the continuation is run with real git to record the acceptance.

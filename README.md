@@ -114,10 +114,10 @@ Optional runtime environment variables:
 - `RF_RUNTIME_DATA_ROOT` app/runtime data root (when set, overrides the Admin setting)
 - `RF_USER_HOME_ROOT` per-project user home root (when set, overrides the Admin setting)
 - `CLAUDE_CODE_OAUTH_TOKEN` deployment-wide Claude login. It is used in every project that has not signed in to Claude
-  itself. The app's own Claude calls (plans, reviews, playbooks) use a project's sign-in only when the app has a record
-  of saving it on the Claude Login page. For any other they use this login (or `ANTHROPIC_API_KEY`), so its account pays,
-  and the project gets a notice; without one they are refused. Sign in again on that page once if the project signed in
-  before this rule (2026-12-26). A login that is only in the CLI's own files in the project's home, as another
+  itself. The app's own Claude calls (plans, reviews, playbooks) use a project's sign-in only when it is the one the app
+  recorded saving on the Claude Login page. If the stored login was changed, is gone or has no such record, those calls
+  are refused and the project gets one notice; they do not move to this login. Sign in again on that page once if the
+  project signed in before this rule (2026-12-26). This login (or `ANTHROPIC_API_KEY`) is used where a project has none. A login that is only in the CLI's own files in the project's home, as another
   `RF_CLAUDE_LOGIN_COMMAND` than `setup-token` leaves it, is not used for them.
   Create it on a machine where you use Claude Code with `claude setup-token`, then put `CLAUDE_CODE_OAUTH_TOKEN=...`
   in a `.env` file next to `docker-compose.yml` (git- and docker-ignored) and recreate the app container.

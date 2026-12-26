@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { join, resolve } from "node:path";
 
@@ -73,11 +73,14 @@ const t = JSON.parse(fs.readFileSync(dir + "/topology.json", "utf8"));
 fs.appendFileSync(dir + "/calls.log", tool + " " + args.filter((a) => !a.includes("\\n") || a.startsWith("{{")).join(" ").replace(/\\n/g, " ") + "\\n");
 const say = (text) => { process.stdout.write(text + "\\n"); process.exit(0); };
 if (tool === "compose") {
-  if (args[0] === "ps") say(t.missing === args[2] ? "" : args[2] === "app" ? "appid" : "hostid");
+  if (args[0] === "ps") say(args[2] && t.missing === args[2] ? "" : args[2] === "app" ? "appid" : "hostid");
+  if (args[0] === "config") say(JSON.stringify({ services: { app: { networks: { default: null } }, "agent-host": { networks: { agents: null } } }, networks: { agents: { name: t.hostNetworks[0] } } }));
+  if (args[0] === "port") { if (t.noPort) process.exit(1); say(t.published); }
   process.exit(0);
 }
 if (args[0] === "port") { if (t.noPort || args[1] !== "appid" || args[2] !== "3000/tcp") process.exit(1); say(t.published); }
 if (args[0] === "inspect") {
+  if (args[1] !== "--format" && args[1] !== "-f") say(JSON.stringify([{ Config: { Labels: { "com.docker.compose.service": "agent-host" } }, NetworkSettings: { Networks: Object.fromEntries(t.hostNetworks.map((n) => [n, {}])) } }]));
   const format = args[2];
   if (format === "{{.Image}}") say("sha256:abc");
   if (format.includes("IPAddress")) say(t.appNetworks.map((n) => n + " " + (t.noAddress ? "" : "${APP_IP}") + " invalid IP").join("\\n"));
@@ -117,9 +120,29 @@ function fakes(topology: Topology) {
   };
 }
 
+/**
+ * A copy of the scripts as a clean checkout of main as a stand-in GitHub has it, as scripts/check-deploy-commit.sh wants
+ * before any deploy (tests/deploy-commit-check.test.ts). The deploy scripts keep the approved exposure beside it in `.data`.
+ */
+function mainCheckout(): string {
+  const checkout = makeTempDir("rf-deploy-");
+  cpSync(resolve(root, "scripts"), join(checkout, "scripts"), { recursive: true });
+  writeFileSync(join(checkout, ".gitignore"), ".data/\n");
+  const repo = (...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", "-c", "init.defaultBranch=main", ...args], { cwd: checkout, stdio: "ignore" });
+  repo("init", "-q");
+  repo("add", "-A");
+  repo("commit", "-q", "-m", "main");
+  const github = join(makeTempDir("rf-github-"), "github.git");
+  repo("init", "-q", "--bare", github);
+  repo("remote", "add", "origin", github);
+  repo("push", "-q", "origin", "HEAD:refs/heads/main");
+  return checkout;
+}
+
 function runScript(script: string, topology: Topology) {
   const { env, calls } = fakes(topology);
-  const result = spawnSync("bash", [resolve(root, "scripts", script)], { env, encoding: "utf8", timeout: 60_000 });
+  const checkout = mainCheckout();
+  const result = spawnSync("bash", [join(checkout, "scripts", script)], { env, encoding: "utf8", timeout: 60_000 });
   return { status: result.status, out: result.stdout, err: result.stderr, calls: calls() };
 }
 
@@ -297,6 +320,19 @@ describe("the agent host deploy runs the network check", { timeout: 60_000 }, ()
     const result = runScript("deploy-agent-host.sh", { ...SEPARATE, published: "10.67.67.250:3100", publishedReachable: true });
     expect(result.status).toBe(1);
     expect(result.out).not.toContain("Done:");
+  });
+
+  it("stops before it builds or pauses anything when the deploy would open more than now", () => {
+    const { env, calls } = fakes(SEPARATE);
+    const checkout = mainCheckout();
+    mkdirSync(join(checkout, ".data"));
+    writeFileSync(join(checkout, ".data", "approved-exposure.json"), JSON.stringify({ id: "a".repeat(32), entries: [] }));
+    for (const script of ["deploy-agent-host.sh", "deploy-web.sh"]) {
+      const result = spawnSync("bash", [join(checkout, "scripts", script)], { env, encoding: "utf8", timeout: 60_000 });
+      expect(result.status, script).toBe(1);
+      expect(result.stderr, script).toContain("REFUSED");
+    }
+    expect(calls().filter((call) => /build|drain|up -d/.test(call))).toEqual([]);
   });
 
   it("fails on a shared network, saying the host is already replaced", () => {

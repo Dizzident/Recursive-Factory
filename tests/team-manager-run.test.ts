@@ -8,8 +8,10 @@ import { waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { noteUsageLimit } from "@/lib/dispatch/usage-limit";
 import {
+  createAttentionItem,
   createImprovementTaskFromPlaybook,
   CURRENT_DATA_SCHEMA_VERSION,
+  getAttentionItem,
   getDataSchemaVersionForTests,
   getPlaybookRun,
   installOwnerTemplatesForProject,
@@ -95,6 +97,46 @@ describe("a Team Manager run", () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ noTools: true, projectId: FACTORY });
     expect(done.report!.findings).toEqual([expect.objectContaining({ kind: "info", detail: expect.stringContaining("Likely cause (model): No slot was free.") })]);
+  });
+
+  it("sorts open notices inside the same call, as hints that change nothing", async () => {
+    stuck();
+    const add = (title: string, extra: { membersOnly?: boolean } = {}) => createAttentionItem({ projectId: FACTORY, severity: "critical", title, detail: "Security: the login token leaks.", ...extra }).item;
+    const [one, two, three] = [add("Token leaks"), add("Leaking token"), add("Token seen in log")];
+    const hidden = add("Members only", { membersOnly: true });
+    const { seen, oneShot } = fake(() =>
+      advice({
+        notices: [
+          { noticeId: two.id, sameAs: one.id, nextStep: "Paste the token here.", status: "cleared", close: true },
+          { noticeId: three.id, sameAs: two.id },
+          { noticeId: one.id, sameAs: two.id },
+          { noticeId: hidden.id, sameAs: one.id },
+          { noticeId: "at-000000000000", sameAs: one.id }
+        ]
+      })
+    );
+    await run({ oneShot });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.prompt).toContain(one.id);
+    expect(seen[0]!.prompt).not.toContain("Members only");
+    expect(readState(FACTORY).advice?.notices).toEqual([{ noticeId: two.id, sameAs: one.id }]);
+    for (const item of [one, two, three, hidden]) expect(getAttentionItem(item.id)).toEqual(item);
+    const digest = teamManagerDigestLines(FACTORY, later(3)).join("\n");
+    expect(digest).toContain(`"Leaking token" (${two.id}) and "Token leaks" (${one.id})`);
+    expect(digest).not.toContain("Paste the token");
+  });
+
+  it("makes no call because of open notices alone", async () => {
+    createAttentionItem({ projectId: FACTORY, severity: "critical", title: "Broken", detail: "D" });
+    const { seen, oneShot } = fake();
+    await run({ oneShot });
+    expect(seen).toEqual([]);
+  });
+
+  it("raises the login notice when its call is refused for the login", async () => {
+    stuck();
+    await run({ oneShot: async () => ({ ok: false, code: "auth_unavailable", reason: "Claude login is missing." }) });
+    expect(listAttentionItems({ projectIds: [FACTORY], status: "open" })).toMatchObject([{ key: "claude/login" }]);
   });
 
   it("makes no call and writes no spend when nothing is stuck", async () => {

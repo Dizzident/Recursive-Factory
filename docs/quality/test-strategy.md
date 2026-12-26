@@ -6,7 +6,7 @@ Related: [quality rules](quality-rules.md), [flaky tests](flaky-tests.md), [user
 
 ## Commands
 
-`package.json`: `npm test` (Vitest), `npm run typecheck`, `npm run lint`, `npm run test:leftovers`, `npm run docker:test` (the suite in the `test` image). `npm run smoke:reviewer-schemas` makes paid calls and is for a person only.
+`package.json`: `npm test` (Vitest), `npm run typecheck`, `npm run lint`, `npm run test:leftovers`, `npm run docker:test` (the suite in the `test` image). The paid smoke check (`bash scripts/smoke-in-container.sh` on the server, `npm run smoke:reviewer-schemas`) is for a person only; `../PLAYBOOKS.md` says when.
 
 ## Where checks run
 
@@ -37,9 +37,9 @@ Every `npm test` fails if something is left in a temp folder of the run, each wo
 
 ## Root and project user
 
-The app's own checks never run the tests as root, so these run only in `ci-local.sh`, GitHub CI or `docker:test`: tests marked `skipIf(!isRoot)` (in `tests/agent-host-socket.test.ts`, `tests/agent-host-temp-folders.test.ts`, `tests/agent-host-temp-user.test.ts`, `tests/git-token-isolation.test.ts`, `tests/project-file-links.test.ts`). `tests/host-updater.test.ts` runs either way: as root it runs the updater as another user, since the updater refuses root.
+The app's own checks never run the tests as root, so these run only in `ci-local.sh`, GitHub CI or `docker:test`: tests marked `skipIf(!isRoot)` (in `tests/agent-host-socket.test.ts`, `tests/agent-host-temp-folders.test.ts`, `tests/agent-host-temp-user.test.ts`, `tests/git-token-isolation.test.ts`, `tests/project-file-links.test.ts`) and one `runIf` test each in `tests/delegate-trial.test.ts` and `tests/one-shot-isolation.test.ts` (who may write to the folder of a call). `tests/host-updater.test.ts` runs either way: as root it runs the updater as another user, since the updater refuses root.
 
-The reverse also happens: 14 test files have a `describe.skipIf(process.getuid?.() === 0)` group, so that group gives no protection as root. Single tests in `tests/owners-security.test.ts` and `tests/git-token-isolation.test.ts` are skipped as root too. List them with `grep -rn "skipIf\|runIf" tests`. `AGENTS.md` allows such a skip only for tests that stand in for root-only commands; which of these do was not reviewed here. `IMPLEMENTATION_PLAN.md` (it-751) records the follow-up.
+The reverse also happens: 15 test files have a `describe.skipIf(process.getuid?.() === 0)` group, so that group gives no protection as root. Single tests in `tests/owners-security.test.ts` and `tests/git-token-isolation.test.ts` are skipped as root too. List them with `grep -rn "skipIf\|runIf" tests`. `AGENTS.md` allows such a skip only for tests that stand in for root-only commands; which of these do was not reviewed here. `IMPLEMENTATION_PLAN.md` (it-751) records the follow-up.
 
 ## What nothing checks
 
