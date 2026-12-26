@@ -130,11 +130,7 @@ export function leftOutFindings(projectId: string, now: Date = new Date()): Left
 export function leaveOut(projectId: string, finding: Omit<LeftOutFinding, "at">, now: Date = new Date()): boolean {
   if (openTaskTitles(projectId)(finding.title)) return false;
   const earlier = findLeftOut(projectId, finding.title);
-  const same = storedLeftOut(projectId).filter((other) => sameTitle(other.title, finding.title));
-  const own = same.find((other) => other.ownerId === finding.ownerId);
-  const kept = own && mustStay(own) ? own : undefined;
-  // Another owner's milder finding under the same title does not judge it and needs no line of its own.
-  if (!own && !mustBeFiled(finding.level) && same.some(mustStay)) return true;
+  const kept = storedLeftOut(projectId).find((other) => sameTitle(other.title, finding.title) && other.ownerId === finding.ownerId && mustStay(other));
   const entry: LeftOutFinding = {
     ...finding,
     title: redactText(finding.title.trim()),

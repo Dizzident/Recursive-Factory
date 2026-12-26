@@ -356,6 +356,7 @@ describe("the daily number of tasks from the owners' own reviews", () => {
     it("is not replaced by another owner's milder finding under its title, but by its own owner's", () => {
       leaveOut(FACTORY, entry("Shared title"), start);
       leaveOut(FACTORY, entry("Shared title", { level: "info", ownerId: "other", owner: "Architect" }), at(1));
+      expect(leftOutFindings(FACTORY, at(1))).toMatchObject([{ level: "critical", owner: "Security" }, { level: "info", owner: "Architect" }]);
       expect(leftOutFindings(FACTORY, at(30))).toMatchObject([{ title: "Shared title", level: "critical", owner: "Security" }]);
       leaveOut(FACTORY, entry("Shared title", { level: "info" }), at(1));
       expect(leftOutFindings(FACTORY, at(1))).toMatchObject([{ level: "info" }]);
