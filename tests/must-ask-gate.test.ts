@@ -206,12 +206,20 @@ describe("whose yes counts, and for what", () => {
     }
   });
 
-  it.each(["operator", "delegate"])("the %s may have it undone, but not allow it", async (kind) => {
+  it("the operator may have it undone, but not allow it", async () => {
     const { work, item } = await asked();
-    getDb().prepare("UPDATE records SET json = json_set(json, '$.kind', ?) WHERE type = 'user' AND id = 'u-admin'").run(kind);
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.kind', 'operator') WHERE type = 'user' AND id = 'u-admin'").run();
     expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).toEqual({ ok: false, error: "forbidden" });
     expect(questions()).toHaveLength(1);
     expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "revert" })).toMatchObject({ ok: true });
+    expect(await openFor(work)).toHaveLength(1);
+  });
+
+  it("a delegate answers nothing about work that waits before main, not even an undo", async () => {
+    const { work, item } = await asked();
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.kind', 'delegate') WHERE type = 'user' AND id = 'u-admin'").run();
+    for (const optionId of ["allow", "revert"]) expect(await answerDecision({ itemId: item.id, user: PERSON, optionId }), optionId).toEqual({ ok: false, error: "forbidden" });
+    expect(questions()).toHaveLength(1);
     expect(await openFor(work)).toHaveLength(1);
   });
 
@@ -303,15 +311,17 @@ describe("how it reaches the owner", () => {
     handOver();
     await runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners().oneShot }, startAgent: startAgent as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
     await raiseMainDoorQuestions(new Date(), { mode: "real" });
+    // One question for everything that waits, each group in plain words, with what yes and no do.
     const items = questions();
-    expect(items).toHaveLength(2);
-    expect(new Set(items.map((item) => item.decision!.batchId)).size).toBe(1);
-    expect(items[0].decision!.batchId).toMatch(/:must-ask$/);
-    for (const item of items) {
-      expect(item.title).toMatch(/^Needs your yes before it goes live \(/);
-      expect(item.detail).toMatch(/If you accept this, this happens:\n- .+\./);
-      expect(item.detail).not.toMatch(/fingerprint|must_ask|refs\/heads/);
-    }
+    expect(items).toHaveLength(1);
+    const [item] = items;
+    expect(item.decision!.batchId).toMatch(/:must-ask$/);
+    expect(item.title).toMatch(/^Needs your yes before it goes live \(/);
+    expect(item.detail).toMatch(/1\. If you accept this, this happens:\n- .+\./);
+    expect(item.detail).toMatch(/2\. If you accept this, this happens:\n- .+\./);
+    expect(item.detail).toMatch(/If you allow all of it, it may go to main and live/);
+    expect(item.detail).not.toMatch(/fingerprint|must_ask|refs\/heads/);
+    expect(item.decision!.options.map(({ id }) => id)).toEqual(["allow", "undo-0", "undo-1", "revert"]);
   });
 
   /**

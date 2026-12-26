@@ -225,15 +225,24 @@ function places(path: string, was: Read, is: Read): Found[] {
 /** What is compared: everything, or all but the lines written to the log. */
 const decides = (place: Place, tokens: readonly Token[]) => (place.logs ? withoutLogs(tokens) : plainText(tokens));
 
+/**
+ * Calls that only tell the rest of the app that something changed ("look at the queue again", lib/dispatch/events.ts):
+ * where they stand, what they are given decides nothing. Left out only as a statement of their own whose arguments are
+ * names, fields and plain values: no call, no assignment, no `await`.
+ */
+const TELLS = /^emitDispatchEvent$/;
+
 function withoutLogs(tokens: readonly Token[]): string {
   const kept: Token[] = [];
   for (let at = 0; at < tokens.length; at += 1) {
     const token = tokens[at];
-    if (token.kind === "word" && /^(?:log|logger)(?:[A-Z]\w*)?$/.test(token.text) && [";", "{", "}", ")"].includes(tokens[at - 1]?.text ?? "")) {
+    const tells = token.kind === "word" && TELLS.test(token.text) && tokens[at + 1]?.text === "(";
+    if (token.kind === "word" && (tells || /^(?:log|logger)(?:[A-Z]\w*)?$/.test(token.text)) && [";", "{", "}", ")"].includes(tokens[at - 1]?.text ?? "")) {
       const open = tokens[at + 1]?.text === "." ? at + 3 : at + 1;
       const close = tokens[open]?.text === "(" ? closingOf(tokens, open) : -1;
+      const plain = !tells || tokens.slice(open + 1, close).every(({ kind, text }) => (kind === "word" && !/^(?:await|new|delete|void|yield|function|class|import|super)$/.test(text)) || kind === "string" || kind === "number" || text === "," || text === "." || text === "?.");
       // Nothing is set in it, and it is a statement of its own.
-      if (tokens[close + 1]?.text === ";" && !tokens.slice(open, close).some(({ text }) => /^(?:=|\+\+|--|[-+*/|&?]+=)$/.test(text))) {
+      if (plain && tokens[close + 1]?.text === ";" && !tokens.slice(open, close).some(({ text }) => /^(?:=|\+\+|--|[-+*/|&?]+=)$/.test(text))) {
         at = close + 1;
         continue;
       }
@@ -308,7 +317,73 @@ function newInItsRecord(tokens: readonly Token[], at: number): boolean {
 
 const FREEZE = tokenize("Object.freeze(");
 
+/** Settings of a call that starts a process that can only stop it sooner. */
+const STOPS_SOONER = /^(?:timeout|killSignal)$/;
+const NOT_PLAIN = /^(?:await|new|delete|void|yield|function|class|import|super|typeof|in|instanceof)$/;
+const sameToken = (one: Token, other: Token) => one.kind === other.kind && one.text === other.text;
+
+/**
+ * Whether all that is new is one run of settings that only stop the process sooner: `timeout: …` and `killSignal: …`,
+ * written as they are or as `...(cond ? {} : { … })`, with a name, a field, a number or a text as each value and at most
+ * `as const` after it. Nothing that was there may change: who runs it, with which settings, and what, stay the same.
+ */
+function onlyStopsSooner(old: readonly Token[], now: readonly Token[]): boolean {
+  const length = now.length - old.length;
+  if (length <= 0) return false;
+  let start = 0;
+  while (start < old.length && sameToken(old[start], now[start])) start += 1;
+  let end = 0;
+  while (end < old.length && sameToken(old[old.length - 1 - end], now[now.length - 1 - end])) end += 1;
+  // Every place the new run could stand with all of the old around it unchanged, as `a, b` gaining `x,` reads either way.
+  for (let at = Math.max(0, old.length - end); at <= start; at += 1) {
+    worked(length);
+    const added = now.slice(at, at + length);
+    // One comma joins the run to the rest, before or after it.
+    const run = added[0]?.text === "," ? added.slice(1) : added.at(-1)?.text === "," ? added.slice(0, -1) : added;
+    if (run.length > 0 && settingsOnly(run)) return true;
+  }
+  return false;
+}
+
+/** `a: x, b: y` with settings that stop sooner only, or one `...(cond ? {} : { … })` of them. */
+function settingsOnly(tokens: readonly Token[]): boolean {
+  if (tokens[0]?.text === "..." && tokens[1]?.text === "(" && closingOf(tokens, 1) === tokens.length - 1) {
+    const inner = tokens.slice(2, -1);
+    const question = inner.findIndex(({ text }) => text === "?");
+    if (question <= 0 || !inner.slice(0, question).every(({ kind, text }) => (kind === "word" && !NOT_PLAIN.test(text)) || kind === "string" || kind === "number" || /^(?:\.|\?\.|===|!==|!)$/.test(text))) return false;
+    const rest = inner.slice(question + 1);
+    const colon = rest[0]?.text === "{" ? closingOf(rest, 0) + 1 : -1;
+    if (colon <= 0 || rest[colon]?.text !== ":" || rest[colon + 1]?.text !== "{" || closingOf(rest, colon + 1) !== rest.length - 1) return false;
+    const [one, other] = [rest.slice(1, colon - 1), rest.slice(colon + 2, -1)];
+    return (!one.length && settingsOnly(other)) || (!other.length && settingsOnly(one));
+  }
+  let at = 0;
+  while (at < tokens.length) {
+    if (tokens[at]?.kind !== "word" || !STOPS_SOONER.test(tokens[at].text) || tokens[at + 1]?.text !== ":") return false;
+    at += 2;
+    const from = at;
+    while (at < tokens.length && tokens[at].text !== ",") {
+      const { kind, text } = tokens[at];
+      const expected = (at - from) % 2 === 0;
+      if (expected ? !((kind === "word" && !NOT_PLAIN.test(text)) || kind === "string" || kind === "number") : !/^(?:\.|\?\.)$/.test(text) && !(text === "as" && tokens[at + 1]?.text === "const")) return false;
+      if (text === "as") {
+        at += 2;
+        break;
+      }
+      at += 1;
+    }
+    if (at === from) return false;
+    if (at < tokens.length) {
+      if (tokens[at].text !== ",") return false;
+      at += 1;
+      if (at === tokens.length) return false;
+    }
+  }
+  return true;
+}
+
 function onlyStricter(place: Place, old: readonly Token[], now: readonly Token[]): boolean {
+  if (place.stops && onlyStopsSooner(old, now)) return true;
   if (place.record) return onlyOneMoreField(old, now);
   if (place.stricter === "grows") {
     const plain = (tokens: readonly Token[]) => plainText(tokens.map((token) => (token.kind === "regex" ? { ...token, text: token.text.replace(/\\(['"`,:;<>=!@#%&~ ])/g, "$1") } : token)));

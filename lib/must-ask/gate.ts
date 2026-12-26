@@ -12,12 +12,13 @@ import { findDecisionByKey, getSessionById, listAttentionItems, listAutopilotAud
 import { redactText } from "@/lib/playbooks/text";
 import type { ActorKind, AttentionItem, IntegrationState, Session } from "@/lib/types";
 
-import { allowedMustAsk, MUST_ASK_YES } from "./answers";
+import { allowedBy, allowedMustAsk, MUST_ASK_YES } from "./answers";
 import { mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
-import { TEST_HELPER } from "./places";
 import { readChangedFiles } from "./read";
 import type { ReadGit } from "./read";
+
+export { takesEffectAtMerge, takesEffectWhenPushed } from "./when";
 
 const logger = getLogger("must-ask");
 
@@ -85,46 +86,6 @@ export function answeredFingerprints(projectId: string): Set<string> {
   return known;
 }
 
-/**
- * Files whose change takes effect as soon as it is on rf/integration, before any deploy: the owners and builders read
- * documents and instructions from there, GitHub runs its checks on every push of rf/** (the workflows, the image they
- * build, and what `npm ci` and the tests run), and the operator, the updater and the deploys run the scripts.
- */
-const AT_MERGE: readonly RegExp[] = [
-  /^docs\//,
-  /(?:^|\/)(?:AGENTS|CLAUDE)(?:\.local)?\.md$/i,
-  /^\.claude\//,
-  /^\.github\//,
-  /^scripts\//,
-  /(?:^|\/)(?:Dockerfile[^/]*|\.dockerignore)$/i,
-  /(?:^|\/)(?:package(?:-lock)?|npm-shrinkwrap)\.json$/,
-  /(?:^|\/)\.npmrc$/,
-  /^(?:vite|vitest)\.(?:config|workspace)\.[^/]+$/,
-  TEST_HELPER,
-  /(?:^|\/)node_modules\//,
-  /(?:^|\/)\.gitattributes$/i
-];
-
-/**
- * Whether an effect takes effect at the merge into rf/integration, so that it has to stop the merge itself. Everything
- * else takes effect only when it is deployed, and stops `main` and the deploys instead (main-door.ts). An effect without
- * a file, or with a name git had to quote, counts as one at the merge; so does what could not be read, and a secret in
- * the code, which is out once rf/integration is pushed to GitHub (`takesEffectWhenPushed`).
- */
-export function takesEffectAtMerge(effect: Pick<MustAskEffect, "path" | "key">): boolean {
-  const { path } = effect;
-  return !path || path.startsWith('"') || takesEffectWhenPushed(effect) || AT_MERGE.some((pattern) => pattern.test(path));
-}
-
-/**
- * Whether an effect is out as soon as a branch with it is pushed to GitHub, where the repository may be public: a secret
- * in the code, or a file that could not be read and might hold one. Finished work with such an effect is asked about
- * before it is accepted, because accepting it pushes its branch (lib/session-lifecycle.ts).
- */
-export function takesEffectWhenPushed(effect: Pick<MustAskEffect, "key">): boolean {
-  return /^(?:secret|unread):/.test(effect.key ?? "");
-}
-
 /** What a session keeps about its merges that were held, whatever happens to it next. */
 export function keptHolds(state: IntegrationState | undefined): Partial<IntegrationState> {
   const { holds, objectedOwnerIds, operatorReaccepted } = state ?? {};
@@ -157,8 +118,10 @@ export function mayReaccept(session: Pick<Session, "integrationState" | "agentTu
  * whose merge was held and that this account may not accept (`mayReaccept`). Any account may send such work back.
  */
 export function needsPersonToChoose(item: Pick<AttentionItem, "decision">, optionId: string, kind?: ActorKind): boolean {
-  if (!item.decision || !MUST_ASK_YES.has(optionId)) return false;
+  if (!item.decision) return false;
   const { action, mustAsk, ruleId } = item.decision;
+  // An undo of one group that allows the rest lets something happen as well.
+  if (!MUST_ASK_YES.has(optionId)) return allowedBy(item.decision, optionId).length > 0;
   if (mustAsk?.length) return true;
   if (action.type !== "accept_work") return false;
   const session = getSessionById(action.sessionId);

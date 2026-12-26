@@ -19,7 +19,7 @@ import { mustAskEffects } from "@/lib/must-ask/effects";
 import { openMustAsk, takesEffectWhenPushed } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { PLACES, WHOLE_FILES } from "@/lib/must-ask/places";
-import { leftForOwner, parsePlaceVerdicts, settledByOwners, settleText } from "@/lib/must-ask/settle";
+import { leftForOwner, NO_EFFECT_SETTLES, parsePlaceVerdicts, settledByOwners, settleText } from "@/lib/must-ask/settle";
 import type { SettleQuestion } from "@/lib/must-ask/settle";
 import { QUALITY_VERDICT_SCHEMA, VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
 import { PROJECT } from "./autonomy-helpers";
@@ -99,9 +99,17 @@ describe("every owner says that a rule is only stricter", () => {
     expect(recorded().map(({ refs }) => refs?.where).sort()).toEqual(["Finished work", "Merge"]);
   });
 
-  it("or that it decides the same", async () => {
-    expect((await finish(STRICTER, all(says({ [ACCEPTANCE]: "changes_no_decision" })))).asksOwner).toBe(false);
-    expect(listed()[0].detail).toContain("decides the same");
+  it("not when they say that it decides the same: that settlement is built but off until the owner switches it on", async () => {
+    expect(NO_EFFECT_SETTLES).toBe(false);
+    expect((await finish(STRICTER, all(says({ [ACCEPTANCE]: "changes_no_decision" })))).asksOwner).toBe(true);
+    expect(listed()).toEqual([]);
+    // One owner saying so beside others saying stricter is not enough either.
+    const question: SettleQuestion = { id: "q", commit: "c".repeat(40), files: [POLICY], places: [ACCEPTANCE] };
+    const owners = [{ id: "a", security: false }, { id: "s", security: true }];
+    const said = (ownerId: string, verdict: "stricter" | "changes_no_decision") => ({ ownerId, ownerName: ownerId, decision: "approve", settling: { id: "q", sawAll: true, verdicts: [{ place: ACCEPTANCE, verdict, reason: "r" }] } });
+    expect(settledByOwners(question, owners, [said("a", "stricter"), said("s", "changes_no_decision")])).toBe(false);
+    expect(settledByOwners(question, owners, [said("a", "changes_no_decision"), said("s", "stricter")])).toBe(false);
+    expect(settledByOwners(question, owners, [said("a", "stricter"), said("s", "stricter")])).toBe(true);
   });
 
   it("each of them was asked, and told what does not count", async () => {
@@ -258,11 +266,24 @@ describe("whose answers settle it", () => {
   });
 
   it("only for the places that decide neither whose yes counts nor anything else on the list", () => {
-    expect(PLACES.filter(({ settle }) => settle).map(({ name }) => name)).toEqual(["applyHardStops", "decidePlanApproval", "decideSessionAcceptance", "decideMergeOrDeploy", "GATE_CODE_FILES", "diffHardStopPaths"]);
+    // Code that decides when the app asks a person (the owner's yes of 2026-12-26); never whose yes counts.
+    expect(PLACES.filter(({ settle }) => settle).map(({ path, name }) => `${path}#${name}`)).toEqual([
+      "lib/autonomy/policy.ts#presetRules",
+      "lib/autonomy/policy.ts#sanitizeRules",
+      "lib/autonomy/policy.ts#applyHardStops",
+      "lib/autonomy/policy.ts#HARD_STOPS",
+      "lib/autonomy/policy.ts#decidePlanApproval",
+      "lib/autonomy/policy.ts#decideSessionAcceptance",
+      "lib/autonomy/policy.ts#decideMergeOrDeploy",
+      "lib/autonomy/policy.ts#GATE_CODE_FILES",
+      "lib/playbooks/owner-review.ts#diffHardStopPaths",
+      "lib/playbooks/owner-review.ts#isMockupPath",
+      "lib/playbooks/owner-review.ts#GATE_CODE_FILES"
+    ]);
     expect(WHOLE_FILES.some((entry) => "settle" in entry)).toBe(false);
     expect(PLACES.every(({ settle, item }) => !settle || item === "rules")).toBe(true);
     const of = (path: string, name: string) => mustAskEffects([{ path, before: { mode: "100644", text: `function ${name}(a) {\n  return one(a);\n}` }, after: { mode: "100644", text: `function ${name}(a) {\n  return two(a);\n}` } }]).map(({ settle }) => settle);
     expect(of(POLICY, "decidePlanApproval")).toEqual([[PLAN]]);
-    for (const [path, name] of [["lib/autonomy/policy.ts", "clearStopsByOwners"], ["lib/playbooks/owner-review.ts", "combineOwnerDecisions"], ["lib/playbooks/owner-review.ts", "withNextPass"], ["lib/playbooks/owner-review.ts", "isMockupPath"], ["lib/integration-review.ts", "reviewMergedChange"], ["lib/autonomy/decisions.ts", "canAnswerDecision"], ["lib/autonomy/decisions.ts", "answerDecision"], ["lib/playbooks/weakening-clearance.ts", "decideWeakening"], ["lib/playbooks/owner-review.ts", "citableAcceptances"], ["lib/autonomy/policy.ts", "HARD_STOP_PATTERNS"], ["lib/autonomy/hard-stops.ts", "actsOnMention"], ["lib/logging/redaction-patterns.ts", "redactTokenShapes"], ["lib/autonomy/finished-work.ts", "reviewRecordOf"]]) expect(of(path, name), name).toEqual([undefined]);
+    for (const [path, name] of [["lib/autonomy/policy.ts", "clearStopsByOwners"], ["lib/playbooks/owner-review.ts", "combineOwnerDecisions"], ["lib/playbooks/owner-review.ts", "withNextPass"], ["lib/integration-review.ts", "isApprovedResult"], ["lib/integration-review.ts", "reviewMergedChange"], ["lib/integration.ts", "MUST_BE_REACCEPTED"], ["lib/autonomy/continuations.ts", "markAccepted"], ["lib/autonomy/acceptance-carry.ts", "acceptanceCarry"], ["lib/autonomy/policy.ts", "OWNER_CLEARABLE_STOPS"], ["lib/autonomy/decision-rules.ts", "matchDecisionRule"], ["lib/autonomy/decisions.ts", "decidesSpending"], ["lib/integration.ts", "answerIntegrationReview"], ["lib/autonomy/guards.ts", "checkSpend"], ["lib/project-user-runtime.ts", "withProjectEnv"], ["lib/mock-db.ts", "hasProjectAccess"], ["lib/autonomy/decisions.ts", "canAnswerDecision"], ["lib/autonomy/decisions.ts", "answerDecision"], ["lib/playbooks/weakening-clearance.ts", "decideWeakening"], ["lib/playbooks/owner-review.ts", "citableAcceptances"], ["lib/autonomy/policy.ts", "HARD_STOP_PATTERNS"], ["lib/autonomy/hard-stops.ts", "actsOnMention"], ["lib/logging/redaction-patterns.ts", "redactTokenShapes"], ["lib/autonomy/finished-work.ts", "reviewRecordOf"]]) expect(of(path, name), name).toEqual([undefined]);
   });
 });

@@ -24,9 +24,13 @@ export interface Place {
   uses?: boolean;
   /** It stores a record: one more field that says nothing about money, a kind of account, a role or who answered does not ask. */
   record?: boolean;
+  /** It starts a process: settings that can only stop it sooner (`timeout`, `killSignal`) do not ask. */
+  stops?: boolean;
   /**
-   * The owners may settle a change that only makes it stricter or changes no decision (settle.ts). Never where it is decided
-   * whose yes counts, on money, credentials, access, deletion, history or the record, or by a list of words
+   * The owners may settle a change that only makes it stricter or changes no decision (settle.ts; the owner's yes of
+   * 2026-12-26). Only code that decides when the app asks a person. Never the must-ask list itself, where it is decided whose
+   * yes counts (who may answer, which accounts are a person's, when an earlier or another approval counts, what the owners
+   * may decide), on money, credentials, access, deletion, history or the record, or by a list of words
    * (`HARD_STOP_PATTERNS`, `hard-stops.ts`, redaction): there a loosening can be split over several harmless-looking changes.
    */
   settle?: boolean;
@@ -83,7 +87,7 @@ export const PLACES: readonly Place[] = [
   { path: "lib/project-user-runtime.ts", name: "SYSTEM_COMMAND_ENV", item: "credentials", about: "which settings the system commands receive that the app runs for a project" },
   // The functions that start a process as another user, with what it is given.
   ...["runSystem", "runAsProjectUser", "runAsProjectUserAsync", "applyProjectOwnership"].map(
-    (name): Place => ({ path: "lib/project-user-runtime.ts", name, item: "credentials", about: "as which user, and with which settings and logins, the app runs commands for a project" })
+    (name): Place => ({ path: "lib/project-user-runtime.ts", name, item: "credentials", about: "as which user, and with which settings and logins, the app runs commands for a project", ...(name === "applyProjectOwnership" ? {} : { stops: true }) })
   ),
   { path: "lib/security/secrets.ts", name: "encryptSecret", item: "credentials", about: "how stored keys are encrypted" },
   { path: "lib/logging/redaction-patterns.ts", name: "SECRET_KEY_PATTERNS", item: "credentials", about: "which passwords, keys and tokens are blanked out in logs", stricter: "grows" },
@@ -99,24 +103,24 @@ export const PLACES: readonly Place[] = [
   { path: "lib/autonomy/decisions.ts", name: "answerDecision", item: "rules", about: "how the app checks who answers a question, before the answer counts", logs: true },
   { path: "lib/autonomy/decisions.ts", name: "decidesSpending", item: "rules", about: "which questions only a person may answer" },
   { path: "lib/autonomy/policy-store.ts", name: "canChangePolicy", item: "rules", about: "who may change the project's rules", stricter: "refuses" },
-  { path: "lib/autonomy/policy.ts", name: "presetRules", item: "rules", about: "what the app does without asking" },
-  { path: "lib/autonomy/policy.ts", name: "sanitizeRules", item: "rules", about: "the limits a project's rules may not go past" },
+  { path: "lib/autonomy/policy.ts", name: "presetRules", item: "rules", about: "what the app does without asking", settle: true },
+  { path: "lib/autonomy/policy.ts", name: "sanitizeRules", item: "rules", about: "the limits a project's rules may not go past", settle: true },
   { path: "lib/autonomy/policy.ts", name: "applyHardStops", item: "rules", about: "what always needs a person", settle: true },
   { path: "lib/autonomy/policy.ts", name: "OWNER_CLEARABLE_STOPS", item: "rules", about: "what the owners may decide without a person" },
   { path: "lib/autonomy/policy.ts", name: "OWNER_TIGHTENING_STOPS", item: "rules", about: "what the owners may decide without a person" },
   { path: "lib/autonomy/policy.ts", name: "clearStopsByOwners", item: "rules", about: "what the owners may decide without a person" },
   { path: "lib/playbooks/owner-review.ts", name: "combineOwnerDecisions", item: "rules", about: "when the owners' answers count as a yes", logs: true },
   { path: "lib/playbooks/owner-review.ts", name: "withNextPass", item: "rules", about: "when the owners' answers count as a yes" },
-  { path: "lib/autonomy/policy.ts", name: "HARD_STOPS", item: "rules", about: "what always needs a person", logs: true },
+  { path: "lib/autonomy/policy.ts", name: "HARD_STOPS", item: "rules", about: "what always needs a person", logs: true, settle: true },
   { path: "lib/autonomy/policy.ts", name: "HARD_STOP_PATTERNS", item: "rules", about: "what always needs a person", stricter: "grows" },
   { path: "lib/autonomy/policy.ts", name: "decidePlanApproval", item: "rules", about: "which plans the app starts without asking", logs: true, settle: true },
   { path: "lib/autonomy/policy.ts", name: "decideSessionAcceptance", item: "rules", about: "which finished work the app accepts without asking", logs: true, settle: true },
   { path: "lib/autonomy/policy.ts", name: "decideMergeOrDeploy", item: "rules", about: "what the app may combine or put live without asking", logs: true, settle: true },
   { path: "lib/autonomy/policy.ts", name: "GATE_CODE_FILES", item: "rules", about: "the list of protected files", stricter: "grows", settle: true },
   { path: "lib/playbooks/owner-review.ts", name: "diffHardStopPaths", item: "rules", about: "the list of protected files", stricter: "widens", settle: true },
-  { path: "lib/playbooks/owner-review.ts", name: "isMockupPath", item: "rules", about: "the list of protected files" },
+  { path: "lib/playbooks/owner-review.ts", name: "isMockupPath", item: "rules", about: "the list of protected files", settle: true },
   // The import: where `diffHardStopPaths` takes the list from.
-  { path: "lib/playbooks/owner-review.ts", name: "GATE_CODE_FILES", item: "rules", about: "the list of protected files" },
+  { path: "lib/playbooks/owner-review.ts", name: "GATE_CODE_FILES", item: "rules", about: "the list of protected files", settle: true },
   { path: "lib/playbooks/weakening-clearance.ts", name: "decideWeakening", item: "rules", about: "when a change that weakens the security rules needs a person", uses: true },
   { path: "lib/playbooks/owner-review.ts", name: "citableAcceptances", item: "rules", about: "which answers count as a person's yes to weakening the security rules", uses: true },
   { path: "lib/autonomy/continuations.ts", name: "markAccepted", item: "rules", about: "whose yes combines work without another look", uses: true },

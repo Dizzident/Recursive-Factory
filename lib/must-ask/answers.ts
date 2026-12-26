@@ -26,7 +26,22 @@ export function personAnswered(answer: DecisionRecord["answer"]): boolean {
   return getUserById(answer.answeredByUserId)?.kind === "person";
 }
 
+/**
+ * What an option lets happen of the effects a question showed: all of them on a yes; on "undo-<n>" of the daily question
+ * about work that waits before main, all but those of group n, which is undone; nothing on any other option.
+ */
+export function allowedBy(decision: Pick<DecisionRecord, "mustAsk" | "action">, optionId: string): MustAskEffect[] {
+  const all = decision.mustAsk ?? [];
+  if (MUST_ASK_YES.has(optionId)) return all;
+  const undone = /^undo-(0|[1-9]\d{0,3})$/.exec(optionId);
+  const { action } = decision;
+  const group = undone && action.type === "record_only" && action.topic === "main_door" ? action.groups?.[Number(undone[1])] : undefined;
+  if (!group) return [];
+  const out = new Set(group.fingerprints);
+  return all.filter(({ fingerprint }) => !out.has(fingerprint));
+}
+
 /** The effects a person said yes to in a question that showed them. */
 export function allowedMustAsk(items: readonly AttentionItem[]): MustAskEffect[] {
-  return items.flatMap(({ status, decision }) => (status === "answered" && decision && MUST_ASK_YES.has(decision.answer?.optionId ?? "") && personAnswered(decision.answer) ? (decision.mustAsk ?? []) : []));
+  return items.flatMap(({ status, decision }) => (status === "answered" && decision?.answer && personAnswered(decision.answer) ? allowedBy(decision, decision.answer.optionId) : []));
 }

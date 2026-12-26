@@ -3,7 +3,7 @@
  * at least 64 characters (Ed25519), so the 14 characters every RSA key starts with are no key; every real one, however it
  * is written in code, still is. The keys are made here, so none is stored in the repository.
  */
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
@@ -23,6 +23,7 @@ describe("private keys", () => {
   it("the first characters that every such key starts with are no key", () => {
     expect(keys('const sample = "-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBg\\n-----END PRIVATE KEY-----";')).toEqual([]);
     expect(keys("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n")).toEqual([]);
+    expect(keys("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B2C3D\n\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n")).toEqual([]);
   });
 
   it.each<[string, () => string]>([
@@ -38,7 +39,12 @@ describe("private keys", () => {
           .map((line) => JSON.stringify(`${line}\n`))
           .join(" +\n  ")
     ],
-    ["an Ed25519 key whose random part is cut after 44 characters", () => pem("ed25519").replace(/\n([A-Za-z0-9+/=]{44})[A-Za-z0-9+/=]*\n/, "\n$1\n")]
+    ["an Ed25519 key whose random part is cut after 44 characters", () => pem("ed25519").replace(/\n([A-Za-z0-9+/=]{44})[A-Za-z0-9+/=]*\n/, "\n$1\n")],
+    // Encrypted keys: the newer form, and the older one with its two header lines before the random part.
+    ["an encrypted Ed25519 key", () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "made up here" }) as string],
+    ["an encrypted RSA key in the older form", () => generateKeyPairSync("rsa", { modulusLength: 1024 }).privateKey.export({ type: "pkcs1", format: "pem", cipher: "aes-256-cbc", passphrase: "made up here" }) as string],
+    ["an encrypted RSA key in the older form, in one string", () => JSON.stringify(generateKeyPairSync("rsa", { modulusLength: 1024 }).privateKey.export({ type: "pkcs1", format: "pem", cipher: "aes-256-cbc", passphrase: "made up here" }))],
+    ["an Ed25519 key in OpenSSH's form", () => `-----BEGIN OPENSSH PRIVATE KEY-----\n${randomBytes(300).toString("base64").replace(/(.{70})/g, "$1\n")}\n-----END OPENSSH PRIVATE KEY-----\n`]
   ])("%s is found", (_name, make) => {
     expect(keys(make())).toHaveLength(1);
   });

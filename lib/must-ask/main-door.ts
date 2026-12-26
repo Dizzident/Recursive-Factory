@@ -2,8 +2,9 @@
  * The door to `main` (B8, decision 0062). What on the owner's must-ask list a change does is read again for the whole
  * change from `main` to a commit of rf/integration: work combined into rf/integration that does such a thing waits
  * there, and neither it nor anything after it goes to `main` or is deployed until a person said yes to exactly that
- * effect. The owner is asked once a day, one question per group of merges that brought the effects in. "Undo it" reverts
- * those merges, and later ones that changed the same files, with one commit the app makes on rf/integration.
+ * effect. The owner is asked once a day, in one question that lists each group of merges that brought effects in. "Allow
+ * all" lets all of it go; "Undo <n> only" reverts that group's merges, and later ones that changed the same files where git
+ * cannot keep them, with one commit the app makes on rf/integration, and lets the rest go; "Undo all" reverts every group.
  *
  * Only a person's yes counts (`personAnswered`, answers.ts): not the operator's, a delegate's or an owner's. The owners may
  * settle only what decision 0057 lets them settle, a change to an approval rule that every owner, Security among them,
@@ -260,8 +261,8 @@ const dayKey = mainDoorDayKey;
 const revertsKey = mainDoorRevertsKey;
 
 /**
- * Once a day per project: one question for each group of merges since `main` that brought in effects no person allowed.
- * An earlier open question whose effects are no longer all open, or are now asked in another group, is withdrawn.
+ * Once a day per project: one question with every group of merges since `main` that brought in effects no person allowed.
+ * An earlier open question that is not exactly this one is withdrawn.
  * Nothing is asked again the same day, whatever is combined meanwhile.
  */
 export async function raiseMainDoorQuestions(now: Date = new Date(), deps: { mode?: GitRuntimeMode } = {}): Promise<void> {
@@ -299,47 +300,104 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
       groups.set(key, group);
     }
   }
-  const keys = new Set<string>();
   // An undo the owner asked for comes first: what it is for is not asked about again meanwhile.
-  const pending = new Set(readReverts(projectId).flatMap(({ decisionId }) => (getAttentionItem(decisionId)?.decision?.mustAsk ?? []).map(({ fingerprint }) => fingerprint)));
-  for (const { effects, culprits } of groups.values()) {
-    if (effects.some(({ fingerprint }) => pending.has(fingerprint))) continue;
-    // The merges are part of it: the same effect brought in again, after an undo, is asked about again.
-    const base = `must-ask:main:${createHash("sha256").update(JSON.stringify([effects.map(({ fingerprint }) => fingerprint).sort(), culprits])).digest("hex").slice(0, 32)}`;
-    // The same group again after its question was withdrawn or answered is a new question, never none.
+  const pending = new Set(readReverts(projectId).flatMap(undoneFingerprints));
+  // In the order they were combined, the oldest first.
+  const order = (culprits: readonly string[]) => Math.min(...culprits.map((step) => steps?.indexOf(step) ?? -1).filter((at) => at >= 0), Number.MAX_SAFE_INTEGER);
+  const asked = [...groups.values()].filter(({ effects }) => !effects.some(({ fingerprint }) => pending.has(fingerprint))).sort((one, other) => order(one.culprits) - order(other.culprits));
+  const keys = new Set<string>();
+  if (asked.length) {
+    // All of it in one question: the merges are part of it, so the same effect brought in again, after an undo, is asked
+    // about again, and the same groups after their question was withdrawn or answered make a new question, never none.
+    const base = `must-ask:main:${createHash("sha256").update(JSON.stringify(asked.map(({ effects, culprits }) => [effects.map(({ fingerprint }) => fingerprint).sort(), culprits]))).digest("hex").slice(0, 32)}`;
     const { latest, nextKey } = latestQuestion(projectId, base);
     const key = latest?.status === "open" ? latest.decision!.dedupeKey : nextKey;
     keys.add(key);
-    const sessions = sessionsOf(projectId, culprits);
-    const found = files ? revertSet(steps!, files, { files: effects.flatMap(({ path }) => (path ? [path] : [])), culprits: effects.some(({ path }) => !path) ? culprits : [] }) : undefined;
-    const undo = found?.steps.length ? found : undefined;
-    const later = undo ? sessionsOf(projectId, undo.steps.filter((step) => !culprits.includes(step))) : [];
-    const refused = refusedBefore(projectId, effects);
-    const brought = culprits.length ? `Brought in by ${culprits.map((step) => { const id = sessionsOf(projectId, [step])[0]; return id ? `${id} (merge ${step.slice(0, 12)})` : `commit ${step.slice(0, 12)}`; }).join(", ")}.` : "";
+    const parts = asked.map(({ effects, culprits }) => {
+      const found = files ? revertSet(steps!, files, { files: effects.flatMap(({ path }) => (path ? [path] : [])), culprits: effects.some(({ path }) => !path) ? culprits : [] }) : undefined;
+      const undo = found?.steps.length ? found : undefined;
+      return { effects, culprits, undo, later: undo ? sessionsOf(projectId, undo.steps.filter((step) => !culprits.includes(step))) : [] };
+    });
+    const several = parts.length > 1;
+    const undoable = parts.flatMap((part, index) => (part.undo ? [index] : []));
+    const all = parts.flatMap(({ effects }) => effects);
+    const sessions = sessionsOf(projectId, parts.flatMap(({ culprits }) => culprits));
+    const items = [...new Set(all.map(({ item }) => MUST_ASK_ITEMS[item]))];
     requestDecision({
       projectId,
       dedupeKey: key,
-      title: `Needs your yes before it goes live (${MUST_ASK_ITEMS[effects[0].item]}): ${sessions.length ? sessions.join(", ") : "combined work"}`,
-      question: `Work combined into ${INTEGRATION_BRANCH} would do something you asked to decide yourself. It waits there: neither it nor anything combined after it goes to main or live until you answer. Should it go live?`,
-      context: [describeMustAsk(effects), brought, refused, later.length ? `Undoing it also takes out later work that changed the same files, where git cannot keep that work: ${later.join(", ")}. That work can be done again.` : "", "You are asked about this once a day, with everything that waits then."].filter(Boolean).join("\n\n"),
+      title: `Needs your yes before it goes live (${items.join(", ")}): ${sessions.length ? sessions.join(", ") : "combined work"}`,
+      question: `Work combined into ${INTEGRATION_BRANCH} would do ${several ? `${parts.length} things` : "something"} you asked to decide yourself. It waits there: neither it nor anything combined after it goes to main or live until you answer. Should it go live?`,
+      context: [
+        ...parts.map((part, index) => describePart(projectId, part, several ? index + 1 : undefined)),
+        `If you allow ${several ? "all of it" : "it"}, it may go to main and live; a later change of the same thing asks again. If you undo ${several ? "one, or all" : "it"}, the app reverts it on ${INTEGRATION_BRANCH} with a commit of its own and nothing of it goes live; ${several ? "the rest may go live when you undo only one" : "it is asked about again if it is combined again"}.`,
+        "You are asked once a day, with everything that waits then."
+      ].join("\n\n"),
       options: [
-        { id: "allow", label: "Allow it", description: "It may go to main and live. A later change of the same thing asks again." },
-        ...(undo ? [{ id: "revert", label: "Undo it", description: `The app reverts this on ${INTEGRATION_BRANCH} with a commit of its own${later.length ? ", with the later work named above" : ""}.` }] : [])
+        { id: "allow", label: several ? "Allow all" : "Allow it", description: `${several ? "All of it" : "It"} may go to main and live. A later change of the same thing asks again.` },
+        ...(several ? undoable.map((index) => ({ id: `undo-${index}`, label: `Undo ${index + 1} only, allow the rest`, description: `The app reverts ${index + 1} on ${INTEGRATION_BRANCH} with a commit of its own${parts[index].later.length ? ", with the later work named there" : ""}; the rest may go to main and live.` })) : []),
+        ...(undoable.length ? [{ id: "revert", label: several ? (undoable.length === parts.length ? "Undo all" : "Undo all that can be undone") : "Undo it", description: `The app reverts ${several ? "them" : "it"} on ${INTEGRATION_BRANCH} with a commit of its own${parts.some(({ later }) => later.length) ? ", with the later work named above" : ""}.` }] : [])
       ],
-      ruleId: mustAskRule(effects),
+      ruleId: mustAskRule(all),
       link: `/projects/${projectId}/autonomy`,
-      action: { type: "record_only", topic: "main_door", main, tip, files: [...new Set(effects.flatMap(({ path }) => (path ? [path] : [])))], culprits },
-      mustAsk: effects
+      action: {
+        type: "record_only",
+        topic: "main_door",
+        main,
+        tip,
+        files: [...new Set(all.flatMap(({ path }) => (path ? [path] : [])))],
+        culprits: [...new Set(parts.flatMap(({ culprits }) => culprits))],
+        groups: parts.map(({ effects, culprits }) => ({ files: [...new Set(effects.flatMap(({ path }) => (path ? [path] : [])))], culprits, fingerprints: effects.map(({ fingerprint }) => fingerprint) }))
+      },
+      mustAsk: all
     });
   }
   for (const item of openMainDoorQuestions(projectId)) if (!keys.has(item.decision!.dedupeKey)) withdrawDecision(projectId, item.decision!.dedupeKey);
-  logger.info("asked about work that waits before main", { projectId, questions: groups.size, unread });
+  logger.info("asked about work that waits before main", { projectId, groups: asked.length, unread });
+}
+
+/** One group of the daily question: what it would do, which merges brought it, what the owners said, and what an undo takes out. */
+function describePart(projectId: string, part: { effects: MustAskEffect[]; culprits: string[]; later: string[] }, number: number | undefined): string {
+  const { effects, culprits, later } = part;
+  const brought = culprits.length ? `Brought in by ${culprits.map((step) => { const id = sessionsOf(projectId, [step])[0]; return id ? `${id} (merge ${step.slice(0, 12)})` : `commit ${step.slice(0, 12)}`; }).join(", ")}.` : "";
+  return [
+    `${number === undefined ? "" : `${number}. `}${describeMustAsk(effects)}`,
+    brought,
+    ownersOn(projectId, culprits),
+    refusedBefore(projectId, effects),
+    later.length ? `Undoing it also takes out later work that changed the same files, where git cannot keep that work: ${later.join(", ")}. That work can be done again.` : ""
+  ].filter(Boolean).join("\n");
+}
+
+/**
+ * What the owners said about the merges, and what the app suggests from that. Their approval was of the work as a whole,
+ * not of this effect, so the app suggests allowing it only when every owner asked approved every merge it came with.
+ */
+function ownersOn(projectId: string, culprits: readonly string[]): string {
+  const sessions = culprits.map((step) => listSessionsForProject(projectId).find((session) => session.integrationState?.mergedCommit === step));
+  if (!sessions.length || sessions.some((session) => !session)) return "Owners: the app has no review of all of it (a merge it did not make, or an undo). Suggested answer: none; look at it yourself.";
+  const approved = sessions.every((session) => session!.reviewRecord?.ownersApproved && session!.reviewRecord.ownerIds.length > 0 && !session!.integrationState?.personMustAccept);
+  const owners = new Set(sessions.flatMap((session) => session!.reviewRecord?.ownerIds ?? []));
+  return approved
+    ? `Owners: all ${owners.size} owner${owners.size === 1 ? "" : "s"} asked approved the work it came with, without asking for you. Suggested answer: allow it, if the sentence above is what you want.`
+    : "Owners: not every owner approved the work it came with, or a merge was held for a person. Suggested answer: none; look at it yourself.";
+}
+
+/** The fingerprints an undo is for: its group's, or every effect of its question when it was asked before groups. */
+function undoneFingerprints(request: RevertRequest): string[] {
+  return request.fingerprints ?? (getAttentionItem(request.decisionId)?.decision?.mustAsk ?? []).map(({ fingerprint }) => fingerprint);
 }
 
 /** When the same effect was undone before on an answer, it says so: it came back. */
 function refusedBefore(projectId: string, effects: readonly MustAskEffect[]): string {
   const wanted = new Set(effects.map(({ fingerprint }) => fingerprint));
-  const earlier = listAttentionItems({ projectIds: [projectId] }).filter(({ status, decision }) => status === "answered" && decision?.answer?.optionId === "revert" && decision.action.type === "record_only" && decision.action.topic === "main_door" && decision.mustAsk?.some(({ fingerprint }) => wanted.has(fingerprint)));
+  const earlier = listAttentionItems({ projectIds: [projectId] }).filter(({ status, decision }) => {
+    if (status !== "answered" || decision?.action.type !== "record_only" || decision.action.topic !== "main_door") return false;
+    const optionId = decision.answer?.optionId ?? "";
+    const one = /^undo-(\d+)$/.exec(optionId);
+    const undone = one ? (decision.action.groups?.[Number(one[1])]?.fingerprints ?? []) : optionId === "revert" ? (decision.mustAsk ?? []).map(({ fingerprint }) => fingerprint) : [];
+    return undone.some((fingerprint) => wanted.has(fingerprint));
+  });
   return earlier.length ? `It was undone before on an answer of ${earlier.at(-1)!.decision!.answer!.answeredAt.slice(0, 10)}, and was combined again since.` : "";
 }
 
@@ -349,9 +407,13 @@ function openMainDoorQuestions(projectId: string): AttentionItem[] {
 
 interface RevertRequest {
   decisionId: string;
+  /** The group of the question it undoes; absent for one asked before questions held groups, which it undoes whole. */
+  group?: number;
   files: string[];
   culprits: string[];
   what: string[];
+  /** Of the effects it undoes. */
+  fingerprints?: string[];
   tries: number;
 }
 
@@ -371,14 +433,27 @@ export function answerMainDoor(item: AttentionItem, optionId: string, schedule: 
   const action = item.decision?.action;
   if (action?.type !== "record_only" || action.topic !== "main_door") return "Nothing to do.";
   if (optionId === "allow") return "Allowed; it may go to main and live. A later change of the same thing asks again.";
-  if (optionId !== "revert") return "Nothing was changed.";
+  const one = /^undo-(0|[1-9]\d{0,3})$/.exec(optionId);
+  if (optionId !== "revert" && !one) return "Nothing was changed.";
+  const effects = item.decision!.mustAsk ?? [];
+  // Groups, or the whole question as one when it was asked before questions held groups.
+  const groups = action.groups ?? [{ files: action.files, culprits: action.culprits, fingerprints: effects.map(({ fingerprint }) => fingerprint) }];
+  const chosen = one ? [Number(one[1])] : groups.map((_group, index) => index);
+  if (chosen.some((index) => !groups[index])) return "Nothing was changed.";
   const requests = readReverts(item.projectId);
-  if (!requests.some(({ decisionId }) => decisionId === item.id)) {
-    requests.push({ decisionId: item.id, files: action.files, culprits: action.culprits, what: (item.decision!.mustAsk ?? []).map(({ what }) => what), tries: 0 });
-    writeMetadataValue(revertsKey(item.projectId), JSON.stringify(requests));
+  for (const index of chosen) {
+    const { files, culprits, fingerprints } = groups[index];
+    // Only what can be undone: a group with no step of its own was offered no undo.
+    if (!culprits.length && !files.length) continue;
+    if (requests.some((request) => request.decisionId === item.id && (request.group ?? 0) === index)) continue;
+    const mine = new Set(fingerprints);
+    requests.push({ decisionId: item.id, group: index, files, culprits, fingerprints, what: effects.filter(({ fingerprint }) => mine.has(fingerprint)).map(({ what }) => what), tries: 0 });
   }
+  writeMetadataValue(revertsKey(item.projectId), JSON.stringify(requests));
   schedule(item.projectId);
-  return `The app undoes it on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker.`;
+  return one
+    ? `The app undoes ${Number(one[1]) + 1} on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker; the rest may go to main and live.`
+    : `The app undoes it on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker.`;
 }
 
 /**

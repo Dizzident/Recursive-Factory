@@ -10,7 +10,7 @@
  * or names an unbuilt loosening, or that one of those decisions accepted it. The first rests on Security's judgement alone;
  * for the second the app checks that the decision exists, and only Security judges that its text accepts this loosening.
  *
- * The owners settle a loosening without the project's owner (owner, in chat on 2026-12-26 at about 13:45 UTC: "If Security
+ * The owners settle a loosening without the project's owner (owner, in chat on 2026-12-26 at 13:31 UTC: "If Security
  * says a loosened rule can't be exploited and no owner disagrees, the owners settle it. You'd see it in the daily digest.";
  * docs/security/policy.md section 7). Here only what Security says is weighed: `ownersMay` marks an entry whose loosening
  * Security judged not exploitable, with its reason, in a review it approved and saw whole, in a document the owners may

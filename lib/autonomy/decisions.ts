@@ -201,6 +201,10 @@ export function canAnswerDecision(caller: Answerer, item: AttentionItem): boolea
   if (user.kind !== "person" && decidesSpending(item)) {
     return false;
   }
+  // Work that waits before main: the operator may undo it, a delegate answers nothing (only a person may allow it).
+  if (user.kind === "delegate" && item.decision.action.type === "record_only" && item.decision.action.topic === "main_door") {
+    return false;
+  }
   if (item.decision.action.type === "tool_permission") {
     const conversation = getRuntimeSessionById(item.decision.action.runtimeSessionId);
     return conversation?.userId === user.id && conversation.projectId === item.projectId && hasProjectAccess(user.id, item.projectId);

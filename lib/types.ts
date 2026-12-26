@@ -1212,7 +1212,17 @@ export type DecisionAction =
    * Combined work that waits before `main` for the owner's yes (lib/must-ask/main-door.ts). `main` and `tip`: the two
    * commits compared when it was asked. `files`: the files of its effects. `culprits`: the merges that brought them in.
    */
-  | { type: "record_only"; topic: "main_door"; main: string; tip: string; files: string[]; culprits: string[] }
+  | {
+      type: "record_only";
+      topic: "main_door";
+      main: string;
+      tip: string;
+      /** Of all groups together. */
+      files: string[];
+      culprits: string[];
+      /** One entry per group of merges, numbered from 0 in the question; "undo-<n>" undoes group n and allows the rest. Absent in questions asked before the daily question held several groups. */
+      groups?: Array<{ files: string[]; culprits: string[]; fingerprints: string[] }>;
+    }
   /** Later slices wait for one that will not be merged; carried out by lib/autonomy/slice-order.ts. `taskIds`: the waiting ones. */
   | { type: "record_only"; topic: "earlier_slice"; sessionId: string; fromTaskId: string; skip: SkippedSlice[]; taskIds: string[] }
   /** Items the owners disagree about that involve a hard stop (lib/workflows/owners-review). */

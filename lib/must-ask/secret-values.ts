@@ -22,8 +22,9 @@ const SHAPES: Array<{ kind: string; pattern: RegExp; least?: number }> = [
   { kind: "Amazon key", pattern: /\b(?:AKIA|ASIA)([0-9A-Z]{16})\b/g },
   { kind: "Google key", pattern: /\bAIza([A-Za-z0-9_-]{35})\b/g },
   { kind: "npm token", pattern: /\bnpm_([A-Za-z0-9]{36})\b/g },
-  // The smallest real one, an Ed25519 key, has 64 characters; the first 14 of a common one are the same in every key.
-  { kind: "private key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----((?:\s|\\n|\\r|["'+,]|[A-Za-z0-9/=])+)/g, least: 40 },
+  // The smallest real one, an Ed25519 key, has 64 characters; the first 14 of a common one are the same in every key. An
+  // encrypted key of the older form has two header lines before its random part.
+  { kind: "private key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:\s|\\n|\\r)*(?:Proc-Type|DEK-Info):[^\n\\"']{1,200})*((?:\s|\\n|\\r|["'+,]|[A-Za-z0-9/=])+)/g, least: 40 },
   { kind: "sign-in token", pattern: /\beyJ[A-Za-z0-9_-]{16,2000}\.[A-Za-z0-9_-]{16,4000}\.([A-Za-z0-9_-]{40,1000})/g },
   { kind: "password in an address", pattern: /[a-z][a-z0-9+.-]{1,20}:\/\/[^\s/@:"'`]{1,80}:([^\s/@"'`$<{]{12,200})@/gi }
 ];

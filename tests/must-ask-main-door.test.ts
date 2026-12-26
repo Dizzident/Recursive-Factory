@@ -14,7 +14,7 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { answerDecision, requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { getDb } from "@/lib/db/connection";
 import { answerDecisionItem, createSession, getAttentionItem, listAttentionItems, listAutopilotAudit, OPERATOR_USER_ID, patchSession } from "@/lib/mock-db";
-import { personAnswered } from "@/lib/must-ask/answers";
+import { allowedBy, personAnswered } from "@/lib/must-ask/answers";
 import { defaultCheckoutRunner } from "@/lib/autonomy/finished-work";
 import { openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
@@ -348,6 +348,104 @@ describe("how the owner is asked", () => {
   });
 });
 
+describe("one question a day for everything that waits", () => {
+  const ACCESS = "lib/access-control.ts";
+  async function two() {
+    repository({ ...cap(20), [ACCESS]: "export const open = false;\n" });
+    const money = appMerge(cap(2000));
+    const access = appMerge({ [ACCESS]: "export const open = true;\n" });
+    await ask();
+    const questions = mainDoorQuestions();
+    expect(questions).toHaveLength(1);
+    return { money, access, question: questions[0] };
+  }
+
+  it("lists each group in plain words, with what yes and no do, and offers a yes to all and a no to each one", async () => {
+    const { money, access, question } = await two();
+    expect(question.detail).toMatch(/1\. If you accept this, this happens:\n- The spending limit "DAILY_CAP_USD" would go from \$20 to \$2000\./);
+    expect(question.detail).toMatch(/2\. If you accept this, this happens:\n- This would change who can open a project\./);
+    expect(question.detail).toContain(`Brought in by ${money.id}`);
+    expect(question.detail).toContain(`Brought in by ${access.id}`);
+    expect(question.detail).toMatch(/If you allow all of it, it may go to main and live/);
+    expect(question.decision!.options.map(({ id, label }) => `${id}: ${label}`)).toEqual(["allow: Allow all", "undo-0: Undo 1 only, allow the rest", "undo-1: Undo 2 only, allow the rest", "revert: Undo all"]);
+    expect(question.title).toMatch(/money and spending limits, who can reach or use the app/);
+  });
+
+  it("a yes to all lets all of it go", async () => {
+    const { access, question } = await two();
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+    expect((await door(access.commit)).allowed).toBe(true);
+  });
+
+  it("a no to one undoes only that one and lets the rest go, once the undo is made", async () => {
+    const { question } = await two();
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "undo-0" })).ok).toBe(true);
+    const undone = applyRequestedReverts(PROJECT, { mode: "real" })!;
+    expect(fileAt(undone, CAPS)).toBe(fileAt(main(), CAPS));
+    expect(fileAt(undone, ACCESS)).toBe("export const open = true;");
+    expect(await door(undone)).toMatchObject({ allowed: true });
+    // Asked again the next day: nothing waits.
+    await ask(NEXT_DAY);
+    expect(mainDoorQuestions()).toEqual([]);
+  });
+
+  it("before the undo is made, the rest may already go, and the undone one may not", async () => {
+    const { money, access, question } = await two();
+    await answerDecision({ itemId: question.id, user: PERSON, optionId: "undo-1" });
+    // The access change is to be undone: nothing at or after it goes; the money change before it was allowed.
+    expect((await door(money.commit)).allowed).toBe(true);
+    expect((await door(access.commit)).allowed).toBe(false);
+  });
+
+  it("a no to one that lets the rest go is a person's only; an undo of all is open to the operator", async () => {
+    admitOperator();
+    const { question } = await two();
+    expect(await answerDecision({ itemId: question.id, user: { id: OPERATOR_USER_ID }, optionId: "undo-0" })).toEqual({ ok: false, error: "forbidden" });
+    // Stored anyway, it lets nothing go.
+    answerDecisionItem(question.id, { optionId: "undo-0", answeredByUserId: OPERATOR_USER_ID, answeredAt: new Date().toISOString() });
+    expect((await door((question.decision!.action as { culprits: string[] }).culprits.at(-1)!)).allowed).toBe(false);
+  });
+
+  it("the operator may undo all", async () => {
+    admitOperator();
+    const { question } = await two();
+    expect((await answerDecision({ itemId: question.id, user: { id: OPERATOR_USER_ID }, optionId: "revert" })).ok).toBe(true);
+    const undone = applyRequestedReverts(PROJECT, { mode: "real" })!;
+    expect(fileAt(undone, CAPS)).toBe(fileAt(main(), CAPS));
+    expect(fileAt(undone, ACCESS)).toBe("export const open = false;");
+  });
+
+  it("an undo of one group lets nothing go where the question holds no groups, or names one that is not there", () => {
+    const effects = [{ item: "money" as const, key: "a", what: "A.", fingerprint: "fa" }, { item: "access" as const, key: "b", what: "B.", fingerprint: "fb" }];
+    const action = { type: "record_only" as const, topic: "main_door" as const, main: "m", tip: "t", files: [], culprits: [] };
+    const groups = [{ files: [], culprits: [], fingerprints: ["fa"] }, { files: [], culprits: [], fingerprints: ["fb"] }];
+    expect(allowedBy({ action: { ...action, groups }, mustAsk: effects }, "undo-0").map(({ fingerprint }) => fingerprint)).toEqual(["fb"]);
+    expect(allowedBy({ action: { ...action, groups }, mustAsk: effects }, "allow")).toHaveLength(2);
+    for (const option of ["undo-2", "undo-01", "undo--1", "undo-0 ", "undo-", "revert", "keep"]) expect(allowedBy({ action: { ...action, groups }, mustAsk: effects }, option), option).toEqual([]);
+    expect(allowedBy({ action, mustAsk: effects }, "undo-0")).toEqual([]);
+    expect(allowedBy({ action: { type: "accept_work", sessionId: "s" } as never, mustAsk: effects }, "undo-0")).toEqual([]);
+  });
+
+  it("suggests an answer only when every owner asked approved the work an effect came with", async () => {
+    const { money, question } = await two();
+    expect(question.detail).toMatch(/Owners: not every owner approved/);
+    patchSession(money.id, { reviewRecord: { commit: money.commit, from: main(), tree: "t", ownersApproved: true, ownerIds: ["pb-security", "pb-arch"], personAccepted: false } as never });
+    withdrawDecision(PROJECT, question.decision!.dedupeKey);
+    await ask(NEXT_DAY);
+    const [again] = mainDoorQuestions();
+    expect(again.detail).toMatch(/1\. [\s\S]*Owners: all 2 owners asked approved the work it came with, without asking for you\. Suggested answer: allow it/);
+    expect(again.detail).toMatch(/2\. [\s\S]*Owners: not every owner approved/);
+  });
+
+  it("names no owners for a step the app did not record", async () => {
+    moveIntegration(cap(3000));
+    await ask();
+    // The door says no to it anyway; asked about, no answer is suggested.
+    const [question] = mainDoorQuestions();
+    expect(question.detail).toMatch(/Owners: the app has no review of all of it/);
+  });
+});
+
 describe("undoing what the owner rejects", () => {
   async function rejected(extra: () => void = () => undefined) {
     const raised = appMerge({ ...cap(2000), "lib/uses.ts": "export const use = 1;\n" });
@@ -483,9 +581,20 @@ describe("what stops the merge itself", () => {
     ["docs/security/must-ask.md", true],
     ["AGENTS.md", true],
     ["docs/architecture/builder-instructions.md", true],
-    [".github/workflows/ci.yml", true],
-    ["scripts/deploy-web.sh", true],
-    ["scripts/host-updater.sh", true],
+    // The operator runs it with Docker on the server before it moves main, and the build takes what .dockerignore lets in.
+    ["scripts/ci-local.sh", true],
+    [".dockerignore", true],
+    ["package-lock.json", true],
+    [".npmrc", true],
+    ["node_modules/vitest/index.js", true],
+    [".claude/settings.json", true],
+    // The app never pushes .github on a review branch, and a person applies it to main; scripts run from main, an
+    // installed copy or a container without the server's keys.
+    [".github/workflows/ci.yml", false],
+    [".github/CODEOWNERS", false],
+    ["scripts/deploy-web.sh", false],
+    ["scripts/host-updater.sh", false],
+    ["scripts/check-git-token-isolation.mjs", false],
     ["package.json", true],
     ["tests/setup.ts", true],
     ["vitest.config.ts", true],
@@ -501,7 +610,10 @@ describe("what stops the merge itself", () => {
     // Look-alikes of the files that do.
     ["lib/docs/a.ts", false],
     ["lib/AGENTS.ts", false],
-    ["lib/scripts/run.ts", false]
+    ["lib/scripts/run.ts", false],
+    ["lib/scripts/ci-local.sh", false],
+    ["scripts/ci-local.sh.orig", false],
+    ["scripts/ci-local-sh", false]
   ])("%s: %s", (path, atMerge) => {
     expect(takesEffectAtMerge({ path, key: `place:${path}` })).toBe(atMerge);
   });
