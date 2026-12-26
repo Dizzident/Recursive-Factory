@@ -1322,3 +1322,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-1006: the cost summary says that runs with no recorded model are no baseline, and which models still have open tasks
 - [ ] it-1006, person: compare the reflection models again once the open tasks of the `sonnet` runs are decided
 - [ ] it-1006, separate task (protected file, so a person decides it; not queued by this line): `handBack` in `lib/integration.ts` schedules the reflection when the agent cannot be started
+
+## it-1018: the stalled-session count matches what recovery treats as interrupted (s-1607, 2026-12-26)
+
+- [x] it-1018: the sessions collector labels each executing session with no live process (interrupted, held by the agent host, idle after a successful turn, went quiet moments ago) and counts only the interrupted ones as stalled, by the rule recovery uses (`lib/autonomy/interruption.ts`; `tests/playbooks-collectors.test.ts`)

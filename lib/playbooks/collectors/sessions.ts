@@ -1,4 +1,5 @@
-import { hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
+import { executingSessionState } from "@/lib/autonomy/interruption";
+import type { ExecutingSessionState } from "@/lib/autonomy/interruption";
 import { listAutopilotAudit, listSessionsForProject } from "@/lib/mock-db";
 import { oneLine, capText } from "@/lib/playbooks/text";
 import { computeSessionSuccessRate, formatSessionSuccessRate } from "@/lib/session-metrics";
@@ -7,6 +8,15 @@ import type { CollectorContext } from "./types";
 import type { Session } from "@/lib/types";
 
 const ALL_AUDIT_ENTRIES = 1_000_000;
+const MAX_QUIET_ROWS = 10;
+type QuietState = Exclude<ExecutingSessionState, "live">;
+/** Labels of executing sessions with no live process, in the order they are listed: interrupted first, so the row limit cuts them last. */
+const QUIET_LABELS: Record<QuietState, string> = {
+  interrupted: "interrupted",
+  held_by_host: "held by the agent host",
+  idle_after_success: "idle after a successful turn",
+  just_quiet: "went quiet moments ago"
+};
 /** The line the v11 data upgrade (lib/mock-db.ts) added to the plans it closed; it wrote no audit record. */
 const V11_CLOSE_LINE = "Failure: Its plan was rejected and the tasks went back to the queue.";
 
@@ -51,7 +61,12 @@ export function collectSessions(context: CollectorContext): string {
   }
   const recent = sessions.filter((session) => session.updatedAt >= since);
   const working = recent.filter((session) => !closed.has(session.id) && (session.status === "executing" || session.status === "completed" || session.status === "failed"));
-  const stalled = sessions.filter((session) => session.status === "executing" && !hasLiveRuntimeForAppSession(session.id));
+  const quietByState: Record<QuietState, Session[]> = { interrupted: [], held_by_host: [], idle_after_success: [], just_quiet: [] };
+  for (const session of sessions) {
+    const state = executingSessionState(session, context.now);
+    if (state && state !== "live") quietByState[state].push(session);
+  }
+  const quiet = (Object.keys(QUIET_LABELS) as QuietState[]).flatMap((state) => quietByState[state].map((session) => ({ session, label: QUIET_LABELS[state] })));
 
   const pushOutcomes = new Map<string, number>();
   for (const session of sessions.filter((candidate) => candidate.branchPush)) {
@@ -64,8 +79,10 @@ export function collectSessions(context: CollectorContext): string {
     `Sessions by status (all time): ${[...byStatus.entries()].map(([status, count]) => `${status}=${count}`).join(", ")}`,
     `Success rate (completed / working sessions that finished): ${formatSessionSuccessRate(computeSessionSuccessRate(sessions.filter((session) => !closed.has(session.id))))}`,
     `Sessions touched in the last ${context.playbook.windowHours}h: ${recent.length}. Working sessions (executing, completed or failed while working): ${working.length}, of which ${working.filter((s) => s.status === "failed").length} failed while working and ${working.filter((s) => s.status === "completed").length} completed. Plans closed without work (not failures): ${recent.filter((s) => closed.has(s.id)).length}`,
-    `Stalled sessions (executing but no live Claude process): ${stalled.length}`,
-    ...stalled.slice(0, 10).map((session) => `  - ${session.id} since ${session.updatedAt}: ${oneLine(session.initialPrompt, 100)}`),
+    `Stalled sessions (interrupted: no live Claude process and the last turn did not finish successfully): ${quietByState.interrupted.length}`,
+    `Other executing sessions with no live Claude process, left alone on purpose (not stalled): held by the agent host (paused for a host update)=${quietByState.held_by_host.length}, idle after a successful turn=${quietByState.idle_after_success.length}, went quiet moments ago=${quietByState.just_quiet.length}`,
+    ...quiet.slice(0, MAX_QUIET_ROWS).map(({ session, label }) => `  - ${session.id} since ${session.updatedAt} [${label}]: ${oneLine(session.initialPrompt, 100)}`),
+    ...(quiet.length > MAX_QUIET_ROWS ? [`  - ${quiet.length - MAX_QUIET_ROWS} more not shown`] : []),
     `Branch push outcomes (all time): ${pushOutcomes.size ? [...pushOutcomes.entries()].map(([status, count]) => `${status}=${count}`).join(", ") : "none recorded"}`,
     ...failedPushes.slice(0, 5).map((session) => `  - push failed for ${session.id} at ${session.branchPush!.at}: ${oneLine(session.branchPush!.message, 160)}`)
   ];
