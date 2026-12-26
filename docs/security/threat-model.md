@@ -50,7 +50,6 @@ Owner: Security. Mitigations name their code. Gaps are open weaknesses; none is 
 | Stored step text carries a secret or a hostile link to a browser | redaction of known secret shapes and key names only, so others get through; app-only links (`lib/workflows/thread.ts`, `links.ts`) |
 
 ## Known gaps
-## Known gaps
 
 Each known gap is a file of its own in [`known-gaps/`](known-gaps/), and [`known-gaps/index.md`](known-gaps/index.md), which the app writes at each merge, lists them (decision 0060). Gaps 1 to 97 keep their numbers as `001.md` to `097.md`, each holding its entry as it stood on 2026-12-26; a citation such as "gap 45" means `known-gaps/045.md`. A new gap is a new file named `<session id>-<n>.md` (for example `s-1610-1.md`), starting with its title in bold, so two sessions that each add one never touch the same file. Paths written in a gap stay relative to `docs/security/`, as they were. Edit an existing gap only when your task changes that risk; removing one hides a known risk and is read as such.
 

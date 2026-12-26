@@ -991,7 +991,18 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   }
   // The app's entry for this merge, in a commit on top of it made from stored objects only (lib/records/write.ts), so
   // the branch moves to the merge and its entry at once. Only files the app writes differ between the two.
-  const records = mode === "mock" ? undefined : startRecords({ projectId, git: readGit, before, mergeCommit: mergedCommit!, session, facts: { kind: "app", mergeCommit: mergedCommit, before, branchTip: readGit(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`])?.trim(), checks: checked, keptBoth, changed: changedFiles(readGit, before, mergedCommit!) } });
+  if (mode !== "mock") {
+    // The checks ran the branch's own scripts, which can write a grafts or shallow file that changes the history the
+    // record writer reads (which entries landed, what came in by hand): looked for again, and nothing moves while one is there.
+    const after = findMergeOverrides({ projectId, cwd: path, mode });
+    if (!after.ok || after.found.length) {
+      restore();
+      return refuseMerge(session, after, getProjectIntegrationState(projectId).note);
+    }
+  }
+  // The branch as merged is the merge's second parent (`--no-ff`); the branch ref itself can have moved during the checks.
+  const branchTip = mode === "mock" ? undefined : readGit(["rev-parse", "--verify", `${mergedCommit}^2^{commit}`])?.trim();
+  const records = mode === "mock" ? undefined : startRecords({ projectId, git: readGit, before, mergeCommit: mergedCommit!, session, facts: { kind: "app", mergeCommit: mergedCommit, before, branchTip, checks: checked, keptBoth, changed: changedFiles(readGit, before, mergedCommit!) } });
   const newHead = records?.target ?? mergedCommit;
   if (mode !== "mock") {
     // Moves the branch only if it is still where the merge started, and only to the commit that was reviewed and tested

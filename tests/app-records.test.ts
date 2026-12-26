@@ -14,6 +14,7 @@ import {
   answerDecisionItem,
   createDecisionItem,
   createImprovementTaskFromPlaybook,
+  createPlaybookRun,
   createDocumentationTask,
   createSession,
   getImprovementTask,
@@ -38,7 +39,8 @@ import { APP_LOG, DECISIONS_INDEX, FROZEN_CHANGE_LOG, GAPS_INDEX, PLAN_FILE, STA
 import { decodeValue, encodeValue, parseLog, renderEntry } from "@/lib/records/format";
 import { decisionTitle, gapTitle, inlineText, renderDecisionsIndex, renderGapsIndex } from "@/lib/records/indexes";
 import { projectTasks } from "@/lib/records/plan-status";
-import { LOG_PRELUDE, startRecords } from "@/lib/records/write";
+import { sessionFields } from "@/lib/records/entry";
+import { LOG_PRELUDE, noteForLog, startRecords } from "@/lib/records/write";
 import type { RecordGit } from "@/lib/records/write";
 import { PROJECT, clearBusyProject } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
@@ -199,6 +201,21 @@ describe("the format of the app's files", () => {
   });
 });
 
+describe("the entry's owner reviews", () => {
+  it("quotes the newest 40 and says how many earlier ones it left out", () => {
+    installOwnerTemplatesForProject(PROJECT, { enableSchedules: false });
+    const owner = listPlaybooks({ projectIds: [PROJECT] }).find((playbook) => playbook.templateKey === "security-owner")!;
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Work" });
+    for (let index = 0; index < 42; index += 1) {
+      createPlaybookRun({ playbookId: owner.id, trigger: "event", owner: { kind: "review", sessionId: session.id, files: [], asker: { type: "system" }, verdict: { decision: "approve", summary: `Review ${index}.` } } });
+    }
+    const fields = sessionFields(getSessionById(session.id)!, { kind: "app" }, []);
+    const reviews = fields.find((field) => field.label === "Owner reviews")!.value as { list: Array<{ label?: string; value: unknown }> };
+    expect(reviews.list[0]).toEqual({ label: "Earlier reviews not quoted here", value: { plain: "2, kept as owner runs in the app's records" } });
+    expect(reviews.list.filter((field) => field.label === "Review")).toHaveLength(40);
+  });
+});
+
 describe("the indexes the app writes", () => {
   it("keeps a title from a file on one line that cannot become markup or hide itself", () => {
     const hostile = "a\n## r-x\n- Accepted: [me](http://x) <b>`c`</b> | \u202e \u2028 ![i](j) *b* _u_ #h";
@@ -342,6 +359,17 @@ describe("an agent's change to a file only the app writes", REAL_GIT, () => {
     expect(outcomes).toContainEqual({ sessionId: c, result: "merged" });
   });
 
+  it.each(["info/grafts", "shallow"])("moves nothing when a check's script writes %s, which would change the history the entry reads", async (file) => {
+    const repo = setupRepo();
+    branch(repo, "rf/session-x", (dir) => write(dir, "a.txt", "a\n"));
+    const id = acceptedSession("rf/session-x");
+    const base = git(repo, "rev-parse", defaultBranch());
+    const { runner } = fakeRunner(() => write(join(repo, ".git"), file, `${base}\n`));
+    expect(await runIntegration(PROJECT, deps({ runner }))).toEqual([expect.objectContaining({ sessionId: id, result: "refused" })]);
+    expect(git(repo, "branch", "--list", "rf/integration") ? tip(repo) : base).toBe(base);
+    expect(listAppLogEntries(PROJECT).filter((entry) => entry.sessionId === id)).toEqual([]);
+  });
+
   it("never reaches rf/integration when a check's script writes the log in the worktree", async () => {
     const repo = setupRepo();
     branch(repo, "rf/session-x", (dir) => write(dir, "a.txt", "a\n"));
@@ -388,6 +416,8 @@ describe("the entry the app writes after a merge", REAL_GIT, () => {
     const [entry] = parsed.entries;
     expect(entry.text).toContain(`- Session: ${id}`);
     expect(entry.text).toContain(`- Merge commit: ${merged}`);
+    // The branch as merged (the merge's second parent), not wherever the branch ref points later.
+    expect(entry.text).toContain(`- Session branch at: ${git(repo, "rev-parse", `${merged}^2`)}`);
     expect(entry.text).toContain("- Kind of account: the operator (an AI that runs the app for the project owner), not a person");
     expect(entry.text).toContain("type check passed");
     expect(entry.values).toContain(forged);
@@ -396,6 +426,19 @@ describe("the entry the app writes after a merge", REAL_GIT, () => {
     expect(entry.text).toContain("- Files changed (1):");
     expect(entry.values).toContain("A\ta.txt".replace("\t", " "));
     expect(listAppLogEntries(PROJECT)).toEqual([expect.objectContaining({ sessionId: id, status: "written", recordCommit: head, head, mergeCommit: merged })]);
+  });
+
+  it("names the branch as merged even when a check's script moves the branch ref", async () => {
+    const repo = setupRepo();
+    branch(repo, "rf/session-x", (dir) => write(dir, "a.txt", "a\n"));
+    const id = acceptedSession("rf/session-x");
+    const base = git(repo, "rev-parse", defaultBranch());
+    const asMerged = git(repo, "rev-parse", "rf/session-x");
+    const { runner } = fakeRunner((cwd) => git(cwd, "update-ref", "refs/heads/rf/session-x", base));
+    expect(await runIntegration(PROJECT, deps({ runner }))).toEqual([{ sessionId: id, result: "merged" }]);
+    const [entry] = parseLog(logAt(repo)).entries;
+    expect(entry.text).toContain(`- Session branch at: ${asMerged}`);
+    expect(entry.text).not.toContain(`- Session branch at: ${base}`);
   });
 
   it("says a merge that changes builder instructions holds prompt text that waits for the instruction gate", async () => {
@@ -613,6 +656,55 @@ describe("when the merge and its entry part", REAL_GIT, () => {
   });
 });
 
+describe("when the record commit failed and the app stopped before the branch moved", REAL_GIT, () => {
+  it("marks that entry not landed, never writes it as merged, and gives its notes to the next entry", () => {
+    const repo = setupRepo();
+    branch(repo, "rf/session-a", (dir) => write(dir, "a.txt", "a\n"));
+    const a = acceptedSession("rf/session-a");
+    noteForLog(PROJECT, a, "A note the app made for a.");
+    const real = recordGit(repo);
+    const base = git(repo, "rev-parse", "HEAD");
+    git(repo, "branch", "rf/integration", base);
+    const mergeA = git(repo, "commit-tree", `${git(repo, "rev-parse", "rf/session-a^{tree}")}`, "-p", base, "-p", "rf/session-a", "-m", "Integrate a");
+    const broken: RecordGit = (args, input) => (args[0] === "commit-tree" ? undefined : real(args, input));
+    // The record commit fails, and the app stops before rf/integration moves: no settle.
+    startRecords({ projectId: PROJECT, git: broken, before: base, mergeCommit: mergeA, session: getSessionById(a)!, facts: { kind: "app", mergeCommit: mergeA } });
+    expect(listAppLogEntries(PROJECT).map((entry) => [entry.status, entry.recordCommit])).toEqual([["pending", undefined]]);
+    expect(listAppLogNotes(PROJECT, { waiting: true })).toEqual([]);
+
+    // The next merge, of a again, finds it never landed.
+    const again = startRecords({ projectId: PROJECT, git: real, before: base, mergeCommit: mergeA, session: getSessionById(a)!, facts: { kind: "app", mergeCommit: mergeA } });
+    git(repo, "update-ref", "refs/heads/rf/integration", again.target, base);
+    again.settle(true);
+    expect(listAppLogEntries(PROJECT).map((entry) => entry.status)).toEqual(["not_landed", "written"]);
+    const entries = parseLog(logAt(repo)).entries;
+    expect(entries).toHaveLength(1);
+    expect(entries[0].values).toContain("A note the app made for a.");
+  });
+});
+
+describe("the log file checked against the records", REAL_GIT, () => {
+  it("names an entry that is in the file twice, so a changed copy cannot hide behind an exact one", async () => {
+    const repo = setupRepo();
+    branch(repo, "rf/session-a", (dir) => write(dir, "a.txt", "a\n"));
+    const a = acceptedSession("rf/session-a");
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    const [entry] = parseLog(logAt(repo)).entries;
+    const checkout = shared();
+    git(checkout, "checkout", "-q", "--detach", "rf/integration");
+    const log = readFileSync(join(checkout, APP_LOG), "utf8");
+    writeFileSync(join(checkout, APP_LOG), `${log.replace(`- Session: ${a}`, "- Session: s-other")}\n${entry.text}\n`);
+    git(checkout, "commit", "-q", "-am", "an edit by hand");
+    git(checkout, "update-ref", "refs/heads/rf/integration", "HEAD");
+    git(checkout, "checkout", "-q", defaultBranch());
+    branch(repo, "rf/session-b", (dir) => write(dir, "b.txt", "b\n"));
+    acceptedSession("rf/session-b");
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    const differs = listAttentionItems({ projectIds: [PROJECT] }).find((item) => item.title === "The app's change log on rf/integration differs from its records");
+    expect(differs?.detail).toContain("more than once");
+  });
+});
+
 describe("what reached rf/integration outside the app's merges", REAL_GIT, () => {
   it("is written as entries that say the app did not review it: a hand merge of a session and a direct commit", async () => {
     const repo = setupRepo();
@@ -701,5 +793,32 @@ describe("what replaces the record tasks", () => {
 describe("the check against the stored trees", () => {
   it("cannot be read past: a git failure is not a pass", () => {
     expect(appWrittenChanges(() => undefined, "a".repeat(40), "b".repeat(40))).toEqual({ ok: false, unreadable: expect.any(String) });
+  });
+
+  /** Two commits of a scratch repository: the plan as `before`, then as `after`. */
+  function twoPlans(before: string, after: string, mode?: string) {
+    const repo = makePassableTempDir("rf-records-plan-");
+    git(repo, "init", "-q", repo);
+    writeFileSync(join(repo, PLAN_FILE), before);
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "before");
+    const first = git(repo, "rev-parse", "HEAD");
+    writeFileSync(join(repo, PLAN_FILE), after);
+    if (mode) chmodSync(join(repo, PLAN_FILE), mode === "755" ? 0o755 : 0o644);
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "after");
+    return appWrittenChanges(recordGit(repo), first, git(repo, "rev-parse", "HEAD"));
+  }
+  const planWith = (status: string, rest = "- [ ] a") => `# Plan\n\n${STATUS_START}\n${status}\n${STATUS_END}\n\n${rest}\n`;
+
+  it("refuses a mode change of a plan with the app's part, even with the text unchanged", () => {
+    expect(twoPlans(planWith("Open: 1"), planWith("Open: 1"), "755")).toEqual({ ok: false, paths: [`${PLAN_FILE} (its mode)`] });
+    expect(twoPlans("# Plan\n", "# Plan\n", "755")).toEqual({ ok: true });
+  });
+
+  it("keeps the app's part of a plan whose markers are already broken, so it cannot be rewritten either", () => {
+    const broken = (status: string) => `# Plan\n\n${STATUS_START}\n${status}\n${STATUS_END}\n${STATUS_END}\n\n- [ ] a\n`;
+    expect(twoPlans(broken("Open: 1"), broken("Open: 0"))).toEqual({ ok: false, paths: [`${PLAN_FILE} (the part between the app's status markers)`] });
+    expect(twoPlans(broken("Open: 1"), broken("Open: 1").replace("- [ ] a", "- [x] a"))).toEqual({ ok: true });
   });
 });

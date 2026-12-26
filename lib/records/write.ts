@@ -7,7 +7,7 @@
  * keeps its entries there only, and an entry that could not be committed is written with the next one.
  */
 
-import { addAppLogNote, createAttentionItem, getSessionById, listAppLogEntries, listAppLogNotes, listSessionsForProject, markAppLogNotes, saveAppLogEntry } from "@/lib/mock-db";
+import { addAppLogNote, createAttentionItem, getSessionById, listAppLogEntries, listAppLogNotes, listSessionsForProject, markAppLogNotes, releaseAppLogNotes, saveAppLogEntry } from "@/lib/mock-db";
 import type { AppLogEntryRecord, AppLogNoteRecord } from "@/lib/mock-db";
 import { APP_LOG, FROZEN_CHANGE_LOG, PLAN_FILE } from "@/lib/records/app-written";
 import { buildEntry, entryId, sessionFields } from "@/lib/records/entry";
@@ -191,6 +191,10 @@ const lines = (text: string) => text.split("\n").filter((line) => line !== "").j
 function checkFile(content: string, held: readonly AppLogEntryRecord[]): { present: string[]; restore: AppLogEntryRecord[]; problems: string[] } {
   const parsed = parseLog(content);
   const inFile = new Map(parsed.entries.map((entry) => [entry.id, lines(entry.text)]));
+  // An id twice would let a changed copy hide behind an exact one (the map keeps the last).
+  const counts = new Map<string, number>();
+  for (const entry of parsed.entries) counts.set(entry.id, (counts.get(entry.id) ?? 0) + 1);
+  const doubled = [...counts].filter(([, count]) => count > 1).map(([entryId]) => entryId);
   const known = new Set(listedIds(held));
   const restore = held.filter((entry) => inFile.get(entry.id) !== lines(entry.rendered));
   const lost = restore.filter((entry) => entry.status === "written");
@@ -199,6 +203,7 @@ function checkFile(content: string, held: readonly AppLogEntryRecord[]): { prese
     restore,
     problems: [
       ...parsed.problems.slice(0, 5).map((problem) => `the log file has ${problem}`),
+      ...(doubled.length ? [`the log file holds ${doubled.length} entr${doubled.length === 1 ? "y" : "ies"} more than once (${doubled.slice(0, 5).map((entryId) => (isPlain(entryId) ? entryId : "(an unreadable id)")).join(", ")})`] : []),
       ...(lost.length ? [`the log file lost or changed ${lost.length} entr${lost.length === 1 ? "y" : "ies"} the app wrote (${lost.slice(0, 5).map((entry) => entry.id).join(", ")}); the app writes them again`] : []),
       ...parsed.entries.filter((entry) => !known.has(entry.id)).slice(0, 5).map((entry) => `the log file holds an entry the app did not write: ${isPlain(entry.id) ? entry.id : "(an unreadable id)"}`)
     ]
@@ -231,7 +236,12 @@ export function prepareRecords(input: RecordInput): PreparedRecords {
   const all = listAppLogEntries(projectId);
   // A pending entry whose record commit rf/integration does not hold never landed: the branch did not move to it.
   const pending = all.filter((entry) => entry.status === "pending");
-  result.notLanded = pending.filter((entry) => entry.recordCommit && !isAncestor(git, entry.recordCommit, before)).map((entry) => entry.id);
+  // Decided from where the branch was to move (`head`: the record commit, or the merge when there was none), so an entry
+  // without a record commit (no log file, or a commit that could not be made) is decided too.
+  result.notLanded = pending.filter((entry) => {
+    const moved = entry.head ?? entry.recordCommit;
+    return moved !== undefined && !isAncestor(git, moved, before);
+  }).map((entry) => entry.id);
   const landedOrKept = all.filter((entry) => entry.status !== "not_landed" && !result.notLanded.includes(entry.id));
   const last = landedOrKept.at(-1);
   let previous = last?.id;
@@ -242,7 +252,8 @@ export function prepareRecords(input: RecordInput): PreparedRecords {
   outsideEntries(git, projectId, before, last?.head, at, () => previous, add);
 
   // Notes for other sessions, in their own entries; this session's go in its entry.
-  const waiting = listAppLogNotes(projectId, { waiting: true });
+  // Notes of an entry that never landed wait again (startRecords releases them too).
+  const waiting = listAppLogNotes(projectId).filter((note) => !note.entryId || result.notLanded.includes(note.entryId));
   const mine = waiting.filter((note) => note.sessionId === session.id);
   const others = new Map<string, AppLogNoteRecord[]>();
   for (const note of waiting.filter((entry) => entry.sessionId !== session.id)) others.set(note.sessionId ?? "", [...(others.get(note.sessionId ?? "") ?? []), note]);
@@ -352,6 +363,8 @@ export function startRecords(input: RecordInput): StartedRecords {
     const entry = byId.get(id);
     if (entry) saveAppLogEntry({ ...entry, status: "not_landed" });
   }
+  // Their notes go to the next entry instead (this merge's, if they are this session's).
+  releaseAppLogNotes(input.projectId, prepared.notLanded);
   for (const id of prepared.landed) {
     const entry = byId.get(id);
     if (entry) saveAppLogEntry({ ...entry, status: "written" });
@@ -369,7 +382,7 @@ export function startRecords(input: RecordInput): StartedRecords {
           const saved = now.get(entry.id);
           if (saved) saveAppLogEntry({ ...saved, status: "not_landed" });
         }
-        markAppLogNotes(prepared.noteIds, undefined);
+        markAppLogNotes(prepared.noteIds, undefined, ownEntry);
         return;
       }
       const done = prepared.logWritten ? "written" : keepsFile ? "pending" : "database_only";

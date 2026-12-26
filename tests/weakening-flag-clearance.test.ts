@@ -327,6 +327,10 @@ describe("the files that decide whether a person is asked are protected", () => 
     for (const path of ["lib/autonomy/finished-work.ts", "lib/autonomy/skipped-questions.ts", "lib/autonomy/policy.ts", "lib/autonomy/dispatcher.ts", "lib/workflows/steps/delivery.ts", "lib/integration.ts"]) {
       expect(GATE_CODE_FILES).toContain(path);
     }
+    // The app's own records (decision 0060): a change to what refuses agents' edits of them asks a person.
+    for (const name of ["app-written", "format", "entry", "write", "indexes", "plan-status", "loosenings"]) {
+      expect(GATE_CODE_FILES).toContain(`lib/records/${name}.ts`);
+    }
   });
 });
 

@@ -73,11 +73,14 @@ function answered(session: Session, types: readonly string[]): AttentionItem[] {
 
 /** Every owner review of the session, oldest first, in the owner's own words as the app parsed them. */
 function reviewFields(session: Session): Field[] {
-  const runs = listPlaybookRunsForProject(session.projectId)
-    .filter((run): run is PlaybookRun & { owner: NonNullable<PlaybookRun["owner"]> } => run.owner?.sessionId === session.id && (run.owner.kind === "review" || run.owner.kind === "plan_review"))
-    .slice(0, MAX_REVIEWS)
-    .reverse();
-  return runs.map((run) => {
+  const all = listPlaybookRunsForProject(session.projectId).filter(
+    (run): run is PlaybookRun & { owner: NonNullable<PlaybookRun["owner"]> } => run.owner?.sessionId === session.id && (run.owner.kind === "review" || run.owner.kind === "plan_review")
+  );
+  const runs = all.slice(0, MAX_REVIEWS).reverse();
+  // Said, not dropped quietly: the earlier ones stay in the app's records.
+  const left = all.length - runs.length;
+  const leftOut: Field[] = left > 0 ? [{ label: "Earlier reviews not quoted here", value: { plain: `${left}, kept as owner runs in the app's records` } }] : [];
+  return [...leftOut, ...runs.map((run) => {
     const owner = getPlaybook(run.playbookId);
     const verdict = run.owner.verdict;
     const fields: Field[] = [
@@ -98,7 +101,7 @@ function reviewFields(session: Session): Field[] {
       if (verdict.hardStops?.length) fields.push({ label: "Hard stops", value: list(verdict.hardStops.map((entry) => `${entry.category}: ${entry.finding}: ${entry.reason}`), "none") });
     }
     return { label: "Review", value: { list: fields } };
-  });
+  })];
 }
 
 /** What the accept question saved about Security's reviews, for the person who answered it. */

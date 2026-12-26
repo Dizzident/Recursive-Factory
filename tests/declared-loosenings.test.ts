@@ -16,7 +16,7 @@ import { getSessionById, installOwnerTemplatesForProject, listPlaybooks, patchSe
 import { ownerMatches, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
 import { parseVerdict } from "@/lib/playbooks/owner-run";
 import { DECLARED_LOOSENINGS } from "@/lib/playbooks/weakening-clearance";
-import { declaredLoosenings, listUnder, planLoosenings, reportLoosenings } from "@/lib/records/loosenings";
+import { ITEM_CUT, LIST_CUT, declaredLoosenings, listUnder, planLoosenings, reportLoosenings, wasCut } from "@/lib/records/loosenings";
 import type { Session } from "@/lib/types";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
@@ -73,6 +73,18 @@ describe("the final report names what was built and loosened", () => {
     ["Loosenings:\n- none", []]
   ])("reads %j", (text, expected) => {
     expect(reportLoosenings(text, "t")?.loosenings).toEqual(expected);
+  });
+
+  it("says when it had to cut a list or an item, rather than dropping the rest quietly", () => {
+    const many = `Loosenings:\n${Array.from({ length: 31 }, (_, index) => `- item ${index}`).join("\n")}`;
+    const items = listUnder(many, "Loosenings")!;
+    expect(items).toHaveLength(31);
+    expect(items.at(-1)).toBe(LIST_CUT);
+    expect(wasCut(items)).toBe(true);
+    expect(wasCut(listUnder(`Loosenings:\n${Array.from({ length: 30 }, (_, index) => `- item ${index}`).join("\n")}`, "Loosenings"))).toBe(false);
+    const long = listUnder(`Loosenings:\n- ${"x".repeat(1200)}`, "Loosenings")!;
+    expect(long[0].endsWith(ITEM_CUT)).toBe(true);
+    expect(wasCut(long)).toBe(true);
   });
 
   it("is not stated without the label, and the last label counts", () => {
@@ -206,6 +218,12 @@ describe("Security compares the named loosenings with the diff", () => {
       weakeningVerdicts: [{ file: DECLARED_LOOSENINGS, verdict: "does_not_weaken", reason: "The cap stays 3; the plan's loosening is not built.", changeLog: "none_or_not_built" }]
     });
     expect(decision.decision).toBe("approve");
+  });
+
+  it("tells Security a list the app cut when it read the report is not whole", async () => {
+    const session = sessionNaming([], [...Array.from({ length: 30 }, (_, index) => `item ${index}`), LIST_CUT]);
+    const { prompt } = await review(session, { decision: "approve", summary: "Fine.", unnamedLoosenings: [] });
+    expect(prompt).toContain("[the list is cut: escalate]");
   });
 
   it("does not count an approval over a list the app had to cut, even with every named loosening cleared", async () => {

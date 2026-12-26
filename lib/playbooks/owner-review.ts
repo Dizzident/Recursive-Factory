@@ -36,7 +36,7 @@ import { QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { MAX_APPROVAL_NOTE_CHARS, listPersonPlanApprovals } from "@/lib/playbooks/plan-decisions";
 import { classifyDiffPolicyChange, saysWeakening } from "@/lib/playbooks/policy-diff";
 import { DECLARED_LOOSENINGS, decideWeakening, weakeningQuestion } from "@/lib/playbooks/weakening-clearance";
-import { declaredLoosenings, namedLoosenings } from "@/lib/records/loosenings";
+import { declaredLoosenings, namedLoosenings, wasCut } from "@/lib/records/loosenings";
 import type { DeclaredLoosenings } from "@/lib/records/loosenings";
 import type { DocumentFinding, WeakeningVerdict } from "@/lib/playbooks/weakening-clearance";
 import { REDACTED } from "@/lib/logging/redaction-patterns";
@@ -997,7 +997,7 @@ const passLine = ({ decision, shown, summary }: ReviewPass, index: number) => `P
  * An approval so far with the next pass's answer: anything but another approval replaces it. The Security verdicts of a
  * later pass only add doubts, because it is not asked about the documents: it clears nothing.
  */
-function withNextPass(soFar: OwnerDecisionSummary, next: OwnerDecisionSummary): OwnerDecisionSummary {
+function withNextPass(soFar: OwnerDecisionSummary, next: OwnerDecisionSummary, asked = false): OwnerDecisionSummary {
   const weakeningVerdicts = [...(soFar.weakeningVerdicts ?? []), ...(next.weakeningVerdicts ?? []).filter((entry) => entry.verdict !== "does_not_weaken")];
   const hardStops = [...(soFar.hardStops ?? []), ...(next.hardStops ?? [])];
   return {
@@ -1005,8 +1005,11 @@ function withNextPass(soFar: OwnerDecisionSummary, next: OwnerDecisionSummary): 
     ...(weakeningVerdicts.length ? { weakeningVerdicts } : {}),
     ...(hardStops.length ? { hardStops } : {}),
     ...(soFar.sinceAcceptance ? { sinceAcceptance: soFar.sinceAcceptance } : {}),
-    // Only the first pass is asked to compare; what a later one adds is kept, and nothing it says drops a finding.
-    ...(soFar.unnamedLoosenings ? { unnamedLoosenings: [...soFar.unnamedLoosenings, ...(next.unnamedLoosenings ?? [])] } : { unnamedLoosenings: undefined })
+    // Every pass that was asked to compare must answer: a pass that gives no list leaves no comparison, so the approval does
+    // not count (applyLooseningComparison). What each pass found is kept; nothing a later one says drops a finding.
+    ...(soFar.unnamedLoosenings && (!asked || next.unnamedLoosenings)
+      ? { unnamedLoosenings: [...soFar.unnamedLoosenings, ...(next.unnamedLoosenings ?? [])] }
+      : { unnamedLoosenings: undefined })
   };
 }
 
@@ -1154,14 +1157,15 @@ export async function reviewChangeAsOwner(
   let left = options.coverUnseen ? forRoom : [];
   while (left.length && decision.decision === "approve" && passes.length < MAX_REVIEW_PASSES) {
     const part = passes.length + 1;
-    const next = buildPassMaterial([...history, ...approvals, folderNote, quotingRule(), passNote(part)], change, left);
+    // Security compares the files of every pass with the named loosenings, not only those the first pass had room for.
+    const next = buildPassMaterial([...history, ...approvals, ...(looseningAsk ? [looseningAsk.text] : []), folderNote, quotingRule(), passNote(part)], change, left);
     left = left.filter((file) => !next.shown.includes(file) && !next.never.includes(file));
     if (!next.shown.length) break;
     materials.push(next.material);
     const answer = await runPass(next.material, next.shown, part);
     passes.push({ ...answer, shown: `${next.shown.length} more file${next.shown.length === 1 ? "" : "s"}` });
     if (answer.decision === "approve") for (const file of next.shown) covered.add(file);
-    decision = withNextPass(decision, answer);
+    decision = withNextPass(decision, answer, Boolean(looseningAsk));
   }
   if (passes.length > 1) {
     decision.summary = passes.map(passLine).join(" ");
@@ -1275,7 +1279,8 @@ function looseningBlock(declared: DeclaredLoosenings): { text: string; cut: bool
   const built = declared.report?.built?.length ? `\nWhat that report says was built:${list(declared.report.built, "")}` : "";
   const ask =
     "Compare both with the whole diff, tests, scripts and helper code included. In `unnamedLoosenings` list every loosening the diff makes that neither names, each with `exploitable`: `yes`, `no` or `unsure`; give an empty list when there is none. A loosening is any check, gate, limit, redaction, access rule or safeguard that now asks, refuses, checks or redacts less often, or allows more, however it is worded. A loosening counts as named only when the words cover what the diff does.";
-  const cut = named.length + ask.length + 2 > MAX_DECLARED_CHARS;
+  // A list the app had to cut, here or when it read the plan or the report, was not shown whole.
+  const cut = named.length + ask.length + 2 > MAX_DECLARED_CHARS || wasCut(declared.plan) || wasCut(declared.report?.loosenings);
   const head = cut ? `${named.slice(0, MAX_DECLARED_CHARS - ask.length - 200)}\n…[the list is cut: escalate]` : named;
   return { text: [head + (cut ? "" : capText(built, Math.max(0, MAX_DECLARED_CHARS - named.length - ask.length - 2), "list")), ask].join("\n"), cut };
 }

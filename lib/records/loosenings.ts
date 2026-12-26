@@ -22,8 +22,18 @@ function labelLine(label: string): RegExp {
 
 const LIST_ITEM = /^[ \t]*(?:[-*+•]|\d{1,3}[.)])[ \t]+(.*)$/;
 
+/** The marks of a cut: on an item cut short, and as the last item of a list that went on. Said, never cut quietly. */
+export const ITEM_CUT = "…[the app cut this item]";
+export const LIST_CUT = `[the app kept the first ${MAX_ITEMS} items; the list goes on]`;
+
 function clean(item: string): string {
-  return redactText(item.replace(/[\u0000-\u001f\u007f]+/g, " ").trim()).slice(0, MAX_ITEM_CHARS);
+  const text = redactText(item.replace(/[\u0000-\u001f\u007f]+/g, " ").trim());
+  return text.length > MAX_ITEM_CHARS ? `${text.slice(0, MAX_ITEM_CHARS)}${ITEM_CUT}` : text;
+}
+
+/** Whether the app had to cut a list or one of its items. */
+export function wasCut(items: readonly string[] | undefined): boolean {
+  return Boolean(items?.some((item) => item === LIST_CUT || item.endsWith(ITEM_CUT)));
 }
 
 /**
@@ -40,8 +50,14 @@ export function listUnder(text: string | undefined, label: string): string[] | u
   const rest = (pattern.exec(lines[at])?.[1] ?? "").replace(/(?:\*\*|__)$/, "").trim();
   if (rest) return NONE.test(rest) ? [] : [clean(rest)];
   const items: string[] = [];
-  for (let index = at + 1; index < lines.length && items.length < MAX_ITEMS; index += 1) {
+  for (let index = at + 1; index < lines.length; index += 1) {
     const line = lines[index];
+    if (items.length >= MAX_ITEMS) {
+      // Another item after the last one kept: the list goes on, and that is said.
+      const next = lines.slice(index).find((candidate) => candidate.trim());
+      if (next !== undefined && LIST_ITEM.test(next)) items.push(LIST_CUT);
+      break;
+    }
     if (!line.trim()) {
       if (items.length) {
         // A blank line ends the list unless another item follows.

@@ -69,15 +69,30 @@ export function statusBlock(content: string | undefined): string | null | "malfo
 /** How the app's check reads git: argument lists only, and stdout or undefined. */
 export type ReadGit = (args: string[]) => string | undefined;
 
-/** The plan's text at a commit; null when the file is not there, undefined when git could not say. */
-function planAt(git: ReadGit, commit: string): string | null | undefined {
+/** The plan's text and mode at a commit; null when the file is not there, undefined when git could not say. */
+function planAt(git: ReadGit, commit: string): { text: string; mode: string } | null | undefined {
   const listed = git(["--no-replace-objects", "ls-tree", "-z", commit, "--", PLAN_FILE]);
   if (listed === undefined) return undefined;
   if (!listed) return null;
   const [meta] = listed.split("\t");
   const [mode, type, blob] = meta.split(" ");
-  if (type !== "blob" || !/^[0-9a-f]{40,64}$/.test(blob ?? "")) return mode ? "" : null;
-  return git(["--no-replace-objects", "cat-file", "blob", blob]);
+  if (type !== "blob" || !/^[0-9a-f]{40,64}$/.test(blob ?? "")) return { text: "", mode: mode ?? "" };
+  const text = git(["--no-replace-objects", "cat-file", "blob", blob]);
+  return text === undefined ? undefined : { text, mode };
+}
+
+/**
+ * The plan's app part as it must stay: the status block, or for a plan whose markers are already not one pair in order
+ * (a hand commit), everything from the first marker to the end of the last, so that part cannot be rewritten either.
+ */
+function appPart(text: string | undefined): string | null {
+  const block = statusBlock(text);
+  if (block !== "malformed") return block;
+  const content = text ?? "";
+  const present = [STATUS_START, STATUS_END].filter((marker) => content.includes(marker));
+  const first = Math.min(...present.map((marker) => content.indexOf(marker)));
+  const last = Math.max(...present.map((marker) => content.lastIndexOf(marker) + marker.length));
+  return `malformed:${content.slice(first, last)}`;
 }
 
 export type AppWrittenCheck = { ok: true } | { ok: false; paths: string[] } | { ok: false; unreadable: string };
@@ -92,9 +107,11 @@ export function appWrittenChanges(git: ReadGit, before: string, merged: string):
   const paths = listed.split("\0").filter(Boolean).filter(isAppWrittenPath);
   const [planBefore, planAfter] = [planAt(git, before), planAt(git, merged)];
   if (planBefore === undefined || planAfter === undefined) return { ok: false, unreadable: `git could not read ${PLAN_FILE}` };
-  const blockBefore = statusBlock(planBefore ?? undefined);
-  const blockAfter = statusBlock(planAfter ?? undefined);
+  const blockBefore = appPart(planBefore?.text);
+  const blockAfter = appPart(planAfter?.text);
   if (blockBefore !== blockAfter) paths.push(`${PLAN_FILE} (the part between the app's status markers)`);
+  // The app writes only an ordinary file: another mode would stop it from writing the status again.
+  else if (blockBefore !== null && planBefore && planAfter && planBefore.mode !== planAfter.mode) paths.push(`${PLAN_FILE} (its mode)`);
   return paths.length ? { ok: false, paths: [...new Set(paths)] } : { ok: true };
 }
 

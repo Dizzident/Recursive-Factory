@@ -7056,7 +7056,10 @@ export interface AppLogEntryRecord {
   updatedAt: string;
 }
 
-/** Facts for the next entry, in the app's own sentences (never a person's, owner's or agent's words). */
+/**
+ * Facts for the next entry, in the app's own sentences; a note may quote text someone else wrote (a closed record task's
+ * change), which the entry then writes as an escaped value like any other.
+ */
 export interface AppLogNoteRecord {
   id: string;
   projectId: string;
@@ -7097,9 +7100,19 @@ export function listAppLogNotes(projectId: string, options: { waiting?: boolean 
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
 }
 
-export function markAppLogNotes(noteIds: readonly string[], entryId: string | undefined): void {
+/** With `from`, only notes still marked for that entry change: another merge may have taken a note since. */
+export function markAppLogNotes(noteIds: readonly string[], entryId: string | undefined, from?: string): void {
   for (const id of noteIds) {
     const note = getRecord<AppLogNoteRecord>(TYPE_APP_LOG_NOTE, id);
-    if (note) upsertRecord(TYPE_APP_LOG_NOTE, id, { ...note, entryId, updatedAt: new Date().toISOString() });
+    if (note && (from === undefined || note.entryId === from)) upsertRecord(TYPE_APP_LOG_NOTE, id, { ...note, entryId, updatedAt: new Date().toISOString() });
+  }
+}
+
+/** Notes marked for entries that never landed wait again, for the next entry. */
+export function releaseAppLogNotes(projectId: string, entryIds: readonly string[]): void {
+  if (!entryIds.length) return;
+  const ids = new Set(entryIds);
+  for (const note of listRecords<AppLogNoteRecord>(TYPE_APP_LOG_NOTE).filter((entry) => entry.projectId === projectId && entry.entryId && ids.has(entry.entryId))) {
+    upsertRecord(TYPE_APP_LOG_NOTE, note.id, { ...note, entryId: undefined, updatedAt: new Date().toISOString() });
   }
 }

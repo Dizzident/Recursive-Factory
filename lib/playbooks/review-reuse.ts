@@ -134,7 +134,8 @@ function fingerprintOf(sessionId: string, match: OwnerMatch, change: ChangeSet, 
         budget: owner.budget
       },
       [match.owned, match.watched, match.codeRuleFiles],
-      [session.initialPrompt, session.plan, requested],
+      // The lists Security compares the diff with (decision 0060): a new report's loosenings are judged again.
+      [session.initialPrompt, session.plan, requested, session.reportedLoosenings?.built ?? null, session.reportedLoosenings?.loosenings ?? null],
       answers
     ];
     return createHash("sha256").update(JSON.stringify(basis)).digest("hex");
