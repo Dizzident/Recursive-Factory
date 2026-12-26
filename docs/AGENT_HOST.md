@@ -144,11 +144,14 @@ this. Replayed `exit` events are informational: only the frame with `final: true
 ## Private temp folders
 
 `lib/agent-host/temp-folders.ts`; decision `decisions/0054-private-temp-folders.md`. Each conversation's process gets
-`TMPDIR` set to its own folder, `/run/rft/<32 random hex>` (mode 0700, the project's user). `/run/rft` is 0711 and the
+`TMPDIR` set to its own folder, `/run/rft/<16 random hex>` (mode 0700, the project's user). `/run/rft` is 0711 and the
 host's own (root): project users pass through it and cannot list or change it. No compose volume is mounted at `/run`,
 so the folders are in the agent host container's own layer and the web app cannot see them (read from
 `docker-compose.yml`, not checked on a server). If the root is not as described, the record cannot be saved or the folder
-cannot be made, the conversation starts without `TMPDIR` and the host logs a warning.
+cannot be made, the conversation starts without `TMPDIR` and the host logs a warning. Hosts before it-1015 made
+32-character names; a recorded folder with such a name is still used and removed. The shorter name leaves more room for
+Unix socket paths under `TMPDIR` (Linux allows about 107 characters), but a deeply nested or long-named socket can still
+be too long.
 
 The host records each folder in `state.json` before making it, and reuses it when the conversation starts or resumes
 again. After each reconcile pass with a reachable host that is not draining, the app (`temp-cleanup.ts`) sends
