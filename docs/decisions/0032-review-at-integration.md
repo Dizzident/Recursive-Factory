@@ -15,4 +15,10 @@
 
 **Consequences.** More owner runs, and slower integration, whenever parallel work changes the merged tree. Work measured from any other commit is reviewed again. A large change (more diff in an owner's area than the review material holds, or a binary file there) that needs this review always waits for a person. The check reads a repository agents can write (`../security/threat-model.md`).
 
+**Changed on 2026-12-26** (built by the operator, an AI; no person has accepted the first two). The bullet "Who answers" is overtaken in three places:
+
+- Held work with nothing left to combine also offers "Already merged by hand", to a person's account only. It ends the work as merged on that person's statement; the app checks only that the branch and `rf/integration`, in the checkout and on GitHub, have the commit.
+- Held work that a person accepted at the branch's commit and that is in `rf/integration` already ends as merged, with the commit that brought it in, if GitHub has that commit. What both leave open: `../security/threat-model.md`, gap 99.
+- The operator's yes stands in at the merge for an owner that asked an ordinary question, if every other matching owner approved the commit (`0053-account-kinds.md`, accepted by the project owner). Requested changes go back before another owner's question for a person (`0046-marked-reversals-and-commit-match.md`).
+
 **Added 2026-12-23** (it-787, decided by Claude acting as operator under the project owner's standing delegation; not a person's approval). The detached trial let other worktrees take `rf/integration`, so a holder worktree now keeps it checked out meanwhile. The push names the branch and the commit that passed, a refused move raises an attention item, and reflection reads a checkout of the `rf/integration` commit instead of the integration folder. Limits: `../security/threat-model.md`, gap 24.
