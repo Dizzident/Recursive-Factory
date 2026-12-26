@@ -573,6 +573,8 @@ export const newTaskHoldKey = (projectId: string) => `new_tasks_held:${projectId
 
 /** Metadata key of how many tasks the owners' own reviews filed today (lib/playbooks/filing-cap.ts); deleted with the project. */
 export const ownerTasksFiledKey = (projectId: string) => `owner_tasks_filed:${projectId}`;
+/** The owners' findings that got no task because of a limit (lib/playbooks/filing-cap.ts); deleted with the project. */
+export const ownerFindingsLeftKey = (projectId: string) => `owner_findings_left:${projectId}`;
 
 /** Metadata key of the commit the app's last integration merge left rf/integration at (lib/autonomy/acceptance-carry.ts). */
 export const integrationHeadKey = (projectId: string) => `integration_head:${projectId}`;
@@ -3344,6 +3346,7 @@ export async function deleteProjectWithOptions(input: {
       deleteMetadata(teamManagerStateKey(input.projectId));
       deleteMetadata(newTaskHoldKey(input.projectId));
       deleteMetadata(ownerTasksFiledKey(input.projectId));
+      deleteMetadata(ownerFindingsLeftKey(input.projectId));
       deleteDerivedRecordsForProject(input.projectId);
       deleteRepositoriesForProject(input.projectId);
       deleteRecord(TYPE_PROJECT, input.projectId);

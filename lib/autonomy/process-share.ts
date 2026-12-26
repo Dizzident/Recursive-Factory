@@ -1,6 +1,7 @@
 /**
  * How much of a project's dispatched work may be about the factory's own process: its instructions, its documents and
- * the code that decides when a person is asked. Without a limit that was 65% of all tasks (2026-12-25).
+ * the code that decides when a person is asked. Without a limit that was 65% of all tasks (2026-12-25). The dispatcher
+ * applies the share only while other work can start now, so a project does not stand idle for it.
  */
 import { GATE_CODE_FILES } from "@/lib/autonomy/policy";
 import { getImprovementTask, listSessionsForProject } from "@/lib/mock-db";

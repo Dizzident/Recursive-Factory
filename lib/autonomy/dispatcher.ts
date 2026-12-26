@@ -1762,6 +1762,67 @@ export function releaseInterruptedPlans(projectId: string, now: Date = new Date(
 }
 
 /**
+ * Chooses the batches that may start now, in priority order: each must be independent of what is in progress and of the
+ * batches already chosen. It changes nothing: `backfilled` lists the waiting plans whose areas the chosen batches use.
+ */
+function chooseBatches(projectId: string, tasks: ImprovementTask[], slots: number) {
+  // A planned session that waits for a running one is not changing anything yet: a few batches may use its areas
+  // meanwhile (BACKFILLS_PER_WAITING_PLAN each), so one long session does not hold back everything that plan touches.
+  const yielding = new Set(plansWaitingForArea(projectId).filter((session) => backfillCount(session.id) < BACKFILLS_PER_WAITING_PLAN).map((session) => session.id));
+  const holders = [
+    ...sessionsHoldingAreas(projectId).map((session) => ({ id: session.id, areas: sessionAreas(session) })),
+    // A batch still being planned has no session yet: its predicted areas are taken all the same.
+    ...[...batchesBeingPlanned].filter((batch) => batch.projectId === projectId && !batch.sessionCreated).map((batch) => ({ id: batch.title, areas: batch.areas }))
+  ];
+  // Counted here first: only the caller knows whether the choice is acted on.
+  const backfilled: Array<{ sessionId: string; batch: string }> = [];
+  const backfills = (sessionId: string) => backfillCount(sessionId) + backfilled.filter((entry) => entry.sessionId === sessionId).length;
+  const chosen: TaskBatch[] = [];
+  const waiting: WaitingBatch[] = [];
+  const heldBack: TaskBatch[] = [];
+  for (const batch of groupTasks(tasks)) {
+    const active = holders.filter((holder) => !yielding.has(holder.id) || backfills(holder.id) >= BACKFILLS_PER_WAITING_PLAN);
+    const others = [...active, ...chosen.map((other) => ({ id: titleOfBatch(other.tasks), areas: other.areas }))];
+    const found = firstConflict(batch.areas, others.map((other) => other.areas));
+    const conflict = found && { other: others[found.index], overlap: found.overlap };
+    let reason: string | undefined;
+    let blocker: WaitingBatch["blocker"];
+    if (conflict) {
+      const lead =
+        conflict.overlap === "unknown"
+          ? "The app cannot tell which parts of the code this changes, so they run one after the other, starting with"
+          : SHAREABLE_AREAS.has(conflict.overlap)
+            ? `Changes ${conflict.overlap}, which other work already changes (at most ${SHAREABLE_AREAS.get(conflict.overlap)} at once), like`
+            : `Changes ${conflict.overlap}, like`;
+      const session = getSessionById(conflict.other.id);
+      if (session) {
+        blocker = { sessionId: session.id, lead };
+        reason = `${lead} "${session.id}", which ${hasStarted(session) ? "is in progress" : "has not started yet"}.`;
+      } else {
+        reason = `${lead} "${conflict.other.id}", which is being planned.`;
+      }
+    } else if (chosen.length >= slots) {
+      reason = `No free session slot (${slots} at a time for this project).`;
+    }
+    // Work that made way stays behind the more urgent work it made way for, until that no longer waits.
+    if (batch.tasks.some((task) => task.gaveWayAt) && heldBack.some((other) => batchPriority(other.tasks) > batchPriority(batch.tasks) && firstOverlap(batch.areas, other.areas) !== undefined)) {
+      reason = "Made way for more urgent work. It starts after that work no longer needs the same parts of the code.";
+      blocker = undefined;
+    }
+    if (reason) {
+      heldBack.push(batch);
+      waiting.push({ taskIds: batch.tasks.map((task) => task.id), title: titleOfBatch(batch.tasks), areas: batch.areas, reason, ...(blocker ? { blocker } : {}) });
+    } else {
+      chosen.push(batch);
+      for (const holder of holders.filter((candidate) => yielding.has(candidate.id) && firstConflict(batch.areas, [candidate.areas]))) {
+        backfilled.push({ sessionId: holder.id, batch: titleOfBatch(batch.tasks) });
+      }
+    }
+  }
+  return { chosen, waiting, backfilled };
+}
+
+/**
  * `outsideLock`: the caller holds the project lock only while batches are chosen. Chosen batches are marked and planned
  * in the background (`planOutsideLock`), and the result says they are being planned. Without it the call waits for the
  * planning, as tests and one-off callers expect.
@@ -1863,70 +1924,24 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     const gate = startGate(policy, task);
     (gate.outcome === "auto" ? ready : asked).push(task);
   }
-  const delayCode: ReasonCode = delayed.length ? "earlier_slice" : "process_share";
-  // Process work beyond its share waits, unless a person approved starting it.
-  const limited = groupTasks([...ready, ...asked], 1).flatMap((batch) => batch.tasks).filter((task) => isProcessTask(task) && !startIsApproved(task));
-  const admitted = new Set(admitProcessTasks(projectId, limited, [...taskIdsBeingPlanned(projectId)].map((id) => getImprovementTask(id)).filter((task) => task !== undefined)).map((task) => task.id));
-  const overShare = new Set(limited.filter((task) => !admitted.has(task.id)).map((task) => task.id));
-  for (const list of [ready, asked]) {
-    for (const task of list.splice(0)) {
-      if (overShare.has(task.id)) delay(task, `This is work on the factory's own process, which is at most ${processSharePercent()}% of the tasks started in 24 hours.`);
-      else list.push(task);
+  // Process work beyond its share waits, unless a person approved starting it. It waits only while other work can start
+  // now: work that is on hold, waits for an earlier slice or an approval, or conflicts with work in progress does not count.
+  if (chooseBatches(projectId, ready.filter((task) => !isProcessTask(task)), slots).chosen.length) {
+    const limited = groupTasks(ready, 1).flatMap((batch) => batch.tasks).filter((task) => isProcessTask(task) && !startIsApproved(task));
+    const planning = [...taskIdsBeingPlanned(projectId)].map((id) => getImprovementTask(id)).filter((task) => task !== undefined);
+    const admitted = new Set(admitProcessTasks(projectId, limited, planning).map((task) => task.id));
+    const overShare = new Set(limited.filter((task) => !admitted.has(task.id)).map((task) => task.id));
+    for (const task of ready.splice(0)) {
+      if (overShare.has(task.id)) delay(task, `This is work on the factory's own process, which is at most ${processSharePercent()}% of the tasks started in 24 hours while other work can start.`);
+      else ready.push(task);
     }
   }
 
   if (ready.length) {
-    // Choose batches in priority order: each must be independent of what is in progress and of the batches already chosen.
-    // A planned session that waits for a running one is not changing anything yet: a few batches may use its areas
-    // meanwhile (BACKFILLS_PER_WAITING_PLAN each), so one long session does not hold back everything that plan touches.
-    const yielding = new Set(plansWaitingForArea(projectId).filter((session) => backfillCount(session.id) < BACKFILLS_PER_WAITING_PLAN).map((session) => session.id));
-    const holders = [
-      ...sessionsHoldingAreas(projectId).map((session) => ({ id: session.id, areas: sessionAreas(session) })),
-      // A batch still being planned has no session yet: its predicted areas are taken all the same.
-      ...[...batchesBeingPlanned].filter((batch) => batch.projectId === projectId && !batch.sessionCreated).map((batch) => ({ id: batch.title, areas: batch.areas }))
-    ];
-    const chosen: TaskBatch[] = [];
-    const waiting: WaitingBatch[] = [];
-    const heldBack: TaskBatch[] = [];
-    for (const batch of groupTasks(ready)) {
-      const active = holders.filter((holder) => !yielding.has(holder.id) || backfillCount(holder.id) >= BACKFILLS_PER_WAITING_PLAN);
-      const others = [...active, ...chosen.map((other) => ({ id: titleOfBatch(other.tasks), areas: other.areas }))];
-      const found = firstConflict(batch.areas, others.map((other) => other.areas));
-      const conflict = found && { other: others[found.index], overlap: found.overlap };
-      let reason: string | undefined;
-      let blocker: WaitingBatch["blocker"];
-      if (conflict) {
-        const lead =
-          conflict.overlap === "unknown"
-            ? "The app cannot tell which parts of the code this changes, so they run one after the other, starting with"
-            : SHAREABLE_AREAS.has(conflict.overlap)
-              ? `Changes ${conflict.overlap}, which other work already changes (at most ${SHAREABLE_AREAS.get(conflict.overlap)} at once), like`
-              : `Changes ${conflict.overlap}, like`;
-        const session = getSessionById(conflict.other.id);
-        if (session) {
-          blocker = { sessionId: session.id, lead };
-          reason = `${lead} "${session.id}", which ${hasStarted(session) ? "is in progress" : "has not started yet"}.`;
-        } else {
-          reason = `${lead} "${conflict.other.id}", which is being planned.`;
-        }
-      } else if (chosen.length >= slots) {
-        reason = `No free session slot (${slots} at a time for this project).`;
-      }
-      // Work that made way stays behind the more urgent work it made way for, until that no longer waits.
-      if (batch.tasks.some((task) => task.gaveWayAt) && heldBack.some((other) => batchPriority(other.tasks) > batchPriority(batch.tasks) && firstOverlap(batch.areas, other.areas) !== undefined)) {
-        reason = "Made way for more urgent work. It starts after that work no longer needs the same parts of the code.";
-        blocker = undefined;
-      }
-      if (reason) {
-        heldBack.push(batch);
-        waiting.push({ taskIds: batch.tasks.map((task) => task.id), title: titleOfBatch(batch.tasks), areas: batch.areas, reason, ...(blocker ? { blocker } : {}) });
-      } else {
-        chosen.push(batch);
-        for (const holder of holders.filter((candidate) => yielding.has(candidate.id) && firstConflict(batch.areas, [candidate.areas]))) {
-          incrementAutopilotCounter(backfillKey(holder.id));
-          logger.info("batch uses the areas of a waiting plan", { projectId, waitingSessionId: holder.id, batch: titleOfBatch(batch.tasks) });
-        }
-      }
+    const { chosen, waiting, backfilled } = chooseBatches(projectId, ready, slots);
+    for (const { sessionId, batch } of backfilled) {
+      incrementAutopilotCounter(backfillKey(sessionId));
+      logger.info("batch uses the areas of a waiting plan", { projectId, waitingSessionId: sessionId, batch });
     }
     recordWaitingBatches(projectId, [...waiting, ...delayed]);
     if (waiting.length) {
@@ -2049,7 +2064,7 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     return { status: "waiting", reason: `the queued tasks are on hold${note}`, code, until: held[0].holdUntil };
   }
   if (delayed.length) {
-    return { status: "waiting", reason: delayed[0].reason, code: delayCode };
+    return { status: "waiting", reason: delayed[0].reason, code: "earlier_slice" };
   }
   // What is left is blocked after repeated failures and waits for the answer to that question.
   return { status: "idle", reason: "nothing to dispatch", code: "decision_pending" };

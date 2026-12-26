@@ -1,4 +1,5 @@
 import { DOC_CHANGE_SCHEMA, parseDocChange } from "@/lib/playbooks/doc-change";
+import { FINDING_LEVEL_DESCRIPTION, FINDING_LEVELS, readLevel } from "@/lib/playbooks/filing-cap";
 import { parseProposalChange } from "@/lib/playbooks/proposals";
 import { GRADE_CRITERIA, PROPOSAL_CHANGE_FIELDS } from "@/lib/types";
 import type { Playbook, PlaybookFinding, PlaybookReport, ReportedProposal, ReportedRunGrade, ReportedTriageItem } from "@/lib/types";
@@ -97,6 +98,9 @@ export function reportSchemaFor(playbook: Pick<Playbook, "collectors"> & Partial
     properties.triage = TRIAGE_SCHEMA;
   }
   if (playbook.owner) {
+    const findings = PLAYBOOK_REPORT_SCHEMA.properties.findings;
+    const severity = { type: "string", enum: [...FINDING_LEVELS], description: FINDING_LEVEL_DESCRIPTION };
+    properties.findings = { ...findings, items: { ...findings.items, properties: { ...findings.items.properties, severity } } };
     properties.proposedDocChange = DOC_CHANGE_SCHEMA;
   }
   return { ...PLAYBOOK_REPORT_SCHEMA, properties } as typeof PLAYBOOK_REPORT_SCHEMA;
@@ -159,8 +163,14 @@ function text(value: unknown, max: number): string {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
 
+/** Owners can also rate a finding high, and a rating that cannot be read counts as high for them. */
+function severityOf(value: unknown, fromOwner: boolean): Pick<PlaybookFinding, "severity" | "high"> {
+  if (SEVERITIES.includes(String(value))) return { severity: value as PlaybookFinding["severity"] };
+  return fromOwner && readLevel(value) === "high" ? { severity: "warning", high: true } : { severity: "info" };
+}
+
 /** Validates the run output; returns undefined when it is not a usable report. */
-export function parsePlaybookReport(raw: string, owner?: Pick<Playbook, "ownedPaths">): PlaybookReport | undefined {
+export function parsePlaybookReport(raw: string, owner?: Pick<Playbook, "ownedPaths"> & Partial<Pick<Playbook, "owner">>): PlaybookReport | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw.trim());
@@ -195,7 +205,7 @@ export function parsePlaybookReport(raw: string, owner?: Pick<Playbook, "ownedPa
       continue;
     }
     findings.push({
-      severity: SEVERITIES.includes(String(item.severity)) ? (item.severity as PlaybookFinding["severity"]) : "info",
+      ...severityOf(item.severity, Boolean(owner?.owner)),
       title,
       detail: text(item.detail, 4000),
       recommendation: text(item.recommendation, 4000),

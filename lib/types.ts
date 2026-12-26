@@ -786,6 +786,8 @@ export type AttentionSeverity = "info" | "warning" | "critical";
 
 export interface PlaybookFinding {
   severity: AttentionSeverity;
+  /** An owner rated it high, or gave no rating that can be read; `severity` then says "warning". */
+  high?: true;
   title: string;
   detail: string;
   recommendation: string;

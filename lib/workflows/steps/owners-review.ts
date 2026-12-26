@@ -10,6 +10,7 @@ import { getPlaybook, listImprovementTasks } from "@/lib/mock-db";
 import { postOwnersChat } from "@/lib/owners-chat";
 import type { ChatPost } from "@/lib/owners-chat";
 import { listConsultableOwners } from "@/lib/playbooks/consult";
+import { readLevel } from "@/lib/playbooks/filing-cap";
 import { JOINT_BUDGET_USD, jointBudgetUsd } from "@/lib/playbooks/joint-review";
 import type { JointChairOutput, JointKind, JointReplyOutput, JointResponse } from "@/lib/playbooks/joint-review";
 import { createOwnerRun, executeOwnerRun, guardOwnerRun } from "@/lib/playbooks/owner-run";
@@ -172,8 +173,8 @@ const itemLines = (items: readonly ReviewItem[], owners: readonly Playbook[], ro
 function describeItem(item: ReviewItem, owners: readonly Playbook[]): string {
   const author = owners.find((owner) => owner.id === item.ownerId)?.name ?? item.ownerId;
   if (item.finding) {
-    const { title, why, evidence, priority, size } = item.finding;
-    return `${item.ref} (${author}, new, priority ${priority}, ${size}): ${title}. ${why}${evidence.length ? ` [${evidence.join(", ")}]` : ""}`;
+    const { title, why, evidence, severity, priority, size } = item.finding;
+    return `${item.ref} (${author}, new, ${readLevel(severity)}, priority ${priority}, ${size}): ${title}. ${why}${evidence.length ? ` [${evidence.join(", ")}]` : ""}`;
   }
   const { action, taskId, reason, priority, duplicateOf } = item.comment!;
   return `${item.ref} (${author}): ${action} ${taskId}${priority !== undefined ? ` to ${priority}` : ""}${duplicateOf ? ` (duplicate of ${duplicateOf})` : ""}. ${reason}`;

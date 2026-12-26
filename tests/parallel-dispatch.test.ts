@@ -43,7 +43,6 @@ function setGlobalCap(globalMaxParallelSessions: number) {
 afterEach(() => vi.unstubAllEnvs());
 
 beforeEach(() => {
-  vi.stubEnv("RF_PROCESS_TASK_PERCENT", "100"); // the share of process work is tested in process-share.test.ts
   clearBusyProject();
   clearQueuedTasks();
   startAgent.mockClear();
@@ -197,6 +196,7 @@ describe("keeping parallel sessions on unrelated areas", () => {
   });
 
   it("does not hold work back because tasks mention shared documents", async () => {
+    vi.stubEnv("RF_PROCESS_TASK_PERCENT", "100"); // or the first task would wait for the other two
     setProjectMaxParallelSessions(PROJECT, 3);
     task("Guidance in AGENTS.md", "Add a line to AGENTS.md about scratch files and tick IMPLEMENTATION_PLAN.md");
     task("Tidy lib/aaa/one.ts", "Fix lib/aaa/one.ts; read AGENTS.md first and update IMPLEMENTATION_PLAN.md");

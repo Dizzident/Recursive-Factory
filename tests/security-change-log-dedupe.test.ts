@@ -126,7 +126,6 @@ beforeEach(() => {
   vi.mocked(runClaudeOneShot).mockClear();
   root = makePassableTempDir("rf-code-");
   vi.stubEnv("RF_SOURCE_CODE_ROOT", root);
-  vi.stubEnv("RF_PROCESS_TASK_PERCENT", "100"); // the share of process work is tested in process-share.test.ts
   repo = join(root, PROJECT, "repo");
 });
 

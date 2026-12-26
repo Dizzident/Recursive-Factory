@@ -10,10 +10,10 @@ vi.mock("@/lib/claude/one-shot", async (importOriginal) => ({
 import { policyVersion, textsOf } from "@/lib/autonomy/start-approval";
 import { dispatchApprovedTasks, dispatchProject, getWaitingBatches, waitForPlanningForTests } from "@/lib/autonomy/dispatcher";
 import { admitProcessTasks, DEFAULT_PROCESS_SHARE_PERCENT, isProcessTask, PROCESS_SHARE_WINDOW_MS, processSharePercent } from "@/lib/autonomy/process-share";
-import { createDocumentationTask, createImprovementTaskFromPlaybook, createSession, getImprovementTask, listAttentionItems, patchSession, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { createDocumentationTask, createImprovementTaskFromPlaybook, createSession, getImprovementTask, patchImprovementTask, patchSession, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { holdNewTasks, releaseNewTasks } from "@/lib/dispatch/pause";
 import type { ImprovementTask } from "@/lib/types";
-import { PROJECT, clearBusyProject, clearQueuedTasks, setPolicy } from "./autonomy-helpers";
+import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, setPolicy } from "./autonomy-helpers";
 
 const plan = vi.fn(async () => ({ ok: true, text: JSON.stringify({ summary: "s", steps: ["Do it"], newRepositories: [], filesToModify: 1, changedPaths: ["lib/a.ts"], testSuites: 1, assumptions: [] }) }) as never);
 const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "rs", alreadyRunning: false }));
@@ -123,7 +123,22 @@ describe("the share", () => {
 describe("a pass", () => {
   beforeEach(() => clearQueuedTasks());
 
-  it("starts ordinary work and leaves process work over the share queued, saying why", async () => {
+  /** Ordinary work that is queued and cannot start now, each for one reason. */
+  const NOT_READY: Array<[string, () => unknown]> = [
+    ["is on hold", () => patchImprovementTask(task("Change lib/aaa/one.ts").id, { holdUntil: new Date(Date.now() + 3_600_000).toISOString(), holdReason: "failure" })],
+    ["waits for an earlier slice", () => task("Change lib/aaa/one.ts", { design: { fromTaskId: "it-none", path: "docs/design/x.md", slice: 2 } as never })],
+    [
+      "changes the same code as work in progress",
+      () => {
+        patchSession(executingSession({ idle: false }).id, { areas: ["lib/aaa"] });
+        return task("Change lib/aaa/one.ts");
+      }
+    ],
+    ["waits for an approval", () => task("Change lib/aaa/one.ts", { askBeforeStart: { reason: "It names a risk.", categories: [] } })],
+    ["failed too often", () => patchImprovementTask(task("Change lib/aaa/one.ts").id, { dispatchAttempts: 99 })]
+  ];
+
+  it("starts ordinary work first and leaves process work over the share queued, saying why", async () => {
     const own = processTask({ priority: 90 });
     const other = task("Change lib/scheduler.ts");
     await dispatchProject(PROJECT, deps);
@@ -131,13 +146,57 @@ describe("a pass", () => {
     expect(getImprovementTask(own.id)).toMatchObject({ status: "queued" });
     expect(isStarted(own)).toBe(false);
     expect(getWaitingBatches(PROJECT)).toEqual([expect.objectContaining({ taskIds: [own.id], reason: expect.stringContaining("at most 25%") })]);
-    expect(await dispatchProject(PROJECT, deps)).toMatchObject({ status: "waiting", code: "process_share" });
+    // Nothing else is left to start: the project does not stand idle.
+    await dispatchProject(PROJECT, deps);
+    expect(isStarted(own)).toBe(true);
+  });
+
+  it.each(NOT_READY)("starts process work when the only other task %s", async (_name, queueOther) => {
+    queueOther();
+    const own = processTask();
+    await dispatchProject(PROJECT, deps);
+    expect(isStarted(own)).toBe(true);
+  });
+
+  it.each(NOT_READY)("keeps the share while one task is ready and another %s", async (_name, queueOther) => {
+    queueOther();
+    const own = processTask({ priority: 90 });
+    const other = task("Change lib/bbb/two.ts");
+    await dispatchProject(PROJECT, deps);
+    expect([isStarted(own), isStarted(other)]).toEqual([false, true]);
+  });
+
+  it("keeps the share for process work that is more urgent and changes the same code as the ready task", async () => {
+    const own = task("Change lib/integration.ts", { priority: 90, planAlone: true });
+    const other = task("Change lib/integration.ts and lib/bbb/two.ts");
+    await dispatchProject(PROJECT, deps);
+    expect([isStarted(own), isStarted(other)]).toEqual([false, true]);
+  });
+
+  it("starts process work alone under the usual limits only", async () => {
+    setProjectMaxParallelSessions(PROJECT, 1);
+    const [first, second] = [processTask({ planAlone: true }), processTask({ planAlone: true })];
+    await dispatchProject(PROJECT, deps);
+    expect([isStarted(first), isStarted(second)]).toEqual([true, false]);
+  });
+
+  it("counts process work that started alone in the 24 hours", async () => {
+    const alone = processTask();
+    await dispatchProject(PROJECT, deps);
+    expect(isStarted(alone)).toBe(true);
+    ordinary(3);
+    // Without the first one this would be one of four, which is within the share.
+    const own = processTask();
+    const other = task("Change lib/bbb/two.ts");
+    await dispatchProject(PROJECT, deps);
+    expect([isStarted(own), isStarted(other)]).toEqual([false, true]);
   });
 
   it("starts the most urgent process task once there is room for one", async () => {
     ordinary(3);
     const later = processTask({ priority: 40 });
     const first = processTask({ priority: 90 });
+    task("Change lib/bbb/two.ts");
     await dispatchProject(PROJECT, deps);
     expect([isStarted(first), isStarted(later)]).toEqual([true, false]);
   });
@@ -154,8 +213,11 @@ describe("a pass", () => {
     try {
       expect(await dispatchProject(PROJECT, { planRunner: slow, startAgent }, { outsideLock: true })).toMatchObject({ code: "dispatched" });
       const next = processTask();
-      expect(await dispatchProject(PROJECT, deps)).toMatchObject({ code: "process_share" });
-      expect(isStarted(next)).toBe(false);
+      const other = task("Change lib/bbb/two.ts");
+      expect(await dispatchProject(PROJECT, deps, { outsideLock: true })).toMatchObject({ code: "dispatched" });
+      finish();
+      await waitForPlanningForTests();
+      expect([isStarted(next), isStarted(other)]).toEqual([false, true]);
     } finally {
       finish();
     }
@@ -163,39 +225,31 @@ describe("a pass", () => {
 
   it("limits an owner's documentation tasks as well, whatever approved them", async () => {
     const doc = createDocumentationTask({ projectId: PROJECT, ownerPlaybookId: "pb", runId: "r", title: "Update docs", proposedChange: "c", docChange: { reason: "r", files: [] } as never })!;
-    expect(await dispatchProject(PROJECT, deps)).toMatchObject({ code: "process_share" });
+    task("Change lib/bbb/two.ts");
+    await dispatchProject(PROJECT, deps);
     expect(isStarted(doc)).toBe(false);
   });
 
-  it("asks no question about process work it could not start, and starts what a person approved", async () => {
+  it("starts what a person approved, over the share, by the answer itself and in a pass after a hold", async () => {
     setPolicy("guided");
     const own = processTask();
-    expect(await dispatchProject(PROJECT, deps)).toMatchObject({ code: "process_share" });
-    const questions = () => listAttentionItems({ status: "open" }).filter((item) => item.decision?.action.type === "dispatch_tasks");
-    expect(questions()).toEqual([]);
-    ordinary(3);
-    expect(await dispatchProject(PROJECT, deps)).toMatchObject({ status: "asked" });
-    // Other process work used up the room meanwhile: the person's answer still starts it.
-    dispatched(processTask());
+    const held = processTask();
     expect(admitProcessTasks(PROJECT, [own], [])).toEqual([]);
-    const answer = { texts: textsOf([own]), by: "person" as const, policy: policyVersion(PROJECT) };
-    expect(await dispatchApprovedTasks([own.id], deps, answer)).toMatchObject({ status: expect.stringMatching(/asked|dispatched/) });
+    const answer = (entry: ImprovementTask) => ({ texts: textsOf([entry]), by: "person" as const, policy: policyVersion(PROJECT) });
+    expect(await dispatchApprovedTasks([own.id], deps, answer(own))).toMatchObject({ status: expect.stringMatching(/asked|dispatched/) });
     expect(isStarted(own)).toBe(true);
-  });
-
-  it("lets a pass start what a person approved while it was held, over the share", async () => {
-    setPolicy("guided");
-    const own = processTask();
+    const other = task("Change lib/bbb/two.ts");
     holdNewTasks(PROJECT, "rework");
-    await dispatchApprovedTasks([own.id], deps, { texts: textsOf([own]), by: "person", policy: policyVersion(PROJECT) });
+    for (const entry of [held, other]) await dispatchApprovedTasks([entry.id], deps, answer(entry));
     releaseNewTasks(PROJECT);
     await dispatchProject(PROJECT, deps);
-    expect(isStarted(own)).toBe(true);
+    expect([isStarted(held), isStarted(other)]).toEqual([true, true]);
   });
 
   it("limits nothing at 100", async () => {
     vi.stubEnv("RF_PROCESS_TASK_PERCENT", "100");
     const own = processTask();
+    task("Change lib/bbb/two.ts");
     await dispatchProject(PROJECT, deps);
     expect(isStarted(own)).toBe(true);
   });

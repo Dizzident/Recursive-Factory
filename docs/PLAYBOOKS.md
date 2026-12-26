@@ -43,7 +43,8 @@ Everything is stored as records in the generic `records` table through `lib/mock
 5. `lib/playbooks/output.ts` maps findings to side effects.
 
 Report schema: `{ summary, health: ok|degraded|failing, findings: [{ severity, title, detail, recommendation, kind }] }`
-with `kind` one of `attention | improvement | info`.
+with `kind` one of `attention | improvement | info` and `severity` one of `info | warning | critical`, for owner playbooks also
+`high` (stored as `warning` with `high: true`; a severity that is missing or unknown counts as high for them).
 
 ### Checking the schemas against the real CLI
 
@@ -158,7 +159,8 @@ orphaned by a restart are failed at boot.
 - `improvement` findings become queued improvement tasks (the same records the reflection path creates; source session
   `playbook-run:<runId>`), de-duplicated by title against open tasks (queued, testing, approved) of the project. The
   orchestrator's improvement findings are advice about the queue and stay in its report instead of becoming tasks.
-  Owner playbooks' runs that nobody started by hand share 5 new tasks a day per project (`RF_OWNER_TASKS_PER_DAY`).
+  Owner playbooks' runs that nobody started by hand share 5 new tasks a day per project (`RF_OWNER_TASKS_PER_DAY`);
+  high and critical findings are always filed, and what is left out is offered to the owner's next run (`architecture/flows.md`).
 - `info` findings stay in the stored report.
 - The orchestrator always yields exactly one `Daily digest — YYYY-MM-DD` item: the agent's digest finding when present,
   otherwise a generated one from the summary and health.

@@ -24,6 +24,7 @@ import {
 import { errorSentences } from "@/lib/error-messages";
 import { LIST_SPECS, parseListParams } from "@/lib/list-query";
 import { managerScope } from "@/lib/list-scope";
+import { findingLevel } from "@/lib/playbooks/filing-cap";
 import { GRADE_CRITERION_LABELS } from "@/lib/playbooks/grading";
 import { checkProposalOutcome } from "@/lib/playbooks/proposals";
 import { computeRunSignals, describeSignals } from "@/lib/playbooks/signals";
@@ -204,7 +205,7 @@ export default async function PlaybookDetailPage({
                       <li key={`${finding.title}-${index}`} className="border border-neutral-900 bg-black p-3">
                         <p className="font-semibold">
                           <span className={`mr-2 text-[10px] uppercase tracking-wider ${SEVERITY_STYLES[finding.severity]}`}>
-                            {finding.severity} • {finding.kind}
+                            {findingLevel(finding)} • {finding.kind}
                           </span>
                           {finding.title}
                         </p>

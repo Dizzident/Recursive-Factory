@@ -1328,6 +1328,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] A project switch "Hold new tasks" that every start of a task checks, shown on the Improvement Pipeline page (`lib/dispatch/pause.ts`, `lib/autonomy/dispatcher.ts`; `tests/new-task-hold.test.ts`, `tests/dispatch-pause-action.test.tsx`)
 - [x] The app's own holds never shorten a longer hold of a task (`tests/new-task-hold.test.ts`)
 - [x] it-991: a slice starts only after the slices before it are merged (`lib/autonomy/design-first.ts`; `tests/design-first.test.ts`)
-- [x] Work on the factory's own process is at most 25% of the tasks started in 24 hours (`lib/autonomy/process-share.ts`; `tests/process-share.test.ts`)
-- [x] The owners' own reviews add at most 5 tasks a day (`lib/playbooks/filing-cap.ts`; `tests/quality-manager-daily.test.ts`, `tests/workflows-owners-review.test.ts`)
+- [x] Work on the factory's own process is at most 25% of the tasks started in 24 hours while other work can start (`lib/autonomy/process-share.ts`; `tests/process-share.test.ts`)
+- [x] The owners' own reviews add at most 5 tasks a day, high and critical findings always, and list the rest for their next reviews (`lib/playbooks/filing-cap.ts`; `tests/quality-manager-daily.test.ts`, `tests/workflows-owners-review.test.ts`)
 - [x] Reflection gets a bounded summary of the session instead of a fork of its conversation; model and spending cap unchanged (`lib/claude/session-reflection.ts`; `tests/session-reflection.test.ts`)

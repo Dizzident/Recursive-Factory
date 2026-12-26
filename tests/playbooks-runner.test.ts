@@ -15,7 +15,7 @@ import { collectNpmAudit } from "@/lib/playbooks/collectors/security";
 import { applyPlaybookReport, digestTitle } from "@/lib/playbooks/output";
 import { buildPlaybookSystemPrompt, executePlaybookRun, renderPromptTemplate, startPlaybookRun, statusForFailure } from "@/lib/playbooks/runner";
 import type { PlaybookRunnerDeps } from "@/lib/playbooks/runner";
-import { PLAYBOOK_REPORT_SCHEMA, parsePlaybookReport } from "@/lib/playbooks/schema";
+import { PLAYBOOK_REPORT_SCHEMA, parsePlaybookReport, reportSchemaFor } from "@/lib/playbooks/schema";
 import type { PlaybookReport } from "@/lib/types";
 import { makePlaybook } from "./playbooks-helpers";
 import { makeTempDir } from "./temp";
@@ -54,6 +54,18 @@ describe("report parsing", () => {
     const parsed = parsePlaybookReport(JSON.stringify({ summary: " ok ", health: "ok", findings: [{ title: "T", severity: "weird", kind: "weird" }, { title: "" }, null] }));
     expect(parsed).toEqual({ summary: "ok", health: "ok", findings: [{ severity: "info", title: "T", detail: "", recommendation: "", kind: "info" }] });
     expect(parsePlaybookReport(`Here: ${JSON.stringify(REPORT)} done`)?.findings).toHaveLength(3);
+  });
+
+  it("lets owners rate a finding high, and reads a rating it does not know as high for them only", () => {
+    const parse = (severity: unknown, owner: boolean) => parsePlaybookReport(JSON.stringify({ summary: "s", health: "ok", findings: [{ title: "T", severity, kind: "improvement" }] }), { ownedPaths: [], owner })!.findings[0]!;
+    for (const severity of ["high", "weird", undefined, null, 3]) {
+      expect(parse(severity, true)).toMatchObject({ severity: "warning", high: true });
+      expect(parse(severity, false)).toMatchObject({ severity: "info" });
+      expect(parse(severity, false).high).toBeUndefined();
+    }
+    for (const severity of ["info", "warning", "critical"]) expect(parse(severity, true)).toEqual(parse(severity, false));
+    const levels = (owner: boolean) => reportSchemaFor({ collectors: [], owner }).properties.findings.items.properties.severity.enum;
+    expect([levels(true), levels(false)]).toEqual([["critical", "high", "warning", "info"], ["info", "warning", "critical"]]);
   });
 
   it("rejects unusable output", () => {

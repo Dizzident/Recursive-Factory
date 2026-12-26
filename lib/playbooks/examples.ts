@@ -1,4 +1,5 @@
 import { getPlaybookRun, listReferenceExamples } from "@/lib/mock-db";
+import { findingLevel } from "@/lib/playbooks/filing-cap";
 import { capText, redactText } from "@/lib/playbooks/text";
 import type { PlaybookRun, ReferenceExample } from "@/lib/types";
 
@@ -24,7 +25,7 @@ export function renderReferenceExample(run: PlaybookRun, note: string): string {
   }
   const lines = [`Summary: ${report.summary}`, `Health: ${report.health}`];
   for (const finding of report.findings.slice(0, 5)) {
-    lines.push(`- [${finding.severity}/${finding.kind}] ${finding.title}: ${finding.detail}${finding.recommendation ? ` Recommendation: ${finding.recommendation}` : ""}`);
+    lines.push(`- [${findingLevel(finding)}/${finding.kind}] ${finding.title}: ${finding.detail}${finding.recommendation ? ` Recommendation: ${finding.recommendation}` : ""}`);
   }
   if (note) {
     lines.push(`Why this was good: ${note}`);

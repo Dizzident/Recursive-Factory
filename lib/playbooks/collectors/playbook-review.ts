@@ -7,6 +7,7 @@ import {
   listPlaybookRuns,
   listReferenceExamples
 } from "@/lib/mock-db";
+import { findingLevel } from "@/lib/playbooks/filing-cap";
 import { GRADE_CRITERION_LABELS, reviewTargetsOf } from "@/lib/playbooks/grading";
 import { checkProposalOutcome, describeChange } from "@/lib/playbooks/proposals";
 import { computeRunSignals, describeSignals } from "@/lib/playbooks/signals";
@@ -170,7 +171,7 @@ function reviewPlaybook(playbook: Playbook): ReviewSection {
     if (run.error) more.push(`    error: ${oneLine(run.error, 200)}`);
     if (run.report) {
       more.push(`    report (${run.report.health}): ${oneLine(run.report.summary, REPORT_CAP)}`);
-      const titles = run.report.findings.slice(0, 6).map((finding) => `[${finding.kind}/${finding.severity}] ${oneLine(finding.title, 100)}`);
+      const titles = run.report.findings.slice(0, 6).map((finding) => `[${finding.kind}/${findingLevel(finding)}] ${oneLine(finding.title, 100)}`);
       if (titles.length) more.push(`    findings: ${titles.join("; ")}`);
     }
     const items = listAttentionItems({ projectIds: [run.projectId] }).filter((item) => item.sourceRunId === run.id);

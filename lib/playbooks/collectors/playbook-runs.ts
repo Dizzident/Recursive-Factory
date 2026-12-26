@@ -1,4 +1,5 @@
 import { getLatestPlaybookRun, getPlaybook, listAttentionItems, listPlaybookProposals, listPlaybooks } from "@/lib/mock-db";
+import { findingLevel } from "@/lib/playbooks/filing-cap";
 import { describeChange } from "@/lib/playbooks/proposals";
 import { capText, oneLine } from "@/lib/playbooks/text";
 import { cycleRunsOf } from "@/lib/workflows/cycle";
@@ -34,7 +35,7 @@ export function collectPlaybookRuns(context: CollectorContext): string {
         `${run.error ? `, error: ${oneLine(run.error, 200)}` : ""}`
     );
     for (const finding of run.report?.findings.filter((candidate) => candidate.kind !== "info").slice(0, 4) ?? []) {
-      lines.push(`    * [${finding.severity}/${finding.kind}] ${oneLine(finding.title, 150)}`);
+      lines.push(`    * [${findingLevel(finding)}/${finding.kind}] ${oneLine(finding.title, 150)}`);
     }
   }
 

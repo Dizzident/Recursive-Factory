@@ -20,7 +20,8 @@ import {
   patchImprovementTask
 } from "@/lib/mock-db";
 import { postOwnersChat } from "@/lib/owners-chat";
-import { countOwnerTask, ownerTasksLeft, ownerTasksPerDay } from "@/lib/playbooks/filing-cap";
+import { countOwnerTask, FINDING_LEVELS, findLeftOut, leaveOut, mustBeFiled, ownerTasksLeft, ownerTasksPerDay, readLevel, settleLeftOut } from "@/lib/playbooks/filing-cap";
+import type { FindingLevel } from "@/lib/playbooks/filing-cap";
 import { OWNER_TASK_LABELS, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { matchesAny } from "@/lib/playbooks/ownership";
 import type { ChairAction, ChairEntry } from "@/lib/playbooks/joint-review";
@@ -53,6 +54,8 @@ export interface Resolved {
   action: ChairAction;
   title: string;
   why: string;
+  /** Of a finding: the most serious rating among the items that propose the same thing. The chair cannot lower it. */
+  severity?: FindingLevel;
   evidence: string[];
   taskId?: string;
   duplicateOf?: string;
@@ -116,6 +119,12 @@ function sameProposal(items: readonly ReviewItem[], remarks: Discussion["remarks
   return (ref) => links.get(ref) ?? new Set([ref]);
 }
 
+/** Findings saved before owners rated them count as high, like any rating that cannot be read. */
+const mostSerious = (items: readonly ReviewItem[]): FindingLevel => {
+  const levels = items.map((item) => readLevel(item.finding!.severity));
+  return FINDING_LEVELS.find((level) => levels.includes(level)) ?? "high";
+};
+
 /** Puts the chair's ranking together with the discussion (rule 4: on an objection the area's owner wins in its area). */
 export function resolveList(items: readonly ReviewItem[], discussion: Discussion, ranked: readonly ChairEntry[], owners: readonly Playbook[]): Resolved[] {
   const name = (id: string) => owners.find((owner) => owner.id === id)?.name ?? id;
@@ -136,6 +145,7 @@ export function resolveList(items: readonly ReviewItem[], discussion: Discussion
       action: chairAction,
       title: item.finding?.title ?? `${comment!.action} ${comment!.taskId}`,
       why: item.finding?.why ?? comment!.reason,
+      ...(item.finding ? { severity: mostSerious(items.filter((other) => other.finding && group.has(other.ref))) } : {}),
       evidence: item.finding?.evidence ?? [],
       taskId: comment?.taskId,
       duplicateOf: comment?.duplicateOf,
@@ -259,22 +269,28 @@ function createTask(context: ApplyContext, entry: Resolved, result: Applied): vo
   const key = `${run.id}:${entry.ref}`;
   const made = createdBy(run);
   if (made.some((task) => task.reviewKey === key)) return;
-  if (made.length >= MAX_NEW_TASKS) {
-    result.skipped.push(`${entry.ref}: the limit of ${MAX_NEW_TASKS} new tasks per run is reached`);
-    return;
-  }
-  // A review a person started, and what a person decided to do, are not limited by the day.
-  const daily = run.trigger.kind !== "manual" && !context.fromDispute;
-  if (daily && ownerTasksLeft(run.projectId) <= 0) {
-    result.skipped.push(`${entry.ref}: the owners' own reviews have added their ${ownerTasksPerDay()} tasks for today`);
-    return;
-  }
   const owner = owners.find((candidate) => candidate.id === entry.ownerId);
   const sourceRunId = reviewData(run).reviews?.[entry.ownerId]?.runId;
   if (!owner || !sourceRunId) return;
   const title = oneLine(redactText(entry.title), 180);
   const detail = truncateAtSentence(redactText(`${entry.why}${entry.evidence.length ? `\n\nEvidence: ${entry.evidence.join(", ")}` : ""}`), 3000);
   const proposedChange = truncateAtSentence(redactText(entry.proposedChange || `${title}\n${entry.why}`), 3000);
+  // The dispatcher reads only the title and proposed change, so the check covers the detail as well and is stored.
+  const askBeforeStart = askReasons(context, entry, `${title}\n${proposedChange}\n${detail}`);
+  // A review a person started, and what a person decided to do, are not limited by the day; nor is a serious finding.
+  const daily = run.trigger.kind !== "manual" && !context.fromDispute;
+  const level = readLevel(entry.severity);
+  const limit =
+    made.length >= MAX_NEW_TASKS
+      ? `the limit of ${MAX_NEW_TASKS} new tasks per run is reached`
+      : daily && !mustBeFiled(level) && ownerTasksLeft(run.projectId) <= 0
+        ? `the owners' own reviews have added their ${ownerTasksPerDay()} tasks for today`
+        : undefined;
+  if (limit) {
+    const listed = leaveOut(run.projectId, { title, detail, recommendation: proposedChange, level, ownerId: owner.id, owner: owner.name, runId: run.id, askBeforeStart, ...(reviewData(run).personInfluenced ? { personInfluenced: true } : {}) });
+    result.skipped.push(`${entry.ref}: ${limit}; ${listed ? "it is listed for the next review" : "an open task with this title exists"}`);
+    return;
+  }
   const label = OWNER_TASK_LABELS[owner.templateKey ?? ""];
   const task = createImprovementTaskFromPlaybook({
     projectId: run.projectId,
@@ -286,9 +302,9 @@ function createTask(context: ApplyContext, entry: Resolved, result: Applied): vo
     labels: label ? [label] : undefined,
     priority: entry.priority ?? 50,
     reviewKey: key,
-    // The dispatcher reads only the title and proposed change, so the check covers the detail as well and is stored.
-    askBeforeStart: askReasons(context, entry, `${title}\n${proposedChange}\n${detail}`)
+    askBeforeStart: askBeforeStart ?? findLeftOut(run.projectId, title)?.askBeforeStart
   });
+  settleLeftOut(run.projectId, title);
   if (task) {
     result.created.push(task.id);
     if (daily) countOwnerTask(run.projectId);
@@ -351,7 +367,9 @@ function changePriority(context: ApplyContext, entry: Resolved, result: Applied)
 /** Does what the resolved list says, within the limits. Stops when the run has been cancelled. */
 export function applyEntries(context: ApplyContext, entries: readonly Resolved[]): Applied {
   const result: Applied = { created: [], changed: [], skipped: [] };
-  for (const entry of entries) {
+  // Serious findings first, so the others cannot use up the run's number of new tasks before them.
+  const serious = (entry: Resolved) => entry.action === "create" && mustBeFiled(readLevel(entry.severity));
+  for (const entry of [...entries.filter(serious), ...entries.filter((other) => !serious(other))]) {
     if (getRun(context.run.id)?.status === "cancelled") break;
     // A disputed item waits for the person's answer.
     if (entry.disputed && !context.fromDispute) continue;

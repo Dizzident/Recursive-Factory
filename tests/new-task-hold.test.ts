@@ -92,7 +92,6 @@ describe("holding new tasks", () => {
   });
 
   it("holds what an owner's run files, whatever its approval, priority or labels", async () => {
-    vi.stubEnv("RF_PROCESS_TASK_PERCENT", "100");
     holdNewTasks(PROJECT, "rework");
     task({ ownerPlaybookId: "pb-owner", priority: 100, labels: ["urgent", "security"] });
     createDocumentationTask({ projectId: PROJECT, ownerPlaybookId: "pb-owner", runId: "r", title: "Update docs", proposedChange: "c", docChange: { reason: "r", files: [] } as never });

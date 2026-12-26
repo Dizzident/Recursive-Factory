@@ -34,13 +34,17 @@ import {
   listPlaybooks,
   patchImprovementTask,
   OPERATOR_USER_ID,
+  ownerTasksFiledKey,
   patchSession,
+  readMetadataValue,
   recordClaudeUsage,
+  updateImprovementTaskStatus,
   updatePlaybook
 } from "@/lib/mock-db";
 import { postOwnersChat } from "@/lib/owners-chat";
 import { collectPlaybookRuns } from "@/lib/playbooks/collectors/playbook-runs";
 import { listOwnerReviews } from "@/lib/playbooks/consult";
+import { leftOutFindings } from "@/lib/playbooks/filing-cap";
 import { JOINT_CHAIR_SCHEMA, JOINT_REPLY_SCHEMA, JOINT_REVIEW_SCHEMA, parseJointReply, parseJointReview } from "@/lib/playbooks/joint-review";
 import { createOwnerRun, executeOwnerRun } from "@/lib/playbooks/owner-run";
 import { advanceRun, cancelRun, startRun } from "@/lib/workflows/engine";
@@ -54,7 +58,7 @@ import { makeTempDir } from "./temp";
 import { installOwners } from "./workflows-helpers";
 
 type Who = "architect" | "security" | "ux";
-type Finding = { title: string; why?: string; evidence?: string[]; priority?: number; size?: string };
+type Finding = { title: string; why?: string; evidence?: string[]; severity?: string; priority?: number; size?: string };
 type Comment = { taskId: string; action: string; reason?: string; priority?: number; duplicateOf?: string };
 type Response = { ref: string; stance: string; reason?: string; mergeWith?: string };
 type Ranked = { ref: string; action: string; reason?: string; priority?: number; proposedChange?: string };
@@ -101,7 +105,7 @@ function fake(script: Script) {
       if (planned === "down") return down;
       output = {
         summary: `${who} looked.`,
-        findings: (planned?.findings ?? []).map((finding) => ({ why: "Because.", evidence: ["lib/scheduler.ts"], priority: 60, size: "small", ...finding })),
+        findings: (planned?.findings ?? []).map((finding) => ({ why: "Because.", evidence: ["lib/scheduler.ts"], severity: "warning", priority: 60, size: "small", ...finding })),
         comments: (planned?.comments ?? []).map((comment) => ({ reason: "Because.", ...comment }))
       };
     } else if (input.jsonSchema === JOINT_REPLY_SCHEMA) {
@@ -447,9 +451,83 @@ describe("tasks the review may not change", () => {
     expect(created()).toHaveLength(4);
     await review({ review: { architect: { findings: findings("b") } } }, undefined, "cron");
     expect(created()).toHaveLength(5);
-    expect(chatText()).toContain("have added their 5 tasks for today");
+    expect(chatText()).toContain("have added their 5 tasks for today; it is listed for the next review");
     await review({ review: { architect: { findings: findings("c") } } });
     expect(created()).toHaveLength(9);
+  });
+
+  describe("a sixth finding on one day", () => {
+    const fill = (extra: Finding[] = []) => review({ review: { architect: { findings: [...["a", "b", "c", "d", "e"].map((name) => ({ title: `Medium ${name}` })), ...extra] } } }, undefined, "cron");
+    const names = () => created().map((task) => task.description);
+
+    it.each([["high"], ["critical"], [undefined], ["severe"]])("from Security gets its task when its severity is %s, and counts", async (severity) => {
+      await fill();
+      await review({ review: { security: { findings: [{ title: "Minor", severity: "info" }, { title: "Session cookie leaks", severity } as Finding] } } }, undefined, "cron");
+      expect(names()).toContain("Session cookie leaks");
+      expect(names()).not.toContain("Minor");
+      expect(created()).toHaveLength(6);
+      expect(readMetadataValue(ownerTasksFiledKey(PROJECT))).toContain('"count":6');
+    });
+
+    it("gets its task before the medium findings of the same run, wherever the chair put it", async () => {
+      const medium = Array.from({ length: 8 }, (_, index) => ({ title: `Medium ${index}` }));
+      await review({ review: { architect: { findings: [...medium, { title: "Session cookie leaks", severity: "high" }] } } });
+      expect(created()).toHaveLength(8);
+      expect(names()).toContain("Session cookie leaks");
+    });
+
+    it("counts as high when another owner rated the same proposal high", async () => {
+      await fill();
+      await review(
+        {
+          review: { architect: { findings: [{ title: "Tidy the cookie code" }] }, security: { findings: [{ title: "Cookie flags are missing", severity: "high" }] } },
+          reply: { security: [{ ref: "F1", stance: "merge", mergeWith: "F2" } as Response] },
+          chair: [{ ref: "F1", action: "create" }, { ref: "F2", action: "none" }]
+        },
+        undefined,
+        "cron"
+      );
+      expect(names()).toContain("Tidy the cookie code");
+    });
+
+    it("that is medium is offered to the next day's review, and is not filed twice", async () => {
+      await fill([{ title: "Stale header", severity: "warning" }]);
+      expect(names()).not.toContain("Stale header");
+      const again: Script = { review: { architect: { findings: [{ title: "Stale header" }] } } };
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 24 * 3_600_000 });
+      try {
+        const { calls } = await review(again, undefined, "cron");
+        for (const prompt of calls.filter((call) => call.jsonSchema === JOINT_REVIEW_SCHEMA).map((call) => call.prompt)) expect(prompt).toMatch(/- \[warning\] Architect, [\d-]+: "Stale header"/);
+        expect(names().filter((name) => name === "Stale header")).toHaveLength(1);
+        expect(leftOutFindings(PROJECT)).toEqual([]);
+        // Nor is it offered once its task is closed.
+        const filed = created().find((task) => task.description === "Stale header")!;
+        updateImprovementTaskStatus(filed.id, "rejected");
+        expect(leftOutFindings(PROJECT)).toEqual([]);
+        patchImprovementTask(filed.id, { status: "queued" });
+        const later = await review(again, undefined, "cron");
+        expect(later.calls[0]!.prompt).not.toContain('"Stale header"');
+        expect(names().filter((name) => name === "Stale header")).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("written after a person's chat message is listed without its text, and still asks when it is filed", async () => {
+      postOwnersChat({ projectId: PROJECT, authorType: "person", authorName: "dev", userId: "u-standard", text: "Hello" });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await fill([{ title: "purple-elephant header" }]);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      vi.stubEnv("RF_OWNER_TASKS_PER_DAY", "9");
+      try {
+        const { calls } = await review({ review: { architect: { findings: [{ title: "purple-elephant header" }] } } }, undefined, "cron");
+        expect(calls[0]!.prompt).toMatch(/- \[warning\] Architect, [\d-]+: \(text held back; run [\w-]+\)/);
+        expect(calls[0]!.prompt).not.toContain("purple-elephant");
+        expect(created().find((task) => task.description === "purple-elephant header")!.askBeforeStart).toMatchObject({ personInfluenced: true });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
   });
 
   it("does not treat a failed owner as agreement", async () => {
