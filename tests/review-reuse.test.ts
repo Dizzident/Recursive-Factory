@@ -180,6 +180,15 @@ describe("anything else is a new review", () => {
     expect((await turn(id, typeof next === "function" ? {} : next)).asked).toBe(_case === "changed owner instructions" ? 1 : 2);
   });
 
+  it("after the agent asked for a person, which a later review shows", async () => {
+    const id = await reviewed();
+    patchSession(id, { integrationState: { status: "queued", attempts: 1, queuedAt: "", updatedAt: "", reviewRequests: ["Security: MERGE-REQUEST."] } });
+    expect((await turn(id)).asked).toBe(2);
+    expect((await turn(id)).asked).toBe(0);
+    patchSession(id, { carriedEscalations: [{ id: "esc-1", at: "2030-01-01T00:00:00.000Z", ownerId: "agent", ownerName: "The agent", kind: "escalate", text: "MY-WORDS", needsPerson: true }] });
+    expect((await turn(id)).asked).toBe(2);
+  });
+
   it("after a request for changes, even when the agent changed nothing", async () => {
     const session = executingSession();
     patchSession(session.id, { worktreePath: makePassableTempDir("rf-reuse-") });
