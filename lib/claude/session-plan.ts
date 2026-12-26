@@ -3,6 +3,7 @@ import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { developerProfileSection, parseProfileContent } from "@/lib/developer-profile";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getDeveloperProfile } from "@/lib/mock-db";
+import { reportedAnother } from "@/lib/claude/models";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
 import { buildInstructionSection, executionPromptAreas, planPromptAreas } from "@/lib/playbooks/builder-instructions";
@@ -17,8 +18,9 @@ import { capText, quote, redactText } from "@/lib/playbooks/text";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { readPackageScripts } from "@/lib/package-scripts";
 import type { PackageScripts } from "@/lib/package-scripts";
+import { getRoleModel, MODEL_REFUSED, noteRoleModelRefused, roleModelHold, roleModelRefusedReason } from "@/lib/role-models";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
-import type { PlanSummary, PriorWorkReference, Session, SessionContext } from "@/lib/types";
+import type { ModelUse, PlanSummary, PriorWorkReference, Session, SessionContext } from "@/lib/types";
 
 const logger = getLogger("claude.session-plan");
 
@@ -71,8 +73,8 @@ export interface SessionPlanInput {
 }
 
 export type SessionPlanResult =
-  | { ok: true; plan: StructuredPlan; planText: string; summary: PlanSummary; planCommit?: string }
-  | { ok: false; reason: string; authUnavailable: boolean; timedOut?: true };
+  | { ok: true; plan: StructuredPlan; planText: string; summary: PlanSummary; planCommit?: string; planModel?: ModelUse }
+  | { ok: false; reason: string; authUnavailable: boolean; timedOut?: true; /** Claude does not accept the planner's model: every plan would fail the same way. */ modelRefused?: true };
 
 export type OneShotRunner = (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
 
@@ -419,6 +421,12 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     baseBranch: input.checkout?.baseBranch
   });
   const context = { requestId: input.requestId, projectId: input.projectId, sessionId: input.sessionId };
+  const held = roleModelHold(input.projectId, "planner");
+  if (held) {
+    logger.warn("plan refused: the planner's model was refused before", context);
+    return { ok: false, reason: held, authUnavailable: false, modelRefused: true };
+  }
+  const choice = getRoleModel(input.projectId, "planner");
   let startedAt = Date.now();
   let attempt = 0;
   const timing = () => ({
@@ -434,6 +442,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     projectId: input.projectId,
     timeoutMs: PLAN_TIMEOUT_MS,
     maxTurns: PLAN_MAX_TURNS,
+    ...choice,
     prompt: buildPlanPrompt(input, packageScripts, relatedWork),
     cwd: input.checkout?.cwd,
     jsonSchema: PLAN_SCHEMA,
@@ -468,6 +477,10 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     result = await run();
   }
 
+  if (!result.ok && result.code === MODEL_REFUSED) {
+    noteRoleModelRefused(input.projectId, "planner", choice.model);
+    return { ok: false, reason: roleModelRefusedReason("planner", choice.model), authUnavailable: false, modelRefused: true };
+  }
   if (!result.ok) {
     return { ok: false, reason: result.reason, authUnavailable: result.code === "auth_unavailable", ...(result.code === "timeout" ? { timedOut: true } : {}) };
   }
@@ -487,7 +500,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
   }
 
   logger.info("plan made", timing());
-  return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan), planCommit: input.checkout?.baseCommit };
+  return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan), planCommit: input.checkout?.baseCommit, planModel: reportedAnother(choice.model, result.models ?? []) ? { ...choice, reported: result.models![0] } : choice };
 }
 
 /** `Bash(rm *)` reads as `rm`; any other rule shape is quoted as it is. */

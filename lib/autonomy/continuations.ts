@@ -23,7 +23,7 @@ import { handBackBranch } from "@/lib/integration-handback";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { recordSecurityChanges } from "@/lib/playbooks/owner-review";
 import { transitionSession } from "@/lib/session-lifecycle";
-import { STOP_ALREADY_FAILED_OUTCOME, STOP_CLOSED_OUTCOME, STOPPED_OUTCOME } from "@/lib/session-status";
+import { STOP_ALREADY_FAILED_OUTCOME, STOP_CLOSED_OUTCOME, STOP_COMPLETED_OUTCOME, STOPPED_OUTCOME } from "@/lib/session-status";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
 import { emitWorkflowSignal } from "@/lib/workflows/signals";
 import { applyApprovedWorkflowChange } from "@/lib/workflows/editing";
@@ -280,7 +280,10 @@ function endedStopOutcome(session: Session | undefined): string | undefined {
 }
 
 function stopSession(sessionId: string): string {
-  const ended = endedStopOutcome(getSessionById(sessionId));
+  const session = getSessionById(sessionId);
+  // A question left over from before the session completed: no write, and its tasks are not given back.
+  if (session?.status === "completed") return STOP_COMPLETED_OUTCOME;
+  const ended = endedStopOutcome(session);
   transitionSession(sessionId, "failed", { errorSummary: "Stopped from a decision request.", endReason: "stopped" });
   onSessionFailed(sessionId);
   return ended ?? STOPPED_OUTCOME;

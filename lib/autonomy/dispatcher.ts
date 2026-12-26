@@ -55,6 +55,7 @@ import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { PAUSED_WAIT_REASON, isDispatchPaused } from "@/lib/dispatch/pause";
 import { isProjectLocked, withProjectLock } from "@/lib/dispatch/lock";
 import { backoffMs, clearStartFailure, noteStartFailure, startNotBefore } from "@/lib/dispatch/start-backoff";
+import { roleModelHold } from "@/lib/role-models";
 import { noteUsageLimit, usageLimitUnreadable, usageLimitedUntil } from "@/lib/dispatch/usage-limit";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
@@ -270,8 +271,12 @@ export interface DispatchDeps {
   judgeRunner?: OneShotRunner;
 }
 
-/** Why a session cannot start right now: no free slot, or another running session changes the same area. */
+/** Why a session cannot start right now: the builder's model is refused, no free slot, or another running session changes the same area. */
 export function startBlocker(session: Session): string | undefined {
+  const refused = roleModelHold(session.projectId, "builder");
+  if (refused) {
+    return refused;
+  }
   const capacity = sessionCapacity(session.projectId, session.id);
   if (capacity.available <= 0) {
     return describeCapacityShortfall(capacity);
@@ -582,6 +587,8 @@ function makePlan(
   const failed = (reason: string): MadePlan => ({ result: { ok: false, reason, authUnavailable: false } });
   // Plans run in their own lane of the background job queue, so they never wait behind long playbook runs.
   return runInPlanLane(`plan:${projectId}:${tasks.map((task) => task.id).join(",")}`, projectId, async (): Promise<MadePlan> => {
+    const held = roleModelHold(projectId, "planner");
+    if (held) return { result: { ok: false, reason: held, authUnavailable: false, modelRefused: true } };
     // Prepared when the plan's turn comes, so it reads the latest accepted work.
     const checkout = preparePlanCheckout({ projectId, userId: actor, brief, briefChoosesBranches: false, mode: deps.gitMode });
     if (!checkout.ok) {
@@ -651,8 +658,9 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
   const { result: planResult, owners, priorWork } = await makePlan(projectId, tasks, brief, deps);
   if (!planResult.ok) {
     const limit = noteUsageLimit(planResult.reason);
-    // A used-up subscription is not the task's fault: it waits, and nothing counts against its retry limit.
-    for (const task of limit ? [] : tasks) {
+    // Neither a used-up subscription nor a refused model is the task's fault: it waits, and nothing counts against its
+    // retry limit. After a refused model no pass plans anything until a person sets another one (dispatchProject).
+    for (const task of limit || planResult.modelRefused ? [] : tasks) {
       const attempts = (task.dispatchAttempts ?? 0) + 1;
       const holdUntil = new Date(Date.now() + backoffMs(attempts)).toISOString();
       patchImprovementTask(task.id, { dispatchAttempts: attempts, holdUntil, holdReason: "failure", ...(planResult.timedOut ? { planTimeoutHoldUntil: holdUntil } : {}) });
@@ -666,11 +674,11 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
       outcome: planResult.reason,
       refs: { taskIds: taskIds.join(",") }
     });
-    return { ok: false, result: { status: "failed", reason: planResult.reason, taskIds, code: limit ? "usage_limit" : "failures", until: limit?.until.toISOString() } };
+    return { ok: false, result: { status: "failed", reason: planResult.reason, taskIds, code: limit ? "usage_limit" : planResult.modelRefused ? "model_refused" : "failures", until: limit?.until.toISOString() } };
   }
 
   const session: Session = createSession({ projectId, userId: actor, initialPrompt: brief });
-  setSessionPlan(session.id, planResult.planText, { summary: planResult.summary, refinement: "", planCommit: planResult.planCommit });
+  setSessionPlan(session.id, planResult.planText, { summary: planResult.summary, refinement: "", planCommit: planResult.planCommit, planModel: planResult.planModel });
   patchSession(session.id, { type: "improvement", dispatchedTaskIds: taskIds, areas: planAreas(brief, planResult), priorWork: priorWork?.length ? priorWork : undefined });
   recordPriorWork(projectId, session.id, priorWork ?? []);
   if (allowedOverBudget) {
@@ -949,7 +957,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     }
     facts = planFacts(revised, facts.owners);
     revisions += 1;
-    setSessionPlan(sessionId, revised.planText, { summary: revised.summary, refinement: "", planCommit: revised.planCommit });
+    setSessionPlan(sessionId, revised.planText, { summary: revised.summary, refinement: "", planCommit: revised.planCommit, planModel: revised.planModel });
     patchSession(sessionId, { areas: planAreas(brief, revised) });
     recordAutopilotEvent({
       projectId,
@@ -1531,7 +1539,7 @@ function planOutsideLock(projectId: string, tasks: ImprovementTask[], areas: str
     .then((result) => {
       if (result.status === "failed") {
         logger.warn("dispatch failed", { projectId, taskIds: result.taskIds, reason: result.reason });
-        holdAfterFailedLaunch(taskIds);
+        holdAfterFailedLaunch(taskIds, new Date(), projectId);
       }
       return result;
     })
@@ -1565,11 +1573,11 @@ function isBeingPlanned(task: Pick<ImprovementTask, "id" | "dispatchState">, pro
 /**
  * A pass no longer sees how its batches' planning ends, so its own cadence cannot back off after a failure: a failed
  * launch holds its tasks for the usual backoff instead, unless the failure already did (a failed plan holds its tasks
- * in planBatch), and counts towards the escalation limit like a failed plan. Under a used-up subscription nothing is
- * counted, as planBatch counts nothing then either.
+ * in planBatch), and counts towards the escalation limit like a failed plan. Under a used-up subscription, or while the
+ * planner's model is refused, nothing is counted, as planBatch counts nothing then either.
  */
-export function holdAfterFailedLaunch(taskIds: string[], now: Date = new Date()): void {
-  if (usageLimitedUntil()) return;
+export function holdAfterFailedLaunch(taskIds: string[], now: Date = new Date(), projectId?: string): void {
+  if (usageLimitedUntil() || (projectId && roleModelHold(projectId, "planner"))) return;
   for (const id of taskIds) {
     const task = getImprovementTask(id);
     if (task?.status !== "queued" || task.dispatchSessionId || isHeld(task, now)) continue;
@@ -1688,6 +1696,11 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
   if (limitedUntil) {
     recordWaitingBatches(projectId, []);
     return { status: "waiting", reason: "the Claude usage limit is reached", code: "usage_limit", until: limitedUntil.toISOString() };
+  }
+  const refused = roleModelHold(projectId, "planner");
+  if (refused) {
+    recordWaitingBatches(projectId, []);
+    return { status: "waiting", reason: refused, code: "model_refused" };
   }
   const slots = planningSlots(projectId);
   if (slots <= 0) {

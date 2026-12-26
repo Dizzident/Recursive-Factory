@@ -80,7 +80,6 @@ export async function saveSettingsAction(formData: FormData) {
     const actor = await requireRole(["admin"]);
     setMeta({ userId: actor.id });
 
-    const defaultAiModel = String(formData.get("defaultAiModel") || "").trim();
     const sourceCodeRoot = String(formData.get("sourceCodeRoot") || "").trim();
     const runtimeDataRoot = String(formData.get("runtimeDataRoot") || "").trim();
     const userHomeRoot = String(formData.get("userHomeRoot") || "").trim();
@@ -115,12 +114,11 @@ export async function saveSettingsAction(formData: FormData) {
       limits[field] = parsed;
     }
 
-    if (!defaultAiModel || !sourceCodeRoot || !runtimeDataRoot || !userHomeRoot || !schedulerTimezone || !githubAppSettings) {
+    if (!sourceCodeRoot || !runtimeDataRoot || !userHomeRoot || !schedulerTimezone || !githubAppSettings) {
       redirect("/admin?tab=systemSettings&error=invalid_settings");
     }
 
     updateSystemSettings({
-      defaultAiModel,
       storagePath: sourceCodeRoot,
       sourceCodeRoot,
       runtimeDataRoot,

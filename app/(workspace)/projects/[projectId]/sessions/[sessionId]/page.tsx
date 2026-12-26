@@ -12,9 +12,11 @@ import { SessionStatusBadge } from "@/components/status-badge";
 import { requireProjectAccess } from "@/lib/access-control";
 import { listPausedConversations } from "@/lib/agent-host/paused";
 import { REJECTION_HOLD_MS } from "@/lib/autonomy/dispatcher";
+import { describeModelUse } from "@/lib/claude/models";
 import { canRetryIntegration } from "@/lib/integration";
 import { isPlanJobActive } from "@/lib/plan-job";
 import { getParentRepositoryByProjectId, getProjectById, getSessionById } from "@/lib/mock-db";
+import { MODEL_REFUSED, modelsPageFor, roleModelHold } from "@/lib/role-models";
 import { CLOSED_SENTENCES, END_SENTENCES, formatSeconds, INTEGRATION_STATUS_LABELS, shownEndReason } from "@/lib/session-status";
 import { parsePlanSummary } from "@/lib/session-sim";
 import { sessionStepSentence } from "@/lib/session-step";
@@ -53,6 +55,7 @@ export default async function SessionRunnerPage({
   const planProposedNow = session.status === "refining" && Boolean(session.plan) && isRecent(session.updatedAt);
   const feedbackSubject = planProposedNow && !finishedNow ? ("plan" as const) : ("session" as const);
   const feedbackPromptKey = finishedNow ? session.status : planProposedNow ? "proposed" : undefined;
+  const modelHold = roleModelHold(projectId, "builder");
   const stepSentence = sessionStepSentence(session);
 
   return (
@@ -81,6 +84,8 @@ export default async function SessionRunnerPage({
             <h1 className="text-2xl font-bold uppercase tracking-wider text-accentAlt">Session</h1>
             <p className="text-xs text-muted">Session ID: {session.id}</p>
             {stepSentence ? <p className="mt-2 text-sm text-text">{stepSentence}</p> : null}
+            {session.planModel ? <p className="mt-1 text-xs text-muted">Planned with {describeModelUse(session.planModel)}.</p> : null}
+            {session.agentModel ? <p className="mt-1 text-xs text-muted">Built with {describeModelUse(session.agentModel)}.</p> : null}
           </div>
           <div className="flex items-center gap-3">
             <SessionStatusBadge status={session.status} closedReason={closed} endReason={session.endReason} />
@@ -155,6 +160,22 @@ export default async function SessionRunnerPage({
         <div role="status" className="border-l-4 border-warning bg-panel p-4 text-sm">
           <p className="font-semibold uppercase tracking-wider text-warning">Waiting to start</p>
           <p className="mt-1 text-muted">{session.waitReason}</p>
+        </div>
+      ) : null}
+
+      {session.status === "executing" && session.agentTurn?.subtype === MODEL_REFUSED ? (
+        <div role="alert" className="border-l-4 border-danger bg-panel p-4 text-sm">
+          <p className="font-semibold uppercase tracking-wider text-danger">Model Refused</p>
+          <p className="mt-1 text-danger">{modelHold ?? "The model was refused. Another one is set now, and the session goes on with it shortly."}</p>
+          {modelHold ? (
+            canManageClaudeLogin ? (
+              <Link href={modelsPageFor(projectId)} className="mt-2 inline-block text-accent">
+                Open Models and Effort
+              </Link>
+            ) : (
+              <p className="mt-2 text-muted">Ask an admin or power user to choose another model.</p>
+            )
+          ) : null}
         </div>
       ) : null}
 

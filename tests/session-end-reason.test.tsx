@@ -39,7 +39,10 @@ import { requestDecision } from "@/lib/autonomy/decisions";
 import { replanAfterOwnerReview } from "@/lib/autonomy/dispatcher";
 import {
   CURRENT_DATA_SCHEMA_VERSION,
+  createImprovementTaskFromPlaybook,
   createSession,
+  getImprovementTask,
+  patchImprovementTask,
   getDataSchemaVersionForTests,
   getSessionById,
   patchSession,
@@ -425,6 +428,29 @@ describe("the reply to a Stop", () => {
     });
   });
 
+  it.each([
+    ["an old agent question", "agent_question"],
+    ["an old interrupted-session question", "resume_session"]
+  ] as const)("leaves a completed session and its tasks alone on a Stop from %s", async (_name, type) => {
+    const id = executingSession().id;
+    const task = createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: "u-1", title: "Dispatched task", detail: "d", recommendation: "Change lib/a.ts" })!;
+    patchImprovementTask(task.id, { status: "testing", dispatchSessionId: id });
+    patchSession(id, { dispatchedTaskIds: [task.id] });
+    const item = question(id, type);
+    transitionSessionStatus(id, "completed");
+    const session = getSessionById(id)!;
+    const dispatched = getImprovementTask(task.id)!;
+
+    expect(await answer(item.id, "stop")).toBe("/dashboard?decision=stop_completed");
+    expect(getSessionById(id)).toEqual(session);
+    // `onSessionFailed` would requeue the task.
+    expect(getImprovementTask(task.id)).toEqual(dispatched);
+    const html = renderToStaticMarkup(await DashboardPage({ searchParams: Promise.resolve({ decision: "stop_completed" }) }));
+    const shown = /<p role="status" class="([^"]*)">This session had already completed; nothing was changed\.<\/p>/.exec(html);
+    expect(shown?.[1]).toContain("border-warning");
+    expect(html).not.toContain("the work continues");
+  });
+
   it("keeps the ordinary reply for a completed session", async () => {
     for (const [, type, ruleId] of [ROUTES[0], ROUTES[3]]) {
       const id = executingSession().id;
@@ -435,7 +461,7 @@ describe("the reply to a Stop", () => {
   });
 });
 
-describe("the upgrade to 34", () => {
+describe("the upgrade to 35", () => {
   /** A failed session with a release record, as before the reason was stored. */
   function old(fields: Partial<Session> = {}, record: { actor?: string; ruleId?: string; kind?: string; summary?: string; ref?: string } = {}) {
     const id = errored();
@@ -456,7 +482,7 @@ describe("the upgrade to 34", () => {
   }
   const clearReflection = (id: string) => void patchSession(id, { reflectionStatus: undefined } as never);
   const upgrade = () => {
-    writeMetadataValue("data_schema_version", "33");
+    writeMetadataValue("data_schema_version", "34");
     runDataUpgrades();
     expect(getDataSchemaVersionForTests()).toBe(CURRENT_DATA_SCHEMA_VERSION);
   };

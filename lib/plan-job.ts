@@ -26,6 +26,7 @@ import type { PlanCheckout } from "@/lib/plan-checkout";
 import { consultPlanOwners, describeUnavailableOwners } from "@/lib/playbooks/plan-owners";
 import type { PlanConsult } from "@/lib/playbooks/plan-owners";
 import { redactText } from "@/lib/playbooks/text";
+import { roleModelHold } from "@/lib/role-models";
 import { sharedCheckoutInUse } from "@/lib/session-workspace";
 import type { PlanJob, Session } from "@/lib/types";
 
@@ -128,6 +129,12 @@ async function runPlanJob(sessionId: string, jobId: string, requestId: string): 
       .filter((linked): linked is Session => Boolean(linked) && linked?.projectId === projectId)
       .map((linked) => ({ id: linked.id, prompt: linked.initialPrompt }));
 
+    const held = roleModelHold(projectId, "planner");
+    if (held) {
+      // Said before the owners are asked, which costs money.
+      fail(sessionId, jobId, held);
+      return;
+    }
     let owners: PlanConsult | undefined;
     // The plan reads the code the session will start from, not whatever the shared checkout has checked out.
     checkout = preparePlanCheckout({ projectId, userId, brief: session.initialPrompt, baseBranch: session.baseBranch, briefChoosesBranches: !session.dispatchedTaskIds?.length });
@@ -164,7 +171,7 @@ async function runPlanJob(sessionId: string, jobId: string, requestId: string): 
     }
     // A person approves this plan, so an owner that could not be consulted is named in it.
     const planText = owners?.unavailable.length ? `${result.planText}\n\nNote: ${describeUnavailableOwners(owners.unavailable)}` : result.planText;
-    setSessionPlan(sessionId, planText, { summary: result.summary, refinement: job.refinement, planCommit: result.planCommit });
+    setSessionPlan(sessionId, planText, { summary: result.summary, refinement: job.refinement, planCommit: result.planCommit, planModel: result.planModel });
     logger.info("plan job saved a plan", { ...context, planSteps: result.plan.steps.length });
   } catch (error) {
     logger.error("plan generation threw", { ...context, error: serializeError(error) });

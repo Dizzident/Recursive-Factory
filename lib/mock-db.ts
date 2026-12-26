@@ -26,6 +26,7 @@ import { decryptSecret, encryptSecret, type EncryptedSecret } from "@/lib/securi
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { REDACTED } from "@/lib/logging/redaction-patterns";
 import { redactText } from "@/lib/playbooks/text";
+import { DEFAULT_ROLE_MODEL, modelChoiceErrors } from "@/lib/claude/models";
 import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
 import { changedConfigFields, sameConfig, snapshotPlaybook } from "@/lib/playbooks/snapshot";
@@ -48,6 +49,7 @@ import { TEAM_MANAGER_KEYS, TEAM_MANAGER_TEMPLATE_KEY } from "@/lib/team-manager
 import { FACTORY_ONLY_OWNER_TEMPLATE_KEYS, OWNER_TEMPLATES, QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { detectOwnershipOverlap, matchesAny, MAX_PATTERNS, parsePatterns } from "@/lib/playbooks/ownership";
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
+import { MODEL_ROLES } from "@/lib/types";
 import type {
   ActorKind,
   Agent,
@@ -100,7 +102,11 @@ import type {
   SessionTouchpoint,
   SystemSettings,
   User,
-  UserRole
+  UserRole,
+  ModelChoice,
+  ModelRole,
+  PlaybookEffort,
+  RoleModelSetting
 } from "@/lib/types";
 import { MAX_ATTENTION_VERSION_CHARS } from "@/lib/types";
 import { allowedTaskActions } from "@/lib/improvement-actions";
@@ -145,7 +151,7 @@ const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const TYPE_DECISION_RULE = "decision_rule";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "34";
+export const CURRENT_DATA_SCHEMA_VERSION = "35";
 const logger = getLogger("mock-db");
 
 /** The operator's account: an AI that runs the factory for the project owner. Nobody can sign in to it. */
@@ -199,7 +205,6 @@ function normalizeSystemSettings(settings: Partial<SystemSettings> | undefined):
   const pinned = deploymentPathOverrides();
   const sourceCodeRoot = pinned.sourceCodeRoot || settings?.sourceCodeRoot || settings?.storagePath || defaultStoragePath();
   return {
-    defaultAiModel: settings?.defaultAiModel || "claude-sonnet-4",
     storagePath: sourceCodeRoot,
     sourceCodeRoot,
     runtimeDataRoot: pinned.runtimeDataRoot || settings?.runtimeDataRoot || defaultRuntimeDataRoot(),
@@ -1320,7 +1325,6 @@ function seedIfNeeded(): void {
   ];
 
   const systemSettings: SystemSettings = normalizeSystemSettings({
-    defaultAiModel: "claude-sonnet-4",
     sourceCodeRoot: defaultStoragePath(),
     runtimeDataRoot: defaultRuntimeDataRoot(),
     userHomeRoot: defaultUserHomeRoot(),
@@ -1964,11 +1968,26 @@ function applyUpgradeToV33(): void {
 }
 
 /**
- * v34: why a failed session ended (`endReason` on sessions). Backfills only `rejected`, from the audit record that
+ * Version 34: the planner and the builder of every project get a model and effort of their own; until now both ran on
+ * Claude Code's default. A role that has an entry keeps it, an empty one included, and no playbook is touched. Safe to
+ * run twice and on an empty database.
+ */
+function applyUpgradeToV34(): void {
+  for (const project of listAllProjects()) {
+    if (MODEL_ROLES.every((role) => project.roleModels?.[role])) continue;
+    upsertRecord(TYPE_PROJECT, project.id, {
+      ...project,
+      roleModels: { planner: { ...DEFAULT_ROLE_MODEL }, builder: { ...DEFAULT_ROLE_MODEL }, ...project.roleModels }
+    } satisfies Project);
+  }
+}
+
+/**
+ * v35: why a failed session ended (`endReason` on sessions). Backfills only `rejected`, from the audit record that
  * releasing a rejected plan wrote for a person's answer. `updatedAt` is left alone. Older rows with no such record stay
  * failed. Safe to run twice and on an empty database.
  */
-function applyUpgradeToV34(): void {
+function applyUpgradeToV35(): void {
   const rejected = new Set(
     listRecords<AutopilotAuditEntry>(TYPE_AUTOPILOT_AUDIT)
       .filter((entry) => entry.ruleId === "plan_approval" && entry.kind === "recorded" && entry.actor !== "autopilot")
@@ -2120,6 +2139,10 @@ function applyUpgradeStep(fromVersion: number): void {
   }
   if (fromVersion === 33) {
     applyUpgradeToV34();
+    return;
+  }
+  if (fromVersion === 34) {
+    applyUpgradeToV35();
     return;
   }
 
@@ -3088,6 +3111,7 @@ export function createProject(input: {
     lastActivityAt: timestamp,
     repositorySource: input.existingRepository ? "imported" : "created",
     maxParallelSessions: defaultMaxParallelSessionsFor(id),
+    roleModels: { planner: { ...DEFAULT_ROLE_MODEL }, builder: { ...DEFAULT_ROLE_MODEL } },
     createdAt: timestamp,
     updatedAt: timestamp
   };
@@ -4209,7 +4233,7 @@ export function listSessionsAwaitingReflection(): Session[] {
 export function setSessionPlan(
   sessionId: string,
   plan: string,
-  options?: { summary?: Session["planSummary"]; refinement?: string; planCommit?: string }
+  options?: { summary?: Session["planSummary"]; refinement?: string; planCommit?: string; planModel?: Session["planModel"] }
 ): Session | undefined {
   const session = getSessionById(sessionId);
   // A saved plan approves the session again: never one the app closed.
@@ -4222,6 +4246,7 @@ export function setSessionPlan(
     plan,
     // Belongs to this plan: a new one replaces or clears it.
     planCommit: options?.planCommit,
+    planModel: options?.planModel,
     planSummary: options?.summary ?? session.planSummary,
     refinement: options?.refinement ?? session.refinement,
     // A saved plan ends the job that was writing one.
@@ -4597,7 +4622,6 @@ export function updateProjectSettings(input: {
 }
 
 export function updateSystemSettings(input: {
-  defaultAiModel: string;
   storagePath: string;
   sourceCodeRoot?: string;
   runtimeDataRoot?: string;
@@ -4615,7 +4639,6 @@ export function updateSystemSettings(input: {
 }): SystemSettings {
   const previousGlobalCap = getSystemSettings().globalMaxParallelSessions;
   const updated = normalizeSystemSettings({
-    defaultAiModel: input.defaultAiModel,
     storagePath: input.storagePath,
     sourceCodeRoot: input.sourceCodeRoot || input.storagePath,
     runtimeDataRoot: input.runtimeDataRoot,
@@ -4949,6 +4972,7 @@ export function createPlaybook(input: PlaybookInput, options?: { id?: string; te
   const normalized = normalizePlaybookInput(input);
   const id = options?.id ?? `pb-${randomBytes(6).toString("hex")}`;
   const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized, id)];
+  if ((normalized.model || normalized.effort) && options?.author && isNonPersonAccount(options.author)) errors.push(ONLY_PERSON_SETS_MODEL);
   if (errors.length) {
     return { ok: false, errors };
   }
@@ -4980,6 +5004,8 @@ export function updatePlaybook(
   // A playbook from before agents were removed keeps what it stored.
   const normalized = normalizePlaybookInput({ ...input, agentId: input.agentId ?? existing.agentId, projectId: existing.projectId });
   const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized, playbookId)];
+  const modelChanged = (normalized.model || undefined) !== (existing.model || undefined) || (normalized.effort || undefined) !== (existing.effort || undefined);
+  if (modelChanged && options?.author && isNonPersonAccount(options.author)) errors.push(ONLY_PERSON_SETS_MODEL);
   if (errors.length) {
     return { ok: false, errors };
   }
@@ -5708,9 +5734,12 @@ export function recordClaudeUsage(input: {
   usage?: ClaudeTokenUsage;
   refId?: string;
   model?: string;
+  effort?: PlaybookEffort;
 }): ClaudeUsageRecord {
   const timestamp = new Date().toISOString();
   const existing = input.id ? getRecord<ClaudeUsageRecord>(TYPE_CLAUDE_USAGE, input.id) : undefined;
+  const changed = existing && (existing.model !== input.model || existing.effort !== input.effort);
+  const earlierModels = changed ? [...(existing.earlierModels ?? []), { model: existing.model, effort: existing.effort }] : existing?.earlierModels;
   const record: ClaudeUsageRecord = {
     id: input.id ?? `usage-${randomBytes(6).toString("hex")}`,
     projectId: input.projectId,
@@ -5719,6 +5748,8 @@ export function recordClaudeUsage(input: {
     usage: input.usage,
     refId: input.refId,
     model: input.model,
+    effort: input.effort,
+    ...(earlierModels ? { earlierModels } : {}),
     // Updated entries (cumulative session spend) stay on the day they began.
     createdAt: existing?.createdAt ?? timestamp,
     updatedAt: timestamp
@@ -6198,9 +6229,46 @@ export function setProjectMaxParallelSessions(projectId: string, value: number):
   return updated;
 }
 
+export const ONLY_PERSON_SETS_MODEL = "Only a person can change a model or effort.";
+
+/** A person's account that can still act. An unknown id is refused, like the operator's and a delegate's account. */
+function isActivePerson(userId: string): boolean {
+  const user = getUserById(userId);
+  return user?.kind === "person" && user.active;
+}
+
+/**
+ * Sets what a project's planner or builder runs on. A stronger model costs more, so the check that a person asks is
+ * here, where every caller passes. Saving also ends the wait after a refused model.
+ */
+export function setRoleModel(projectId: string, role: ModelRole, choice: ModelChoice, userId: string): { ok: true; project: Project } | { ok: false; errors: string[] } {
+  if (!isActivePerson(userId)) return { ok: false, errors: [ONLY_PERSON_SETS_MODEL] };
+  const model = choice.model?.trim() || undefined;
+  const errors = [...((MODEL_ROLES as readonly string[]).includes(role) ? [] : ["Unknown role."]), ...modelChoiceErrors({ model, effort: choice.effort })];
+  if (errors.length) return { ok: false, errors };
+  const project = getProjectById(projectId);
+  if (!project) return { ok: false, errors: ["Project does not exist."] };
+  const timestamp = new Date().toISOString();
+  const setting: RoleModelSetting = { ...(model ? { model } : {}), ...(choice.effort ? { effort: choice.effort } : {}), updatedAt: timestamp, updatedByUserId: userId };
+  const updated: Project = { ...project, roleModels: { ...project.roleModels, [role]: setting }, updatedAt: timestamp };
+  upsertRecord(TYPE_PROJECT, projectId, updated);
+  emitDispatchEvent(projectId, "settings_changed");
+  return { ok: true, project: updated };
+}
+
+/** The app's own note that Claude refused the role's model. False when the setting is another model by now, or is already marked. */
+export function setRoleModelRefused(projectId: string, role: ModelRole, model: string | undefined): boolean {
+  const project = getProjectById(projectId);
+  const setting = project?.roleModels?.[role];
+  if (!project || setting?.model !== model || setting?.refusedAt) return false;
+  const timestamp = new Date().toISOString();
+  upsertRecord(TYPE_PROJECT, projectId, { ...project, roleModels: { ...project.roleModels, [role]: { ...setting, refusedAt: timestamp } }, updatedAt: timestamp } satisfies Project);
+  return true;
+}
+
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "waitingSince" | "closedReason">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "waitingSince" | "closedReason" | "agentModel">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {

@@ -7,7 +7,7 @@ import { requireSessionUser, safeNextPath } from "@/lib/auth";
 import { RELEASE_UNCHANGED_OUTCOME } from "@/lib/autonomy/continuations";
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { getLogger } from "@/lib/logging/logger";
-import { STOP_ALREADY_FAILED_OUTCOME, STOP_CLOSED_OUTCOME, STOPPED_OUTCOME } from "@/lib/session-status";
+import { STOP_ALREADY_FAILED_OUTCOME, STOP_CLOSED_OUTCOME, STOP_COMPLETED_OUTCOME, STOPPED_OUTCOME } from "@/lib/session-status";
 
 const logger = getLogger("action.autonomy");
 
@@ -15,7 +15,8 @@ const OUTCOME_CODES = new Map<string | undefined, string>([
   [RELEASE_UNCHANGED_OUTCOME, "unchanged"],
   [STOPPED_OUTCOME, "stopped"],
   [STOP_ALREADY_FAILED_OUTCOME, "stop_already_failed"],
-  [STOP_CLOSED_OUTCOME, "stop_closed"]
+  [STOP_CLOSED_OUTCOME, "stop_closed"],
+  [STOP_COMPLETED_OUTCOME, "stop_completed"]
 ]);
 
 /** Answers a decision request. Authorization (project member or admin; policy changes need more) is inside answerDecision. */
