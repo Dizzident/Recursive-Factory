@@ -81,7 +81,7 @@ beforeEach(() => {
 });
 
 describe("temp root and folders", () => {
-  it("makes the root 0711 and each folder 0700 with a random 32-hex name, whatever the umask", () => {
+  it("makes the root 0711 and each folder 0700 with a random 16-hex name, whatever the umask", () => {
     const root = join(makePassableTempDir("rf-temp-root-"), "rft");
     const previous = process.umask(0o077);
     try {
@@ -91,7 +91,7 @@ describe("temp root and folders", () => {
       const path = createTempFolder(root, record);
       expect(mode(root)).toBe(0o711);
       expect(mode(path)).toBe(0o700);
-      expect(basename(path)).toMatch(/^[0-9a-f]{32}$/);
+      expect(basename(path)).toMatch(/^[0-9a-f]{16}$/);
       expect(lstatSync(path).uid).toBe(uid);
       expect(newTempName()).not.toBe(newTempName());
     } finally {
