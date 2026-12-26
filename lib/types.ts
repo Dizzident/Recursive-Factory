@@ -1192,7 +1192,7 @@ export interface AttentionVersion {
 }
 
 /** One Claude spend event; the costs collector aggregates these by day and source. */
-export type ClaudeUsageSource = "playbook" | "session" | "plan" | "investigation" | "reflection" | "other";
+export type ClaudeUsageSource = "playbook" | "session" | "plan" | "investigation" | "reflection" | "review_replay" | "other";
 
 export interface ClaudeUsageRecord {
   id: string;

@@ -81,6 +81,36 @@ subscription fields are dropped; ids, local paths and user and project names bec
 either file has a line that looks like it holds a secret or an email address (only file and line are reported). A new
 token counter added by a CLI upgrade is refused until it is added to `USAGE_COUNTER_KEYS` and its test.
 
+### Replaying an owner's reviews on another model
+
+`scripts/replay-owner-reviews.mjs` (bundled to `dist/replay-owner-reviews.js`) answers "what would this owner have said on
+that model?" before its setting is changed. A person or the operator runs it inside the app container; sessions cannot
+read the app's database, so it stops there. Defaults: the Security owner, `claude-opus-5-6` at high effort, the 50 most
+recent reviews of finished work with every round of s-1395, s-1440, s-1484 and s-1492 among them.
+
+```
+docker compose exec -T app node dist/replay-owner-reviews.js --check      # rebuild only: free, no Claude call
+docker compose exec -T app node dist/replay-owner-reviews.js              # the next 5 reviews (--batch N)
+docker compose exec -T app node dist/replay-owner-reviews.js --report     # the comparison so far
+docker compose exec -T app node dist/replay-owner-reviews.js --delete     # remove this replay's files
+```
+
+- **What it runs**: the app's own review code (`lib/playbooks/review-replay.ts` calls `readSessionChange` and
+  `reviewChangeAsOwner`) on a private database and a private clone without a remote, at the commit that was reviewed.
+  Records written after the review (thread messages, plan approvals, rule proposals) are left out.
+- **What it changes**: the app's ledger gets one row per run with the source `review_replay`; they count towards the
+  project's Claude budget. Nothing else in the app's database or repository is written. The reviewer has the usual
+  read-only tools, plus `--restricted` and `--strict-mcp-config`, which the original runs did not have.
+- **What it spends**: at most `--ceiling-usd` (40) over all batches and `--per-run-usd` (1.50) a run. A run starts only
+  when its whole cap still fits; the CLI checks the cap between turns, so the last run can go slightly over. A run whose
+  cost is not known (a timeout, a stop) counts as its whole cap and has no ledger row.
+- **Stopping**: every batch stops by itself; so do Claude's usage limit and three failed reviews in a row. The same
+  command goes on where it stopped. The selection is frozen at the first run, in `<data>/replays/<name>/`.
+- **What is not exact**: prompts were never stored. The app's prompt text is today's; the reviewed commit is recorded only
+  for the last round of a session and told from commit times otherwise; what a merge review had asked for is rebuilt from
+  the owners' verdicts; the second check of a changed instructions file is not replayed, so that one always needs a
+  person. A review whose rebuilt change has other files than the original's is not replayed.
+
 ### Stop reasons
 
 | CLI / process outcome | Run status |
