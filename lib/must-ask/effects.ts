@@ -36,6 +36,8 @@ export interface MustAskEffect {
   fingerprint: string;
   /** `path#name` of the changed places, only when the owners may settle a change to every one of them (settle.ts). */
   settle?: string[];
+  /** The changed file it is about. Absent in records written before it was stored, and for a change that could not be read at all. */
+  path?: string;
 }
 
 export interface FileVersion {
@@ -99,7 +101,7 @@ export function mustAskEffects(files: readonly ChangedFile[], ownSecrets: readon
   return files.flatMap((file) =>
     checkFile(file.isNew && replacesOne(file, files) ? { ...file, isNew: false } : file, ownSecrets, gone.flat()).map(({ rule, item, about, what, state, fingerprint, settle }) => {
       const key = `${rule}:${file.path}${about ? `#${about}` : ""}`;
-      return { item, key, what, fingerprint: fingerprint ?? createHash("sha256").update(JSON.stringify([key, state])).digest("hex").slice(0, 32), ...(settle ? { settle } : {}) };
+      return { item, key, what, fingerprint: fingerprint ?? createHash("sha256").update(JSON.stringify([key, state])).digest("hex").slice(0, 32), ...(settle ? { settle } : {}), path: file.path };
     })
   );
 }

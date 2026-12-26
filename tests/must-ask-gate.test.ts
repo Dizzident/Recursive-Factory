@@ -19,6 +19,9 @@ import { SHAREABLE_AREAS, UNKNOWN_AREA } from "@/lib/dispatch/areas";
 import { getDb } from "@/lib/db/connection";
 import { createSession, getSessionById, listAttentionItems, patchSession, getUserById, listUsers, OPERATOR_USER_ID, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
 import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } from "@/lib/must-ask/gate";
+import { applyRequestedReverts, raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
+import { runIntegration } from "@/lib/integration";
+import { requestDecision } from "@/lib/autonomy/decisions";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { PROJECT } from "./autonomy-helpers";
 import { fakeOwners } from "./gate-conformance/owners";
@@ -131,9 +134,10 @@ describe("nothing in the repository hides a change", () => {
     repository(cap(20));
     const huge = finishedSession({ files: { "docs/huge.md": lines(400_000) } });
     expect(await openFor(huge)).toEqual(["unread:docs/huge.md"]);
-    // The app reads finished work with the same limits.
+    // Finished work does not ask about it (decision 0062); the owners were not shown it whole either. The merge and the door
+    // to main read it with the same limits, and an unread document takes effect at the merge, so the merge stops.
     expect(await evaluate(huge.id)).toMatchObject({ action: "asked" });
-    expect(questions()[0].detail).toContain("could not read docs/huge.md");
+    expect(questions()[0].detail).toContain("the owner was not shown all of docs/huge.md");
   });
 
   it("a commit that brings the change and one that takes the trace of it away", async () => {
@@ -144,9 +148,15 @@ describe("nothing in the repository hides a change", () => {
 });
 
 describe("whose yes counts, and for what", () => {
+  /** Finished work is accepted without the question; it is combined, and the door to main asks it once a day. */
   async function asked(files = cap(2000)) {
     const work = finishedSession({ files });
-    expect(await evaluate(work.id)).toMatchObject({ action: "asked" });
+    expect(await evaluate(work.id)).not.toMatchObject({ action: "asked" });
+    expect(getSessionById(work.id)!.status).toBe("completed");
+    handOver();
+    await runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners().oneShot }, startAgent: startAgent as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+    expect(getSessionById(work.id)!.integrationState!.status).toBe("merged");
+    await raiseMainDoorQuestions(new Date(), { mode: "real" });
     expect(questions()).toHaveLength(1);
     return { work, item: questions()[0] };
   }
@@ -154,34 +164,34 @@ describe("whose yes counts, and for what", () => {
   it("a person's, for exactly what the question showed", async () => {
     const { work, item } = await asked();
     expect(item.detail).toContain("would go from $20 to $2000");
-    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "accept" })).toMatchObject({ ok: true });
-    expect(getSessionById(work.id)!.status).toBe("completed");
+    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
     expect(await openFor(work)).toEqual([]);
     commit(work.folder, cap(9000));
     expect(await openFor(work, "words")).toEqual(['The spending limit "DAILY_CAP_USD" would go from $20 to $9000.']);
   });
 
-  it("not the yes to another session's work with the same effect", async () => {
+  it("the yes to the very same effect counts in other work too; one to another effect does not", async () => {
     const { item } = await asked();
-    await answerDecision({ itemId: item.id, user: PERSON, optionId: "accept" });
-    expect(await openFor(finishedSession({ files: cap(2000) }))).toHaveLength(1);
+    await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" });
+    expect(await openFor(finishedSession({ files: cap(2000) }))).toEqual([]);
+    expect(await openFor(finishedSession({ files: cap(3000) }))).toHaveLength(1);
   });
 
   it("not a yes from before the kind of account was recorded, nor one of the operator's or a delegate's", async () => {
     const { work, item } = await asked();
-    await answerDecision({ itemId: item.id, user: PERSON, optionId: "accept" });
+    await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" });
     for (const kind of [null, "unknown", "operator", "delegate", "app"]) {
       getDb().prepare("UPDATE records SET json = json_set(json, '$.decision.answer.answeredByKind', ?) WHERE type = 'attention_item' AND id = ?").run(kind, item.id);
       expect(await openFor(work), String(kind)).toHaveLength(1);
     }
   });
 
-  it.each(["operator", "delegate"])("the %s may send the work back or stop it, but not accept it", async (kind) => {
+  it.each(["operator", "delegate"])("the %s may have it undone, but not allow it", async (kind) => {
     const { work, item } = await asked();
     getDb().prepare("UPDATE records SET json = json_set(json, '$.kind', ?) WHERE type = 'user' AND id = 'u-admin'").run(kind);
-    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "accept" })).toEqual({ ok: false, error: "forbidden" });
+    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).toEqual({ ok: false, error: "forbidden" });
     expect(questions()).toHaveLength(1);
-    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "keep_going", text: "Take it out." })).toMatchObject({ ok: true });
+    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "revert" })).toMatchObject({ ok: true });
     expect(await openFor(work)).toHaveLength(1);
   });
 
@@ -193,19 +203,17 @@ describe("whose yes counts, and for what", () => {
     expect(record()).toBe("person");
     expect(getUserById(OPERATOR_USER_ID)!.kind).toBe("operator");
     expect(listUsers().find(({ id }) => id === OPERATOR_USER_ID)!.kind).toBe("operator");
-    expect(await answerDecision({ itemId: item.id, user: { id: OPERATOR_USER_ID }, optionId: "accept" })).toEqual({ ok: false, error: "forbidden" });
+    expect(await answerDecision({ itemId: item.id, user: { id: OPERATOR_USER_ID }, optionId: "allow" })).toEqual({ ok: false, error: "forbidden" });
     expect(updateUserRole(OPERATOR_USER_ID, "admin")).toBeUndefined();
   });
 
-  it("a send-back lets nothing happen: the same work asks again", async () => {
+  it("an undo lets nothing happen: the same effect asks again", async () => {
     const { work, item } = await asked();
-    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "keep_going", text: "Not this much." })).toMatchObject({ ok: true });
+    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "revert" })).toMatchObject({ ok: true });
+    expect(applyRequestedReverts(PROJECT, { mode: "real" })).toBeDefined();
     expect(await openFor(work)).toHaveLength(1);
-    endTurn(work.id);
-    expect(await evaluate(work.id)).toMatchObject({ action: "asked" });
     commit(work.folder, cap(20));
     commit(work.folder, { "lib/a.ts": "export const a = 5;\n" });
-    endTurn(work.id);
     expect(await openFor(work)).toEqual([]);
   });
 
@@ -272,23 +280,32 @@ describe("how it reaches the owner", () => {
     repository({ ...cap(20), "lib/access-control.ts": "export const open = false;\n" });
     const works = [finishedSession({ files: cap(2000) }), finishedSession({ files: { "lib/access-control.ts": "export const open = true;\n" } })];
     for (const { id } of works) await evaluate(id);
+    handOver();
+    await runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners().oneShot }, startAgent: startAgent as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+    await raiseMainDoorQuestions(new Date(), { mode: "real" });
     const items = questions();
     expect(items).toHaveLength(2);
     expect(new Set(items.map((item) => item.decision!.batchId)).size).toBe(1);
     expect(items[0].decision!.batchId).toMatch(/:must-ask$/);
     for (const item of items) {
-      expect(item.title).toMatch(/^Needs your yes \(/);
+      expect(item.title).toMatch(/^Needs your yes before it goes live \(/);
       expect(item.detail).toMatch(/If you accept this, this happens:\n- .+\./);
       expect(item.detail).not.toMatch(/fingerprint|must_ask|refs\/heads/);
     }
   });
 
-  /** Finished work that waits for the owner, recorded as changing these areas; and what stops new work on others. */
+  /**
+   * Finished work that waits for the owner, recorded as changing these areas; and what stops new work on others. Finished
+   * work no longer asks this (decision 0062), but a question older code raised can still be open.
+   */
   const wait = async (areas: string[], file = CAPS) => {
     const { id } = finishedSession({ files: file === CAPS ? cap(2000) : { [file]: 'db.exec("DELETE FROM records");\n' } });
     patchSession(id, { areas });
-    // The app records the areas anew from the changed files when it can read them.
-    return { id, ask: async () => void (await evaluate(id), patchSession(id, { areas })) };
+    const ask = async () => {
+      const turn = getSessionById(id)!.agentTurn!;
+      requestDecision({ projectId: PROJECT, dedupeKey: `accept:${id}:${turn.endedAt}`, title: "Needs your yes", question: "Accept it?", context: "", options: [{ id: "accept", label: "Accept", description: "Accept the work." }], ruleId: "must_ask:money", action: { type: "accept_work", sessionId: id }, mustAsk: [{ item: "money", key: `limit:${file}`, what: "A limit.", fingerprint: "f" }] });
+    };
+    return { id, ask };
   };
   const blocked = (...areas: string[]) => {
     const { id } = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "More work" });

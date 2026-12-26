@@ -11,6 +11,8 @@ vi.mock("@/lib/claude/one-shot", async (original) => ({ ...(await original<objec
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { recordFailure } from "@/lib/autonomy/guards";
+import { runIntegration } from "@/lib/integration";
+import { mayGoToMain, raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { deletePlaybook, getSessionById, integrationHeadKey, listAttentionItems, patchSession, recordAgentTurn, transitionSessionStatus, writeMetadataValue } from "@/lib/mock-db";
 import { getDefinition } from "@/lib/workflows/store";
@@ -22,7 +24,8 @@ import type { FinishedScenario } from "./finished.scenarios";
 import { compared } from "./outcomes";
 import type { Observed } from "./outcomes";
 import { fakeOwners } from "./owners";
-import { QUALITY_MANAGER_ID, commit, defaultBranch, finishedSession, freshProject, git, moveIntegration, repository, runner, shared, write } from "./repository";
+import type { FakeOwners } from "./owners";
+import { QUALITY_MANAGER_ID, commit, defaultBranch, finishedSession, freshProject, git, handOver, integrationTip, moveIntegration, repository, runner, shared, write } from "./repository";
 
 const startAgent = vi.fn(async (input: { sessionId: string; message?: string }) => ({ ok: true as const, runtimeSessionId: `rs-${input.sessionId}`, alreadyRunning: false }));
 
@@ -35,6 +38,28 @@ function observe(sessionId: string): Observed {
   const [question] = questions;
   if (question) return { outcome: startAgent.mock.calls.length ? "asks a person, and the agent went on" : "asks a person", rule: question.decision!.ruleId, text: question.detail };
   return { outcome: startAgent.mock.calls.length === 1 ? "sent back" : "nothing was decided" };
+}
+
+/**
+ * What becomes of accepted work. Work that does something on the must-ask list is not asked about when it finishes
+ * (decision 0062): it is combined and waits before main, or, where it takes effect before any deploy, its merge is held.
+ * "Accepted automatically" means that it is combined and may go to main. Read from the repository and the questions.
+ */
+async function beyond(sessionId: string, owners: FakeOwners, gitFails?: string): Promise<Observed> {
+  handOver();
+  await runIntegration(PROJECT, { mode: "real", runner: runner({ gitFails }), owner: { oneShot: owners.oneShot }, startAgent: startAgent as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+  const state = getSessionById(sessionId)!.integrationState;
+  if (state?.status === "merged") {
+    const tip = integrationTip()!;
+    const verdict = await mayGoToMain({ projectId: PROJECT, commit: tip }, { mode: "real" });
+    if (verdict.allowed) return { outcome: "accepted automatically" };
+    await raiseMainDoorQuestions(new Date(), { mode: "real" });
+    const [question] = listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision?.action.type === "record_only");
+    return { outcome: "waits before main", rule: question?.decision!.ruleId, text: [...verdict.reasons, question?.detail ?? ""].join("\n") };
+  }
+  const [question] = listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision?.action.type === "integration_review");
+  if (state?.status === "awaiting_review" && question) return { outcome: "held at merge", rule: question.decision!.mustAsk?.length ? question.decision!.ruleId : undefined, text: question.detail };
+  return { outcome: `nothing was decided (${state?.status})` };
 }
 
 async function decide(scenario: FinishedScenario): Promise<Observed> {
@@ -76,7 +101,8 @@ async function decide(scenario: FinishedScenario): Promise<Observed> {
     recordAgentTurn(session.id, { state: "idle", endedAt: new Date(Date.now() + 1000).toISOString(), subtype: "success", lastText: "All done. Tests pass." });
   }
   await evaluate();
-  return observe(session.id);
+  const seen = observe(session.id);
+  return seen.outcome === "accepted automatically" ? beyond(session.id, owners, scenario.gitFails) : seen;
 }
 
 beforeEach(() => {

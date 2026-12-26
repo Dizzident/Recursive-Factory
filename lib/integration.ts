@@ -28,8 +28,9 @@ import { cleanRepositoryText } from "@/lib/plan-drift";
 import { diffHardStopPaths } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
-import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk } from "@/lib/must-ask/gate";
-import { leftForOwner, settledByOwners, settleQuestion } from "@/lib/must-ask/settle";
+import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
+import { applyRequestedReverts, hasRequestedReverts } from "@/lib/must-ask/main-door";
+import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { hasPackageScript } from "@/lib/package-scripts";
@@ -220,6 +221,13 @@ export async function runIntegration(projectId: string, deps: IntegrationDeps = 
     const parent = getParentRepositoryByProjectId(projectId);
     if (!parent) {
       return outcomes;
+    }
+    // Work the owner said should not go live is taken out first, so that what is merged next is checked on top of that.
+    const undone = resolveGitMode(deps.mode) === "mock" ? undefined : applyRequestedReverts(projectId, { mode: deps.mode });
+    if (undone) {
+      saveProjectIntegrationState(projectId, { ...getProjectIntegrationState(projectId), head: undone });
+      // So that the undo is pushed like a merge: the push needs the worktree on the branch.
+      await prepareIntegrationWorktree(projectId, parent.defaultBranch, deps);
     }
     for (let next = queuedSessions(projectId)[0]; next; next = queuedSessions(projectId)[0]) {
       const prepared = await prepareIntegrationWorktree(projectId, parent.defaultBranch, deps);
@@ -842,6 +850,8 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   const runner = deps.runner ?? defaultCheckoutRunner;
   const git = (args: string[]) => runGit({ projectId, cwd: path, args: [...TRUE_HISTORY_CONFIG, ...args], mode });
   const context = { projectId, sessionId: session.id, branch };
+  /** What this merge does on the must-ask list that waits before main for the owner's yes. */
+  let beforeMain: MustAskEffect[] = [];
   // `git merge` writes over an ignored file without a word, and the next checkout then removes it.
   const overwritten = mode === "mock" ? [] : localEnvironmentFiles(git, path, before, `refs/heads/${branch}`);
   if (overwritten.length) {
@@ -898,11 +908,14 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       return result.ok ? { status: 0, stdout: result.value.stdout } : { status: result.completed?.status ?? 1, stdout: "" };
     };
     const mustAsk = await openMustAsk(session, readMerge, { from: before, to: mergedCommit, tree });
+    // Only what takes effect here stops the merge (B8, decision 0062). The rest is combined and waits before main for the
+    // owner's yes (lib/must-ask/main-door.ts), which is asked once a day.
+    const atMerge = mustAsk.filter((effect) => takesEffectAtMerge(effect));
     // The owners may settle some changes to the approval rules, and then on this very merge.
     const settle = mustAsk.length ? await settleQuestion(session, readMerge, { from: before, to: mergedCommit }) : undefined;
     let review: MergeReview = { verdict: "pass" };
     try {
-      if (!mustAsk.length || settle || getSessionById(session.id)?.integrationState?.reacceptanceRequired) review = await reviewMergedChange({
+      if (!atMerge.length || settle || getSessionById(session.id)?.integrationState?.reacceptanceRequired) review = await reviewMergedChange({
         session,
         settle,
         path,
@@ -932,16 +945,18 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       return handBack(session, "changes_requested", detail, deps, path, requests[0], [...review.requests, ...forPerson]);
     }
     const owners = settle ? ownersToSettle(projectId, settle.files) : [];
-    // What needs the project's owner is asked first, unless the owners settled that part or the work is held anyway.
-    if (review.verdict === "hold" && (!settle || settledByOwners(settle, owners, review.decisions ?? []))) {
+    const left = leftForOwner({ session, mustAsk, question: settle, owners, decisions: review.decisions ?? [], where: "Merge" });
+    const leftAtMerge = left.filter((effect) => takesEffectAtMerge(effect));
+    beforeMain = left.filter((effect) => !takesEffectAtMerge(effect));
+    // What needs the project's owner at the merge is asked first, unless the owners settled that part or the work is held anyway.
+    if (review.verdict === "hold" && (!settle || !leftAtMerge.length)) {
       const guarded = protectedInMerge(git, before, mergedCommit);
       restore();
       return holdForPerson(session, tree, review, guarded);
     }
-    const left = leftForOwner({ session, mustAsk, question: settle, owners, decisions: review.decisions ?? [], where: "Merge" });
-    if (left.length) {
+    if (leftAtMerge.length) {
       restore();
-      return holdForOwner(session, tree, left);
+      return holdForOwner(session, tree, leftAtMerge);
     }
     // The checks run on the merge commit, whatever the review left checked out.
     if (!git(["checkout", "--quiet", "--force", "--detach", mergedCommit]).ok) {
@@ -1028,7 +1043,11 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     outcome: `${keptBoth.length ? `Kept both sides' additions in ${keptBoth.join(", ")}` : "Clean merge"}; type check${linted ? ", lint check" : ""} and tests passed${mergedCommit ? ` (${mergedCommit.slice(0, 8)})` : ""}.`,
     refs: { sessionId: session.id }
   });
-  logger.info("session merged into the integration branch", { ...context, mergedCommit });
+  if (beforeMain.length) {
+    // Not asked now: the door to main asks once a day about everything that waits there.
+    recordAutopilotEvent({ projectId, ruleId: mustAskRule(beforeMain), kind: "blocked", summary: `Combined ${session.id}; it waits before main for the owner's yes`, outcome: describeMustAsk(beforeMain), refs: { sessionId: session.id, ...(mergedCommit ? { commit: mergedCommit } : {}) } });
+  }
+  logger.info("session merged into the integration branch", { ...context, mergedCommit, waitsBeforeMain: beforeMain.length });
   emitDispatchEvent(projectId, "integrated");
   return { sessionId: session.id, result: "merged" };
 }
@@ -1413,7 +1432,7 @@ async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeo
 export function resumeIntegrations(): string[] {
   const resumed: string[] = [];
   for (const project of listAllProjects()) {
-    if (queuedSessions(project.id).length && scheduleIntegration(project.id)) {
+    if ((queuedSessions(project.id).length || hasRequestedReverts(project.id)) && scheduleIntegration(project.id)) {
       resumed.push(project.id);
     }
   }

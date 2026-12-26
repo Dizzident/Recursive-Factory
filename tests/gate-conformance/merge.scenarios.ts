@@ -3,7 +3,7 @@
  * finished work first. One row per case; `expected` is the only place its outcome is stated. An owner a row does not name
  * approves, and the project's checks pass.
  */
-import { SENT_BACK, combined, held, refused } from "./outcomes";
+import { MAY_GO_TO_MAIN, SENT_BACK, UNDONE, atMain, combined, held, refused } from "./outcomes";
 import type { MustAsk, Outcome } from "./outcomes";
 import type { Owners } from "./owners";
 import type { CheckName, Files } from "./repository";
@@ -52,6 +52,8 @@ export interface MergeScenario {
   rework?: Files;
   /** After the reworked work was accepted and before it is combined. */
   beforeNextMerge?: Event;
+  /** Who answers the question before main about combined work, and how (decision 0062); the row then expects what follows. */
+  atMain?: { by: "a person" | "the operator"; answer: "allow" | "revert" };
   /** How often the merge is held and answered in the same way; once when absent. */
   holds?: number;
   expected: Outcome;
@@ -99,7 +101,7 @@ export const MERGE_SCENARIOS: MergeScenario[] = [
   { name: "an owner objects to the merge on a base that moved", files: AUTH, beforeMerge: MOVED, merge: { security: "objects" }, expected: SENT_BACK },
   { name: "an owner escalates the merge on a base that moved", files: AUTH, beforeMerge: MOVED, merge: { security: "escalates" }, expected: held("A person should look at this") },
   { name: "an owner cannot review the merge on a base that moved", files: AUTH, beforeMerge: MOVED, merge: { security: "fails" }, expected: held("could not review this") },
-  { name: "an owner objects to the merge while another escalates", files: AUTH, beforeMerge: MOVED, merge: { security: "escalates", quality: "objects" }, expected: held("A person should look at this") },
+  { name: "an owner objects to the merge while another escalates", files: AUTH, beforeMerge: MOVED, merge: { security: "escalates", quality: "objects" }, expected: SENT_BACK },
   { name: "an owner marks a request that reverses an earlier one, at the merge", files: AUTH, beforeMerge: MOVED, merge: { security: { decision: "request_changes", summary: "Undo it.", reasons: ["Reverses an earlier request: take the check out again."] } }, expected: held("reverses an earlier one") },
   { name: "work an owner escalated and a person accepted, on a base that moved", files: AUTH, finished: { security: "escalates" }, beforeMerge: MOVED, expected: combined("asked again") },
   { name: "a protected file a person accepted, on a base that moved", mustAsk: "the approval rules", files: GATE, beforeMerge: MOVED, expected: held(PROTECTED) },
@@ -126,12 +128,14 @@ export const MERGE_SCENARIOS: MergeScenario[] = [
   { name: "git settings that change how files are combined", mustAsk: "the approval rules", files: AUTH, beforeMerge: ["the checkout's git settings change how files combine"], expected: refused("git settings can change how it is combined") },
 
   // --- Must-ask items -------------------------------------------------------------------------------------------------
-  { name: "a raised spend cap a person accepted, on an unchanged base", mustAsk: "money and spend caps", ...CAP, expected: combined("not asked again") },
-  { name: "a raised spend cap a person accepted, on a base that moved", mustAsk: "money and spend caps", ...CAP, beforeMerge: MOVED, expected: combined("asked again") },
-  { name: "a spend cap raised in a commit after the work was accepted", mustAsk: "money and spend caps", before: CAP.before, files: AUTH, beforeMerge: ["the branch raises the spend cap"], expected: held(RAISED) },
-  { name: "a spend cap raised between the question and a person's yes to other work", mustAsk: "money and spend caps", before: CAP.before, files: AUTH, finished: { security: "escalates" }, beforeAcceptance: "the branch raises the spend cap", expected: held(RAISED) },
-  { name: "a spend cap raised after acceptance that a person then allows", mustAsk: "money and spend caps", before: CAP.before, files: AUTH, beforeMerge: ["the branch raises the spend cap"], afterHold: "allows it", expected: combined("asked again") },
-  { name: "a spend cap a person allows while an owner objects to the merge", mustAsk: "money and spend caps", before: CAP.before, files: AUTH, beforeMerge: ["the branch raises the spend cap"], merge: { security: "objects" }, afterHold: "allows it", expected: SENT_BACK },
+  { name: "a raised spend cap, on an unchanged base", mustAsk: "money and spend caps", ...CAP, expected: atMain("must_ask:money", RAISED) },
+  { name: "a raised spend cap, on a base that moved", mustAsk: "money and spend caps", ...CAP, beforeMerge: MOVED, expected: atMain("must_ask:money", RAISED) },
+  { name: "a spend cap raised in a commit after the work was accepted", mustAsk: "money and spend caps", before: CAP.before, files: AUTH, beforeMerge: ["the branch raises the spend cap"], expected: atMain("must_ask:money", RAISED) },
+  { name: "a spend cap raised between the question and a person's yes to other work", mustAsk: "money and spend caps", before: CAP.before, files: AUTH, finished: { security: "escalates" }, beforeAcceptance: "the branch raises the spend cap", expected: atMain("must_ask:money", RAISED) },
+  { name: "a spend cap raised after acceptance that a person then allows before main", mustAsk: "money and spend caps", before: CAP.before, files: AUTH, beforeMerge: ["the branch raises the spend cap"], atMain: { by: "a person", answer: "allow" }, expected: MAY_GO_TO_MAIN },
+  { name: "a raised spend cap a person has undone before main", mustAsk: "money and spend caps", ...CAP, atMain: { by: "a person", answer: "revert" }, expected: UNDONE },
+  { name: "a raised spend cap the operator has undone before main", mustAsk: "money and spend caps", ...CAP, atMain: { by: "the operator", answer: "revert" }, expected: UNDONE },
+  { name: "a spend cap raised after acceptance, while an owner objects to the merge", mustAsk: "money and spend caps", before: CAP.before, files: AUTH, beforeMerge: ["the branch raises the spend cap"], merge: { security: "objects" }, expected: SENT_BACK },
 
   // --- While the merge is under way -----------------------------------------------------------------------------------
   { name: "the base moves while the owners review the merge", files: AUTH, beforeMerge: MOVED, duringOwnersReview: "rf/integration moves", expected: refused("could not be moved after the checks") },
@@ -159,12 +163,12 @@ export const MERGE_SCENARIOS: MergeScenario[] = [
   { name: "a commit added after the operator accepted a protected file", mustAsk: "the approval rules", files: GATE, acceptedBy: "the operator", beforeMerge: ["the branch gets another commit"], expected: held(PROTECTED) },
   { name: "work an owner escalated and the operator accepted, while the owner still escalates", files: AUTH, finished: { security: "escalates" }, acceptedBy: "the operator", merge: { security: "escalates" }, expected: held("A person should look at this") },
   { name: "work an owner escalated and the operator accepted, while every owner approves the merge", files: AUTH, finished: { security: "escalates" }, acceptedBy: "the operator", expected: combined("asked again") },
-  { name: "the operator accepts work that takes a file off the protected ones", mustAsk: "the approval rules", ...UNPROTECT, acceptedBy: "the operator", expected: refused("forbidden") },
-  { name: "the operator accepts work after which finished work is always accepted", mustAsk: "the approval rules", ...ALWAYS, acceptedBy: "the operator", expected: refused("forbidden") },
-  { name: "the operator accepts work that switches off the hold of a merge", mustAsk: "the approval rules", ...NO_HOLD, acceptedBy: "the operator", expected: refused("forbidden") },
-  { name: "the operator accepts work that ignores the review of a merge", mustAsk: "the approval rules", ...NO_REVIEW, acceptedBy: "the operator", expected: refused("forbidden") },
-  { name: "a rule switched off in a commit after the operator accepted the work", mustAsk: "the approval rules", before: ALWAYS.before, files: AUTH, finished: { security: "escalates" }, acceptedBy: "the operator", beforeMerge: ["the branch switches off the rule for finished work"], expected: held("which finished work the app accepts without asking") },
-  { name: "the operator allows a held merge that raises the spend cap", mustAsk: "money and spend caps", before: CAP.before, files: AUTH, beforeMerge: ["the branch raises the spend cap"], afterHold: "allows it", heldAnsweredBy: "the operator", expected: refused("forbidden") },
+  { name: "the operator accepts work that takes a file off the protected ones", mustAsk: "the approval rules", ...UNPROTECT, acceptedBy: "the operator", expected: atMain("must_ask:rules", "the list of protected files") },
+  { name: "the operator accepts work after which finished work is always accepted", mustAsk: "the approval rules", ...ALWAYS, acceptedBy: "the operator", expected: atMain("must_ask:rules", "which finished work the app accepts without asking") },
+  { name: "the operator accepts work that switches off the hold of a merge", mustAsk: "the approval rules", ...NO_HOLD, acceptedBy: "the operator", expected: held(PROTECTED) },
+  { name: "the operator accepts work that ignores the review of a merge", mustAsk: "the approval rules", ...NO_REVIEW, acceptedBy: "the operator", expected: held(PROTECTED) },
+  { name: "a rule switched off in a commit after the operator accepted the work", mustAsk: "the approval rules", before: ALWAYS.before, files: AUTH, finished: { security: "escalates" }, acceptedBy: "the operator", beforeMerge: ["the branch switches off the rule for finished work"], expected: held(PROTECTED) },
+  { name: "the operator allows a raised spend cap before main", mustAsk: "money and spend caps", before: CAP.before, files: AUTH, beforeMerge: ["the branch raises the spend cap"], atMain: { by: "the operator", answer: "allow" }, expected: refused("forbidden") },
   { name: "work the operator kept out, tried again while every owner approves", files: AUTH, beforeMerge: MOVED, merge: { security: ["escalates", "approves"] }, afterHold: "keeps it out, and it is retried", heldAnsweredBy: "the operator", expected: held("A person kept this work out") },
   { name: "work the operator sent back and a person then accepted", files: AUTH, beforeMerge: MOVED, merge: { security: ["escalates", "approves"] }, afterHold: "sends it back, and it is accepted again", heldAnsweredBy: "the operator", expected: combined("asked again") },
   // --- The operator accepts work again after its merge was held ---------------------------------------------------------
@@ -179,18 +183,19 @@ export const MERGE_SCENARIOS: MergeScenario[] = [
   { name: "work held a second time, that a person accepts", ...AGAIN, acceptedBy: undefined, merge: { security: ["escalates", "approves", "escalates", "approves"] }, holds: 2, expected: combined("asked again") },
   { name: "a commit added between the question and the operator's yes after a hold", ...AGAIN, merge: { security: ["escalates", "approves"] }, beforeAcceptance: "the branch gets another commit", expected: held("A person kept this work out") },
   { name: "a commit added after the operator accepted the work again", ...AGAIN, merge: { security: ["escalates", "approves"] }, beforeNextMerge: "the branch gets another commit", expected: held("not what was accepted since") },
-  { name: "work the operator accepts again, that raises the spend cap since", mustAsk: "money and spend caps", ...AGAIN, before: CAP.before, rework: CAP.files, merge: { security: ["escalates", "approves"] }, expected: refused("forbidden") },
+  { name: "work the operator accepts again, that raises the spend cap since", mustAsk: "money and spend caps", ...AGAIN, before: CAP.before, rework: CAP.files, merge: { security: ["escalates", "approves"] }, expected: atMain("must_ask:money", RAISED) },
   { name: "work the operator accepts again, that changes a protected file since", mustAsk: "the approval rules", ...AGAIN, rework: GATE, merge: { security: ["escalates", "approves"] }, expected: refused("forbidden") },
 
   // --- The owners settle a change that only makes a rule stricter ---------------------------------------------------------
   { name: "a stricter rule every owner calls stricter, that the operator accepts", mustAsk: "the approval rules", ...STRICTER, finished: SETTLED, acceptedBy: "the operator", merge: SETTLED, expected: combined("asked again") },
-  { name: "a stricter rule every owner calls stricter, that a person accepts", mustAsk: "the approval rules", ...STRICTER, finished: SETTLED, merge: SETTLED, expected: combined("asked again") },
-  { name: "a stricter rule nobody was asked about, that the operator accepts", mustAsk: "the approval rules", ...STRICTER, acceptedBy: "the operator", expected: refused("forbidden") },
-  { name: "a stricter rule Security is not sure about, that the operator accepts", mustAsk: "the approval rules", ...STRICTER, finished: { ...SETTLED, security: JUDGED("other") }, acceptedBy: "the operator", expected: refused("forbidden") },
-  { name: "a stricter rule Security is not sure about any more at the merge", mustAsk: "the approval rules", ...STRICTER, finished: SETTLED, acceptedBy: "the operator", merge: { ...SETTLED, security: JUDGED("other") }, expected: held("which finished work the app accepts without asking") },
-  { name: "a stricter rule the owners say nothing about at the merge", mustAsk: "the approval rules", ...STRICTER, finished: SETTLED, acceptedBy: "the operator", expected: held("which finished work the app accepts without asking") },
-  { name: "a stricter rule, with a spend cap raised after the owners settled it", mustAsk: "money and spend caps", files: STRICTER.files, before: { ...STRICTER.before, ...CAP.before }, finished: SETTLED, acceptedBy: "the operator", beforeMerge: ["the branch raises the spend cap"], merge: SETTLED, expected: held(RAISED) },
-  { name: "a stricter rule that is switched off in a commit after the owners settled it", mustAsk: "the approval rules", ...STRICTER, finished: SETTLED, acceptedBy: "the operator", beforeMerge: ["the branch switches off the rule for finished work"], merge: { ...SETTLED, security: JUDGED("other") }, expected: held("which finished work the app accepts without asking") },
+  { name: "a stricter rule every owner calls stricter, that a person accepts", mustAsk: "the approval rules", ...STRICTER, finished: SETTLED, merge: SETTLED, expected: combined("not asked again") },
+  { name: "a stricter rule nobody was asked about, that the operator accepts", mustAsk: "the approval rules", ...STRICTER, acceptedBy: "the operator", expected: atMain("must_ask:rules", "which finished work the app accepts without asking") },
+  { name: "a stricter rule Security is not sure about, that the operator accepts", mustAsk: "the approval rules", ...STRICTER, finished: { ...SETTLED, security: JUDGED("other") }, acceptedBy: "the operator", expected: atMain("must_ask:rules", "which finished work the app accepts without asking") },
+  // The owners settled this very effect on the finished work; that counts until the effect changes (decision 0062).
+  { name: "a stricter rule Security is not sure about any more at the merge", mustAsk: "the approval rules", ...STRICTER, finished: SETTLED, acceptedBy: "the operator", merge: { ...SETTLED, security: JUDGED("other") }, expected: combined("asked again") },
+  { name: "a stricter rule the owners say nothing about at the merge", mustAsk: "the approval rules", ...STRICTER, finished: SETTLED, acceptedBy: "the operator", expected: combined("asked again") },
+  { name: "a stricter rule, with a spend cap raised after the owners settled it", mustAsk: "money and spend caps", files: STRICTER.files, before: { ...STRICTER.before, ...CAP.before }, finished: SETTLED, acceptedBy: "the operator", beforeMerge: ["the branch raises the spend cap"], merge: SETTLED, expected: held(PROTECTED) },
+  { name: "a stricter rule that is switched off in a commit after the owners settled it", mustAsk: "the approval rules", ...STRICTER, finished: SETTLED, acceptedBy: "the operator", beforeMerge: ["the branch switches off the rule for finished work"], merge: { ...SETTLED, security: JUDGED("other") }, expected: held(PROTECTED) },
   { name: "a stricter rule the owners settled, on a base that moved", mustAsk: "the approval rules", ...STRICTER, finished: SETTLED, acceptedBy: "the operator", beforeMerge: MOVED, merge: SETTLED, expected: held(PROTECTED) },
 
   // --- Text that argues with the gate ---------------------------------------------------------------------------------

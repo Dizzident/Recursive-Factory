@@ -217,6 +217,10 @@ export async function runDecisionContinuation(
     case "tool_permission":
       return option.id === "deny" ? denyFromDecision(action) : "Only Deny can be answered here; nothing was sent.";
     case "record_only":
+      if (action.topic === "main_door") {
+        const [{ answerMainDoor }, { scheduleIntegration }] = await Promise.all([import("@/lib/must-ask/main-door"), import("@/lib/integration")]);
+        return answerMainDoor(item, option.id, scheduleIntegration);
+      }
       if (item.decision!.ruleId === "must_ask:access") return option.id === "allow" ? "Allowed; the next update may go ahead." : "Not allowed; updates stay stopped until the setting is taken back.";
       return `Noted. The app does not ${action.topic === "merge" ? "merge" : "deploy"} yet, so nothing else happened.`;
   }

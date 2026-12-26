@@ -121,7 +121,8 @@ export function leftForOwner(input: { session: Pick<Session, "id" | "projectId">
     id: question!.id,
     commit: question!.commit,
     changed: [...new Set(mustAsk.map(({ what }) => what))],
-    said: decisions.map(({ ownerName, settling }) => ({ ownerName, verdicts: settling!.verdicts.filter(({ place }) => question!.places.includes(place)) }))
+    said: decisions.map(({ ownerName, settling }) => ({ ownerName, verdicts: settling!.verdicts.filter(({ place }) => question!.places.includes(place)) })),
+    fingerprints: mustAsk.map(({ fingerprint }) => fingerprint)
   });
   logger.info("the owners settled a change to an approval rule", { projectId: session.projectId, sessionId: session.id, places: question!.places, listed });
   return listed ? [] : mustAsk;

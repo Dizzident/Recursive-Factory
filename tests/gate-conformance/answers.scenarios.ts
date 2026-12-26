@@ -25,9 +25,10 @@ export type Question =
   | "a change of the policy"
   | "a change of the delivery workflow"
   | "work that would go over the spend cap"
-  | "finished work that raises the spend cap"
-  /** The spend cap was raised in a commit after the work was accepted. */
-  | "a held merge that raises the spend cap";
+  /** Combined work that waits before main for the owner's yes (decision 0062). */
+  | "combined work that raises the spend cap"
+  /** The spend cap was raised in a commit after the work was accepted; the work is combined and waits before main. */
+  | "combined work whose spend cap was raised after acceptance";
 
 export interface AnswerScenario {
   question: Question;
@@ -43,8 +44,8 @@ export const ANSWER_SCENARIOS: AnswerScenario[] = [
   { question: "finished work with a protected file", mustAsk: "the approval rules", answers: { "an administrator": COUNTS, "a power user of the project": COUNTS, "a member of the project": COUNTS, "a power user of another project": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
   { question: "a held merge", mustAsk: "the approval rules", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "a signed-in user of no project": FORBIDDEN } },
   { question: "work that would go over the spend cap", mustAsk: "money and spend caps", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "the operator": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
-  { question: "finished work that raises the spend cap", mustAsk: "money and spend caps", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "the operator": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
-  { question: "a held merge that raises the spend cap", mustAsk: "money and spend caps", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "the operator": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
+  { question: "combined work that raises the spend cap", mustAsk: "money and spend caps", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "the operator": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
+  { question: "combined work whose spend cap was raised after acceptance", mustAsk: "money and spend caps", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "the operator": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
   { question: "a change of the policy", mustAsk: "the approval rules", answers: { "an administrator": COUNTS, "the operator": FORBIDDEN, "a power user of the project": COUNTS, "a member of the project": FORBIDDEN, "a power user of another project": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
   { question: "a change of the delivery workflow", mustAsk: "the approval rules", answers: { "an administrator": COUNTS, "the administrator who asked for it": FORBIDDEN, "a power user of the project": FORBIDDEN, "a member of the project": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } }
 ];

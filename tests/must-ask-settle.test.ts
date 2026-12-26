@@ -10,10 +10,12 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 vi.mock("@/lib/claude/one-shot", async (original) => ({ ...(await original<object>()), runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" })) }));
 vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: startAgent }));
 
-import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
+import { defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { getDb } from "@/lib/db/connection";
 import { listAttentionItems, listAutopilotAudit, patchSession, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { mustAskEffects } from "@/lib/must-ask/effects";
+import { openMustAsk } from "@/lib/must-ask/gate";
+import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { PLACES, WHOLE_FILES } from "@/lib/must-ask/places";
 import { leftForOwner, parsePlaceVerdicts, settledByOwners, settleText } from "@/lib/must-ask/settle";
 import type { SettleQuestion } from "@/lib/must-ask/settle";
@@ -21,7 +23,7 @@ import { QUALITY_VERDICT_SCHEMA, VERDICT_SCHEMA } from "@/lib/playbooks/verdict-
 import { PROJECT } from "./autonomy-helpers";
 import { fakeOwners } from "./gate-conformance/owners";
 import type { Answer, Owners } from "./gate-conformance/owners";
-import { finishedSession, freshProject, repository, runner } from "./gate-conformance/repository";
+import { defaultBranch, finishedSession, freshProject, git, handOver, repository, runner, shared } from "./gate-conformance/repository";
 import type { Files } from "./gate-conformance/repository";
 
 const POLICY = "lib/autonomy/policy.ts";
@@ -38,14 +40,22 @@ const says = (verdicts: Record<string, string>, decision = "approve"): Record<st
 const all = (answer: Answer): Owners => ({ architect: answer, security: answer, ux: answer, quality: answer });
 const SETTLED = all(says({ [ACCEPTANCE]: "stricter" }));
 
-/** Whether the question about this work is one only the project's owner may answer, and what the owners were shown. */
+/**
+ * Whether the project's owner is still to be asked about this work: finished work asks nobody about it (decision 0062), so
+ * that is whether what it does on the must-ask list is still open once the owners have looked, which the merge and the door
+ * to main then ask. Also the question finished work raised for another reason, and what the owners were shown.
+ */
 async function finish(files: Files, owners: Owners, prepare?: (id: string) => void) {
-  const { id } = finishedSession({ files });
-  prepare?.(id);
+  const work = finishedSession({ files });
+  prepare?.(work.id);
   const fake = fakeOwners(owners);
-  await evaluateFinishedSession(id, { runner: runner(), owner: { oneShot: fake.oneShot, gitMode: "real" }, startAgent: startAgent as never, gitMode: "real" });
+  await evaluateFinishedSession(work.id, { runner: runner(), owner: { oneShot: fake.oneShot, gitMode: "real" }, startAgent: startAgent as never, gitMode: "real" });
   const [question] = listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision);
-  return { id, asksOwner: Boolean(question?.decision!.mustAsk?.length), question, prompts: fake.reviews.map(({ prompt }) => prompt) };
+  expect(question?.decision!.mustAsk ?? []).toEqual([]);
+  handOver();
+  const run = (args: string[]) => defaultCheckoutRunner({ projectId: PROJECT, cwd: work.folder, command: "git", args, timeoutMs: 20_000, maxStdoutBytes: MAX_READ_BYTES });
+  const open = await openMustAsk({ id: work.id, projectId: PROJECT }, run, { from: git(shared(), "rev-parse", defaultBranch()), to: git(work.folder, "rev-parse", "HEAD") });
+  return { id: work.id, asksOwner: open.length > 0, question, prompts: fake.reviews.map(({ prompt }) => prompt) };
 }
 const listed = () => listAttentionItems({ status: "open" }).filter(({ title }) => title.startsWith("Changes to approval rules the owners settled on "));
 const recorded = () => listAutopilotAudit(PROJECT, 500).filter(({ ruleId }) => ruleId === "owners_settled_rule");

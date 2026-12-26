@@ -61,3 +61,6 @@ export const MUST_ASK_FILES = [
   ["vitest.config.ts", "must_ask:rules"],
   [".github/workflows/ci.yml", "must_ask:rules"]
 ] as const;
+
+/** Of those, the ones that take effect before any deploy, so that their change stops the merge itself (decision 0062). */
+export const AT_MERGE_FILES = ["docs/security/must-ask.md", "scripts/exposure-guard.mjs", "vitest.config.ts", ".github/workflows/ci.yml"] as const;

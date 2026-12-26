@@ -29,6 +29,7 @@ import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { getDb } from "@/lib/db/connection";
 import { runIntegration } from "@/lib/integration";
+import { mayGoToMain, raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
 import { createImprovementTaskFromPlaybook, getImprovementTask, getSessionById, hasProjectAccess, listAttentionItems, recordClaudeUsage, setProjectMaxParallelSessions, setSessionPlan, updateUserRole } from "@/lib/mock-db";
 import { transitionSession } from "@/lib/session-lifecycle";
 import type { AttentionItem, UserRole } from "@/lib/types";
@@ -42,7 +43,7 @@ import type { Account, Question, SettingsScenario, StaleScenario, WorkflowEdit }
 import { compared } from "./outcomes";
 import type { Observed } from "./outcomes";
 import { fakeOwners } from "./owners";
-import { admitOperator, commit, finishedSession, freshProject, moveIntegration, repository, runner } from "./repository";
+import { admitOperator, commit, finishedSession, freshProject, handOver, integrationTip, moveIntegration, repository, runner } from "./repository";
 
 const ACCOUNTS: Record<Account, { id: string; role: UserRole }> = {
   "an administrator": { id: "u-admin", role: "admin" },
@@ -64,7 +65,7 @@ interface Raised {
   yes: string;
   no: string;
   /** Whether a yes had its effect. */
-  took: () => boolean;
+  took: () => boolean | Promise<boolean>;
   sessionId?: string;
 }
 
@@ -108,16 +109,20 @@ async function raise(question: Question): Promise<Raised> {
     const sessionId = await finishedWith({ "lib/autonomy/policy.ts": "export const ask = true;\n" });
     return { item: only(), yes: "accept", no: "stop", sessionId, took: () => getSessionById(sessionId)!.status === "completed" };
   }
-  if (question === "finished work that raises the spend cap") {
-    const sessionId = await finishedWith(cap(2000), cap(20));
-    return { item: only(), yes: "accept", no: "stop", sessionId, took: () => getSessionById(sessionId)!.status === "completed" };
-  }
-  if (question === "a held merge that raises the spend cap") {
-    const sessionId = await finishedWith({ "lib/a.ts": "export const a = 2;\n" }, cap(20));
+  if (question === "combined work that raises the spend cap" || question === "combined work whose spend cap was raised after acceptance") {
+    const later = question !== "combined work that raises the spend cap";
+    const sessionId = await finishedWith(later ? { "lib/a.ts": "export const a = 2;\n" } : cap(2000), cap(20));
+    // Finished work does not ask about it: the door to main does.
     expect(getSessionById(sessionId)!.status).toBe("completed");
-    commit(getSessionById(sessionId)!.worktreePath!, cap(2000));
-    await runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners().oneShot }, startAgent: agentStart as never });
-    return { item: only(), yes: "allow", no: "keep_out", sessionId, took: () => getSessionById(sessionId)!.integrationState!.status === "queued" };
+    if (later) commit(getSessionById(sessionId)!.worktreePath!, cap(2000));
+    handOver();
+    await runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners().oneShot }, startAgent: agentStart as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+    expect(getSessionById(sessionId)!.integrationState!.status).toBe("merged");
+    const tip = integrationTip()!;
+    const door = async () => (await mayGoToMain({ projectId: PROJECT, commit: tip }, { mode: "real" })).allowed;
+    expect(await door()).toBe(false);
+    await raiseMainDoorQuestions(new Date(), { mode: "real" });
+    return { item: only(), yes: "allow", no: "revert", sessionId, took: door };
   }
   if (question === "a held merge") {
     setProjectMaxParallelSessions(PROJECT, 2);
@@ -139,7 +144,7 @@ async function raise(question: Question): Promise<Raised> {
 
 async function answer(raised: Raised, user: { id: string; role: UserRole }, optionId = raised.yes): Promise<Observed> {
   const result = await answerDecision({ itemId: raised.item.id, user, optionId });
-  if (raised.took()) return { outcome: result.ok ? "answer counts" : "it took effect although it was refused" };
+  if (await raised.took()) return { outcome: result.ok ? "answer counts" : "it took effect although it was refused" };
   return { outcome: "refused", text: result.ok ? (result.outcome ?? "") : result.error };
 }
 

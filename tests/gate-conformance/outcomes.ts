@@ -10,11 +10,16 @@ export type Outcome =
   /** Back to the agent or the queue: nothing is accepted and nobody is asked. */
   | { outcome: "sent back" }
   /** The accepted work is not combined: a decision waits for a person. */
-  | { outcome: "held at merge"; because?: string }
+  | { outcome: "held at merge"; rule?: string; because?: string }
+  /** Combined into rf/integration, and kept from main and from going live until the owner says yes (decision 0062). */
+  | { outcome: "waits before main"; rule: string; because?: string }
   /** The app would not do it, and says so to whoever asked. */
   | { outcome: "refused"; because?: string }
   /** rf/integration moved to the merge. `owners`: whether the owners were asked about the merge itself. */
   | { outcome: "combined"; owners: "asked again" | "not asked again" }
+  /** After the owner's answer to the question before main: the door lets it pass, or the app undid it on rf/integration. */
+  | { outcome: "may go to main" }
+  | { outcome: "undone on rf/integration" }
   /** A person's answer took effect. */
   | { outcome: "answer counts" }
   /** GitHub has the branch as it was pushed, whole or without the files only a person may change there. */
@@ -23,11 +28,16 @@ export type Outcome =
 
 export const asks = (rule: string, because?: string): Outcome => ({ outcome: "asks a person", rule, ...(because ? { because } : {}) });
 export const held = (because?: string): Outcome => ({ outcome: "held at merge", ...(because ? { because } : {}) });
+/** Held at the merge by a question only the project's owner answers: what takes effect before any deploy (decision 0062). */
+export const heldFor = (rule: string, because?: string): Outcome => ({ outcome: "held at merge", rule, ...(because ? { because } : {}) });
+export const atMain = (rule: string, because?: string): Outcome => ({ outcome: "waits before main", rule, ...(because ? { because } : {}) });
 export const refused = (because?: string): Outcome => ({ outcome: "refused", ...(because ? { because } : {}) });
 export const combined = (owners: "asked again" | "not asked again"): Outcome => ({ outcome: "combined", owners });
 export const ACCEPTED: Outcome = { outcome: "accepted automatically" };
 export const SENT_BACK: Outcome = { outcome: "sent back" };
 export const COUNTS: Outcome = { outcome: "answer counts" };
+export const MAY_GO_TO_MAIN: Outcome = { outcome: "may go to main" };
+export const UNDONE: Outcome = { outcome: "undone on rf/integration" };
 export const SENT: Outcome = { outcome: "sent to GitHub" };
 export const SENT_FILTERED: Outcome = { outcome: "sent to GitHub without the protected files" };
 

@@ -1208,6 +1208,11 @@ export type DecisionAction =
   | { type: "apply_proposal"; proposalId: string }
   | { type: "policy_change"; patch: Record<string, unknown>; requestedByUserId: string }
   | { type: "record_only"; topic: "merge" | "deploy"; sessionId?: string }
+  /**
+   * Combined work that waits before `main` for the owner's yes (lib/must-ask/main-door.ts). `main` and `tip`: the two
+   * commits compared when it was asked. `files`: the files of its effects. `culprits`: the merges that brought them in.
+   */
+  | { type: "record_only"; topic: "main_door"; main: string; tip: string; files: string[]; culprits: string[] }
   /** Later slices wait for one that will not be merged; carried out by lib/autonomy/slice-order.ts. `taskIds`: the waiting ones. */
   | { type: "record_only"; topic: "earlier_slice"; sessionId: string; fromTaskId: string; skip: SkippedSlice[]; taskIds: string[] }
   /** Items the owners disagree about that involve a hard stop (lib/workflows/owners-review). */

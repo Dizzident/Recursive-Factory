@@ -124,7 +124,6 @@ export const PLACES: readonly Place[] = [
   { path: "lib/integration-review.ts", name: "reviewMergedChange", item: "rules", about: "when combined work is held for a person", logs: true },
   { path: "lib/integration.ts", name: "answerIntegrationReview", item: "rules", about: "when combined work is held for a person", logs: true },
   { path: "lib/integration.ts", name: "MUST_BE_REACCEPTED", item: "rules", about: "when combined work is held for a person" },
-  { path: "lib/autonomy/finished-work.ts", name: "mustAskOf", item: "rules", about: "how finished work is checked for what always needs you", logs: true },
   { path: "lib/autonomy/finished-work.ts", name: "reviewRecordOf", item: "rules", about: "when combined work needs no other look", logs: true },
   { path: "lib/autonomy/acceptance-carry.ts", name: "acceptanceCarry", item: "rules", about: "when an earlier yes counts for changed work" },
   { path: "lib/autonomy/acceptance-carry.ts", name: "latestAcceptance", item: "rules", about: "when an earlier yes counts for changed work" },
@@ -170,7 +169,6 @@ export const isWholeFile = (path: string) => WHOLE_FILES.some((entry) => entry.p
 /** Guards whose answer decides: what is done with it must stay. `told`: also what the guard is asked about. */
 export const GUARD_ANSWERS: ReadonlyArray<{ call: string; item: MustAskItem; what: string; told?: boolean }> = [
   { call: "openMustAsk", item: "rules", what: "The app could go on with work although it does something that always needs you.", told: true },
-  { call: "mustAskOf", item: "rules", what: "The app could go on with work although it does something that always needs you.", told: true },
   { call: "leftForOwner", item: "rules", what: "The app could take a change to its approval rules as settled by the owners although they did not all say that it is harmless.", told: true },
   { call: "settledByOwners", item: "rules", what: "The app could take a change to its approval rules as settled by the owners although they did not all say that it is harmless.", told: true },
   { call: "markAccepted", item: "rules", what: "The app could take another account's yes for a person's.", told: true },
@@ -197,6 +195,9 @@ export const GUARD_CALLS: ReadonlyArray<{ call: string; item: MustAskItem; what:
   { call: "mayReaccept", item: "rules", what: "An account that is not a person's could accept work again that was stopped before." },
   { call: "canAnswerDecision", item: "rules", what: "The app would check less often who answers a question." },
   { call: "raiseDeployQuestion", item: "rules", what: "The app would no longer ask you about an update that opens it to more places." },
+  { call: "takesEffectAtMerge", item: "rules", what: "The app could combine work whose effect takes hold before any deploy without asking you first." },
+  { call: "raiseMainDoorQuestions", item: "rules", what: "The app would no longer ask you about combined work that waits before it goes live." },
+  { call: "applyRequestedReverts", item: "rules", what: "The app would no longer undo combined work you said should not go live." },
   { call: "assertNoForcedPush", item: "history", what: "The app could overwrite what is on GitHub instead of adding to it." },
   { call: "backUpBeforeUpgrade", item: "deletion", what: "The app would stop making a backup before it converts its data." },
   { call: "guardUpgradeStep", item: "deletion", what: "The app would stop checking whether a data conversion deletes records." }

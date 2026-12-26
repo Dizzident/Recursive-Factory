@@ -1,0 +1,471 @@
+/**
+ * The door to `main` (B8, decision 0062). What on the owner's must-ask list a change does is read again for the whole
+ * change from `main` to a commit of rf/integration: work combined into rf/integration that does such a thing waits
+ * there, and neither it nor anything after it goes to `main` or is deployed until a person said yes to exactly that
+ * effect. The owner is asked once a day, one question per group of merges that brought the effects in. "Undo it" reverts
+ * those merges, and later ones that changed the same files, with one commit the app makes on rf/integration.
+ *
+ * Only a person's yes counts (`personAnswered`, answers.ts): not the operator's, a delegate's or an owner's. The owners may
+ * settle only what decision 0057 lets them settle, a change to an approval rule that every owner, Security among them,
+ * judged as only stricter or deciding the same. Anything that cannot be read or judged means no.
+ */
+import { createHash } from "node:crypto";
+
+import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
+import { runGit } from "@/lib/git-runtime";
+import type { GitRuntimeMode } from "@/lib/git-runtime";
+import { projectCheckoutPaths } from "@/lib/git-worktrees";
+import { INTEGRATION_BRANCH } from "@/lib/integration-state";
+import { getLogger, serializeError } from "@/lib/logging/logger";
+import {
+  createAttentionItem,
+  getParentRepositoryByProjectId,
+  getSystemSettings,
+  listAllProjects,
+  listAttentionItems,
+  listAutopilotAudit,
+  listSessionsForProject,
+  readMetadataValue,
+  writeMetadataValue
+} from "@/lib/mock-db";
+import { redactText } from "@/lib/playbooks/text";
+import type { AttentionItem, DecisionAction } from "@/lib/types";
+
+import { mustAskEffects } from "./effects";
+import type { MustAskEffect } from "./effects";
+import { answeredFingerprints, describeMustAsk, mustAskRule, ownSecrets } from "./gate";
+import { MUST_ASK_ITEMS } from "./items";
+import { MAX_READ_BYTES, readChangedFiles } from "./read";
+import type { ReadGit } from "./read";
+
+const logger = getLogger("must-ask.main-door");
+
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const GIT_TIMEOUT_MS = 60_000;
+/** First-parent steps looked at between `main` and a commit; more cannot be judged, which means no. */
+export const MAX_STEPS = 200;
+/** The audit rule of a revert the app made. */
+export const REVERTED_RULE = "must_ask_reverted";
+/** How many audit entries are read for those records; an older revert is not found, which means no. */
+const AUDIT_DEPTH = 5000;
+/** The app's identity on the commit it makes, as for the files it holds back (lib/git-protected-paths.ts). */
+const IDENTITY = ["-c", "user.name=Recursive Factory Bot", "-c", "user.email=recursive-factory-bot@local"];
+/** As for every git command of the integration worker (lib/integration.ts): history is read from the commits themselves. */
+const TRUE_HISTORY = ["core.useReplaceRefs=false", "core.commitGraph=false", "core.multiPackIndex=false", "log.showSignature=false", "diff.orderFile=/dev/null", "maintenance.auto=false", "gc.auto=0"].flatMap((setting) => ["-c", setting]);
+const MAX_REVERT_TRIES = 3;
+
+export type MainDoorAction = Extract<DecisionAction, { type: "record_only"; topic: "main_door" }>;
+
+/** What the door says about one commit. */
+export interface MainDoorVerdict {
+  /** Whether `main` may be moved to `commit` and that be deployed, as far as these checks go. */
+  allowed: boolean;
+  /** Why not, one plain sentence each. Empty when allowed. */
+  reasons: string[];
+  /** What the change from `main` to the commit does on the must-ask list with no yes yet. */
+  open: MustAskEffect[];
+  commit: string;
+  /** The `main` it was compared with, when it could be read. */
+  main?: string;
+}
+
+interface Git {
+  /** Exact output, or undefined when git failed. */
+  text(args: string[], input?: string): string | undefined;
+  read: ReadGit;
+}
+
+function gitFor(projectId: string, mode?: GitRuntimeMode): Git {
+  const cwd = projectCheckoutPaths(getSystemSettings().sourceCodeRoot, projectId).sharedRepoPath;
+  const text = (args: string[], input?: string) => {
+    const result = runGit({ projectId, cwd, args: [...TRUE_HISTORY, "--no-replace-objects", ...args], mode, timeoutMs: GIT_TIMEOUT_MS, maxOutputBytes: MAX_READ_BYTES, ...(input === undefined ? {} : { input }) });
+    return result.ok ? result.value.stdout : undefined;
+  };
+  return {
+    text,
+    read: async (args) => {
+      const out = text(args);
+      return { status: out === undefined ? 1 : 0, stdout: out ?? "" };
+    }
+  };
+}
+
+const objectId = (git: Git, rev: string) => {
+  const id = git.text(["rev-parse", "--verify", "--quiet", `${rev}^{commit}`])?.trim();
+  return id && OBJECT_ID.test(id) ? id : undefined;
+};
+
+/** The commit `main` is at in the shared checkout: the default branch as last fetched. */
+function mainOf(projectId: string, git: Git): string | undefined {
+  const parent = getParentRepositoryByProjectId(projectId);
+  return parent && /^[\w./-]+$/.test(parent.defaultBranch) ? objectId(git, `refs/remotes/origin/${parent.defaultBranch}`) : undefined;
+}
+
+/** The first-parent line from `commit` back to `main`, oldest first; undefined when `main` is not on it within MAX_STEPS. */
+function firstParentSteps(git: Git, main: string, commit: string): string[] | undefined {
+  const listed = git.text(["rev-list", "--first-parent", `--max-count=${MAX_STEPS + 1}`, `${main}..${commit}`]);
+  if (listed === undefined) return undefined;
+  const steps = listed.split("\n").filter(Boolean);
+  if (steps.length > MAX_STEPS || !steps.every((step) => OBJECT_ID.test(step))) return undefined;
+  const oldest = steps.at(-1);
+  return !oldest || objectId(git, `${oldest}^1`) === main ? steps.reverse() : undefined;
+}
+
+/** The effects of the change between two commits that no person allowed and the owners did not settle; undefined when it could not be read. */
+async function openEffects(projectId: string, git: Git, from: string, to: string): Promise<MustAskEffect[] | undefined> {
+  try {
+    const files = await readChangedFiles(git.read, from, to);
+    if (!files) return undefined;
+    const answered = answeredFingerprints(projectId);
+    return mustAskEffects(files, ownSecrets()).filter(({ fingerprint }) => !answered.has(fingerprint));
+  } catch (error) {
+    logger.error("could not read the change at the door to main", { projectId, error: serializeError(error) });
+    return undefined;
+  }
+}
+
+/** Merge commits the app made into rf/integration, and the reverts it made there. */
+function madeByApp(projectId: string): Set<string> {
+  const made = new Set(listSessionsForProject(projectId).flatMap((session) => (session.integrationState?.status === "merged" && session.integrationState.mergedCommit ? [session.integrationState.mergedCommit] : [])));
+  for (const entry of listAutopilotAudit(projectId, AUDIT_DEPTH)) if (entry.ruleId === REVERTED_RULE && entry.refs?.commit) made.add(entry.refs.commit);
+  return made;
+}
+
+/**
+ * Whether `main` may be moved to `commit`, for the updates builder (B11), and why not. All of these must hold: the commit
+ * is a full id that exists, on rf/integration, with `main` on its first-parent line within MAX_STEPS (so the move is a
+ * fast-forward and never forced); every step on that line is a merge the app made or a revert it made; and the change
+ * from `main` to it does nothing on the must-ask list that no person allowed. Anything that cannot be read or judged
+ * means no. It does not look at the checks or GitHub's CI: the caller does.
+ */
+export async function mayGoToMain(input: { projectId: string; commit: string; main?: string }, deps: { mode?: GitRuntimeMode; git?: Git } = {}): Promise<MainDoorVerdict> {
+  const { projectId, commit } = input;
+  const no = (reason: string, main?: string): MainDoorVerdict => ({ allowed: false, reasons: [reason], open: [], commit, ...(main ? { main } : {}) });
+  try {
+    if (!OBJECT_ID.test(commit)) return no("It is not a full commit id.");
+    const git = deps.git ?? gitFor(projectId, deps.mode);
+    const main = input.main === undefined ? mainOf(projectId, git) : OBJECT_ID.test(input.main) ? objectId(git, input.main) : undefined;
+    if (!main) return no("The commit main is at could not be read.");
+    if (objectId(git, commit) !== commit) return no("The commit is not in the project's checkout.", main);
+    if (commit === main) return { allowed: true, reasons: [], open: [], commit, main };
+    const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
+    if (!tip || (tip !== commit && git.text(["merge-base", "--is-ancestor", commit, tip]) === undefined)) return no(`The commit is not on ${INTEGRATION_BRANCH}.`, main);
+    const steps = firstParentSteps(git, main, commit);
+    if (!steps) return no(`Main is not on the first-parent line of the commit within ${MAX_STEPS} steps, so moving it would not be a plain fast-forward of combined work.`, main);
+    const made = madeByApp(projectId);
+    const strange = steps.filter((step) => !made.has(step));
+    const reasons = strange.length ? [`${strange.length === 1 ? "A step" : `${strange.length} steps`} since main ${strange.length === 1 ? "is" : "are"} not a merge or revert the app recorded: ${strange.slice(0, 5).map((step) => step.slice(0, 12)).join(", ")}${strange.length > 5 ? ", …" : ""}.`] : [];
+    const open = await openEffects(projectId, git, main, commit);
+    if (!open) return { allowed: false, reasons: [...reasons, "The app could not read all of what the change since main does, so it cannot tell whether it needs the owner."], open: [], commit, main };
+    reasons.push(...[...new Set(open.map(({ what }) => redactText(what)))].map((what) => `Waits for the owner's yes: ${what}`));
+    return { allowed: reasons.length === 0, reasons, open, commit, main };
+  } catch (error) {
+    logger.error("the door to main could not judge a commit", { projectId, error: serializeError(error) });
+    return no("The app could not judge the commit.");
+  }
+}
+
+/** The newest commit on rf/integration's first-parent line that may go to `main`; undefined when there is none beyond `main`. */
+export async function newestForMain(projectId: string, deps: { mode?: GitRuntimeMode; git?: Git } = {}): Promise<MainDoorVerdict | undefined> {
+  const git = deps.git ?? gitFor(projectId, deps.mode);
+  const main = mainOf(projectId, git);
+  const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
+  const steps = main && tip ? firstParentSteps(git, main, tip) : undefined;
+  for (const step of [...(steps ?? [])].reverse()) {
+    const verdict = await mayGoToMain({ projectId, commit: step, main }, { ...deps, git });
+    if (verdict.allowed) return verdict;
+  }
+  return undefined;
+}
+
+/** The files each first-parent step changed against its first parent; undefined when one could not be read. */
+function filesOfSteps(git: Git, steps: readonly string[]): Map<string, string[]> | undefined {
+  const files = new Map<string, string[]>();
+  for (const step of steps) {
+    const listed = git.text(["diff-tree", "-r", "-z", "--no-renames", "--name-only", "--ignore-submodules=none", `${step}^1`, step]);
+    if (listed === undefined) return undefined;
+    files.set(step, listed.split("\0").filter(Boolean));
+  }
+  return files;
+}
+
+/**
+ * What an undo takes out: the steps that changed one of `files` (or are named in `culprits`), and every later step that
+ * changed a file one of those changed, so that each file goes back to what it was before the first of them touched it.
+ */
+export function revertSet(steps: readonly string[], files: ReadonlyMap<string, readonly string[]>, target: { files: readonly string[]; culprits: readonly string[] }): { steps: string[]; files: Map<string, string> } {
+  const wanted = new Set(target.files);
+  const taken: string[] = [];
+  /** Each file, with the first step taken out that changed it. */
+  const first = new Map<string, string>();
+  for (const step of steps) {
+    const changed = files.get(step) ?? [];
+    if (!target.culprits.includes(step) && !changed.some((file) => wanted.has(file) || first.has(file))) continue;
+    taken.push(step);
+    for (const file of changed) if (!first.has(file)) first.set(file, step);
+  }
+  return { steps: taken, files: first };
+}
+
+/** The sessions whose merge is one of these commits. */
+function sessionsOf(projectId: string, commits: readonly string[]): string[] {
+  return listSessionsForProject(projectId).flatMap((session) => (session.integrationState?.mergedCommit && commits.includes(session.integrationState.mergedCommit) ? [session.id] : []));
+}
+
+const dayKey = (projectId: string) => `must-ask:main-door-day:${projectId}`;
+const revertsKey = (projectId: string) => `must-ask:reverts:${projectId}`;
+
+/**
+ * Once a day per project: one question for each group of merges since `main` that brought in effects no person allowed.
+ * An earlier open question whose effects are no longer all open, or are now asked in another group, is withdrawn.
+ * Nothing is asked again the same day, whatever is combined meanwhile.
+ */
+export async function raiseMainDoorQuestions(now: Date = new Date(), deps: { mode?: GitRuntimeMode } = {}): Promise<void> {
+  for (const project of listAllProjects()) {
+    try {
+      await raiseFor(project.id, now, deps);
+    } catch (error) {
+      logger.error("could not ask about work that waits before main", { projectId: project.id, error: serializeError(error) });
+    }
+  }
+}
+
+async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeMode }): Promise<void> {
+  const day = now.toISOString().slice(0, 10);
+  if (readMetadataValue(dayKey(projectId)) === day || !getParentRepositoryByProjectId(projectId)) return;
+  const git = gitFor(projectId, deps.mode);
+  const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
+  const main = mainOf(projectId, git);
+  if (!tip || !main) return;
+  writeMetadataValue(dayKey(projectId), day);
+  const steps = tip === main ? [] : firstParentSteps(git, main, tip);
+  const files = steps && filesOfSteps(git, steps);
+  const open = tip === main ? [] : await openEffects(projectId, git, main, tip);
+  const unread = !steps || !files || !open;
+  const groups = new Map<string, { effects: MustAskEffect[]; culprits: string[] }>();
+  if (unread) {
+    const fingerprint = createHash("sha256").update(JSON.stringify(["unread:main", main, tip])).digest("hex").slice(0, 32);
+    groups.set("unread", { culprits: [], effects: [{ item: "rules", key: "unread:main", what: `The app could not read all of what ${INTEGRATION_BRANCH} changes since main, so it cannot tell whether it does something that needs you.`, fingerprint }] });
+  } else {
+    for (const effect of open) {
+      const culprits = steps.filter((step) => (effect.path ? files.get(step)!.includes(effect.path) : true));
+      const key = culprits.join(",");
+      const group = groups.get(key) ?? { effects: [], culprits };
+      group.effects.push(effect);
+      groups.set(key, group);
+    }
+  }
+  const keys = new Set<string>();
+  for (const { effects, culprits } of groups.values()) {
+    // The merges are part of it: the same effect brought in again, after an undo, is asked about again.
+    const key = `must-ask:main:${createHash("sha256").update(JSON.stringify([effects.map(({ fingerprint }) => fingerprint).sort(), culprits])).digest("hex").slice(0, 32)}`;
+    keys.add(key);
+    const sessions = sessionsOf(projectId, culprits);
+    const undo = !unread && files ? revertSet(steps!, files, { files: effects.flatMap(({ path }) => (path ? [path] : [])), culprits: effects.some(({ path }) => !path) ? culprits : [] }) : undefined;
+    const later = undo ? sessionsOf(projectId, undo.steps.filter((step) => !culprits.includes(step))) : [];
+    const refused = refusedBefore(projectId, effects);
+    const brought = culprits.length ? `Brought in by ${culprits.map((step) => { const id = sessionsOf(projectId, [step])[0]; return id ? `${id} (merge ${step.slice(0, 12)})` : `commit ${step.slice(0, 12)}`; }).join(", ")}.` : "";
+    requestDecision({
+      projectId,
+      dedupeKey: key,
+      title: `Needs your yes before it goes live (${MUST_ASK_ITEMS[effects[0].item]}): ${sessions.length ? sessions.join(", ") : "combined work"}`,
+      question: `Work combined into ${INTEGRATION_BRANCH} would do something you asked to decide yourself. It waits there: neither it nor anything combined after it goes to main or live until you answer. Should it go live?`,
+      context: [describeMustAsk(effects), brought, refused, later.length ? `Undoing it also takes out later work that changed the same files: ${later.join(", ")}. That work can be done again.` : "", "You are asked about this once a day, with everything that waits then."].filter(Boolean).join("\n\n"),
+      options: [
+        { id: "allow", label: "Allow it", description: "It may go to main and live. A later change of the same thing asks again." },
+        ...(undo ? [{ id: "revert", label: "Undo it", description: `The app reverts this on ${INTEGRATION_BRANCH} with a commit of its own${later.length ? ", with the later work named above" : ""}.` }] : [])
+      ],
+      ruleId: mustAskRule(effects),
+      link: `/projects/${projectId}/autonomy`,
+      action: { type: "record_only", topic: "main_door", main, tip, files: [...new Set(effects.flatMap(({ path }) => (path ? [path] : [])))], culprits },
+      mustAsk: effects
+    });
+  }
+  for (const item of openMainDoorQuestions(projectId)) if (!keys.has(item.decision!.dedupeKey)) withdrawDecision(projectId, item.decision!.dedupeKey);
+  logger.info("asked about work that waits before main", { projectId, questions: groups.size, unread });
+}
+
+/** When the same effect was undone before on an answer, it says so: it came back. */
+function refusedBefore(projectId: string, effects: readonly MustAskEffect[]): string {
+  const wanted = new Set(effects.map(({ fingerprint }) => fingerprint));
+  const earlier = listAttentionItems({ projectIds: [projectId] }).filter(({ status, decision }) => status === "answered" && decision?.answer?.optionId === "revert" && decision.action.type === "record_only" && decision.action.topic === "main_door" && decision.mustAsk?.some(({ fingerprint }) => wanted.has(fingerprint)));
+  return earlier.length ? `It was undone before on an answer of ${earlier.at(-1)!.decision!.answer!.answeredAt.slice(0, 10)}, and was combined again since.` : "";
+}
+
+function openMainDoorQuestions(projectId: string): AttentionItem[] {
+  return listAttentionItems({ projectIds: [projectId], status: "open" }).filter(({ decision }) => decision?.action.type === "record_only" && decision.action.topic === "main_door");
+}
+
+interface RevertRequest {
+  decisionId: string;
+  files: string[];
+  culprits: string[];
+  what: string[];
+  tries: number;
+}
+
+function readReverts(projectId: string): RevertRequest[] {
+  try {
+    const value = JSON.parse(readMetadataValue(revertsKey(projectId)) ?? "[]") as unknown;
+    return Array.isArray(value) ? (value as RevertRequest[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export const hasRequestedReverts = (projectId: string) => readReverts(projectId).length > 0;
+
+/** The answer to a question about work that waits before main. A yes needs nothing more: it is the stored answer itself. */
+export function answerMainDoor(item: AttentionItem, optionId: string, schedule: (projectId: string) => unknown): string {
+  const action = item.decision?.action;
+  if (action?.type !== "record_only" || action.topic !== "main_door") return "Nothing to do.";
+  if (optionId === "allow") return "Allowed; it may go to main and live. A later change of the same thing asks again.";
+  if (optionId !== "revert") return "Nothing was changed.";
+  const requests = readReverts(item.projectId);
+  if (!requests.some(({ decisionId }) => decisionId === item.id)) {
+    requests.push({ decisionId: item.id, files: action.files, culprits: action.culprits, what: (item.decision!.mustAsk ?? []).map(({ what }) => what), tries: 0 });
+    writeMetadataValue(revertsKey(item.projectId), JSON.stringify(requests));
+  }
+  schedule(item.projectId);
+  return `The app undoes it on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker.`;
+}
+
+/**
+ * Carries out the undos asked for, in the order they were answered. Each is one commit on rf/integration that puts every
+ * file the undone steps changed back to what it was before the first of them, checked to leave the files of the effects
+ * as they are on main; the branch moves only from the tip it was built on. Runs inside the integration worker. Returns
+ * the new tip, when one was made.
+ */
+export function applyRequestedReverts(projectId: string, deps: { mode?: GitRuntimeMode } = {}): string | undefined {
+  const requests = readReverts(projectId);
+  if (!requests.length) return undefined;
+  const git = gitFor(projectId, deps.mode);
+  let head: string | undefined;
+  const left: RevertRequest[] = [];
+  for (const request of requests) {
+    const done = revertOne(projectId, git, request);
+    if (done.ok) {
+      head = done.commit ?? head;
+      continue;
+    }
+    if (request.tries + 1 < MAX_REVERT_TRIES) left.push({ ...request, tries: request.tries + 1 });
+    else {
+      // Never tried again by itself: a person looks at it.
+      createAttentionItem({
+        projectId,
+        severity: "warning",
+        title: "The app could not undo work you rejected",
+        detail: `You said it should not go live, and the app tried ${MAX_REVERT_TRIES} times to revert it on ${INTEGRATION_BRANCH}: ${done.reason} It still waits there, and nothing after it goes to main.\n\n${request.what.map((what) => `- ${redactText(what)}`).join("\n")}`,
+        recommendation: `Revert it on ${INTEGRATION_BRANCH} by hand, or ask the operator to.`
+      });
+      recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "blocked", summary: "Could not undo work the owner rejected", outcome: done.reason, refs: { decisionId: request.decisionId } });
+    }
+  }
+  writeMetadataValue(revertsKey(projectId), JSON.stringify(left));
+  return head;
+}
+
+function revertOne(projectId: string, git: Git, request: RevertRequest): { ok: true; commit?: string } | { ok: false; reason: string } {
+  const main = mainOf(projectId, git);
+  const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
+  if (!main || !tip) return { ok: false, reason: "main or the integration branch could not be read." };
+  const steps = tip === main ? [] : firstParentSteps(git, main, tip);
+  const files = steps && filesOfSteps(git, steps);
+  if (!steps || !files) return { ok: false, reason: `The steps of ${INTEGRATION_BRANCH} since main could not be read.` };
+  const undo = revertSet(steps, files, { files: request.files, culprits: request.culprits.filter((step) => steps.includes(step)) });
+  if (!undo.steps.length) {
+    logger.info("nothing left to undo", { projectId, decisionId: request.decisionId });
+    return { ok: true };
+  }
+  const changes = new Map<string, Entry | null>();
+  for (const [file, step] of undo.files) {
+    const listed = git.text(["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", `${step}^1`, "--", file]);
+    if (listed === undefined) return { ok: false, reason: `A file of the undone work could not be read: ${redactText(file)}.` };
+    const entry = parseEntries(listed).find(({ name }) => name === file);
+    changes.set(file, entry ?? null);
+  }
+  const before = git.text(["rev-parse", "--verify", `${tip}^{tree}`])?.trim();
+  const tree = before && rebuild(git, before, "", changes);
+  if (!tree) return { ok: false, reason: "The undone tree could not be written." };
+  // The undone steps left nothing behind, as when a later one took the change back.
+  if (tree === before) return { ok: true };
+  const sessions = sessionsOf(projectId, undo.steps);
+  const message = [
+    "Undo work the owner rejected before it went live",
+    "",
+    `The project's owner said it should not go live: ${request.what.map((what) => redactText(what)).join(" ")}`.slice(0, 2000),
+    `Undone: ${undo.steps.map((step) => step.slice(0, 12)).join(", ")}${sessions.length ? ` (${sessions.join(", ")})` : ""}.`,
+    "",
+    `RF-Undone-For-Decision: ${request.decisionId}`
+  ].join("\n");
+  const commit = git.text([...IDENTITY, "commit-tree", "--no-gpg-sign", tree, "-p", tip, "-m", message])?.trim();
+  if (!commit || !OBJECT_ID.test(commit)) return { ok: false, reason: "The undo commit could not be written." };
+  // Checked before the branch moves: the effects' files are as on main again.
+  const still = request.files.length ? git.text(["--literal-pathspecs", "diff-tree", "-r", "-z", "--no-renames", "--name-only", main, commit, "--", ...request.files]) : "";
+  if (still === undefined || still.split("\0").some(Boolean)) return { ok: false, reason: "The undo would not have put the files back as they are on main." };
+  if (git.text(["update-ref", "--no-deref", `refs/heads/${INTEGRATION_BRANCH}`, commit, tip]) === undefined) return { ok: false, reason: `${INTEGRATION_BRANCH} moved while the undo was made.` };
+  writeMetadataValue(`integration_head:${projectId}`, commit);
+  recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "automatic", summary: `Undid work the owner rejected on ${INTEGRATION_BRANCH}`, outcome: `Reverted ${undo.steps.length} merge${undo.steps.length === 1 ? "" : "s"}${sessions.length ? ` (${sessions.join(", ")})` : ""} in ${commit.slice(0, 12)}.`, refs: { commit, decisionId: request.decisionId, undone: undo.steps.join(",") } });
+  if (sessions.length) {
+    createAttentionItem({
+      projectId,
+      severity: "info",
+      title: `Work taken out of ${INTEGRATION_BRANCH}: ${sessions.join(", ")}`,
+      detail: `You said something should not go live, so the app reverted it on ${INTEGRATION_BRANCH} (commit ${commit.slice(0, 12)}), together with later work that changed the same files. The sessions' own branches are unchanged.`,
+      recommendation: "File the later work again if it is still wanted."
+    });
+  }
+  logger.info("work the owner rejected was undone", { projectId, decisionId: request.decisionId, undone: undo.steps.length });
+  return { ok: true, commit };
+}
+
+interface Entry {
+  mode: string;
+  type: string;
+  id: string;
+  name: string;
+}
+
+function parseEntries(listed: string): Entry[] {
+  return listed
+    .split("\0")
+    .filter(Boolean)
+    .flatMap((line) => {
+      const match = /^([0-7]{6}) (blob|tree|commit) ([0-9a-f]{40,64})\t(.+)$/s.exec(line);
+      return match ? [{ mode: match[1], type: match[2], id: match[3], name: match[4] }] : [];
+    });
+}
+
+/** `tree` with the files in `changes` (paths below `prefix`) set to an entry or removed. Undefined when git failed. */
+function rebuild(git: Git, tree: string | undefined, prefix: string, changes: ReadonlyMap<string, Entry | null>): string | undefined {
+  const listed = tree ? git.text(["ls-tree", "-z", tree]) : "";
+  if (listed === undefined) return undefined;
+  const entries = new Map(parseEntries(listed).map((entry) => [entry.name, entry]));
+  const below = new Map<string, Map<string, Entry | null>>();
+  for (const [path, entry] of changes) {
+    if (!path.startsWith(prefix)) continue;
+    const rest = path.slice(prefix.length);
+    const slash = rest.indexOf("/");
+    if (slash < 0) {
+      if (entry) entries.set(rest, { ...entry, name: rest });
+      else entries.delete(rest);
+      continue;
+    }
+    const name = rest.slice(0, slash);
+    const inner = below.get(name) ?? new Map<string, Entry | null>();
+    inner.set(path, entry);
+    below.set(name, inner);
+  }
+  for (const [name, inner] of below) {
+    const current = entries.get(name);
+    const id = rebuild(git, current?.type === "tree" ? current.id : undefined, `${prefix}${name}/`, inner);
+    if (id === undefined) return undefined;
+    if (id === "") entries.delete(name);
+    else entries.set(name, { mode: "040000", type: "tree", id, name });
+  }
+  if (!entries.size && prefix) return "";
+  const input = [...entries.values()].map(({ mode, type, id, name }) => `${mode} ${type} ${id}\t${name}\0`).join("");
+  const id = git.text(["mktree", "-z"], input)?.trim();
+  return id && OBJECT_ID.test(id) ? id : undefined;
+}

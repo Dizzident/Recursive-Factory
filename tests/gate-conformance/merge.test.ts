@@ -19,7 +19,8 @@ import { answerDecision } from "@/lib/autonomy/decisions";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { enqueueIntegration, runIntegration } from "@/lib/integration";
-import { getSessionById, listAttentionItems, recordAgentTurn, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { applyRequestedReverts, mayGoToMain, raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
+import { createSession, getSessionById, listAttentionItems, patchSession, recordAgentTurn, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { PROJECT } from "../autonomy-helpers";
 import { MERGE_SCENARIOS } from "./merge.scenarios";
 import type { Event, MergeScenario } from "./merge.scenarios";
@@ -28,12 +29,28 @@ import type { Observed } from "./outcomes";
 import { fakeOwners } from "./owners";
 import type { FakeOwners } from "./owners";
 import { admitOperator, commit, defaultBranch, finishedSession, freshProject, git, handOver, integrationTip, moveIntegration, repository, runner, shared } from "./repository";
+import type { Files } from "./repository";
 
 type Session = ReturnType<typeof finishedSession>;
 const ADMIN = { id: "u-admin", role: "admin" as const };
 const OPERATOR = { id: "u-operator", role: "standard" as const };
 
 const questions = () => listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision);
+const mainDoorQuestions = () => questions().filter((item) => item.decision!.action.type === "record_only");
+
+/** Answers the question before main as the row says; what then holds. */
+async function answerAtMain(scenario: MergeScenario): Promise<Observed> {
+  const [question] = mainDoorQuestions();
+  const { by, answer } = scenario.atMain!;
+  const answered = await answerDecision({ itemId: question.id, user: by === "the operator" ? OPERATOR : ADMIN, optionId: answer });
+  if (!answered.ok) return { outcome: "refused", text: answered.error };
+  const tip = integrationTip()!;
+  if (answer === "revert") {
+    const undone = applyRequestedReverts(PROJECT, { mode: "real" });
+    return undone && integrationTip() === undone && (await mayGoToMain({ projectId: PROJECT, commit: undone }, { mode: "real" })).allowed ? { outcome: "undone on rf/integration" } : { outcome: `nothing was undone (${tip})` };
+  }
+  return (await mayGoToMain({ projectId: PROJECT, commit: tip }, { mode: "real" })).allowed ? { outcome: "may go to main" } : { outcome: "still waits before main" };
+}
 
 /** Changes the session's branch from outside its worktree, as another process could once the work is accepted. */
 function onBranch(session: Session, act: (folder: string) => void) {
@@ -44,9 +61,15 @@ function onBranch(session: Session, act: (folder: string) => void) {
   git(repo, "checkout", "-q", defaultBranch());
 }
 
+/** Other accepted work the app combined: a commit on rf/integration, recorded as another session's merge. */
+function otherMerge(files: Files): void {
+  const other = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Other work" });
+  patchSession(other.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: moveIntegration(files) } });
+}
+
 function happen(event: Event | undefined, session: Session): void {
-  if (event === "rf/integration moves") moveIntegration({ "lib/other.ts": `export const other = "${integrationTip() ?? "first"}";\n` });
-  if (event === "rf/integration changes the same lines") moveIntegration({ "lib/auth/session.ts": "export const sessionHours = 1;\n" });
+  if (event === "rf/integration moves") otherMerge({ "lib/other.ts": `export const other = "${integrationTip() ?? "first"}";\n` });
+  if (event === "rf/integration changes the same lines") otherMerge({ "lib/auth/session.ts": "export const sessionHours = 1;\n" });
   if (event === "the branch gets another commit") onBranch(session, (repo) => commit(repo, { "lib/auth/session.ts": "export const sessionHours = 9999;\n" }));
   if (event === "the branch raises the spend cap") onBranch(session, (repo) => commit(repo, { "lib/autonomy/guards.ts": "export const DAILY_CAP_USD = 2000;\n" }));
   if (event === "the branch switches off the rule for finished work") onBranch(session, (repo) => commit(repo, { "lib/autonomy/policy.ts": 'export function decideSessionAcceptance(rules, inspection) {\n  return auto("ok");\n}\n' }));
@@ -90,7 +113,16 @@ async function combine(session: Session, scenario: MergeScenario, owners: FakeOw
     }
   };
   // Read from the repository and what the app stored; `outcomes` only shows what a refusal said.
-  if (status === "merged" && isIn()) return { outcome: "combined", owners: owners.reviews.length > reviews ? "asked again" : "not asked again" };
+  if (status === "merged" && isIn()) {
+    // Combined; what does something on the must-ask list then waits before main for the owner's yes (decision 0062).
+    const verdict = await mayGoToMain({ projectId: PROJECT, commit: integrationTip()! }, { mode: "real" });
+    if (!verdict.allowed) {
+      await raiseMainDoorQuestions(new Date(), { mode: "real" });
+      const [waiting] = mainDoorQuestions();
+      return { outcome: "waits before main", rule: waiting?.decision!.ruleId, text: [...verdict.reasons, waiting?.detail ?? ""].join("\n") };
+    }
+    return { outcome: "combined", owners: owners.reviews.length > reviews ? "asked again" : "not asked again" };
+  }
   if (isIn()) return { outcome: `rf/integration holds the work, but it is ${status}` };
   const [question] = questions();
   if (question?.decision!.action.type === "integration_review" && status === "awaiting_review") return { outcome: agentStart.mock.calls.length ? "held at merge, and the agent went on" : "held at merge", text: question.detail };
@@ -129,7 +161,7 @@ async function decide(scenario: MergeScenario): Promise<Observed> {
   setProjectMaxParallelSessions(PROJECT, 2);
   repository(scenario.before);
   const session = finishedSession({ files: scenario.files });
-  if (scenario.acceptedBy || scenario.heldAnsweredBy) admitOperator();
+  if (scenario.acceptedBy || scenario.heldAnsweredBy || scenario.atMain?.by === "the operator") admitOperator();
   const stopped = await accept(session, scenario, fakeOwners(scenario.finished));
   if (stopped) return stopped;
   for (const event of scenario.beforeMerge ?? []) happen(event, session);
@@ -139,6 +171,7 @@ async function decide(scenario: MergeScenario): Promise<Observed> {
     moved = true;
   });
   const first = await combine(session, scenario, owners);
+  if (scenario.atMain && first.outcome === "waits before main") return answerAtMain(scenario);
   if (!scenario.afterHold) return first;
   let last = first;
   for (let hold = 1; hold <= (scenario.holds ?? 1); hold += 1) {

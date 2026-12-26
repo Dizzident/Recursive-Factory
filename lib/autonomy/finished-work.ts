@@ -16,7 +16,10 @@ import type { ProfileItem } from "@/lib/developer-profile";
 import { buildHandBackMessage, handBackDetail, INTEGRATION_BRANCH, isCommitId, isHandedBack } from "@/lib/integration-state";
 import { handBackBranch, refreshHandBack } from "@/lib/integration-handback";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
-import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, readJudgedChange, recordSecurityChanges, securityReviewOf } from "@/lib/playbooks/owner-review";
+import { openMustAsk } from "@/lib/must-ask/gate";
+import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
+import { MAX_READ_BYTES } from "@/lib/must-ask/read";
+import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, ownersToSettle, readJudgedChange, recordSecurityChanges, securityReviewOf } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -863,6 +866,8 @@ export async function concludeFinishedTurn(
     }
   }
 
+  // What it does on the must-ask list is asked at the merge or at the door to main (B8, decision 0062), never here.
+  if (inspection.commitsAhead > 0 && review.status === "approved") await settleMustAsk(getSessionById(sessionId)!, inspection, review, deps);
   profile = await checkDeveloperProfile(getSessionById(sessionId)!, inspection, deps);
 
   let ownerNote = "";
@@ -1101,6 +1106,26 @@ export async function concludeFinishedTurn(
   closeTakenOver(item, sessionId);
   log.info("finished work needs a decision", { decisionId: item.id, created, rule: gate.ruleId });
   return { action: "asked", sessionId, decisionId: item.id, created, gate, inspection };
+}
+
+/**
+ * The owners may settle a change to an approval rule on the commit they judged (decision 0057, settle.ts): it is then on the
+ * day's list, and counts as settled wherever the very same effect comes up, at the merge or at the door to main. Nothing
+ * is asked here either way. Measured on the commit the checks ran on.
+ */
+async function settleMustAsk(session: Session, inspection: CheckoutInspection, review: Extract<OwnerGateResult, { status: "approved" }>, deps: FinishedWorkDeps): Promise<void> {
+  const runner = deps.runner ?? defaultCheckoutRunner;
+  try {
+    const judged = review.judged ?? (await readJudgedChange(session.id, runner));
+    if (!judged || judged.commit !== inspection.commit) return;
+    const git = (args: string[]) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args, timeoutMs: GIT_TIMEOUT_MS, maxStdoutBytes: MAX_READ_BYTES });
+    const change = { from: judged.from, to: judged.commit };
+    const mustAsk = await openMustAsk(session, git, change);
+    const question = mustAsk.length ? await settleQuestion(session, git, change) : undefined;
+    if (question) leftForOwner({ session, mustAsk, question, owners: ownersToSettle(session.projectId, question.files), decisions: review.decisions, where: "Finished work" });
+  } catch (error) {
+    logger.warn("could not let the owners settle a change to an approval rule", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
+  }
 }
 
 /** Whether an earlier acceptance of this session counts for this turn's commit; undefined when there is none. */

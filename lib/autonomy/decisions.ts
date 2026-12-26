@@ -95,9 +95,9 @@ export function requestDecision(draft: DecisionDraft): { item: AttentionItem; cr
       options: draft.options,
       ruleId: draft.ruleId,
       dedupeKey: draft.dedupeKey,
-      // Nothing else waits for what only the owner may decide, so those questions come together, one group a day.
-      // A stopped update is asked about at once.
-      batchId: draft.ruleId.startsWith("must_ask:") && draft.action.type !== "record_only" ? `${batchIdFor(draft.projectId, "digest")}:must-ask` : batchIdFor(draft.projectId, delivery),
+      // Nothing else waits for what only the owner may decide, so those questions come together, one group a day, also
+      // the daily one about work that waits before main. A stopped update is asked about at once.
+      batchId: draft.ruleId.startsWith("must_ask:") && (draft.action.type !== "record_only" || draft.action.topic === "main_door") ? `${batchIdFor(draft.projectId, "digest")}:must-ask` : batchIdFor(draft.projectId, delivery),
       action: draft.action,
       ...(draft.mustAsk?.length ? { mustAsk: draft.mustAsk } : {}),
       ...(draft.taskTexts ? { taskTexts: draft.taskTexts } : {})
