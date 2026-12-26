@@ -108,7 +108,7 @@ import type {
   PlaybookEffort,
   RoleModelSetting
 } from "@/lib/types";
-import { MAX_ATTENTION_VERSION_CHARS } from "@/lib/types";
+import { MAX_ATTENTION_VERSION_CHARS, type DelegateProposal } from "@/lib/types";
 import { allowedTaskActions } from "@/lib/improvement-actions";
 
 import { emitWorkflowSignal } from "@/lib/workflows/signals";
@@ -5120,6 +5120,9 @@ function deletePlaybookDataForProject(projectId: string): void {
   for (const item of listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).filter((row) => row.projectId === projectId)) {
     deleteRecord(TYPE_ATTENTION_ITEM, item.id);
   }
+  for (const proposal of listDelegateProposals(projectId)) {
+    deleteDelegateProposal(proposal.id);
+  }
   for (const usage of listRecords<ClaudeUsageRecord>(TYPE_CLAUDE_USAGE).filter((row) => row.projectId === projectId)) {
     deleteRecord(TYPE_CLAUDE_USAGE, usage.id);
   }
@@ -6896,6 +6899,44 @@ export function pageRepositories(scope: ListScope, projectId: string, filters: L
     ]
   };
   return pageSegments([segment], page, (row) => toProjectRepository(row as Parameters<typeof toProjectRepository>[0]));
+}
+
+// --- The delegate's trial (lib/delegate): its switch and its proposals. A proposal is never an answer. ---
+
+const TYPE_DELEGATE_PROPOSAL = "delegate_proposal";
+export const ONLY_PERSON_SETS_DELEGATE = "Only a person can switch the assistant's trial on or off.";
+
+/** Switches the trial on or off. It spends money, so the check that a person asks is here, where every caller passes. */
+export function setDelegateTrial(projectId: string, on: boolean, userId: string): { ok: true; project: Project } | { ok: false; error: string } {
+  if (!isActivePerson(userId)) return { ok: false, error: ONLY_PERSON_SETS_DELEGATE };
+  const project = getProjectById(projectId);
+  if (!project) return { ok: false, error: "Project does not exist." };
+  const timestamp = new Date().toISOString();
+  const updated: Project = { ...project, delegateTrial: { on: on === true, updatedAt: timestamp, updatedByUserId: userId }, updatedAt: timestamp };
+  upsertRecord(TYPE_PROJECT, projectId, updated);
+  return { ok: true, project: updated };
+}
+
+/**
+ * Every stored proposal, those for open questions included. Only lib/delegate reads this: a page shows
+ * `settledProposals` (lib/delegate/agreement.ts), so that nobody sees a proposal before answering.
+ */
+export function listDelegateProposals(projectId: string): DelegateProposal[] {
+  return listRecords<DelegateProposal>(TYPE_DELEGATE_PROPOSAL).filter((row) => row.projectId === projectId);
+}
+
+/** One record per question. The kind of account that proposed is written here, whatever the caller passes. */
+export function saveDelegateProposal(input: Omit<DelegateProposal, "id" | "proposedByKind" | "createdAt" | "updatedAt">): DelegateProposal {
+  const id = `dp-${input.decisionId}`;
+  const timestamp = new Date().toISOString();
+  const createdAt = getRecord<DelegateProposal>(TYPE_DELEGATE_PROPOSAL, id)?.createdAt ?? timestamp;
+  const saved: DelegateProposal = { ...input, id, proposedByKind: "delegate", createdAt, updatedAt: timestamp };
+  upsertRecord(TYPE_DELEGATE_PROPOSAL, id, saved);
+  return saved;
+}
+
+export function deleteDelegateProposal(id: string): void {
+  deleteRecord(TYPE_DELEGATE_PROPOSAL, id);
 }
 
 export function resetDatabaseForTests(): void {

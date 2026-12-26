@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { AutopilotActivity } from "@/components/autopilot-activity";
+import { DelegateTrial } from "@/components/delegate-trial";
 import { ListFilters, type RawParams } from "@/components/list-filters";
 import { ListPager } from "@/components/list-pager";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
@@ -16,12 +17,13 @@ import {
   TASK_DISPATCH_TYPES
 } from "@/lib/autonomy/policy";
 import { canChangePolicy, isPolicyPreset, loadPolicy } from "@/lib/autonomy/policy-store";
+import { isDelegateTrialOn } from "@/lib/delegate/trial";
 import { getDispatchPause } from "@/lib/dispatch/pause";
 import { LIST_SPECS, parseListParams } from "@/lib/list-query";
 import { memberScope } from "@/lib/list-scope";
 import { getProjectById, getProjectMaxParallelSessions, getSystemSettings, listUsers, pageAuditEntries } from "@/lib/mock-db";
 import { PARALLEL_SESSIONS_NOTE } from "@/lib/parallel/limits";
-import { savePolicyAction, saveParallelSessionsAction, setDispatchPauseAction } from "./actions";
+import { savePolicyAction, saveParallelSessionsAction, setDelegateTrialAction, setDispatchPauseAction } from "./actions";
 
 const SELECT = "rf-input";
 
@@ -37,6 +39,7 @@ export default async function AutonomyPage({
     error?: string;
     parallelSaved?: string;
     pauseSaved?: string;
+    trialSaved?: string;
     audit_type?: string;
     audit_from?: string;
     audit_to?: string;
@@ -81,7 +84,12 @@ export default async function AutonomyPage({
       {/* The message follows the stored state, so an old address cannot claim a pause that has ended. */}
       {query.pauseSaved === "pause" && pause ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">New work is paused.</p> : null}
       {query.pauseSaved === "resume" && !pause ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">New work has resumed.</p> : null}
-      {query.error === "pause_forbidden" || query.error === "invalid_pause" ? (
+      {query.trialSaved ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Assistant trial saved.</p> : null}
+      {query.error === "trial_forbidden" || query.error === "invalid_trial" ? (
+        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
+          {query.error === "trial_forbidden" ? "Only a person who is an administrator or power user of this project can start or stop the assistant trial." : "The assistant trial was not changed. Reload the page and try again."}
+        </p>
+      ) : query.error === "pause_forbidden" || query.error === "invalid_pause" ? (
         <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
           {query.error === "pause_forbidden" ? "Only an administrator of this project can pause or resume new work." : "The pause was not changed. Reload the page and try again."}
         </p>
@@ -154,6 +162,8 @@ export default async function AutonomyPage({
           <p className="text-xs text-warning">Only an administrator or power user of this project can change this.</p>
         )}
       </form>
+
+      <DelegateTrial projectId={projectId} on={isDelegateTrialOn(projectId)} mayChange={mayChange} action={setDelegateTrialAction} />
 
       {/* Read-only: the commands are fixed in `inspectCheckout` (finished work) and `mergeReviewAndCheck` (combining). */}
       <article className="rf-panel space-y-3 p-5" id="check-commands">

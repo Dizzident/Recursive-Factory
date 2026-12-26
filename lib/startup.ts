@@ -5,6 +5,7 @@ import { runClaudeAutoUpdateJob } from "@/lib/claude/auto-update-job";
 import { processBootTimeIso } from "@/lib/claude/background-jobs";
 import { failInterruptedInvestigations } from "@/lib/claude/investigation";
 import { recoverPendingReflections } from "@/lib/claude/session-reflection";
+import { offerToDelegateEverywhere } from "@/lib/delegate/trial";
 import { getDispatchController } from "@/lib/dispatch/controller";
 import { getLogger } from "@/lib/logging/logger";
 import { runDiskMaintenance } from "@/lib/maintenance/disk-maintenance";
@@ -71,6 +72,15 @@ export function ensureApplicationRuntimeStarted(): void {
       void runDiskMaintenance();
       return { status: "success", output: "started in the background" };
     }
+  });
+  // The delegate's trial (off unless a person switched it on for a project): open questions a restart left without a
+  // proposal. The calls run in the background.
+  registerJob({
+    key: "delegate_trial",
+    scheduleKind: "cron",
+    cronExpression: "*/5 * * * *",
+    isEnabled: () => true,
+    run: async () => ({ status: "success", output: `projects looked at ${offerToDelegateEverywhere()}` })
   });
   // Deletions whose cleanup failed or waited for a background job are finished here and at boot.
   registerJob({

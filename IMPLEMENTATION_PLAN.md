@@ -1322,3 +1322,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-1006: the cost summary says that runs with no recorded model are no baseline, and which models still have open tasks
 - [ ] it-1006, person: compare the reflection models again once the open tasks of the `sonnet` runs are decided
 - [ ] it-1006, separate task (protected file, so a person decides it; not queued by this line): `handBack` in `lib/integration.ts` schedules the reflection when the agent cannot be started
+
+## The delegate's trial, proposals only (operator, 2026-12-26)
+
+- [x] Proposals for routine questions, stored beside the answer, with agreement shown on the Autonomy page (`lib/delegate`, `docs/decisions/0058-delegate-trial.md`; `tests/delegate-trial.test.ts`, `tests/delegate-trial-page.test.tsx`)
+- [ ] Person: decide whether to switch the trial on, and its limits on cost
+- [ ] Person: after at least two days of the trial, decide whether the delegate may ever answer; nothing for that is built

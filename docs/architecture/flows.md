@@ -135,6 +135,16 @@ When a new conversation starts, the app (not an owner) queues one documentation 
 - If rules are ever made to answer, a task dispatch rule would cover more than the tasks in the question it was made from: it would turn down every later start-work batch the app would ask about in this project (except a batch with a task marked to always ask), security fixes included, and those tasks would not be asked about again.
 - `createRule` takes the scope from the question and refuses a scope other than the one shown, and a `reject` rule from a question no such rule could cover. It and `revokeRule` load the user from the store: creating needs someone who may change the policy and answer that question, revoking someone who may change the policy.
 
+## The delegate's trial
+
+`lib/delegate` (`../decisions/0058-delegate-trial.md`), off until a person switches it on for a project. It proposes and never answers.
+
+- `offerToDelegate` queues one background look per project when a question is raised (`requestDecision`, `reopenQuestion`), and the scheduler job `delegate_trial` does so every five minutes, so a restart loses nothing.
+- `scanProject` takes the open questions without a final proposal, oldest first. `eligibilityOf` decides on the full stored text whether each may be offered; one that may not is stored as `not_offered` with a code. Before every call `callHeld` checks the switch, the usage limit, the planner's model, the project's budget and the trial's own daily limit.
+- The call is an ordinary one-shot with no tools and no saved session, booked in the ledger under the source `delegate`. A reply that is not one of the question's options with a reason counts as failed and is tried once more.
+- The Autonomy page reads `settledProposals` only: questions that were answered, with no other question open about the same task or session.
+- An active "always ask" decision rule for the same kind of question keeps it from being offered. The rules module itself is still not called.
+
 ## Tool permissions
 
 In `manual` permission mode the recorder stores each `permission_request` (tool name, no input). With no browser attached for 10 seconds, also after the last one leaves or after a web restart, the conversation's owner gets a Deny-only decision. The browser route and the decision send through `deliverPermissionAnswer`, which lets one answer through. The turn's result, process exit, host pause, session end and the 30-minute inactivity expiry withdraw the decision and delete the stored request (`../decisions/0031-tool-permission-decisions.md`).

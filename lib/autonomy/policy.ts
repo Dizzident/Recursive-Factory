@@ -432,6 +432,11 @@ export const GATE_CODE_FILES: readonly string[] = [
   "lib/autonomy/acceptance-carry.ts",
   "lib/autonomy/skipped-questions.ts",
   "lib/autonomy/policy.ts",
+  "lib/delegate/must-ask.ts",
+  "lib/delegate/eligibility.ts",
+  "lib/delegate/trial.ts",
+  "lib/delegate/shadow.ts",
+  "lib/delegate/agreement.ts",
   "lib/integration.ts",
   "lib/workflows/steps/delivery.ts"
 ];

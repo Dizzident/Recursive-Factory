@@ -4,13 +4,15 @@ import { redirect } from "next/navigation";
 
 import { requireProjectAccess } from "@/lib/access-control";
 import { runLoggedAction } from "@/lib/actions/run-action";
+import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecisionAgain } from "@/lib/autonomy/decisions";
 import { parsePolicyForm } from "@/lib/autonomy/form";
 import { applyPolicyChange, canChangePolicy } from "@/lib/autonomy/policy-store";
 import { resolvePolicy } from "@/lib/autonomy/policy";
+import { offerToDelegate } from "@/lib/delegate/trial";
 import { pauseDispatch, resumeDispatch } from "@/lib/dispatch/pause";
 import { getLogger } from "@/lib/logging/logger";
-import { getProjectById, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { getProjectById, setDelegateTrial, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { parseLimitInput } from "@/lib/parallel/limits";
 
 const logger = getLogger("action.autonomy-policy");
@@ -104,5 +106,42 @@ export async function setDispatchPauseAction(formData: FormData) {
     }
     setMeta({ intent });
     redirect(`${basePath}?pauseSaved=${intent}`);
+  });
+}
+
+/**
+ * Switches the assistant's trial on or off (lib/delegate): proposals only, there is nothing here that lets it answer.
+ * Off by default because each proposal is a paid call. The store refuses anyone but a person.
+ */
+export async function setDelegateTrialAction(formData: FormData) {
+  const projectId = String(formData.get("projectId") || "");
+  const basePath = `/projects/${encodeURIComponent(projectId)}/autonomy`;
+  await runLoggedAction(logger, { route: "/projects/[projectId]/autonomy#setDelegateTrial", projectId }, async (_log, setMeta) => {
+    const actor = await requireProjectAccess(projectId);
+    setMeta({ userId: actor.id });
+    if (!canChangePolicy(actor, projectId)) {
+      setMeta({ rejected: "forbidden" });
+      redirect(`${basePath}?error=trial_forbidden`);
+    }
+    const intent = formData.get("intent");
+    if (!getProjectById(projectId) || (intent !== "on" && intent !== "off")) {
+      setMeta({ rejected: "invalid_trial" });
+      redirect(`${basePath}?error=invalid_trial`);
+    }
+    if (!setDelegateTrial(projectId, intent === "on", actor.id).ok) {
+      setMeta({ rejected: "not_a_person" });
+      redirect(`${basePath}?error=trial_forbidden`);
+    }
+    recordAutopilotEvent({
+      projectId,
+      actor: actor.id,
+      ruleId: "delegate_trial",
+      kind: "recorded",
+      summary: `Switched the assistant's trial ${intent}`,
+      outcome: intent === "on" ? "It proposes answers to routine questions and answers none." : "It makes no more proposals."
+    });
+    offerToDelegate(projectId);
+    setMeta({ intent });
+    redirect(`${basePath}?trialSaved=1`);
   });
 }
