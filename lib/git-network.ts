@@ -505,10 +505,10 @@ function session(context: GitNetworkContext) {
 
   /**
    * Whether a branch on GitHub, fetched now, holds a commit: in its history, or in that of the commit the app had made a
-   * filtered push from (which leaves the protected files out under a commit of its own). Read in the mirror, which agents
-   * cannot write.
+   * filtered push from. That copy leaves protected files out, so it stands for the commit only when the commit has none of
+   * them; whose work a left-out file is, is not told apart. Read in the mirror, which agents cannot write.
    */
-  const branchHolds = (repository: GitHubRepository, branch: string, commit: string): boolean => {
+  const branchHolds = (repository: GitHubRepository, branch: string, commit: string): GitHubHolds => {
     if (!OBJECT_ID.test(commit)) {
       throw new GitStepError("Not a commit id.");
     }
@@ -524,8 +524,23 @@ function session(context: GitNetworkContext) {
       }
       return result.status === 0;
     };
+    const differing = (from: string, to: string): string[] => {
+      const result = git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to]);
+      if (result.status !== 0) {
+        throw new GitStepError("The files of the branch could not be compared.");
+      }
+      return result.stdout.split("\0").filter(Boolean);
+    };
+    const missingFrom = (record: { derived: string; source: string }): string[] => {
+      const own = new Set(differing(record.derived, commit));
+      return differing(record.derived, record.source).filter((path) => own.has(path));
+    };
     const tip = `refs/heads/${branch}`;
-    return isIn(commit, tip) || listDerivedRecords(context.projectId, repository).some((record) => record.branch === branch && isIn(record.derived, tip) && isIn(commit, record.source));
+    if (isIn(commit, tip)) return true;
+    const copies = listDerivedRecords(context.projectId, repository).filter((record) => record.branch === branch && isIn(record.derived, tip) && isIn(commit, record.source));
+    // Each push makes another copy; the one that lacks the least counts.
+    const missing = copies.map(missingFrom).sort((a, b) => a.length - b.length)[0];
+    return missing?.length ? { leftOut: missing } : missing !== undefined;
   };
 
   return {
@@ -673,8 +688,11 @@ export function fetchBranchFromGitHub(
   });
 }
 
+/** Whether GitHub has a commit; `leftOut`: only a copy of it, without these protected files. */
+export type GitHubHolds = boolean | { leftOut: string[] };
+
 /** Whether a branch on GitHub holds a commit, asked of GitHub now. A failure is not a no: the caller must not take it for one. */
-export function gitHubBranchHolds(context: GitNetworkContext, input: { repository: GitHubRepository; branch: string; commit: string }): Outcome<boolean> {
+export function gitHubBranchHolds(context: GitNetworkContext, input: { repository: GitHubRepository; branch: string; commit: string }): Outcome<GitHubHolds> {
   return perform(context, "read_branch", (git) => git.branchHolds(input.repository, input.branch, input.commit));
 }
 

@@ -5,12 +5,12 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** What GitHub says of a commit: that rf/integration has it, unless a test sets something else (tests/git-network.test.ts reads a real one). */
-const onGitHub = vi.hoisted(() => ({ answer: "yes" as "yes" | "no" | "unreadable", asked: [] as string[] }));
+const onGitHub = vi.hoisted(() => ({ answer: "yes" as "yes" | "no" | "left out" | "unreadable", asked: [] as string[] }));
 vi.mock("@/lib/git-runtime", async (original) => ({
   ...(await original<object>()),
   isOnGitHub: ({ commit }: { commit: string }) => {
     onGitHub.asked.push(commit);
-    return onGitHub.answer === "unreadable" ? { ok: false, error: "git_failure", errorDescription: "no network" } : { ok: true, value: onGitHub.answer === "yes" };
+    return onGitHub.answer === "unreadable" ? { ok: false, error: "git_failure", errorDescription: "no network" } : { ok: true, value: onGitHub.answer === "left out" ? { leftOut: [".github/workflows/x.yml"] } : onGitHub.answer === "yes" };
   }
 }));
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
@@ -297,7 +297,7 @@ describe("whose acceptance counts at the merge", () => {
   /** An owner of the changed file. */
   const asker = () => ownerMatches(PROJECT, [AUTH])[0].playbook.id;
   /** The question of an owner that asked for a person about nothing that needs one. */
-  const owned = (commit: string, more: object = {}) => ({ ownerId: asker(), ownerName: "Security", kind: "escalate" as const, text: "OWNER-ASKS.", commit, ownQuestion: true as const, ...more });
+  const owned = (commit: string, more: object = {}) => ({ ownerId: asker(), ownerName: "Security", kind: "escalate" as const, text: "OWNER-ASKS.", commit, calledOrdinary: true as const, ...more });
   /** Accepted by older code, which wrote a person's acceptance whoever answered. */
   function acceptedBefore(by: string, files: Record<string, string>, more: Parameters<typeof answered>[4] = {}) {
     setupRepo();
@@ -367,7 +367,7 @@ describe("whose acceptance counts at the merge", () => {
     });
 
     it.each<[string, object]>([
-      ["did not call its question ordinary, also in a question of older code", { ownQuestion: undefined }],
+      ["did not call its question ordinary, also in a question of older code", { calledOrdinary: undefined }],
       ["said it needs a person", { needsPerson: true }]
     ])("holds the work for a person, without asking anybody, where the owner %s", async (_name, more) => {
       await operatorAnswered((commit) => [owned(commit, more)]);
@@ -705,6 +705,7 @@ describe("whose acceptance counts at the merge", () => {
 
       it.each<[string, () => void, string]>([
         ["does not have that merge", () => void (onGitHub.answer = "no"), "rf/integration on GitHub does not have the commit"],
+        ["has only a copy of it", () => void (onGitHub.answer = "left out"), "without .github/workflows/x.yml, which the app does not push and a person applies to main by hand (this clears once rf/integration on GitHub has them)"],
         ["cannot be read", () => void (onGitHub.answer = "unreadable"), "could not read rf/integration on GitHub"],
         ["is not connected", () => void getDb().prepare("DELETE FROM records WHERE type = 'github_authorization'").run(), "it has no GitHub connection"]
       ])("stays held while GitHub %s, and says so", async (_name, change, why) => {
@@ -971,7 +972,7 @@ describe("whose acceptance counts at the merge", () => {
           expect(tip()).toBe(at);
         });
 
-        it.each([["no", "does not have the commit"], ["unreadable", "could not read rf/integration on GitHub"]] as const)("records nothing while GitHub says %s, says so before and after, and asks again", async (answer, why) => {
+        it.each([["no", "does not have the commit"], ["left out", "has only a copy of"], ["unreadable", "could not read rf/integration on GitHub"]] as const)("records nothing while GitHub says %s, says so before and after, and asks again", async (answer, why) => {
           const { id } = await accepted("u-admin", OWN, {}, HELD);
           byHand("--ff-only");
           onGitHub.answer = answer;

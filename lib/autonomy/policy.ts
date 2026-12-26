@@ -450,6 +450,9 @@ export const GATE_CODE_FILES: readonly string[] = [
   "lib/autonomy/acceptance-carry.ts",
   "lib/autonomy/skipped-questions.ts",
   "lib/autonomy/turns.ts",
+  // What goes to GitHub and what is read from there (`isOnGitHub`), which held work counts as merged by.
+  "lib/git-runtime.ts",
+  "lib/git-network.ts",
   "lib/autonomy/policy.ts",
   "lib/delegate/must-ask.ts",
   "lib/delegate/eligibility.ts",
@@ -461,6 +464,10 @@ export const GATE_CODE_FILES: readonly string[] = [
   "lib/workflows/delivery.ts",
   "lib/workflows/steps/delivery.ts",
   // What a person runs on the server to check the isolation of paid calls and of the agent host.
+  "lib/claude/isolation-smoke.ts",
+  "lib/playbooks/schema-smoke.ts",
+  "scripts/smoke-reviewer-schemas.mjs",
+  "scripts/smoke-guards.mjs",
   "scripts/smoke-in-container.sh",
   "scripts/smoke-container-entry.sh",
   "scripts/check-agent-host-network.sh"

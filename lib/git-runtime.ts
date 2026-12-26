@@ -12,7 +12,7 @@ import {
   PUSH_BRANCH_MOVED,
   pushReviewBranchToGitHub
 } from "@/lib/git-network";
-import type { GitNetworkContext } from "@/lib/git-network";
+import type { GitHubHolds, GitNetworkContext } from "@/lib/git-network";
 import {
   isSafeRelativePath,
   makeProjectDirectory,
@@ -249,7 +249,7 @@ export function isOnGitHub(input: {
   commit: string;
   accessToken: string;
   mode?: GitRuntimeMode;
-}): RuntimeResult<boolean> | RuntimeFailure {
+}): RuntimeResult<GitHubHolds> | RuntimeFailure {
   if (resolveMode(input.mode) === "mock") {
     return { ok: true, value: true };
   }

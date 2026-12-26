@@ -1088,7 +1088,10 @@ function notOnGitHub(projectId: string, commit: string, mode: GitRuntimeMode): s
   if (!parent || !authorization) return `${unread}: it has no GitHub connection for the project's organisation`;
   const result = isOnGitHub({ projectId, githubOrg: parent.githubOrg, githubRepoName: parent.githubRepoName, branch: INTEGRATION_BRANCH, commit, accessToken: authorization.accessToken, mode });
   if (!result.ok) return `${unread}, or it is not there`;
-  return result.value ? undefined : `${INTEGRATION_BRANCH} on GitHub does not have the commit ${commit.slice(0, 12)}`;
+  if (result.value === true) return undefined;
+  const id = commit.slice(0, 12);
+  if (!result.value) return `${INTEGRATION_BRANCH} on GitHub does not have the commit ${id}`;
+  return `${INTEGRATION_BRANCH} on GitHub has only a copy of ${id} without ${namedFiles(result.value.leftOut)}, which the app does not push and a person applies to ${parent.defaultBranch} by hand (this clears once ${INTEGRATION_BRANCH} on GitHub has them)`;
 }
 
 /** The work waits for a person, out of the queue, so it is neither reviewed again nor in the way of other sessions. */
