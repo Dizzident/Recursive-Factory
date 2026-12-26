@@ -181,6 +181,8 @@ export interface Session {
    * so, or it was too large and was split. Never restarted, and not counted as a failure.
    */
   closedReason?: "gave_way" | "split";
+  /** Why a failed session ended, when it was not an error. The stored status stays "failed". */
+  endReason?: "rejected" | "stopped";
   /** Builder-instruction versions an owner review accepted on this session, waiting for the session to be completed. */
   instructionCandidates?: InstructionCandidate[];
   /** Where the session's accepted branch is in the integration flow. */

@@ -15,6 +15,7 @@ import {
   getProjectById,
   getSessionById,
   pushSessionWork,
+  recordSessionEnd,
   updateSessionReflectionStatus
 } from "@/lib/mock-db";
 import { transitionSession } from "@/lib/session-lifecycle";
@@ -102,6 +103,7 @@ export async function setStatusAction(formData: FormData) {
       // Checked above: the user is a member of projectId and the session belongs to it. The release only acts on
       // sessions the dispatcher started (false for every other, which takes the ordinary path below).
       if (status === "refining" && releaseRejectedSession(sessionId, user.id)) {
+        recordSessionEnd(sessionId, "rejected");
         setMeta({ releasedRejectedPlan: true });
         redirect(basePath);
       }

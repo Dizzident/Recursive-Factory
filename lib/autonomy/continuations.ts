@@ -15,6 +15,7 @@ import {
   improvementTaskProjectId,
   patchImprovementTask,
   patchSession,
+  recordSessionEnd,
   updateImprovementTaskStatus
 } from "@/lib/mock-db";
 import { approveProposalAndSchedule, rejectProposal } from "@/lib/playbooks/service";
@@ -24,6 +25,7 @@ import { handBackBranch } from "@/lib/integration-handback";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { recordSecurityChanges } from "@/lib/playbooks/owner-review";
 import { transitionSession } from "@/lib/session-lifecycle";
+import { STOP_ALREADY_FAILED_OUTCOME, STOP_CLOSED_OUTCOME, STOP_COMPLETED_OUTCOME, STOPPED_OUTCOME } from "@/lib/session-status";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
 import { emitWorkflowSignal } from "@/lib/workflows/signals";
 import { applyApprovedWorkflowChange } from "@/lib/workflows/editing";
@@ -51,9 +53,11 @@ export async function runDecisionContinuation(
   switch (action.type) {
     case "approve_plan": {
       if (option.id !== "approve") {
-        return releaseRejectedSession(action.sessionId, user.id)
-          ? "Plan rejected; the session is closed and the tasks went back in the queue."
-          : "The session is no longer waiting for this plan; nothing to do.";
+        if (!releaseRejectedSession(action.sessionId, user.id)) {
+          return "The session is no longer waiting for this plan; nothing to do.";
+        }
+        recordSessionEnd(action.sessionId, "rejected");
+        return "Plan rejected; the session is closed and the tasks went back in the queue.";
       }
       const status = getSessionById(action.sessionId)?.status;
       if (status !== "approved" && status !== "executing") {
@@ -75,7 +79,7 @@ export async function runDecisionContinuation(
     case "accept_work": {
       const session = getSessionById(action.sessionId);
       if (!session || session.status !== "executing") {
-        return "The session is no longer executing; nothing to do.";
+        return (option.id !== "accept" && option.id !== "keep_going" && endedStopOutcome(session)) || "The session is no longer executing; nothing to do.";
       }
       if (option.id === "accept") {
         // Before the transition, which queues the integration that reads it.
@@ -277,7 +281,7 @@ function recordAcceptedSecurityChange(
 async function answerResumeSpend(sessionId: string, optionId: string): Promise<string> {
   const session = getSessionById(sessionId);
   if (!session || session.status !== "executing") {
-    return "The session is no longer executing; nothing to do.";
+    return (optionId === "stop" && endedStopOutcome(session)) || "The session is no longer executing; nothing to do.";
   }
   if (optionId === "stop") {
     return stopSession(sessionId);
@@ -293,8 +297,18 @@ async function answerResumeSpend(sessionId: string, optionId: string): Promise<s
   return started.ok ? "The agent was resumed." : `Could not resume the agent: ${started.reason}`;
 }
 
+/** The answer to a Stop that finds the session already ended, so nothing is written. Closed is checked first. */
+function endedStopOutcome(session: Session | undefined): string | undefined {
+  if (session?.closedReason) return STOP_CLOSED_OUTCOME;
+  return session?.status === "failed" ? STOP_ALREADY_FAILED_OUTCOME : undefined;
+}
+
 function stopSession(sessionId: string): string {
-  transitionSession(sessionId, "failed", { errorSummary: "Stopped from a decision request." });
+  const session = getSessionById(sessionId);
+  // A question left over from before the session completed: no write, and its tasks are not given back.
+  if (session?.status === "completed") return STOP_COMPLETED_OUTCOME;
+  const ended = endedStopOutcome(session);
+  transitionSession(sessionId, "failed", { errorSummary: "Stopped from a decision request.", endReason: "stopped" });
   onSessionFailed(sessionId);
-  return "Stopped; the session is marked failed and nothing was published.";
+  return ended ?? STOPPED_OUTCOME;
 }
