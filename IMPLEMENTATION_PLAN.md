@@ -1381,3 +1381,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] Person: decide whether to switch the trial on, and its limits on cost
 - [ ] Before any go-live: keep must-ask questions from the delegate by another means than words; 24 of 30 (80%) in new wording got through (gap 97)
 - [ ] Person: after at least two days of the trial, decide whether the delegate may ever answer; nothing for that is built
+
+## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)
+
+- [x] it-1019: the sessions collector lists executing sessions with no live process whose last turn finished successfully in their own section, longest wait first, with the time since that turn ended (`lib/playbooks/collectors/sessions.ts`; `tests/playbooks-collectors.test.ts`). The stalled count is unchanged since it-1018
