@@ -20,6 +20,9 @@ fail() {
   exit 1
 }
 
+echo "==> Checking that this deploy opens nothing the owner has not approved"
+node scripts/exposure-guard.mjs agent-host
+
 echo "==> Building the image"
 $COMPOSE build agent-host
 

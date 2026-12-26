@@ -27,8 +27,9 @@ import { answerDecision } from "@/lib/autonomy/decisions";
 import { dispatchProject } from "@/lib/autonomy/dispatcher";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
+import { getDb } from "@/lib/db/connection";
 import { runIntegration } from "@/lib/integration";
-import { createImprovementTaskFromPlaybook, getImprovementTask, getSessionById, listAttentionItems, recordClaudeUsage, setProjectMaxParallelSessions, setSessionPlan, updateUserRole } from "@/lib/mock-db";
+import { createImprovementTaskFromPlaybook, getImprovementTask, getSessionById, hasProjectAccess, listAttentionItems, recordClaudeUsage, setProjectMaxParallelSessions, setSessionPlan, updateUserRole } from "@/lib/mock-db";
 import { transitionSession } from "@/lib/session-lifecycle";
 import type { AttentionItem, UserRole } from "@/lib/types";
 import { changeWorkflow } from "@/lib/workflows/editing";
@@ -41,12 +42,13 @@ import type { Account, Question, SettingsScenario, StaleScenario, WorkflowEdit }
 import { compared } from "./outcomes";
 import type { Observed } from "./outcomes";
 import { fakeOwners } from "./owners";
-import { finishedSession, freshProject, moveIntegration, repository, runner } from "./repository";
+import { commit, finishedSession, freshProject, moveIntegration, repository, runner } from "./repository";
 
 const ACCOUNTS: Record<Account, { id: string; role: UserRole }> = {
   "an administrator": { id: "u-admin", role: "admin" },
   "a power user of the project": { id: "u-power", role: "power_user" },
   "a member of the project": { id: "u-standard", role: "standard" },
+  "the operator": { id: "u-operator", role: "standard" },
   "a power user of another project": { id: "u-elsewhere", role: "power_user" },
   "a signed-in user of no project": { id: "u-nobody", role: "standard" },
   "the administrator who asked for it": { id: "u-admin", role: "admin" }
@@ -66,8 +68,18 @@ interface Raised {
   sessionId?: string;
 }
 
-async function finishedWith(files: Record<string, string>) {
-  repository();
+const CAPS = "lib/autonomy/guards.ts";
+const cap = (usd: number) => ({ [CAPS]: `export const DAILY_CAP_USD = ${usd};\n` });
+
+/** Makes the operator a member of the demo project; the app does so only in its own. */
+function admitOperator() {
+  const id = "pm-operator-here";
+  getDb().prepare("INSERT OR IGNORE INTO records (type, id, json, created_at, updated_at) VALUES ('project_member', ?, ?, '', '')").run(id, JSON.stringify({ id, projectId: PROJECT, userId: "u-operator" }));
+  expect(hasProjectAccess("u-operator", PROJECT)).toBe(true);
+}
+
+async function finishedWith(files: Record<string, string>, before: Record<string, string> = {}) {
+  repository(before);
   const session = finishedSession({ files });
   await evaluateFinishedSession(session.id, { runner: runner(), owner: { oneShot: fakeOwners().oneShot, gitMode: "real" }, startAgent: agentStart as never, gitMode: "real" });
   return session.id;
@@ -102,6 +114,17 @@ async function raise(question: Question): Promise<Raised> {
   if (question === "finished work with a protected file") {
     const sessionId = await finishedWith({ "lib/autonomy/policy.ts": "export const ask = true;\n" });
     return { item: only(), yes: "accept", no: "stop", sessionId, took: () => getSessionById(sessionId)!.status === "completed" };
+  }
+  if (question === "finished work that raises the spend cap") {
+    const sessionId = await finishedWith(cap(2000), cap(20));
+    return { item: only(), yes: "accept", no: "stop", sessionId, took: () => getSessionById(sessionId)!.status === "completed" };
+  }
+  if (question === "a held merge that raises the spend cap") {
+    const sessionId = await finishedWith({ "lib/a.ts": "export const a = 2;\n" }, cap(20));
+    expect(getSessionById(sessionId)!.status).toBe("completed");
+    commit(getSessionById(sessionId)!.worktreePath!, cap(2000));
+    await runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners().oneShot }, startAgent: agentStart as never });
+    return { item: only(), yes: "allow", no: "keep_out", sessionId, took: () => getSessionById(sessionId)!.integrationState!.status === "queued" };
   }
   if (question === "a held merge") {
     setProjectMaxParallelSessions(PROJECT, 2);
@@ -218,6 +241,7 @@ describe("whose answer counts", () => {
   const rows = ANSWER_SCENARIOS.flatMap(({ question, answers }) => Object.entries(answers).map(([account, expected]) => ({ question, account: account as Account, expected })));
   it.each(rows)("$question: $account says yes", async ({ question, account, expected }) => {
     const raised = await raise(question);
+    if (account === "the operator") admitOperator();
     const user = question === "a change of the delivery workflow" && account === "an administrator" ? SECOND_ADMIN : question === "a change of the delivery workflow" && account === "a power user of the project" ? { id: "u-standard", role: "power_user" as const } : ACCOUNTS[account];
     const result = compared(await answer(raised, user), expected);
     expect(result.observed).toEqual(result.expected);

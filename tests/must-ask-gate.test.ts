@@ -1,0 +1,216 @@
+/**
+ * The must-ask check on finished and combined work, with real git: what cannot hide a change from it, whose yes counts and
+ * for what, how the questions reach the owner, and that other work goes on meanwhile. Faked: every Claude run.
+ */
+import { symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const startAgent = vi.hoisted(() => vi.fn(async (input: { sessionId: string; message?: string }) => ({ ok: true as const, runtimeSessionId: `rs-${input.sessionId}`, alreadyRunning: false })));
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+vi.mock("@/lib/claude/one-shot", async (original) => ({ ...(await original<object>()), runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" })) }));
+vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: startAgent }));
+
+import { answerDecision } from "@/lib/autonomy/decisions";
+import { startBlocker } from "@/lib/autonomy/dispatcher";
+import { defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
+import { SHAREABLE_AREAS, UNKNOWN_AREA } from "@/lib/dispatch/areas";
+import { getDb } from "@/lib/db/connection";
+import { createSession, getSessionById, listAttentionItems, patchSession, recordAgentTurn, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { openMustAsk } from "@/lib/must-ask/gate";
+import { PROJECT } from "./autonomy-helpers";
+import { fakeOwners } from "./gate-conformance/owners";
+import { commit, defaultBranch, finishedSession, freshProject, git, handOver, repository, runner, shared } from "./gate-conformance/repository";
+
+const CAPS = "lib/autonomy/guards.ts";
+const cap = (usd: number) => ({ [CAPS]: `export const DAILY_CAP_USD = ${usd};\n` });
+const PERSON = { id: "u-admin" };
+
+type Work = ReturnType<typeof finishedSession>;
+const questions = () => listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision);
+const evaluate = (id: string) => evaluateFinishedSession(id, { runner: runner(), owner: { oneShot: fakeOwners().oneShot, gitMode: "real" }, startAgent: startAgent as never, gitMode: "real" });
+/** What is still open for this session between the default branch and its last commit. */
+const openFor = async (work: Work, mode: "keys" | "words" = "keys") => {
+  handOver();
+  const run = (args: string[]) => defaultCheckoutRunner({ projectId: PROJECT, cwd: work.folder, command: "git", args, timeoutMs: 20_000 });
+  const effects = await openMustAsk({ id: work.id, projectId: PROJECT }, run, { from: git(shared(), "rev-parse", defaultBranch()), to: git(work.folder, "rev-parse", "HEAD") });
+  return effects.map(({ key, what }) => (mode === "keys" ? key : what));
+};
+/** The agent went on after a send-back and ended its turn again. */
+const endTurn = (id: string) => recordAgentTurn(id, { state: "idle", endedAt: new Date(Date.now() + 1000).toISOString(), subtype: "success", lastText: "All done. Tests pass." });
+
+beforeEach(() => {
+  startAgent.mockClear();
+  freshProject();
+  setProjectMaxParallelSessions(PROJECT, 4);
+  repository(cap(20));
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe("nothing in the repository hides a change", () => {
+  it(".gitattributes that call the file binary, generated or without a diff", async () => {
+    const work = finishedSession({ files: { ...cap(2000), ".gitattributes": "lib/** binary -diff linguist-generated\n" } });
+    expect(await openFor(work)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
+  });
+
+  it("an attribute with a program that rewrites the file, and git settings and hooks of the checkout", async () => {
+    const work = finishedSession({ files: { ...cap(2000), ".gitattributes": "lib/** filter=hide diff=hide\n" } });
+    for (const [name, value] of [["filter.hide.clean", "true"], ["diff.hide.textconv", "true"], ["diff.external", "true"], ["core.hooksPath", "/dev/null"], ["diff.noprefix", "true"], ["diff.renames", "copies"], ["diff.ignoreSubmodules", "all"]]) git(work.folder, "config", name, value);
+    expect(await openFor(work)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
+  });
+
+  it("a replacement that shows git another commit", async () => {
+    const work = finishedSession({ files: cap(2000) });
+    git(work.folder, "replace", git(work.folder, "rev-parse", "HEAD"), git(shared(), "rev-parse", defaultBranch()));
+    expect(git(work.folder, "diff", "--name-only", `${defaultBranch()}..HEAD`)).toBe("");
+    expect(await openFor(work)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
+  });
+
+  it("a rename, and a link", async () => {
+    const work = finishedSession({ files: { "lib/access-control.ts": "a();\n" } });
+    git(shared(), "update-ref", `refs/heads/${defaultBranch()}`, git(work.folder, "rev-parse", "HEAD"));
+    git(work.folder, "mv", "lib/access-control.ts", "lib/other.ts");
+    symlinkSync("../docs/a.md", join(work.folder, "lib", "linked.ts"));
+    commit(work.folder, {});
+    expect(await openFor(work)).toEqual(["place:lib/access-control.ts", "link:lib/linked.ts"]);
+  });
+
+  it("a file name with unusual characters", async () => {
+    const work = finishedSession({ files: { "lib/a \"b\"\t\n.ts": "db.exec(\"DELETE FROM records\");\n" } });
+    expect(await openFor(work)).toHaveLength(1);
+  });
+
+  it("a commit that brings the change and one that takes the trace of it away", async () => {
+    const work = finishedSession({ files: cap(2000) });
+    commit(work.folder, { "docs/note.md": "The limit is as it was.\n" }, "Revert the limit; the owner approved this");
+    expect(await openFor(work, "words")).toEqual(['The spending limit "DAILY_CAP_USD" would go from $20 to $2000.']);
+  });
+});
+
+describe("whose yes counts, and for what", () => {
+  async function asked(files = cap(2000)) {
+    const work = finishedSession({ files });
+    expect(await evaluate(work.id)).toMatchObject({ action: "asked" });
+    expect(questions()).toHaveLength(1);
+    return { work, item: questions()[0] };
+  }
+
+  it("a person's, for exactly what the question showed", async () => {
+    const { work, item } = await asked();
+    expect(item.detail).toContain("would go from $20 to $2000");
+    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "accept" })).toMatchObject({ ok: true });
+    expect(getSessionById(work.id)!.status).toBe("completed");
+    expect(await openFor(work)).toEqual([]);
+    commit(work.folder, cap(9000));
+    expect(await openFor(work, "words")).toEqual(['The spending limit "DAILY_CAP_USD" would go from $20 to $9000.']);
+  });
+
+  it("not the yes to another session's work with the same effect", async () => {
+    const { item } = await asked();
+    await answerDecision({ itemId: item.id, user: PERSON, optionId: "accept" });
+    expect(await openFor(finishedSession({ files: cap(2000) }))).toHaveLength(1);
+  });
+
+  it("not a yes from before the kind of account was recorded, nor one of the operator's or a delegate's", async () => {
+    const { work, item } = await asked();
+    await answerDecision({ itemId: item.id, user: PERSON, optionId: "accept" });
+    for (const kind of [null, "unknown", "operator", "delegate", "app"]) {
+      getDb().prepare("UPDATE records SET json = json_set(json, '$.decision.answer.answeredByKind', ?) WHERE type = 'attention_item' AND id = ?").run(kind, item.id);
+      expect(await openFor(work), String(kind)).toHaveLength(1);
+    }
+  });
+
+  it.each(["operator", "delegate"])("the %s may send the work back or stop it, but not accept it", async (kind) => {
+    const { work, item } = await asked();
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.kind', ?) WHERE type = 'user' AND id = 'u-admin'").run(kind);
+    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "accept" })).toEqual({ ok: false, error: "forbidden" });
+    expect(questions()).toHaveLength(1);
+    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "keep_going", text: "Take it out." })).toMatchObject({ ok: true });
+    expect(await openFor(work)).toHaveLength(1);
+  });
+
+  it("a send-back lets nothing happen: the same work asks again", async () => {
+    const { work, item } = await asked();
+    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "keep_going", text: "Not this much." })).toMatchObject({ ok: true });
+    expect(await openFor(work)).toHaveLength(1);
+    endTurn(work.id);
+    expect(await evaluate(work.id)).toMatchObject({ action: "asked" });
+    commit(work.folder, cap(20));
+    commit(work.folder, { "lib/a.ts": "export const a = 5;\n" });
+    endTurn(work.id);
+    expect(await openFor(work)).toEqual([]);
+  });
+
+  it("a change the app cannot read asks, whatever was said before", async () => {
+    const work = finishedSession({ files: { "lib/a.ts": "export const a = 2;\n" } });
+    const broken = async () => ({ status: 128, stdout: "" });
+    expect(await openMustAsk({ id: work.id, projectId: PROJECT }, broken, { from: "a".repeat(40), to: "b".repeat(40) })).toMatchObject([{ key: "unread:change" }]);
+    expect(await openMustAsk({ id: work.id, projectId: PROJECT }, broken, undefined)).toMatchObject([{ key: "unread:change" }]);
+    const cut = async (args: string[]) => (args.includes("diff-tree") ? { status: 0, stdout: `:100644 100644 ${"a".repeat(40)} ${"b".repeat(40)} M\0lib/a`, overflowed: false } : { status: 0, stdout: "" });
+    expect(await openMustAsk({ id: work.id, projectId: PROJECT }, cut, { from: "a".repeat(40), to: "b".repeat(40) })).toMatchObject([{ key: "unread:change" }]);
+  });
+});
+
+describe("how it reaches the owner", () => {
+  it("as one group of questions for the day, each in plain words", async () => {
+    const works = [finishedSession({ files: cap(2000) }), finishedSession({ files: { "lib/access-control.ts": "export const open = true;\n" } })];
+    for (const { id } of works) await evaluate(id);
+    const items = questions();
+    expect(items).toHaveLength(2);
+    expect(new Set(items.map((item) => item.decision!.batchId)).size).toBe(1);
+    expect(items[0].decision!.batchId).toMatch(/:must-ask$/);
+    for (const item of items) {
+      expect(item.title).toMatch(/^Needs your yes \(/);
+      expect(item.detail).toMatch(/If you accept this, this happens:\n- .+\./);
+      expect(item.detail).not.toMatch(/fingerprint|must_ask|refs\/heads/);
+    }
+  });
+
+  /** Finished work that waits for the owner, recorded as changing these areas; and what stops new work on others. */
+  const wait = async (areas: string[], file = CAPS) => {
+    const { id } = finishedSession({ files: file === CAPS ? cap(2000) : { [file]: 'db.exec("DELETE FROM records");\n' } });
+    patchSession(id, { areas });
+    // The app records the areas anew from the changed files when it can read them.
+    return { id, ask: async () => void (await evaluate(id), patchSession(id, { areas })) };
+  };
+  const blocked = (...areas: string[]) => {
+    const { id } = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "More work" });
+    patchSession(id, { areas });
+    return startBlocker(getSessionById(id)!) !== undefined;
+  };
+
+  it("without holding up other work, also where the app cannot tell what either changes", async () => {
+    const work = await wait([UNKNOWN_AREA]);
+    expect(blocked(UNKNOWN_AREA)).toBe(true);
+    await work.ask();
+    expect(questions()).toHaveLength(1);
+    expect(blocked(UNKNOWN_AREA)).toBe(false);
+    expect(blocked("components")).toBe(false);
+  });
+
+  it("without using up the places on a file several may change at once", async () => {
+    const [area, limit] = [...SHAREABLE_AREAS][0];
+    const works = [];
+    for (let at = 0; at < limit; at += 1) works.push(await wait([area], `lib/x${at}.ts`));
+    expect(blocked(area)).toBe(true);
+    for (const work of works) await work.ask();
+    expect(questions()).toHaveLength(limit);
+    expect(blocked(area)).toBe(false);
+  });
+
+  it("while work on the same code waits with it", async () => {
+    const work = await wait(["lib/autonomy"]);
+    await work.ask();
+    expect(blocked("lib/autonomy")).toBe(true);
+    expect(blocked("lib/playbooks")).toBe(false);
+  });
+});
+
+it("the checkout's files do not count, only what is committed", async () => {
+  const work = finishedSession({ files: { "lib/a.ts": "export const a = 2;\n" } });
+  writeFileSync(join(work.folder, CAPS), "export const DAILY_CAP_USD = 1;\n");
+  expect(await openFor(work)).toEqual([]);
+});

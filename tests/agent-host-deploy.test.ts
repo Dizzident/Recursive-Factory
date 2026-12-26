@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, chmodSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -144,6 +144,8 @@ describe("the web deploy checks token isolation", () => {
         '  "ps -q app") echo appid;;',
         '  "ps -q agent-host") echo hostid;;',
         '  "port app 3000") echo 127.0.0.1:3000;;',
+        '  "ps -q") echo appid;;',
+        `  "config --format json") echo '{"services":{"app":{"networks":{"default":null}}},"networks":{"default":{"name":"rf_default"}}}';;`,
         "esac"
       ].join("\n")
     );
@@ -154,13 +156,16 @@ describe("the web deploy checks token isolation", () => {
         '  *"{{.Image}}"*) echo sha256:abc;;',
         '  *IPAddress*) echo "rf_default 172.18.0.2";;',
         "  *Gateway*) echo 172.19.0.1;;",
+        `  "inspect appid") echo '[{"Config":{"Labels":{"com.docker.compose.service":"app"}},"NetworkSettings":{"Networks":{"rf_default":{}}}}]';;`,
         '  run*|*"registry.npmjs.org 443") echo CONNECTED;;',
         `  exec*) echo ${fails.network ? "CONNECTED" : '"BLOCKED ECONNREFUSED"'};;`,
         "esac"
       ].join("\n")
     );
     fake("curl", "exit 0");
-    const result = spawnSync("bash", [resolve(root, "scripts", "deploy-web.sh")], {
+    // In a copy: the script keeps the approved exposure beside the checkout.
+    cpSync(resolve(root, "scripts"), join(bin, "checkout", "scripts"), { recursive: true });
+    const result = spawnSync("bash", [join(bin, "checkout", "scripts", "deploy-web.sh")], {
       env: {
         PATH: `${bin}:${process.env.PATH}`,
         COMPOSE: join(bin, "compose"),

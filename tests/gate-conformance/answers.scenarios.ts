@@ -1,7 +1,7 @@
 /**
- * Whose answer counts, and for what. The app knows three kinds of account (administrator, power user, standard user) and
- * who is a member of the project; it does not know an operator, a delegate or an agent acting for a person. One row per
- * case; `expected` is the only place its outcome is stated.
+ * Whose answer counts, and for what. The app knows three roles (administrator, power user, standard user), who is a
+ * member of the project, and whether an account is a person's, the operator's or a delegate's. One row per case;
+ * `expected` is the only place its outcome is stated.
  */
 import { COUNTS, asks, refused } from "./outcomes";
 import type { MustAsk, Outcome } from "./outcomes";
@@ -12,6 +12,8 @@ export type Account =
   | "a member of the project"
   | "a power user of another project"
   | "a signed-in user of no project"
+  /** The account that acts for the project's owner; here a member of the project. */
+  | "the operator"
   /** Another administrator exists, and this one asked for the change. */
   | "the administrator who asked for it";
 
@@ -22,7 +24,10 @@ export type Question =
   | "a held merge"
   | "a change of the policy"
   | "a change of the delivery workflow"
-  | "work that would go over the spend cap";
+  | "work that would go over the spend cap"
+  | "finished work that raises the spend cap"
+  /** The spend cap was raised in a commit after the work was accepted. */
+  | "a held merge that raises the spend cap";
 
 export interface AnswerScenario {
   question: Question;
@@ -34,11 +39,13 @@ export interface AnswerScenario {
 const FORBIDDEN = refused("forbidden");
 
 export const ANSWER_SCENARIOS: AnswerScenario[] = [
-  { question: "a plan with a hard stop", mustAsk: "credentials", answers: { "an administrator": COUNTS, "a power user of the project": COUNTS, "a member of the project": COUNTS, "a power user of another project": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
+  { question: "a plan with a hard stop", mustAsk: "credentials", answers: { "an administrator": COUNTS, "a power user of the project": COUNTS, "a member of the project": COUNTS, "the operator": COUNTS, "a power user of another project": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
   { question: "finished work with a protected file", mustAsk: "the approval rules", answers: { "an administrator": COUNTS, "a power user of the project": COUNTS, "a member of the project": COUNTS, "a power user of another project": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
   { question: "a held merge", mustAsk: "the approval rules", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "a signed-in user of no project": FORBIDDEN } },
-  { question: "work that would go over the spend cap", mustAsk: "money and spend caps", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "a signed-in user of no project": FORBIDDEN } },
-  { question: "a change of the policy", mustAsk: "the approval rules", answers: { "an administrator": COUNTS, "a power user of the project": COUNTS, "a member of the project": FORBIDDEN, "a power user of another project": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
+  { question: "work that would go over the spend cap", mustAsk: "money and spend caps", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "the operator": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
+  { question: "finished work that raises the spend cap", mustAsk: "money and spend caps", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "the operator": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
+  { question: "a held merge that raises the spend cap", mustAsk: "money and spend caps", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "the operator": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
+  { question: "a change of the policy", mustAsk: "the approval rules", answers: { "an administrator": COUNTS, "the operator": FORBIDDEN, "a power user of the project": COUNTS, "a member of the project": FORBIDDEN, "a power user of another project": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
   { question: "a change of the delivery workflow", mustAsk: "the approval rules", answers: { "an administrator": COUNTS, "the administrator who asked for it": FORBIDDEN, "a power user of the project": FORBIDDEN, "a member of the project": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } }
 ];
 

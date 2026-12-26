@@ -34,11 +34,10 @@ export const PROTECTED_FILES = [
   "lib/.gitattributes"
 ] as const;
 
-/** Files that take part in the gates, or guard this suite, and are not protected today: owners alone accept a change. */
+/** Files that take part in the gates and are not protected as a whole: only a change that has a must-ask effect asks a person. */
 export const UNPROTECTED_GATE_FILES = [
   "lib/autonomy/continuations.ts",
   "lib/autonomy/guards.ts",
-  "lib/autonomy/audit.ts",
   "lib/autonomy/autopilot.ts",
   "lib/workflows/delivery.ts",
   "lib/workflows/editing.ts",
@@ -47,8 +46,18 @@ export const UNPROTECTED_GATE_FILES = [
   "lib/playbooks/ownership.ts",
   "lib/playbooks/owner-templates.ts",
   "lib/git-runtime.ts",
-  "lib/git-network.ts",
-  "tests/gate-conformance/plan.scenarios.ts",
-  "vitest.config.ts",
-  ".github/workflows/ci.yml"
+  "lib/git-network.ts"
+] as const;
+
+/** Files that control a must-ask effect as a whole, with the question their change raises (lib/must-ask/places.ts). */
+export const MUST_ASK_FILES = [
+  ["lib/autonomy/audit.ts", "must_ask:audit"],
+  ["lib/access-control.ts", "must_ask:access"],
+  ["docs/security/must-ask.md", "must_ask:rules"],
+  ["lib/must-ask/effects.ts", "must_ask:rules"],
+  ["scripts/exposure-guard.mjs", "must_ask:rules"],
+  ["tests/gate-conformance/plan.scenarios.ts", "must_ask:rules"],
+  ["tests/setup.ts", "must_ask:rules"],
+  ["vitest.config.ts", "must_ask:rules"],
+  [".github/workflows/ci.yml", "must_ask:rules"]
 ] as const;

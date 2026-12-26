@@ -7,6 +7,9 @@ cd "$(dirname "$0")/.."
 
 COMPOSE="${COMPOSE:-docker compose}"
 
+echo "==> Checking that this deploy opens nothing the owner has not approved"
+node scripts/exposure-guard.mjs app
+
 echo "==> Building the image"
 $COMPOSE build app
 

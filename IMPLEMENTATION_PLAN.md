@@ -1242,3 +1242,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] Accounts are a person's, the operator's or a delegate's; `u-operator` cannot sign in and answers no question about going over the budget, changing the policy, or giving a playbook a larger budget or a more frequent schedule, and each decision answer and audit entry records the kind of account (data schema 33, `docs/decisions/0053-account-kinds.md`).
 - [ ] Later steps: must-ask answers count only from a person's account, and code that speaks of a person's approval reads the recorded kind (threat-model gap 89).
+
+## The must-ask list, checked by effect (built directly, 2026-12-25)
+
+- [x] Finished work and merges that would do something on `docs/security/must-ask.md` wait for a person's yes; pushes, spending limits, data upgrades and deploys refuse it where it happens (`lib/must-ask/`, `scripts/exposure-guard.mjs`, decision 0054).
+- [x] A playbook schedule that runs more often counts as spending more whatever cron fields it uses.
+- [ ] A spending limit for scheduled playbook runs: not built; the project owner decides (threat-model gap 97).
+- [ ] Asking a person less often when every reviewer approves: a later change, not built.

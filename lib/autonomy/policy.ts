@@ -1,5 +1,5 @@
 import { actsOnMention, mentionsWithIntent, setAsideSentences, splitSentences } from "@/lib/autonomy/hard-stops";
-import { nextCronRun } from "@/lib/cron";
+import { countCronRuns } from "@/lib/cron";
 import type {
   HardStopFinding,
   InterventionPolicy,
@@ -594,26 +594,16 @@ export function decideTaskDispatch(
   return applyHardStops(outcome, context);
 }
 
-function runsInWeek(trigger: PlaybookTrigger): number {
-  if (trigger.kind !== "cron" || !trigger.cron) {
-    return 0;
-  }
-  const start = new Date("2026-01-05T00:00:00Z");
-  const end = start.getTime() + 7 * 24 * 60 * 60 * 1000;
-  let count = 0;
-  let cursor = new Date(start.getTime() - 60_000);
+/** Whether a schedule runs more often than another: over the whole calendar, or in its busiest month. One that cannot be worked out does. */
+function runsMoreOften(next: PlaybookTrigger, current: PlaybookTrigger): boolean {
+  if (next.kind === "manual") return false;
+  const runs = (trigger: PlaybookTrigger) => (trigger.kind === "manual" ? { total: 0, busiestMonth: 0 } : countCronRuns(trigger.cron ?? ""));
   try {
-    while (count < 20_000) {
-      cursor = nextCronRun(trigger.cron, cursor);
-      if (cursor.getTime() >= end) {
-        break;
-      }
-      count += 1;
-    }
+    const [after, before] = [runs(next), runs(current)];
+    return after.total > before.total || after.busiestMonth > before.busiestMonth;
   } catch {
-    return Number.POSITIVE_INFINITY;
+    return true;
   }
-  return count;
 }
 
 /** True when a proposed change would make a playbook cost more: a larger budget, or a schedule that runs more often. */
@@ -624,7 +614,7 @@ export function proposalRaisesSpend(change: PlaybookChange, current: { budgetMax
     );
   }
   if (change.field === "schedule") {
-    return runsInWeek(change.value) > runsInWeek(current.trigger);
+    return runsMoreOften(change.value, current.trigger);
   }
   return false;
 }

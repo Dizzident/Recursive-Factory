@@ -1,5 +1,7 @@
 import { GATE_LABELS, HARD_STOPS } from "@/lib/autonomy/policy";
 import type { GateId, HardStopCategory } from "@/lib/autonomy/policy";
+import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
+import type { MustAskItem } from "@/lib/must-ask/items";
 import type { AccountKind, ActorKind, AutopilotAuditEntry, DecisionRecord } from "@/lib/types";
 
 /** Shown in the list of accounts. */
@@ -52,6 +54,9 @@ export function describeRule(ruleId: string): string {
   if (ruleId.startsWith("hard_stop:")) {
     const category = ruleId.slice("hard_stop:".length) as HardStopCategory;
     return `Always needs a person: ${HARD_STOPS[category]?.toLowerCase() ?? category}`;
+  }
+  if (ruleId.startsWith("must_ask:")) {
+    return `You decide this yourself: ${MUST_ASK_ITEMS[ruleId.slice("must_ask:".length) as MustAskItem] ?? "your must-ask list"}`;
   }
   if (ruleId === "agent_question") {
     return "The agent asked a question";

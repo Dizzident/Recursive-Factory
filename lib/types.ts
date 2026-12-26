@@ -1,3 +1,4 @@
+import type { MustAskEffect } from "@/lib/must-ask/effects";
 import type { OutcomeComparison } from "@/lib/playbooks/proposals";
 export type UserRole = "standard" | "power_user" | "admin";
 
@@ -1140,6 +1141,8 @@ export interface DecisionRecord {
   reasonCodes?: string[];
   /** Whether every owner approved. No code writes it: missing means unknown, never yes. */
   ownersAllApproved?: boolean;
+  /** What on the owner's must-ask list the work would do (lib/must-ask); only a person's yes lets it happen. */
+  mustAsk?: MustAskEffect[];
   answer?: { optionId: string; text?: string; /** Whether `text` was cut before it was stored; absent on older answers. */ textCut?: boolean; answeredByUserId: string; /** Set by the store from the account, never by the caller; absent on answers from before it was recorded. */ answeredByKind?: ActorKind; answeredAt: string; outcome?: string };
 }
 

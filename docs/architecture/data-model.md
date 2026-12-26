@@ -101,6 +101,8 @@ A `session` may hold `reflectionRuns` (every reflection run started: requested `
 The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"33"`) in `lib/mock-db.ts`, stored in `metadata.data_schema_version`.
 
 - `runDataUpgrades()` runs when `lib/mock-db.ts` is first imported. It applies one `applyUpgradeToV<n>` step at a time and records the version with each step. Each step runs in an immediate transaction, which holds the write lock, and re-reads the version under it, so processes opening the same database at once (the build's page-data workers, the app and the agent host) apply each step once.
+- Before the first pending step the database is copied to `backups/before-v<n>-<time>-<pid>.sqlite` beside it (mode 0600, the five newest are kept; none for an empty database). The upgrade does not start when the copy fails.
+- A step after which a row, column or table is gone is rolled back and stops the upgrade, unless a person accepted finished work, or allowed a merge, whose question named that step (`guardUpgradeStep`, `lib/must-ask/upgrade-guard.ts`; `personAllowedUpgrade`, `lib/mock-db.ts`).
 - A database **newer** than the code is refused. `scripts/run-data-upgrades.mjs` makes the same check at container start of the app and **does not migrate**; it carries its own copy of the number.
 - `tests/data-schema-version.test.ts` fails when the two numbers differ (a bump on one side once crash-looped a deploy).
 - Upgrade steps must be idempotent and safe on a fresh database (version 0 runs every step, including seeding).
@@ -147,4 +149,4 @@ The version is `CURRENT_DATA_SCHEMA_VERSION` (currently `"33"`) in `lib/mock-db.
 
 ## Backups
 
-**The app makes no backup of the database, the data root or the volumes**, and no backup is taken before an upgrade step. Backing up the `rf_data` volume is outside this repository. This is a gap (`../security/threat-model.md`). The git "rescue" branches protect uncommitted code only (`lib/git-worktrees.ts`, `lib/git-runtime.ts`).
+**The app makes no regular backup of the database, the data root or the volumes.** Only a data upgrade copies the database first, on the same disk (see above). Backing up the `rf_data` volume is outside this repository. This is a gap (`../security/threat-model.md`). The git "rescue" branches protect uncommitted code only (`lib/git-worktrees.ts`, `lib/git-runtime.ts`).

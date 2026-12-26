@@ -14,6 +14,9 @@ import type { ProfileItem } from "@/lib/developer-profile";
 import { buildHandBackMessage, handBackDetail, INTEGRATION_BRANCH, isCommitId, isHandedBack } from "@/lib/integration-state";
 import { handBackBranch, refreshHandBack } from "@/lib/integration-handback";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
+import type { MustAskEffect } from "@/lib/must-ask/effects";
+import { describeMustAsk, mustAskRule, openMustAsk } from "@/lib/must-ask/gate";
+import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
 import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, readJudgedChange, recordSecurityChanges, securityReviewOf } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
@@ -691,6 +694,8 @@ export async function concludeFinishedTurn(
     const securityReview = securityReviewOf(review.status === "none" ? [] : review.decisions);
     return { reviewedCommit: stored.commit, ...(base ? { base } : {}), ...(weakenings.length ? { weakenings } : {}), ...(securityReview.length ? { securityReview } : {}) };
   };
+  /** What on the owner's must-ask list this work would do, without a yes yet. Every question about it says so. */
+  let mustAsk: MustAskEffect[] = [];
   /** Set when a person accepted an earlier commit and this turn would ask again: whether that acceptance carries over. */
   let carry: { accepted?: string; why?: string; comparison: Comparison } | undefined;
   const ownerAdvice = (review.status === "none" ? [] : review.decisions).map(({ ownerName, decision, summary }) => ({ ownerName, decision, summary }));
@@ -698,12 +703,15 @@ export async function concludeFinishedTurn(
     const reviewed = await record();
     // Why an earlier acceptance does not count, with only what changed since it; without a comparison, the usual text too.
     const shown = carry?.why ? [describeRefusal(carry), ...(carry.comparison.ok ? [] : [more])].filter(Boolean).join("\n\n") : more;
+    const owners = ruleId.startsWith("must_ask:");
+    const effects = mustAsk.length ? `\n\n${describeMustAsk(mustAsk)}` : "";
     const { item, created } = requestDecision({
       projectId,
       dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
-      title: `Review finished work: ${title}`,
-      question: "The agent says it has finished. Do you want to accept its work?",
-      context: `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${shown ? `\n\n${shown}` : ""}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`,
+      title: owners ? `Needs your yes (${MUST_ASK_ITEMS[mustAsk[0].item]}): ${title}` : `Review finished work: ${title}`,
+      question: owners ? "This finished work would do something you asked to decide yourself. Should it go ahead?" : "The agent says it has finished. Do you want to accept its work?",
+      mustAsk,
+      context: `${reason}${effects}\n\n${plainChecks(inspection, timedOutThisTurn)}${shown ? `\n\n${shown}` : ""}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`,
       options: acceptOptions(),
       ruleId,
       link,
@@ -740,6 +748,7 @@ export async function concludeFinishedTurn(
     }
   }
 
+  if (inspection.commitsAhead > 0) mustAsk = await mustAskOf(getSessionById(sessionId)!, inspection, review, deps);
   profile = await checkDeveloperProfile(getSessionById(sessionId)!, inspection, deps);
 
   let ownerNote = "";
@@ -869,6 +878,11 @@ export async function concludeFinishedTurn(
     );
   }
 
+  // Last, so it puts off no other question: only the owner's yes is missing now.
+  if (gate.outcome === "auto" && actor && mustAsk.length) {
+    return await askForDecision("Its checks passed and nobody objected, so it waits only for you.", mustAskRule(mustAsk), ownerNote);
+  }
+
   if (gate.outcome === "auto" && actor) {
     // The branch is what gets published: it must still be where it was compared.
     if (carried && carry!.comparison.ok && !(await stillAt(getSessionById(sessionId)!, carry!.comparison.head, deps.runner ?? defaultCheckoutRunner))) {
@@ -918,7 +932,8 @@ export async function concludeFinishedTurn(
     dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
     title: `Review finished work: ${title}`,
     question: "The agent says it has finished. Do you want to accept its work?",
-    context: `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${printed("typecheck", inspection.typecheckOutput) ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
+    mustAsk,
+    context: `${reason}${mustAsk.length ? `\n\n${describeMustAsk(mustAsk)}` : ""}\n\n${plainChecks(inspection, timedOutThisTurn)}${printed("typecheck", inspection.typecheckOutput) ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
       printed("tests", inspection.testsOutput) ? `\n\nTest output:\n${inspection.testsOutput}` : ""
     }${printed("lint", inspection.lintOutput) ? `\n\nLint output:\n${inspection.lintOutput}` : ""}${escalation}${ownerNote}${profile.note ? `\n\n${profile.note}` : ""}`,
     options: acceptOptions(),
@@ -942,6 +957,7 @@ export async function concludeFinishedTurn(
         // Absent when the owners did not judge the commit the checks ran on.
         Boolean(reviewed.reviewedCommit) &&
         sameCommit &&
+        !mustAsk.length &&
         review.status === "approved" &&
         review.decisions.every((decision) => !decision.unseen?.length),
       reason
@@ -949,6 +965,19 @@ export async function concludeFinishedTurn(
   });
   log.info("finished work needs a decision", { decisionId: item.id, created, rule: gate.ruleId });
   return { action: "asked", sessionId, decisionId: item.id, created, gate, inspection };
+}
+
+/** Measured on the commit the checks ran on; any other counts as a change that cannot be read. */
+async function mustAskOf(session: Session, inspection: CheckoutInspection, review: OwnerGateResult, deps: FinishedWorkDeps): Promise<MustAskEffect[]> {
+  const runner = deps.runner ?? defaultCheckoutRunner;
+  let judged = review.status === "none" ? undefined : review.judged;
+  try {
+    judged ??= await readJudgedChange(session.id, runner);
+  } catch (error) {
+    logger.warn("could not tell which commits finished work consists of", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
+  }
+  const git = (args: string[]) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args, timeoutMs: GIT_TIMEOUT_MS, maxStdoutBytes: MAX_FILE_LIST_BYTES });
+  return openMustAsk(session, git, judged && judged.commit === inspection.commit ? { from: judged.from, to: judged.commit } : undefined);
 }
 
 /** Whether an earlier acceptance of this session counts for this turn's commit; undefined when there is none. */

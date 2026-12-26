@@ -226,6 +226,8 @@ deploy script exists.
 
 Both scripts are run by the **operator** on the server, never by an agent (agents have no Docker access). The host updater (`HOST_UPDATER.md`) runs neither: it only reports that a newer version waits.
 
+**Both scripts** first run `scripts/exposure-guard.mjs`: a deploy that would open the app to more places than the owner approved stops before anything is built, and the app asks the owner (`decisions/0054-must-ask-by-effect.md`). It runs on the server and needs `node` there.
+
 **Web only** — `scripts/deploy-web.sh`: build, `docker compose up -d --no-deps --force-recreate app`, wait for the port,
 print the host status as the new app sees it. The host and every conversation keep running; the new app reconnects to
 the socket, follows each conversation from its cursor, and browsers reconnect with `Last-Event-ID`. `RF_HOST_PORT`

@@ -64,6 +64,9 @@ export function fakeRunner(state: CheckoutState = {}): { runner: CheckoutRunner;
     if (line === "git --no-replace-objects rev-parse --verify HEAD^{commit}") return ok(state.commit === null ? "" : `${state.commit ?? FAKE_COMMIT}\n`);
     if (line === "git rev-parse HEAD" && state.head) return ok(`${state.head}\n`);
     if (line.startsWith("git rev-parse")) return ok(`${state.branch ?? "rf/session-x"}\n`);
+    // A change the app can read: from one commit to the next, with no file in it unless a test answers more.
+    if (/^git --no-replace-objects merge-base (?!--is-ancestor)/.test(line)) return ok(`${JUDGED.from}\n`);
+    if (/^git --no-replace-objects rev-parse --verify \S+\^\{tree\}$/.test(line)) return ok(`${JUDGED.tree}\n`);
     if (line.startsWith("git rev-list")) return ok(`${state.ahead ?? 2}\n`);
     if (line.startsWith("git status")) return ok(state.dirty ?? "");
     if (line.startsWith("git diff --name-only")) return ok(state.changedFiles ?? "");

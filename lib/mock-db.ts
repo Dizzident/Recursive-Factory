@@ -25,6 +25,8 @@ import { deploymentPathOverrides, resolveRuntimeDataRoot, resolveSourceCodeRoot,
 import { decryptSecret, encryptSecret, type EncryptedSecret } from "@/lib/security/secrets";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { REDACTED } from "@/lib/logging/redaction-patterns";
+import { allowedMustAsk } from "@/lib/must-ask/answers";
+import { backUpBeforeUpgrade, guardUpgradeStep } from "@/lib/must-ask/upgrade-guard";
 import { redactText } from "@/lib/playbooks/text";
 import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
@@ -2103,6 +2105,11 @@ function applyUpgradeStep(fromVersion: number): void {
   throw new Error(`No upgrade path defined from schema version ${fromVersion}.`);
 }
 
+/** Whether a person accepted work whose question said that this step deletes records. */
+function personAllowedUpgrade(stepName: string): boolean {
+  return allowedMustAsk(listRecords<AttentionItem>(TYPE_ATTENTION_ITEM)).some(({ key }) => key.startsWith("upgrade:") && key.endsWith(`#${stepName}`));
+}
+
 export function runDataUpgrades(): void {
   ensureMetadataTableExists();
   const targetVersion = parseSchemaVersion(CURRENT_DATA_SCHEMA_VERSION);
@@ -2116,6 +2123,8 @@ export function runDataUpgrades(): void {
   if (readVersion() === targetVersion) {
     return;
   }
+  const backup = backUpBeforeUpgrade(db(), targetVersion);
+  if (backup) logger.info("database copied before its upgrade", { path: backup, toVersion: targetVersion });
 
   // Several processes can open a database that is behind: the build's page-data workers share one new file, and the
   // app and the agent host share the live one. Each step runs with the write lock held (an immediate transaction) and
@@ -2126,7 +2135,7 @@ export function runDataUpgrades(): void {
     if (currentVersion >= targetVersion) {
       return false;
     }
-    applyUpgradeStep(currentVersion);
+    guardUpgradeStep(db(), currentVersion + 1, () => applyUpgradeStep(currentVersion), personAllowedUpgrade);
     setMetadata(METADATA_DATA_SCHEMA_VERSION, String(currentVersion + 1));
     return true;
   });

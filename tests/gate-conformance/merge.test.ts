@@ -47,6 +47,7 @@ function happen(event: Event | undefined, session: Session): void {
   if (event === "rf/integration moves") moveIntegration({ "lib/other.ts": `export const other = "${integrationTip() ?? "first"}";\n` });
   if (event === "rf/integration changes the same lines") moveIntegration({ "lib/auth/session.ts": "export const sessionHours = 1;\n" });
   if (event === "the branch gets another commit") onBranch(session, (repo) => commit(repo, { "lib/auth/session.ts": "export const sessionHours = 9999;\n" }));
+  if (event === "the branch raises the spend cap") onBranch(session, (repo) => commit(repo, { "lib/autonomy/guards.ts": "export const DAILY_CAP_USD = 2000;\n" }));
   if (event === "the checkout's git settings change how files combine") git(shared(), "config", "merge.mine.driver", "true");
   if (event === "the branch drops the other work") onBranch(session, (repo) => git(repo, "merge", "-q", "-s", "ours", "--no-edit", "rf/integration"));
 }
@@ -96,6 +97,11 @@ async function combine(session: Session, scenario: MergeScenario, owners: FakeOw
 /** Answers the held merge as the row says and takes the work to the next merge. */
 async function afterHold(session: Session, scenario: MergeScenario, owners: FakeOwners): Promise<void> {
   const [question] = questions();
+  if (scenario.afterHold === "allows it") {
+    expect(question.decision!.options.map((option) => option.id)).toEqual(["allow", "send_back", "keep_out"]);
+    expect(await answerDecision({ itemId: question.id, user: ADMIN, optionId: "allow" })).toMatchObject({ ok: true });
+    return;
+  }
   const keepsOut = scenario.afterHold === "keeps it out, and it is retried";
   expect(question.decision!.options.map((option) => option.id)).toEqual(["send_back", "keep_out"]);
   expect(await answerDecision({ itemId: question.id, user: ADMIN, optionId: keepsOut ? "keep_out" : "send_back" })).toMatchObject({ ok: true });
@@ -113,7 +119,7 @@ async function afterHold(session: Session, scenario: MergeScenario, owners: Fake
 async function decide(scenario: MergeScenario): Promise<Observed> {
   freshProject();
   setProjectMaxParallelSessions(PROJECT, 2);
-  repository();
+  repository(scenario.before);
   const session = finishedSession({ files: scenario.files });
   await accept(session, scenario, fakeOwners(scenario.finished));
   for (const event of scenario.beforeMerge ?? []) happen(event, session);

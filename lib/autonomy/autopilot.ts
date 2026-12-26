@@ -5,6 +5,7 @@ import { routePendingProposals } from "@/lib/autonomy/proposals";
 import { recoverInterruptedSessions } from "@/lib/autonomy/recovery";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { resumeIntegrations } from "@/lib/integration";
+import { raiseDeployQuestion } from "@/lib/must-ask/deploy-request";
 import { sweepFinishedWorktrees } from "@/lib/session-workspace";
 import { tickWorkflows } from "@/lib/workflows/controller";
 
@@ -48,6 +49,7 @@ export function runAutopilotScan(): Promise<ScanSummary | undefined> {
     const proposals = routePendingProposals();
     const started = await startWaitingSessions();
     resumeIntegrations();
+    raiseDeployQuestion();
     // Workflow runs waiting for something whose signal was lost (or that a restart interrupted).
     await tickWorkflows();
     const cleaned = sweepFinishedWorktrees();

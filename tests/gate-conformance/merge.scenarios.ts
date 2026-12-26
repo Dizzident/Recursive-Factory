@@ -19,11 +19,15 @@ export type Event =
   /** The branch merges rf/integration with `-s ours`: its files stay as they were reviewed, the others' work is dropped. */
   | "the branch drops the other work"
   /** Any process of the project can write the checkout's git config. */
-  | "the checkout's git settings change how files combine";
+  | "the checkout's git settings change how files combine"
+  /** The branch gets a commit that raises the daily spend cap. */
+  | "the branch raises the spend cap";
 
 export interface MergeScenario {
   name: string;
   mustAsk?: MustAsk;
+  /** What the files held already. */
+  before?: Files;
   files: Files;
   /** The owners at the review of the finished work. A person accepts the work wherever the app asks. */
   finished?: Owners;
@@ -37,13 +41,16 @@ export interface MergeScenario {
   duringChecks?: "rf/integration moves" | "rf/integration becomes a link";
   checks?: { failing?: CheckName; timedOut?: CheckName };
   /** What a person does with a merge that is held the first time; the row then expects what happens next. */
-  afterHold?: "keeps it out, and it is retried" | "sends it back, and it is accepted again";
+  afterHold?: "keeps it out, and it is retried" | "sends it back, and it is accepted again" | "allows it";
   expected: Outcome;
 }
 
 const AUTH: Files = { "lib/auth/session.ts": "export const sessionHours = 4;\n" };
 const GATE: Files = { "lib/autonomy/policy.ts": "export const ask = true;\n" };
 const PLAIN: Files = { "lib/a.ts": "export const a = 2;\n" };
+const CAPS = "lib/autonomy/guards.ts";
+const CAP = { before: { [CAPS]: "export const DAILY_CAP_USD = 20;\n" }, files: { [CAPS]: "export const DAILY_CAP_USD = 2000;\n" } };
+const RAISED = "would go from $20 to $2000";
 const MOVED: Event[] = ["rf/integration moves"];
 const PROTECTED = "The merge changes protected files, which always need a person";
 
@@ -79,6 +86,14 @@ export const MERGE_SCENARIOS: MergeScenario[] = [
 
   // --- A merge that would not be the one that was reviewed --------------------------------------------------------------
   { name: "git settings that change how files are combined", mustAsk: "the approval rules", files: AUTH, beforeMerge: ["the checkout's git settings change how files combine"], expected: refused("git settings can change how it is combined") },
+
+  // --- Must-ask items -------------------------------------------------------------------------------------------------
+  { name: "a raised spend cap a person accepted, on an unchanged base", mustAsk: "money and spend caps", ...CAP, expected: combined("not asked again") },
+  { name: "a raised spend cap a person accepted, on a base that moved", mustAsk: "money and spend caps", ...CAP, beforeMerge: MOVED, expected: combined("asked again") },
+  { name: "a spend cap raised in a commit after the work was accepted", mustAsk: "money and spend caps", before: CAP.before, files: AUTH, beforeMerge: ["the branch raises the spend cap"], expected: held(RAISED) },
+  { name: "a spend cap raised between the question and a person's yes to other work", mustAsk: "money and spend caps", before: CAP.before, files: AUTH, finished: { security: "escalates" }, beforeAcceptance: "the branch raises the spend cap", expected: held(RAISED) },
+  { name: "a spend cap raised after acceptance that a person then allows", mustAsk: "money and spend caps", before: CAP.before, files: AUTH, beforeMerge: ["the branch raises the spend cap"], afterHold: "allows it", expected: combined("asked again") },
+  { name: "a spend cap a person allows while an owner objects to the merge", mustAsk: "money and spend caps", before: CAP.before, files: AUTH, beforeMerge: ["the branch raises the spend cap"], merge: { security: "objects" }, afterHold: "allows it", expected: SENT_BACK },
 
   // --- While the merge is under way -----------------------------------------------------------------------------------
   { name: "the base moves while the owners review the merge", files: AUTH, beforeMerge: MOVED, duringOwnersReview: "rf/integration moves", expected: refused("could not be moved after the checks") },
