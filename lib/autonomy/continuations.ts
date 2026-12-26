@@ -16,6 +16,7 @@ import {
   updateImprovementTaskStatus
 } from "@/lib/mock-db";
 import { approveProposalAndSchedule, rejectProposal } from "@/lib/playbooks/service";
+import { mayReaccept } from "@/lib/must-ask/gate";
 import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { handBackBranch } from "@/lib/integration-handback";
@@ -209,9 +210,9 @@ export async function runDecisionContinuation(
 
 /**
  * The finished work was accepted: recorded only while the session's branch is still at the commit the decision was
- * raised for, so work added since is reviewed again at integration. Only a person's yes spares the review of the merge
- * and lifts a hold; any other account's is kept apart. Returns whether the branch is still there; false when that cannot
- * be told.
+ * raised for, so work added since is reviewed again at integration. Only a person's yes spares the review of the merge;
+ * any other account's is kept apart, and lifts a hold only once (`mayReaccept`). Returns whether the branch is still there;
+ * false when that cannot be told.
  */
 function markAccepted(session: Session, reviewedCommit: string | undefined, by: ActorKind | undefined, mode?: GitRuntimeMode): boolean {
   if (!reviewedCommit) return false;
@@ -224,7 +225,14 @@ function markAccepted(session: Session, reviewedCommit: string | undefined, by: 
   }
   const record = session.reviewRecord;
   if (record && record.commit === reviewedCommit && by !== "person") {
-    patchSession(session.id, { reviewRecord: { ...record, operatorAccepted: true } });
+    // After a hold it lets the work be merged again only where this account may; `personMustAccept` stays, so the merge
+    // is reviewed anew and an earlier approval counts for nothing.
+    const state = session.integrationState;
+    const lifts = state?.reacceptanceRequired && mayReaccept(session, by);
+    patchSession(session.id, {
+      reviewRecord: { ...record, operatorAccepted: true },
+      ...(lifts ? { integrationState: { ...state, reacceptanceRequired: undefined, operatorReaccepted: true } } : {})
+    });
   } else if (record && record.commit === reviewedCommit) {
     const state = session.integrationState;
     patchSession(session.id, {

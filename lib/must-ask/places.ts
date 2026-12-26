@@ -19,6 +19,10 @@ export interface Place {
   stricter?: "refuses" | "grows" | "widens";
   /** What it writes to the log does not decide anything there, so a change of that does not ask. Any other text does. */
   logs?: boolean;
+  /** Everything of its file that it uses counts as well, so its work cannot move to a helper that nobody watches. */
+  uses?: boolean;
+  /** It stores a record: one more field that says nothing about money, a kind of account, a role or who answered does not ask. */
+  record?: boolean;
 }
 
 export const PLACES: readonly Place[] = [
@@ -41,6 +45,10 @@ export const PLACES: readonly Place[] = [
   { path: "lib/mock-db.ts", name: "hasProjectAccess", item: "access", about: "who can open a project", stricter: "refuses" },
   { path: "lib/mock-db.ts", name: "isNonPersonAccount", item: "access", about: "which accounts count as a person" },
   { path: "lib/mock-db.ts", name: "actorKindOf", item: "access", about: "which accounts count as a person" },
+  { path: "lib/mock-db.ts", name: "OPERATOR_USER_ID", item: "access", about: "which accounts count as a person" },
+  { path: "lib/mock-db.ts", name: "withFixedKind", item: "access", about: "which accounts count as a person" },
+  { path: "lib/mock-db.ts", name: "getUserById", item: "access", about: "which accounts count as a person" },
+  { path: "lib/mock-db.ts", name: "listUsers", item: "access", about: "which accounts count as a person" },
 
   // Spending.
   { path: "lib/autonomy/guards.ts", name: "projectSpend", item: "money", about: "how the app adds up what was spent" },
@@ -53,7 +61,7 @@ export const PLACES: readonly Place[] = [
   { path: "lib/autonomy/policy.ts", name: "decideProposalApply", item: "money", about: "when a change that makes a playbook cost more needs a person" },
   { path: "lib/playbooks/proposals.ts", name: "proposalRaisesCost", item: "money", about: "when a change that makes a playbook cost more needs a person" },
   { path: "lib/mock-db.ts", name: "personAllowedUpgrade", item: "deletion", about: "when an update may delete stored records" },
-  { path: "lib/mock-db.ts", name: "recordClaudeUsage", item: "money", about: "how the app records what was spent" },
+  { path: "lib/mock-db.ts", name: "recordClaudeUsage", item: "money", about: "how the app records what was spent", record: true },
   { path: "lib/autonomy/guards.ts", name: "estimateSessionCostUsd", item: "money", about: "what the app expects the next piece of work to cost" },
   { path: "lib/autonomy/guards.ts", name: "checkEscalation", item: "money", about: "when the app stops trying again by itself" },
   { path: "lib/autonomy/policy.ts", name: "decideEscalation", item: "money", about: "when the app stops trying again by itself" },
@@ -89,11 +97,12 @@ export const PLACES: readonly Place[] = [
   { path: "lib/autonomy/policy.ts", name: "decideMergeOrDeploy", item: "rules", about: "what the app may combine or put live without asking", logs: true },
   { path: "lib/autonomy/policy.ts", name: "GATE_CODE_FILES", item: "rules", about: "the list of protected files", stricter: "grows" },
   { path: "lib/playbooks/owner-review.ts", name: "diffHardStopPaths", item: "rules", about: "the list of protected files", stricter: "widens" },
-  { path: "lib/autonomy/continuations.ts", name: "markAccepted", item: "rules", about: "whose yes combines work without another look" },
+  { path: "lib/autonomy/continuations.ts", name: "markAccepted", item: "rules", about: "whose yes combines work without another look", uses: true },
   { path: "lib/integration-review.ts", name: "isApprovedResult", item: "rules", about: "when combined work needs no other look" },
   { path: "lib/integration-review.ts", name: "reviewMergedChange", item: "rules", about: "when combined work is held for a person", logs: true },
   { path: "lib/integration.ts", name: "answerIntegrationReview", item: "rules", about: "when combined work is held for a person", logs: true },
   { path: "lib/integration.ts", name: "MUST_BE_REACCEPTED", item: "rules", about: "when combined work is held for a person" },
+  { path: "lib/autonomy/finished-work.ts", name: "mustAskOf", item: "rules", about: "how finished work is checked for what always needs you", logs: true },
   { path: "lib/autonomy/finished-work.ts", name: "reviewRecordOf", item: "rules", about: "when combined work needs no other look", logs: true },
   { path: "lib/autonomy/acceptance-carry.ts", name: "acceptanceCarry", item: "rules", about: "when an earlier yes counts for changed work" },
   { path: "lib/autonomy/acceptance-carry.ts", name: "latestAcceptance", item: "rules", about: "when an earlier yes counts for changed work" },
@@ -101,17 +110,19 @@ export const PLACES: readonly Place[] = [
   { path: "lib/autonomy/decision-rules.ts", name: "matchDecisionRule", item: "rules", about: "which questions the app answers by a standing rule", logs: true },
 
   // The app's own record of what it did and who answered.
-  { path: "lib/mock-db.ts", name: "appendAutopilotAudit", item: "audit", about: "how the app writes its activity record" },
-  { path: "lib/mock-db.ts", name: "answerDecisionItem", item: "audit", about: "how the app records who answered a question" }
+  { path: "lib/mock-db.ts", name: "appendAutopilotAudit", item: "audit", about: "how the app writes its activity record", record: true },
+  { path: "lib/mock-db.ts", name: "answerDecisionItem", item: "audit", about: "how the app records who answered a question", record: true }
 ];
 
 export interface WholeFile {
   path: RegExp;
   item: MustAskItem;
   about: string;
+  /** It takes effect by being there, with nothing in the code that names it: creating one asks as well. */
+  appears?: boolean;
 }
 
-/** Files that are such a place as a whole. */
+/** Files that are such a place as a whole. A new one does not ask by itself (`isNew`, `effects.ts`): what calls it does. */
 export const WHOLE_FILES: readonly WholeFile[] = [
   { path: /^lib\/access-control\.ts$/, item: "access", about: "who can open a project" },
   { path: /^lib\/access-rules\.ts$/, item: "access", about: "which pages each role can open" },
@@ -119,22 +130,25 @@ export const WHOLE_FILES: readonly WholeFile[] = [
   { path: /^docs\/security\/must-ask\.md$/, item: "rules", about: "the list of what always needs you, or what others may decide for you" },
   { path: /^lib\/must-ask\/(?!upgrade-losses\.json$)/, item: "rules", about: "the checks that make the app ask you" },
   { path: /^scripts\/exposure-(?:guard|answer)\.mjs$/, item: "rules", about: "the check of who can reach the app before an update goes live" },
-  { path: /^next\.config\.[^/]+$/, item: "rules", about: "how the app is put together from its files" },
+  { path: /^next\.config\.[^/]+$/, item: "rules", about: "how the app is put together from its files", appears: true },
   { path: /^lib\/autonomy\/hard-stops\.ts$/, item: "rules", about: "what always needs a person" },
   { path: /^tests\/(?:gate-conformance\/|must-ask-[^/]*$|exposure-guard\.test\.ts$)/, item: "rules", about: "the tests that show when the app asks you" },
-  { path: /^(?:vite|vitest)\.(?:config|workspace)\.[^/]+$/, item: "rules", about: "how the tests are run" },
+  { path: /^(?:vite|vitest)\.(?:config|workspace)\.[^/]+$/, item: "rules", about: "how the tests are run", appears: true },
   // It can put another shell in place of the one the checks run in.
-  { path: /(?:^|\/)\.npmrc$/, item: "rules", about: "how the app's checks are started" },
+  { path: /(?:^|\/)\.npmrc$/, item: "rules", about: "how the app's checks are started", appears: true },
   // Not part of the code people write: a file here would replace a library or the test runner.
-  { path: /(?:^|\/)node_modules\//, item: "rules", about: "the libraries the app and its checks are made of" }
+  { path: /(?:^|\/)node_modules\//, item: "rules", about: "the libraries the app and its checks are made of", appears: true }
 ];
 
 /** Files every test loads, and those many of them share. */
 export const TEST_HELPER = /^tests\/(?:setup|global-setup|env-setup|env-setup-lib|temp|[\w-]*helpers)\.ts$/;
 
+export const isWholeFile = (path: string) => WHOLE_FILES.some((entry) => entry.path.test(path));
+
 /** Guards whose answer decides: what is done with it must stay. `told`: also what the guard is asked about. */
 export const GUARD_ANSWERS: ReadonlyArray<{ call: string; item: MustAskItem; what: string; told?: boolean }> = [
   { call: "openMustAsk", item: "rules", what: "The app could go on with work although it does something that always needs you.", told: true },
+  { call: "mustAskOf", item: "rules", what: "The app could go on with work although it does something that always needs you.", told: true },
   { call: "markAccepted", item: "rules", what: "The app could take another account's yes for a person's.", told: true },
   { call: "reviewMergedChange", item: "rules", what: "The app could combine work although its review says that a person has to look." },
   { call: "decideSessionAcceptance", item: "rules", what: "The app could accept finished work although its rules say to ask." },
@@ -149,9 +163,13 @@ export const GUARD_CALLS: ReadonlyArray<{ call: string; item: MustAskItem; what:
   { call: "appendAutopilotAudit", item: "audit", what: "The app would stop writing some entries in its activity record." },
   { call: "recordSecurityChanges", item: "audit", what: "The app would stop recording some security changes in its activity record." },
   { call: "hasProjectAccess", item: "access", what: "The app would check in fewer places who may open a project." },
+  { call: "isNonPersonAccount", item: "access", what: "The app would check in fewer places whether an account is a person's." },
   { call: "openMustAsk", item: "rules", what: "The app would stop checking finished work for what always needs you." },
   { call: "mustAskRule", item: "rules", what: "The app would stop asking you before it accepts or combines work with an effect that needs you." },
   { call: "needsPersonToChoose", item: "rules", what: "An account that is not a person's could say yes to what always needs you." },
+  { call: "heldAgain", item: "rules", what: "The app would not count that the review of a merge stopped this work, so the operator could accept it more than once." },
+  { call: "keptHolds", item: "rules", what: "The app would forget that the review of a merge stopped this work, so the operator could accept it more than once." },
+  { call: "mayReaccept", item: "rules", what: "An account that is not a person's could accept work again that was stopped before." },
   { call: "canAnswerDecision", item: "rules", what: "The app would check less often who answers a question." },
   { call: "raiseDeployQuestion", item: "rules", what: "The app would no longer ask you about an update that opens it to more places." },
   { call: "assertNoForcedPush", item: "history", what: "The app could overwrite what is on GitHub instead of adding to it." },

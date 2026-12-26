@@ -2178,12 +2178,18 @@ export function getDataSchemaVersionForTests(): string | undefined {
   return getMetadata(METADATA_DATA_SCHEMA_VERSION);
 }
 
+/** The operator's account is never a person's, whatever its record says: an update of the data could have changed it. */
+function withFixedKind(user: User): User {
+  return user.id === OPERATOR_USER_ID && user.kind !== "operator" ? { ...user, kind: "operator" } : user;
+}
+
 export function listUsers(): User[] {
-  return listRecords<User>(TYPE_USER);
+  return listRecords<User>(TYPE_USER).map(withFixedKind);
 }
 
 export function getUserById(userId: string): User | undefined {
-  return getRecord<User>(TYPE_USER, userId);
+  const user = getRecord<User>(TYPE_USER, userId);
+  return user && withFixedKind(user);
 }
 
 /** The operator's or a delegate's account: it never signs in, holds no session or token and no GitHub connection. */
@@ -4456,7 +4462,7 @@ export function authenticateInternalUser(identifier: string, password: string): 
 
 /** Changes a person's role. The operator's and a delegate's access is fixed, so theirs is left as it is (undefined). */
 export function updateUserRole(userId: string, role: UserRole): User | undefined {
-  const user = getRecord<User>(TYPE_USER, userId);
+  const user = getUserById(userId);
   if (!user || user.kind !== "person") {
     return undefined;
   }
@@ -4528,7 +4534,7 @@ export function changeUserPassword(input: {
   currentPassword: string;
   newPassword: string;
 }): { ok: true } | { ok: false; error: "user_not_found" | "invalid_current_password" | "password_too_short" | "password_unchanged" | "password_is_default" } {
-  const user = getRecord<User>(TYPE_USER, input.userId);
+  const user = getUserById(input.userId);
   if (!user || !user.active) {
     return { ok: false, error: "user_not_found" };
   }
@@ -4549,7 +4555,7 @@ export function changeUserPassword(input: {
 }
 
 export function deactivateUser(userId: string): User | undefined {
-  const user = getRecord<User>(TYPE_USER, userId);
+  const user = getUserById(userId);
   if (!user) {
     return undefined;
   }

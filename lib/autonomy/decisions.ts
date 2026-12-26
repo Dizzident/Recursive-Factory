@@ -199,7 +199,8 @@ export async function answerDecision(input: {
   if (!option) {
     return { ok: false, error: "invalid_option" };
   }
-  if (needsPersonToChoose(item, option.id) && getUserById(input.user.id)?.kind !== "person") {
+  const kind = getUserById(input.user.id)?.kind;
+  if (kind !== "person" && needsPersonToChoose(item, option.id, kind)) {
     return { ok: false, error: "forbidden" };
   }
   if (option.id === "approve" && isOwnRequest(input.user.id, item.decision.action)) {

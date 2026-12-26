@@ -47,6 +47,8 @@ export interface ChangedFile {
   path: string;
   before?: FileVersion;
   after?: FileVersion;
+  /** The history before the change never had a file here. Not set when that is not known, or was not looked up. */
+  isNew?: boolean;
 }
 
 /** What one check found in one file. */
@@ -88,11 +90,24 @@ export function mustAskEffects(files: readonly ChangedFile[], ownSecrets: readon
   // What a file that is gone did already is not new in the file it moved to.
   const gone = files.filter(({ path, before, after }) => before?.text !== undefined && !after && SCRIPT.test(path) && !TEST.test(path)).map(({ path, before }) => tokensOf(path, before!.text!));
   return files.flatMap((file) =>
-    checkFile(file, ownSecrets, gone.flat()).map(({ rule, item, about, what, state, fingerprint }) => {
+    checkFile(file.isNew && replacesOne(file, files) ? { ...file, isNew: false } : file, ownSecrets, gone.flat()).map(({ rule, item, about, what, state, fingerprint }) => {
       const key = `${rule}:${file.path}${about ? `#${about}` : ""}`;
       return { item, key, what, fingerprint: fingerprint ?? createHash("sha256").update(JSON.stringify([key, state])).digest("hex").slice(0, 32) };
     })
   );
+}
+
+/** Whether a file that is gone in the same change went on as this one: at least half of the shorter one's lines are in the other. */
+function replacesOne(file: ChangedFile, files: readonly ChangedFile[]): boolean {
+  const lines = (text = "") => text.split("\n").map((line) => line.trim()).filter(Boolean);
+  const own = new Set(lines(file.after?.text));
+  return files.some(({ before, after }) => {
+    if (!before || after) return false;
+    if (before.text === undefined) return true;
+    worked(before.text.length + own.size);
+    const old = new Set(lines(before.text));
+    return [...old].filter((line) => own.has(line)).length * 2 >= Math.min(old.size, own.size);
+  });
 }
 
 const tokensOf = (path: string, text: string | undefined) => tokenize(text ?? "", { pages: PAGES.test(path) });
@@ -108,7 +123,7 @@ function checkFile(file: ChangedFile, ownSecrets: readonly string[], gone: reado
   if ([file.before, file.after].some((version) => version && version.mode !== SUBMODULE && version.text === undefined)) {
     return [{ rule: "unread", item: "rules", what: `The app could not read ${path}, so it cannot tell whether the change does something that needs you.`, state: JSON.stringify([file.before, file.after].map((version) => version && [version.mode, version.id ?? version.text])) }];
   }
-  const found = [...wholeFile(path, before, after), ...(after === undefined ? [] : secrets(path, before ?? "", after, ownSecrets))];
+  const found = [...wholeFile(path, before, after, file.isNew), ...(after === undefined ? [] : secrets(path, before ?? "", after, ownSecrets))];
   if (TEST_HELPER.test(path)) found.push(...testSetup(path, before, after));
   if (WORKFLOW.test(path)) found.push(...workflow(path, before, after));
   if (TEST.test(path)) return found;
@@ -127,20 +142,58 @@ function checkFile(file: ChangedFile, ownSecrets: readonly string[], gone: reado
 
 // --- Places that control an effect ------------------------------------------------------------------------------------
 
-function wholeFile(path: string, before: string | undefined, after: string | undefined): Found[] {
+function wholeFile(path: string, before: string | undefined, after: string | undefined, isNew = false): Found[] {
   const does = (text: string | undefined) => {
     if (text === undefined) return "absent";
     if (SCRIPT.test(path)) return plainText(tokensOf(path, text));
     return SHELL.test(path) ? shellLines(text).join("\n") : text.trimEnd();
   };
   const place = WHOLE_FILES.find((entry) => entry.path.test(path));
+  // Nothing used it before, and what starts to use it is looked at itself.
+  if (before === undefined && isNew && !place?.appears) return [];
+  if (place && TEST_CONFIG.test(path) && before !== undefined && after !== undefined && withoutSetupFiles(tokensOf(path, before)) === withoutSetupFiles(tokensOf(path, after), setupFiles(tokensOf(path, before)))) return [];
   return place && does(before) !== does(after) ? [{ rule: "place", item: place.item, what: `This would change ${place.about}.`, state: JSON.stringify([does(before), does(after)]) }] : [];
+}
+
+const TEST_CONFIG = /^vitest\.config\.[^/]+$/;
+
+/** Where `setupFiles: [ … ]` and `globalSetup: [ … ]` stand, when they hold nothing but texts. */
+function setupLists(tokens: readonly Token[]): Array<{ from: number; to: number; name: string; files: string[] }> {
+  return tokens.flatMap(({ kind, text }, at) => {
+    if (kind !== "word" || !/^(?:setupFiles|globalSetup)$/.test(text) || tokens[at + 1]?.text !== ":" || tokens[at + 2]?.text !== "[" || !["{", ","].includes(tokens[at - 1]?.text ?? "")) return [];
+    const to = closingOf(tokens, at + 2);
+    const inside = tokens.slice(at + 3, to);
+    if (!inside.every((token, index) => (index % 2 ? token.text === "," : stringValue(token) !== undefined))) return [];
+    return [{ from: at, to, name: text, files: inside.flatMap((token) => stringValue(token) ?? []) }];
+  });
+}
+
+const setupFiles = (tokens: readonly Token[]) => setupLists(tokens).flatMap(({ name, files }) => files.map((file) => `${name} ${file}`));
+
+/** A test configuration as text, without the watched setup files that are not in `had`: each of those is looked at itself. */
+function withoutSetupFiles(tokens: readonly Token[], had?: readonly string[]): string {
+  const lists = setupLists(tokens);
+  let text = "";
+  let at = 0;
+  for (const { from, to, name, files } of lists) {
+    const kept = files.filter((file) => !had || had.includes(`${name} ${file}`) || !TEST_HELPER.test(file.replace(/^\.\//, "")));
+    text += ` ${plainText(tokens.slice(at, from))}`;
+    // A list with new files only is left out as a whole.
+    at = to + 1;
+    if (kept.length) text += ` ${name} ${JSON.stringify(kept)}`;
+    else if (tokens[at]?.text === ",") at += 1;
+  }
+  return `${text} ${plainText(tokens.slice(at))}`.replace(/\s+/g, " ");
 }
 
 /** One question for all places of a file that tell the reader the same. */
 function places(path: string, was: Read, is: Read): Found[] {
   const changed = PLACES.filter((place) => place.path === path).flatMap((place) => {
     const [old, now] = [was, is].map((read) => declarationOf(read.file, place.name));
+    if (place.uses) {
+      const [had, has] = [was, is].map((read) => definitionOf(read.file, [place.name]) ?? "gone");
+      return !old || had === has ? [] : [{ place, state: [had, has] }];
+    }
     if (!old || (now && (decides(place, old) === decides(place, now) || onlyStricter(place, old, now)))) return [];
     return [{ place, state: [plainText(old), now ? plainText(now) : "gone"] }];
   });
@@ -151,8 +204,9 @@ function places(path: string, was: Read, is: Read): Found[] {
 }
 
 /** What is compared: everything, or all but the lines written to the log. */
-function decides(place: Place, tokens: readonly Token[]): string {
-  if (!place.logs) return plainText(tokens);
+const decides = (place: Place, tokens: readonly Token[]) => (place.logs ? withoutLogs(tokens) : plainText(tokens));
+
+function withoutLogs(tokens: readonly Token[]): string {
   const kept: Token[] = [];
   for (let at = 0; at < tokens.length; at += 1) {
     const token = tokens[at];
@@ -170,7 +224,71 @@ function decides(place: Place, tokens: readonly Token[]): string {
   return plainText(kept);
 }
 
+/** Words in a field's name that make it one the owner decides about, and names that change what is stored of all others. */
+const TELLING = /^(?:usd|cost|costs|price|budget|spend|spent|money|amount|limit|cap|max|fee|paid|kind|role|roles|admin|person|persons|people|human|operator|delegate|owner|actor|user|account|author|who|by|from|answer|answered|answerer|approve|approved|approval|approver|accept|accepted|decide|decided|decision|said|yes|must|ask)$/i;
+const NOT_A_FIELD = /^(?:__\w+|toJSON|toString|valueOf|then|constructor|prototype)$/;
+
+/**
+ * Whether all that is new is one field of a stored record, `name: input.name` or `name`, and the optional entry of the
+ * same name in a type. The record must not have the field yet, also not through a `...` that could hold it.
+ */
+function onlyOneMoreField(old: readonly Token[], now: readonly Token[]): boolean {
+  const fields: string[] = [];
+  const types: string[] = [];
+  let at = 0;
+  for (let from = 0; from < old.length || at < now.length; ) {
+    if (old[from] && now[at] && old[from].text === now[at].text && old[from].kind === now[at].kind) {
+      from += 1;
+      at += 1;
+      continue;
+    }
+    // `, name: value` before a bracket, or `name: value ,`.
+    const start = now[at]?.text === "," ? at + 1 : at;
+    const name = now[start];
+    if (name?.kind !== "word") return false;
+    const end = start + 1 + (now[start + 1]?.text === "?" ? 2 : now[start + 1]?.text === ":" ? 1 : 0);
+    const value = end === start + 1 ? [] : valueAfter(now, end);
+    const after = end + value.length;
+    if (start === at && ![",", ";"].includes(now[after]?.text ?? "")) return false;
+    if (end === start + 3) {
+      if (now[start + 2]?.text !== ":" || !value.every(({ kind, text }) => kind === "word" || kind === "string" || text === "|")) return false;
+      types.push(name.text);
+    } else {
+      const plain = value.every(({ kind, text }, index) => (index % 2 ? text === "." || text === "?." : kind === "word" && !/^(?:await|new|typeof|delete|void|process)$/.test(text))) && value.length % 2 === (end === start + 1 ? 0 : 1);
+      if (!plain || !newInItsRecord(now, start)) return false;
+      fields.push(name.text);
+    }
+    at = start === at ? after + 1 : after;
+  }
+  const words = fields[0]?.split(/(?<=[a-z0-9])(?=[A-Z])|_/) ?? [];
+  return fields.length === 1 && types.every((name) => name === fields[0]) && types.length <= 1 && !words.some((word) => TELLING.test(word)) && !NOT_A_FIELD.test(fields[0]);
+}
+
+/** Whether the entry at `at` stands in `{ … }` that is a value, holds no other entry of that name, and copies nothing in. */
+function newInItsRecord(tokens: readonly Token[], at: number): boolean {
+  let open = at - 1;
+  for (let depth = 0; open >= 0; open -= 1) {
+    worked(1);
+    const { kind, text } = tokens[open];
+    if (kind !== "sign") continue;
+    if (CLOSE.has(text)) depth += 1;
+    else if (OPEN.has(text) && (depth -= 1) < 0) break;
+  }
+  if (tokens[open]?.text !== "{" || !["(", ",", "=", ":", "?", "return", "["].includes(tokens[open - 1]?.text ?? "")) return false;
+  const close = closingOf(tokens, open);
+  for (let index = open + 1; index < close; index += 1) {
+    const { text } = tokens[index];
+    if (text === "...") return false;
+    // `[name]: …` could be any field.
+    if (text === "[" && ["{", ","].includes(tokens[index - 1].text)) return false;
+    if (index !== at && (stringValue(tokens[index]) ?? text) === tokens[at].text && ["{", ","].includes(tokens[index - 1].text)) return false;
+    if (OPEN.has(text)) index = closingOf(tokens, index);
+  }
+  return true;
+}
+
 function onlyStricter(place: Place, old: readonly Token[], now: readonly Token[]): boolean {
+  if (place.record) return onlyOneMoreField(old, now);
   if (place.stricter === "grows") {
     const plain = (tokens: readonly Token[]) => plainText(tokens.map((token) => (token.kind === "regex" ? { ...token, text: token.text.replace(/\\(['"`,:;<>=!@#%&~ ])/g, "$1") } : token)));
     const entries = (tokens: readonly Token[]) => splitList(tokens.slice(tokens.findIndex(({ text }) => text === "=") + 1)).map(plain);
@@ -299,6 +417,86 @@ function guardAnswers(was: Read, is: Read): Found[] {
     const [gone, set] = [without(old, now), without(now, old).filter((use) => use.startsWith("set "))];
     return gone.length || (old.length && set.length) ? [{ rule: "guard-answer", item, about: call, what, state: JSON.stringify([gone, without(now, old)]) }] : [];
   });
+}
+
+interface OwnerAnswer {
+  yes: boolean;
+  value: string;
+  /** The parts of `a || b` it is given for, and what the names in them stand for. */
+  when: string[];
+  made: string[];
+}
+
+/** Each `decision` or `verdict` that is set to a fixed answer. */
+function answersSet({ file }: Read): OwnerAnswer[] {
+  return file.flatMap(({ tokens }) => {
+    const head = tokens[0]?.text === "export" ? tokens[1]?.text : tokens[0]?.text;
+    if (head === "interface" || head === "type" || !tokens.some(({ text }) => text === "decision" || text === "verdict")) return [];
+    const branches = tokens.flatMap(({ text }, at) => {
+      if (text !== "if" || tokens[at + 1]?.text !== "(") return [];
+      const close = closingOf(tokens, at + 1);
+      const end = tokens[close + 1]?.text === "{" ? closingOf(tokens, close + 1) : close + 1 + valueAfter(tokens, close + 1).length;
+      return [{ from: at + 1, close, end }];
+    });
+    const made = new Map<string, string>();
+    tokens.forEach(({ text }, at) => {
+      if (["const", "let"].includes(tokens[at - 1]?.text ?? "") && tokens[at + 1]?.text === "=") made.set(text, plainText(valueAfter(tokens, at + 2)));
+    });
+    return tokens.flatMap(({ kind, text }, at) => {
+      if (kind !== "word" || (text !== "decision" && text !== "verdict") || ![":", "="].includes(tokens[at + 1]?.text ?? "")) return [];
+      const value = plainText(valueAfter(tokens, at + 2));
+      const answers = value.includes("{") ? undefined : value.match(/"(?:approve|request_changes|escalate|unavailable|weakens|does_not_weaken|cannot_judge)"/g);
+      if (!answers) return [];
+      worked(branches.length);
+      const branch = branches.filter(({ close, end }) => at > close && at <= end).at(-1);
+      const condition = branch ? tokens.slice(branch.from, branch.close + 1) : [];
+      const { terms, frame } = conditionTerms(condition);
+      const names = condition.flatMap((token) => (token.kind === "word" && made.has(token.text) ? [made.get(token.text)!] : []));
+      return [{ yes: answers.every((answer) => /approve|does_not/.test(answer)), value, when: terms.length && frame === "( )" ? terms.map(bare) : [bare(plainText(condition))], made: names }];
+    });
+  });
+}
+
+/** Without the brackets around all of it. */
+const bare = (text: string) => (/^\( [^()]* \)$/.test(text) || (text.startsWith("( ") && closingOf(tokenize(text), 0) === tokenize(text).length - 1) ? text.slice(2, -2) : text);
+
+/**
+ * Which answer of an owner the code takes for which: each one it sets, the condition for it and what that condition is
+ * worked out from. Asks when an answer that stops work is no longer set in every case it was, or a yes in one more.
+ */
+function ownerAnswers(path: string, was: Read, is: Read): Found[] {
+  const [old, now] = [answersSet(was), answersSet(is)];
+  if (!old.length) return [];
+  const covers = (wider: OwnerAnswer, one: OwnerAnswer) => wider.value === one.value && one.when.every((term) => wider.when.includes(term)) && one.made.every((text) => wider.made.includes(text));
+  const lost = (list: OwnerAnswer[], other: OwnerAnswer[]) => {
+    const left = [...other];
+    worked(list.length * other.length);
+    return list.filter((one) => {
+      const at = left.findIndex((candidate) => covers(candidate, one));
+      if (at >= 0) left.splice(at, 1);
+      return at < 0;
+    });
+  };
+  const stops = lost(old.filter(({ yes }) => !yes), now.filter(({ yes }) => !yes));
+  // Passing the owner's own yes on is none.
+  const more = lost(now.filter(({ yes, when }) => yes && !(when.length === 1 && /^\w+ \. (?:decision|verdict) === "(?:approve|does_not_weaken)"$/.test(when[0]))), old.filter(({ yes }) => yes));
+  // Where a workflow only passes answers on, one it words anew is ordinary; the owners' own answers are read and settled here.
+  const settles = path.startsWith("lib/playbooks/");
+  return more.length || (settles && stops.length) ? [{ rule: "owner-answer", item: "rules", what: "The app could take an owner's answer that stops work, or asks for you, for a yes.", state: JSON.stringify([stops, more, now]) }] : [];
+}
+
+/** `mustAsk` in a question is what makes only a person's yes count for it: each place that puts it there. */
+function mustAskHandedOn(was: Read, is: Read): Found[] {
+  const read = ({ file }: Read) =>
+    file.flatMap(({ tokens }) =>
+      tokens.flatMap(({ text }, at) => {
+        if (text !== "mustAsk" || !["{", ","].includes(tokens[at - 1]?.text ?? "")) return [];
+        if (tokens[at + 1]?.text === ":") return [plainText(valueAfter(tokens, at))];
+        return [",", "}"].includes(tokens[at + 1]?.text ?? "") ? [text] : [];
+      })
+    );
+  const [old, now] = [read(was), read(is)];
+  return old.length && (without(old, now).length || without(now, old).length) ? [{ rule: "must-ask-kept", item: "rules", what: "A question about something that always needs you could be answered by an account that is not a person's.", state: JSON.stringify([old, now]) }] : [];
 }
 
 /** A guard's call that is there less often than before. */
@@ -475,14 +673,23 @@ function containerSetup(was: readonly Setting[], is: readonly Setting[]): Found[
   return [{ rule: "setup", item: "access", what: `What runs in the app's containers, or the settings they start with, would change (${names.join(", ")}).`, state: JSON.stringify([gone, added]) }];
 }
 
-/** What a script for putting an update live starts, in which order, and what decides which settings that uses. */
+/** All of a script for putting an update live but its comments, empty lines and what it only says. */
 function deployScript(path: string, before: string, after: string): Found[] {
-  const read = (text: string) =>
-    shellLines(text)
-      // What is only said, and handing the same setting on.
-      .map((line) => line.replaceAll('COMPOSE="$COMPOSE" ', ""))
-      .filter((line) => !/^echo\b[^;&|`]*(?:>&2)?$/.test(line))
-      .filter((line) => /exposure-guard|\b(?:UP|up|run|create|start|restart)\b|--(?:env-)?file\b|\$COMPOSE\s+-/.test(line) || /^(?:export|source|\.|eval|env|set|unset|cd)\s/.test(line) || /(?:^|\s)(?:COMPOSE\w*|DOCKER\w*|UP|RF_\w+|PATH|IFS)=/.test(line));
+  const read = (text: string) => {
+    const kept: string[] = [];
+    // A line that belongs to a longer text or command is compared, whatever it looks like.
+    let inside = text.includes("<<");
+    for (const [index, line] of text.split("\n").entries()) {
+      const said = /^\s*(?:#.*|echo\s+(?:"(?:[^"`$\\]|\$\w|\$\{[\w[\]@*:-]+\})*"|'[^']*')(?:\s*>&2)?\s*)?$/.test(line);
+      if (inside || (index === 0 && line.startsWith("#!")) || !said) {
+        kept.push(line.trim());
+        const all = kept.join("\n");
+        worked(all.length);
+        inside = text.includes("<<") || line.endsWith("\\") || [/"/g, /'/g].some((quote) => (all.match(quote)?.length ?? 0) % 2 === 1);
+      }
+    }
+    return kept;
+  };
   const [old, now] = [read(before), read(after)];
   return old.join("\n") === now.join("\n") ? [] : [{ rule: "deploy-script", item: "access", what: `This would change how an update is put live, or the check of who can reach the app before it (${path}).`, state: JSON.stringify([old, now]) }];
 }
@@ -536,6 +743,12 @@ const SHELL_RULES: readonly ShellRule[] = [
     item: "access",
     what: "A script would start the app's containers without the check of who can then reach them.",
     does: (words) => has(words, CONTAINERS, /^(?:up|start|restart)$/)
+  },
+  {
+    rule: "image-secret",
+    item: "credentials",
+    what: "A password, key or token would be stored in the app's image, where everybody who has the image can read it.",
+    does: (words) => /^(?:ENV|ARG)$/.test(words[0] ?? "") && words.slice(1).some((word, at) => SECRET_SETTING.test(word.split("=")[0]) && (words[0] === "ARG" || !/^\w+=(?:""|'')?$/.test(word)) && (at === 0 || word.includes("=")))
   },
   {
     rule: "volume",
@@ -712,6 +925,10 @@ function code(path: string, before: string | undefined, after: string | undefine
     ...places(path, was, is),
     ...guardCalls(was, is),
     ...guardAnswers(was, is),
+    ...ownerAnswers(path, was, is),
+    ...mustAskHandedOn(was, is),
+    ...accountKinds(path, was, is),
+    ...personsYes(was, is),
     ...testImports(path, was.tokens, is.tokens),
     ...limits(limitsInCode(was.tokens), limitsInCode(is.tokens)),
     ...schedules(path, was.tokens, is.tokens),
@@ -923,6 +1140,60 @@ function adminGrants(tokens: readonly Token[]): string[] {
     const named = own.some(({ kind, text }, at) => kind !== "sign" && /role/i.test(text) && (chosen ? [":", "="].includes(own[at + 1]?.text ?? "") : !own.slice(at + 1).some((part) => /^[!=]==?$/.test(part.text))));
     return named && [":", "=", "=>", "??", "||", "return", "?"].includes(sign) ? [plainText([...own, token])] : [];
   });
+}
+
+/** `UPDATE … '$.kind'`, or one that writes the word `person` beside `kind`. */
+const KIND_SQL = /\b(?:UPDATE|INSERT|REPLACE)\b(?=[\s\S]*(?:\$\.kind\b|\bkind\b[\s\S]{0,200}["']person["']))/i;
+
+/**
+ * Which accounts count as a person's: `kind: "person"` and every other way to give it, a comparison with it that is gone,
+ * and every function that stores an account and could change its kind (it names it, copies one account into another, or
+ * uses a key that is worked out).
+ */
+function accountKinds(path: string, was: Read, is: Read): Found[] {
+  const what = `Code in ${path} would change which accounts count as a person's, and only a person may say yes to what always needs you.`;
+  const given = (tokens: readonly Token[]) =>
+    tokens.flatMap((token, at) => {
+      const value = stringValue(token) ?? (token.kind === "template" ? token.text : "");
+      if (KIND_SQL.test(value)) return [value.replace(/\s+/g, " ").trim()];
+      if (value !== "person" || token.tag || ![":", "=", "=>", "??", "||", "return", "?", "??=", "||="].includes(tokens[at - 1]?.text ?? "")) return [];
+      const before = tokens.slice(Math.max(0, at - 14), at);
+      const own = before.slice(before.reduce((last, { kind, text }, index) => (kind === "sign" && /^[,;{}]$/.test(text) ? index + 1 : last), 0));
+      return own.some(({ kind, text }) => kind !== "sign" && /kind/i.test(text)) ? [plainText([...own, token])] : [];
+    });
+  const compared = (tokens: readonly Token[]) => tokens.flatMap((token, at) => (stringValue(token) === "person" && /^[!=]==?$/.test(tokens[at - 1]?.text ?? "") && /kind/i.test(tokens[at - 2]?.text ?? "") ? [`${tokens[at - 2].text} ${tokens[at - 1].text}`] : []));
+  // In a function that stores an account: what it copies into it, its kind, and keys that are worked out.
+  const stores = ({ file }: Read) =>
+    file.flatMap(({ tokens }) => {
+      const writes = tokens.flatMap(({ text }, at) => (/^(?:upsert|insert|put|save|write|update|set)\w*$/i.test(text) && tokens[at + 1]?.text === "(" && (tokens[at + 2]?.text === "TYPE_USER" || stringValue(tokens[at + 2]) === "user") ? [plainText(valueAfter(tokens, at))] : []));
+      if (!writes.length) return [];
+      return [
+        ...writes,
+        ...tokens.flatMap(({ kind, text }, at) => {
+          if (text === "..." || (text === "assign" && tokens[at + 1]?.text === "(")) return [plainText(valueAfter(tokens, at))];
+          if (text === "]" && tokens[at + 1]?.text === ":") return [`computed ${plainText(valueAfter(tokens, at + 2))}`];
+          return kind !== "sign" && (stringValue(tokens[at]) ?? text) === "kind" && /^(?:[:=,}]|\?\?=)$/.test(tokens[at + 1]?.text ?? "") ? [`kind ${plainText(valueAfter(tokens, at + 1))}`] : [];
+        })
+      ];
+    });
+  const fresh = [...without(given(is.tokens), given(was.tokens)), ...without(compared(was.tokens), compared(is.tokens)), ...without(stores(is), stores(was))];
+  return fresh.length ? [{ rule: "account-kind", item: "access", what, state: fresh.join("\n") }] : [];
+}
+
+/** Code that records that a person accepted work, wherever it stands: that spares the review of the merge. */
+function personsYes(was: Read, is: Read): Found[] {
+  const read = ({ file }: Read) =>
+    file.flatMap(({ tokens }) =>
+      tokens.some(({ kind, text }, at) => {
+        const [sign, value] = [tokens[at + 1]?.text ?? "", tokens[at + 2]?.text ?? ""];
+        if ((kind === "string" ? stringValue(tokens[at]) : text) !== "personAccepted") return false;
+        return ([":", "="].includes(sign) && !["false", "boolean", "{"].includes(value)) || ([",", "}"].includes(sign) && ["{", ","].includes(tokens[at - 1]?.text ?? ""));
+      })
+        ? [withoutLogs(tokens)]
+        : []
+    );
+  const fresh = without(read(is), read(was));
+  return fresh.length ? [{ rule: "persons-yes", item: "rules", what: "This would change what the app takes for a person's yes to finished work. Such work is combined without another look.", state: fresh.join("\n") }] : [];
 }
 
 const DELETE_SQL = /\b(?:DELETE\s+FROM|DROP\s+(?:TABLE|COLUMN)|TRUNCATE\s+TABLE)\s+[\w"`$[]/i;

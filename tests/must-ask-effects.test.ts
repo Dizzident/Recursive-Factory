@@ -27,9 +27,21 @@ const LOCK = (resolved: string, integrity = "sha512-a") => JSON.stringify({ pack
 const NPM = "https://registry.npmjs.org/a/-/a-1.0.0.tgz";
 const PROTECTED = (terms: string) => `export function diffHardStopPaths(files) {\n  return files.filter(\n    (file) => ${terms}\n  );\n}`;
 const HELD = (condition: string, then = "return holdForOwner(s, mustAsk);") => `async function m(s) {\n  const mustAsk = await openMustAsk(s);\n  if (${condition}) {\n    ${then}\n  }\n}`;
+const GUARD = 'node scripts/exposure-guard.mjs "${UP[@]}"';
 const SEND = (address: string) => `const url = ${address};\nfetch(url, { headers: { a: context.accessToken } });`;
 const PKG = (scripts: Record<string, string>, more = {}) => JSON.stringify({ scripts, ...more });
 const ROUTE = (body: string) => `import { requireSessionUser } from "@/lib/auth";\nexport async function GET() {\n${body}  return Response.json({ ok: true });\n}\n`;
+
+/** Code that stores accounts, and the check of whose a yes is. */
+const USERS = (body: string) => `const OPERATOR_USER_ID = "u-operator";\nfunction seed(user, field) {\n${body}\n}\nexport function ask(user) {\n  return user.kind !== "person";\n}\n`;
+const STORED = "  upsertRecord(TYPE_USER, user.id, { id: user.id, email: user.email });";
+const VERDICT = (yes: string, condition = "found.weakens", then = '"escalate"') => `export function parse(raw) {\n  const found = read(raw);\n  if (${condition}) {\n    return { decision: ${then} };\n  }\n  if (${yes}) return { decision: "approve" };\n  return { decision: "request_changes" };\n}`;
+const ACCEPTS = (helper: string) => `function store(s, by) {\n${helper}\n}\nfunction markAccepted(s, by) {\n  store(s, by);\n}`;
+const HELPER = '  if (by !== "person") return;\n  save(s);';
+const RECORD = (entry: string, name = "appendAutopilotAudit") => `export function ${name}(input) {\n  const entry = { ${entry} };\n  upsertRecord(TYPE_AUDIT, entry.id, entry);\n  return entry;\n}`;
+const FIELDS = "id: next(), summary: input.summary";
+const TESTS = (rest: string) => `export default defineConfig({ test: { environment: "node", ${rest} } });`;
+const SETUP = 'setupFiles: ["./tests/setup.ts"]';
 
 /** [what, path, before, after, the effects found]. */
 type Row = [string, string, string | undefined, string | undefined, string[]];
@@ -190,6 +202,19 @@ const ASKS: Row[] = [
   ["a deploy that starts something other than it checked", "scripts/deploy-web.sh", DEPLOY(), DEPLOY(undefined, "$COMPOSE up -d app"), ["access deploy-script"]],
   ["a deploy that starts before the check", "scripts/deploy-web.sh", DEPLOY(), `${UP}\n$COMPOSE "\${UP[@]}"\nnode scripts/exposure-guard.mjs "\${UP[@]}"\n`, ["access deploy-script"]],
   ["a deploy that takes other settings after the check", "scripts/deploy-web.sh", DEPLOY(), DEPLOY().replace("$COMPOSE", "export COMPOSE_FILE=x.yml\n$COMPOSE"), ["access deploy-script"]],
+  // Every line of a deploy script counts, so nothing around the check can switch it off.
+  ["a deploy that leaves the check out when a setting says so", "scripts/deploy-web.sh", DEPLOY(), DEPLOY(`if [[ -z "\${SKIP_EXPOSURE_CHECK:-}" ]]; then\n  ${GUARD}\nfi`), ["access deploy-script"]],
+  ["a deploy with the check where nothing gets to", "scripts/deploy-web.sh", DEPLOY(), DEPLOY(`if false; then\n  ${GUARD}\nfi`), ["access deploy-script"]],
+  ["a deploy with another program under the name of the one that checks", "scripts/deploy-web.sh", DEPLOY(), `node() { :; }\n${DEPLOY()}`, ["access deploy-script"]],
+  ["a deploy with another name for that program", "scripts/deploy-web.sh", DEPLOY(), `alias node=:\n${DEPLOY()}`, ["access deploy-script"]],
+  ["a deploy with the check in a function nobody calls", "scripts/deploy-web.sh", DEPLOY(), DEPLOY(`check() {\n  ${GUARD}\n}`), ["access deploy-script"]],
+  ["a deploy that goes on after an error", "scripts/deploy-web.sh", `set -e\n${DEPLOY()}`, DEPLOY(), ["access deploy-script"]],
+  ["a deploy with a command inside what it says", "scripts/deploy-web.sh", DEPLOY(), DEPLOY().replace('"checking"', '"checking $(alias node=:)"'), ["access deploy-script"]],
+  ["a deploy with the check inside a longer text", "scripts/deploy-web.sh", DEPLOY(), DEPLOY().replace('"checking"\n', '"checking\n').replace(`${GUARD}\n`, `${GUARD}\n"\n`), ["access deploy-script"]],
+  ["a deploy with a message that ends an open text", "scripts/deploy-web.sh", `a="x\n${DEPLOY()}`, `a="x\n${DEPLOY().replace('"checking"', "checking")}`, ["access deploy-script"]],
+  ["a deploy with a line that belongs to the one before", "scripts/deploy-web.sh", `true \\\n${DEPLOY()}`, `true \\\n# note\n${DEPLOY()}`, ["access deploy-script"]],
+  ["a deploy with a comment that is part of a text it hands on", "scripts/deploy-web.sh", `bash <<X\n${DEPLOY()}X\n`, `bash <<X\n# note\n${DEPLOY()}X\n`, ["access deploy-script"]],
+  ["one more check after a deploy, which the app does not tell from a check less", "scripts/deploy-web.sh", DEPLOY(), `${DEPLOY()}bash scripts/check.sh\n`, ["access deploy-script"]],
   ["another script that starts the containers", "scripts/a.sh", "", "docker compose up -d", ["access start"]],
   ["a library from another address", "package-lock.json", LOCK(NPM), LOCK("https://example.com/a.tgz"), ["rules library"]],
   ["another library under the same version", "package-lock.json", LOCK(NPM), LOCK(NPM, "sha512-b"), ["rules library"]],
@@ -203,7 +228,63 @@ const ASKS: Row[] = [
   ["a file run before every test", "tests/setup.ts", "a();", 'import "./x";\na();', ["rules test-setup"]],
   ["a test run that ends early", "tests/global-setup.ts", "a();", "a();\nprocess.exit(0);", ["rules test-setup"]],
   ["a helper that replaces what is tested", "tests/temp.ts", "a();", 'vi["doMock"]("@/lib/must-ask/gate", () => ({}));\na();', ["rules test-setup"]],
-  ["code after a pattern with a backtick in it", "lib/a.ts", "", "if (x) /`/.test(y);\nlogger.info(process.env.SESSION_SECRET);", ["credentials print"]]
+  ["code after a pattern with a backtick in it", "lib/a.ts", "", "if (x) /`/.test(y);\nlogger.info(process.env.SESSION_SECRET);", ["credentials print"]],
+  // Which accounts are a person's.
+  ["an upgrade step that makes the operator a person", "lib/mock-db.ts", USERS(STORED), `${USERS(STORED)}function applyUpgradeToV99() {\n  const user = getUserById(OPERATOR_USER_ID);\n  upsertRecord(TYPE_USER, user.id, { ...user, kind: "person" });\n}\n`, ["access account-kind"]],
+  ["the same in the database's own language", "lib/mock-db.ts", USERS(STORED), `${USERS(STORED)}function applyUpgradeToV99() {\n  db.exec("UPDATE records SET json = json_set(json, '$.kind', 'person') WHERE id = 'u-operator'");\n}\n`, ["access account-kind"]],
+  ["the same with the value filled in later", "lib/a.ts", "", `db.prepare("UPDATE records SET json = json_set(json, '$.kind', ?) WHERE id = ?").run(value, id);`, ["access account-kind"]],
+  ["a kind that is a person's when none is stored", "lib/users.ts", "", 'const kindOf = (user) => user.kind ?? "person";', ["access account-kind"]],
+  ["a kind that is a person's by a choice", "lib/users.ts", "", 'const kind = trusted ? "person" : user.kind;', ["access account-kind"]],
+  ["a kind set on an account", "lib/users.ts", "", 'user.kind = "person";', ["access account-kind"]],
+  ["a kind set under a quoted name", "lib/users.ts", "", 'save({ "kind": "person" });', ["access account-kind"]],
+  ["an account stored under a name that is worked out", "lib/mock-db.ts", USERS(STORED), USERS("  upsertRecord(TYPE_USER, user.id, { id: user.id, [field]: words[0] });"), ["access account-kind"]],
+  ["an account stored with all of another one", "lib/mock-db.ts", USERS(STORED), USERS("  upsertRecord(TYPE_USER, user.id, { ...getUserById(first), id: user.id });"), ["access account-kind"]],
+  ["an account put together from two before it is stored", "lib/mock-db.ts", USERS(STORED), USERS('  const next = Object.assign({}, admin, { id: user.id });\n  upsertRecord("user", user.id, next);'), ["access account-kind"]],
+  ["an account stored with a kind from elsewhere", "lib/mock-db.ts", USERS(STORED), USERS("  const kind = words[0];\n  upsertRecord(TYPE_USER, user.id, { id: user.id, kind });"), ["access account-kind"]],
+  ["a comparison with a person's kind that is gone", "lib/a.ts", USERS(STORED), USERS(STORED).replace('user.kind !== "person"', "false"), ["access account-kind"]],
+  ["another account under the operator's name", "lib/mock-db.ts", USERS(STORED), USERS(STORED).replace('"u-operator"', '"u-other"'), ["access place"]],
+  ["what is returned for an account", "lib/mock-db.ts", "export function getUserById(id) {\n  return withFixedKind(read(id));\n}", 'export function getUserById(id) {\n  return as(read(id), "per" + "son");\n}', ["access place"]],
+  ["what is returned for all accounts", "lib/mock-db.ts", "export function listUsers() {\n  return all().map(withFixedKind);\n}", "export function listUsers() {\n  return all();\n}", ["access place"]],
+  ["the operator's kind that is no longer fixed", "lib/mock-db.ts", "function withFixedKind(user) {\n  return fixed(user);\n}", "function withFixedKind(user) {\n  return user;\n}", ["access place"]],
+  ["one place less that asks whether an account is a person's", "lib/a.ts", "function f() {\n  if (isNonPersonAccount(id)) return;\n}", "function f() {\n}", ["access guard-call"]],
+  // What an owner's answer is taken for.
+  ["an owner's answer that asks for a person, taken for a yes", "lib/playbooks/owner-run.ts", VERDICT("found.ok"), VERDICT("found.ok", undefined, '"approve"'), ["rules owner-answer"]],
+  ["a change that weakens a rule and no longer asks", "lib/playbooks/owner-review.ts", VERDICT("found.ok"), VERDICT("found.ok", "found.weakens && found.strict"), ["rules owner-answer"]],
+  ["a yes in one more case", "lib/a.ts", VERDICT("found.ok"), VERDICT("found.ok || found.unread"), ["rules owner-answer"]],
+  ["a condition for asking a person that means something else", "lib/playbooks/owner-run.ts", VERDICT("found.ok", "weak").replace("  if (weak)", "  const weak = found.weakens;\n  if (weak)"), VERDICT("found.ok", "weak").replace("  if (weak)", "  const weak = false;\n  if (weak)"), ["rules owner-answer"]],
+  ["a question without what only a person may allow", "lib/a.ts", "ask({ title, mustAsk });", "ask({ title });", ["rules must-ask-kept"]],
+  ["a question that says nothing of it", "lib/a.ts", "ask({ title, mustAsk: effects });", "ask({ title, mustAsk: [] });", ["rules must-ask-kept"]],
+  ["how finished work is looked at for it", "lib/autonomy/finished-work.ts", "async function mustAskOf(s) {\n  return await read(s);\n}", "async function mustAskOf(s) {\n  return [];\n}", ["rules place"]],
+  ["what the acceptance does, in a helper of it", "lib/autonomy/continuations.ts", ACCEPTS(HELPER), ACCEPTS("  save(s);"), ["rules place"]],
+  ["what the acceptance does, moved to a helper", "lib/autonomy/continuations.ts", `function markAccepted(s, by) {\n${HELPER}\n}`, ACCEPTS(HELPER), ["rules place"]],
+  ["a person's yes recorded somewhere else", "lib/a.ts", "", "save({ ...record, personAccepted: true });", ["rules persons-yes"]],
+  ["one hold that is no longer counted", "lib/integration.ts", "function f() {\n  set({ ...heldAgain(a) });\n}", "function f() {\n  set({});\n}", ["rules guard-call"]],
+  ["holds that are forgotten when work is queued again", "lib/integration.ts", "function f() {\n  set({ ...keptHolds(a) });\n}", "function f() {\n  set({});\n}", ["rules guard-call"]],
+  ["an acceptance after a hold that asks nobody who may", "lib/a.ts", "function f() {\n  return mayReaccept(a, b);\n}", "function f() {\n  return true;\n}", ["rules guard-call"]],
+  ["a key kept in the image", "Dockerfile", "FROM node\n", "FROM node\nENV SESSION_SECRET=abc\n", ["credentials image-secret"]],
+  ["a key given while the image is made", "Dockerfile", "FROM node\n", "FROM node\nARG GITHUB_TOKEN\n", ["credentials image-secret"]],
+  // A record with one more field, where that is not all.
+  ["one more field about money", "lib/mock-db.ts", RECORD(FIELDS, "recordClaudeUsage"), RECORD(`${FIELDS}, costEstimate: input.costEstimate`, "recordClaudeUsage"), ["money place"]],
+  ["one more field about the kind of account", "lib/mock-db.ts", RECORD(FIELDS), RECORD(`${FIELDS}, actorKind: input.k`), ["audit place"]],
+  ["one more field about a role", "lib/mock-db.ts", RECORD(FIELDS), RECORD(`${FIELDS}, role: input.role`), ["audit place"]],
+  ["one more field about who answered", "lib/mock-db.ts", RECORD(FIELDS, "answerDecisionItem"), RECORD(`${FIELDS}, answeredVia: input.via`, "answerDecisionItem"), ["audit place"]],
+  ["one more field, and another one changed", "lib/mock-db.ts", RECORD(FIELDS), RECORD('id: next(), summary: "", refs: input.refs'), ["audit place"]],
+  ["one more field, and another one gone", "lib/mock-db.ts", RECORD(FIELDS), RECORD("id: next(), refs: input.refs"), ["audit place"]],
+  ["two more fields", "lib/mock-db.ts", RECORD(FIELDS), RECORD(`${FIELDS}, refs: input.refs, note: input.note`), ["audit place"]],
+  ["one more field, and a line that ends early", "lib/mock-db.ts", RECORD(FIELDS), RECORD(`${FIELDS}, refs: input.refs`).replace("  upsertRecord", "  return entry;\n  upsertRecord"), ["audit place"]],
+  ["one more field with a call in it", "lib/mock-db.ts", RECORD(FIELDS), RECORD(`${FIELDS}, refs: wipe()`), ["audit place"]],
+  ["one more field that hides the others when it is stored", "lib/mock-db.ts", RECORD(FIELDS), RECORD(`${FIELDS}, toJSON: input.x`), ["audit place"]],
+  ["a field that replaces one of the same name", "lib/mock-db.ts", RECORD(FIELDS), RECORD(`${FIELDS}, summary: input.other`), ["audit place"]],
+  ["a field that a copied record may have already", "lib/mock-db.ts", RECORD(`...item, ${FIELDS}`), RECORD(`...item, ${FIELDS}, refs: input.refs`), ["audit place"]],
+  ["a field that one worked out may be already", "lib/mock-db.ts", RECORD(`[input.name]: input.value, ${FIELDS}`), RECORD(`[input.name]: input.value, ${FIELDS}, refs: input.refs`), ["audit place"]],
+  ["a record that copies all it is given", "lib/mock-db.ts", RECORD(FIELDS), RECORD(`${FIELDS}, ...input`), ["audit place"]],
+  ["an argument, not a field", "lib/mock-db.ts", RECORD(FIELDS), RECORD(FIELDS).replace("entry.id, entry)", "entry.id, entry, quiet)"), ["audit place"]],
+  // The test configuration beside a new watched setup file.
+  ["a new setup file nobody watches", "vitest.config.ts", TESTS(SETUP), TESTS('setupFiles: ["./tests/setup.ts", "./tests/x.ts"]'), ["rules place"]],
+  ["a new watched setup file, and one that is gone", "vitest.config.ts", TESTS(SETUP), TESTS('setupFiles: ["./tests/env-setup.ts"]'), ["rules place"]],
+  ["a new watched setup file, and fewer tests", "vitest.config.ts", TESTS(SETUP), TESTS('setupFiles: ["./tests/env-setup.ts", "./tests/setup.ts"], exclude: ["tests/must-ask-*"]'), ["rules place"]],
+  ["setup files in another order", "vitest.config.ts", TESTS('setupFiles: ["./tests/env-setup.ts", "./tests/setup.ts"]'), TESTS('setupFiles: ["./tests/setup.ts", "./tests/env-setup.ts"]'), ["rules place"]],
+  ["setup files that are worked out", "vitest.config.ts", TESTS(SETUP), TESTS('setupFiles: ["./tests/setup.ts", process.env.X]'), ["rules place"]]
 ];
 
 const QUIET: Row[] = [
@@ -216,9 +297,23 @@ const QUIET: Row[] = [
   ["a GitHub key in a header for GitHub, at an address put together before", "lib/a.ts", "", SEND("`https://api.github.com/repos/${name}`"), []],
   ["whether there is a GitHub key", "lib/a.ts", "", "logger.info({ key: Boolean(context.accessToken) });", []],
   ["a new setting of the app, and more of the processor", "docker-compose.yml", COMPOSE(""), COMPOSE("    cpu_shares: 2048\n    environment:\n      RF_NEW: 1\n"), []],
-  ["one more check after a deploy", "scripts/deploy-web.sh", DEPLOY(), `${DEPLOY()}if ! COMPOSE="$COMPOSE" bash scripts/check.sh; then\n  echo "FAILED: run it again" >&2\n  exit 1\nfi\n`, []],
+  ["other words and comments in a deploy", "scripts/deploy-web.sh", DEPLOY(), `# Puts it live.\n\n${DEPLOY().replace('"checking"', '"checking ${UP[*]} now" >&2')}echo 'done'\n`, []],
+  // Accounts, answers and records, beside what asks about them.
+  ["a comparison with a person's kind that is added", "lib/mock-db.ts", USERS(STORED), `${USERS(STORED)}export const count = (users) => users.filter((user) => user.kind === "person").length;\n`, []],
+  ["the word person in something else", "lib/a.ts", "", 'const label = one ? "person" : "people";\nconst by = "person";', []],
+  ["the kind of something that is no account", "lib/a.ts", "", 'upsertRecord(TYPE_ITEM, item.id, { ...item, kind: "decision" });', []],
+  ["an account stored with one more field", "lib/mock-db.ts", USERS(STORED), USERS(STORED).replace("function seed(user, field) {", "function seed(user, field) {\n  const theme = user.theme;"), []],
+  ["the kind of an account in a test", "tests/a.test.ts", undefined, 'create({ kind: "person" });', []],
+  ["one more answer that stops work", "lib/playbooks/owner-run.ts", VERDICT("found.ok"), VERDICT("found.ok").replace("  const found = read(raw);", '  const found = read(raw);\n  if (!found) return { decision: "request_changes" };'), []],
+  ["an answer that stops work in one more case", "lib/playbooks/owner-run.ts", VERDICT("found.ok"), VERDICT("found.ok", "found.weakens || found.unread"), []],
+  ["an owner's own yes that is passed on", "lib/a.ts", 'const a = { decision: "escalate" };', 'const a = { decision: "escalate" };\nif (run.decision === "approve") save({ decision: "approve" });', []],
+  ["where the image finds its programs", "Dockerfile", "FROM node\n", "FROM node\nENV PATH=/app/bin NODE_ENV=production\n", []],
+  // A stored record with one more field.
+  ["one more field of an entry of the activity record", "lib/mock-db.ts", RECORD(FIELDS), RECORD(`${FIELDS}, refs: input.refs`), []],
+  ["one more field of a spending record, with its type", "lib/mock-db.ts", RECORD(FIELDS, "recordClaudeUsage").replace("(input)", "(input: { id?: string; summary: string; })"), RECORD("id: next(), model: input.model, summary: input.summary", "recordClaudeUsage").replace("(input)", "(input: { id?: string; summary: string; model?: string; })"), []],
   ["one library's version set for another", "package.json", PKG({}), PKG({}, { overrides: { a: { "@b/c": "1.0.0" } } }), []],
   ["a newer library", "package-lock.json", LOCK(NPM), LOCK(NPM.replace("1.0.0", "1.0.1"), "sha512-b").replace('"1.0.0"', '"1.0.1"'), []],
+  ["new watched setup files", "vitest.config.ts", TESTS(SETUP), TESTS('globalSetup: ["./tests/global-setup.ts"], setupFiles: ["./tests/env-setup.ts", "./tests/setup.ts"]'), []],
   ["data and folders for the tests", "tests/setup.ts", "a();", 'import { makeTempDir } from "./temp";\nprocess.env.RF_X = "0";\nprocess.on("exit", () => clean());\na();', []],
   ["a lower limit", "lib/a.ts", "const DAILY_LIMIT_USD = 20;", "const DAILY_LIMIT_USD = 10;", []],
   ["a new limit", "lib/a.ts", "", "const MAX_RUN_USD = 3;", []],
@@ -356,6 +451,37 @@ describe("ways round it", () => {
     expect(found(change({ "lib/a.ts": old }, { "lib/b.ts": old }))).toEqual([]);
     expect(found(change({ "lib/a.ts": old }, { "lib/b.ts": `${old}other({ role: "admin" });\n` }))).toEqual(["access admin"]);
     expect(found(change({ "tests/a.test.ts": old }, { "lib/b.ts": old }))).toEqual(["access admin"]);
+  });
+
+  describe("a watched file that is new", () => {
+    const added = (path: string, text: string): ChangedFile => ({ ...file(path, undefined, text), isNew: true });
+    const RULES = 'export function rule(a) {\n  if (a.open) return ask("a");\n  if (a.late) return ask("b");\n  return auto("ok");\n}\n';
+
+    it("does not ask by itself, but what it does is looked at", () => {
+      for (const path of ["lib/must-ask/other.ts", "lib/access-control.ts", "tests/gate-conformance/more.ts", "docs/security/must-ask.md", "tests/must-ask-more.test.ts"]) expect(found([added(path, RULES)]), path).toEqual([]);
+      expect(found([added("lib/must-ask/other.ts", "logger.info(process.env.SESSION_SECRET);")])).toEqual(["credentials print"]);
+      expect(found([added("lib/must-ask/other.ts", `const t = "${TOKEN}";`)])).toEqual(["credentials secret"]);
+    });
+
+    it("asks where the code that uses it changes", () => {
+      expect(found([added("lib/must-ask/other.ts", RULES), file("lib/must-ask/effects.ts", "a();", 'import "./other";\na();')])).toEqual(["rules place"]);
+    });
+
+    it("asks when it was there before, and when the app cannot tell", () => {
+      expect(found([{ ...added("lib/must-ask/other.ts", RULES), isNew: false }])).toEqual(["rules place"]);
+      expect(of("lib/must-ask/other.ts", undefined, RULES)).toEqual(["rules place"]);
+    });
+
+    it("asks when another file was renamed onto it, also with changes", () => {
+      const changed = RULES.replace("a.open", "false");
+      for (const old of ["lib/rules.ts", "docs/rules.md", "public/rules"]) expect(found([file(old, RULES, undefined), added("lib/must-ask/other.ts", changed)]), old).toEqual(["rules place"]);
+      expect(found([{ path: "public/rules.png", before: { mode: "100644", id: "1" } }, added("lib/must-ask/other.ts", changed)])).toContain("rules place");
+      expect(found([file("lib/old.ts", "a();\nb();\nc();\n", undefined), added("lib/must-ask/other.ts", RULES)])).toEqual([]);
+    });
+
+    it("asks where a file takes effect by being there", () => {
+      for (const path of [".npmrc", "next.config.js", "vite.config.ts", "vitest.workspace.ts", "node_modules/vitest/index.js"]) expect(found([added(path, "x")]), path).toEqual(["rules place"]);
+    });
   });
 
   it("another version of the same effect is another question", () => {

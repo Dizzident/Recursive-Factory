@@ -17,12 +17,12 @@ import { startBlocker } from "@/lib/autonomy/dispatcher";
 import { defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { SHAREABLE_AREAS, UNKNOWN_AREA } from "@/lib/dispatch/areas";
 import { getDb } from "@/lib/db/connection";
-import { createSession, getSessionById, listAttentionItems, patchSession, recordAgentTurn, setProjectMaxParallelSessions } from "@/lib/mock-db";
-import { openMustAsk } from "@/lib/must-ask/gate";
+import { createSession, getSessionById, listAttentionItems, patchSession, getUserById, listUsers, OPERATOR_USER_ID, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
+import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { PROJECT } from "./autonomy-helpers";
 import { fakeOwners } from "./gate-conformance/owners";
-import { commit, defaultBranch, finishedSession, freshProject, git, handOver, repository, runner, shared } from "./gate-conformance/repository";
+import { admitOperator, commit, defaultBranch, finishedSession, freshProject, git, handOver, repository, runner, shared } from "./gate-conformance/repository";
 
 const CAPS = "lib/autonomy/guards.ts";
 const cap = (usd: number) => ({ [CAPS]: `export const DAILY_CAP_USD = ${usd};\n` });
@@ -145,6 +145,18 @@ describe("whose yes counts, and for what", () => {
     expect(await openFor(work)).toHaveLength(1);
   });
 
+  it("not the operator's, whatever its account's record says", async () => {
+    const { item } = await asked();
+    admitOperator();
+    const record = () => JSON.parse((getDb().prepare("SELECT json FROM records WHERE type = 'user' AND id = ?").get(OPERATOR_USER_ID) as { json: string }).json).kind;
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.kind', 'person') WHERE type = 'user' AND id = ?").run(OPERATOR_USER_ID);
+    expect(record()).toBe("person");
+    expect(getUserById(OPERATOR_USER_ID)!.kind).toBe("operator");
+    expect(listUsers().find(({ id }) => id === OPERATOR_USER_ID)!.kind).toBe("operator");
+    expect(await answerDecision({ itemId: item.id, user: { id: OPERATOR_USER_ID }, optionId: "accept" })).toEqual({ ok: false, error: "forbidden" });
+    expect(updateUserRole(OPERATOR_USER_ID, "admin")).toBeUndefined();
+  });
+
   it("a send-back lets nothing happen: the same work asks again", async () => {
     const { work, item } = await asked();
     expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "keep_going", text: "Not this much." })).toMatchObject({ ok: true });
@@ -174,8 +186,50 @@ describe("whose yes counts, and for what", () => {
   });
 });
 
+describe("who may accept work again after its merge was held", () => {
+  const state = (patch: object) => ({ integrationState: { status: "awaiting_review" as const, attempts: 0, queuedAt: "", updatedAt: "", personMustAccept: true, reacceptanceRequired: true, ...patch } });
+
+  it("the operator once, and a person always", () => {
+    const may = (patch: object, ...kind: [Parameters<typeof mayReaccept>[1]?]) => mayReaccept(state(patch), kind.length ? kind[0] : "operator");
+    expect(may({ holds: 1 })).toBe(true);
+    // Another hold, or work that was held before holds were counted.
+    expect(may({ holds: 2 })).toBe(false);
+    expect(may({})).toBe(false);
+    // Taken back again after the operator's yes, without another hold.
+    expect(may({ holds: 1, operatorReaccepted: true })).toBe(false);
+    for (const kind of ["delegate", "app", "unknown", undefined] as const) expect(may({ holds: 1 }, kind), String(kind)).toBe(false);
+    for (const patch of [{ holds: 1 }, { holds: 2 }, {}, { holds: 1, operatorReaccepted: true }]) expect(may(patch, "person")).toBe(true);
+    expect(mayReaccept({ ...state({ holds: 1 }), agentTurn: { state: "idle", endedAt: "", lastText: "This needs a human decision before it goes on." } as never }, "operator")).toBe(false);
+    expect(mayReaccept({}, "operator")).toBe(true);
+  });
+
+  it("holds add up, with the owners who objected, and are kept when the work is queued again", () => {
+    const first = heldAgain(undefined, ["a"]);
+    expect(first).toEqual({ holds: 1, objectedOwnerIds: ["a"] });
+    expect(heldAgain({ ...state({ operatorReaccepted: true }).integrationState, ...first }, ["b", "a"])).toEqual({ holds: 2, objectedOwnerIds: ["a", "b"] });
+    expect(heldAgain(state({}).integrationState)).toEqual({ objectedOwnerIds: [] });
+    expect(keptHolds(state({ holds: 1, objectedOwnerIds: ["a"], operatorReaccepted: true, message: "x" }).integrationState)).toEqual({ holds: 1, objectedOwnerIds: ["a"], operatorReaccepted: true });
+    expect(keptHolds(undefined)).toEqual({});
+  });
+
+  it("not the operator where the question is about a hard stop or the list", () => {
+    const { id } = finishedSession({ files: { "lib/a.ts": "export const a = 2;\n" } });
+    patchSession(id, state({ holds: 1 }));
+    const needs = (decision: object, kind: "operator" | "person" = "operator", option = "accept") => needsPersonToChoose({ decision: { action: { type: "accept_work", sessionId: id }, ruleId: "owner_review", ...decision } as never }, option, kind);
+    expect(needs({})).toBe(false);
+    expect(needs({ ruleId: "hard_stop:policy_change" })).toBe(true);
+    expect(needs({ mustAsk: [{ key: "a" }] })).toBe(true);
+    expect(needs({ ruleId: "hard_stop:policy_change" }, "operator", "keep_going")).toBe(false);
+    patchSession(id, state({ holds: 2 }));
+    expect(needs({})).toBe(true);
+    patchSession(id, { integrationState: undefined });
+    expect(needs({ ruleId: "hard_stop:policy_change" })).toBe(false);
+  });
+});
+
 describe("how it reaches the owner", () => {
   it("as one group of questions for the day, each in plain words", async () => {
+    repository({ ...cap(20), "lib/access-control.ts": "export const open = false;\n" });
     const works = [finishedSession({ files: cap(2000) }), finishedSession({ files: { "lib/access-control.ts": "export const open = true;\n" } })];
     for (const { id } of works) await evaluate(id);
     const items = questions();

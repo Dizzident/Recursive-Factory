@@ -61,7 +61,7 @@ export type MergeReview =
   | { verdict: "pass" }
   | { verdict: "changes"; reasons: string[] }
   /** A person decides. `concerns` is what the agent and later reviewers are told if the work is sent back. */
-  | { verdict: "hold"; summary: string; concerns: string[] };
+  | { verdict: "hold"; summary: string; concerns: string[]; /** The owners who did not approve. */ objectedOwnerIds?: string[] };
 
 export interface MergeReviewInput {
   session: Session;
@@ -90,8 +90,8 @@ function isApprovedResult(input: MergeReviewInput, record: SessionReviewRecord |
   return Boolean(record?.tree) && record!.tree === input.tree && record!.from === input.before;
 }
 
-function hold(summary: string, concerns: string[] = []): MergeReview {
-  return { verdict: "hold", summary: truncateAtSentence(redactText(summary), MAX_SUMMARY_CHARS), concerns: concerns.length ? concerns.map(clean) : [clean(summary)] };
+function hold(summary: string, concerns: string[] = [], objectedOwnerIds?: string[]): MergeReview {
+  return { verdict: "hold", ...(objectedOwnerIds?.length ? { objectedOwnerIds } : {}), summary: truncateAtSentence(redactText(summary), MAX_SUMMARY_CHARS), concerns: concerns.length ? concerns.map(clean) : [clean(summary)] };
 }
 
 export async function reviewMergedChange(input: MergeReviewInput): Promise<MergeReview> {
@@ -118,6 +118,14 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
     return { verdict: "pass" };
   }
 
+  // Held work that no person accepted since: what the operator accepted must be what is merged, and nothing else will do.
+  const withoutPerson = heldBefore && !stored?.reviewRecord?.personAccepted;
+  if (withoutPerson) {
+    const tip = input.git(["rev-parse", "--verify", `${input.merged}^2`]);
+    const accepted = stored?.reviewRecord?.operatorAccepted ? stored.reviewRecord.commit : undefined;
+    if (!accepted || tip.status !== 0 || tip.stdout.trim() !== accepted) return hold("This work was held before, and what would be combined now is not what was accepted since.", stored?.integrationState?.reviewRequests);
+  }
+
   const change = await readCommitChange(async (args) => input.git(args), input.before, input.merged);
   if (!change) return hold("The app could not read what the merge changes, so nothing could be reviewed.");
 
@@ -131,6 +139,7 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   const ownersSkipped = !ownersMustAgree && Boolean(approved?.ownersApproved) && matches.every((match) => approved!.ownerIds.includes(match.playbook.id));
   const quoted = change.files.filter((file) => file.startsWith('"'));
   if (quoted.length) return hold(`The app could not read all of the merge: ${quoted.slice(0, MAX_NAMED_FILES).join(", ")}.`);
+  if (withoutPerson && !matches.length) return hold("This work was held before, and no owner looks after what it changes, so a person accepts it.");
   if (ownersSkipped || !matches.length) {
     if (ownersSkipped) logger.info("integration owner review skipped: the owners approved this result", context);
     return protectedNote ? hold(protectedNote) : { verdict: "pass" };
@@ -151,7 +160,10 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   const unreadNote = unread.length ? `The app could not read all of the merge: ${unread.slice(0, MAX_NAMED_FILES).join(", ")}${unread.length > MAX_NAMED_FILES ? `, and ${unread.length - MAX_NAMED_FILES} more` : ""}.` : "";
   // The Quality Manager alone is not the owner of a changed file.
   const allAgreed = ownersMustAgree && decisions.every((decision) => decision.decision === "approve") && decisions.some((decision) => !decision.reviewsEverything);
-  const personNeeded = Boolean((protectedNote && !allAgreed) || unreadNote);
+  const approving = decisions.flatMap((decision) => (decision.decision === "approve" && !decision.unseen?.length ? [decision.ownerId] : []));
+  const missing = withoutPerson ? [...matches.map((match) => match.playbook.id), ...(stored?.integrationState?.objectedOwnerIds ?? [])].some((id) => !approving.includes(id)) || decisions.every((decision) => decision.reviewsEverything) : false;
+  const missingNote = missing ? "This work was held before and no person accepted it since: then an owner besides the Quality Manager, and every owner who objected, has to approve this very merge." : "";
+  const personNeeded = Boolean((protectedNote && !allAgreed) || unreadNote || missingNote);
   const reversed = reversalNote(decisions);
   // The rule of finished work (lib/autonomy/finished-work.ts): a send-back carries requests only, so it does not go past
   // another owner's "ask a person" or missing review; and the Quality Manager, which takes every change, must not put off
@@ -165,8 +177,8 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
       .filter((decision) => decision.decision !== "approve")
       .flatMap((decision) => (decision.decision === "request_changes" ? (decision.reasons ?? [decision.summary]) : [decision.summary]).map((concern) => `${decision.ownerName}: ${concern}`));
     // The app's own notes first, so the summary's cut keeps them.
-    const notes = [reversed, protectedNote, unreadNote].filter(Boolean);
-    return hold(`${notes.join("\n")}${words}`.trim(), [...notes, ...concerns]);
+    const notes = [reversed, protectedNote, unreadNote, missingNote].filter(Boolean);
+    return hold(`${notes.join("\n")}${words}`.trim(), [...notes, ...concerns], decisions.filter(({ decision }) => decision !== "approve").map(({ ownerId }) => ownerId));
   }
   return { verdict: "pass" };
 }

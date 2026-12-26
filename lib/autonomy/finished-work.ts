@@ -838,7 +838,7 @@ export async function concludeFinishedTurn(
 
   // "Send it back" promised a person the decision: without this an automatic acceptance could combine the reworked work.
   if (getSessionById(sessionId)?.integrationState?.personMustAccept && inspection.commitsAhead > 0) {
-    return await askForDecision("This work was sent back after the review of the merge, so a person accepts it.", "owner_review", ownerNote);
+    return await askForDecision("This work was sent back after the review of the merge, so the app does not accept it on its own.", "owner_review", ownerNote);
   }
 
   const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });

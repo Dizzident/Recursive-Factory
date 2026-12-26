@@ -3,6 +3,7 @@
  * a .gitattributes file, a diff driver or a replacement ref cannot hide anything from it.
  */
 import type { ChangedFile, FileVersion } from "./effects";
+import { isWholeFile } from "./places";
 
 export type ReadGit = (args: string[]) => Promise<{ status: number | null; stdout: string; timedOut?: boolean; overflowed?: boolean }>;
 
@@ -53,6 +54,8 @@ export async function readChangedFiles(git: ReadGit, from: string, to: string): 
         next += 1;
         const { path, modes, ids } = entries[index];
         files[index] = { path, before: await version(modes[0], ids[0]), after: await version(modes[1], ids[1]) };
+        // One that was there once and is put back is not new.
+        if (!files[index].before && isWholeFile(path)) files[index].isNew = (await read(["--literal-pathspecs", "rev-list", "--full-history", "-n", "1", from, "--", path])) === "";
       }
     })
   );

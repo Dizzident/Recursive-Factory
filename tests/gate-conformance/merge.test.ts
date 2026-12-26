@@ -66,7 +66,7 @@ async function accept(session: Session, scenario: MergeScenario, owners: FakeOwn
       expect(getSessionById(session.id)!.status).toBe("executing");
       return { outcome: "refused", text: answered.error };
     }
-  } else expect(scenario.acceptedBy).toBeUndefined();
+  } else if (!scenario.afterHold) expect(scenario.acceptedBy).toBeUndefined();
   expect(getSessionById(session.id)).toMatchObject({ status: "completed", integrationState: { status: "queued" } });
 }
 
@@ -119,6 +119,7 @@ async function afterHold(session: Session, scenario: MergeScenario, owners: Fake
   // The agent merges rf/integration as it was asked, and ends its turn.
   expect(getSessionById(session.id)!.status).toBe("executing");
   git(session.folder, "merge", "-q", "--no-edit", "rf/integration");
+  if (scenario.rework) commit(session.folder, scenario.rework);
   recordAgentTurn(session.id, { state: "idle", endedAt: new Date(Date.now() + 1000).toISOString(), subtype: "success", lastText: "All done. Tests pass." });
   return accept(session, scenario, owners);
 }
@@ -139,9 +140,15 @@ async function decide(scenario: MergeScenario): Promise<Observed> {
   });
   const first = await combine(session, scenario, owners);
   if (!scenario.afterHold) return first;
-  expect(first.outcome).toBe("held at merge");
-  const halted = await afterHold(session, scenario, owners);
-  return halted ?? combine(session, scenario, owners);
+  let last = first;
+  for (let hold = 1; hold <= (scenario.holds ?? 1); hold += 1) {
+    expect(last.outcome, `hold ${hold}`).toBe("held at merge");
+    const halted = await afterHold(session, scenario, owners);
+    if (halted) return halted;
+    if (scenario.beforeNextMerge) happen(scenario.beforeNextMerge, session);
+    last = await combine(session, scenario, owners);
+  }
+  return last;
 }
 
 beforeEach(() => {

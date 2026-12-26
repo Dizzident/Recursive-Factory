@@ -229,7 +229,7 @@ export interface SessionReviewRecord extends JudgedChange {
   ownerIds: string[];
   /** A person answered "accept" on the finished-work decision while the branch was still at `commit`. */
   personAccepted: boolean;
-  /** The same, by an account that is not a person's (the operator, a delegate). It skips no review and lifts no hold. */
+  /** The same, by an account that is not a person's (the operator, a delegate). It skips no review; the merge is reviewed under stricter rules. */
   operatorAccepted?: boolean;
 }
 
@@ -241,9 +241,15 @@ export interface IntegrationState {
   personMustAccept?: boolean;
   /**
    * A person kept the work out, or it could not be sent back to the agent: it is held, whatever owners answer on a retry,
-   * until a person accepts it as finished work.
+   * until it is accepted again as finished work: by a person, or once by the operator (`mayReaccept`, lib/must-ask/gate.ts).
    */
   reacceptanceRequired?: boolean;
+  /** How often a merge of this session was held; absent on work held before this was counted. Never starts again. */
+  holds?: number;
+  /** The owners who did not approve when it was held: without their yes on the exact merge only a person's acceptance counts. */
+  objectedOwnerIds?: string[];
+  /** The operator accepted the work after a hold, which it may do once in a session. */
+  operatorReaccepted?: boolean;
   /** `awaiting_review`: the merged tree the open decision is about. */
   heldTree?: string;
   /** Merge attempts that were sent back to the session (conflict or failing checks). */

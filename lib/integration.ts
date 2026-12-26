@@ -26,7 +26,7 @@ import { cleanFileList, handBackBranch, NO_HANDBACK_INFO, refreshHandBack } from
 import { cleanRepositoryText } from "@/lib/plan-drift";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
-import { describeMustAsk, mustAskRule, openMustAsk } from "@/lib/must-ask/gate";
+import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk } from "@/lib/must-ask/gate";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { hasPackageScript } from "@/lib/package-scripts";
@@ -148,7 +148,7 @@ export function enqueueIntegration(sessionId: string, options: { resetAttempts?:
   const attempts = options.resetAttempts ? 0 : (session.integrationState?.attempts ?? 0);
   const retried = options.resetAttempts || session.integrationState?.retried;
   const { reviewRequests, personMustAccept, reacceptanceRequired } = session.integrationState ?? {};
-  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now, ...(retried ? { retried: true } : {}), ...(reviewRequests ? { reviewRequests } : {}), ...(personMustAccept ? { personMustAccept } : {}), ...(reacceptanceRequired ? { reacceptanceRequired } : {}) } });
+  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now, ...(retried ? { retried: true } : {}), ...(reviewRequests ? { reviewRequests } : {}), ...(personMustAccept ? { personMustAccept } : {}), ...(reacceptanceRequired ? { reacceptanceRequired } : {}), ...keptHolds(session.integrationState) } });
   refreshBranchState(session.projectId);
   logger.info("session queued for integration", { projectId: session.projectId, sessionId, attempts });
   scheduleIntegration(session.projectId);
@@ -1012,7 +1012,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
 function holdForPerson(session: Session, tree: string, review: Extract<MergeReview, { verdict: "hold" }>): IntegrationOutcome {
   const projectId = session.projectId;
   // Marked when it is held, not when a person answers: a session resumed without an answer is held work too.
-  setState(session, { status: "awaiting_review", heldTree: tree, message: review.summary.split("\n")[0].slice(0, 300), reviewRequests: review.concerns, personMustAccept: true, ...NO_HANDBACK_INFO });
+  setState(session, { status: "awaiting_review", heldTree: tree, message: review.summary.split("\n")[0].slice(0, 300), reviewRequests: review.concerns, personMustAccept: true, ...heldAgain(getSessionById(session.id)?.integrationState, review.objectedOwnerIds), ...NO_HANDBACK_INFO });
   refreshBranchState(projectId);
   // The same result can be held again, after "Keep it out" and a retry: an answered question is not an open one.
   const key = `integration_review:${session.id}:${tree}`;
@@ -1051,7 +1051,7 @@ function holdForPerson(session: Session, tree: string, review: Extract<MergeRevi
 function holdForOwner(session: Session, tree: string, mustAsk: MustAskEffect[]): IntegrationOutcome {
   const projectId = session.projectId;
   const said = describeMustAsk(mustAsk);
-  setState(session, { status: "awaiting_review", heldTree: tree, message: "Waits for the owner's yes.", reviewRequests: mustAsk.map(({ what }) => `The project's owner decides this, and has not agreed to it: ${what}`), ...NO_HANDBACK_INFO });
+  setState(session, { status: "awaiting_review", heldTree: tree, message: "Waits for the owner's yes.", reviewRequests: mustAsk.map(({ what }) => `The project's owner decides this, and has not agreed to it: ${what}`), ...heldAgain(getSessionById(session.id)?.integrationState), ...NO_HANDBACK_INFO });
   refreshBranchState(projectId);
   const key = `integration_review:${session.id}:${tree}`;
   for (let round = 0; ; round += 1) {
@@ -1081,7 +1081,7 @@ function holdForOwner(session: Session, tree: string, mustAsk: MustAskEffect[]):
   return { sessionId: session.id, result: "held" };
 }
 
-/** A person accepts it as finished work before it is combined, and no automatic acceptance stands in for that. */
+/** It is accepted again as finished work before it is combined (`mayReaccept`: by whom), and no automatic acceptance stands in for that. */
 const MUST_BE_REACCEPTED = { personMustAccept: true, reacceptanceRequired: true } as const;
 
 /** A person's answer about held work. Does nothing when the session or the merge result it was asked about has changed. */

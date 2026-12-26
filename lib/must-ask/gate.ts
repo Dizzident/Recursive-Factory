@@ -5,10 +5,11 @@
  */
 import { createHash } from "node:crypto";
 
+import { detectHardStops } from "@/lib/autonomy/policy";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { findDecisionByKey, getSessionById, listAttentionItems } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
-import type { AttentionItem, Session } from "@/lib/types";
+import type { ActorKind, AttentionItem, IntegrationState, Session } from "@/lib/types";
 
 import { allowedMustAsk, MUST_ASK_YES } from "./answers";
 import { mustAskEffects } from "./effects";
@@ -51,15 +52,45 @@ export async function openMustAsk(session: Pick<Session, "id" | "projectId">, gi
   return open;
 }
 
+/** What a session keeps about its merges that were held, whatever happens to it next. */
+export function keptHolds(state: IntegrationState | undefined): Partial<IntegrationState> {
+  const { holds, objectedOwnerIds, operatorReaccepted } = state ?? {};
+  return { ...(holds === undefined ? {} : { holds }), ...(objectedOwnerIds ? { objectedOwnerIds } : {}), ...(operatorReaccepted ? { operatorReaccepted } : {}) };
+}
+
+/** One more hold of a session's merge, and the owners who did not approve it. */
+export function heldAgain(state: IntegrationState | undefined, objected: readonly string[] = []): Partial<IntegrationState> {
+  // Work held before holds were counted: how often is not known, so it stays uncounted and only a person accepts it.
+  const uncounted = state?.holds === undefined && Boolean(state?.personMustAccept || state?.reacceptanceRequired);
+  return { ...(uncounted ? {} : { holds: (state?.holds ?? 0) + 1 }), objectedOwnerIds: [...new Set([...(state?.objectedOwnerIds ?? []), ...objected])] };
+}
+
+/**
+ * Whether this account may accept finished work of the session after its merge was held. The operator may once, after one
+ * hold; after a second one, or for any other account that is not a person's, only a person may. The merge is then
+ * reviewed under the rules of `reviewMergedChange` for work a person did not accept.
+ */
+export function mayReaccept(session: Pick<Session, "integrationState" | "agentTurn"> | undefined, kind: ActorKind | undefined): boolean {
+  if (kind === "person") return true;
+  const state = session?.integrationState;
+  if (!state?.personMustAccept && !state?.reacceptanceRequired) return true;
+  // The agent itself asked for a person, which another question can stand before.
+  if (detectHardStops(session?.agentTurn?.lastText ?? "").includes("agent_requested")) return false;
+  return kind === "operator" && state.holds === 1 && !(state.reacceptanceRequired && state.operatorReaccepted);
+}
+
 /**
  * Whether only a person may choose this option: where it lets something on the list happen, and where it accepts work
- * that is held until a person accepts it. Any account may send such work back.
+ * whose merge was held and that this account may not accept (`mayReaccept`). Any account may send such work back.
  */
-export function needsPersonToChoose(item: Pick<AttentionItem, "decision">, optionId: string): boolean {
+export function needsPersonToChoose(item: Pick<AttentionItem, "decision">, optionId: string, kind?: ActorKind): boolean {
   if (!item.decision || !MUST_ASK_YES.has(optionId)) return false;
-  const { action, mustAsk } = item.decision;
-  const held = action.type === "accept_work" && getSessionById(action.sessionId)?.integrationState?.reacceptanceRequired;
-  return Boolean(mustAsk?.length || held);
+  const { action, mustAsk, ruleId } = item.decision;
+  if (mustAsk?.length) return true;
+  if (action.type !== "accept_work") return false;
+  const session = getSessionById(action.sessionId);
+  const held = session?.integrationState?.personMustAccept || session?.integrationState?.reacceptanceRequired;
+  return Boolean(held && ruleId.startsWith("hard_stop:")) || !mayReaccept(session, kind);
 }
 
 /** The part of a question that says what would happen, one sentence each. All of them: a yes covers every one. */
