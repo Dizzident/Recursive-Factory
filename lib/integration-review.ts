@@ -6,7 +6,7 @@
  * Shadow mode: before the owners are asked, the app logs whether the finished-work review could have been reused
  * (`reuseObstacles`). It skips nothing: the owners are still asked, and the answer has no effect on the result.
  */
-import { escalationLines, escalationNote, escalationsOf } from "@/lib/autonomy/carried-escalations";
+import { escalationLines, escalationNote, escalationsOf, FOR_A_PERSON, linesForAgent } from "@/lib/autonomy/carried-escalations";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSessionById, patchSession } from "@/lib/mock-db";
 import {
@@ -87,7 +87,12 @@ export interface MergeReviewInput {
 
 /** Room for one owner's longest request with the owner's name before it. */
 const MAX_POINT_CHARS = MAX_REASON_CHARS + 200;
-const clean = (text: string) => truncateAtSentence(redactText(text), MAX_POINT_CHARS);
+/** What says that a line is a person's to answer is never cut off with the rest. */
+const clean = (text: string) => {
+  const line = redactText(text);
+  const mark = line.endsWith(FOR_A_PERSON) ? FOR_A_PERSON : "";
+  return `${truncateAtSentence(mark ? line.slice(0, -mark.length) : line, MAX_POINT_CHARS)}${mark}`;
+};
 
 /**
  * Whether the record is about exactly this merge result: the same tree, judged from the very commit the merge starts from.
@@ -128,7 +133,9 @@ export function holdForUnanswered(session: Pick<Session, "id" | "projectId">): E
   const entries = getSessionById(session.id)?.carriedEscalations;
   if (!entries?.length) return undefined;
   logger.info("integration holds work: what its owners said was not answered", { projectId: session.projectId, sessionId: session.id });
-  return hold("The work was finished before a person answered what its owners asked.", escalationLines(entries), `\n\n${escalationNote(entries)}`);
+  const held = hold("The work was finished before a person answered what its owners asked.", escalationLines(entries), `\n\n${escalationNote(entries)}`);
+  // "Send it back" gives the agent these: it reads whose they are to answer, as when they go back with requests.
+  return { ...held, concerns: linesForAgent(entries).map(clean) };
 }
 
 export async function reviewMergedChange(input: MergeReviewInput): Promise<MergeReview> {

@@ -8,7 +8,7 @@ import { CLOSED_SENTENCES } from "@/lib/session-status";
 import { isSlotReserved } from "@/lib/parallel/capacity";
 import { QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, withIntegrationRequests } from "@/lib/playbooks/owner-review";
-import { reviewUnlessUnchanged } from "@/lib/playbooks/review-reuse";
+import { REVIEW_METHOD, reviewUnlessUnchanged } from "@/lib/playbooks/review-reuse";
 import type { ChangeSet, OwnerDecisionSummary, OwnerGateResult, PreviousRound } from "@/lib/playbooks/owner-review";
 import { claimPlanning, releasePlanningClaims } from "@/lib/workflows/planning-claims";
 import { getRun, updateRun } from "@/lib/workflows/store";
@@ -163,7 +163,7 @@ export const checks = guarded(async (context, bag) => {
     return session.status === "completed" ? { status: "skipped", detail: "The work was already accepted." } : waiting(context);
   }
   const checked = await checkFinishedTurn(sessionId, bag.turn, deps.finishedWork);
-  const data = { turn: bag.turn.endedAt };
+  const data = { turn: bag.turn.endedAt, method: REVIEW_METHOD };
   if (!checked.proceed) {
     const result = checked.result;
     bag.turnResult = result;

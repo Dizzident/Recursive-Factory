@@ -2,7 +2,7 @@
  * An owner is not asked twice about exactly the same work (lib/playbooks/review-reuse.ts), and anything it judges by
  * that differs is a new review.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,9 +12,12 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
+import { LOGIN_VARIABLES } from "@/lib/claude/one-shot-isolation";
+import { forgetProjectLogin, recordProjectLogin } from "@/lib/claude/one-shot-login";
+import { resolveProjectClaudeOAuthTokenPath, writeProjectClaudeOAuthToken } from "@/lib/claude/oauth-token-store";
 import { createSession, deleteProjectWithOptions, getProjectById, getSessionById, listAllProjects, listAutopilotAudit, listPlaybooks, ownerReviewsKey, patchSession, readMetadataValue, recordAgentTurn, setSessionPlan, transitionSessionStatus, updatePlaybook, writeMetadataValue } from "@/lib/mock-db";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
-import { resolveProjectUnixIdentity } from "@/lib/project-user-runtime";
+import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy, shownDiffs } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
 import { approve, changes, installOwners, ownerVerdicts } from "./workflows-helpers";
@@ -65,7 +68,7 @@ async function reviewed(verdicts?: Turn["verdicts"]) {
 
 const architect = () => listPlaybooks({ projectIds: [PROJECT] }).find((playbook) => playbook.templateKey === "architect-owner")!;
 
-/** Read by Claude Code for the model it takes; the reading user must reach it when the tests run as root. */
+/** What an ordinary Claude Code takes its model from. */
 function writeSettings(folder: string, settings: object) {
   mkdirSync(join(folder, ".claude"), { recursive: true });
   writeFileSync(join(folder, ".claude", "settings.json"), JSON.stringify(settings));
@@ -75,8 +78,19 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+const token = (name: string) => `sk-ant-oat01-${name.padEnd(30, "0")}`;
+const user = () => ensureProjectUnixIdentity(PROJECT);
+/** A login of the project's own, as the login page saves it. */
+const signIn = (name: string) => {
+  writeProjectClaudeOAuthToken({ ...user(), token: token(name) });
+  recordProjectLogin(PROJECT, token(name));
+};
+
 beforeEach(() => {
   vi.stubEnv("RF_USER_HOME_ROOT", makePassableTempDir("rf-reuse-home-"));
+  for (const name of LOGIN_VARIABLES) vi.stubEnv(name, undefined);
+  // Made up. Without any login no call can run, and nothing is used again.
+  vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", token("deployment"));
   clearBusyProject();
   clearQueuedTasks();
   setPolicy("guided");
@@ -97,6 +111,22 @@ describe("the same work again", () => {
     expect(getSessionById(id)!.reviewRecord).toEqual(record);
     expect(record?.ownersApproved).toBe(!verdicts);
     expect(listAutopilotAudit(PROJECT).filter((event) => event.outcome.startsWith("Not reviewed again"))).toHaveLength(2);
+  });
+
+  it("is not reviewed twice for what no call of the app reads: settings files, and the deployment's variables on the project's own login", async () => {
+    signIn("own");
+    const id = await reviewed();
+    writeSettings(getSessionById(id)!.worktreePath!, { model: "other" });
+    writeSettings(user().homeDir, { model: "other" });
+    vi.stubEnv("ANTHROPIC_MODEL", "other");
+    expect((await turn(id)).asked).toBe(0);
+  });
+
+  it("keeps no login where the answers are stored", async () => {
+    signIn("own");
+    const id = await reviewed();
+    const stored = readMetadataValue(ownerReviewsKey(id))!;
+    for (const secret of [token("own"), token("deployment")]) expect(stored).not.toContain(secret);
   });
 
   it("reads the checks again all the same", async () => {
@@ -130,10 +160,10 @@ describe("anything else is a new review", () => {
       "requests of a merge review that nothing was done about",
       (id) => void patchSession(id, { integrationState: { status: "queued", attempts: 1, queuedAt: "", updatedAt: "", reviewRequests: ["Security: MERGE-REQUEST."] } })
     ],
-    ["a settings file in the session's folder that can change the model", (id) => writeSettings(getSessionById(id)!.worktreePath!, { model: "other" })],
-    ["a settings file of the project's user that can change the model", () => writeSettings(resolveProjectUnixIdentity(PROJECT).homeDir, { model: "other" })],
-    ["another default model in the environment", () => void vi.stubEnv("ANTHROPIC_MODEL", "other")],
-    ["a settings file that cannot be read", (id) => void mkdirSync(join(getSessionById(id)!.worktreePath!, ".claude", "settings.json"), { recursive: true })],
+    ["another default model in the environment of a call on the deployment's login", () => void vi.stubEnv("ANTHROPIC_MODEL", "other")],
+    ["another login of the deployment", () => void vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", token("deployment-2"))],
+    ["a sign-in with a login of the project's own", () => signIn("own")],
+    ["the deployment's login going away", () => void vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", undefined)],
     [
       "a person's answer about this session",
       async (id) => {
@@ -154,6 +184,29 @@ describe("anything else is a new review", () => {
     const session = executingSession();
     patchSession(session.id, { worktreePath: makePassableTempDir("rf-reuse-") });
     expect(await turn(session.id, { verdicts: { architect: approve, security: () => changes("Fix it.") } })).toMatchObject({ asked: 2, result: { action: "owner_changes_requested" } });
+    expect((await turn(session.id)).asked).toBe(2);
+  });
+
+  it("after an agent took away or replaced the project's own login, so that the call runs on another one", async () => {
+    signIn("own");
+    const id = await reviewed();
+    expect((await turn(id)).asked).toBe(0);
+    writeProjectClaudeOAuthToken({ ...user(), token: token("planted") });
+    expect((await turn(id)).asked).toBe(2);
+    signIn("own");
+    expect((await turn(id)).asked).toBe(2);
+    rmSync(resolveProjectClaudeOAuthTokenPath(user().homeDir));
+    expect((await turn(id)).asked).toBe(2);
+  });
+
+  it("after a review during which the login changed", async () => {
+    const session = executingSession();
+    patchSession(session.id, { worktreePath: makePassableTempDir("rf-reuse-") });
+    const verdict = () => (signIn("meanwhile"), approve());
+    await turn(session.id, { verdicts: { architect: verdict, security: verdict } });
+    // Back to what it was before the review.
+    forgetProjectLogin(PROJECT);
+    rmSync(resolveProjectClaudeOAuthTokenPath(user().homeDir));
     expect((await turn(session.id)).asked).toBe(2);
   });
 

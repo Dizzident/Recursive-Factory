@@ -4,19 +4,22 @@
  *
  * Exactly this work means that everything the owner is told and judges by is the same, one hash over all of it: the
  * commit and its whole diff, the commit the base branch is at (any move of it counts), the owner's instructions, version
- * and paths, its model and what decides the default model (`modelSources`), the task, the plan, what earlier reviews asked for, and every answer a person gave about this session. What
- * is left out on purpose is what the run of the same work writes with every turn: the agent's closing message, which is a
- * claim, and the results of the checks and reviews themselves.
+ * and paths, its model, the login the call would run on and the environment it would get (`oneShotCallFingerprint`,
+ * lib/claude/one-shot-login.ts), the task, the plan, what earlier reviews asked for, and every answer given about this
+ * session. A one-shot call reads no settings file of the project's user or of the session's folder, so none is looked at.
+ * What is left out on purpose is what the run of the same work writes with every turn: the agent's closing message, which
+ * is a claim, and the results of the checks and reviews themselves.
  *
- * Reused only within one running process of the app: a restart may bring other review rules, which nothing here can name.
+ * Reused only within one running process of the app: a restart may bring other review rules, other arguments that isolate
+ * the call or another CLI, which nothing here can name.
  *
  * Only an approval or an escalation is kept. A review that did not run or did not count, a request for changes, and
  * anything that cannot be read lead to a new review.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { join } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { oneShotCallFingerprint } from "@/lib/claude/one-shot-login";
 import { baseInstructions } from "@/lib/developer-profile";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getCurrentPlaybookVersionNumber, getSessionById, listAttentionItems, ownerReviewsKey, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
@@ -24,11 +27,17 @@ import { isInstructionsFile } from "@/lib/playbooks/builder-instructions";
 import { concernsSession, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
 import type { ChangeSet, OwnerDecisionSummary, OwnerGateDeps, OwnerMatch, PreviousRound } from "@/lib/playbooks/owner-review";
 import { ownerCodeRoot } from "@/lib/playbooks/owner-run";
-import { readProjectFile } from "@/lib/project-files";
 import { resolveProjectUnixIdentity } from "@/lib/project-user-runtime";
 import type { Playbook } from "@/lib/types";
 
 const logger = getLogger("playbooks.review-reuse");
+
+/**
+ * How finished work is reviewed: what a reviewer reads, on its own and from the app, and what counts as an answer. Raise it
+ * with a change after which earlier answers must not count: reviews finished before are then run once more for a turn that
+ * is still being checked (`evaluateDeliveryTurn`, lib/workflows/delivery.ts). 1: calls that load nothing agents can write.
+ */
+export const REVIEW_METHOD = 1;
 
 const globalProcess = globalThis as typeof globalThis & { __rfReviewProcess?: string };
 const processId = () => (globalProcess.__rfReviewProcess ??= randomUUID());
@@ -68,7 +77,8 @@ export async function reviewUnlessUnchanged(
     return known.decision;
   }
   const decision = await reviewChangeAsOwner(sessionId, match, change, deps, notes, previous, { coverUnseen: true });
-  if (fingerprint && counts(decision, change)) {
+  // Kept only when nothing has changed since: the review may have run on another login than the one looked at before it.
+  if (fingerprint && counts(decision, change) && fingerprintOf(sessionId, match, change, deps, [...sentBack, previous?.requests ?? ""]) === fingerprint) {
     // Read again: another owner's step may have stored its own meanwhile.
     writeMetadataValue(ownerReviewsKey(sessionId), JSON.stringify({ ...storedReviews(sessionId), [match.playbook.id]: { fingerprint, decision } satisfies StoredReview }));
   }
@@ -88,20 +98,6 @@ function storedReviews(sessionId: string): Record<string, StoredReview> {
   }
 }
 
-const MODEL_ENV = /^ANTHROPIC_(MODEL|SMALL_FAST_MODEL|DEFAULT_[A-Z]+_MODEL)$/;
-const SETTINGS_FILES = [".claude/settings.json", ".claude/settings.local.json"];
-
-/**
- * What Claude Code takes its default model from, and what can replace a model that is named: the variables the run gets
- * and the settings files of the project's user and of the session's folder, read as that user. Throws when a file is there
- * and cannot be read. What the CLI itself takes as its default without any of these is not known to the app.
- */
-function modelSources(projectId: string, folder: string): unknown[] {
-  const env = Object.entries(process.env).filter(([name]) => MODEL_ENV.test(name)).sort();
-  const user = resolveProjectUnixIdentity(projectId);
-  return [env, ...[join(user.homeDir, SETTINGS_FILES[0]), ...SETTINGS_FILES.map((file) => join(folder, file))].map((path) => readProjectFile(user, path) ?? null)];
-}
-
 /** Undefined: something the review rests on cannot be named, so nothing is reused and nothing is kept. */
 function fingerprintOf(sessionId: string, match: OwnerMatch, change: ChangeSet, deps: OwnerGateDeps, requested: readonly string[]): string | undefined {
   const session = getSessionById(sessionId);
@@ -111,6 +107,8 @@ function fingerprintOf(sessionId: string, match: OwnerMatch, change: ChangeSet, 
   // Such a review also decides which rules planners and builders get, which is judged each time.
   if (change.files.some(isInstructionsFile)) return undefined;
   try {
+    const call = oneShotCallFingerprint(session.projectId, resolveProjectUnixIdentity(session.projectId));
+    if (!call) return undefined;
     const owner = match.playbook as Playbook;
     const answers = listAttentionItems({ projectIds: [session.projectId] })
       .filter((item) => item.decision?.answer && concernsSession(item.decision.action, session))
@@ -129,7 +127,7 @@ function fingerprintOf(sessionId: string, match: OwnerMatch, change: ChangeSet, 
         ownedPaths: owner.ownedPaths,
         reviewPaths: owner.reviewPaths,
         model: owner.model,
-        modelSources: modelSources(session.projectId, session.worktreePath),
+        call,
         effort: owner.effort,
         budget: owner.budget
       },

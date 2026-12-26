@@ -7,6 +7,7 @@ import type { DispatchDeps, DispatchResult } from "@/lib/autonomy/dispatcher";
 import { MAX_TEXT } from "@/lib/autonomy/turns";
 import type { CheckoutInspection, FinishedTurn, FinishedWorkDeps, FinishedWorkResult } from "@/lib/autonomy/finished-work";
 import { getAttentionItem, findDecisionByKey, getSessionById, listAllProjects, listSessionsForProject } from "@/lib/mock-db";
+import { REVIEW_METHOD } from "@/lib/playbooks/review-reuse";
 import { redactText } from "@/lib/playbooks/text";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { advanceRun, isAdvancing, resetFrom, startRun } from "@/lib/workflows/engine";
@@ -100,8 +101,11 @@ export async function evaluateDeliveryTurn(sessionId: string, turn: FinishedTurn
   if (isAdvancing(found.id)) return { action: "skipped", reason: "already being checked" };
 
   const newTurn = found.states.checks?.data?.turn !== turn.endedAt;
-  // The same turn again after an interruption: reviews that already finished are kept, not paid for twice.
-  const resume = !newTurn && found.states.acceptance.status !== "done";
+  // The same turn again after an interruption: reviews that already finished are kept, not paid for twice. Not those of an
+  // earlier way of reviewing, which start over with the checks. The checks step writes the present one before any review
+  // starts, so this happens once, however often the app stops after that.
+  const sameMethod = found.states.checks?.data?.method === REVIEW_METHOD;
+  const resume = !newTurn && sameMethod && found.states.acceptance.status !== "done";
   if (resume) {
     updateRun(found.id, (run) => {
       for (const step of run.steps) {

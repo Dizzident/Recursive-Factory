@@ -160,6 +160,25 @@ describe("an owner that could not review", () => {
     expect(item.detail).toContain("Architect could not review it");
   });
 
+  it("is asked about at once in the second round running, although another owner still asks for changes", async () => {
+    const session = executingSession();
+    expect(await round(session.id, MISSING)).toMatchObject({ action: "owner_changes_requested" });
+    commit = "b".repeat(40);
+    const item = asked(await round(session.id, MISSING));
+    expect(item.detail).toContain("Architect could not review this work for the second round running");
+    expect(item.detail).toContain("Use the helper.");
+    expect(agentStart).toHaveBeenCalledTimes(1);
+  });
+
+  it("may be put off once more after it reviewed in between", async () => {
+    const session = executingSession();
+    await round(session.id, MISSING);
+    commit = "b".repeat(40);
+    expect(await round(session.id, { architect: approve, security: request })).toMatchObject({ action: "owner_changes_requested" });
+    commit = "e".repeat(40);
+    expect(await round(session.id, MISSING)).toMatchObject({ action: "owner_changes_requested" });
+  });
+
   it("does not settle another owner's missing review, nor an escalation of its own", async () => {
     const session = executingSession();
     await round(session.id, BOTH);

@@ -36,9 +36,12 @@ export function escalationLines(entries: ReadonlyArray<Pick<CarriedEscalation, "
   return entries.map((entry) => `${entry.ownerName} ${KIND_WORDS[entry.kind]}: ${entry.text}`);
 }
 
+/** Ends a line that goes to the agent although only a person may answer it. */
+export const FOR_A_PERSON = " [For a person, who is asked when your work returns. Do not answer it yourself; say in your report if your fix settles it.]";
+
 /** The same lines as they go back with other owners' requests, to the agent and to the owners' next review. */
 export function linesForAgent(entries: readonly CarriedEscalation[]): string[] {
-  return entries.map((entry) => (entry.kind === "request" ? escalationLines([entry])[0] : `${escalationLines([entry])[0]} [For a person, who is asked when your work returns. Do not answer it yourself; say in your report if your fix settles it.]`));
+  return entries.map((entry) => `${escalationLines([entry])[0]}${entry.kind === "request" ? "" : FOR_A_PERSON}`);
 }
 
 export function carriedEscalations(sessionId: string): CarriedEscalation[] {

@@ -282,6 +282,35 @@ describe("change delivery as a workflow", () => {
     expect(seen).toHaveLength(reviews);
   });
 
+  it.each([["no marker, as before there was one", undefined], ["an older one", 0]])("runs the finished reviews of a turn once more when they were made another way (%s), and never a third time", async (_case, method) => {
+    installOwners();
+    const session = executingSession();
+    const seen: ClaudeOneShotInput[] = [];
+    const owners = { architect: approve, security: approve };
+    await evaluateFinishedSession(session.id, deps(ownerVerdicts(owners, seen), ["lib/mock-db.ts"]));
+    const once = seen.length;
+    const run = () => deliveryRunsFor(session.id)[0];
+    const interrupted = () => {
+      transitionSessionStatus(session.id, "executing");
+      updateRun(run().id, (fresh) => {
+        fresh.status = "running";
+        fresh.states.acceptance = { status: "running", attempts: 1, rounds: 0 };
+      });
+    };
+    interrupted();
+    updateRun(run().id, (fresh) => {
+      fresh.states.checks.data = { ...fresh.states.checks.data, method };
+    });
+    const reports = () => listThread(run().id).filter((message) => message.kind === "step" && message.stepId === "develop").length;
+    const before = reports();
+    for (let restart = 0; restart < 3; restart += 1) {
+      expect(await evaluateFinishedSession(session.id, deps(ownerVerdicts(owners, seen), ["lib/mock-db.ts"]))).toMatchObject({ action: "accepted" });
+      expect(seen).toHaveLength(2 * once);
+      interrupted();
+    }
+    expect(reports()).toBe(before);
+  });
+
   it("keeps every review when the workflow is switched off", async () => {
     installOwners();
     const saved = saveDefinition({ ...getDefinition(PROJECT, "change-delivery")!, enabled: false }, "test", "off");

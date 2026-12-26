@@ -679,6 +679,29 @@ describe("the review of a merge, with real git", () => {
     }
   });
 
+  it("tells the agent whose question it is when a held merge that waited for a person goes back, also after \"Keep it out\" and however long it is", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+    const id = queue("rf/session-a", { ownersApproved: true, personAccepted: true });
+    const long = `LONG-CONCERN ${"about the retention period. ".repeat(150)}`;
+    carryPoints(id, [
+      { ownerId: "o", ownerName: "Security", kind: "escalate", text: long },
+      { ownerId: "a", ownerName: "Architect", kind: "request", text: "Use the helper." }
+    ]);
+    const deps = { runner: checks().runner, owner: { oneShot: owners().oneShot } };
+    expect(await run(deps)).toMatchObject([{ result: "held" }]);
+    // A person reads the question without the note to the agent.
+    expect(openReviews()[0].detail).toContain("LONG-CONCERN");
+    expect(openReviews()[0].detail).not.toContain("Do not answer it yourself");
+    await answer("keep_out");
+    enqueueIntegration(id, { resetAttempts: true });
+    expect(await run(deps)).toMatchObject([{ result: "held" }]);
+    await answer("send_back");
+    const lines = agentStart.mock.calls.map(([input]) => input.message).pop()!.split("\n");
+    expect(lines.find((line: string) => line.includes("LONG-CONCERN"))).toMatch(/\[For a person, who is asked when your work returns\. Do not answer it yourself;.*\]$/);
+    expect(lines.find((line: string) => line.includes("Use the helper."))).not.toContain("For a person");
+  });
+
   it("combines sent-back work once a person has accepted it as finished work, and not before", async () => {
     const { id, again } = await escalated();
     await answer("send_back");

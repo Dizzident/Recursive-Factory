@@ -755,6 +755,8 @@ export async function concludeFinishedTurn(
   const policy = loadPolicy(projectId);
   // An owner that could not review an earlier round and has reviewed this one leaves nothing for a person.
   if (review.status !== "none") settleMissingReviews(sessionId, review.decisions);
+  // One that could not review then and cannot now: its entry of the earlier round is still there.
+  const missedAgain = (review.status === "none" ? [] : review.decisions).filter((decision) => decision.decision === "unavailable" && carriedEscalations(sessionId).some((entry) => entry.kind === "unavailable" && entry.ownerId === decision.ownerId));
   // Instruction versions a person must accept: only a yes on a decision that shows one activates it.
   const instructions = (getSessionById(sessionId)?.instructionCandidates ?? []).filter(
     (candidate) => candidate.needsPerson && (inspection.changedFiles?.includes(candidate.path) ?? true)
@@ -884,7 +886,10 @@ export async function concludeFinishedTurn(
     }
     if (review.status === "changes_requested") {
       const escalated = escalationsOf(review.decisions);
-      // The Quality Manager takes every change, so its send-back must not put off a question the app would ask without it.
+      // The Quality Manager takes every change. When only it asks for changes, what the app itself would ask about without
+      // it is asked at once (below). Another owner's escalation or missing review is put off by its requests as by any
+      // owner's: by at most `maxFailures` rounds of requests, or one round for a missing review, and MAX_UNFINISHED_HANDBACKS
+      // rounds of unfinished work (gap 77 in docs/security/threat-model.md).
       const onlyQuality = review.decisions.every((decision) => decision.decision !== "request_changes" || decision.reviewsEverything);
       const reasons = `${review.reasons.join("\n")}${ownerNote}`;
       // As the merge would: a protected file, or files that cannot be read, is not put off by a request for changes when
@@ -896,6 +901,10 @@ export async function concludeFinishedTurn(
       // The agent asked for a person too: not sent back past two questions for one.
       if (escalated.length && asksForPerson(turn.lastText ?? "")) {
         return askForDecision("The agent said it needs a person, and so did the review.", "hard_stop:agent_requested", reasons);
+      }
+      // Not sent back past the same missing review twice, whoever asks for changes.
+      if (missedAgain.length) {
+        return askForDecision(`${missedAgain.map((decision) => decision.ownerName).join(" and ")} could not review this work for the second round running, so nobody has looked at it for ${missedAgain.length === 1 ? "that owner" : "them"}.`, "owner_review", reasons, true);
       }
       if (onlyQuality) {
         if (ownerHardStop || diffHardStopPaths(inspection.changedFiles ?? []).length > 0) return askForDecision(PROTECTED_FILE, "hard_stop:policy_change", reasons);
